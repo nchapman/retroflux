@@ -1,4 +1,6 @@
 //! Original, generated counter programs. No game or firmware files required.
+#[path = "compatibility/ram.rs"]
+mod ram;
 #[allow(dead_code)]
 mod support;
 
@@ -212,15 +214,25 @@ fn snes9x() {
     .check(snes());
 }
 
-fn game_boy() -> Vec<u8> {
+fn cartridge(program: &[u8], cgb: bool, kind: u8, ram: u8) -> Vec<u8> {
     let mut image = vec![0u8; 32768];
     // Jump over the header, leaving the logo area blank. No boot ROM.
     image[0x100..0x104].copy_from_slice(&[0, 0xc3, 0x50, 0x01]);
     image[0x134..0x13d].copy_from_slice(b"RETROFLUX");
-    image[0x147..0x14a].copy_from_slice(&[0x10, 0, 2]); // MBC3 timer + RAM + battery, 32 KiB ROM, 8 KiB RAM
+    image[0x143] = if cgb { 0xc0 } else { 0 };
+    image[0x147..0x14a].copy_from_slice(&[kind, 0, ram]);
     image[0x14d] = image[0x134..=0x14c]
         .iter()
         .fold(0u8, |sum, b| sum.wrapping_sub(*b).wrapping_sub(1));
+    image[0x150..0x150 + program.len()].copy_from_slice(program);
+    let sum = image
+        .iter()
+        .fold(0u16, |sum, b| sum.wrapping_add(u16::from(*b)));
+    image[0x14e..0x150].copy_from_slice(&sum.to_be_bytes());
+    image
+}
+
+fn game_boy() -> Vec<u8> {
     let program = [
         0xf3, // DI
         0x3e, 0x0a, 0xea, 0, 0, // enable RAM and timer
@@ -238,12 +250,7 @@ fn game_boy() -> Vec<u8> {
         0xf0, 0, 0xe6, 15, 0xea, 3, 0xa0, // mirror active-low buttons to RAM[3]
         0x18, 0xe6, // loop
     ];
-    image[0x150..0x150 + program.len()].copy_from_slice(&program);
-    let sum = image
-        .iter()
-        .fold(0u16, |sum, b| sum.wrapping_add(u16::from(*b)));
-    image[0x14e..0x150].copy_from_slice(&sum.to_be_bytes());
-    image
+    cartridge(&program, false, 0x10, 2) // MBC3 timer + RAM + battery, 8 KiB RAM
 }
 
 #[test]

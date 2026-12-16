@@ -35,6 +35,31 @@ and tests. Identify the last matching revision for each affected workload if
 one exists. Otherwise record the parity gap rather than claiming a baseline
 or reverting a hardware-backed fix just to make the comparison pass.
 
+## Gambatte memory layout
+
+With the [pinned macOS ARM64 build](compatibility.md#gambatte-game-boy-and-game-boy-color)
+and default options, use `--compare system` to compare **all physical WRAM**.
+The standard libretro blocks at load and after 32 steps were:
+
+| Cartridge | `system` | `vram` |
+| --- | --- | --- |
+| DMG | 8,192 bytes: banks 0 and 1 | Unavailable |
+| CGB-only | 32,768 bytes: banks 0 through 7 | Unavailable |
+
+Expose 4 KiB banks in ascending order, with no extra copies for echo RAM.
+Bank 0 corresponds to CPU addresses `C000–CFFF`. The `D000–DFFF` window
+maps to bank 1 on DMG or the selected bank on CGB. A diff offset is
+`bank * 0x1000 + offset within bank`: CGB bank 3's `D456` is at `0x3456`,
+not `0x1456`. Don't expose just the two currently mapped banks. Compare
+rendered pixels with `video`; comparing VRAM itself needs another observer.
+
+`mise run compatibility` runs [two generated cartridges](../apps/retroflux/tests/compatibility/ram.rs)
+in separate processes. They fill each bank with a distinct byte, leave
+bank 3 selected on CGB, then write through both echo windows. The test
+checks every exported byte, including the two writes, and verifies that
+the core reports size zero for video RAM. These are observations of this
+build and configuration, not a guarantee for other cores.
+
 ## Compare a run
 
 In `retroflux-gb`, `mise run check` is ROM-free. See its plan for the opt-in
