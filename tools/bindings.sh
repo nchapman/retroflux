@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+cd crates/retroflux-libretro-sys
+expected=469b0fbe2919ca9f5372b48a94ff8af51f70ee00c364798ec70670ecf6b7f9da
+if command -v sha256sum >/dev/null; then
+    printf '%s  libretro.h\n' "$expected" | sha256sum -c -
+else
+    printf '%s  libretro.h\n' "$expected" | shasum -a 256 -c -
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+bindgen libretro.h --allowlist-function 'retro_.*' --allowlist-var RETRO_API_VERSION \
+    --no-layout-tests --no-doc-comments --rust-target 1.85 --rust-edition 2024 \
+    --dynamic-loading Exports --dynamic-link-require-all --output "$tmp/raw.rs"
+
+# Keep bindgen's signatures, not its loader: the adapter owns the handle and errors.
+awk '
+    /^impl Exports / { found = 1; exit }
+    /__library: ::libloading::Library,/ { next }
+    { print }
+    END { if (!found) exit 1 }
+' "$tmp/raw.rs" > "$tmp/bindings.rs"
+
+case "$1" in
+    generate) cp "$tmp/bindings.rs" src/bindings.rs ;;
+    check)
+        diff -u src/bindings.rs "$tmp/bindings.rs"
+        "${CC:-cc}" -std=c11 -I. layout.c -o "$tmp/layout"
+        "$tmp/layout" > "$tmp/assertions.rs"
+        rustc --edition=2024 --crate-type lib --emit metadata "$tmp/assertions.rs" -o "$tmp/layout.rmeta"
+        ;;
+    *) echo 'expected generate or check' >&2; exit 1 ;;
+esac

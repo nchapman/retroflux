@@ -22,6 +22,16 @@ run = "cargo run --locked -p retroflux --"
 description = "Run Pulse through the native SDK and headless host"
 run = "cargo run --locked -p retroflux-pulse --example headless"
 
+[tasks."bindings:generate"]
+description = "Regenerate the standalone Rust ABI declarations"
+tools = { "cargo:bindgen-cli" = "0.72.1" }
+run = "sh tools/bindings.sh generate"
+
+[tasks."bindings:check"]
+description = "Check binding drift and compare Rust layouts with the public C header"
+tools = { "cargo:bindgen-cli" = "0.72.1" }
+run = "sh tools/bindings.sh check"
+
 [tasks."gambatte:fetch"]
 description = "Fetch the pinned Gambatte core for opt-in macOS ARM64 tests"
 run = '''
@@ -50,6 +60,11 @@ codesign --verify --strict "$tmp/$core"
 mv "$tmp/$core" "$out/$core"
 shasum -a 256 "$out/$core"
 '''
+
+[tasks."gambatte:check"]
+description = "Inspect the verified macOS ARM64 Gambatte build (no ROM required)"
+depends = ["gambatte:fetch"]
+run = 'RETROFLUX_GAMBATTE="$PWD/target/compatibility/gambatte/gambatte_libretro.dylib" cargo test --locked -p retroflux --test info -- --ignored --exact gambatte'
 
 [tasks.test-core]
 description = "Build the diagnostic cdylib skeleton (not yet a loadable core)"

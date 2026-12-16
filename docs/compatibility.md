@@ -1,6 +1,6 @@
 # Compatibility status
 
-**Retroflux has not yet loaded an external core.** The [Pulse tests](../cores/pulse/tests/headless.rs)
+**Retroflux has inspected Gambatte on macOS ARM64, not run gameplay.** The [Pulse tests](../cores/pulse/tests/headless.rs)
 cover the native SDK and headless runtime, not the libretro ABI. The [candidate matrix](../PLAN.md#candidate-real-core-matrix)
 is a list of future targets, not a support claim.
 
@@ -14,7 +14,10 @@ before installing a download. It never executes the core or runs during `mise ru
 
 A standalone probe using the [public header](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h)
 queried `retro_api_version` and `retro_get_system_info` without initialization
-or content. Use these observations to check the same build in Retroflux:
+or content. Retroflux's `info` command matched all of these observations
+on the same build. To repeat the check, run `mise run gambatte:check`. It
+runs the fetch and hash check first, then executes native code in a fresh
+CLI process. No ROM or firmware is needed.
 
 | Field | Observed value |
 | --- | --- |

@@ -14,5 +14,9 @@ retroflux-runtime.workspace = true
 retroflux-video.workspace = true
 retroflux-window.workspace = true
 
-[lints]
-workspace = true
+# Only the explicit --core trust decision may invoke the unsafe loader.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

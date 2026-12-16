@@ -1,2 +1,10 @@
-//! Raw libretro ABI boundary. Phase 1 adds bindings from a pinned public header.
-//! This crate must remain independent of the host and all platform services.
+//! Raw declarations for dynamically loaded libretro cores.
+//!
+//! Generated from the vendored public header by `mise run bindings:generate`.
+//! `mise run bindings:check` compares the declarations and native C layouts.
+//! The `Exports` table is Rust-side only; it is never passed across the ABI.
+
+#[allow(non_camel_case_types)]
+mod bindings;
+
+pub use bindings::*;

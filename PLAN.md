@@ -1,6 +1,6 @@
 # Retroflux implementation plan
 
-**Status: Phase 0 and the native [core SDK scaffold](CORE_SDK.md) complete.** The [README](README.md) summarizes current functionality; later milestones are planned.
+**Status: Phases 0, 0a ([native SDK](CORE_SDK.md)) and 1 (core inspection) complete.** The [README](README.md) summarizes current functionality; later milestones are planned.
 
 Retroflux is a clean-room Rust frontend for unmodified, dynamically loaded libretro cores. RetroArch is a black-box behavioral oracle, not an implementation or architecture reference. The first playable target is a software-rendered core on macOS ARM64. Keep the portable layers usable on Linux and Windows from day one.
 
@@ -15,7 +15,7 @@ Retroflux is a clean-room Rust frontend for unmodified, dynamically loaded libre
 
 ## 2. Clean-room policy
 
-Use the [public libretro documentation](https://docs.libretro.com/development/cores/developing-cores/) and the standalone public `include/libretro.h` from [libretro-common](https://github.com/libretro/libretro-common) as the interface contract. Before generating bindings in phase 1, record a commit permalink, file hash, license and generation procedure. Never generate against a moving branch. Preserve applicable notices.
+Use the [public libretro documentation](https://docs.libretro.com/development/cores/developing-cores/) and the standalone public `include/libretro.h` from [libretro-common](https://github.com/libretro/libretro-common) as the interface contract. Keep the commit permalink, file hash, license and generation procedure in the [provenance log](docs/clean-room.md). Never generate against a moving branch. Preserve applicable notices.
 
 Use a released RetroArch binary to observe externally visible behavior through our own diagnostic core. Record the binary version, platform, configuration, inputs, and observations. Do not read or port RetroArch implementation code, copy internal designs, or reverse-engineer implementation internals. Keep a provenance record for compatibility decisions.
 
@@ -90,7 +90,7 @@ The native Pulse test machine depends on the SDK alone.
 `retroflux-test-host` composes the SDK, runtime and headless services for tests.
 Neither the runtime nor platform services depend on the SDK.
 
-After phase 1 pins the shared ABI, keep these two directions separate:
+With the shared ABI pinned, keep these two directions separate:
 
 - `retroflux-libretro` will load existing compiled cores into the runtime.
 - `retroflux-libretro-export` will adapt SDK cores to standard C exports.
@@ -268,6 +268,7 @@ mise run bench
 mise run run
 mise run test-core
 mise run gambatte:fetch  # opt-in, macOS ARM64
+mise run gambatte:check  # verify and inspect the pinned build
 mise run oracle:capture
 mise run oracle:compare
 mise run compatibility

@@ -12,17 +12,30 @@ no native handles, C pointers, graphics types or external dependencies.
 | [audio](../crates/retroflux-audio/src/lib.rs) | Stereo capture in submission order |
 | [input](../crates/retroflux-input/src/lib.rs) | Replay one virtual controller snapshot per poll |
 | [window](../crates/retroflux-window/src/lib.rs) | Reserved for native windows and events |
-| [libretro](../crates/retroflux-libretro/src/lib.rs) | Reserved for safe session adaptation and callback routing |
-| [libretro-sys](../crates/retroflux-libretro-sys/src/lib.rs) | Reserved for raw ABI declarations |
+| [libretro](../crates/retroflux-libretro/src/lib.rs) | Dynamic loading, export validation and owned metadata |
+| [libretro-sys](../crates/retroflux-libretro-sys/src/lib.rs) | Pinned public header and generated ABI declarations |
 | [SDK](../crates/retroflux-sdk/src/lib.rs) | Safe core authoring API and native session adapter |
 | [Pulse](../cores/pulse/src/lib.rs) | Deterministic test machine depending only on the SDK |
 | [test host](../crates/retroflux-test-host/src/lib.rs) | Composition root for bounded SDK tests and examples |
 | [libretro-export](../crates/retroflux-libretro-export/src/lib.rs) | Reserved for exporting SDK cores through the C ABI |
 | [app](../apps/retroflux) | CLI and headless composition tests |
 
-Native cores and the planned libretro loader both implement the runtime's
-session contract through adapters. The [SDK guide](../CORE_SDK.md) explains how
+Native cores implement the runtime's session contract through the SDK.
+The libretro adapter currently supports inspection only. The [SDK guide](../CORE_SDK.md) explains how
 to use the native path without a window, dynamic library or emulator binary.
+
+## Core inspection
+
+The CLI treats an explicit `--core` path as permission to execute a trusted
+native library. This is not a sandbox. The [loader](../crates/retroflux-libretro/src/loader.rs)
+resolves all 25 exports, checks the API version and copies static system info
+without installing callbacks or invoking `retro_init`. Validation cannot prove
+that native signatures or pointers are sound.
+
+The handle stays on its opening thread. Once the OS loads a core, the loader
+retains the mapping until process exit, even if validation fails or the handle
+is dropped. Use a fresh process for the next core: native hooks may outlive
+the handle. Owned metadata can outlive the handle without borrowing core memory.
 
 ## One headless run
 
@@ -44,6 +57,6 @@ not real-time playback.
 - Only the libretro loader and exporter depend on the raw ABI. Translate to the
   shared contracts rather than expose header types to platform services.
 - Connect window events and display surfaces at the application boundary.
-- All packages inherit the workspace ban on unsafe code. Introducing FFI requires
-  an explicit, audited exception in the relevant package, not a workspace-wide
-  relaxation. See the [callback safety plan](../PLAN.md#callback-safety).
+- The workspace forbids unsafe code by default. The app and libretro adapter
+  deny it with local exceptions for explicit trusted loading (including the
+  fixture test) and the loader module. Keep new exceptions narrow and audited. See the [callback safety plan](../PLAN.md#callback-safety).

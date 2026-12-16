@@ -1,0 +1,2 @@
+# Preserve the pinned upstream header byte-for-byte, including its whitespace.
+crates/retroflux-libretro-sys/libretro.h -text -whitespace

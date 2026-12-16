@@ -10,6 +10,8 @@ publish = false
 [workspace.dependencies]
 bytemuck = "1"
 clap = "4.6"
+libloading = "=0.9.1"
+thiserror = "2"
 retroflux-sdk = { path = "crates/retroflux-sdk" }
 retroflux-test-host = { path = "crates/retroflux-test-host" }
 retroflux-core = { path = "crates/retroflux-core" }

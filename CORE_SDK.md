@@ -72,7 +72,7 @@ The first SDK supports fixed packed software frames and synchronous execution.
 Path-based loading, variable-sized buffers, optional save-state traits and
 exported cores are future work.
 
-After phase 1 pins the ABI, phase 2 will use the [export crate](crates/retroflux-libretro-export)
+With the ABI pinned, phase 2 will use the [export crate](crates/retroflux-libretro-export)
 to wrap Pulse as a standard libretro `cdylib`. The same `Emulator` implementation
 will run natively and through Retroflux's loader. Compare those outputs locally
 before testing the exported binary in RetroArch in phase 3. Advanced export

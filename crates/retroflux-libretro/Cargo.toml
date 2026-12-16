@@ -5,8 +5,15 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+libloading.workspace = true
+thiserror.workspace = true
 retroflux-core.workspace = true
 retroflux-libretro-sys.workspace = true
 
-[lints]
-workspace = true
+# Only the loader module may call native code.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

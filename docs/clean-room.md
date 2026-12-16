@@ -25,7 +25,22 @@ patterns in [libretro-rs at c7f414d](https://github.com/libretro-rs/libretro-rs/
 were reviewed for design ideas (traits, scoped contexts and typed pixels), not
 as an ABI specification or a source of frontend behavior.
 
-No vendored header, generated
-bindings, external core, or oracle baseline is included. Add the first ABI
-record here in phase 1. Track behavioral evidence using the
-[compatibility procedure](compatibility.md).
+### Libretro API 1
+
+- Source: [libretro-common, commit ae22debd425c33fe355ac2e51d9a140d7e8b3fa6](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h).
+  The [vendored header](../crates/retroflux-libretro-sys/libretro.h) is unchanged,
+  SHA-256 `469b0fbe2919ca9f5372b48a94ff8af51f70ee00c364798ec70670ecf6b7f9da`.
+  Its MIT license and copyright (C) 2010–2024 The RetroArch team are preserved
+  in the header. Retain that notice when redistributing the declarations.
+- Run `mise run bindings:generate` with libclang installed. The
+  [script](../tools/bindings.sh) verifies the hash, runs bindgen-cli 0.72.1 on
+  `retro_.*` functions, their referenced types and `RETRO_API_VERSION`, and
+  keeps the declarations and typed export table without bindgen's loader.
+  Ordinary builds use the [checked-in result](../crates/retroflux-libretro-sys/src/bindings.rs).
+- Run `mise run bindings:check` on the target host. It regenerates in a temporary
+  directory, checks for drift and uses a [C11 probe](../crates/retroflux-libretro-sys/layout.c)
+  to compare sizes, alignments and field offsets with Rust. Review any ABI update
+  alongside the header, hash, probe, loader and independent C fixture.
+
+No external core or oracle baseline is included. Track behavioral evidence
+using the [compatibility procedure](compatibility.md).
