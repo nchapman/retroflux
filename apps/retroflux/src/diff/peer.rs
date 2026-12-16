@@ -13,11 +13,18 @@ use retroflux_core::{Session, Step};
 use retroflux_libretro::{Directories, LibretroSession};
 
 use super::super::{finish, open, options};
-use super::{AppResult, Channel, Frame, capture::Capture, movie};
+use super::{
+    AppResult, Channel, Frame,
+    capture::{Capture, Snapshot},
+    movie,
+};
 
 const STEP: u8 = 1;
 const INSPECT: u8 = 2;
 const CLOSE: u8 = 3;
+// Reply header: status, unavailable mask. Instead of hashes, an invalid
+// block ends the run with a channel index and length-prefixed loader reason.
+const INVALID_MEMORY: u8 = 2;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) struct Peer {
@@ -33,6 +40,7 @@ const _: () = assert!(super::CHANNELS.len() <= u8::BITS as usize);
 
 pub(super) struct Summary {
     pub content: Option<[u8; 32]>,
+    pub invalid: Option<(usize, String)>,
     pub shutdown: bool,
     pub unavailable: u8,
     pub hashes: Vec<[u8; 32]>,
@@ -84,18 +92,32 @@ impl Peer {
         let mut content = (frame == 0).then_some([0; 32]);
         let mut status = [0; 2];
         let mut hashes = vec![[0; 32]; self.count];
+        let mut invalid = None;
         let mut read = || -> io::Result<()> {
             if let Some(digest) = &mut content {
                 self.socket.read_exact(digest)?;
             }
             self.socket.read_exact(&mut status)?;
+            if status[0] == INVALID_MEMORY {
+                let mut detail = [0; 2];
+                self.socket.read_exact(&mut detail)?;
+                let [index, len] = detail.map(usize::from);
+                if index >= self.count {
+                    return Err(io::Error::other("invalid memory channel index"));
+                }
+                let mut reason = vec![0; len];
+                self.socket.read_exact(&mut reason)?;
+                invalid = Some((index, String::from_utf8(reason).map_err(io::Error::other)?));
+                return Ok(());
+            }
             self.socket.read_exact(hashes.as_flattened_mut())
         };
         read().map_err(|e| format!("{} worker at frame {frame}: {e}", self.side))?;
         Ok(Summary {
             content,
-            shutdown: status[0] != 0,
+            shutdown: status[0] == 1,
             unavailable: status[1],
+            invalid,
             hashes,
         })
     }
@@ -171,12 +193,30 @@ fn serve(
     socket.write_all(&movie::content_id(session)?)?;
     let mut step = Step::Continue;
     loop {
-        let snapshot = capture.snapshot(session, channels)?;
-        let mut summary = vec![u8::from(step == Step::Shutdown), 0];
-        for (index, bytes) in snapshot.iter().enumerate() {
-            if matches!(channels[index], Channel::Memory(_)) && bytes.is_empty() {
-                summary[1] |= 1 << index;
+        let (snapshot, unavailable) = match capture.snapshot(session, channels)? {
+            Snapshot::Data { data, unavailable } => (data, unavailable),
+            Snapshot::InvalidMemory {
+                unavailable,
+                index,
+                reason,
+            } => {
+                socket.write_all(&[
+                    INVALID_MEMORY,
+                    unavailable,
+                    index as u8,
+                    u8::try_from(reason.len())?,
+                ])?;
+                socket.write_all(reason.as_bytes())?;
+                let mut request = [0; 3];
+                socket.read_exact(&mut request)?;
+                if request != [CLOSE, 0, 0] {
+                    return Err("expected close after invalid memory".into());
+                }
+                return Ok(());
             }
+        };
+        let mut summary = vec![u8::from(step == Step::Shutdown), unavailable];
+        for bytes in &snapshot {
             summary.extend(blake3::hash(bytes).as_bytes());
         }
         socket.write_all(&summary)?;

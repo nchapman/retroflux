@@ -159,6 +159,48 @@ pub(super) fn run(args: &ArgMatches) -> ExitCode {
     }
 }
 
+fn memory_error(
+    channels: &[Channel],
+    left: &peer::Summary,
+    right: &peer::Summary,
+    frame: u64,
+) -> Option<String> {
+    if left.unavailable | right.unavailable == 0
+        && left.invalid.is_none()
+        && right.invalid.is_none()
+    {
+        return None;
+    }
+    let mut errors = Vec::new();
+    for (index, channel) in channels.iter().enumerate() {
+        let bit = 1 << index;
+        let sides = match (left.unavailable & bit != 0, right.unavailable & bit != 0) {
+            (true, true) => "reference and candidate",
+            (true, false) => "reference",
+            (false, true) => "candidate",
+            (false, false) => continue,
+        };
+        errors.push(format!("{} unavailable on {sides}", channel.name()));
+    }
+    let describe = |side: &str, (index, reason): &(usize, String)| {
+        let name = channels[*index].name();
+        format!("invalid {name} memory on {side} at frame {frame}: {reason}")
+    };
+    match (&left.invalid, &right.invalid) {
+        (None, None) => return Some(format!("{} at frame {frame}", errors.join("; "))),
+        (Some(x), Some(y)) if x == y => errors.push(describe("reference and candidate", x)),
+        (reference, candidate) => {
+            if let Some(x) = reference {
+                errors.push(describe("reference", x));
+            }
+            if let Some(y) = candidate {
+                errors.push(describe("candidate", y));
+            }
+        }
+    }
+    Some(errors.join("; "))
+}
+
 fn compare(args: &ArgMatches) -> AppResult<bool> {
     let channels = args.get_one::<Vec<Channel>>("compare").unwrap();
     let mut replay = args
@@ -199,21 +241,10 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
             b.close()?;
             return Err(error.into());
         }
-        if left.unavailable | right.unavailable != 0 {
-            let mut errors = Vec::new();
-            for (index, channel) in channels.iter().enumerate() {
-                let bit = 1 << index;
-                let sides = match (left.unavailable & bit != 0, right.unavailable & bit != 0) {
-                    (true, true) => "reference and candidate",
-                    (true, false) => "reference",
-                    (false, true) => "candidate",
-                    (false, false) => continue,
-                };
-                errors.push(format!("{} unavailable on {sides}", channel.name()));
-            }
+        if let Some(error) = memory_error(channels, &left, &right, frame) {
             a.close()?;
             b.close()?;
-            return Err(format!("{} at frame {frame}", errors.join("; ")).into());
+            return Err(error.into());
         }
         if left.shutdown != right.shutdown {
             differences.push(format!("shutdown: {} vs {}", left.shutdown, right.shutdown));

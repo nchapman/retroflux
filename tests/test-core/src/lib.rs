@@ -315,7 +315,10 @@ extern "C" fn retro_get_system_av_info(out: *mut AvInfo) {
 extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
     // Cell permits frontend writes between calls without borrowing Core.
     with_core(|core| match id {
-        RETRO_MEMORY_SYSTEM_RAM if core.scenario == "diff" => {
+        RETRO_MEMORY_SYSTEM_RAM if core.scenario == "diff-null" && core.frame == 2 => {
+            ptr::null_mut()
+        }
+        RETRO_MEMORY_SYSTEM_RAM if matches!(core.scenario.as_str(), "diff" | "diff-null") => {
             SAVE_RAM.with(|ram| ram.as_ptr().cast_mut().cast())
         }
         RETRO_MEMORY_VIDEO_RAM if core.scenario == "diff" => VIDEO_RAM.as_ptr().cast_mut().cast(),
@@ -332,7 +335,9 @@ extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
 #[unsafe(no_mangle)]
 extern "C" fn retro_get_memory_size(id: u32) -> usize {
     with_core(|core| match id {
-        RETRO_MEMORY_SYSTEM_RAM if core.scenario == "diff" => SAVE_RAM.with(Vec::len),
+        RETRO_MEMORY_SYSTEM_RAM if matches!(core.scenario.as_str(), "diff" | "diff-null") => {
+            SAVE_RAM.with(Vec::len)
+        }
         RETRO_MEMORY_VIDEO_RAM if core.scenario == "diff" => VIDEO_RAM.len(),
         RETRO_MEMORY_SAVE_RAM if core.has_ram() => {
             if core.scenario == "save-resize" && core.frame > 0 {

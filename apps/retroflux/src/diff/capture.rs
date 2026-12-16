@@ -1,7 +1,7 @@
 use retroflux_core::{
     AudioSink, AvInfo, AvSink, Control, Device, Host, InputSource, Joypad, StereoSample,
 };
-use retroflux_libretro::LibretroSession;
+use retroflux_libretro::{CoreError, LibretroSession};
 use retroflux_video::SoftwareVideo;
 
 use super::{AppResult, Channel, Frame};
@@ -62,6 +62,18 @@ impl AvSink for Mode {
     }
 }
 
+pub(super) enum Snapshot<'a> {
+    Data {
+        unavailable: u8,
+        data: Vec<std::borrow::Cow<'a, [u8]>>,
+    },
+    InvalidMemory {
+        unavailable: u8,
+        index: usize,
+        reason: &'static str,
+    },
+}
+
 #[derive(Default)]
 pub(super) struct Capture {
     input: Pad,
@@ -106,14 +118,28 @@ impl Capture {
         &'a mut self,
         session: &mut LibretroSession,
         channels: &[Channel],
-    ) -> AppResult<Vec<std::borrow::Cow<'a, [u8]>>> {
+    ) -> AppResult<Snapshot<'a>> {
         use std::borrow::Cow;
         let mut data = Vec::new();
-        for &channel in channels {
+        let mut unavailable = 0;
+        for (index, &channel) in channels.iter().enumerate() {
             if let Channel::Memory(region) = channel {
-                let bytes = session.read_memory(&mut self.host(), region)?;
-                // Empty means unavailable. Keep it in the reply so the parent
-                // can report both sides without mistaking a missing region for EOF.
+                let bytes = match session.read_memory(&mut self.host(), region) {
+                    Ok(bytes) => bytes,
+                    // The loader poisons the session on a bad block. Stop
+                    // reading now, but let the coordinator report both sides.
+                    Err(CoreError::Memory(_, reason)) => {
+                        return Ok(Snapshot::InvalidMemory {
+                            unavailable,
+                            index,
+                            reason,
+                        });
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                if bytes.is_empty() {
+                    unavailable |= 1 << index;
+                }
                 data.push(Cow::Owned(bytes));
             } else {
                 data.push(Cow::Borrowed(&[][..]));
@@ -146,7 +172,7 @@ impl Capture {
                 _ => continue,
             };
         }
-        Ok(data)
+        Ok(Snapshot::Data { unavailable, data })
     }
 }
 

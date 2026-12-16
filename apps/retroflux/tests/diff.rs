@@ -193,6 +193,80 @@ fn all_missing_regions_take_precedence_over_a_difference() {
 }
 
 #[test]
+fn malformed_memory_is_not_unavailable_or_a_transport_failure() {
+    let dir = support::TestDir::new("invalid-memory");
+    let content = dir.0.join("start.pulse");
+    fs::write(&content, [0]).unwrap();
+    for (reference, candidate, scenario, sides, reason) in [
+        (
+            pulse(),
+            diagnostic(),
+            "save-null",
+            "candidate",
+            "nonempty region has a null pointer",
+        ),
+        (
+            diagnostic(),
+            pulse(),
+            "save-oversized",
+            "reference",
+            "region exceeds 16 MiB",
+        ),
+        (
+            diagnostic(),
+            diagnostic(),
+            "save-null",
+            "reference and candidate",
+            "nonempty region has a null pointer",
+        ),
+    ] {
+        let out = check(
+            diff(reference, candidate)
+                .env("RETROFLUX_SCENARIO", scenario)
+                .arg(&content)
+                .args(["--compare", "av,save"]),
+            2,
+        );
+        assert_eq!(
+            out.trim(),
+            format!("error: invalid save memory on {sides} at frame 0: {reason}")
+        );
+    }
+}
+
+#[test]
+fn a_broken_system_view_reports_the_step_where_it_became_invalid() {
+    let out = check(
+        diff(diagnostic(), diagnostic())
+            .env("RETROFLUX_SCENARIO", "diff-null")
+            .args(["--compare", "system"]),
+        2,
+    );
+    assert_eq!(
+        out.trim(),
+        "error: invalid system memory on reference and candidate at frame 2: nonempty region has a null pointer"
+    );
+}
+
+#[test]
+fn missing_and_malformed_memory_remain_distinct_in_the_same_reply() {
+    let dir = support::TestDir::new("mixed-memory");
+    let content = dir.0.join("start.pulse");
+    fs::write(&content, [0]).unwrap();
+    let out = check(
+        diff(diagnostic(), pulse())
+            .env("RETROFLUX_SCENARIO", "save-null")
+            .arg(content)
+            .args(["--compare", "vram,save"]),
+        2,
+    );
+    assert_eq!(
+        out.trim(),
+        "error: vram unavailable on reference and candidate; invalid save memory on reference at frame 0: nonempty region has a null pointer"
+    );
+}
+
+#[test]
 fn worker_failures_are_not_comparison_results() {
     let out = check(
         diff(pulse(), pulse())

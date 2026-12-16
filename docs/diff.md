@@ -77,6 +77,10 @@ starting a few steps before N to look for an earlier cause.
   worker failure or other error. Do not interpret an error as a core mismatch.
   For example, `vram unavailable on reference and candidate at frame 0`
   means neither core exposed video RAM at load. The run stops there.
+  A nonzero size with a null pointer or a block over 16 MiB is **invalid**,
+  not unavailable. The error names the channel, side, frame and reason.
+  A worker stops reading after its first invalid block. For an SDK export,
+  check that reset and state restore preserve the length reported at load.
 - The parent compares BLAKE3 digests at each boundary, requesting the actual
   observations only for differing channels on the first divergent step. It
   compares shutdown independently of channel selection. Pixel coordinates,
@@ -115,11 +119,12 @@ Implement `Emulator::system_ram(&self) -> &[u8]` for work RAM and/or
 `Emulator::video_ram(&self) -> &[u8]` for video RAM. Both default to empty
 (unsupported). Return a side-effect-free view of the actual bytes, not a CPU
 bus read or a rendered image. Document the order, including banks and mirrors,
-and match the reference layout. Keep each length and layout fixed for a load;
+and match the reference layout (e.g. [Gambatte WRAM](gambatte.md#gambatte-memory-layout)).
+Keep each length and layout fixed for a load;
 the backing allocation may move. See the [counter example](../crates/retroflux-libretro-export/examples/ram_views.rs).
 
 `NativeSession` borrows these slices directly. The exporter records their
-sizes at load (up to 16 MiB each). Only `retro_get_memory_data` copies a
+sizes at load (a view over 16 MiB fails the load). Only `retro_get_memory_data` copies a
 requested region into exporter-owned storage. Query size then data anew at
 each boundary, including after reset or state restore. Consume the bytes
 before the next core call. Writes to the copy never reach the machine.
