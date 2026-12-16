@@ -81,6 +81,11 @@ and bus traces](traces.md) can narrow a difference to a CPU fetch or memory
 access using instrumented builds; ordinary libretro cores do not provide
 those records.
 
+If a port deliberately differs from upstream, [document the trade-off](design.md#decide-what-fidelity-is-worth).
+For example, two filters can produce different samples without an audible
+difference. Keep the exact comparison for regressions between builds using
+the same filter.
+
 `mise exec -- cargo test --locked -p retroflux --test diff` exercises controlled
 mismatches and failure handling. `mise run compatibility` additionally compares
 two pinned Gambatte instances on the generated MBC3 cartridge, excluding RTC

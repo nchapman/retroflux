@@ -1,14 +1,19 @@
 # Retroflux
 
-Retroflux is a clean-room Rust frontend for unmodified libretro cores. The frontend
-and each platform service are independent crates. RetroArch serves as an
+Retroflux is a clean-room Rust frontend for unmodified libretro cores and a
+[Rust SDK](CORE_SDK.md) for writing native emulators. Our [design goal](docs/design.md)
+is smooth, faithful play without a tuning guide, from desktops to low-end ARM
+handhelds. For our own emulators, we aim to ship one well-tested implementation
+rather than a choice of speed and accuracy modes.
+
+**Bring your own emulator.** [Run a trusted software-rendered libretro core](#run-a-core)
+in a window or headlessly. Windowed runs play audio and accept keyboard and
+gamepad input. You can also export an SDK core as a standard libretro library.
+[Pulse](cores/pulse) demonstrates both execution paths without a ROM.
+
+RetroArch serves as an
 [opt-in black-box compatibility reference](docs/compatibility.md#phase-3-retroarch-oracle),
 not a runtime dependency.
-
-Run a trusted software-rendered libretro core in a window or headlessly, or
-write a core with the [Rust SDK](CORE_SDK.md) and export it as a standard dynamic
-library. [Pulse](cores/pulse) demonstrates both execution paths without a ROM.
-Windowed runs play audio and accept keyboard and gamepad input.
 
 ## Build and test
 
@@ -80,7 +85,8 @@ old state without updating the game's battery save.
 
 ## Core options
 
-List the core's keys, current selections, defaults and valid values without
+The loaded core defines these options and their defaults. You can leave them
+alone or list its keys, current selections, defaults and valid values without
 opening a window or stepping the game:
 
 ```sh

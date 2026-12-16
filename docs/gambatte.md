@@ -11,6 +11,15 @@ Before adopting emulator code, establish the upstream revision, license and
 attribution requirements. Follow the [clean-room policy](clean-room.md) for
 frontend work. Don't commit game images, firmware, binaries or raw captures.
 
+## What to match
+
+Expect the same behavior from the native and exported paths of the Rust core.
+Use [recorded gameplay](movies.md) to compare the port with upstream Gambatte
+and investigate differences. A port needn't reproduce every upstream option
+or internal algorithm. Follow the [design principles](design.md): choose one
+implementation that preserves game behavior and runs well on modest hardware,
+and document deliberate differences.
+
 ## Useful starting points
 
 - [Pulse](../cores/pulse) and its [wrapper](../cores/pulse-libretro) demonstrate

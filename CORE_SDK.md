@@ -118,7 +118,10 @@ in an emulator.
   applying option defaults, before frontend overrides, and remain fixed for
   that load. Restoring a snapshot doesn't roll back SDK-managed RAM or RTC.
   The SDK stores clock bytes but doesn't interpret or advance them.
-- **Options.** Declare static `CoreOption` entries in `OPTIONS` and handle
+- **Options.** The SDK supports configurable cores. For Retroflux's own
+  emulators, [reserve settings for player needs](docs/design.md#make-the-engineering-decisions);
+  don't expose competing audio algorithms or accuracy levels.
+  Declare static `CoreOption` entries in `OPTIONS` and handle
   `set_option`. Defaults are applied after load, before stepping. Supply a
   unique nonempty key, a description without `;`, distinct nonempty values
   without `|`, and a default from that list. Use NUL-free strings. Hosts can

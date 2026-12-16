@@ -6,7 +6,10 @@ Retroflux is a clean-room Rust frontend for unmodified, dynamically loaded libre
 
 ## 1. Design principles
 
-- **Compatibility first.** Existing cores should not need recompilation, patches, or Rust adapters. Document the capabilities and host ABI each supported core requires.
+Follow the [product design principles](docs/design.md) when deciding what to build and which trade-offs to accept.
+
+- **One recommended experience.** For our own emulators, ship one well-tested implementation rather than accuracy presets. Check sustained play on representative low-end ARM handhelds as well as desktops.
+- **Bring your own core.** Existing libretro cores should not need recompilation, patches, or Rust adapters. Respect core-defined options and document the capabilities and host ABI each supported core requires.
 - **Separate responsibilities.** Replacing the display, audio device, or controller implementation must not require changing libretro dispatch. No platform crate needs to understand libretro.
 - **Headless first.** Test core execution without a window, GPU, audio device, physical controller, or commercial game content.
 - **Safe Rust by default.** Deny unsafe code outside explicitly audited boundaries. Keep C pointers, callback routing, and dynamic library ownership out of the runtime and backends.

@@ -283,6 +283,12 @@ run. Hardware-rendered cores remain unsupported.
 
 ## Audio and clock drift
 
+The core models the sound hardware and produces samples at its declared rate.
+The frontend handles device-rate conversion, buffering and output. Following
+[our design principles](design.md#make-the-engineering-decisions), we choose
+one frontend resampler. A [core option](#core-options) that selects a resampler
+inside a libretro core doesn't change the frontend converter.
+
 The [windowed host](../apps/retroflux/src/sound.rs) applies accepted sample-rate
 changes in callback order, including between writes within one step. Single and
 batch writes fill the same preallocated ~3 ms stereo block. On the emulation
