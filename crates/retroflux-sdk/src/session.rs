@@ -137,7 +137,10 @@ impl<E: Emulator> NativeSession<E> {
     /// Reset the machine, retaining loaded content. A terminated session must be reloaded.
     pub fn reset(&mut self) -> Result<(), CoreError> {
         self.require_active()?;
-        self.emulator.reset();
+        self.with_fixed_av(|emulator| {
+            emulator.reset();
+            Ok(())
+        })?;
         self.state = State::NeedsConfiguration;
         Ok(())
     }

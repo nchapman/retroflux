@@ -69,6 +69,7 @@ impl Emulator for Machine {
         Ok(Self::default())
     }
     fn reset(&mut self) {
+        self.changed_mode = self.count == 253;
         self.count = 0;
     }
     fn av_info(&self) -> AvInfo {
@@ -152,6 +153,30 @@ fn snapshots_leave_stable_battery_and_live_options_alone() {
     let mut bytes = [0];
     session.serialize(&mut bytes).unwrap();
     assert_eq!(bytes, [4]);
+}
+
+#[test]
+fn reset_reconfigures_on_the_next_step_but_av_drift_ends_the_session() {
+    let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
+    let configurations = with_host(|host| {
+        session.step(host).unwrap();
+        session.reset().unwrap();
+        assert_eq!(session.capture_state(host).unwrap(), [0]);
+        session.step(host).unwrap();
+        session.step(host).unwrap();
+        assert_eq!(session.capture_state(host).unwrap(), [4]);
+    });
+    assert_eq!(configurations, 2);
+
+    session.unserialize(&[253]).unwrap();
+    assert!(session.reset().is_err());
+    assert!(session.reset().is_err());
+    let configurations = with_host(|host| {
+        assert!(session.step(host).is_err());
+        assert!(session.capture_state(host).is_err());
+        assert!(session.read_save_ram(host, &mut [0; 2]).is_err());
+    });
+    assert_eq!(configurations, 0);
 }
 
 #[test]

@@ -117,7 +117,13 @@ impl Callbacks {
             if supported && !query.value.is_null() {
                 // SAFETY: frontend guarantees a readable C string until the next query.
                 let value = unsafe { CStr::from_ptr(query.value) };
-                session.set_option(option.key, value.to_str()?)?;
+                let selection = option
+                    .values
+                    .iter()
+                    .copied()
+                    .find(|choice| choice.as_bytes() == value.to_bytes())
+                    .unwrap_or(option.default);
+                session.set_option(option.key, selection)?;
             }
         }
         Ok(())

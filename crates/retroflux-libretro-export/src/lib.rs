@@ -1,5 +1,10 @@
 //! Export a synchronous SDK emulator as a software libretro core.
 //!
+//! At load and on option updates, a `GET_VARIABLE` value outside the declared
+//! choices (including invalid UTF-8) selects the declared default. An unsupported
+//! query or null result leaves the current selection unchanged. Errors from the
+//! emulator's option hook still fail the load or stop the running session.
+//!
 //! # Safety contract for the frontend
 //! Follow the pinned libretro ABI. Make stateful calls serially on one thread
 //! from callback registration through deinit, without reentry. Callbacks must

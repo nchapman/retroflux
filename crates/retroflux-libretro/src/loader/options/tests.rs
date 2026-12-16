@@ -167,6 +167,38 @@ const V1_END: retro_core_option_definition = retro_core_option_definition {
 };
 
 #[test]
+fn v1_empty_values_end_registration_even_with_a_non_null_key() {
+    let mut env = environment(&[]);
+    let mut valid = retro_core_option_definition {
+        key: KEY.as_ptr(),
+        desc: c"Mode".as_ptr(),
+        default_value: c"fast".as_ptr(),
+        ..V1_END
+    };
+    valid.values[0].value = valid.default_value;
+    let mut definitions = [
+        valid,
+        retro_core_option_definition {
+            key: c"end".as_ptr(),
+            values: V1_END.values,
+            ..valid
+        },
+        retro_core_option_definition {
+            key: c"canary".as_ptr(),
+            ..valid
+        },
+        V1_END,
+    ];
+    assert!(request!(
+        env,
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS,
+        definitions
+    ));
+    assert!(!query(&mut env, KEY).is_null());
+    assert!(query(&mut env, c"canary").is_null());
+}
+
+#[test]
 fn v1_full_array_stale_preference_and_invalid_defaults_in_both_interfaces() {
     let mut env = environment(&[("mode", "retired")]);
     let choices: Vec<_> = (0..RETRO_NUM_CORE_OPTION_VALUES_MAX)

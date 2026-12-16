@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::ffi::{CStr, c_void};
 use std::ptr;
+use std::sync::Mutex;
 
 use retroflux_libretro_export::{export_core, sys};
 use retroflux_sdk::{
@@ -55,6 +56,9 @@ impl Emulator for Counter {
     }
 
     fn set_option(&mut self, _: &str, value: &str) -> Result<(), CoreError> {
+        if REJECT_OPTION.get() {
+            return Err("probe option failure".into());
+        }
         self.increment = value.parse()?;
         Ok(())
     }
@@ -100,9 +104,13 @@ unsafe extern "C" {
     fn retro_deinit();
 }
 
+static SERIAL: Mutex<()> = Mutex::new(());
+
 thread_local! {
     static TABLE: Cell<*const sys::retro_variable> = const { Cell::new(ptr::null()) };
-    static CHOICE: Cell<&'static CStr> = const { Cell::new(c"2") };
+    static CHOICE: Cell<Option<&'static CStr>> = const { Cell::new(Some(c"2")) };
+    static SUPPORTED: Cell<bool> = const { Cell::new(true) };
+    static REJECT_OPTION: Cell<bool> = const { Cell::new(false) };
     static UPDATED: Cell<bool> = const { Cell::new(false) };
     static SHUTDOWN: Cell<bool> = const { Cell::new(false) };
 }
@@ -116,7 +124,8 @@ unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
             sys::RETRO_ENVIRONMENT_GET_VARIABLE => {
                 let query = &mut *data.cast::<sys::retro_variable>();
                 if CStr::from_ptr(query.key) == c"counter_step" {
-                    query.value = CHOICE.get().as_ptr();
+                    query.value = CHOICE.get().map_or(ptr::null(), CStr::as_ptr);
+                    return SUPPORTED.get();
                 }
             }
             sys::RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE => {
@@ -133,6 +142,7 @@ extern "C" fn poll() {}
 
 #[test]
 fn options_battery_and_states_follow_the_loaded_session() {
+    let _guard = SERIAL.lock().unwrap();
     const RAM: u32 = sys::RETRO_MEMORY_SAVE_RAM;
     // Offset the state buffer by one byte to exercise unaligned access.
     let mut storage = [0xaaaa_u16; 2];
@@ -169,7 +179,7 @@ fn options_battery_and_states_follow_the_loaded_session() {
         }
         assert!(retro_serialize(bytes.cast(), 2));
         assert_eq!(bytes.sub(1).cast::<[u8; 4]>().read(), [0xaa, 2, 0, 0xaa]);
-        CHOICE.set(c"3");
+        CHOICE.set(Some(c"3"));
         retro_run();
         assert_eq!(*ram.add(1), 14); // No update signalled yet.
         UPDATED.set(true);
@@ -204,6 +214,82 @@ fn options_battery_and_states_follow_the_loaded_session() {
         assert!(SHUTDOWN.get());
         assert!(retro_get_memory_data(RAM).is_null());
         assert_eq!(retro_serialize_size(), 0);
+        retro_unload_game();
+        retro_deinit();
+    }
+}
+
+#[test]
+fn stale_startup_choices_use_the_declared_default() {
+    let _guard = SERIAL.lock().unwrap();
+    // SAFETY: sole owner, static callbacks, RAM inspected only while loaded.
+    unsafe {
+        retro_set_environment(Some(environment));
+        retro_set_input_poll(Some(poll));
+        retro_init();
+        for stale in [c"removed", c"\xff"] {
+            CHOICE.set(Some(stale));
+            assert!(retro_load_game(ptr::null()));
+            retro_run();
+            let ram = retro_get_memory_data(sys::RETRO_MEMORY_SAVE_RAM).cast::<u8>();
+            assert!(!ram.is_null());
+            assert_eq!(*ram.add(1), 1);
+            assert!(!SHUTDOWN.get());
+            retro_unload_game();
+        }
+        retro_deinit();
+    }
+}
+
+#[test]
+fn stale_live_choices_restore_the_default_and_allow_later_updates() {
+    let _guard = SERIAL.lock().unwrap();
+    // SAFETY: sole owner, static callbacks, RAM inspected only while loaded.
+    unsafe {
+        retro_set_environment(Some(environment));
+        retro_set_input_poll(Some(poll));
+        retro_init();
+        for stale in [c"removed", c"\xff"] {
+            CHOICE.set(Some(c"2"));
+            assert!(retro_load_game(ptr::null()));
+            for (choice, expected) in [(stale, 1), (c"3", 4)] {
+                CHOICE.set(Some(choice));
+                UPDATED.set(true);
+                retro_run();
+                assert!(!SHUTDOWN.get());
+                let ram = retro_get_memory_data(sys::RETRO_MEMORY_SAVE_RAM).cast::<u8>();
+                assert!(!ram.is_null());
+                assert_eq!(*ram.add(1), expected);
+            }
+            retro_unload_game();
+        }
+        retro_deinit();
+    }
+}
+
+#[test]
+fn missing_queries_keep_the_selection_but_hook_errors_stop_the_session() {
+    let _guard = SERIAL.lock().unwrap();
+    // SAFETY: sole owner, static callbacks, RAM inspected only while loaded.
+    unsafe {
+        retro_set_environment(Some(environment));
+        retro_set_input_poll(Some(poll));
+        retro_init();
+        assert!(retro_load_game(ptr::null()));
+        for (supported, choice, expected) in [(false, Some(c"3"), 2), (true, None, 4)] {
+            SUPPORTED.set(supported);
+            CHOICE.set(choice);
+            UPDATED.set(true);
+            retro_run();
+            let ram = retro_get_memory_data(sys::RETRO_MEMORY_SAVE_RAM).cast::<u8>();
+            assert!(!ram.is_null());
+            assert_eq!(*ram.add(1), expected);
+        }
+        REJECT_OPTION.set(true);
+        CHOICE.set(Some(c"removed"));
+        UPDATED.set(true);
+        retro_run();
+        assert!(SHUTDOWN.get());
         retro_unload_game();
         retro_deinit();
     }

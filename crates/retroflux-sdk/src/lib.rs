@@ -41,6 +41,8 @@ pub trait Emulator: Sized {
     fn load(content: Content<'_>) -> Result<Self, CoreError>;
     fn av_info(&self) -> AvInfo;
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError>;
+
+    /// Reset machine state without changing the loaded AV mode.
     fn reset(&mut self);
 
     /// Write exactly `STATE_BYTES` bytes of machine state.

@@ -276,10 +276,17 @@ impl Definitions {
         }
         let mut next = Self::default();
         for i in 0..MAX_ITEMS {
-            // SAFETY: V1 supplies a terminated array; only read through the key sentinel.
+            // SAFETY: V1 supplies a terminated array. Check the key first so a
+            // null key never requires reading any other field.
             unsafe {
                 let d = items.add(i);
                 if (*d).key.is_null() {
+                    return Some(next);
+                }
+                // Also accept “values are all zero” as an empty choice list.
+                // No valid option has zero choices. As in modern(), stop at
+                // the first null value without inspecting its label or the tail.
+                if (*d).values[0].value.is_null() {
                     return Some(next);
                 }
                 if let Some(entry) = CoreOption::modern(

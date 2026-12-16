@@ -53,7 +53,8 @@ fn reverse_inverts_the_tone() {
 ## Lifecycle and boundaries
 
 `NativeSession<E>` implements the runtime's `Session`. It configures the host
-before the first frame and again after reset. A zero-frame budget does neither.
+before the first frame and again after reset. Reset must preserve the AV mode;
+a change ends the session immediately. A zero-frame budget does not configure the host.
 Use the same host services for the lifetime of the session. Each frame polls
 input once before calling the core. `FrameContext` borrows those services only
 for that call. The SDK treats rejected configuration, short audio writes
@@ -85,7 +86,9 @@ in an emulator.
   unique nonempty key, a description without `;`, distinct nonempty values
   without `|`, and a default from that list. Use NUL-free strings. Hosts can
   change a selection between steps. The exporter uses legacy `SET_VARIABLES`
-  for compatibility and polls for updates.
+  for compatibility and polls for updates. If a frontend returns a stale or
+  non-UTF-8 choice, the exporter uses the declared default. A missing response
+  leaves the selection alone. Direct native requests still reject invalid values.
 
 [Pulse](cores/pulse/src/lib.rs) saves the next column in a one-byte snapshot.
 Its separate battery byte counts frames modulo 256. Its `pulse_stride` option
