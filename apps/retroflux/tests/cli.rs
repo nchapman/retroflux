@@ -37,10 +37,33 @@ fn unknown_options_are_errors() {
 }
 
 #[test]
-fn run_requires_an_explicit_core_headless_mode_and_frame_budget() {
+fn run_requires_a_core_and_headless_requires_a_budget_without_window_flags() {
     for (args, expected) in [
         (&["run", "--headless", "--frames", "1"][..], "--core"),
-        (&["run", "--core", "missing", "--frames", "1"], "--headless"),
+        (
+            &[
+                "run",
+                "--core",
+                "missing",
+                "--headless",
+                "--frames",
+                "1",
+                "--fullscreen",
+            ],
+            "--fullscreen",
+        ),
+        (
+            &[
+                "run",
+                "--core",
+                "missing",
+                "--headless",
+                "--frames",
+                "1",
+                "--integer-scale",
+            ],
+            "--integer-scale",
+        ),
         (&["run", "--core", "missing", "--headless"], "--frames"),
         (
             &["run", "--core", "missing", "--headless", "--frames", "many"],
@@ -53,6 +76,24 @@ fn run_requires_an_explicit_core_headless_mode_and_frame_budget() {
             String::from_utf8_lossy(&output.stderr).contains(expected),
             "{output:?}"
         );
+    }
+}
+
+#[test]
+fn windowed_playback_accepts_optional_budget_and_display_options() {
+    for args in [
+        &[][..],
+        &["--frames", "3"],
+        &["--fullscreen", "--integer-scale"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
+            .args(["run", "--core", "missing"])
+            .args(args)
+            .output()
+            .unwrap();
+        // Parsing should reach the loader without requiring a real display.
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("missing"));
     }
 }
 

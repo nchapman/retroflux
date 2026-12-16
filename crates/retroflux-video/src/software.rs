@@ -1,0 +1,388 @@
+use retroflux_core::{Geometry, PixelFormat, VideoFrame, VideoSink};
+
+const MAX_RGBA_BYTES: usize = 256 * 1024 * 1024;
+
+/// Width, height and tightly packed RGBA8 pixels.
+pub type Upload<'a> = (u32, u32, &'a [u8]);
+
+/// Converts borrowed software frames immediately, retaining only the latest upload.
+#[derive(Default)]
+pub struct SoftwareVideo {
+    rgba: Vec<u8>,
+    pending: Option<(u32, u32)>,
+    presentations: usize,
+    error: Option<&'static str>,
+}
+
+impl SoftwareVideo {
+    /// Surface callback failures after a step even when no redraw is possible.
+    pub fn check(&self) -> Result<(), &'static str> {
+        self.error.map_or(Ok(()), Err)
+    }
+
+    /// Returns fresh pixels once, in tightly packed RGBA8 order. Conversion errors persist.
+    pub fn take_upload(&mut self) -> Result<Option<Upload<'_>>, &'static str> {
+        self.check()?;
+        Ok(self
+            .pending
+            .take()
+            .map(|(w, h)| (w, h, self.rgba.as_slice())))
+    }
+
+    pub fn presentations(&self) -> usize {
+        self.presentations
+    }
+
+    fn convert(&mut self, frame: VideoFrame<'_>) -> Result<(), &'static str> {
+        let (width, height) = (frame.width as usize, frame.height as usize);
+        if width == 0 || height == 0 {
+            return Err("empty video frame");
+        }
+        let size = width
+            .checked_mul(height)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .filter(|&bytes| bytes <= MAX_RGBA_BYTES)
+            .ok_or("converted video frame exceeds 256 MiB")?;
+        let row = width
+            * match frame.format {
+                PixelFormat::Xrgb1555 | PixelFormat::Rgb565 => 2,
+                PixelFormat::Xrgb8888 => 4,
+            };
+        // The last row need not have trailing padding.
+        let required = frame
+            .pitch
+            .checked_mul(height - 1)
+            .and_then(|offset| offset.checked_add(row))
+            .ok_or("video frame pitch overflow")?;
+        if frame.pitch < row || frame.data.len() < required {
+            return Err("invalid video frame pitch or length");
+        }
+
+        self.rgba
+            .try_reserve_exact(size.saturating_sub(self.rgba.len()))
+            .map_err(|_| "cannot allocate converted video frame")?;
+        self.rgba.resize(size, 0);
+        for (src, dst) in frame
+            .data
+            .chunks(frame.pitch)
+            .zip(self.rgba.chunks_exact_mut(width * 4))
+        {
+            let src = &src[..row];
+            let dst = dst.as_chunks_mut::<4>().0;
+            match frame.format {
+                PixelFormat::Xrgb8888 => {
+                    for (&bytes, pixel) in src.as_chunks::<4>().0.iter().zip(dst) {
+                        let [_, r, g, b] = u32::from_ne_bytes(bytes).to_be_bytes();
+                        *pixel = [r, g, b, 255];
+                    }
+                }
+                PixelFormat::Xrgb1555 | PixelFormat::Rgb565 => {
+                    for (&bytes, pixel) in src.as_chunks::<2>().0.iter().zip(dst) {
+                        let value = u16::from_ne_bytes(bytes);
+                        let (r, g) = if frame.format == PixelFormat::Rgb565 {
+                            let green = ((value >> 5) & 63) as u8;
+                            (expand5(value >> 11), (green << 2) | (green >> 4))
+                        } else {
+                            (expand5(value >> 10), expand5(value >> 5))
+                        };
+                        *pixel = [r, g, expand5(value), 255];
+                    }
+                }
+            }
+        }
+        self.pending = Some((frame.width, frame.height));
+        Ok(())
+    }
+}
+
+fn expand5(value: u16) -> u8 {
+    let channel = (value & 31) as u8;
+    (channel << 3) | (channel >> 2)
+}
+
+impl VideoSink for SoftwareVideo {
+    fn submit_frame(&mut self, frame: VideoFrame<'_>) {
+        self.presentations += 1;
+        if self.error.is_none() {
+            self.error = self.convert(frame).err();
+        }
+    }
+
+    fn supports_repeat(&self) -> bool {
+        true
+    }
+
+    fn repeat_frame(&mut self) -> bool {
+        if self.rgba.is_empty() || self.error.is_some() {
+            return false;
+        }
+        self.presentations += 1;
+        true
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scale {
+    Fit,
+    Integer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Viewport {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Viewport {
+    /// Center the display aspect in the surface. Integer scaling preserves whole source rows.
+    pub fn fit(
+        surface: (u32, u32),
+        frame: (u32, u32),
+        geometry: Geometry,
+        scale: Scale,
+    ) -> Option<Self> {
+        let (sw, sh) = surface;
+        if [sw, sh, frame.0, frame.1, geometry.width, geometry.height].contains(&0) {
+            return None;
+        }
+        let aspect = geometry
+            .aspect_ratio
+            .map(f64::from)
+            .unwrap_or_else(|| f64::from(geometry.width) / f64::from(geometry.height));
+        if !aspect.is_finite() || aspect <= 0.0 {
+            return None;
+        }
+        let width_at = |height| (f64::from(height) * aspect).round().max(1.0);
+        let mut multiple = 0;
+        if scale == Scale::Integer {
+            // Test rounded widths, including those that fit by less than half a pixel.
+            let mut upper = sh / frame.1;
+            while multiple < upper {
+                let mid = multiple + (upper - multiple).div_ceil(2);
+                if width_at(mid * frame.1) <= f64::from(sw) {
+                    multiple = mid;
+                } else {
+                    upper = mid - 1;
+                }
+            }
+        }
+        let (width, height) = if multiple > 0 {
+            let height = multiple * frame.1;
+            (width_at(height) as u32, height)
+        } else if f64::from(sh) * aspect > f64::from(sw) {
+            (sw, (f64::from(sw) / aspect).round().max(1.0) as u32)
+        } else {
+            (width_at(sh) as u32, sh)
+        };
+        Some(Self {
+            x: (sw - width) / 2,
+            y: (sh - height) / 2,
+            width,
+            height,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: Geometry = Geometry {
+        width: 320,
+        height: 240,
+        aspect_ratio: None,
+    };
+
+    #[test]
+    fn native_pixels_ignore_unused_bits_and_expand_channels() {
+        let mut video = SoftwareVideo::default();
+        for (format, bytes, expected) in [
+            (
+                PixelFormat::Xrgb1555,
+                0xfc10_u16.to_ne_bytes().to_vec(),
+                [255, 0, 132, 255],
+            ),
+            (
+                PixelFormat::Rgb565,
+                0x841f_u16.to_ne_bytes().to_vec(),
+                [132, 130, 255, 255],
+            ),
+            (
+                PixelFormat::Xrgb8888,
+                0x01123456_u32.to_ne_bytes().to_vec(),
+                [18, 52, 86, 255],
+            ),
+        ] {
+            video.submit_frame(VideoFrame {
+                data: &bytes,
+                width: 1,
+                height: 1,
+                pitch: bytes.len(),
+                format,
+            });
+            assert_eq!(video.take_upload(), Ok(Some((1, 1, expected.as_slice()))));
+        }
+    }
+
+    #[test]
+    fn repeats_preserve_pending_pixels_without_creating_another_upload() {
+        let mut video = SoftwareVideo::default();
+        assert!(video.supports_repeat());
+        assert!(!video.repeat_frame());
+        let mut data = [0, 0, 42, 255, 255];
+        video.submit_frame(VideoFrame {
+            data: &data,
+            width: 1,
+            height: 2,
+            pitch: 3,
+            format: PixelFormat::Rgb565,
+        });
+        data.fill(0);
+        assert!(video.repeat_frame());
+        let expected = [0, 0, 0, 255, 255, 255, 255, 255];
+        assert_eq!(video.take_upload(), Ok(Some((1, 2, expected.as_slice()))));
+        assert!(video.repeat_frame());
+        assert_eq!(video.take_upload(), Ok(None));
+        assert_eq!(video.presentations(), 3);
+    }
+
+    #[test]
+    fn resizing_replaces_pending_upload_and_reuses_storage() {
+        let mut video = SoftwareVideo::default();
+        let frame = VideoFrame {
+            data: &[255; 16],
+            width: 2,
+            height: 2,
+            pitch: 8,
+            format: PixelFormat::Xrgb8888,
+        };
+        video.submit_frame(frame);
+        let storage = video.rgba.as_ptr();
+        video.submit_frame(VideoFrame {
+            data: &[0; 8],
+            height: 1,
+            ..frame
+        });
+        assert_eq!(video.rgba.as_ptr(), storage);
+        let expected = [0, 0, 0, 255, 0, 0, 0, 255];
+        assert_eq!(video.take_upload(), Ok(Some((2, 1, expected.as_slice()))));
+        video.submit_frame(frame);
+        assert_eq!(video.take_upload(), Ok(Some((2, 2, [255; 16].as_slice()))));
+    }
+
+    #[test]
+    fn invalid_layouts_and_oversized_output_fail_permanently() {
+        let valid = VideoFrame {
+            data: &[0; 4],
+            width: 1,
+            height: 2,
+            pitch: 2,
+            format: PixelFormat::Xrgb1555,
+        };
+        for invalid in [
+            VideoFrame { width: 0, ..valid },
+            VideoFrame { height: 0, ..valid },
+            VideoFrame { pitch: 1, ..valid },
+            VideoFrame { pitch: 3, ..valid },
+            VideoFrame {
+                pitch: usize::MAX,
+                ..valid
+            },
+            VideoFrame {
+                width: u32::MAX,
+                height: u32::MAX,
+                ..valid
+            },
+        ] {
+            let mut video = SoftwareVideo::default();
+            video.submit_frame(invalid);
+            let error = video.check().unwrap_err();
+            video.submit_frame(valid);
+            assert_eq!(video.take_upload(), Err(error));
+        }
+        let mut video = SoftwareVideo::default();
+        video.submit_frame(VideoFrame {
+            width: 8192,
+            height: 8193,
+            pitch: 16384,
+            ..valid
+        });
+        assert!(video.take_upload().unwrap_err().contains("256 MiB"));
+    }
+
+    #[test]
+    fn fit_uses_base_geometry_or_display_override_not_frame_shape() {
+        let surface = (1281, 720);
+        let frame = (256, 224);
+        assert_eq!(
+            Viewport::fit(surface, frame, BASE, Scale::Fit),
+            Some(Viewport {
+                x: 160,
+                y: 0,
+                width: 960,
+                height: 720
+            })
+        );
+        let wide = Geometry {
+            aspect_ratio: Some(2.0),
+            ..BASE
+        };
+        assert_eq!(
+            Viewport::fit(surface, frame, wide, Scale::Fit),
+            Some(Viewport {
+                x: 0,
+                y: 39,
+                width: 1281,
+                height: 641
+            })
+        );
+    }
+
+    #[test]
+    fn integer_uses_largest_fitting_source_height_and_rounds_width() {
+        let frame = (256, 224);
+        assert_eq!(
+            Viewport::fit((800, 720), frame, BASE, Scale::Integer),
+            Some(Viewport {
+                x: 101,
+                y: 136,
+                width: 597,
+                height: 448
+            })
+        );
+        assert_eq!(
+            Viewport::fit((1000, 720), frame, BASE, Scale::Integer),
+            Some(Viewport {
+                x: 52,
+                y: 24,
+                width: 896,
+                height: 672
+            })
+        );
+        assert_eq!(
+            Viewport::fit((200, 300), frame, BASE, Scale::Integer),
+            Some(Viewport {
+                x: 0,
+                y: 75,
+                width: 200,
+                height: 150
+            })
+        );
+    }
+
+    #[test]
+    fn empty_dimensions_and_invalid_aspects_have_no_viewport() {
+        let size = (640, 480);
+        assert_eq!(Viewport::fit((0, 480), size, BASE, Scale::Fit), None);
+        assert_eq!(Viewport::fit(size, (640, 0), BASE, Scale::Integer), None);
+        for aspect_ratio in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let geometry = Geometry {
+                aspect_ratio: Some(aspect_ratio),
+                ..BASE
+            };
+            assert_eq!(Viewport::fit(size, size, geometry, Scale::Fit), None);
+        }
+    }
+}

@@ -1,13 +1,17 @@
+mod windowed;
+
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
-use retroflux_core::{AudioSink, Host, Session, Step, StereoSample};
+use retroflux_core::{AudioSink, AvInfo, Host, Session, Step, StereoSample};
 use retroflux_input::ScriptedInput;
 use retroflux_libretro::{CoreError, Directories, LibretroCore};
 use retroflux_runtime::{AvHistory, run_steps};
-use retroflux_video::FrameRecorder;
+use retroflux_video::{FrameRecorder, Scale};
+
+type AppResult<T> = Result<T, Box<dyn Error>>;
 
 fn main() -> ExitCode {
     let core = Arg::new("core")
@@ -26,7 +30,7 @@ fn main() -> ExitCode {
         )
         .subcommand(
             Command::new("run")
-                .about("Run a trusted core for a bounded number of frames")
+                .about("Run a trusted core in a window (Esc exits, F11 toggles fullscreen) or headlessly")
                 .arg(core)
                 .arg(
                     Arg::new("content")
@@ -38,13 +42,26 @@ fn main() -> ExitCode {
                     Arg::new("headless")
                         .long("headless")
                         .action(ArgAction::SetTrue)
-                        .required(true)
-                        .help("Run without a display, audio device or controller"),
+                        .requires("frames")
+                        .help("Run unpaced without a display; requires --frames"),
+                )
+                .arg(
+                    Arg::new("fullscreen")
+                        .long("fullscreen")
+                        .action(ArgAction::SetTrue)
+                        .conflicts_with("headless")
+                        .help("Start in borderless fullscreen"),
+                )
+                .arg(
+                    Arg::new("integer-scale")
+                        .long("integer-scale")
+                        .action(ArgAction::SetTrue)
+                        .conflicts_with("headless")
+                        .help("Scale by whole source rows when they fit"),
                 )
                 .arg(
                     Arg::new("frames")
                         .long("frames")
-                        .required(true)
                         .value_name("N")
                         .value_parser(value_parser!(usize))
                         .help("Maximum number of frames to run"),
@@ -82,14 +99,16 @@ fn main() -> ExitCode {
     // SAFETY: --core is an explicit request to execute a trusted, ABI-conforming
     // native plugin. We never infer this path from content or discover plugins.
     let core = unsafe { LibretroCore::open(path) };
-    let result = core.and_then(|core| match command {
-        "info" => inspect(core),
-        "run" => run(core, args),
-        _ => unreachable!("unknown subcommand rejected by clap"),
-    });
+    let result = core
+        .map_err(Box::<dyn Error>::from)
+        .and_then(|core| match command {
+            "info" => inspect(core).map_err(Into::into),
+            "run" => run(core, args),
+            _ => unreachable!("unknown subcommand rejected by clap"),
+        });
     if let Err(error) = result {
         eprintln!("error: {}: {error}", path.display());
-        if let CoreError::Load(loader) = &error
+        if let Some(CoreError::Load(loader)) = error.downcast_ref::<CoreError>()
             && let Some(detail) = loader.source()
         {
             eprintln!("  {detail}");
@@ -111,7 +130,7 @@ fn inspect(core: LibretroCore) -> Result<(), CoreError> {
     Ok(())
 }
 
-// A long headless run need not keep a copy of the soundtrack.
+// Neither playback mode needs to keep the soundtrack in memory.
 #[derive(Default)]
 struct AudioCount(u64);
 
@@ -122,13 +141,29 @@ impl AudioSink for AudioCount {
     }
 }
 
-fn run(core: LibretroCore, args: &ArgMatches) -> Result<(), CoreError> {
-    let budget = *args.get_one::<usize>("frames").expect("required by clap");
+fn run(core: LibretroCore, args: &ArgMatches) -> AppResult<()> {
+    let budget = args.get_one::<usize>("frames").copied();
     let content = args.get_one::<PathBuf>("content").map(PathBuf::as_path);
     let directories = Directories {
         system: args.get_one::<PathBuf>("system-dir").unwrap().clone(),
         save: args.get_one::<PathBuf>("save-dir").unwrap().clone(),
     };
+    if !args.get_flag("headless") {
+        let scale = if args.get_flag("integer-scale") {
+            Scale::Integer
+        } else {
+            Scale::Fit
+        };
+        return windowed::run(
+            core,
+            content,
+            directories,
+            budget,
+            args.get_flag("fullscreen"),
+            scale,
+        );
+    }
+    let budget = budget.expect("--headless requires --frames");
     let mut video = FrameRecorder::default();
     let mut audio = AudioCount::default();
     let mut av = AvHistory::default();
@@ -140,23 +175,35 @@ fn run(core: LibretroCore, args: &ArgMatches) -> Result<(), CoreError> {
     };
     let mut session = core.start(&mut host, content, directories)?;
     let result = count_frames(&mut session, &mut host, budget);
-    let close = session.close(&mut host);
+    let frames = finish(result.map_err(Into::into), session.close(&mut host))?;
+    summary(
+        frames,
+        video.presentations(),
+        audio,
+        av.changes().last().copied(),
+    );
+    Ok(())
+}
+
+fn finish<T>(result: AppResult<T>, close: Result<(), CoreError>) -> AppResult<T> {
     if let (Err(_), Err(error)) = (&result, &close) {
         eprintln!("error: teardown also failed: {error}");
     }
-    let frames = result?;
+    let value = result?;
     close?;
+    Ok(value)
+}
 
+fn summary(frames: usize, video: usize, audio: AudioCount, av: Option<AvInfo>) {
     println!("Frames: {frames}");
-    println!("Video: {} presentations", video.presentations());
+    println!("Video: {video} presentations");
     println!("Audio: {} stereo frames", audio.0);
-    if let Some(info) = av.changes().last() {
+    if let Some(info) = av {
         println!(
             "AV: {}x{} at {} fps, {} Hz",
             info.geometry.width, info.geometry.height, info.frames_per_second, info.sample_rate_hz
         );
     }
-    Ok(())
 }
 
 // Video callbacks aren't a frame clock: a step can present nothing or request shutdown.

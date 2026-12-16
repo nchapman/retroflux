@@ -12,6 +12,9 @@ bytemuck = "1"
 clap = "4.6"
 libloading = "=0.9.1"
 thiserror = "2"
+pollster = "0.4"
+wgpu = "31"
+winit = "0.30"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 retroflux-sdk = { path = "crates/retroflux-sdk" }
 retroflux-test-host = { path = "crates/retroflux-test-host" }

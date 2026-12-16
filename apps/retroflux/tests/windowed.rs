@@ -1,0 +1,49 @@
+mod support;
+
+use std::process::Command;
+
+#[test]
+#[ignore = "opens native windows; run mise run video:check"]
+fn present_until_budget_or_core_shutdown() {
+    for (package, flags, frames, av) in [
+        (
+            "retroflux-pulse-libretro",
+            &["--integer-scale"][..],
+            60,
+            "16x8 at 60 fps",
+        ),
+        ("retroflux-test-core", &[], 3, "3x1 at 50 fps"),
+    ] {
+        let dir = support::TestDir::new("windowed");
+        let trace = dir.0.join("events");
+        let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
+            .current_dir(&dir.0)
+            .args(["run", "--frames", "60", "--core"])
+            .arg(support::build_core(package))
+            .args(flags)
+            .env("RETROFLUX_SCENARIO", "observe")
+            .env("RETROFLUX_TRACE", &trace)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let summary = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            summary.contains(&format!("Frames: {frames}\n")),
+            "{summary}"
+        );
+        assert!(
+            summary.contains(&format!("Video: {frames} presentations")),
+            "{summary}"
+        );
+        assert!(summary.contains(av), "{summary}");
+        // Exposure and occlusion can change the number of redraws independently.
+        assert!(
+            summary.contains("Display: ") && !summary.contains("Display: 0 "),
+            "{summary}"
+        );
+        if package == "retroflux-test-core" {
+            let events = std::fs::read_to_string(trace).unwrap();
+            assert!(events.contains("unload\ndeinit\n"), "{events}");
+        }
+    }
+}

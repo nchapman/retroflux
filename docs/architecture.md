@@ -7,18 +7,18 @@ no native handles, C pointers, graphics types or external dependencies.
 | Workspace path | Responsibility |
 | --- | --- |
 | [core](../crates/retroflux-core/src/lib.rs) | Session, host, software frames, stereo samples, control queries and AV changes |
-| [runtime](../crates/retroflux-runtime/src/lib.rs) | Bounded stepping and ordered AV configuration history |
-| [video](../crates/retroflux-video/src/lib.rs) | Last-frame capture and repeat presentations |
+| [runtime](../crates/retroflux-runtime/src/lib.rs) | Bounded stepping, AV history and a monotonic playback clock |
+| [video](../crates/retroflux-video/src/lib.rs) | Headless capture, software conversion, scaling and GPU presentation |
 | [audio](../crates/retroflux-audio/src/lib.rs) | Stereo capture in submission order |
 | [input](../crates/retroflux-input/src/lib.rs) | Replay one virtual controller snapshot per poll |
-| [window](../crates/retroflux-window/src/lib.rs) | Reserved for native windows and events |
+| [window](../crates/retroflux-window/src/lib.rs) | Native desktop window, redraws, deadlines and window controls |
 | [libretro](../crates/retroflux-libretro/src/lib.rs) | Dynamic loading, environment, callback routing and session lifecycle |
 | [libretro-sys](../crates/retroflux-libretro-sys/src/lib.rs) | Pinned public header and generated ABI declarations |
 | [SDK](../crates/retroflux-sdk/src/lib.rs) | Safe core authoring API and native session adapter |
 | [Pulse](../cores/pulse/src/lib.rs) | Deterministic test machine depending only on the SDK |
 | [test host](../crates/retroflux-test-host/src/lib.rs) | Composition root for bounded SDK tests and examples |
 | [libretro-export](../crates/retroflux-libretro-export/src/lib.rs) | Exports SDK cores through the C ABI without the loader |
-| [app](../apps/retroflux) | CLI and headless composition tests |
+| [app](../apps/retroflux) | CLI, session lifetime and composition of headless or windowed services |
 
 The SDK and libretro adapter both implement the runtime's session contract.
 The [SDK guide](../CORE_SDK.md) explains the native path and the thin
@@ -108,6 +108,33 @@ gaps between rows. Audio counts are stereo frames. The AV history accepts comple
 valid configurations in order; a rejected configuration leaves history intact.
 Audio and AV history grow with the run and are intended for bounded tests,
 not real-time playback.
+
+## Windowed playback
+
+The [application](../apps/retroflux/src/windowed.rs) starts the core on the main
+thread and borrows it into a `winit` event loop. It creates the `wgpu` surface
+when the window is ready and closes the session with the same host after the
+loop returns, including on window or renderer setup errors. Input is neutral;
+audio is counted and discarded. There is no device clock or audio drift correction.
+
+The [runtime clock](../crates/retroflux-runtime/src/clock.rs) retains just the
+latest AV mode and schedules steps from the core's frame rate. Late wakeups do
+not accumulate timing error; a rate change or stall longer than three periods
+starts a new timeline. A redraw can reuse the last texture without stepping.
+If presentation lags, only the latest image is kept. `Frames` counts steps,
+`Video` counts core submissions including repeats, and `Display` counts window
+presents with an image, not physical display refreshes.
+
+The [software sink](../crates/retroflux-video/src/software.rs) converts visible
+native-endian pixels to opaque RGBA8 before returning from the callback. Converted
+frames are limited to 256 MiB and textures to the device's dimension limit.
+The [presenter](../crates/retroflux-video/src/presenter.rs) uploads only fresh
+images, recreating the source texture when dimensions change. It uses nearest
+sampling and centers the declared aspect (otherwise base width / height) inside
+the current physical window. Integer mode uses whole multiples of the submitted
+frame height with aspect-corrected width, falling back to fractional fit if
+necessary. Empty or occluded surfaces can skip a draw. A lost surface ends the
+run. Hardware-rendered cores remain unsupported.
 
 ## Dependency rules
 

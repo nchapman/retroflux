@@ -44,6 +44,13 @@ was unavailable. These were execution checks, not pixel-accuracy comparisons
 or tests of save persistence. No content is included. To repeat with your own
 lawful test file, run `mise run gambatte:check` and follow the [CLI example](../README.md#inspect-a-core).
 
+### Windowed smoke test
+
+On macOS ARM64 the same pinned build completed 300 windowed steps with one
+local Game Boy ZIP, `--integer-scale`, neutral inputs and no firmware. It
+submitted 300 frames at 160×144 and 164,757 stereo frames. This checks the
+windowed path, not game controls, audio playback or game-specific pixel accuracy.
+
 ## Phase 2: Local checks
 
 - `mise run pulse:check` builds the [Pulse cdylib](../cores/pulse-libretro) and
@@ -156,6 +163,16 @@ before evaluating the [scenario rules and reviewed differences](../tests/compati
 Keep those local directories private. Delete old captures to reclaim space.
 `mise exec -- cargo test --locked -p retroflux-oracle` tests the checker and
 watchdog offline. Use `mise run pulse:check` separately for pixel and sample parity.
+
+## Phase 4: Windowed video
+
+`mise run video:check` requires a desktop session and GPU. It reads back a
+known pattern from linear and sRGB render targets to check channel values,
+orientation, nearest scaling and black bars. Then it opens local Pulse and
+diagnostic windows in separate processes. Pulse stops at the step budget;
+the diagnostic changes geometry and timing, repeats a frame, then requests
+shutdown. No external content or RetroArch is needed. Ordinary `mise run check`
+tests conversion, viewport calculations and pacing without opening a window.
 
 ## Recording a result
 

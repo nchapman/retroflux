@@ -5,10 +5,10 @@ and each platform service are independent crates. RetroArch serves as an
 [opt-in black-box compatibility reference](docs/compatibility.md#phase-3-retroarch-oracle),
 not a runtime dependency.
 
-Run a trusted libretro core headlessly, or write a core with the [Rust SDK](CORE_SDK.md)
-and export it as a standard dynamic library. [Pulse](cores/pulse) demonstrates
-both execution paths without a ROM. Windowed video, device audio and interactive
-controls are not implemented yet.
+Run a trusted software-rendered libretro core in a window or headlessly, or
+write a core with the [Rust SDK](CORE_SDK.md) and export it as a standard dynamic
+library. [Pulse](cores/pulse) demonstrates both execution paths without a ROM.
+Audio is counted but not played, and game controls remain neutral.
 
 ## Build and test
 
@@ -34,13 +34,25 @@ Only use trusted libraries: loading one executes native code in the CLI process.
 After `mise run build`, try the exported Pulse core on macOS:
 
 ```sh
+target/debug/retroflux run --core target/debug/libretroflux_pulse_libretro.dylib
+```
+
+A green bar should move across a black background. **Esc** or closing the window
+exits; **F11** toggles fullscreen. Use `--fullscreen` to start fullscreen or
+`--integer-scale` to scale source rows by a whole number when possible. Both
+modes preserve the core's display aspect. Add `--frames N` for a bounded run.
+`mise run video:check` checks GPU output and opens two short-lived windows.
+
+For unpaced headless execution, `--frames` is required:
+
+```sh
 mise run run -- run --core target/debug/libretroflux_pulse_libretro.dylib --headless --frames 60
 mise run pulse:check
 ```
 
 The first command reports 60 video presentations and 48,000 stereo frames.
 The second compares pixels, audio and AV settings against native Pulse.
-Execution is unpaced and stops at the frame limit, shutdown or an error.
+The frame limit counts emulation steps, not window redraws.
 Use `--system-dir` and `--save-dir` to override the default `.retroflux/system`
 and `.retroflux/saves` directories in the working directory.
 
@@ -58,7 +70,7 @@ To run Gambatte, supply your own lawful Game Boy content:
 
 ```sh
 mise run run -- run --core target/compatibility/gambatte/gambatte_libretro.dylib \
-  --headless --frames 600 path/to/game.gb
+  --integer-scale path/to/game.gb
 ```
 
 A ZIP containing one matching game also works. See [content handling](docs/architecture.md#content)

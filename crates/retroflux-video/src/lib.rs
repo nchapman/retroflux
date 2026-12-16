@@ -1,4 +1,10 @@
-//! Headless video capture. No window or graphics device required.
+//! Headless capture, software pixel conversion and GPU presentation.
+
+mod presenter;
+mod software;
+
+pub use presenter::Presenter;
+pub use software::{Scale, SoftwareVideo, Upload, Viewport};
 
 use retroflux_core::{PixelFormat, VideoFrame, VideoSink};
 

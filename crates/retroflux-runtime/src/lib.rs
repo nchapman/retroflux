@@ -1,4 +1,7 @@
-//! Bounded, unpaced session execution without concrete platform dependencies.
+//! Unpaced stepping and a monotonic playback clock without platform dependencies.
+
+mod clock;
+pub use clock::PlaybackClock;
 
 use retroflux_core::{AvInfo, AvSink, Host, Session, Step};
 
@@ -30,20 +33,23 @@ impl AvHistory {
 
 impl AvSink for AvHistory {
     fn configure(&mut self, info: AvInfo) -> bool {
-        let positive = |value: f64| value.is_finite() && value > 0.0;
-        let geometry = info.geometry;
-        if geometry.width == 0
-            || geometry.height == 0
-            || geometry
-                .aspect_ratio
-                .is_some_and(|ratio| !positive(ratio.into()))
-            || !positive(info.frames_per_second)
-            || !positive(info.sample_rate_hz)
-        {
+        if !valid(info) {
             return false;
         }
 
         self.changes.push(info);
         true
     }
+}
+
+fn valid(info: AvInfo) -> bool {
+    let positive = |value: f64| value.is_finite() && value > 0.0;
+    let geometry = info.geometry;
+    geometry.width > 0
+        && geometry.height > 0
+        && geometry
+            .aspect_ratio
+            .is_none_or(|ratio| positive(ratio.into()))
+        && positive(info.frames_per_second)
+        && positive(info.sample_rate_hz)
 }

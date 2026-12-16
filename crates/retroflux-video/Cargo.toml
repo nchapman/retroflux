@@ -6,6 +6,8 @@ publish.workspace = true
 
 [dependencies]
 retroflux-core.workspace = true
+pollster.workspace = true
+wgpu.workspace = true
 
 [lints]
 workspace = true
