@@ -207,8 +207,6 @@ impl<'a> Filmstrip<'a> {
 }
 
 pub(super) struct Decision<'a> {
-    pub decision: u32,
-    pub frame: usize,
     pub hold: u32,
     pub filmstrip: &'a Filmstrip<'a>,
     pub choices: Vec<Choice<'a>>,
@@ -220,52 +218,50 @@ fn key(index: usize) -> String {
 
 impl Decision<'_> {
     fn request(&self, goal: &str) -> Value {
+        // Number identical PNGs once, even when several buttons yield the
+        // same picture. Keep each option: future states can still differ.
         let mut images = Vec::new();
-        let mut label = |screen: &Screen| match screen {
-            Some(url) => {
-                images.push(url.clone());
-                format!("image {}", images.len())
+        let mut label = |screen: &Screen| {
+            let Some(url) = screen else {
+                return "no image".to_owned();
+            };
+            if let Some(i) = images.iter().position(|seen| seen == url) {
+                return format!("image {}", i + 1);
             }
-            None => "no image".to_owned(),
+            images.push(url.clone());
+            format!("image {}", images.len())
         };
-        let mut state = format!("Game turn {} at frame {}.", self.decision, self.frame);
-        if !self.filmstrip.past.is_empty() {
-            state.push_str("\nPlayed (oldest first): ");
-            for (before, buttons, steps) in &self.filmstrip.past {
-                state.push_str(&format!(
-                    "{} --{buttons} ({steps} steps)--> ",
-                    label(before)
-                ));
+        let past = &self.filmstrip.past;
+        let mut state = String::new();
+        if !past.is_empty() {
+            state.push_str("Played: ");
+            for (before, buttons, steps) in past {
+                state.push_str(&format!("{} --{buttons} ({steps})--> ", label(before)));
             }
         }
         let current = label(&self.filmstrip.current);
-        if !self.filmstrip.past.is_empty() {
+        if !past.is_empty() {
             state.push_str(&current);
+            state.push('\n');
         }
         state.push_str(&format!(
-            "\nCurrent screen: {current}. Simulated outcomes from here after up to {} steps:",
+            "Now: {current}. Choices preview {} frames.",
             self.hold
         ));
-        // Refer to images, not fixed option letters, in the shared state:
-        // the scorer evaluates more than one option order.
+
         let options = self
             .choices
             .iter()
             .enumerate()
             .map(|(i, c)| {
-                let image = label(&c.screen);
-                state.push_str(&format!(
-                    "\n{image} ({} for {} steps; {} unseen pictures, {} changes{})",
-                    c.buttons,
-                    c.steps.len(),
-                    c.new_images,
-                    c.changes,
-                    if c.shutdown { "; ends play" } else { "" }
-                ));
-                json!({
-                    "key": key(i),
-                    "description": format!("{}: the outcome shown in {image}", c.buttons)
-                })
+                let held = c.buttons != "idle"
+                    && past.last().is_some_and(|(_, last, _)| *last == c.buttons);
+                let prefix = if held { "hold " } else { "" };
+                let mut description = format!("{prefix}{} → {}", c.buttons, label(&c.screen));
+                if c.shutdown {
+                    description.push_str(&format!(" (ends play after {} steps)", c.steps.len()));
+                }
+                json!({ "key": key(i), "description": description })
             })
             .collect::<Vec<_>>();
         json!({
@@ -274,7 +270,7 @@ impl Decision<'_> {
             "order_passes": 2,
             "decisions": [{
                 "id": "move", "type": "choice",
-                "instructions": format!("{goal} Which simulated outcome best achieves this?"),
+                "instructions": goal,
                 "options": options
             }]
         })

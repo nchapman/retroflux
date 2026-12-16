@@ -40,18 +40,43 @@ not authenticate the server or encrypt traffic itself.
 "$rf" diff --reference "$pulse" --candidate "$pulse" --replay-input target/red.rfm
 ```
 
-Only `--player model` sends observations. Each turn sends one JSON POST.
-The `images` array starts with a filmstrip of the last three played inputs
-(up to four screens, oldest first), then one preview per choice. The `state`
-text links each pair of screens with the buttons held and the number of
-steps executed. For example:
+### Keep the prompt short
 
-```text
-Played (oldest first): image 1 --right (6 steps)--> image 2 --a (6 steps)--> image 3
-Current screen: image 3. Simulated outcomes from here after up to 6 steps:
+The model gets the trimmed `--goal` on every turn. Combine one reusable
+controls hint with one game-specific rule. For example, with your own
+Catrap cartridge dump and a compatible core:
+
+```sh
+controls='Start: title only. A: confirm. Arrows move. Holding won’t press again.'
+game='Play as the black cat. Walk toward enemies to defeat them. Push rocks into holes.'
+"$rf" playtest --core "$core" --player model --endpoint "$DECISION_URL" \
+  --goal "$controls $game" --choice left --choice right --choice start --choice a \
+  --hold 40 --decisions 32 --record-input target/catrap.rfm "$rom"
 ```
 
-Screens are PNG data URLs numbered from 1. Missing screens are marked
+For Alleyway, try the same controls hint with
+`game='A serves. Catch the ball: choose the preview with paddle closest to ball horizontally.'`
+and shorter holds (`--hold 22`). These are examples, not built-in mappings.
+Adjust the choices too: the Catrap example can't climb ladders without
+`--choice up`. A repeated chord keeps its buttons down. To press a button
+again, choose an input that omits it first.
+
+### What the model sees
+
+Only `--player model` sends observations. Each turn sends one JSON POST.
+The `state` links the last three played inputs (oldest first) to their
+screens, with the number of steps in parentheses. For example:
+
+```text
+Played: image 1 --right (6)--> image 2 --a (6)--> image 3
+Now: image 3. Choices preview 6 frames.
+```
+
+The `images` array numbers PNG data URLs from 1 in order of first use:
+history, current screen, then previews. Identical pictures share a number,
+not a choice. For example, `hold a → image 3` and `right → image 3` offer
+different inputs even though neither visibly changes the screen. A choice
+that ends play also reports how many steps ran. Missing screens are marked
 `no image` and take no slot. A skipped video callback leaves the previous
 picture visible. Only selected, verified outcomes enter the filmstrip.
 It needs no game-specific memory map. At 60 steps per second, `--hold 6`

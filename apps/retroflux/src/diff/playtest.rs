@@ -67,7 +67,7 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
             Arg::new("goal")
                 .long("goal")
                 .required_if_eq("player", "model")
-                .help("Objective for the decision model"),
+                .help("Brief controls and game objective for the decision model"),
         )
         .arg(
             Arg::new("set-option")
@@ -199,8 +199,6 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
             choices.push(Choice::observe(buttons, steps, &seen, picture));
         }
         let mut turn = Decision {
-            decision,
-            frame: route.steps.len(),
             hold,
             filmstrip: &filmstrip,
             choices,

@@ -176,12 +176,8 @@ fn decisions_see_simulated_outcomes_but_only_chosen_chords_reach_the_next_turn()
         assert_eq!(request["order_passes"], 2);
     }
     let first = &requests[0];
-    assert!(
-        first["decisions"][0]["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("Keep the bar red")
-    );
+    assert_eq!(first["decisions"][0]["instructions"], "Keep the bar red");
+    assert_eq!(first["state"], "Now: no image. Choices preview 2 frames.");
     assert_eq!(first["decisions"].as_array().unwrap().len(), 1);
     let question = &first["decisions"][0];
     assert_eq!(question["id"], "move");
@@ -205,6 +201,10 @@ fn decisions_see_simulated_outcomes_but_only_chosen_chords_reach_the_next_turn()
     assert_eq!(next["images"].as_array().unwrap().len(), 3);
     assert_eq!(next["images"][0], images[1]);
     assert!(next["state"].as_str().unwrap().contains("right+b"));
+    assert_eq!(
+        next["decisions"][0]["options"][1]["description"],
+        "hold right+b → image 3"
+    );
     assert_eq!(masks(&dir.0), [0x81, 0x81, 0, 0]);
 }
 
@@ -220,34 +220,35 @@ fn filmstrip_pairs_only_the_last_three_played_inputs_with_their_screens() {
     // Pulse has no frame at power-on. History must not shift preview labels
     // for missing images or include the unchosen alternative.
     let chosen = |turn: usize, choice: usize| {
-        let images = turns[turn]["images"].as_array().unwrap();
-        &images[images.len() - 2 + choice]
+        let description = turns[turn]["decisions"][0]["options"][choice]["description"]
+            .as_str()
+            .unwrap();
+        let (_, number) = description.rsplit_once("image ").unwrap();
+        &turns[turn]["images"][number.parse::<usize>().unwrap() - 1]
     };
-    assert_eq!(turns[2]["images"].as_array().unwrap().len(), 4);
+    assert_eq!(turns[2]["images"].as_array().unwrap().len(), 3);
     assert_eq!(turns[2]["images"][0], *chosen(0, 1));
     assert_eq!(turns[2]["images"][1], *chosen(1, 0));
 
     let last = &turns[5];
     let images = last["images"].as_array().unwrap();
-    assert_eq!(images.len(), 6);
+    assert_eq!(images.len(), 4);
     for (i, choice) in [0, 1, 1, 0].into_iter().enumerate() {
         assert!(&images[i] == chosen(i + 1, choice), "wrong image at {i}");
     }
     let state = last["state"].as_str().unwrap();
     assert!(
-        state.contains(
-            "image 1 --b (2 steps)--> image 2 --b (2 steps)--> image 3 --idle (2 steps)--> image 4"
-        ),
+        state.contains("image 1 --b (2)--> image 2 --b (2)--> image 3 --idle (2)--> image 4"),
         "{state}"
     );
-    assert!(state.contains("Current screen: image 4"));
+    assert!(state.contains("Now: image 4"));
     for (option, label) in last["decisions"][0]["options"]
         .as_array()
         .unwrap()
         .iter()
-        .zip(["image 5", "image 6"])
+        .zip(["idle → image 1", "b → image 3"])
     {
-        assert!(option["description"].as_str().unwrap().contains(label));
+        assert_eq!(option["description"], label);
     }
 }
 
@@ -264,20 +265,20 @@ fn previews_retain_the_visible_screen_across_steps_without_video() {
         "--decisions",
         "2",
     ]);
-    let mut images = Vec::new();
-    let out = model(cmd, &[B, A], |request| {
-        images.push(request["images"].clone())
-    });
+    let mut turns = Vec::new();
+    let out = model(cmd, &[B, A], |request| turns.push(request));
     assert!(out.status.success(), "{out:?}");
     // Only step one draws. The chosen red screen stays visible even if the
     // entire second hold skips video, including after releasing the button.
-    let first = images[0].as_array().unwrap();
+    let first = turns[0]["images"].as_array().unwrap();
     assert_eq!(first.len(), 2);
     assert_eq!(&first_row(&first[0])[..3], [0, 255, 0]);
     assert_eq!(&first_row(&first[1])[..3], [255, 0, 0]);
-    let next = images[1].as_array().unwrap();
-    assert_eq!(next.len(), 3);
-    assert!(next.iter().all(|image| image == &first[1]));
+    let next = &turns[1];
+    assert_eq!(next["images"].as_array().unwrap(), &first[1..]);
+    let options = &next["decisions"][0]["options"];
+    assert_eq!(options[0]["description"], "idle → image 1");
+    assert_eq!(options[1]["description"], "hold a → image 1");
     assert_eq!(masks(&dir.0), [0x100, 0x100, 0, 0]);
 }
 
@@ -301,6 +302,31 @@ fn shutdown_mid_hold_keeps_only_executed_steps() {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("Core requested shutdown"));
+    assert_eq!(masks(&dir.0), [0, 0, 0]);
+}
+
+#[test]
+fn terminal_preview_reports_executed_steps_instead_of_the_hold_limit() {
+    let dir = support::TestDir::new("model-shutdown");
+    let core = support::build_core("retroflux-test-core");
+    let mut cmd = play(&dir.0, &core);
+    cmd.env("RETROFLUX_SCENARIO", "observe").args([
+        "--choice",
+        "start",
+        "--hold",
+        "5",
+        "--decisions",
+        "3",
+    ]);
+    let out = model(cmd, &[A], |request| {
+        let option = &request["decisions"][0]["options"][0];
+        assert_eq!(option["key"], "A");
+        assert_eq!(
+            option["description"],
+            "idle → image 1 (ends play after 3 steps)"
+        );
+    });
+    assert!(out.status.success(), "{out:?}");
     assert_eq!(masks(&dir.0), [0, 0, 0]);
 }
 
