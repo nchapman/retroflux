@@ -39,6 +39,8 @@ pub enum CoreError {
     InvalidAv,
     #[error("the core requested shutdown during setup")]
     Shutdown,
+    #[error("invalid save RAM: {0}")]
+    SaveRam(&'static str),
     #[error("the libretro session has ended")]
     Ended,
     #[error("could not resolve core path: {0}")]

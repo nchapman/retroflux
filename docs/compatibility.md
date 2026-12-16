@@ -242,6 +242,21 @@ device xruns. A release run of the pinned Gambatte build completed 1,800 steps
 and 1,796 presents with no resyncs or audio underruns. Neither measurement
 implies that a blocked UI can process keyboard events during a draw.
 
+## Phase 7a: Save RAM
+
+The [CLI tests](../apps/retroflux/tests/saves.rs) use a diagnostic four-byte
+region and separate processes to verify load before the first step, saving
+on budget completion or shutdown, ZIP identity, opt-out, and preservation
+after step, size and teardown failures. `mise run video:check` also repeats
+the round trip through the windowed host. The [storage tests](../crates/retroflux-runtime/src/save/tests.rs)
+exercise competing writers, external edits and invalid destinations.
+
+On macOS ARM64, the pinned Gambatte build exposed 8,192 bytes of save RAM
+for one local game. Two 300-step release runs in a temporary save directory
+left byte-identical saves. In a separate probe, a marker inserted into a
+disposable save survived one step in a fresh process. This checks transfer,
+not the game's own save menu, RTC or long-term progress.
+
 ## Recording a result
 
 Include host OS and architecture, frontend version and configuration, core build

@@ -1,6 +1,6 @@
 # Retroflux implementation plan
 
-**Status: Phases 0 through 2 complete, including [SDK export](CORE_SDK.md) and headless execution.** The [README](README.md) summarizes current functionality; later milestones are planned.
+**Status: Phases 0–6 complete; Phase 7 underway.** [Save RAM](docs/architecture.md#save-ram) is the first compatibility milestone. Save states, modern options and advanced [SDK export](CORE_SDK.md) remain open. See the [README](README.md) for current functionality.
 
 Retroflux is a clean-room Rust frontend for unmodified, dynamically loaded libretro cores. RetroArch is a black-box behavioral oracle, not an implementation or architecture reference. The first playable target is a software-rendered core on macOS ARM64. Keep the portable layers usable on Linux and Windows from day one.
 

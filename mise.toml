@@ -71,7 +71,7 @@ run = 'RETROFLUX_GAMBATTE="$PWD/target/compatibility/gambatte/gambatte_libretro.
 description = "Read back GPU pixels and open short-lived Pulse and diagnostic windows"
 run = [
     "cargo test --locked -p retroflux-video presenter:: -- --ignored",
-    "cargo test --locked -p retroflux --test windowed -- --ignored",
+    "cargo test --locked -p retroflux --test windowed --test saves -- --ignored",
 ]
 
 [tasks."video:bench"]

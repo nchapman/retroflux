@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use retroflux_core::{Host, Session, Step};
+use retroflux_core::{Host, SaveRam, Session, Step};
+use retroflux_libretro_sys::RETRO_MEMORY_SAVE_RAM;
 use retroflux_libretro_sys::{retro_game_geometry, retro_system_av_info, retro_system_timing};
 
 use super::LibretroCore;
@@ -26,7 +27,15 @@ pub struct LibretroSession {
     content: Option<Content>,
     initialized: bool,
     loaded: bool,
-    ended: bool,
+    state: State,
+    core_name: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    Active,
+    Shutdown,
+    Failed,
 }
 
 impl LibretroCore {
@@ -44,7 +53,8 @@ impl LibretroCore {
             content: None,
             initialized: false,
             loaded: false,
-            ended: false,
+            state: State::Active,
+            core_name: String::new(),
         };
         if let Err(error) = session.initialize(host, content) {
             // Preserve the original failure even if cleanup also fails.
@@ -91,6 +101,7 @@ impl LibretroSession {
             None if self.env.no_game => None,
             None => return Err(CoreError::ContentRequired),
         };
+        self.core_name = info.name;
         let game = self.content.as_ref().map(Content::game_info);
         invoke(&mut self.env, Some(host), false, || {
             let pointer = game.as_ref().map_or(ptr::null(), ptr::from_ref);
@@ -140,12 +151,74 @@ impl LibretroSession {
     }
 
     fn begin_operation(&mut self) -> Result<(), CoreError> {
-        if self.ended {
+        if self.state != State::Active {
             return Err(CoreError::Ended);
         }
         // A failed operation is terminal. Only commit a successful continuation.
-        self.ended = true;
+        self.state = State::Failed;
         callbacks::check_thread()
+    }
+
+    /// The name reported during registration, independent of the library path.
+    pub fn core_name(&self) -> &str {
+        &self.core_name
+    }
+
+    /// Selected content bytes for identification. Full-path content must
+    /// remain unchanged while loaded. No-content runs have no reader.
+    pub fn content_reader(&self) -> std::io::Result<Option<Box<dyn std::io::Read + '_>>> {
+        self.content.as_ref().map(Content::reader).transpose()
+    }
+
+    /// Reacquire the region for each transfer. Never retain pointers over
+    /// another export, including a second memory query.
+    fn with_save_ram<T>(
+        &mut self,
+        host: &mut Host<'_>,
+        expected: Option<usize>,
+        transfer: impl FnOnce(&mut [u8]) -> T,
+    ) -> Result<T, CoreError> {
+        let state = self.state;
+        if state == State::Failed {
+            return Err(CoreError::Ended);
+        }
+        self.state = State::Failed;
+        callbacks::check_thread()?;
+        let exports = &self.core.exports;
+        let size = invoke(&mut self.env, Some(host), false, || {
+            // SAFETY: The content is loaded, even after a shutdown step.
+            unsafe { (exports.retro_get_memory_size)(RETRO_MEMORY_SAVE_RAM) }
+        })?;
+        if state == State::Active {
+            self.check_shutdown()?;
+        }
+        if size > 16 * 1024 * 1024 {
+            return Err(CoreError::SaveRam("region exceeds 16 MiB"));
+        }
+        if expected.is_some_and(|n| n != size) {
+            return Err(CoreError::SaveRam(
+                "region size changed or buffer length differs",
+            ));
+        }
+        let result = if size == 0 {
+            transfer(&mut [])
+        } else {
+            let data = invoke(&mut self.env, Some(host), false, || {
+                // SAFETY: Query the same region on the owner thread.
+                unsafe { (exports.retro_get_memory_data)(RETRO_MEMORY_SAVE_RAM) }
+            })?;
+            if state == State::Active {
+                self.check_shutdown()?;
+            }
+            if data.is_null() {
+                return Err(CoreError::SaveRam("nonempty region has a null pointer"));
+            }
+            // SAFETY: The open contract guarantees initialized exclusive bytes
+            // until the next call. Length is bounded and no slice can escape.
+            transfer(unsafe { std::slice::from_raw_parts_mut(data.cast(), size) })
+        };
+        self.state = state;
+        Ok(result)
     }
 
     /// Reset without unloading content, then refresh the host's AV configuration.
@@ -157,7 +230,7 @@ impl LibretroSession {
         })?;
         self.check_shutdown()?;
         self.configure(host)?;
-        self.ended = false;
+        self.state = State::Active;
         Ok(())
     }
 
@@ -196,10 +269,28 @@ impl Session for LibretroSession {
             unsafe { (self.core.exports.retro_run)() }
         })?;
         if self.env.shutdown {
+            self.state = State::Shutdown;
             return Ok(Step::Shutdown);
         }
-        self.ended = false;
+        self.state = State::Active;
         Ok(Step::Continue)
+    }
+}
+
+impl SaveRam for LibretroSession {
+    fn save_ram_size(&mut self, host: &mut Host<'_>) -> Result<usize, CoreError> {
+        self.with_save_ram(host, None, |ram| ram.len())
+    }
+
+    fn read_save_ram(&mut self, host: &mut Host<'_>, bytes: &mut [u8]) -> Result<(), CoreError> {
+        self.with_save_ram(host, Some(bytes.len()), |ram| bytes.copy_from_slice(ram))
+    }
+
+    fn restore_save_ram(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
+        if self.state != State::Active {
+            return Err(CoreError::Ended);
+        }
+        self.with_save_ram(host, Some(bytes.len()), |ram| ram.copy_from_slice(bytes))
     }
 }
 

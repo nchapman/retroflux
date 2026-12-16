@@ -57,6 +57,13 @@ The frame limit counts emulation steps, not window redraws.
 Use `--system-dir` and `--save-dir` to override the default `.retroflux/system`
 and `.retroflux/saves` directories in the working directory.
 
+For games with battery-backed RAM, Retroflux prints the raw `.srm` path,
+loads it before the first step and saves on clean exit. This includes
+headless runs. Use `--no-save-ram` for a fresh run that won't touch frontend
+saves. The file follows the core name and game bytes, even if you rename
+the game. [Save RAM](docs/architecture.md#save-ram) is not a save state;
+force-quitting loses changes since launch.
+
 ## Audio
 
 Windowed playback uses the default audio output. Use `--volume 25` for 25% gain

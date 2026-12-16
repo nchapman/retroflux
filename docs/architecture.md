@@ -109,6 +109,35 @@ valid configurations in order; a rejected configuration leaves history intact.
 Audio and AV history grow with the run and are intended for bounded tests,
 not real-time playback.
 
+## Save RAM
+
+The optional [`SaveRam`](../crates/retroflux-core/src/lib.rs) contract copies
+bytes synchronously. The [libretro adapter](../crates/retroflux-libretro/src/loader/session.rs)
+queries `RETRO_MEMORY_SAVE_RAM` after loading and reacquires the region for
+each copy. Zero size means unsupported. Reject null nonempty regions, sizes
+above 16 MiB and length changes. A clean shutdown step still permits a final
+read before unload; an operation failure does not. The core must provide
+initialized, exclusively accessible bytes until the next call.
+
+[Runtime storage](../crates/retroflux-runtime/src/save.rs) uses raw, exact-size
+`.srm` files in the save directory. The filename is the lowercase BLAKE3 digest
+of the UTF-8 core name length (u64 little-endian), core name and selected
+content bytes, plus `.srm`. This excludes core version, paths and any ZIP wrapper
+decoded by the frontend. Full-path games require one streaming read at startup.
+The CLI prints the path. A sibling `.srm.lock` file stays on disk; the OS lock
+is held only during the run. Use a trusted local directory and don't move or
+edit saves or lock files during play.
+
+Both CLI modes restore before stepping, capture before unloading and commit
+only after successful completion and teardown. Unchanged saves aren't rewritten.
+For updates, sync a temporary file in the same directory, recheck the old bytes
+for external changes, then atomically replace the destination. A missing save
+leaves initialization to the core. A mismatched length stops startup rather
+than truncating or padding. Raw saves have no checksum: same-size corruption
+cannot be detected. There are no mid-run checkpoints, RTC files or save states
+yet. No-content and zero-step runs skip persistence. `--no-save-ram` skips
+frontend management, not writes a core makes itself using the save directory.
+
 ## Windowed playback
 
 The [application](../apps/retroflux/src/windowed.rs) separates three clocks:

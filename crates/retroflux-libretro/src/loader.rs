@@ -45,6 +45,9 @@ impl LibretroCore {
     /// and lifetimes. In particular, command arguments must be valid for the
     /// command, pixel rows and interleaved samples must be readable and immutable
     /// during submission, and frontend strings must not be modified or freed.
+    /// Non-null save RAM must be initialized, readable and exclusively writable
+    /// for the reported byte count until the next core call. It must not alias
+    /// frontend storage or be accessed asynchronously.
     /// No callbacks may outlive deinitialization. Symbol names and API version
     /// checks cannot establish these guarantees.
     pub unsafe fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {

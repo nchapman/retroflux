@@ -87,6 +87,16 @@ impl Content {
         })
     }
 
+    /// Read the actual selected bytes, not ZIP metadata or an extraction path.
+    pub(super) fn reader(&self) -> io::Result<Box<dyn Read + '_>> {
+        match &self.data {
+            Some(bytes) => Ok(Box::new(bytes.as_slice())),
+            None => Ok(Box::new(File::open(
+                self.path.to_str().expect("UTF-8 content path"),
+            )?)),
+        }
+    }
+
     /// The returned pointers borrow this owner, including across moves.
     pub(super) fn game_info(&self) -> retro_game_info {
         retro_game_info {

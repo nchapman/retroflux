@@ -4,7 +4,7 @@ mod observe;
 
 use std::cell::{Cell, RefCell};
 use std::env;
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, c_char, c_void};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::ptr;
@@ -26,6 +26,15 @@ fn scenario() -> String {
 }
 
 thread_local! {
+    // Stable owner-thread storage, independent of Core borrows. Even the
+    // oversized probe backs its entire advertised range with writable bytes.
+    static SAVE_RAM: Vec<Cell<u8>> = {
+        let mut ram = vec![Cell::new(0), Cell::new(10), Cell::new(20), Cell::new(255)];
+        if scenario() == "save-oversized" {
+            ram.resize(16 * 1024 * 1024 + 1, Cell::new(0));
+        }
+        ram
+    };
     static CORE: RefCell<Core> = RefCell::new(Core {
         scenario: scenario(),
         ..Core::default()
@@ -207,7 +216,7 @@ extern "C" fn retro_get_system_info(out: *mut SystemInfo) {
         name: c"Diagnostic".as_ptr(),
         version: c"1".as_ptr(),
         extensions: c"diag".as_ptr(),
-        need_fullpath: matches!(scenario.as_str(), "path" | "observe-path"),
+        need_fullpath: matches!(scenario.as_str(), "path" | "observe-path" | "save-path"),
         block_extract: false,
     };
     // SAFETY: The frontend supplies writable retro_system_info storage.
@@ -238,11 +247,11 @@ extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
         }
         assert!(core.request(SET_PERFORMANCE_LEVEL, &mut 2u32));
         match core.scenario.as_str() {
-            "path" | "memory" => {
+            "path" | "memory" | "save-path" => {
                 assert!(!game.is_null());
                 // SAFETY: Non-null game information is valid for this call.
                 let game = unsafe { &*game };
-                if core.scenario == "path" {
+                if matches!(core.scenario.as_str(), "path" | "save-path") {
                     assert!(!game.path.is_null());
                     // SAFETY: need_fullpath guarantees a readable UTF-8 path.
                     let path = unsafe { CStr::from_ptr(game.path) }.to_str().unwrap();
@@ -256,6 +265,11 @@ extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
                     assert_eq!(bytes, b"test\0data");
                 }
                 assert!(core.request(SET_PIXEL_FORMAT, &mut 2u32)); // RGB565
+            }
+            name if name.starts_with("save-") => {
+                // SAFETY: A non-null descriptor is readable during load.
+                let game = unsafe { game.as_ref() }.expect("save scenario requires content");
+                assert!(!game.data.is_null() && game.size > 0);
             }
             "xrgb" => {
                 assert!(game.is_null());
@@ -304,6 +318,33 @@ extern "C" fn retro_get_system_av_info(out: *mut AvInfo) {
     });
 }
 
+#[unsafe(no_mangle)]
+extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
+    with_core(|core| {
+        if id != RETRO_MEMORY_SAVE_RAM
+            || !core.scenario.starts_with("save-")
+            || core.scenario == "save-null"
+        {
+            return ptr::null_mut();
+        }
+        // Cell permits frontend writes between calls without borrowing Core.
+        SAVE_RAM.with(|ram| ram.as_ptr().cast_mut().cast())
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn retro_get_memory_size(id: u32) -> usize {
+    with_core(|core| {
+        if id != RETRO_MEMORY_SAVE_RAM || !core.scenario.starts_with("save-") {
+            return 0;
+        }
+        if core.scenario == "save-resize" && core.frame > 0 {
+            return 3;
+        }
+        SAVE_RAM.with(Vec::len)
+    })
+}
+
 fn resized() -> Geometry {
     Geometry {
         width: 1,
@@ -343,6 +384,24 @@ extern "C" fn retro_run() {
         let button = INPUT.get().unwrap()(0, 1, 0, 8); // joypad A
         let video = VIDEO.get().unwrap();
         let pixels = [1u16, 2, 99, 3, 4, 99];
+        if core.scenario.starts_with("save-") {
+            SAVE_RAM.with(|ram| {
+                if core.frame == 0 {
+                    let initial = std::array::from_fn::<_, 4, _>(|i| ram[i].get());
+                    trace(&format!("initial={initial:?}"));
+                }
+                for byte in &ram[..4] {
+                    byte.set(byte.get().wrapping_add(1));
+                }
+            });
+            core.frame += 1;
+            let bad_step = core.scenario == "save-bad-step" && core.frame == 2;
+            video(pixels.as_ptr().cast(), 2, 2, if bad_step { 2 } else { 6 });
+            if core.scenario == "save-shutdown" {
+                core.shutdown();
+            }
+            return;
+        }
         match core.scenario.as_str() {
             "xrgb" => {
                 video([1u32, 2, 3, 4].as_ptr().cast(), 2, 2, 8);
@@ -432,7 +491,10 @@ extern "C" fn retro_unload_game() {
         if core.scenario == "off-thread-unload" {
             core.check_off_thread();
         }
-        if matches!(core.scenario.as_str(), "bad-unload" | "bad-step-and-unload") {
+        if matches!(
+            core.scenario.as_str(),
+            "bad-unload" | "bad-step-and-unload" | "save-bad-unload"
+        ) {
             VIDEO.get().unwrap()([1u16; 4].as_ptr().cast(), 2, 2, 2);
         }
     });

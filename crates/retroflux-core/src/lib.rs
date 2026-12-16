@@ -42,3 +42,12 @@ pub trait Session {
 
     fn step(&mut self, host: &mut Host<'_>) -> Result<Step, Self::Error>;
 }
+
+/// Optional battery-backed memory. A zero size means no region is exposed.
+/// Transfers are exact, synchronous copies, never borrowed core memory.
+/// A final read is permitted after a successful shutdown step, before unload.
+pub trait SaveRam: Session {
+    fn save_ram_size(&mut self, host: &mut Host<'_>) -> Result<usize, Self::Error>;
+    fn read_save_ram(&mut self, host: &mut Host<'_>, bytes: &mut [u8]) -> Result<(), Self::Error>;
+    fn restore_save_ram(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), Self::Error>;
+}

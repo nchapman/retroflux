@@ -9,6 +9,8 @@ pub type Batch = extern "C" fn(*const i16, usize) -> usize;
 pub type Poll = extern "C" fn();
 pub type Input = extern "C" fn(u32, u32, u32, u32) -> i16;
 
+pub const RETRO_MEMORY_SAVE_RAM: u32 = 0;
+
 pub const GET_CAN_DUPE: u32 = 3;
 pub const SHUTDOWN: u32 = 7;
 pub const SET_PERFORMANCE_LEVEL: u32 = 8;
@@ -81,13 +83,5 @@ extern "C" fn retro_load_game_special(_: u32, _: *const GameInfo, _: usize) -> b
 }
 #[unsafe(no_mangle)]
 extern "C" fn retro_get_region() -> u32 {
-    0
-}
-#[unsafe(no_mangle)]
-extern "C" fn retro_get_memory_data(_: u32) -> *mut c_void {
-    std::ptr::null_mut()
-}
-#[unsafe(no_mangle)]
-extern "C" fn retro_get_memory_size(_: u32) -> usize {
     0
 }

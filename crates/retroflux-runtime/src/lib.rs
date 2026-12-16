@@ -3,9 +3,11 @@
 mod clock;
 mod drift;
 mod pacing;
+mod save;
 pub use clock::PlaybackClock;
 pub use drift::DriftControl;
 pub use pacing::{PlaybackLoop, StopPlayback, playback_loop};
+pub use save::{PendingSave, SaveFile};
 
 use retroflux_core::{AvInfo, AvSink, Host, Session, Step};
 

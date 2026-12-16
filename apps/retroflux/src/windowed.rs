@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use retroflux_core::{AvInfo, Host, Session, Step};
 use retroflux_input::{Gamepads, Keyboard, LiveInput};
 use retroflux_libretro::Directories;
-use retroflux_runtime::{PlaybackClock, PlaybackLoop, playback_loop};
+use retroflux_runtime::{PendingSave, PlaybackClock, PlaybackLoop, playback_loop};
 use retroflux_video::{FramePublisher, FrameReceiver, Presenter, Scale, frame_channel};
 use retroflux_window::{Application, KeyCode, Wake, Window};
 use triple_buffer::{Input, Output, TripleBuffer};
@@ -36,6 +36,7 @@ struct Report {
     mode: Option<AvInfo>,
     stalls: usize,
     worst_late: Duration,
+    pending: Option<PendingSave>,
 }
 
 pub(super) fn run(
@@ -75,6 +76,9 @@ pub(super) fn run(
         display?;
         Ok(result?)
     })?;
+    if let Some(save) = report.pending {
+        save.commit()?;
+    }
     summary(
         report.steps,
         report.presentations,
@@ -134,20 +138,27 @@ impl Playback {
         let (mut playback, frames, keys) = Self::new(args);
         let mut session = core.start(&mut playback.host(), content, directories)?;
         let (begin, start) = mpsc::channel();
-        let result = if budget != Some(0)
-            && ready
-                .send(DisplayPort {
-                    frames,
-                    keys,
-                    begin,
-                })
-                .is_ok()
-            && let Ok(wake) = start.recv()
-        {
-            playback.play(&mut session, args, budget, pacing, || wake.frame_ready())
-        } else {
+        let result = super::load_save(&mut session, &mut playback.host(), args).and_then(|save| {
+            if budget != Some(0)
+                && ready
+                    .send(DisplayPort {
+                        frames,
+                        keys,
+                        begin,
+                    })
+                    .is_ok()
+                && let Ok(wake) = start.recv()
+            {
+                playback.play(&mut session, args, budget, pacing, || wake.frame_ready())?;
+                if playback.report.steps != 0
+                    && let Some(save) = save
+                {
+                    let pending = save.capture(&mut session, &mut playback.host())?;
+                    playback.report.pending = Some(pending);
+                }
+            }
             Ok(())
-        };
+        });
         finish(result, session.close(&mut playback.host()))?;
         playback.report.presentations = playback.video.presentations();
         playback.report.mode = playback.clock.current();
