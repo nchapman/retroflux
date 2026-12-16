@@ -112,11 +112,8 @@ impl Capture {
         for &channel in channels {
             if let Channel::Memory(region) = channel {
                 let bytes = session.read_memory(&mut self.host(), region)?;
-                if bytes.is_empty() {
-                    return Err(
-                        format!("requested {} memory is unavailable", channel.name()).into(),
-                    );
-                }
+                // Empty means unavailable. Keep it in the reply so the parent
+                // can report both sides without mistaking a missing region for EOF.
                 data.push(Cow::Owned(bytes));
             } else {
                 data.push(Cow::Borrowed(&[][..]));

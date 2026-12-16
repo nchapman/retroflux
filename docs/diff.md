@@ -75,6 +75,8 @@ starting a few steps before N to look for an earlier cause.
 - **0**: matched through the requested budget or both shut down on the same
   step. **1**: divergence. **2**: invalid setup, unavailable requested memory,
   worker failure or other error. Do not interpret an error as a core mismatch.
+  For example, `vram unavailable on reference and candidate at frame 0`
+  means neither core exposed video RAM at load. The run stops there.
 - The parent compares BLAKE3 digests at each boundary, requesting the actual
   observations only for differing channels on the first divergent step. It
   compares shutdown independently of channel selection. Pixel coordinates,

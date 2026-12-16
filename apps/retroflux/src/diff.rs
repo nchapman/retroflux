@@ -199,6 +199,22 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
             b.close()?;
             return Err(error.into());
         }
+        if left.unavailable | right.unavailable != 0 {
+            let mut errors = Vec::new();
+            for (index, channel) in channels.iter().enumerate() {
+                let bit = 1 << index;
+                let sides = match (left.unavailable & bit != 0, right.unavailable & bit != 0) {
+                    (true, true) => "reference and candidate",
+                    (true, false) => "reference",
+                    (false, true) => "candidate",
+                    (false, false) => continue,
+                };
+                errors.push(format!("{} unavailable on {sides}", channel.name()));
+            }
+            a.close()?;
+            b.close()?;
+            return Err(format!("{} at frame {frame}", errors.join("; ")).into());
+        }
         if left.shutdown != right.shutdown {
             differences.push(format!("shutdown: {} vs {}", left.shutdown, right.shutdown));
         }

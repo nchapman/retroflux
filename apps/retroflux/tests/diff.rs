@@ -140,9 +140,41 @@ fn initial_av_is_compared_and_matched_shutdown_stops_both_workers() {
 }
 
 #[test]
-fn unsupported_memory_and_worker_failures_are_not_comparison_results() {
-    let out = check(diff(pulse(), pulse()).args(["--compare", "system"]), 2);
-    assert!(out.contains("system memory is unavailable"), "{out}");
+fn unavailable_memory_is_reported_once_with_the_affected_sides() {
+    for (reference, candidate, sides) in [
+        (pulse(), pulse(), "reference and candidate"),
+        (diagnostic(), pulse(), "candidate"),
+        (pulse(), diagnostic(), "reference"),
+    ] {
+        let out = check(
+            diff(reference, candidate)
+                .env("RETROFLUX_SCENARIO", "diff")
+                .args(["--compare", "av,vram"]),
+            2,
+        );
+        assert_eq!(
+            out.trim(),
+            format!("error: vram unavailable on {sides} at frame 0")
+        );
+    }
+}
+
+#[test]
+fn all_missing_regions_take_precedence_over_a_difference() {
+    let out = check(
+        diff(diagnostic(), pulse())
+            .env("RETROFLUX_SCENARIO", "observe")
+            .args(["--compare", "av,system,vram"]),
+        2,
+    );
+    assert_eq!(
+        out.trim(),
+        "error: system unavailable on reference and candidate; vram unavailable on reference and candidate at frame 0"
+    );
+}
+
+#[test]
+fn worker_failures_are_not_comparison_results() {
     let out = check(
         diff(pulse(), pulse())
             .arg("--reference-option")

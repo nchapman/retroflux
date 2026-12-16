@@ -28,9 +28,13 @@ pub(super) struct Peer {
     _directory: tempfile::TempDir,
 }
 
+// One unavailable bit per selected channel, in request order.
+const _: () = assert!(super::CHANNELS.len() <= u8::BITS as usize);
+
 pub(super) struct Summary {
     pub content: Option<[u8; 32]>,
     pub shutdown: bool,
+    pub unavailable: u8,
     pub hashes: Vec<[u8; 32]>,
 }
 
@@ -78,7 +82,7 @@ impl Peer {
 
     pub fn receive(&mut self, frame: u64) -> AppResult<Summary> {
         let mut content = (frame == 0).then_some([0; 32]);
-        let mut status = [0];
+        let mut status = [0; 2];
         let mut hashes = vec![[0; 32]; self.count];
         let mut read = || -> io::Result<()> {
             if let Some(digest) = &mut content {
@@ -91,6 +95,7 @@ impl Peer {
         Ok(Summary {
             content,
             shutdown: status[0] != 0,
+            unavailable: status[1],
             hashes,
         })
     }
@@ -167,8 +172,11 @@ fn serve(
     let mut step = Step::Continue;
     loop {
         let snapshot = capture.snapshot(session, channels)?;
-        let mut summary = vec![u8::from(step == Step::Shutdown)];
-        for bytes in &snapshot {
+        let mut summary = vec![u8::from(step == Step::Shutdown), 0];
+        for (index, bytes) in snapshot.iter().enumerate() {
+            if matches!(channels[index], Channel::Memory(_)) && bytes.is_empty() {
+                summary[1] |= 1 << index;
+            }
             summary.extend(blake3::hash(bytes).as_bytes());
         }
         socket.write_all(&summary)?;
