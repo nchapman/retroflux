@@ -54,6 +54,9 @@ mise run pulse:check
 The first command reports 60 video presentations and 48,000 stereo frames.
 The second compares pixels, audio and AV settings against native Pulse.
 The frame limit counts emulation steps, not window redraws.
+On Unix, [`retroflux diff`](docs/diff.md) steps two trusted cores with the
+same scripted input and reports the first difference in video, audio, AV
+settings or selected memory blocks.
 Add `--compatibility-report` to see the environment requests and responses,
 AV mode, controller activity and observed memory sizes on stderr. A false
 response can be a rejected value or probe, not necessarily a missing feature.

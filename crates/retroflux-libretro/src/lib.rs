@@ -9,7 +9,7 @@ mod loader;
 
 pub use loader::{
     CompatibilityReport, ControllerType, CoreOption, CoreOptionCategory, Directories,
-    InputDescriptor, LibretroCore, LibretroSession,
+    InputDescriptor, LibretroCore, LibretroSession, MemoryRegion,
 };
 
 /// An owned snapshot; no strings or slices borrow memory from the core.
@@ -46,6 +46,8 @@ pub enum CoreError {
     InvalidAv,
     #[error("the core requested shutdown")]
     Shutdown,
+    #[error("invalid {0:?} memory: {1}")]
+    Memory(MemoryRegion, &'static str),
     #[error("invalid save RAM: {0}")]
     SaveRam(&'static str),
     #[error("save state: {0}")]

@@ -256,6 +256,30 @@ fn gambatte() {
         &image,
         "092c82823a255268a492c4228e25afaada4b8adcec44cb2d48871b491715e912",
     );
+    // Two independent processes, one guest and frame-indexed input. Skip RTC
+    // and save RAM here: this cartridge mirrors the host-derived day into RAM.
+    #[cfg(unix)]
+    {
+        let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
+            .current_dir(&dir.0)
+            .args(["diff", "--reference"])
+            .arg(&core)
+            .arg("--candidate")
+            .arg(&core)
+            .args([
+                "counter.gb",
+                "--frames",
+                "40",
+                "--press",
+                "8-15:a",
+                "--compare",
+                "system,video,audio,av",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Matched 40 frames"));
+    }
     let run = |frames: u32, args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
             .current_dir(&dir.0)

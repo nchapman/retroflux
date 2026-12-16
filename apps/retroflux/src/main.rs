@@ -1,4 +1,6 @@
 mod controls;
+#[cfg(unix)]
+mod diff;
 mod options;
 mod persistence;
 mod sound;
@@ -24,7 +26,7 @@ fn cli() -> Command {
         .value_name("PATH")
         .value_parser(value_parser!(PathBuf))
         .help("Trusted libretro library (executes native code in this process)");
-    Command::new("retroflux")
+    let cli = Command::new("retroflux")
         .version(env!("CARGO_PKG_VERSION"))
         .about("A clean-room libretro frontend")
         .subcommand(
@@ -111,7 +113,10 @@ fn cli() -> Command {
         .mut_subcommand("run", options::arguments)
         .mut_subcommand("run", persistence::arguments)
         .mut_subcommand("run", sound::arguments)
-        .mut_subcommand("run", controls::arguments)
+        .mut_subcommand("run", controls::arguments);
+    #[cfg(unix)]
+    let cli = diff::commands(cli);
+    cli
 }
 
 fn main() -> ExitCode {
@@ -126,6 +131,10 @@ fn main() -> ExitCode {
             }
         };
     };
+    #[cfg(unix)]
+    if command == "diff" {
+        return diff::run(args);
+    }
     if command == "audio-devices" {
         return match retroflux_audio::output_devices() {
             Ok(devices) => {
@@ -144,6 +153,8 @@ fn main() -> ExitCode {
     let result = match command {
         "info" => open(path).and_then(inspect).map_err(Into::into),
         "run" => run(path, args),
+        #[cfg(unix)]
+        "diff-worker" => diff::worker(path, args),
         _ => unreachable!("unknown subcommand rejected by clap"),
     };
     if let Err(error) = result {

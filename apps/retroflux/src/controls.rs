@@ -146,15 +146,19 @@ pub(super) fn list(session: &LibretroSession) {
     }
 }
 
+pub(super) fn button(name: &str) -> Result<Button, String> {
+    Button::ALL
+        .into_iter()
+        .find(|&b| DEFAULTS[b as usize].0.eq_ignore_ascii_case(name))
+        .ok_or_else(|| format!("unknown virtual button '{name}'"))
+}
+
 fn parse<T>(text: &str, lookup: impl FnOnce(&str) -> Option<T>) -> Result<Binding<T>, String> {
     let syntax = "expected PLAYER:BUTTON=SOURCE";
     let (target, source) = text.split_once('=').ok_or(syntax)?;
     let (player, name) = target.split_once(':').ok_or(syntax)?;
     let player = parse_player(player)?;
-    let button = Button::ALL
-        .into_iter()
-        .find(|&b| DEFAULTS[b as usize].0.eq_ignore_ascii_case(name))
-        .ok_or_else(|| format!("unknown virtual button '{name}'"))?;
+    let button = button(name)?;
     let source = if source.eq_ignore_ascii_case("none") {
         None
     } else {

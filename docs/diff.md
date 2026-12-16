@@ -1,0 +1,78 @@
+# Find the first frame that differs
+
+`retroflux diff` runs two **trusted software libretro cores** in separate
+headless processes on Unix (tested on macOS ARM64). Use an exported Rust core
+on either side. A worker is not a sandbox. Each gets fresh temporary save and
+system directories, no frontend restore or persistence, default core options
+unless overridden, no device output, and reference-interval frame timing.
+
+## Try a known divergence
+
+After `mise run build` on macOS (use `.so` on Linux):
+
+```sh
+pulse=target/debug/libretroflux_pulse_libretro.dylib
+target/debug/retroflux diff --reference "$pulse" --candidate "$pulse" \
+  --frames 60 --press 2-4:b --candidate-option pulse_stride=2
+```
+
+```text
+First difference at frame 2 (reference vs candidate; joypad 0x0001)
+  video: pixel (1, 0): #ff0000 vs #000000
+```
+
+The first frame draws the same column. The candidate then advances twice as
+far. Remove `--candidate-option` to check a matching run. Repeat
+`--reference-option KEY=VALUE` or `--candidate-option KEY=VALUE` for other
+settings. Choices are validated after load and never written to preferences.
+
+For a cartridge port, compare only the blocks whose layouts agree, e.g.:
+
+```sh
+target/debug/retroflux diff --reference "$OLD" --candidate "$NEW" "$GAME" \
+  --frames 600 --press 30-32:start --press 60-90:right --press 72:a \
+  --compare system,save
+```
+
+Pass the same unchanged file to both cores. Omit it only for no-content
+cores. The workers hash the actual selected content; use an uncompressed file
+if archive handling differs. Frame **0** is immediately after load. Each
+subsequent frame is one `retro_run`, even without a display update. Presses
+are player-one virtual buttons on **one-based inclusive** step ranges. They
+combine, release automatically, and stay fixed across any number of input
+polls in a step. Unspecified inputs are neutral.
+
+## Reading the result
+
+- **0**: matched through the requested budget or both shut down on the same
+  step. **1**: divergence. **2**: invalid setup, unavailable requested memory,
+  worker failure or other error. Do not interpret an error as a core mismatch.
+- The parent compares BLAKE3 digests at each boundary, requesting the actual
+  observations only for differing channels on the first divergent step. It
+  compares shutdown independently of channel selection. Pixel coordinates,
+  sample indices within a step and byte offsets are zero-based.
+- Default `--compare video,audio,av`: `video` checks presentation count and
+  the last image presented that step, normalized to tightly packed RGBA8.
+  A repeat and an identical redraw are equivalent. `audio` checks the exact
+  sequence of signed stereo samples before resampling, ignoring callback
+  chunking within the step. `av` checks the current geometry, aspect ratio,
+  frame rate and sample rate. These are strict comparisons, not perceptual
+  metrics; different palettes or audio buffering can obscure machine behavior.
+- Optional `system`, `vram`, `save`, `rtc` copy the corresponding standard
+  libretro memory blocks (16 MiB maximum per block). Both cores must expose
+  the requested regions from load onward. Offsets are relative to the block,
+  **not CPU addresses**. No memory-map descriptors, pointer retention, state
+  injection or opaque save-state comparisons are involved.
+
+For reproducible investigations, first compare each build against itself.
+Record the builds, settings, input script and content identity. The runner
+controls input and stepping, not host clock reads, uninitialized power-on
+values or core-specific scheduling. The first observable difference need not
+be the causal instruction, and agreement does not prove accuracy. Check
+hardware-based test outcomes separately. Instruction, register and bus traces
+would require additional core instrumentation; this tool doesn't assume it.
+
+`mise exec -- cargo test --locked -p retroflux --test diff` exercises controlled
+mismatches and failure handling. `mise run compatibility` additionally compares
+two pinned Gambatte instances on the generated MBC3 cartridge, excluding RTC
+and cartridge save bytes derived from the clock.

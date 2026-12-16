@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 
 use retroflux_core::{AudioBuffer, Host, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session, Step};
-use retroflux_libretro_sys::{RETRO_MEMORY_RTC, RETRO_MEMORY_SAVE_RAM};
+use retroflux_libretro_sys::{
+    RETRO_MEMORY_RTC, RETRO_MEMORY_SAVE_RAM, RETRO_MEMORY_SYSTEM_RAM, RETRO_MEMORY_VIDEO_RAM,
+};
 use retroflux_libretro_sys::{retro_game_geometry, retro_system_av_info, retro_system_timing};
 
 use super::callbacks::{self, invoke};
@@ -11,6 +13,23 @@ use super::environment::Environment;
 use super::{CoreOption, CoreOptionCategory, LibretroCore};
 use crate::CoreError;
 use crate::content::Content;
+
+/// Standard libretro memory blocks available for observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum MemoryRegion {
+    SystemRam = RETRO_MEMORY_SYSTEM_RAM,
+    VideoRam = RETRO_MEMORY_VIDEO_RAM,
+    SaveRam = RETRO_MEMORY_SAVE_RAM,
+    Rtc = RETRO_MEMORY_RTC,
+}
+
+enum MemoryTransfer<'a> {
+    Size,
+    Snapshot(&'a mut Vec<u8>),
+    Read(&'a mut [u8]),
+    Restore(&'a [u8]),
+}
 
 /// Frontend-managed directories. Both are created before callback registration.
 #[derive(Debug, Clone)]
@@ -268,16 +287,32 @@ impl LibretroSession {
         Ok(state)
     }
 
-    /// Reacquire the region for each transfer. Never retain pointers over
-    /// another export, including a second memory query.
-    fn with_memory<T>(
+    /// Copy the entire region, or return an empty vector if unavailable.
+    /// Regions larger than 16 MiB or reporting a nonzero size without data are errors.
+    /// A final snapshot is allowed after a clean shutdown.
+    pub fn read_memory(
         &mut self,
         host: &mut Host<'_>,
-        id: u32,
-        expected: Option<usize>,
-        transfer: impl FnOnce(&mut [u8]) -> T,
-    ) -> Result<T, CoreError> {
+        region: MemoryRegion,
+    ) -> Result<Vec<u8>, CoreError> {
+        let mut bytes = Vec::new();
+        self.transfer_memory(host, region, MemoryTransfer::Snapshot(&mut bytes))?;
+        Ok(bytes)
+    }
+
+    /// Reacquire the region for each transfer. Never retain pointers over
+    /// another export, including a second memory query.
+    fn transfer_memory(
+        &mut self,
+        host: &mut Host<'_>,
+        region: MemoryRegion,
+        transfer: MemoryTransfer<'_>,
+    ) -> Result<usize, CoreError> {
+        if matches!(transfer, MemoryTransfer::Restore(_)) && self.state != State::Active {
+            return Err(CoreError::Ended);
+        }
         let state = self.begin_read()?;
+        let id = region as u32;
         let exports = &self.core.exports;
         let size = invoke(&mut self.env, Some(host), false, || {
             // SAFETY: The content is loaded, even after a shutdown step.
@@ -287,23 +322,14 @@ impl LibretroSession {
             self.check_shutdown()?;
         }
         if let Some(report) = &mut self.env.report {
-            match id {
-                RETRO_MEMORY_SAVE_RAM => report.ram = Some(size),
-                RETRO_MEMORY_RTC => report.rtc = Some(size),
+            match region {
+                MemoryRegion::SaveRam => report.ram = Some(size),
+                MemoryRegion::Rtc => report.rtc = Some(size),
                 _ => {}
             }
         }
-        if size > 16 * 1024 * 1024 {
-            return Err(CoreError::SaveRam("region exceeds 16 MiB"));
-        }
-        if expected.is_some_and(|n| n != size) {
-            return Err(CoreError::SaveRam(
-                "region size changed or buffer length differs",
-            ));
-        }
-        let result = if size == 0 {
-            transfer(&mut [])
-        } else {
+        transfer.check_size(region, size)?;
+        if size != 0 {
             let data = invoke(&mut self.env, Some(host), false, || {
                 // SAFETY: Query the same region on the owner thread.
                 unsafe { (exports.retro_get_memory_data)(id) }
@@ -312,14 +338,14 @@ impl LibretroSession {
                 self.check_shutdown()?;
             }
             if data.is_null() {
-                return Err(CoreError::SaveRam("nonempty region has a null pointer"));
+                return Err(transfer.invalid(region, "nonempty region has a null pointer"));
             }
-            // SAFETY: The open contract guarantees initialized exclusive bytes
-            // until the next call. Length is bounded and no slice can escape.
-            transfer(unsafe { std::slice::from_raw_parts_mut(data.cast(), size) })
-        };
+            // SAFETY: The open contract guarantees initialized readable bytes
+            // until the next export. Only persistent regions support restoration.
+            unsafe { transfer.apply(region, data.cast(), size) };
+        }
         self.state = state;
-        Ok(result)
+        Ok(size)
     }
 
     fn state_size(&mut self, host: &mut Host<'_>, state: State) -> Result<usize, CoreError> {
@@ -450,45 +476,81 @@ impl Session for LibretroSession {
     }
 }
 
+impl MemoryTransfer<'_> {
+    fn invalid(&self, region: MemoryRegion, reason: &'static str) -> CoreError {
+        match self {
+            MemoryTransfer::Snapshot(_) => CoreError::Memory(region, reason),
+            _ => CoreError::SaveRam(reason),
+        }
+    }
+
+    fn check_size(&self, region: MemoryRegion, size: usize) -> Result<(), CoreError> {
+        if size > 16 * 1024 * 1024 {
+            return Err(self.invalid(region, "region exceeds 16 MiB"));
+        }
+        let expected = match self {
+            MemoryTransfer::Read(bytes) => bytes.len(),
+            MemoryTransfer::Restore(bytes) => bytes.len(),
+            _ => size,
+        };
+        if expected != size {
+            return Err(self.invalid(region, "region size changed or buffer length differs"));
+        }
+        Ok(())
+    }
+
+    /// # Safety
+    /// `data` must be readable for `size` initialized bytes, exclusively writable
+    /// for restores, and disjoint from any matching-length transfer buffer.
+    unsafe fn apply(self, region: MemoryRegion, data: *mut u8, size: usize) {
+        match self {
+            Self::Size => {}
+            Self::Restore(bytes) => {
+                assert!(matches!(region, MemoryRegion::SaveRam | MemoryRegion::Rtc));
+                // SAFETY: Only restores require exclusive writable core memory.
+                unsafe { std::slice::from_raw_parts_mut(data, size) }.copy_from_slice(bytes);
+            }
+            Self::Snapshot(bytes) => {
+                // SAFETY: The caller guarantees a readable region through this copy.
+                bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(data, size) });
+            }
+            Self::Read(bytes) => {
+                // SAFETY: The caller guarantees a readable region through this copy.
+                bytes.copy_from_slice(unsafe { std::slice::from_raw_parts(data, size) });
+            }
+        }
+    }
+}
+
 impl SaveRam for LibretroSession {
     fn save_ram_size(&mut self, host: &mut Host<'_>) -> Result<usize, CoreError> {
-        self.with_memory(host, RETRO_MEMORY_SAVE_RAM, None, |ram| ram.len())
+        self.transfer_memory(host, MemoryRegion::SaveRam, MemoryTransfer::Size)
     }
 
     fn read_save_ram(&mut self, host: &mut Host<'_>, bytes: &mut [u8]) -> Result<(), CoreError> {
-        self.with_memory(host, RETRO_MEMORY_SAVE_RAM, Some(bytes.len()), |ram| {
-            bytes.copy_from_slice(ram)
-        })
+        self.transfer_memory(host, MemoryRegion::SaveRam, MemoryTransfer::Read(bytes))?;
+        Ok(())
     }
 
     fn restore_save_ram(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
-        if self.state != State::Active {
-            return Err(CoreError::Ended);
-        }
-        self.with_memory(host, RETRO_MEMORY_SAVE_RAM, Some(bytes.len()), |ram| {
-            ram.copy_from_slice(bytes)
-        })
+        self.transfer_memory(host, MemoryRegion::SaveRam, MemoryTransfer::Restore(bytes))?;
+        Ok(())
     }
 }
 
 impl Rtc for LibretroSession {
     fn rtc_size(&mut self, host: &mut Host<'_>) -> Result<usize, CoreError> {
-        self.with_memory(host, RETRO_MEMORY_RTC, None, |rtc| rtc.len())
+        self.transfer_memory(host, MemoryRegion::Rtc, MemoryTransfer::Size)
     }
 
     fn read_rtc(&mut self, host: &mut Host<'_>, bytes: &mut [u8]) -> Result<(), CoreError> {
-        self.with_memory(host, RETRO_MEMORY_RTC, Some(bytes.len()), |rtc| {
-            bytes.copy_from_slice(rtc)
-        })
+        self.transfer_memory(host, MemoryRegion::Rtc, MemoryTransfer::Read(bytes))?;
+        Ok(())
     }
 
     fn restore_rtc(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
-        if self.state != State::Active {
-            return Err(CoreError::Ended);
-        }
-        self.with_memory(host, RETRO_MEMORY_RTC, Some(bytes.len()), |rtc| {
-            rtc.copy_from_slice(bytes)
-        })
+        self.transfer_memory(host, MemoryRegion::Rtc, MemoryTransfer::Restore(bytes))?;
+        Ok(())
     }
 }
 
@@ -575,6 +637,35 @@ mod tests {
         queue.queued = 800;
         assert_eq!(audio_status(Some(queue), 60.), (true, 50, false));
         assert_eq!(audio_status(Some(queue), 50.), (true, 50, true));
+    }
+
+    #[test]
+    fn memory_snapshot_copies_read_only_storage() {
+        static DATA: [u8; 4] = [0, 1, 128, 255];
+        let mut bytes = Vec::new();
+        let transfer = MemoryTransfer::Snapshot(&mut bytes);
+        // SAFETY: DATA is initialized, immutable, and independent of the destination.
+        unsafe { transfer.apply(MemoryRegion::VideoRam, DATA.as_ptr().cast_mut(), DATA.len()) };
+        assert_eq!(bytes, DATA);
+        assert_ne!(bytes.as_ptr(), DATA.as_ptr());
+    }
+
+    #[test]
+    fn memory_sizes_are_checked_before_access() {
+        let mut bytes = Vec::new();
+        let snapshot = MemoryTransfer::Snapshot(&mut bytes);
+        let region = MemoryRegion::SystemRam;
+        snapshot.check_size(region, 0).unwrap();
+        snapshot.check_size(region, 16 * 1024 * 1024).unwrap();
+        assert!(matches!(
+            snapshot.check_size(region, 16 * 1024 * 1024 + 1),
+            Err(CoreError::Memory(MemoryRegion::SystemRam, _))
+        ));
+        assert!(snapshot.check_size(region, usize::MAX).is_err());
+        assert!(matches!(
+            MemoryTransfer::Restore(&[1]).check_size(MemoryRegion::Rtc, 0),
+            Err(CoreError::SaveRam(_))
+        ));
     }
 
     #[test]

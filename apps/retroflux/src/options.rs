@@ -37,7 +37,7 @@ pub(super) fn arguments(run: Command) -> Command {
 
 pub(super) struct Preferences(OptionFile);
 
-fn overrides(args: &ArgMatches) -> AppResult<Choices> {
+pub(super) fn overrides(args: &ArgMatches) -> AppResult<Choices> {
     let mut values = Choices::new();
     for arg in args.get_many::<String>("set-option").into_iter().flatten() {
         let (key, value) = arg
@@ -73,18 +73,8 @@ pub(super) fn start(
     };
     choices.extend(requested.clone());
     let mut session = core.start_with_options(host, content, directories, choices)?;
-    for (key, value) in requested {
-        let option = session.options().iter().find(|o| o.key == key);
-        if !option.is_some_and(|o| o.values.contains(&value)) {
-            let reason = match option {
-                None => format!("unknown core option {key:?}; use --list-options"),
-                Some(o) => format!(
-                    "invalid value {value:?} for {key:?}; expected one of {:?}",
-                    o.values
-                ),
-            };
-            return finish(Err(reason.into()), session.close(host));
-        }
+    if let Err(error) = validate(&session, requested) {
+        return finish(Err(error), session.close(host));
     }
     for (port, device) in controllers {
         if let Err(error) = session.set_controller(host, port, device) {
@@ -96,6 +86,23 @@ pub(super) fn start(
         }
     }
     Ok((session, Preferences(file)))
+}
+
+pub(super) fn validate(session: &LibretroSession, requested: Choices) -> AppResult<()> {
+    for (key, value) in requested {
+        let option = session.options().iter().find(|o| o.key == key);
+        if !option.is_some_and(|o| o.values.contains(&value)) {
+            let reason = match option {
+                None => format!("unknown core option {key:?}; use --list-options"),
+                Some(o) => format!(
+                    "invalid value {value:?} for {key:?}; expected one of {:?}",
+                    o.values
+                ),
+            };
+            return Err(reason.into());
+        }
+    }
+    Ok(())
 }
 
 impl Preferences {

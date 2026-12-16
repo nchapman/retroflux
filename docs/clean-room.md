@@ -35,7 +35,7 @@ as an ABI specification or a source of frontend behavior.
 - Run `mise run bindings:generate` with libclang installed. The
   [script](../tools/bindings.sh) verifies the hash, runs bindgen-cli 0.72.1 on
   `retro_.*` functions, their referenced types, legacy and modern core option types,
-  pixel formats, RAM/RTC, serialization quirks, region, language, messages, log,
+  pixel formats, save/system/video RAM and RTC, serialization quirks, region, language, messages, log,
   timing, input, content-info types, selected device IDs, all environment constants
   and `RETRO_API_VERSION`. It generates a numeric command-name lookup and
   keeps the declarations and typed export table without bindgen's loader.

@@ -22,7 +22,7 @@ mod session;
 pub use input::{ControllerType, InputDescriptor};
 pub use options::{CoreOption, CoreOptionCategory};
 pub use report::CompatibilityReport;
-pub use session::{Directories, LibretroSession};
+pub use session::{Directories, LibretroSession, MemoryRegion};
 
 // A library may register process-lifetime hooks even before retro_init.
 static OCCUPIED: AtomicBool = AtomicBool::new(false);
@@ -57,9 +57,10 @@ impl LibretroCore {
     /// during submission, and frontend strings must not be modified or freed.
     /// Serialization must leave initialized bytes on success. State buffers
     /// are valid only for the synchronous call; restore input is read-only.
-    /// Non-null save RAM and RTC storage must be initialized, readable and exclusively writable
-    /// for the reported byte count until the next core call. It must not alias
-    /// frontend storage or be accessed asynchronously.
+    /// Non-null standard memory regions must provide the reported count of
+    /// initialized, readable bytes in one allocation until the next core call.
+    /// They must not alias frontend storage or be accessed asynchronously.
+    /// Save RAM and RTC storage must additionally be exclusively writable for restores.
     /// No callbacks may outlive deinitialization. Symbol names and API version
     /// checks cannot establish these guarantees.
     pub unsafe fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {

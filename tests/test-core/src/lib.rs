@@ -15,6 +15,9 @@ use abi::*;
 
 // Public libretro.h memory block ID, independent of the frontend bindings.
 const RETRO_MEMORY_RTC: u32 = 1;
+const RETRO_MEMORY_SYSTEM_RAM: u32 = 2;
+const RETRO_MEMORY_VIDEO_RAM: u32 = 3;
+static VIDEO_RAM: [u8; 2] = [7, 8];
 
 #[derive(Default)]
 struct Core {
@@ -312,6 +315,10 @@ extern "C" fn retro_get_system_av_info(out: *mut AvInfo) {
 extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
     // Cell permits frontend writes between calls without borrowing Core.
     with_core(|core| match id {
+        RETRO_MEMORY_SYSTEM_RAM if core.scenario == "diff" => {
+            SAVE_RAM.with(|ram| ram.as_ptr().cast_mut().cast())
+        }
+        RETRO_MEMORY_VIDEO_RAM if core.scenario == "diff" => VIDEO_RAM.as_ptr().cast_mut().cast(),
         RETRO_MEMORY_SAVE_RAM if core.has_ram() && core.scenario != "save-null" => {
             SAVE_RAM.with(|ram| ram.as_ptr().cast_mut().cast())
         }
@@ -325,6 +332,8 @@ extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
 #[unsafe(no_mangle)]
 extern "C" fn retro_get_memory_size(id: u32) -> usize {
     with_core(|core| match id {
+        RETRO_MEMORY_SYSTEM_RAM if core.scenario == "diff" => SAVE_RAM.with(Vec::len),
+        RETRO_MEMORY_VIDEO_RAM if core.scenario == "diff" => VIDEO_RAM.len(),
         RETRO_MEMORY_SAVE_RAM if core.has_ram() => {
             if core.scenario == "save-resize" && core.frame > 0 {
                 return 3;
@@ -380,6 +389,23 @@ extern "C" fn retro_run() {
             core.step_options();
         }
         POLL.get().unwrap()();
+        if core.scenario == "diff" {
+            // A controlled mismatch only when A is pressed. The second core polls twice.
+            let second = !core.check_option(None);
+            if second {
+                POLL.get().unwrap()();
+            }
+            let value = if second {
+                INPUT.get().unwrap()(0, 1, 0, 8)
+            } else {
+                0
+            };
+            SAVE_RAM.with(|ram| ram[2].set(value as u8));
+            SAMPLE.get().unwrap()(0, -value);
+            let pixels = [0u16, 0, 99, 0, value as u16, 99];
+            VIDEO.get().unwrap()(pixels.as_ptr().cast(), 2, 2, 6);
+            return;
+        }
         let axis = INPUT.get().unwrap()(1, 5, 1, 0); // right analog X
         let button = INPUT.get().unwrap()(0, 1, 0, 8); // joypad A
         if core.scenario == "capabilities" {

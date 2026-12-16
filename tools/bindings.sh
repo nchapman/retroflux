@@ -11,7 +11,7 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 bindgen libretro.h --allowlist-function 'retro_.*' --allowlist-var RETRO_API_VERSION \
-    --allowlist-var 'RETRO_MEMORY_(SAVE_RAM|RTC)' --allowlist-var 'RETRO_REGION_.*' \
+    --allowlist-var 'RETRO_MEMORY_(SAVE_RAM|RTC|SYSTEM_RAM|VIDEO_RAM)' --allowlist-var 'RETRO_REGION_.*' \
     --allowlist-var 'RETRO_DEVICE_(NONE|MASK|ID_JOYPAD_MASK|JOYPAD|MOUSE|KEYBOARD|LIGHTGUN|ANALOG|POINTER)' \
     --allowlist-var 'RETRO_ENVIRONMENT_.*' --allowlist-var 'RETRO_SERIALIZATION_QUIRK_.*' \
     --allowlist-type 'retro_core_option(s_intl|s_v2_intl|_display)' --allowlist-var RETRO_NUM_CORE_OPTION_VALUES_MAX \
