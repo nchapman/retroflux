@@ -4,10 +4,15 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+default = ["gpu"]
+gpu = ["dep:pollster", "dep:wgpu"]
+
 [dependencies]
 retroflux-core.workspace = true
-pollster.workspace = true
-wgpu.workspace = true
+pollster = { workspace = true, optional = true }
+triple_buffer.workspace = true
+wgpu = { workspace = true, optional = true }
 
 [lints]
 workspace = true

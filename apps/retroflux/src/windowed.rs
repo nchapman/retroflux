@@ -1,40 +1,45 @@
+//! The owner thread creates, steps and closes the native session. The main
+//! thread owns the window and GPU; neither ever borrows the other's services.
+
 use std::path::Path;
+use std::sync::mpsc::{self, Sender};
+use std::thread;
 use std::time::{Duration, Instant};
 
-use retroflux_core::{Host, Step};
-use retroflux_input::{Gamepads, LiveInput};
-use retroflux_libretro::{Directories, LibretroCore, LibretroSession};
-use retroflux_runtime::PlaybackClock;
-use retroflux_video::{Presenter, Scale, SoftwareVideo};
-use retroflux_window::{Application, KeyCode, Window};
+use retroflux_core::{AvInfo, Host, Session, Step};
+use retroflux_input::{Gamepads, Keyboard, LiveInput};
+use retroflux_libretro::Directories;
+use retroflux_runtime::{PlaybackClock, PlaybackLoop, playback_loop};
+use retroflux_video::{FramePublisher, FrameReceiver, Presenter, Scale, frame_channel};
+use retroflux_window::{Application, KeyCode, Wake, Window};
+use triple_buffer::{Input, Output, TripleBuffer};
 
 use super::sound::Sound;
-use super::{AppResult, AudioCount, finish, summary};
+use super::{AppResult, AudioCount, describe, finish, open, summary};
 
-struct Playback {
-    video: SoftwareVideo,
-    audio: AudioCount,
-    input: LiveInput<KeyCode>,
-    clock: PlaybackClock,
+#[cfg(test)]
+mod tests;
+
+/// Sent only after successful core initialization. Dropping `begin` cancels
+/// startup if the window or GPU cannot be created.
+struct DisplayPort {
+    frames: FrameReceiver,
+    keys: Input<Keyboard<KeyCode>>,
+    begin: Sender<Wake>,
+}
+
+#[derive(Default)]
+struct Report {
     steps: usize,
-    draws: usize,
+    presentations: usize,
+    audio: AudioCount,
+    mode: Option<AvInfo>,
     stalls: usize,
     worst_late: Duration,
 }
 
-impl Playback {
-    fn host(&mut self) -> Host<'_> {
-        Host {
-            video: &mut self.video,
-            audio: &mut self.audio,
-            input: &mut self.input,
-            av: &mut self.clock,
-        }
-    }
-}
-
 pub(super) fn run(
-    core: LibretroCore,
+    path: &Path,
     content: Option<&Path>,
     directories: Directories,
     budget: Option<usize>,
@@ -45,129 +50,227 @@ pub(super) fn run(
     } else {
         Scale::Fit
     };
-    let mut playback = Playback {
-        input: super::controls::input(args),
-        video: SoftwareVideo::default(),
-        audio: AudioCount::default(),
-        clock: PlaybackClock::default(),
-        steps: 0,
-        draws: 0,
-        stalls: 0,
-        worst_late: Duration::ZERO,
-    };
-    let mut session = core.start(&mut playback.host(), content, directories)?;
-    // Keep ownership outside the event loop: even window/GPU initialization
-    // failures must unload content and deinitialize with the live host.
-    let mut sound = None;
-    let result = if budget == Some(0) {
-        Ok(())
-    } else {
-        retroflux_window::run(args.get_flag("fullscreen"), |window| {
-            let presenter = Presenter::new(window, scale)?;
-            let mode = playback
-                .clock
-                .current()
-                .ok_or("missing initial AV settings")?;
-            sound = Sound::open(args, mode)?;
-            Ok(Display {
-                sound: &mut sound,
-                presenter,
-                pads: if args.get_flag("no-gamepads") {
-                    None
-                } else {
-                    Gamepads::new()
-                        .inspect_err(|error| {
-                            eprintln!(
-                                "warning: gamepads unavailable, using keyboard only: {error}"
-                            );
-                        })
-                        .ok()
-                },
-                playback: &mut playback,
-                session: &mut session,
-                budget,
-            })
-        })
-    };
-    if result.is_ok()
-        && let Some(sound) = &sound
-    {
-        sound.report();
-    }
-    drop(sound);
-    finish(result, session.close(&mut playback.host()))?;
+    let (stop, pacing) = playback_loop();
+    let (ready, startup) = mpsc::channel();
+    let mut draws = 0;
+    let report = thread::scope(|scope| -> AppResult<Report> {
+        let worker = thread::Builder::new()
+            .name("retroflux-core".into())
+            .spawn_scoped(scope, move || {
+                Playback::run(path, content, directories, budget, args, pacing, ready)
+                    .map_err(|error| describe(error.as_ref()))
+            })?;
+        // Failed loads and zero-step runs never need a window or audio device.
+        let display = match startup.recv() {
+            Ok(port) => show(port, scale, args.get_flag("fullscreen"), &mut draws),
+            Err(_) => Ok(()),
+        };
+        stop.stop();
+        let result = worker.join().map_err(|_| "emulation thread panicked")?;
+        if display.is_err()
+            && let Err(error) = &result
+        {
+            eprintln!("error: emulation also failed: {error}");
+        }
+        display?;
+        Ok(result?)
+    })?;
     summary(
-        playback.steps,
-        playback.video.presentations(),
-        playback.audio,
-        playback.clock.current(),
+        report.steps,
+        report.presentations,
+        report.audio,
+        report.mode,
     );
-    println!("Display: {} frames presented", playback.draws);
+    println!("Display: {draws} frames presented");
     println!(
         "Timing: {} resyncs, {:.2} ms worst step lateness (including stalls)",
-        playback.stalls,
-        playback.worst_late.as_secs_f64() * 1000.0
+        report.stalls,
+        report.worst_late.as_secs_f64() * 1000.0
     );
     Ok(())
 }
 
+struct Playback {
+    video: FramePublisher,
+    input: LiveInput<KeyCode>,
+    keys: Output<Keyboard<KeyCode>>,
+    clock: PlaybackClock,
+    report: Report,
+}
+
+impl Playback {
+    fn host(&mut self) -> Host<'_> {
+        Host {
+            video: &mut self.video,
+            audio: &mut self.report.audio,
+            input: &mut self.input,
+            av: &mut self.clock,
+        }
+    }
+
+    fn new(args: &clap::ArgMatches) -> (Self, FrameReceiver, Input<Keyboard<KeyCode>>) {
+        let (video, frames) = frame_channel();
+        let (keys, receiver) = TripleBuffer::default().split();
+        let playback = Self {
+            video,
+            input: super::controls::input(args),
+            keys: receiver,
+            clock: PlaybackClock::default(),
+            report: Report::default(),
+        };
+        (playback, frames, keys)
+    }
+
+    fn run(
+        path: &Path,
+        content: Option<&Path>,
+        directories: Directories,
+        budget: Option<usize>,
+        args: &clap::ArgMatches,
+        pacing: PlaybackLoop,
+        ready: Sender<DisplayPort>,
+    ) -> AppResult<Report> {
+        let core = open(path)?;
+        let (mut playback, frames, keys) = Self::new(args);
+        let mut session = core.start(&mut playback.host(), content, directories)?;
+        let (begin, start) = mpsc::channel();
+        let result = if budget != Some(0)
+            && ready
+                .send(DisplayPort {
+                    frames,
+                    keys,
+                    begin,
+                })
+                .is_ok()
+            && let Ok(wake) = start.recv()
+        {
+            playback.play(&mut session, args, budget, pacing, || wake.frame_ready())
+        } else {
+            Ok(())
+        };
+        finish(result, session.close(&mut playback.host()))?;
+        playback.report.presentations = playback.video.presentations();
+        playback.report.mode = playback.clock.current();
+        Ok(playback.report)
+    }
+
+    fn play(
+        &mut self,
+        session: &mut impl Session<Error: std::fmt::Display>,
+        args: &clap::ArgMatches,
+        budget: Option<usize>,
+        pacing: PlaybackLoop,
+        mut notify: impl FnMut(),
+    ) -> AppResult<()> {
+        let mut pads = if args.get_flag("no-gamepads") {
+            None
+        } else {
+            Gamepads::new()
+                .inspect_err(|error| {
+                    eprintln!("warning: gamepads unavailable, using keyboard only: {error}")
+                })
+                .ok()
+        };
+        let mode = self.clock.current().ok_or("missing initial AV settings")?;
+        let mut sound = Sound::open(args, mode)?;
+        pacing.run(|now| -> AppResult<_> {
+            self.sample_keys();
+            if let Some(pads) = &mut pads {
+                self.input.set_pads(pads.sample());
+            }
+            let (next, published) = self.advance(session, &mut sound, budget, now)?;
+            if published {
+                notify();
+            }
+            Ok(next)
+        })?;
+        if let Some(sound) = sound {
+            sound.report();
+        }
+        Ok(())
+    }
+
+    fn sample_keys(&mut self) {
+        if self.keys.update() {
+            self.input
+                .set_keyboard(std::mem::take(self.keys.output_buffer_mut()));
+        }
+    }
+
+    fn advance(
+        &mut self,
+        session: &mut impl Session<Error: std::fmt::Display>,
+        sound: &mut Option<Sound>,
+        budget: Option<usize>,
+        now: Instant,
+    ) -> AppResult<(Option<Instant>, bool)> {
+        let stalled = self.clock.stalled(now);
+        self.report.stalls += usize::from(stalled);
+        self.report.worst_late = self.report.worst_late.max(self.clock.lateness(now));
+        let mode = self.clock.current().ok_or("missing initial AV settings")?;
+        let state = Sound::step(sound, session, self.host(), mode, stalled)
+            .map_err(|error| error.to_string())?;
+        let current = self.clock.current().ok_or("missing AV settings")?;
+        let published = self.video.publish(current.geometry)?;
+        self.report.steps += 1;
+        if state == Step::Shutdown || budget == Some(self.report.steps) {
+            return Ok((None, published));
+        }
+        let next = self
+            .clock
+            .next_deadline(now)
+            .ok_or("invalid frame deadline")?;
+        Ok((Some(next), published))
+    }
+}
+
+fn show(port: DisplayPort, scale: Scale, fullscreen: bool, draws: &mut usize) -> AppResult<()> {
+    retroflux_window::run(fullscreen, move |window, wake| {
+        let mut display = Display {
+            presenter: Presenter::new(window.clone(), scale)?,
+            frames: port.frames,
+            keyboard: Keyboard::default(),
+            keys: port.keys,
+            draws,
+        };
+        display.focus(window.has_focus());
+        port.begin
+            .send(wake)
+            .map_err(|_| "emulation stopped during startup")?;
+        Ok(display)
+    })
+}
+
 struct Display<'a> {
     presenter: Presenter,
-    sound: &'a mut Option<Sound>,
-    pads: Option<Gamepads>,
-    playback: &'a mut Playback,
-    session: &'a mut LibretroSession,
-    budget: Option<usize>,
+    frames: FrameReceiver,
+    keyboard: Keyboard<KeyCode>,
+    keys: Input<Keyboard<KeyCode>>,
+    draws: &'a mut usize,
 }
 
 impl Application for Display<'_> {
     fn key(&mut self, code: KeyCode, pressed: bool) {
-        self.playback.input.key(code, pressed);
+        self.keyboard.key(code, pressed);
+        self.keys.write(self.keyboard.clone());
     }
 
     fn focus(&mut self, focused: bool) {
-        self.playback.input.focus(focused);
-    }
-
-    fn advance(&mut self, now: Instant) -> AppResult<Option<Instant>> {
-        if let Some(pads) = &mut self.pads {
-            self.playback.input.set_pads(pads.sample());
-        }
-        let playback = &mut self.playback;
-        let stalled = playback.clock.stalled(now);
-        playback.stalls += usize::from(stalled);
-        playback.worst_late = playback.worst_late.max(playback.clock.lateness(now));
-        let mode = playback
-            .clock
-            .current()
-            .ok_or("missing initial AV settings")?;
-        let state = Sound::step(self.sound, self.session, playback.host(), mode, stalled)?;
-        self.playback.video.check()?;
-        self.playback.steps += 1;
-        if state == Step::Shutdown || self.budget == Some(self.playback.steps) {
-            return Ok(None);
-        }
-        let next = self
-            .playback
-            .clock
-            .next_deadline(now)
-            .ok_or("invalid frame deadline")?;
-        Ok(Some(next))
+        self.keyboard.focus(focused);
+        self.keys.write(self.keyboard.clone());
     }
 
     fn draw(&mut self, window: &Window) -> AppResult<()> {
-        let info = self
-            .playback
-            .clock
-            .current()
-            .ok_or("missing initial AV settings")?;
-        if self.presenter.draw(
-            window.inner_size().into(),
-            &mut self.playback.video,
-            info.geometry,
-            || window.pre_present_notify(),
-        )? {
-            self.playback.draws += 1;
+        let Some((video, geometry)) = self.frames.latest() else {
+            return Ok(());
+        };
+        if self
+            .presenter
+            .draw(window.inner_size().into(), video, geometry, || {
+                window.pre_present_notify()
+            })?
+        {
+            *self.draws += 1;
         }
         Ok(())
     }

@@ -3,7 +3,7 @@ mod sound;
 mod windowed;
 
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
@@ -117,27 +117,34 @@ fn main() -> ExitCode {
         };
     }
     let path = args.get_one::<PathBuf>("core").expect("required by clap");
-    #[allow(unsafe_code)]
-    // SAFETY: --core is an explicit request to execute a trusted, ABI-conforming
-    // native plugin. We never infer this path from content or discover plugins.
-    let core = unsafe { LibretroCore::open(path) };
-    let result = core
-        .map_err(Box::<dyn Error>::from)
-        .and_then(|core| match command {
-            "info" => inspect(core).map_err(Into::into),
-            "run" => run(core, args),
-            _ => unreachable!("unknown subcommand rejected by clap"),
-        });
+    let result = match command {
+        "info" => open(path).and_then(inspect).map_err(Into::into),
+        "run" => run(path, args),
+        _ => unreachable!("unknown subcommand rejected by clap"),
+    };
     if let Err(error) = result {
-        eprintln!("error: {}: {error}", path.display());
-        if let Some(CoreError::Load(loader)) = error.downcast_ref::<CoreError>()
-            && let Some(detail) = loader.source()
-        {
-            eprintln!("  {detail}");
-        }
+        eprintln!("error: {}: {}", path.display(), describe(error.as_ref()));
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+fn open(path: &Path) -> Result<LibretroCore, CoreError> {
+    #[allow(unsafe_code)]
+    // SAFETY: --core is an explicit request to execute a trusted, ABI-conforming
+    // native plugin. We never infer this path from content or discover plugins.
+    unsafe {
+        LibretroCore::open(path)
+    }
+}
+
+fn describe(error: &(dyn Error + 'static)) -> String {
+    if let Some(CoreError::Load(loader)) = error.downcast_ref::<CoreError>()
+        && let Some(detail) = loader.source()
+    {
+        return format!("{error}\n  {detail}");
+    }
+    error.to_string()
 }
 
 fn inspect(core: LibretroCore) -> Result<(), CoreError> {
@@ -163,7 +170,7 @@ impl AudioSink for AudioCount {
     }
 }
 
-fn run(core: LibretroCore, args: &ArgMatches) -> AppResult<()> {
+fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
     let budget = args.get_one::<usize>("frames").copied();
     let content = args.get_one::<PathBuf>("content").map(PathBuf::as_path);
     let directories = Directories {
@@ -171,8 +178,9 @@ fn run(core: LibretroCore, args: &ArgMatches) -> AppResult<()> {
         save: args.get_one::<PathBuf>("save-dir").unwrap().clone(),
     };
     if !args.get_flag("headless") {
-        return windowed::run(core, content, directories, budget, args);
+        return windowed::run(path, content, directories, budget, args);
     }
+    let core = open(path)?;
     let budget = budget.expect("--headless requires --frames");
     let mut video = FrameRecorder::default();
     let mut audio = AudioCount::default();

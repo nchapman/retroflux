@@ -70,9 +70,13 @@ run = 'RETROFLUX_GAMBATTE="$PWD/target/compatibility/gambatte/gambatte_libretro.
 [tasks."video:check"]
 description = "Read back GPU pixels and open short-lived Pulse and diagnostic windows"
 run = [
-    "cargo test --locked -p retroflux-video -- --ignored",
+    "cargo test --locked -p retroflux-video presenter:: -- --ignored",
     "cargo test --locked -p retroflux --test windowed -- --ignored",
 ]
+
+[tasks."video:bench"]
+description = "Measure software conversion and cross-thread frame publication without a GPU"
+run = 'cargo test --locked --release -p retroflux-video --no-default-features benchmark_frame_channel -- --ignored --nocapture'
 
 [tasks."audio:bench"]
 description = "Measure streaming resampler and stereo queue throughput without an audio device"

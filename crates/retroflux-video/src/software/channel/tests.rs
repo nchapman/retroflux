@@ -1,0 +1,185 @@
+use super::*;
+
+const BASE: Geometry = Geometry {
+    width: 1,
+    height: 1,
+    aspect_ratio: None,
+};
+const WIDE: Geometry = Geometry {
+    aspect_ratio: Some(2.0),
+    ..BASE
+};
+
+fn submit(sink: &mut dyn VideoSink, blue: u8) {
+    sink.submit_frame(VideoFrame {
+        data: &u32::from(blue).to_ne_bytes(),
+        width: 1,
+        height: 1,
+        pitch: 4,
+        format: PixelFormat::Xrgb8888,
+    });
+}
+
+fn receive(receiver: &mut FrameReceiver, expected: Geometry, blue: u8) {
+    let (video, geometry) = receiver.latest().unwrap();
+    assert_eq!(geometry, expected);
+    let pixel = [0, 0, blue, 255];
+    assert_eq!(video.take_upload(), Ok(Some((1, 1, pixel.as_slice()))));
+}
+
+#[test]
+fn coalesces_callbacks_and_preserves_consumed_state_across_repeats() {
+    let (mut tx, mut rx) = frame_channel();
+    assert!(tx.supports_repeat());
+    assert!(!tx.repeat_frame());
+    assert_eq!(tx.publish(BASE), Ok(false));
+    assert!(rx.latest().is_none());
+
+    submit(&mut tx, 1);
+    submit(&mut tx, 2);
+    assert!(tx.repeat_frame());
+    assert!(rx.latest().is_none());
+    assert_eq!(tx.publish(BASE), Ok(true));
+    assert!(tx.repeat_frame());
+    assert_eq!(tx.publish(BASE), Ok(false));
+    receive(&mut rx, BASE, 2);
+    assert!(tx.repeat_frame());
+    assert_eq!(tx.publish(BASE), Ok(false));
+    assert_eq!(tx.presentations(), 5);
+    let (video, geometry) = rx.latest().unwrap();
+    assert_eq!(geometry, BASE);
+    assert_eq!(video.take_upload(), Ok(None));
+}
+
+#[test]
+fn geometry_only_publications_share_pixels_even_when_the_image_was_skipped() {
+    let (mut tx, mut rx) = frame_channel();
+    submit(&mut tx, 1);
+    assert_eq!(tx.publish(BASE), Ok(true));
+    receive(&mut rx, BASE, 1);
+    submit(&mut tx, 2);
+    let pixels = tx.latest.rgba.as_ptr();
+    assert_eq!(tx.publish(BASE), Ok(true));
+    assert!(tx.repeat_frame());
+    assert_eq!(tx.publish(WIDE), Ok(true));
+    receive(&mut rx, WIDE, 2);
+    assert_eq!(rx.latest().unwrap().0.rgba.as_ptr(), pixels);
+    assert_eq!(tx.publish(BASE), Ok(true));
+    receive(&mut rx, BASE, 2);
+    assert_eq!(rx.latest().unwrap().0.rgba.as_ptr(), pixels);
+    assert_eq!(tx.presentations(), 3);
+}
+
+#[test]
+fn held_upload_does_not_block_publication_or_get_overwritten() {
+    let (mut tx, mut rx) = frame_channel();
+    submit(&mut tx, 0);
+    tx.publish(BASE).unwrap();
+    let (video, _) = rx.latest().unwrap();
+    let (_, _, held) = video.take_upload().unwrap().unwrap();
+    std::thread::spawn(move || {
+        for blue in 1..=255 {
+            submit(&mut tx, blue);
+            assert_eq!(tx.publish(BASE), Ok(true));
+            assert_eq!(tx.publish(WIDE), Ok(true));
+        }
+    })
+    .join()
+    .unwrap();
+    assert_eq!(held, [0, 0, 0, 255]);
+    receive(&mut rx, WIDE, 255);
+}
+
+#[test]
+fn recycles_three_allocations_with_skips_and_geometry_changes() {
+    let (mut tx, mut rx) = frame_channel();
+    let mut storage = Vec::new();
+    for blue in 0..=255 {
+        submit(&mut tx, blue);
+        let buffer = (Arc::as_ptr(&tx.latest.rgba), tx.latest.rgba.as_ptr());
+        if blue < 3 {
+            assert!(!storage.contains(&buffer));
+            storage.push(buffer);
+        } else {
+            assert!(storage.contains(&buffer));
+        }
+        tx.publish(BASE).unwrap();
+        if blue % 2 == 0 {
+            tx.publish(WIDE).unwrap();
+            receive(&mut rx, WIDE, blue);
+        }
+    }
+}
+
+#[test]
+fn sticky_conversion_error_never_replaces_last_good_publication() {
+    let (mut tx, mut rx) = frame_channel();
+    submit(&mut tx, 1);
+    tx.publish(BASE).unwrap();
+    submit(&mut tx, 2);
+    tx.submit_frame(VideoFrame {
+        data: &[],
+        width: 0,
+        height: 1,
+        pitch: 0,
+        format: PixelFormat::Rgb565,
+    });
+    assert_eq!(tx.publish(WIDE), Err("empty video frame"));
+    assert!(!tx.repeat_frame());
+    submit(&mut tx, 3);
+    assert_eq!(tx.publish(BASE), Err("empty video frame"));
+    assert_eq!(tx.presentations(), 4);
+    receive(&mut rx, BASE, 1);
+}
+
+#[test]
+fn consumer_conversion_cannot_modify_the_publishers_last_image() {
+    let (mut tx, mut rx) = frame_channel();
+    submit(&mut tx, 42);
+    tx.publish(BASE).unwrap();
+    let (video, _) = rx.latest().unwrap();
+    submit(video, 255);
+    receive(&mut rx, BASE, 255);
+    tx.publish(WIDE).unwrap();
+    receive(&mut rx, WIDE, 42);
+}
+
+#[test]
+#[ignore = "throughput measurement; run in release mode with --ignored --nocapture"]
+fn benchmark_frame_channel() {
+    use std::{hint::black_box, time::Instant};
+
+    let (mut tx, mut rx) = frame_channel();
+    let geometry = Geometry {
+        width: 320,
+        height: 240,
+        aspect_ratio: None,
+    };
+    let pixels = vec![0x55; 320 * 240 * 4];
+    let frame = VideoFrame {
+        data: &pixels,
+        width: geometry.width,
+        height: geometry.height,
+        pitch: 320 * 4,
+        format: PixelFormat::Xrgb8888,
+    };
+    let mut step = || {
+        tx.submit_frame(black_box(frame));
+        tx.publish(geometry).unwrap();
+        let (video, _) = rx.latest().unwrap();
+        black_box(video.take_upload().unwrap().unwrap());
+    };
+    for _ in 0..3 {
+        step();
+    }
+    let start = Instant::now();
+    let steps = 3600;
+    for _ in 0..steps {
+        step();
+    }
+    let elapsed = start.elapsed().as_secs_f64();
+    println!(
+        "320x240 XRGB8888 conversion and handoff: {:.1} µs/frame",
+        elapsed * 1e6 / f64::from(steps)
+    );
+}

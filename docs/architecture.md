@@ -7,11 +7,11 @@ no native handles, C pointers, graphics types or external dependencies.
 | Workspace path | Responsibility |
 | --- | --- |
 | [core](../crates/retroflux-core/src/lib.rs) | Session, host, software frames, stereo samples, control queries and AV changes |
-| [runtime](../crates/retroflux-runtime/src/lib.rs) | Bounded stepping, AV history and a monotonic playback clock |
-| [video](../crates/retroflux-video/src/lib.rs) | Headless capture, software conversion, scaling and GPU presentation |
+| [runtime](../crates/retroflux-runtime/src/lib.rs) | Bounded stepping, AV history, monotonic clock and interruptible pacing |
+| [video](../crates/retroflux-video/src/lib.rs) | Capture, software conversion, latest-frame exchange and optional GPU presentation |
 | [audio](../crates/retroflux-audio/src/lib.rs) | Stereo capture, streaming resampling, bounded queue and device output |
 | [input](../crates/retroflux-input/src/lib.rs) | Physical gamepads, per-player bindings, polled snapshots and replay |
-| [window](../crates/retroflux-window/src/lib.rs) | Native desktop window, redraws, deadlines and window controls |
+| [window](../crates/retroflux-window/src/lib.rs) | Native desktop window, redraw notifications and window controls |
 | [libretro](../crates/retroflux-libretro/src/lib.rs) | Dynamic loading, environment, callback routing and session lifecycle |
 | [libretro-sys](../crates/retroflux-libretro-sys/src/lib.rs) | Pinned public header and generated ABI declarations |
 | [SDK](../crates/retroflux-sdk/src/lib.rs) | Safe core authoring API and native session adapter |
@@ -111,12 +111,23 @@ not real-time playback.
 
 ## Windowed playback
 
-The [application](../apps/retroflux/src/windowed.rs) starts the core on the main
-thread and borrows it into a `winit` event loop. It creates the `wgpu` surface
-when the window is ready and closes the session with the same host after the
-loop returns, including on window or renderer setup errors. Only windowed
-steps feed the output device. Headless runs count source audio without
-opening a device or consulting the clock.
+The [application](../apps/retroflux/src/windowed.rs) separates three clocks:
+
+```text
+main thread: winit + GPU   ← latest RGBA + geometry ←  core owner thread
+                           → keyboard + focus      →  libretro, input, clock
+audio device callback      ← bounded stereo queue   ←  and resampling
+```
+
+The worker opens the library, starts the session and waits for the display to
+initialize. The main thread creates the window and GPU only for a successful
+nonzero run. Once started, the worker never waits for a redraw or a free
+drawable. Window close or presentation failure interrupts its deadline wait;
+a running core call finishes normally. The worker drops the stream and closes
+the session with the live host on the opening thread, including on startup
+errors. The main thread joins it before returning. Worker completion wakes
+the event loop for a final draw even if no further redraw is scheduled.
+Headless runs remain synchronous and unpaced, without a window or device.
 
 The [runtime clock](../crates/retroflux-runtime/src/clock.rs) retains just the
 latest AV mode and schedules steps from the core's frame rate. Late wakeups do
@@ -125,6 +136,26 @@ starts a new timeline. A redraw can reuse the last texture without stepping.
 If presentation lags, only the latest image is kept. `Frames` counts steps,
 `Video` counts core submissions including repeats, and `Display` counts window
 presents with an image, not physical display refreshes.
+
+### Using another display
+
+Use `retroflux-video` with `default-features = false` for software frames
+without wgpu or a window system. Pass the publisher from
+[`frame_channel()`](../crates/retroflux-video/src/software/channel.rs) as
+`Host.video` and call `publish(current_geometry)` after **every** step.
+The receiver's `latest()` pairs pixels and geometry. Its `take_upload()`
+returns tightly packed RGBA8 once per publication; retain the previous image
+for redraws. A geometry change can republish an image even without fresh
+pixels. Three reusable buffers let the producer replace an unread frame
+without overwriting one held by the display. No frame acknowledgement,
+unbounded queue or presentation lock is involved.
+
+Use [`playback_loop()`](../crates/retroflux-runtime/src/pacing.rs) on the
+session owner with deadlines from `PlaybackClock`. A display can poll at
+its own cadence or receive a nonblocking notification on publication. The
+desktop adapter coalesces these notifications through a `winit` event
+proxy. Other backends need neither that proxy nor the window crate.
+Dropping the stop handle also cancels a waiting loop.
 
 The [software sink](../crates/retroflux-video/src/software.rs) converts visible
 native-endian pixels to opaque RGBA8 before returning from the callback. Converted
@@ -169,7 +200,8 @@ slightly shift pitch; it never changes the emulation rate. Reset feedback on
 discontinuities. On a clock resync, discard stale queued frames by sequence
 number and reset filter history. This compensates for oscillator drift, not
 sustained overload, display refresh mismatch or constant hardware latency.
-GPU presentation and core execution still share the window thread.
+A blocked drawable can delay window input and painting, not the worker's
+next deadline or audio production.
 
 ## Physical input and replay
 
@@ -177,7 +209,9 @@ GPU presentation and core execution still share the window thread.
 application. It reserves Esc and F11 and ignores auto-repeat and synthetic key
 presses. [Desktop bindings](../apps/retroflux/src/controls.rs) translate the
 [CLI names](../README.md#controls) before any core is loaded. Windowed playback
-samples `gilrs` before each emulation step, never from inside an ABI callback.
+sends complete keyboard/focus snapshots to the worker so a skipped update
+cannot leave a key held. The worker samples `gilrs` before each emulation
+step, never from inside an ABI callback.
 Gamepad setup failure leaves keyboard control available. Headless playback
 uses `ScriptedInput` and does not initialize the device backend.
 

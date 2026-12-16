@@ -1,0 +1,126 @@
+use triple_buffer::{Input, Output, TripleBuffer};
+
+use super::*;
+
+#[cfg(test)]
+mod tests;
+
+type Slot = Option<(SoftwareVideo, Geometry)>;
+
+/// A single producer and consumer exchanging only the newest complete frame.
+///
+/// Give the publisher to the core as its video sink. Publish after each step
+/// with the final accepted geometry. The receiver can hold an upload through
+/// a blocking draw without delaying the producer. Intermediate images may
+/// be skipped; this is a display channel, not a recorder.
+///
+/// No window system or GPU is required (disable the default `gpu` feature).
+///
+/// ```
+/// use retroflux_core::{Geometry, PixelFormat, VideoFrame, VideoSink};
+/// use retroflux_video::frame_channel;
+///
+/// let (mut video, mut display) = frame_channel();
+/// let worker = std::thread::spawn(move || {
+///     // Normally submitted inside a core step.
+///     video.submit_frame(VideoFrame {
+///         data: &0xf800u16.to_ne_bytes(), width: 1, height: 1, pitch: 2,
+///         format: PixelFormat::Rgb565,
+///     });
+///     video.publish(Geometry { width: 1, height: 1, aspect_ratio: None }).unwrap();
+/// });
+/// worker.join().unwrap();
+/// // On any display's own redraw schedule:
+/// let (image, geometry) = display.latest().unwrap();
+/// let (width, height, rgba) = image.take_upload().unwrap().unwrap();
+/// assert_eq!(rgba, [255, 0, 0, 255]);
+/// ```
+pub fn frame_channel() -> (FramePublisher, FrameReceiver) {
+    let (input, output) = TripleBuffer::default().split();
+    let publisher = FramePublisher {
+        input,
+        latest: SoftwareVideo::default(),
+        spare: Default::default(),
+        geometry: None,
+        dirty: false,
+    };
+    (publisher, FrameReceiver { output })
+}
+
+/// Converts core callbacks immediately and publishes at the end of a step.
+pub struct FramePublisher {
+    input: Input<Slot>,
+    latest: SoftwareVideo,
+    spare: [Arc<Vec<u8>>; 2],
+    geometry: Option<Geometry>,
+    dirty: bool,
+}
+
+impl FramePublisher {
+    /// Publish new pixels or a change in how the last image should be displayed.
+    pub fn publish(&mut self, geometry: Geometry) -> Result<bool, &'static str> {
+        let latest = &self.latest;
+        latest.check()?;
+        if latest.pending.is_none() || (!self.dirty && self.geometry == Some(geometry)) {
+            return Ok(false);
+        }
+        let video = SoftwareVideo {
+            rgba: Arc::clone(&latest.rgba),
+            pending: latest.pending,
+            presentations: latest.presentations,
+            error: None,
+        };
+        *self.input.input_buffer_mut() = Some((video, geometry));
+        self.input.publish();
+        // Release the recycled slot's reference immediately. Only the visible
+        // and waiting slots can now pin buffers, leaving one free to write.
+        *self.input.input_buffer_mut() = None;
+        self.geometry = Some(geometry);
+        self.dirty = false;
+        Ok(true)
+    }
+
+    /// Count submissions and accepted repeats, including coalesced callbacks.
+    pub fn presentations(&self) -> usize {
+        self.latest.presentations()
+    }
+}
+
+impl VideoSink for FramePublisher {
+    fn submit_frame(&mut self, frame: VideoFrame<'_>) {
+        // Multiple submissions in one step overwrite the same unpublished image.
+        if !self.dirty
+            && Arc::strong_count(&self.latest.rgba) > 1
+            && let Some(free) = self
+                .spare
+                .iter_mut()
+                .find(|rgba| Arc::strong_count(rgba) == 1)
+        {
+            std::mem::swap(&mut self.latest.rgba, free);
+        }
+        self.latest.submit_frame(frame);
+        self.dirty = true;
+    }
+
+    fn supports_repeat(&self) -> bool {
+        true
+    }
+
+    fn repeat_frame(&mut self) -> bool {
+        self.latest.repeat_frame()
+    }
+}
+
+/// The presentation side of a frame channel.
+pub struct FrameReceiver {
+    output: Output<Slot>,
+}
+
+impl FrameReceiver {
+    /// Keep the current video and its upload state until a newer publication arrives.
+    pub fn latest(&mut self) -> Option<(&mut SoftwareVideo, Geometry)> {
+        self.output.update();
+        let (video, geometry) = self.output.output_buffer_mut().as_mut()?;
+        Some((video, *geometry))
+    }
+}

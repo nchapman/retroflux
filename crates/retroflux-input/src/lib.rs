@@ -4,7 +4,7 @@ mod gamepads;
 mod live;
 
 pub use gamepads::Gamepads;
-pub use live::{Bindings, Button, LiveInput, PLAYERS, Pad};
+pub use live::{Bindings, Button, Keyboard, LiveInput, PLAYERS, Pad};
 
 use std::collections::{HashMap, VecDeque};
 

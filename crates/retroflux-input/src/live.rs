@@ -95,27 +95,24 @@ fn replace<T: Eq>(map: &mut [Option<T>; 16], target: Button, source: Option<T>) 
     map[target as usize] = source;
 }
 
-/// Physical changes are pending until the core polls. No operating-system
-/// functions are called from the input callbacks.
-pub struct LiveInput<K> {
-    bindings: [Bindings<K>; PLAYERS],
+/// Pending keyboard state. Send complete snapshots across an event-loop boundary
+/// so coalescing a key release or focus loss cannot leave a stuck button.
+#[derive(Clone)]
+pub struct Keyboard<K> {
     held: HashSet<K>,
-    pads: [Pad; PLAYERS],
     focused: bool,
-    current: Snapshot,
 }
 
-impl<K: Eq + Hash> LiveInput<K> {
-    pub fn new(bindings: [Bindings<K>; PLAYERS]) -> Self {
+impl<K> Default for Keyboard<K> {
+    fn default() -> Self {
         Self {
-            bindings,
             held: HashSet::new(),
-            pads: [Pad::default(); PLAYERS],
             focused: true,
-            current: Snapshot::new(),
         }
     }
+}
 
+impl<K: Eq + Hash> Keyboard<K> {
     pub fn key(&mut self, key: K, pressed: bool) {
         if self.focused && pressed {
             self.held.insert(key);
@@ -124,16 +121,53 @@ impl<K: Eq + Hash> LiveInput<K> {
         }
     }
 
+    pub fn focus(&mut self, focused: bool) {
+        self.focused = focused;
+        if !focused {
+            self.held.clear();
+        }
+    }
+}
+
+/// Physical changes are pending until the core polls. No operating-system
+/// functions are called from the input callbacks.
+pub struct LiveInput<K> {
+    bindings: [Bindings<K>; PLAYERS],
+    keyboard: Keyboard<K>,
+    pads: [Pad; PLAYERS],
+    current: Snapshot,
+}
+
+impl<K: Eq + Hash> LiveInput<K> {
+    pub fn new(bindings: [Bindings<K>; PLAYERS]) -> Self {
+        Self {
+            bindings,
+            keyboard: Keyboard::default(),
+            pads: [Pad::default(); PLAYERS],
+            current: Snapshot::new(),
+        }
+    }
+
+    pub fn key(&mut self, key: K, pressed: bool) {
+        self.keyboard.key(key, pressed);
+    }
+
+    pub fn set_keyboard(&mut self, keyboard: Keyboard<K>) {
+        self.keyboard = keyboard;
+        if !self.keyboard.focused {
+            self.pads = [Pad::default(); PLAYERS];
+        }
+    }
+
     pub fn set_pads(&mut self, pads: [Pad; PLAYERS]) {
-        if self.focused {
+        if self.keyboard.focused {
             self.pads = pads;
         }
     }
 
     pub fn focus(&mut self, focused: bool) {
-        self.focused = focused;
+        self.keyboard.focus(focused);
         if !focused {
-            self.held.clear();
             self.pads = [Pad::default(); PLAYERS];
         }
     }
@@ -158,7 +192,7 @@ impl<K: Eq + Hash> InputSource for LiveInput<K> {
                 let i = button as usize;
                 let key = bindings.keys[i]
                     .as_ref()
-                    .is_some_and(|k| self.held.contains(k));
+                    .is_some_and(|k| self.keyboard.held.contains(k));
                 let pressed = bindings.buttons[i].is_some_and(|b| pad.buttons[b as usize]);
                 if key || pressed {
                     record(Device::Joypad, 0, i as u32, 1);

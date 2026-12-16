@@ -222,6 +222,26 @@ drops and device xruns. Three 1,800-step release Gambatte runs at 32, 48 and
 four queue underruns and two clock resyncs, with 68 ms worst lateness.
 These are local observations, not a latency guarantee.
 
+## Display-independent playback
+
+The [blocked-display test](../apps/retroflux/src/windowed/tests.rs) holds the
+first Pulse upload while the playback worker consumes a focus change and
+completes the remaining steps and audio submissions. The
+[handoff tests](../crates/retroflux-video/src/software/channel/tests.rs)
+also cover skipped frames, geometry-only updates and pixel storage reuse.
+Run `cargo test --locked -p retroflux-video --no-default-features` to test
+without a GPU backend and `mise run video:bench` for conversion and handoff
+throughput. `mise run video:check` exercises real window completion and an
+error on the first core step, including teardown.
+
+A separate macOS ARM64 probe held the first frame inside the native draw
+handler until the worker finished 180 native Pulse steps. During the 2.995 s
+blocked draw, Pulse produced 144,000 source stereo frames. The 44.1 kHz device
+at zero gain consumed 130,560 converted frames with zero underruns, drops or
+device xruns. A release run of the pinned Gambatte build completed 1,800 steps
+and 1,796 presents with no resyncs or audio underruns. Neither measurement
+implies that a blocked UI can process keyboard events during a draw.
+
 ## Recording a result
 
 Include host OS and architecture, frontend version and configuration, core build

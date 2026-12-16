@@ -1,4 +1,8 @@
+use std::sync::Arc;
+
 use retroflux_core::{Geometry, PixelFormat, VideoFrame, VideoSink};
+
+pub(crate) mod channel;
 
 const MAX_RGBA_BYTES: usize = 256 * 1024 * 1024;
 
@@ -8,7 +12,7 @@ pub type Upload<'a> = (u32, u32, &'a [u8]);
 /// Converts borrowed software frames immediately, retaining only the latest upload.
 #[derive(Default)]
 pub struct SoftwareVideo {
-    rgba: Vec<u8>,
+    rgba: Arc<Vec<u8>>,
     pending: Option<(u32, u32)>,
     presentations: usize,
     error: Option<&'static str>,
@@ -58,14 +62,21 @@ impl SoftwareVideo {
             return Err("invalid video frame pitch or length");
         }
 
-        self.rgba
-            .try_reserve_exact(size.saturating_sub(self.rgba.len()))
+        // Never copy an old shared image just to overwrite every pixel.
+        let rgba = match Arc::get_mut(&mut self.rgba) {
+            Some(rgba) => rgba,
+            None => {
+                self.rgba = Arc::default();
+                Arc::get_mut(&mut self.rgba).expect("new pixel buffer is exclusive")
+            }
+        };
+        rgba.try_reserve_exact(size.saturating_sub(rgba.len()))
             .map_err(|_| "cannot allocate converted video frame")?;
-        self.rgba.resize(size, 0);
+        rgba.resize(size, 0);
         for (src, dst) in frame
             .data
             .chunks(frame.pitch)
-            .zip(self.rgba.chunks_exact_mut(width * 4))
+            .zip(rgba.chunks_exact_mut(width * 4))
         {
             let src = &src[..row];
             let dst = dst.as_chunks_mut::<4>().0;

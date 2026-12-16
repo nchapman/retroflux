@@ -2,8 +2,10 @@
 
 mod clock;
 mod drift;
+mod pacing;
 pub use clock::PlaybackClock;
 pub use drift::DriftControl;
+pub use pacing::{PlaybackLoop, StopPlayback, playback_loop};
 
 use retroflux_core::{AvInfo, AvSink, Host, Session, Step};
 

@@ -1,9 +1,12 @@
 //! Headless capture, software pixel conversion and GPU presentation.
 
+#[cfg(feature = "gpu")]
 mod presenter;
 mod software;
 
+#[cfg(feature = "gpu")]
 pub use presenter::Presenter;
+pub use software::channel::{FramePublisher, FrameReceiver, frame_channel};
 pub use software::{Scale, SoftwareVideo, Upload, Viewport};
 
 use retroflux_core::{PixelFormat, VideoFrame, VideoSink};
