@@ -11,6 +11,8 @@ type Frame = [f32; 2];
 #[derive(Default)]
 pub(super) struct Shared {
     prime: AtomicUsize,
+    slack: AtomicUsize,
+    skipped: AtomicU64,
     discard_through: AtomicU64,
     largest_request: AtomicUsize,
     running: AtomicBool,
@@ -59,6 +61,7 @@ pub(super) fn queue(rate: u32, latency_ms: u32, volume: f32) -> (Writer, Reader)
     let (tx, rx) = RingBuffer::new(capacity);
     let shared = Arc::new(Shared {
         prime: AtomicUsize::new(requested),
+        slack: AtomicUsize::new(capacity),
         ..Shared::default()
     });
     let writer = Writer {
@@ -87,10 +90,14 @@ pub(super) fn queue(rate: u32, latency_ms: u32, volume: f32) -> (Writer, Reader)
 
 impl Writer {
     pub(super) fn write(&mut self, frames: &[Frame]) {
-        // Retain the oldest pending audio. A full queue never blocks the core.
         let (accepted, dropped) = self.tx.push_partial_slice(frames);
         self.written += accepted.len() as u64;
-        self.stats.dropped += dropped.len() as u64;
+        if !dropped.is_empty() {
+            // The newest audio no longer fits. Everything before this gap
+            // will be stale when the device returns; re-prime after it.
+            self.stats.dropped += dropped.len() as u64;
+            self.flush();
+        }
     }
 
     pub(super) fn set_period(&mut self, period: usize) {
@@ -99,6 +106,12 @@ impl Writer {
             .requested
             .max(period.saturating_add(quantum))
             .min(self.stats.capacity / 2);
+        // Allow normal burstiness, including a catch-up step and callback jitter.
+        let slack = period
+            .max(quantum)
+            .saturating_mul(2)
+            .max(self.stats.rate as usize / 25);
+        self.shared.slack.store(slack, Ordering::Relaxed);
         if self.stats.target != target {
             self.stats.target = target;
             self.shared.prime.store(target, Ordering::Relaxed);
@@ -107,6 +120,7 @@ impl Writer {
 
     pub(super) fn stats(&self) -> Stats {
         Stats {
+            dropped: self.stats.dropped + self.shared.skipped.load(Ordering::Relaxed),
             queued: self.stats.capacity - self.tx.slots(),
             played: self.shared.played.load(Ordering::Relaxed),
             running: self.shared.running.load(Ordering::Relaxed),
@@ -151,16 +165,34 @@ impl Reader {
         let watermark = self.shared.discard_through.load(Ordering::Acquire);
         if watermark != self.discard_through {
             let stale = watermark.saturating_sub(self.consumed) as usize;
-            if let Ok(chunk) = self.rx.read_chunk(stale) {
-                chunk.commit_all();
-                self.consumed += stale as u64;
-            }
+            // The watermark only covers committed frames, including across
+            // ring wrap. Never acknowledge it or play old audio on failure.
+            let Ok(chunk) = self.rx.read_chunk(stale) else {
+                return;
+            };
+            chunk.commit_all();
+            self.consumed += stale as u64;
             self.discard_through = watermark;
             self.running = false;
             self.shared.running.store(false, Ordering::Relaxed);
         }
-        let available = self.rx.slots();
-        if !self.running && available < requested.max(self.shared.prime.load(Ordering::Relaxed)) {
+        let mut available = self.rx.slots();
+        let target = requested.max(self.shared.prime.load(Ordering::Relaxed));
+        // A stalled device can leave a large backlog even without overflow.
+        // Only the reader may advance this cursor. Keep the latest target
+        // rather than spending seconds correcting a discontinuity as drift.
+        let excess = available.saturating_sub(target);
+        if excess > self.shared.slack.load(Ordering::Relaxed)
+            && let Ok(chunk) = self.rx.read_chunk(excess)
+        {
+            chunk.commit_all();
+            self.consumed += excess as u64;
+            self.shared
+                .skipped
+                .fetch_add(excess as u64, Ordering::Relaxed);
+            available -= excess;
+        }
+        if !self.running && available < target {
             return;
         }
         let take = requested.min(available);
@@ -217,12 +249,17 @@ mod tests {
     }
 
     #[test]
-    fn overflow_drops_newest_and_flush_preserves_post_stall_audio() {
+    fn overflow_silences_stale_audio_and_reprimes_with_new_samples() {
         let (mut tx, mut rx) = queue(8_000, 16, 1.0);
+        // Start with both cursors away from zero so the discard wraps.
+        tx.write(&[[0.1, 0.2]; 200]);
+        rx.render(&mut [0.0f32; 400], 2);
         tx.write(&[[0.1, 0.2]; 1020]);
         assert_eq!(tx.stats().dropped, 20);
-        rx.render(&mut [0.0f32; 400], 2);
-        tx.flush();
+        let mut silence = [1.0f32; 400];
+        rx.render(&mut silence, 2);
+        assert_eq!(silence, [0.0; 400]);
+        assert_eq!(tx.stats().queued, 0);
         tx.write(&[[2.0, -2.0]; 128]);
         let mut out = [0i16; 6];
         rx.render(&mut out, 3);

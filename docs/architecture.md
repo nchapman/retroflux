@@ -181,7 +181,11 @@ already converted audio. Geometry changes do neither.
 The [SPSC queue](../crates/retroflux-audio/src/queue.rs) stores stereo frames.
 Capacity is three times the requested latency or 125 ms, whichever is larger.
 The target allows for a core period plus the largest observed device request,
-up to half capacity. Overflow drops the newest output without blocking the core.
+up to half capacity. On return from a device stall the reader trims excess
+backlog to the target if it exceeds the target by more than two core periods,
+two device requests and 40 ms. Overflow rejects new output and marks the
+pre-gap queue for discard and re-priming. Neither path blocks the core.
+The drop count includes rejected and trimmed frames, not explicit flushes.
 The device callback waits for priming **by returning silence**, then consumes
 available frames, applies gain and clips to the output format. Mono gets the
 channel average; extra channels get silence. A short read zero-fills the rest

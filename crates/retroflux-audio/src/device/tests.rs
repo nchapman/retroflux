@@ -51,6 +51,33 @@ fn mode_switch_keeps_queued_audio_but_resets_filter_and_partial_chunk() {
 }
 
 #[test]
+fn paused_device_recovers_near_target_without_slow_drift_correction() {
+    for pause in [4, 7, 60] {
+        let (mut output, mut device) = Output::pair(48000.0, 48000, 32, 100).unwrap();
+        let mut block = [0.0f32; 400];
+        for step in 0..(pause + 30) {
+            output.prepare(60.0, 0.0).unwrap();
+            output.write(48000.0, &[SAMPLE; 800]).unwrap();
+            if (10..10 + pause).contains(&step) {
+                continue;
+            }
+            for _ in 0..4 {
+                device.render(&mut block, 2);
+            }
+            if step >= 14 + pause {
+                let stats = output.stats();
+                assert!(
+                    stats.running && stats.queued <= stats.target + 400,
+                    "pause {pause}: {stats:?}"
+                );
+                assert_eq!(stats.underruns, 0);
+                assert!(block[0] > 0.24 && block[1] < -0.49);
+            }
+        }
+    }
+}
+
+#[test]
 fn stall_skips_stale_audio_and_restarts_at_the_new_prime_threshold() {
     let (mut output, mut device) = Output::pair(48000.0, 48000, 16, 100).unwrap();
     output.write(48000.0, &[SAMPLE; 2400]).unwrap();
