@@ -1,0 +1,12 @@
+[package]
+name = "retroflux-sdk"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+retroflux-core.workspace = true
+
+[lints]
+workspace = true

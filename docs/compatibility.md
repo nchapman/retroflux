@@ -1,12 +1,12 @@
 # Compatibility status
 
-**No emulator cores have been tested.** Phase 0 checks the native Rust contracts
-with a synthetic session. The [candidate matrix](../PLAN.md#candidate-real-core-matrix)
+**No external libretro cores have been tested.** The [Pulse tests](../cores/pulse/tests/headless.rs)
+cover the native SDK and headless runtime, not the libretro ABI. The [candidate matrix](../PLAN.md#candidate-real-core-matrix)
 is a list of future targets, not a support claim.
 
 ## Diagnostic workflow (planned)
 
-1. Build [our diagnostic core](../tests/test-core) once per host target.
+1. Build [our independent diagnostic core](../tests/test-core) once per host target.
    `mise run test-core` currently builds only the shared library skeleton:
    it has no libretro entry points and is not loadable by a frontend.
 2. Run the same binary and bounded scenario in a pinned RetroArch release and

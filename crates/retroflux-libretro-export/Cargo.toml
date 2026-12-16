@@ -1,0 +1,12 @@
+[package]
+name = "retroflux-libretro-export"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+retroflux-libretro-sys.workspace = true
+retroflux-sdk.workspace = true
+
+[lints]
+workspace = true

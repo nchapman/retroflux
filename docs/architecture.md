@@ -4,7 +4,7 @@ The application is the composition root. The only common dependency of the runti
 libretro adapter and platform services is `retroflux-core`. Its contracts contain
 no native handles, C pointers, graphics types or external dependencies.
 
-| Workspace path | Responsibility in phase 0 |
+| Workspace path | Responsibility |
 | --- | --- |
 | [core](../crates/retroflux-core/src/lib.rs) | Session, host, software frames, stereo samples, control queries and AV changes |
 | [runtime](../crates/retroflux-runtime/src/lib.rs) | Bounded stepping and ordered AV configuration history |
@@ -14,7 +14,15 @@ no native handles, C pointers, graphics types or external dependencies.
 | [window](../crates/retroflux-window/src/lib.rs) | Reserved for native windows and events |
 | [libretro](../crates/retroflux-libretro/src/lib.rs) | Reserved for safe session adaptation and callback routing |
 | [libretro-sys](../crates/retroflux-libretro-sys/src/lib.rs) | Reserved for raw ABI declarations |
+| [SDK](../crates/retroflux-sdk/src/lib.rs) | Safe core authoring API and native session adapter |
+| [Pulse](../cores/pulse/src/lib.rs) | Deterministic test machine depending only on the SDK |
+| [test host](../crates/retroflux-test-host/src/lib.rs) | Composition root for bounded SDK tests and examples |
+| [libretro-export](../crates/retroflux-libretro-export/src/lib.rs) | Reserved for exporting SDK cores through the C ABI |
 | [app](../apps/retroflux) | CLI and headless composition tests |
+
+Native cores and the planned libretro loader both implement the runtime's
+session contract through adapters. The [SDK guide](../CORE_SDK.md) explains how
+to use the native path without a window, dynamic library or emulator binary.
 
 ## One headless run
 
@@ -33,7 +41,7 @@ not real-time playback.
 ## Dependency rules
 
 - Keep the runtime independent of both concrete platform crates and the loader.
-- Only the libretro adapter depends on the raw ABI. It must translate to the
+- Only the libretro loader and exporter depend on the raw ABI. Translate to the
   shared contracts rather than expose header types to platform services.
 - Connect window events and display surfaces at the application boundary.
 - All packages inherit the workspace ban on unsafe code. Introducing FFI requires

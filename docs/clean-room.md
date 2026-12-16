@@ -20,7 +20,12 @@ interfaces, using our own diagnostic core.
 
 ## Provenance log
 
-Phase 0 defines native Rust contracts only. No vendored header, generated
+The native SDK and Pulse use original Rust code. The public Rust core-authoring
+patterns in [libretro-rs at c7f414d](https://github.com/libretro-rs/libretro-rs/tree/c7f414d19d837921b8762656e53e7f1b8f892179)
+were reviewed for design ideas (traits, scoped contexts and typed pixels), not
+as an ABI specification or a source of frontend behavior.
+
+No vendored header, generated
 bindings, external core, or oracle baseline is included. Add the first ABI
 record here in phase 1. Track behavioral evidence using the
 [compatibility procedure](compatibility.md).

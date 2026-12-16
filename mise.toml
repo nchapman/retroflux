@@ -18,6 +18,10 @@ run = [
 [tasks.run]
 run = "cargo run --locked -p retroflux --"
 
+[tasks.demo]
+description = "Run Pulse through the native SDK and headless host"
+run = "cargo run --locked -p retroflux-pulse --example headless"
+
 [tasks.test-core]
 description = "Build the diagnostic cdylib skeleton (not yet a loadable core)"
 run = "cargo build --locked -p retroflux-test-core"

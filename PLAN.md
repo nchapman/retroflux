@@ -1,6 +1,6 @@
 # Retroflux implementation plan
 
-**Status: Phase 0 scaffold complete.** The [README](README.md) summarizes current functionality; later milestones are planned.
+**Status: Phase 0 and the native [core SDK scaffold](CORE_SDK.md) complete.** The [README](README.md) summarizes current functionality; later milestones are planned.
 
 Retroflux is a clean-room Rust frontend for unmodified, dynamically loaded libretro cores. RetroArch is a black-box behavioral oracle, not an implementation or architecture reference. The first playable target is a software-rendered core on macOS ARM64. Keep the portable layers usable on Linux and Windows from day one.
 
@@ -39,8 +39,12 @@ retroflux/
 │   ├── retroflux-video/
 │   ├── retroflux-audio/
 │   ├── retroflux-input/
-│   └── retroflux-window/
+│   ├── retroflux-window/
+│   ├── retroflux-sdk/
+│   ├── retroflux-test-host/
+│   └── retroflux-libretro-export/
 ├── apps/retroflux/
+├── cores/pulse/
 ├── tests/
 │   ├── test-core/
 │   ├── compatibility/
@@ -77,6 +81,22 @@ retroflux (application) ──► retroflux-runtime ──► retroflux-core
 | `retroflux` | CLI, configuration and composition of concrete adapters, runtime and event loop. |
 
 The application supplies the runtime with a session implementing the shared contract and the selected host services. Window and renderer integration belongs at composition time. Do not let `retroflux-core` become a general utilities crate or a mirror of the C header.
+
+### Native Rust cores
+
+The [SDK](CORE_SDK.md) is a second session pathway, not an alternative ABI.
+`retroflux-sdk` adapts an `Emulator` to `retroflux_core::Session`.
+The native Pulse test machine depends on the SDK alone.
+`retroflux-test-host` composes the SDK, runtime and headless services for tests.
+Neither the runtime nor platform services depend on the SDK.
+
+After phase 1 pins the shared ABI, keep these two directions separate:
+
+- `retroflux-libretro` will load existing compiled cores into the runtime.
+- `retroflux-libretro-export` will adapt SDK cores to standard C exports.
+  Keep it independent of the frontend loader. Target native/exported Pulse
+  comparisons in phase 7. Do not build the phase 2 oracle fixture with the
+  exporter; it must exercise the public ABI independently.
 
 ## 4. Shared contracts
 
@@ -234,6 +254,7 @@ mise install
 mise run build
 mise run check
 mise run test
+mise run demo
 mise run bench
 mise run run
 mise run test-core
@@ -259,16 +280,17 @@ retroflux run --core snes9x_libretro.dylib --headless --frames 600 game.sfc
 | Phase | Deliverable | Exit criteria |
 | --- | --- | --- |
 | 0. Scaffold | Workspace, boundaries, mise, docs, checks | Clean build and passing checks; CLI help and version work. |
+| 0a. Native SDK | Emulator trait, native session, test host and Pulse | Run deterministic audio, video and input checks without a core library or devices. |
 | 1. ABI | Pinned bindings, loader and inspection | Inspect a local fixture, diagnose incompatible libraries and demonstrate real-core metadata separately (opt-in). |
 | 2. Headless execution | Lifecycle, callbacks, baseline environment including default options, and diagnostic core | Execute deterministic frames and exercise startup and teardown failures without platform services. |
 | 3. Oracle | Capture and compare traces | Pass scenario assertions against reviewed observations from a pinned RetroArch release. |
 | 4. Video | Window, software pixel conversion and GPU presentation | Display frames from real software-rendered cores using the phase 2 baseline. |
 | 5. Input | Keyboard, gamepads and mappings | Control emulated content interactively. |
 | 6. Audio and timing | Playback, resampling and pacing | Demonstrate synchronized real-time execution and bounded queue behavior. |
-| 7. Compatibility | Persistent and modern options, save RAM, serialization quirks, states and broader environment support | Publish tested results for representative unmodified cores. |
+| 7. Compatibility | Persistent and modern options, save RAM, serialization quirks, states, export and broader environment support | Publish tested results for representative unmodified cores. |
 | 8. Advanced support | Hardware rendering, extra devices, disk control and advanced timing | Demonstrate each additional capability with a compatible core and focused tests. |
 
-## 10. Approval scope: phase 0 only
+## 10. Original phase 0 scope (completed)
 
 Scaffold checklist:
 
