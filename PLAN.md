@@ -201,6 +201,11 @@ The runtime owns the emulation clock. Do not run one emulated frame per window r
 
 ## 7. Compatibility and oracle testing
 
+For emulator ports, [match the pinned upstream emulator first](docs/design.md#match-the-oracle-first).
+Record a [reproducible parity baseline](docs/diff.md#establish-port-parity) before
+deliberately changing behavior. The RetroArch checks below concern frontend
+compatibility, not the correctness of an emulated machine.
+
 ### Phase 2: Native versus exported Pulse
 
 Run the same bounded input script through native Pulse and through its exported `cdylib` loaded by Retroflux. Compare AV configuration, per-frame pixels and ordered stereo samples. Include direction changes, reset and a nonzero starting column. Run these checks headlessly without RetroArch.

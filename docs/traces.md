@@ -167,8 +167,9 @@ leave `A=10` and `F=20` instead of `A=01` and `F=00`. The report lists the
 previous fetches, both full snapshots and the fields that differ. Bus reports
 instead identify the first differing event by index, kind, address, data and
 time. `--ignore-timing` skips only the T-cycle comparison, not the order or
-content of records. History then shows reference times. Both streams must
-still have valid increasing timestamps. Exit codes: 0 match, 1 divergence,
+content of records. History then shows reference times. Use this to diagnose
+a mismatch, not to claim [port parity](design.md#match-the-oracle-first).
+Both streams must still have valid increasing timestamps. Exit codes: 0 match, 1 divergence,
 2 invalid input or capture error.
 
 Instruction snapshots are pre-execution observations: request one more fetch
@@ -181,8 +182,9 @@ The reference reports **Gambatte's accesses**, not a reconstructed hardware
 bus. That includes the interrupt-entry stack pushes but excludes internal
 HALT checks. The pinned implementation skips some reads, such as operands
 of untaken conditional branches and STOP padding. Its placement of internal
-cycles around PUSH and RST may differ from another implementation. Check
-the hardware behavior before treating such a mismatch as a port bug.
+cycles around PUSH and RST may differ from another implementation. For the
+initial port, match Gambatte's behavior. Use independent hardware evidence
+to justify any later correction.
 
 ## Adapter and file contract
 

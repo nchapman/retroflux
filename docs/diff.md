@@ -6,6 +6,23 @@ on either side. A worker is not a sandbox. Each gets fresh temporary save and
 system directories, no frontend restore or persistence, default core options
 unless overridden, no device output, and reference-interval frame timing.
 
+## Establish port parity
+
+For a [new port](design.md#match-the-oracle-first), the reference is the
+upstream **emulator**. The [RetroArch oracle](compatibility.md#phase-3-retroarch-oracle)
+tests a different question: how two frontends host the same core.
+
+1. Pin the upstream revision and build. Record the model, options, content
+   hashes, input sequences and step budgets. Run each build against itself
+   first to identify nondeterministic inputs such as a real-time clock.
+2. Compare the port against upstream on the same workloads. Match pixels,
+   audio samples, AV settings and comparable memory exactly. Investigate the
+   first mismatch, fix it and replay. Narrowing the channels can help diagnose
+   a failure, but dropping a failing channel doesn't establish parity.
+3. Record the matching port revision, scenarios, observations checked and
+   any gaps in coverage. A match is evidence only for what was exercised.
+   Keep that baseline reproducible before changing behavior intentionally.
+
 ## Try a known divergence
 
 After `mise run build` on macOS (use `.so` on Linux):
@@ -81,10 +98,10 @@ and bus traces](traces.md) can narrow a difference to a CPU fetch or memory
 access using instrumented builds; ordinary libretro cores do not provide
 those records.
 
-If a port deliberately differs from upstream, [document the trade-off](design.md#decide-what-fidelity-is-worth).
-For example, two filters can produce different samples without an audible
-difference. Keep the exact comparison for regressions between builds using
-the same filter.
+After parity, [document deliberate changes](design.md#decide-what-fidelity-is-worth).
+For example, if a new filter changes samples, retain exact audio regression
+checks against the approved new output and keep comparing video, timing and
+unaffected memory against upstream.
 
 `mise exec -- cargo test --locked -p retroflux --test diff` exercises controlled
 mismatches and failure handling. `mise run compatibility` additionally compares

@@ -34,6 +34,25 @@ Experiment freely in development. Ship one implementation per job. When we find
 a better one, replace the old one rather than turning it into a legacy mode.
 Keep useful reference implementations in tests and diagnostics.
 
+## Match the oracle first
+
+When porting an emulator, **make an exact behavioral port first. Only then
+choose where to diverge.** The oracle is a pinned version of the upstream
+emulator. Match what it does, including quirks, without requiring identical
+source code or internal data structures.
+
+Our [comparison tools](diff.md#establish-port-parity) stop at the first
+difference. Change the audio filter on day one and every run can stop at the
+first sample, long before a timing bug affects gameplay. Establish a
+reproducible, matching baseline before making even seemingly harmless changes
+to behavior.
+
+Matching upstream and matching hardware are two different claims. Run public
+hardware test suites against both implementations where available. A shared
+failure can point to a way to improve on upstream **after parity**. Where
+independent evidence is scarce, the oracle may be our only correctness
+reference. Preserve its behavior rather than guessing at a fix.
+
 ## Decide what fidelity is worth
 
 Protect game behavior, save integrity and timing that games rely on. Preserve
@@ -47,10 +66,10 @@ listen for artifacts and measure the cost on a budget handheld. If a more
 expensive filter makes no audible improvement in representative tests but
 causes audio dropouts, ship the cheaper filter, not a quality selector.
 
-A [difference from another emulator](diff.md#reading-the-result) is a lead,
-not a verdict. Investigate it against hardware evidence and real games. For
-an intentional difference, record the cause, the impact and the evidence for
-the trade-off. Keep tests for the behavior we intend to preserve.
+For a port, make these trade-offs from the matching baseline. Introduce
+one deliberate difference at a time, record its impact and supporting
+evidence, and test the new behavior. Keep checking unaffected behavior
+against the oracle.
 
 ## Measure on the machines people use
 

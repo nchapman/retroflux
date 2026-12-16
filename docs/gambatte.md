@@ -13,12 +13,12 @@ frontend work. Don't commit game images, firmware, binaries or raw captures.
 
 ## What to match
 
-Expect the same behavior from the native and exported paths of the Rust core.
-Use [recorded gameplay](movies.md) to compare the port with upstream Gambatte
-and investigate differences. A port needn't reproduce every upstream option
-or internal algorithm. Follow the [design principles](design.md): choose one
-implementation that preserves game behavior and runs well on modest hardware,
-and document deliberate differences.
+[Match upstream Gambatte first](design.md#match-the-oracle-first). Native
+and exported Rust paths must agree, but both can share a porting error.
+[Compare the export with the pinned upstream build](diff.md#establish-port-parity)
+on generated cartridges and [recorded gameplay](movies.md). Use [instruction
+and bus traces](traces.md) to find where execution first diverges. Establish
+parity before changing behavior, even to correct a suspected upstream bug.
 
 ## Useful starting points
 
@@ -29,7 +29,8 @@ and document deliberate differences.
   boot, input, a running counter and persistent clock data without a boot ROM.
   `mise run compatibility` runs **pinned external binaries** on macOS ARM64,
   not the new port. The [observed results](compatibility.md#phase-8-gambatte-cartridge-probe)
-  are a comparison point, not a byte-for-byte specification.
+  are a starting point. Compare deterministic observations, not opaque
+  state files or wall-clock values.
 - In particular, the pinned build starts RAM at `0xff` and restores RAM from
   snapshots. The SDK defaults to zero unless a core supplies power-on bytes,
   and keeps battery RAM and RTC separate from snapshots. Check that a fresh

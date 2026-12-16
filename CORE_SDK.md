@@ -53,8 +53,10 @@ fn reverse_inverts_the_tone() {
 ## First handheld port: Gambatte
 
 The [port handoff](docs/gambatte.md) links to the generated cartridge and
-observations from the existing binary. Here's an example of the SDK calls
-a handheld core might make inside `run_frame`:
+observations from the existing binary. [Match upstream behavior first](docs/design.md#match-the-oracle-first);
+agreement between the native and exported paths alone cannot catch a shared
+emulation bug. Here's an example of the SDK calls a handheld core might make
+inside `run_frame`:
 
 ```rust
 use retroflux_sdk::Button;
