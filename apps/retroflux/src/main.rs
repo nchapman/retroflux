@@ -1,6 +1,7 @@
 mod controls;
 #[cfg(unix)]
 mod diff;
+mod movie;
 mod options;
 mod persistence;
 mod sound;
@@ -15,7 +16,7 @@ use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
 use retroflux_core::{AudioSink, AvInfo, Host, Session, Step, StereoSample};
 use retroflux_input::ScriptedInput;
 use retroflux_libretro::{CoreError, Directories, LibretroCore};
-use retroflux_runtime::{AvHistory, run_steps};
+use retroflux_runtime::AvHistory;
 use retroflux_video::FrameRecorder;
 
 type AppResult<T> = Result<T, Box<dyn Error>>;
@@ -57,8 +58,8 @@ fn cli() -> Command {
                     Arg::new("headless")
                         .long("headless")
                         .action(ArgAction::SetTrue)
-                        .requires("frames")
-                        .help("Run unpaced without a display; requires --frames"),
+                        .requires("limit")
+                        .help("Run unpaced without a display; requires --frames or --replay-input"),
                 )
                 .arg(
                     Arg::new("fullscreen")
@@ -114,7 +115,8 @@ fn cli() -> Command {
         .mut_subcommand("run", options::arguments)
         .mut_subcommand("run", persistence::arguments)
         .mut_subcommand("run", sound::arguments)
-        .mut_subcommand("run", controls::arguments);
+        .mut_subcommand("run", controls::arguments)
+        .mut_subcommand("run", movie::arguments);
     #[cfg(unix)]
     let cli = diff::commands(cli);
     trace::commands(cli)
@@ -215,21 +217,33 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
         return Err("state slots require a nonzero frame budget".into());
     }
     let content = args.get_one::<PathBuf>("content").map(PathBuf::as_path);
+    // Movie sessions must never load yesterday's SRAM or change tomorrow's.
+    // Keep the temporary directory alive through worker shutdown.
+    let isolated = args
+        .contains_id("movie")
+        .then(tempfile::tempdir)
+        .transpose()?;
     let directories = Directories {
         system: args.get_one::<PathBuf>("system-dir").unwrap().clone(),
-        save: args.get_one::<PathBuf>("save-dir").unwrap().clone(),
+        save: match &isolated {
+            Some(dir) => dir.path().to_owned(),
+            None => args.get_one::<PathBuf>("save-dir").unwrap().clone(),
+        },
     };
     if !args.get_flag("headless") && !args.contains_id("inspection") {
         return windowed::run(path, content, directories, budget, args);
     }
-    let budget = budget.unwrap_or(0);
     let mut video = FrameRecorder::default();
     let mut audio = AudioCount::default();
     let mut av = AvHistory::default();
     let mut host = Host {
         video: &mut video,
         audio: &mut audio,
-        input: &mut ScriptedInput::default(),
+        input: if isolated.is_some() {
+            &mut movie::Frame::default()
+        } else {
+            &mut ScriptedInput::default()
+        },
         av: &mut av,
     };
     let (mut session, prefs) = options::start(path, &mut host, content, directories, args)?;
@@ -242,13 +256,29 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
         return Ok(session.close(&mut host)?);
     }
     let result = (|| -> AppResult<_> {
+        let mut movie = movie::Movie::start(args, &session)?;
+        let budget = movie.budget(budget)?.unwrap_or(0);
         let saves = persistence::Persistence::restore(&mut session, &mut host, args)?;
-        let frames = count_frames(&mut session, &mut host, budget)?;
+        let frames = count_frames(budget, || -> AppResult<Step> {
+            if let Some(mut frame) = movie.advance(host.input)? {
+                Ok(session.step(&mut Host {
+                    input: &mut frame,
+                    audio: host.audio,
+                    video: host.video,
+                    av: host.av,
+                })?)
+            } else {
+                Ok(session.step(&mut host)?)
+            }
+        })?;
         let mut pending = saves.capture(&mut session, &mut host, frames);
-        pending.options = Some(prefs.capture(&session));
-        Ok((frames, pending))
+        if isolated.is_none() {
+            pending.options = Some(prefs.capture(&session));
+        }
+        Ok((frames, pending, movie))
     })();
-    let (frames, pending) = finish(result, session.close(&mut host))?;
+    let (frames, pending, movie) = finish(result, session.close(&mut host))?;
+    movie.finish(frames)?;
     pending.commit()?;
     summary(
         frames,
@@ -281,13 +311,9 @@ fn summary(frames: usize, video: usize, audio: AudioCount, av: Option<AvInfo>) {
 }
 
 // Video callbacks aren't a frame clock: a step can present nothing or request shutdown.
-fn count_frames<S: Session>(
-    session: &mut S,
-    host: &mut Host<'_>,
-    budget: usize,
-) -> Result<usize, S::Error> {
+fn count_frames<E>(budget: usize, mut step: impl FnMut() -> Result<Step, E>) -> Result<usize, E> {
     for frames in 1..=budget {
-        if run_steps(session, host, 1)? == Step::Shutdown {
+        if step()? == Step::Shutdown {
             return Ok(frames);
         }
     }
@@ -311,5 +337,5 @@ fn shutdown_counts_the_final_step_even_without_video() {
         input: &mut ScriptedInput::default(),
         av: &mut AvHistory::default(),
     };
-    assert_eq!(count_frames(&mut Quit, &mut host, 10), Ok(1));
+    assert_eq!(count_frames(10, || Quit.step(&mut host)), Ok(1));
 }

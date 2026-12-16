@@ -25,7 +25,7 @@ pub(super) fn arguments(run: Command) -> Command {
             .long("set-option")
             .action(ArgAction::Append)
             .value_name("KEY=VALUE")
-            .help("Set a core option and remember it on clean exit (repeatable)"),
+            .help("Set a core option (repeatable); remembered outside input recording/replay"),
     )
     .arg(
         Arg::new("reset-options")
@@ -61,7 +61,9 @@ pub(super) fn start(
     let requested = overrides(args)?;
     let controllers = controls::controllers(args)?;
     let mut core = open(path)?;
-    core.set_realtime(!args.get_flag("headless") && !args.contains_id("inspection"));
+    core.set_realtime(
+        !args.get_flag("headless") && !args.contains_id("inspection") && !args.contains_id("movie"),
+    );
     if args.get_flag("compatibility-report") {
         core.on_compatibility_report(|report| eprint!("{report}"));
     }

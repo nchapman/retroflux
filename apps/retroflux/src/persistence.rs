@@ -42,7 +42,8 @@ impl Persistence {
         args: &ArgMatches,
     ) -> AppResult<Self> {
         let directory = args.get_one::<PathBuf>("save-dir").unwrap();
-        let battery = !args.get_flag("no-save-ram")
+        let battery = !args.contains_id("movie")
+            && !args.get_flag("no-save-ram")
             && args.contains_id("content")
             && args.get_one::<usize>("frames") != Some(&0);
         let ram = if battery && let size @ 1.. = session.save_ram_size(host)? {

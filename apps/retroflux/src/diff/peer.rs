@@ -13,7 +13,7 @@ use retroflux_core::{Session, Step};
 use retroflux_libretro::{Directories, LibretroSession};
 
 use super::super::{finish, open, options};
-use super::{AppResult, Channel, capture::Capture};
+use super::{AppResult, Channel, Frame, capture::Capture, movie};
 
 const STEP: u8 = 1;
 const INSPECT: u8 = 2;
@@ -51,6 +51,9 @@ impl Peer {
             .args(args.get_raw("compare").unwrap())
             .stdin(OwnedFd::from(remote))
             .stdout(Stdio::null());
+        if args.contains_id("replay-input") {
+            command.arg("--movie");
+        }
         for value in args
             .get_many::<String>(&format!("{side}-option"))
             .into_iter()
@@ -92,9 +95,9 @@ impl Peer {
         })
     }
 
-    pub fn step(&mut self, mask: u16) -> AppResult<()> {
-        let [lo, hi] = mask.to_le_bytes();
-        self.socket.write_all(&[STEP, lo, hi])?;
+    pub fn step(&mut self, input: Frame) -> AppResult<()> {
+        self.socket.write_all(&[STEP, 0, 0])?;
+        self.socket.write_all(&input.0)?;
         Ok(())
     }
 
@@ -143,7 +146,7 @@ pub(crate) fn worker(path: &Path, args: &ArgMatches) -> AppResult<()> {
     let content = args.get_one::<PathBuf>("content").map(PathBuf::as_path);
     let channels = args.get_one::<Vec<Channel>>("compare").unwrap();
     let requested = options::overrides(args)?;
-    let mut capture = Capture::default();
+    let mut capture = Capture::new(args.get_flag("movie"));
     let mut session =
         open(path)?.start_with_options(&mut capture.host(), content, dirs, requested.clone())?;
     let result = options::validate(&session, requested)
@@ -160,11 +163,7 @@ fn serve(
     channels: &[Channel],
 ) -> AppResult<()> {
     // Two cores can select different ZIP members from the same path.
-    let mut content = blake3::Hasher::new();
-    if let Some(reader) = session.content_reader()? {
-        content.update_reader(reader)?;
-    }
-    socket.write_all(content.finalize().as_bytes())?;
+    socket.write_all(&movie::content_id(session)?)?;
     let mut step = Step::Continue;
     loop {
         let snapshot = capture.snapshot(session, channels)?;
@@ -173,12 +172,16 @@ fn serve(
             summary.extend(blake3::hash(bytes).as_bytes());
         }
         socket.write_all(&summary)?;
-        let mask = loop {
+        let mut input = Frame::default();
+        loop {
             let mut request = [0; 3];
             socket.read_exact(&mut request)?;
             match request {
                 [CLOSE, _, _] => return Ok(()),
-                [STEP, lo, hi] => break u16::from_le_bytes([lo, hi]),
+                [STEP, _, _] => {
+                    socket.read_exact(&mut input.0)?;
+                    break;
+                }
                 [INSPECT, index, _] => {
                     let bytes = snapshot
                         .get(index as usize)
@@ -188,9 +191,9 @@ fn serve(
                 }
                 _ => return Err("invalid worker command".into()),
             }
-        };
+        }
         drop(snapshot);
-        capture.begin(mask);
+        capture.begin(input);
         step = session.step(&mut capture.host())?;
     }
 }

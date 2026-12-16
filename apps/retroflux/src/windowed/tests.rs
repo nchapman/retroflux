@@ -4,6 +4,97 @@ use retroflux_runtime::{SaveFile, StateSlots};
 use retroflux_sdk::{Content, NativeSession};
 
 use super::*;
+use crate::movie::{Recording, Replay};
+
+#[test]
+fn movie_replays_mapped_controls_even_when_live_keys_and_poll_counts_change() {
+    use retroflux_core::{Button, Control, Device};
+    use retroflux_input::Pad;
+
+    #[derive(Default)]
+    struct Probe {
+        values: Vec<(u16, i16, i16)>,
+        extra_poll: bool,
+    }
+    impl Session for Probe {
+        type Error = &'static str;
+        fn step(&mut self, host: &mut Host<'_>) -> Result<Step, Self::Error> {
+            host.input.poll();
+            if self.extra_poll {
+                host.input.poll();
+            }
+            let analog = |port, index, id| {
+                host.input.state(
+                    port,
+                    Control {
+                        device: Device::Analog,
+                        index,
+                        id,
+                    },
+                )
+            };
+            self.values.push((
+                host.input.joypad(0).0,
+                analog(3, 2, Button::R3 as u32),
+                analog(1, 1, 0),
+            ));
+            Ok(Step::Continue)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("record.rfm");
+    let args = crate::cli().get_matches_from([
+        "retroflux",
+        "run",
+        "--core",
+        "unused",
+        "--bind",
+        "1:a=space",
+    ]);
+    let args = args.subcommand_matches("run").unwrap();
+    let mut probe = Probe::default();
+    let (mut live, _frames, _) = Playback::new(args);
+    let mode = NativeSession::<Pulse>::load(Content::None)
+        .unwrap()
+        .av_info();
+    assert!(live.clock.configure(mode));
+    live.movie = Movie::Record(Box::new(Recording::create(&path, [0; 32]).unwrap()));
+    let mut pads = [Pad::default(); 4];
+    pads[3].buttons[Button::R3 as usize] = true;
+    pads[1].sticks[1][0] = i16::MIN;
+    live.input.set_pads(pads);
+    live.input.key(KeyCode::Space, true);
+    for _ in 0..2 {
+        live.advance(&mut probe, &mut None, Some(3), Instant::now())
+            .unwrap();
+    }
+    live.input.focus(false);
+    live.advance(&mut probe, &mut None, Some(3), Instant::now())
+        .unwrap();
+    assert_eq!(
+        probe.values,
+        [(256, 32767, -32768), (256, 32767, -32768), (0, 0, 0)]
+    );
+    assert!(!path.exists());
+    live.movie.finish(live.report.steps).unwrap();
+
+    let (mut replay, _frames, _) = Playback::new(args);
+    assert!(replay.clock.configure(mode));
+    replay.movie = Movie::Play(Replay::open(&path).unwrap());
+    replay.input.key(KeyCode::KeyZ, true);
+    let mut target = Probe {
+        extra_poll: true,
+        ..Probe::default()
+    };
+    let budget = replay.movie.budget(None).unwrap();
+    for _ in 0..budget.unwrap() {
+        replay
+            .advance(&mut target, &mut None, budget, Instant::now())
+            .unwrap();
+    }
+    assert_eq!(target.values, probe.values);
+}
 
 fn slots(dir: &Path) -> StateSlots {
     StateSlots::new(dir, "Pulse", "test", Some(&[7][..])).unwrap()

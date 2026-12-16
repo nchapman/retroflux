@@ -42,6 +42,11 @@ are player-one virtual buttons on **one-based inclusive** step ranges. They
 combine, release automatically, and stay fixed across any number of input
 polls in a step. Unspecified inputs are neutral.
 
+To replay a real session instead of scripting presses, [record an input
+movie](movies.md) and pass `--replay-input route.rfm` instead of `--press`.
+This supplies all four players and both sticks to each core. The movie sets
+the step limit unless `--frames` requests a shorter prefix.
+
 ## Reading the result
 
 - **0**: matched through the requested budget or both shut down on the same
@@ -69,9 +74,10 @@ Record the builds, settings, input script and content identity. The runner
 controls input and stepping, not host clock reads, uninitialized power-on
 values or core-specific scheduling. The first observable difference need not
 be the causal instruction, and agreement does not prove accuracy. Check
-hardware-based test outcomes separately. For Game Boy ports, [instruction traces](traces.md) can narrow a difference
-to a CPU fetch using instrumented builds; ordinary libretro cores do not
-provide those records.
+hardware-based test outcomes separately. For Game Boy ports, [instruction
+and bus traces](traces.md) can narrow a difference to a CPU fetch or memory
+access using instrumented builds; ordinary libretro cores do not provide
+those records.
 
 `mise exec -- cargo test --locked -p retroflux --test diff` exercises controlled
 mismatches and failure handling. `mise run compatibility` additionally compares

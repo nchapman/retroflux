@@ -7,7 +7,9 @@ mod peer;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use crate::movie::{self, Frame, Replay};
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
+use retroflux_core::InputSource;
 use retroflux_libretro::MemoryRegion;
 
 use super::{AppResult, controls};
@@ -109,10 +111,11 @@ pub(super) fn commands(cli: Command) -> Command {
             .arg(library("candidate"))
             .arg(option("reference-option"))
             .arg(option("candidate-option"))
+            .arg(movie::replay_arg().conflicts_with("press"))
             .arg(
                 Arg::new("frames")
                     .long("frames")
-                    .required(true)
+                    .required_unless_present("replay-input")
                     .value_name("N")
                     .value_parser(value_parser!(u64).range(1..))
                     .help("Maximum number of steps per core"),
@@ -132,6 +135,7 @@ pub(super) fn commands(cli: Command) -> Command {
         Command::new("diff-worker")
             .hide(true)
             .arg(library("core"))
+            .arg(Arg::new("movie").long("movie").action(ArgAction::SetTrue))
             .arg(option("set-option"))
             .arg(compare)
             .arg(content)
@@ -157,7 +161,15 @@ pub(super) fn run(args: &ArgMatches) -> ExitCode {
 
 fn compare(args: &ArgMatches) -> AppResult<bool> {
     let channels = args.get_one::<Vec<Channel>>("compare").unwrap();
-    let limit = *args.get_one::<u64>("frames").unwrap();
+    let mut replay = args
+        .get_one::<PathBuf>("replay-input")
+        .map(|path| Replay::open(path))
+        .transpose()?;
+    let limit = args
+        .get_one::<u64>("frames")
+        .copied()
+        .unwrap_or(u64::MAX)
+        .min(replay.as_ref().map_or(u64::MAX, |movie| movie.frames));
     let presses: Vec<_> = args
         .get_many::<Press>("press")
         .into_iter()
@@ -169,7 +181,7 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
     let mut a = Peer::spawn(args, "reference")?;
     let mut b = Peer::spawn(args, "candidate")?;
     let mut frame = 0;
-    let mut mask = 0;
+    let mut input = Frame::default();
     let mut differences = Vec::new();
     // The first observation is power-on state, before either retro_run.
     loop {
@@ -179,6 +191,13 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
             a.close()?;
             b.close()?;
             return Err("cores selected different content; pass the same uncompressed file".into());
+        }
+        if let (Some(movie), Some(id)) = (&replay, left.content)
+            && let Err(error) = movie.check_content(id)
+        {
+            a.close()?;
+            b.close()?;
+            return Err(error);
         }
         if left.shutdown != right.shutdown {
             differences.push(format!("shutdown: {} vs {}", left.shutdown, right.shutdown));
@@ -193,12 +212,17 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
             break;
         }
         frame += 1;
-        mask = presses
-            .iter()
-            .filter(|p| (p.first..=p.last).contains(&frame))
-            .fold(0, |bits, p| bits | p.mask);
-        a.step(mask)?;
-        b.step(mask)?;
+        if let Some(movie) = &mut replay {
+            input = movie.next()?;
+        } else {
+            let mask = presses
+                .iter()
+                .filter(|p| (p.first..=p.last).contains(&frame))
+                .fold(0, |bits, p| bits | p.mask);
+            input.0[..2].copy_from_slice(&mask.to_le_bytes());
+        }
+        a.step(input)?;
+        b.step(input)?;
     }
     a.close()?;
     b.close()?;
@@ -215,6 +239,7 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
             println!("Both cores requested shutdown");
         }
     } else {
+        let mask = input.joypad(0).0;
         println!("First difference at frame {frame} (reference vs candidate; joypad {mask:#06x})");
         for detail in &differences {
             println!("  {detail}");

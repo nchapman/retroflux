@@ -4,7 +4,7 @@ use retroflux_core::{
 use retroflux_libretro::LibretroSession;
 use retroflux_video::SoftwareVideo;
 
-use super::{AppResult, Channel};
+use super::{AppResult, Channel, Frame};
 
 // The coordinator advances this mask once per step, not once per poll. A
 // difference in polling frequency must not shift the rest of the input script.
@@ -65,6 +65,7 @@ impl AvSink for Mode {
 #[derive(Default)]
 pub(super) struct Capture {
     input: Pad,
+    movie: Option<Frame>,
     audio: Audio,
     av: Mode,
     video: SoftwareVideo,
@@ -73,17 +74,31 @@ pub(super) struct Capture {
 }
 
 impl Capture {
+    pub fn new(movie: bool) -> Self {
+        Self {
+            movie: movie.then(Frame::default),
+            ..Self::default()
+        }
+    }
+
     pub fn host(&mut self) -> Host<'_> {
         Host {
-            input: &mut self.input,
+            input: match &mut self.movie {
+                Some(frame) => frame,
+                None => &mut self.input,
+            },
             audio: &mut self.audio,
             video: &mut self.video,
             av: &mut self.av,
         }
     }
 
-    pub fn begin(&mut self, mask: u16) {
-        self.input.0 = mask;
+    pub fn begin(&mut self, input: Frame) {
+        if let Some(frame) = &mut self.movie {
+            *frame = input;
+        } else {
+            self.input.0 = input.joypad(0).0;
+        }
         self.audio.bytes.clear();
     }
 

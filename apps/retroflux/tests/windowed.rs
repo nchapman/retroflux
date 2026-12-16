@@ -47,6 +47,28 @@ fn failed_first_step_wakes_the_window_and_closes_the_session() {
 
 #[test]
 #[ignore = "opens native windows; run mise run video:check"]
+fn record_and_replay_a_windowed_session_without_a_replay_budget() {
+    let dir = support::TestDir::new("windowed-movie");
+    let pulse = support::build_core("retroflux-pulse-libretro");
+    for flags in [
+        &["--record-input", "route.rfm", "--frames", "20"][..],
+        &["--replay-input", "route.rfm"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_retroflux"))
+            .current_dir(&dir.0)
+            .args(["run", "--mute", "--no-gamepads", "--core"])
+            .arg(&pulse)
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains("Frames: 20\n"), "{text}");
+    }
+}
+
+#[test]
+#[ignore = "opens native windows; run mise run video:check"]
 fn present_until_budget_or_core_shutdown() {
     for (package, flags, frames, av) in [
         (

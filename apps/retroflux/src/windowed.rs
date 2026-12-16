@@ -14,6 +14,7 @@ use retroflux_video::{FramePublisher, FrameReceiver, Presenter, Scale, frame_cha
 use retroflux_window::{Application, KeyCode, Wake, Window};
 use triple_buffer::{Input, Output, TripleBuffer};
 
+use super::movie::Movie;
 use super::persistence::{Pending, Persistence};
 use super::sound::Sound;
 use super::{AppResult, AudioCount, describe, finish, options, summary};
@@ -114,6 +115,7 @@ fn finish_window(
 struct Playback {
     video: FramePublisher,
     input: LiveInput<KeyCode>,
+    movie: Movie,
     keys: Output<Keyboard<KeyCode>>,
     clock: PlaybackClock,
     report: Report,
@@ -135,6 +137,7 @@ impl Playback {
         let playback = Self {
             video,
             input: super::controls::input(args),
+            movie: Movie::Off,
             keys: receiver,
             clock: PlaybackClock::default(),
             report: Report::default(),
@@ -157,6 +160,8 @@ impl Playback {
         let (begin, start) = mpsc::channel();
         let result =
             Persistence::restore(&mut session, &mut playback.host(), args).and_then(|saves| {
+                playback.movie = Movie::start(args, &session)?;
+                let budget = playback.movie.budget(budget)?;
                 if budget != Some(0)
                     && ready
                         .send(DisplayPort {
@@ -172,10 +177,13 @@ impl Playback {
                     playback.report.pending =
                         saves.capture(&mut session, &mut playback.host(), steps);
                 }
-                playback.report.pending.options = Some(prefs.capture(&session));
+                if matches!(playback.movie, Movie::Off) {
+                    playback.report.pending.options = Some(prefs.capture(&session));
+                }
                 Ok(())
             });
         finish(result, session.close(&mut playback.host()))?;
+        playback.movie.finish(playback.report.steps)?;
         playback.report.presentations = playback.video.presentations();
         playback.report.mode = playback.clock.current();
         Ok(playback.report)
@@ -189,7 +197,7 @@ impl Playback {
         pacing: PlaybackLoop,
         mut notify: impl FnMut(),
     ) -> AppResult<()> {
-        let mut pads = if args.get_flag("no-gamepads") {
+        let mut pads = if args.get_flag("no-gamepads") || matches!(self.movie, Movie::Play(_)) {
             None
         } else {
             Gamepads::new()
@@ -201,7 +209,9 @@ impl Playback {
         let mode = self.clock.current().ok_or("missing initial AV settings")?;
         let mut sound = Sound::open(args, mode)?;
         pacing.run(|now| -> AppResult<_> {
-            self.sample_keys();
+            if !matches!(self.movie, Movie::Play(_)) {
+                self.sample_keys();
+            }
             if let Some(pads) = &mut pads {
                 self.input.set_pads(pads.sample());
             }
@@ -235,8 +245,13 @@ impl Playback {
         self.report.stalls += usize::from(stalled);
         self.report.worst_late = self.report.worst_late.max(self.clock.lateness(now));
         let mode = self.clock.current().ok_or("missing initial AV settings")?;
-        let state = Sound::step(sound, session, self.host(), mode, stalled)
-            .map_err(|error| error.to_string())?;
+        let mut frame = self.movie.advance(&mut self.input)?;
+        let mut host = self.host();
+        if let Some(frame) = &mut frame {
+            host.input = frame;
+        }
+        let state =
+            Sound::step(sound, session, host, mode, stalled).map_err(|error| error.to_string())?;
         let current = self.clock.current().ok_or("missing AV settings")?;
         let published = self.video.publish(current.geometry)?;
         self.report.steps += 1;
