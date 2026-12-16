@@ -234,6 +234,7 @@ impl Decision<'_> {
         json!({
             "state": state,
             "images": images,
+            "order_passes": 2,
             "decisions": [{
                 "id": "move", "type": "choice",
                 "instructions": format!("{goal} Which simulated outcome best achieves this?"),

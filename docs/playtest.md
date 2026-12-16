@@ -46,8 +46,10 @@ contains PNG data URLs for the current screen and the end of each preview
 when available. A skipped video callback leaves the previous picture visible.
 The text numbers the images starting at 1. The single
 `decisions` entry has ID `move`, type `choice`, the goal in its instructions
-and keys `A` onward in command-line order. The lane is in the URL; no `model`
-or `order_passes` field is sent. An example response:
+and keys `A` onward in command-line order. Retroflux sends `"order_passes": 2`
+so the scorer evaluates two option orders to reduce position bias. Both passes
+happen in one request. The URL selects the lane; no `model` field is sent.
+An example response:
 
 ```json
 {"decisions":[{"id":"move","type":"choice","choice":"A"}]}

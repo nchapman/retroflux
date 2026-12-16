@@ -171,9 +171,11 @@ fn decisions_see_simulated_outcomes_but_only_chosen_chords_reach_the_next_turn()
         requests.push(request);
     });
     assert!(out.status.success(), "{out:?}");
+    for request in &requests {
+        assert!(request.get("model").is_none());
+        assert_eq!(request["order_passes"], 2);
+    }
     let first = &requests[0];
-    assert!(first.get("model").is_none());
-    assert!(first.get("order_passes").is_none());
     assert!(
         first["decisions"][0]["instructions"]
             .as_str()
