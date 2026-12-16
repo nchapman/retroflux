@@ -1,8 +1,35 @@
 # Compatibility status
 
-**No external libretro cores have been tested.** The [Pulse tests](../cores/pulse/tests/headless.rs)
+**Retroflux has not yet loaded an external core.** The [Pulse tests](../cores/pulse/tests/headless.rs)
 cover the native SDK and headless runtime, not the libretro ABI. The [candidate matrix](../PLAN.md#candidate-real-core-matrix)
 is a list of future targets, not a support claim.
+
+## Gambatte (Game Boy and Game Boy Color)
+
+Gambatte is the first real-core target for the phase 1 `info` command. On macOS
+ARM64, run `mise run gambatte:fetch` to download the [official nightly](https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/gambatte_libretro.dylib.zip)
+to `target/compatibility/gambatte/gambatte_libretro.dylib`. The task reuses a
+matching local copy. It checks the extracted SHA-256, architecture and signature
+before installing a download. It never executes the core or runs during `mise run check`.
+
+A standalone probe using the [public header](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h)
+queried `retro_api_version` and `retro_get_system_info` without initialization
+or content. Use these observations to check the same build in Retroflux:
+
+| Field | Observed value |
+| --- | --- |
+| Buildbot nightly | 2026-12-15, macOS ARM64 |
+| Extracted dylib SHA-256 | `89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7` |
+| Name and version | `Gambatte` / `v0.5.0-netlink c29be25` |
+| API version | `1` |
+| Extensions | `gb\|gbc\|dmg` |
+| `need_fullpath` / `block_extract` | `false` / `false` |
+
+The nightly URL moves. If the hash changes, the task fails without replacing
+the local file. To adopt a new build, review the artifact from the official
+server separately, verify its provenance and metadata, then update both the
+`mise.toml` pin and this table. The signature is ad hoc, not proof of publisher
+identity. Gameplay testing requires a separate, legally distributable test ROM.
 
 ## Phase 2: Local checks (planned)
 

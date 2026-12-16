@@ -234,7 +234,7 @@ Use legally distributable homebrew or test content. Record exact core build, hos
 | --- | --- |
 | Nestopia | Basic software-rendered execution |
 | Snes9x | Geometry changes and audio timing |
-| Gambatte | Handheld rendering and options |
+| [Gambatte](docs/compatibility.md#gambatte-game-boy-and-game-boy-color) | First real-core smoke test: metadata in phase 1, then handheld rendering and options |
 | mGBA | Save memory and content loading |
 | Genesis Plus GX | Multiple systems and controller configurations |
 | Beetle PSX | More demanding content and system requirements |
@@ -267,6 +267,7 @@ mise run demo
 mise run bench
 mise run run
 mise run test-core
+mise run gambatte:fetch  # opt-in, macOS ARM64
 mise run oracle:capture
 mise run oracle:compare
 mise run compatibility
@@ -279,7 +280,7 @@ mise run bindings:check
 Target CLI:
 
 ```sh
-retroflux info --core snes9x_libretro.dylib
+retroflux info --core target/compatibility/gambatte/gambatte_libretro.dylib
 retroflux run --core snes9x_libretro.dylib game.sfc
 retroflux run --core snes9x_libretro.dylib --headless --frames 600 game.sfc
 ```
@@ -290,7 +291,7 @@ retroflux run --core snes9x_libretro.dylib --headless --frames 600 game.sfc
 | --- | --- | --- |
 | 0. Scaffold | Workspace, boundaries, mise, docs, checks | Clean build and passing checks; CLI help and version work. |
 | 0a. Native SDK | Emulator trait, native session, test host and Pulse | Run deterministic audio, video and input checks without a core library or devices. |
-| 1. ABI | Pinned bindings, loader and inspection | Inspect a local fixture, diagnose incompatible libraries and demonstrate real-core metadata separately (opt-in). |
+| 1. ABI | Pinned bindings, loader and inspection | Inspect a local fixture, diagnose incompatible libraries and verify Gambatte metadata separately (opt-in, no ROM required). |
 | 2. Headless execution and basic export | Lifecycle, callbacks, default options, independent diagnostic core and Pulse `cdylib` | Match native and exported Pulse output in Retroflux and test startup and teardown failures headlessly. |
 | 3. Oracle | Capture and compare traces for exported Pulse and the independent diagnostic core | Both fixtures pass scenario assertions against a pinned RetroArch release. |
 | 4. Video | Window, software pixel conversion and GPU presentation | Display frames from real software-rendered cores using the phase 2 baseline. |

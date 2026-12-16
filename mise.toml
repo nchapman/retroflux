@@ -22,6 +22,35 @@ run = "cargo run --locked -p retroflux --"
 description = "Run Pulse through the native SDK and headless host"
 run = "cargo run --locked -p retroflux-pulse --example headless"
 
+[tasks."gambatte:fetch"]
+description = "Fetch the pinned Gambatte core for opt-in macOS ARM64 tests"
+run = '''
+set -eu
+if [ "$(uname -sm)" != "Darwin arm64" ]; then
+    echo "Gambatte fetch currently supports macOS ARM64 only" >&2
+    exit 1
+fi
+out=target/compatibility/gambatte
+core=gambatte_libretro.dylib
+expected=89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7
+if [ -f "$out/$core" ] && printf '%s  %s\n' "$expected" "$out/$core" | shasum -a 256 -c -; then
+    exit 0
+fi
+mkdir -p "$out"
+tmp=$(mktemp -d "$out/.fetch.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+curl -fsS -o "$tmp/core.zip" "https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/$core.zip"
+unzip -p "$tmp/core.zip" "$core" > "$tmp/$core"
+if ! printf '%s  %s\n' "$expected" "$tmp/$core" | shasum -a 256 -c -; then
+    echo "Unexpected Gambatte build; see docs/compatibility.md before updating the pin" >&2
+    exit 1
+fi
+lipo -verify_arch arm64 "$tmp/$core"
+codesign --verify --strict "$tmp/$core"
+mv "$tmp/$core" "$out/$core"
+shasum -a 256 "$out/$core"
+'''
+
 [tasks.test-core]
 description = "Build the diagnostic cdylib skeleton (not yet a loadable core)"
 run = "cargo build --locked -p retroflux-test-core"
