@@ -161,6 +161,8 @@ fn main() -> ExitCode {
         "run" => run(path, args),
         #[cfg(unix)]
         "diff-worker" => diff::worker(path, args),
+        #[cfg(unix)]
+        "playtest" => diff::play(args),
         _ => unreachable!("unknown subcommand rejected by clap"),
     };
     if let Err(error) = result {

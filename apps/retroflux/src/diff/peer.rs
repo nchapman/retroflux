@@ -22,6 +22,7 @@ use super::{
 const STEP: u8 = 1;
 const INSPECT: u8 = 2;
 const CLOSE: u8 = 3;
+const SCREEN: u8 = 4;
 // Reply header: status, unavailable mask. Instead of hashes, an invalid
 // block ends the run with a channel index and length-prefixed loader reason.
 const INVALID_MEMORY: u8 = 2;
@@ -38,6 +39,7 @@ pub(super) struct Peer {
 // One unavailable bit per selected channel, in request order.
 const _: () = assert!(super::CHANNELS.len() <= u8::BITS as usize);
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Summary {
     pub content: Option<[u8; 32]>,
     pub invalid: Option<(usize, String)>,
@@ -48,6 +50,36 @@ pub(super) struct Summary {
 
 impl Peer {
     pub fn spawn(args: &ArgMatches, side: &'static str) -> AppResult<Self> {
+        Self::launch(
+            args,
+            side,
+            side,
+            &format!("{side}-option"),
+            args.get_one::<Vec<Channel>>("compare").unwrap(),
+            args.contains_id("replay-input"),
+        )
+    }
+
+    pub fn oracle(args: &ArgMatches, label: &'static str) -> AppResult<Self> {
+        // Video first: playtest uses observation 0 for novelty.
+        Self::launch(
+            args,
+            label,
+            "core",
+            "set-option",
+            &[Channel::Video, Channel::Audio, Channel::Av],
+            true,
+        )
+    }
+
+    fn launch(
+        args: &ArgMatches,
+        side: &'static str,
+        core: &str,
+        options: &str,
+        channels: &[Channel],
+        movie: bool,
+    ) -> AppResult<Self> {
         let (socket, remote) = UnixStream::pair()?;
         socket.set_read_timeout(Some(TIMEOUT))?;
         socket.set_write_timeout(Some(TIMEOUT))?;
@@ -56,21 +88,23 @@ impl Peer {
         command
             .arg("diff-worker")
             .arg("--core")
-            .arg(args.get_one::<PathBuf>(side).unwrap())
+            .arg(args.get_one::<PathBuf>(core).unwrap())
             .arg("--work")
             .arg(directory.path())
             .arg("--compare")
-            .args(args.get_raw("compare").unwrap())
+            .arg(
+                channels
+                    .iter()
+                    .map(|c| c.name())
+                    .collect::<Vec<_>>()
+                    .join(","),
+            )
             .stdin(OwnedFd::from(remote))
             .stdout(Stdio::null());
-        if args.contains_id("replay-input") {
+        if movie {
             command.arg("--movie");
         }
-        for value in args
-            .get_many::<String>(&format!("{side}-option"))
-            .into_iter()
-            .flatten()
-        {
+        for value in args.get_many::<String>(options).into_iter().flatten() {
             command.arg("--set-option").arg(value);
         }
         if let Some(path) = args.get_one::<PathBuf>("content") {
@@ -83,7 +117,7 @@ impl Peer {
             side,
             child,
             socket,
-            count: args.get_one::<Vec<Channel>>("compare").unwrap().len(),
+            count: channels.len(),
             _directory: directory,
         })
     }
@@ -129,7 +163,15 @@ impl Peer {
     }
 
     pub fn inspect(&mut self, index: usize) -> AppResult<Vec<u8>> {
-        self.socket.write_all(&[INSPECT, index as u8, 0])?;
+        self.request_bytes([INSPECT, index as u8, 0])
+    }
+
+    pub fn screen(&mut self) -> AppResult<Vec<u8>> {
+        self.request_bytes([SCREEN, 0, 0])
+    }
+
+    fn request_bytes(&mut self, request: [u8; 3]) -> AppResult<Vec<u8>> {
+        self.socket.write_all(&request)?;
         let mut len = [0; 4];
         self.socket.read_exact(&mut len)?;
         let size = u32::from_le_bytes(len) as usize;
@@ -193,8 +235,12 @@ fn serve(
     socket.write_all(&movie::content_id(session)?)?;
     let mut step = Step::Continue;
     loop {
-        let (snapshot, unavailable) = match capture.snapshot(session, channels)? {
-            Snapshot::Data { data, unavailable } => (data, unavailable),
+        let (snapshot, unavailable, screen) = match capture.snapshot(session, channels)? {
+            Snapshot::Data {
+                data,
+                unavailable,
+                screen,
+            } => (data, unavailable, screen),
             Snapshot::InvalidMemory {
                 unavailable,
                 index,
@@ -224,21 +270,20 @@ fn serve(
         loop {
             let mut request = [0; 3];
             socket.read_exact(&mut request)?;
-            match request {
+            let bytes: &[u8] = match request {
                 [CLOSE, _, _] => return Ok(()),
                 [STEP, _, _] => {
                     socket.read_exact(&mut input.0)?;
                     break;
                 }
-                [INSPECT, index, _] => {
-                    let bytes = snapshot
-                        .get(index as usize)
-                        .ok_or("invalid channel index")?;
-                    socket.write_all(&u32::try_from(bytes.len())?.to_le_bytes())?;
-                    socket.write_all(bytes)?;
-                }
+                [SCREEN, 0, 0] => screen,
+                [INSPECT, index, _] => snapshot
+                    .get(index as usize)
+                    .ok_or("invalid channel index")?,
                 _ => return Err("invalid worker command".into()),
-            }
+            };
+            socket.write_all(&u32::try_from(bytes.len())?.to_le_bytes())?;
+            socket.write_all(bytes)?;
         }
         drop(snapshot);
         capture.begin(input);

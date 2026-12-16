@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 audioadapter-buffers = "5.1"
+base64 = "0.23"
 blake3 = "1.8"
 bytemuck = "1"
 cc = "1"
@@ -17,13 +18,16 @@ clap = "4.6"
 cpal = "0.18.2"
 gilrs = "0.11.2"
 libloading = "=0.9.1"
+png = "0.18"
 pollster = "0.4"
 rtrb = "0.4.1"
+serde_json = "1"
 rubato = { version = "5.1.1", default-features = false }
 tempfile = "3"
 thiserror = "2"
 toml = "1"
 triple_buffer = "9.0.1"
+ureq = { version = "3.6", default-features = false }
 wgpu = "31"
 winit = "0.30"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }

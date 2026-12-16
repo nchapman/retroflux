@@ -33,6 +33,10 @@ The frame limit counts emulation steps, not window redraws.
 On Unix, [`retroflux diff`](diff.md) steps two trusted cores with the
 same scripted or recorded input and reports the first difference in video, audio, AV
 settings or selected memory blocks.
+The Unix [`retroflux playtest` prototype](playtest.md) tries several inputs
+on one core and records a verified movie using an offline selector or a local
+decision model.
+
 Add `--compatibility-report` to `run` to see the environment requests and responses,
 AV mode, controller activity and observed memory sizes on stderr. A false
 response can be a rejected value or probe, not necessarily a missing feature.

@@ -10,10 +10,11 @@ win the first battle. Don't ask it to manage files, recognize emulator bugs or
 write tests. Once Retroflux has a verified sequence of controller inputs, we
 can exercise that battle on every build without another model call.
 
-We have [input movies](movies.md), [two-core comparisons](diff.md) on Unix
-and [Game Boy CPU traces](traces.md) today. The interactive player, automated
-suite preparation and batch acceptance runner below are proposed, not current
-commands.
+We have [input movies](movies.md) and [Game Boy CPU traces](traces.md).
+On Unix we also have [two-core comparisons](diff.md) and a
+[playtester prototype](playtest.md) that ranks short, fixed-duration inputs.
+Free-form action sequences, automated suite preparation and the batch
+acceptance runner below are proposals.
 
 ## The pipeline for each port
 
@@ -191,9 +192,9 @@ known improvements and remaining parity gaps rather than undoing verified work.
 
 ## What to build first
 
-1. **Prove the loop with Pulse.** Advance a paused session from a script,
-   capture observations and automatically record inputs. Replay from power-on
-   and prove that a known stride change yields the expected first difference.
+1. **Prove the loop with Pulse.** The [prototype](playtest.md) now records
+   selected inputs, verifies the movie from power-on and has a regression
+   test for the first difference after a known stride change.
 2. **Pilot a visual player on Gambatte.** Try the three games above with short
    budgets and no game-specific adapters. Compare against simple scripted
    inputs. Measure useful events reached, repeatability, model calls, elapsed

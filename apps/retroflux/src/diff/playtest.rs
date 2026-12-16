@@ -1,0 +1,245 @@
+//! A paused oracle and disposable power-on previews. Only the selected inputs
+//! reach the live session and the movie. No assumptions about save states.
+mod player;
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
+
+use super::peer::{Peer, Summary};
+use super::{AppResult, Frame, Replay, controls, movie::Recording};
+use player::{Choice, Decision, Player, Screen};
+
+pub(super) fn command(core: Arg, content: Arg) -> Command {
+    Command::new("playtest")
+        .about("Prototype: choose among simulated inputs and verify a new movie from power-on")
+        .arg(core)
+        .arg(content)
+        .arg(
+            Arg::new("record-input")
+                .long("record-input")
+                .required(true)
+                .value_name("PATH")
+                .value_parser(value_parser!(PathBuf))
+                .help("New movie; published only after successful replay"),
+        )
+        .arg(
+            Arg::new("choice")
+                .long("choice")
+                .required(true)
+                .action(ArgAction::Append)
+                .value_name("BUTTONS")
+                .help("P1 chord such as right+a, or idle (repeat for 2–8 choices)"),
+        )
+        .arg(
+            Arg::new("decisions")
+                .long("decisions")
+                .required(true)
+                .value_parser(value_parser!(u32).range(1..=64))
+                .help("Maximum decisions (1–64)"),
+        )
+        .arg(
+            Arg::new("hold")
+                .long("hold")
+                .default_value("3")
+                .value_parser(value_parser!(u32).range(1..=60))
+                .help("Steps per choice (1–60)"),
+        )
+        .arg(
+            Arg::new("player")
+                .long("player")
+                .default_value("novelty")
+                .value_parser(["novelty", "first", "model"])
+                .help("Explore unseen images, always take choice zero, or use a decision endpoint"),
+        )
+        .arg(
+            Arg::new("endpoint")
+                .long("endpoint")
+                .value_name("URL")
+                .required_if_eq("player", "model")
+                .help(
+                    "Send preview images to this trusted HTTP /v1/decisions endpoint (model only)",
+                ),
+        )
+        .arg(
+            Arg::new("goal")
+                .long("goal")
+                .required_if_eq("player", "model")
+                .help("Objective for the decision model"),
+        )
+        .arg(
+            Arg::new("set-option")
+                .long("set-option")
+                .action(ArgAction::Append)
+                .value_name("KEY=VALUE")
+                .help("Override an oracle default in all runs (repeatable)"),
+        )
+}
+
+fn actions(args: &ArgMatches) -> AppResult<Vec<(&str, Frame)>> {
+    let mut actions = Vec::new();
+    for name in args.get_many::<String>("choice").unwrap() {
+        let mut mask = 0u16;
+        if name != "idle" {
+            for button in name.split('+') {
+                let bit = 1 << controls::button(button)? as usize;
+                if mask & bit != 0 {
+                    return Err(format!("duplicate button in {name}").into());
+                }
+                mask |= bit;
+            }
+        }
+        let mut input = Frame::default();
+        input.0[..2].copy_from_slice(&mask.to_le_bytes());
+        if actions.iter().any(|&(_, other)| other == input) {
+            return Err(format!("duplicate choice {name}").into());
+        }
+        actions.push((name.as_str(), input));
+    }
+    if !(2..=8).contains(&actions.len()) {
+        return Err("expected 2–8 distinct --choice arguments".into());
+    }
+    Ok(actions)
+}
+
+struct Route {
+    start: Summary,
+    steps: Vec<(Frame, Summary)>,
+    deadline: Instant,
+}
+
+impl Route {
+    fn advance(&self, core: &mut Peer, frame: usize, input: Frame) -> AppResult<Summary> {
+        if Instant::now() >= self.deadline {
+            return Err("playtest exceeded ten minutes".into());
+        }
+        core.step(input)?;
+        core.receive(frame as u64)
+    }
+
+    // Verify every prefix, not just the point where the next decision starts.
+    fn replay(&self, args: &ArgMatches, mut movie: Option<Replay>) -> AppResult<Peer> {
+        let label = if movie.is_some() { "replay" } else { "preview" };
+        let mut core = Peer::oracle(args, label)?;
+        check(label, 0, &self.start, &core.receive(0)?)?;
+        for (i, &(input, ref expected)) in self.steps.iter().enumerate() {
+            if let Some(file) = &mut movie
+                && Frame(file.read_frame()?) != input
+            {
+                return Err(format!("recorded input differs at frame {}", i + 1).into());
+            }
+            let actual = self.advance(&mut core, i + 1, input)?;
+            check(label, i + 1, expected, &actual)?;
+        }
+        Ok(core)
+    }
+
+    fn verify(&self, args: &ArgMatches, path: &Path) -> AppResult<()> {
+        let movie = Replay::open(path)?;
+        movie.check_content(self.start.content.unwrap())?;
+        if movie.frames != self.steps.len() as u64 {
+            return Err("recorded movie length differs from route".into());
+        }
+        self.replay(args, Some(movie))?.close()
+    }
+}
+
+fn check(label: &str, frame: usize, expected: &Summary, actual: &Summary) -> AppResult<()> {
+    if actual != expected {
+        return Err(format!("{label} diverged at frame {frame}; refusing unstable route").into());
+    }
+    Ok(())
+}
+
+fn preview(
+    route: &Route,
+    args: &ArgMatches,
+    input: Frame,
+    hold: u32,
+    player: &Player,
+) -> AppResult<(Vec<Summary>, Screen)> {
+    let mut branch = route.replay(args, None)?;
+    let mut steps = Vec::new();
+    for _ in 0..hold {
+        let result = route.advance(&mut branch, route.steps.len() + steps.len() + 1, input)?;
+        let shutdown = result.shutdown;
+        steps.push(result);
+        if shutdown {
+            break;
+        }
+    }
+    let screen = player.screen(&mut branch)?;
+    branch.close()?;
+    Ok((steps, screen))
+}
+
+pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
+    let actions = actions(args)?;
+    let path = args.get_one::<PathBuf>("record-input").unwrap();
+    let hold = *args.get_one::<u32>("hold").unwrap();
+    let decisions = *args.get_one::<u32>("decisions").unwrap();
+    let player = Player::new(args)?;
+    let started = Instant::now();
+    let mut live = Peer::oracle(args, "live")?;
+    let mut route = Route {
+        start: live.receive(0)?,
+        steps: Vec::new(),
+        deadline: started + Duration::from_secs(600),
+    };
+    let mut movie = Recording::create(path, route.start.content.unwrap())?;
+    let mut seen = HashSet::new();
+    let mut screen = player.screen(&mut live)?;
+    let mut previous = None;
+    let mut counts = vec![0; actions.len()];
+    for decision in 1..=decisions {
+        let mut choices = Vec::new();
+        for &(buttons, input) in &actions {
+            let (steps, picture) = preview(&route, args, input, hold, &player)?;
+            choices.push(Choice::observe(buttons, steps, &seen, picture));
+        }
+        let mut turn = Decision {
+            decision,
+            frame: route.steps.len(),
+            previous,
+            hold,
+            screen,
+            choices,
+        };
+        let selected = player.choose(&turn, &counts, route.deadline)?;
+        let (buttons, input) = actions[selected];
+        let outcome = turn.choices.swap_remove(selected);
+        for expected in &outcome.steps {
+            let frame = route.steps.len() + 1;
+            let actual = route.advance(&mut live, frame, input)?;
+            check("selected preview", frame, expected, &actual)?;
+            movie.push(input)?;
+            seen.insert(actual.hashes[0]);
+            route.steps.push((input, actual));
+        }
+        counts[selected] += 1;
+        previous = Some(buttons);
+        screen = outcome.screen;
+        eprintln!(
+            "Decision {decision}: {buttons} × {} → frame {}",
+            outcome.steps.len(),
+            route.steps.len()
+        );
+        if outcome.shutdown {
+            eprintln!("Core requested shutdown");
+            break;
+        }
+    }
+    live.close()?;
+    seen.remove(blake3::hash(&[]).as_bytes());
+    let steps = route.steps.len();
+    movie.publish(steps, |path| route.verify(args, path))?;
+    eprintln!(
+        "Verified {steps} frames from power-on (video,audio,av,shutdown); {} distinct video observations in {:.2}s: {}",
+        seen.len(),
+        started.elapsed().as_secs_f64(),
+        path.display()
+    );
+    Ok(())
+}

@@ -3,6 +3,8 @@
 
 mod capture;
 mod peer;
+mod playtest;
+pub(super) use playtest::run as play;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -104,7 +106,8 @@ pub(super) fn commands(cli: Command) -> Command {
     let content = Arg::new("content")
         .value_name("CONTENT")
         .value_parser(value_parser!(PathBuf));
-    cli.subcommand(
+    cli.subcommand(playtest::command(library("core"), content.clone()))
+    .subcommand(
         Command::new("diff")
             .about("Compare two trusted software cores headlessly until their first difference")
             .arg(library("reference"))

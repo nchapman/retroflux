@@ -66,6 +66,8 @@ pub(super) enum Snapshot<'a> {
     Data {
         unavailable: u8,
         data: Vec<std::borrow::Cow<'a, [u8]>>,
+        // Still visible on a skipped step, unlike the per-step video channel.
+        screen: &'a [u8],
     },
     InvalidMemory {
         unavailable: u8,
@@ -172,7 +174,11 @@ impl Capture {
                 _ => continue,
             };
         }
-        Ok(Snapshot::Data { unavailable, data })
+        Ok(Snapshot::Data {
+            unavailable,
+            data,
+            screen: &self.image,
+        })
     }
 }
 

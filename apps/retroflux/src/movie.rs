@@ -156,19 +156,25 @@ impl Recording {
         })
     }
 
-    fn push(&mut self, frame: Frame) -> AppResult<()> {
+    pub fn push(&mut self, frame: Frame) -> AppResult<()> {
         self.file.write_all(&frame.0)?;
         self.checksum.update(&frame.0);
         Ok(())
     }
 
-    fn publish(mut self, steps: usize) -> AppResult<()> {
+    /// Verify the finalized temporary movie before making it visible at its destination.
+    pub fn publish(
+        mut self,
+        steps: usize,
+        verify: impl FnOnce(&Path) -> AppResult<()>,
+    ) -> AppResult<()> {
         if steps == 0 {
             return Err("no input recorded: no frames ran".into());
         }
         self.file.write_all(self.checksum.finalize().as_bytes())?;
-        self.file.into_inner()?.persist_noclobber(&self.path)?;
-        println!("Recorded {steps} input frames: {}", self.path.display());
+        let file = self.file.into_inner()?;
+        verify(file.path())?;
+        file.persist_noclobber(&self.path)?;
         Ok(())
     }
 }
@@ -219,7 +225,11 @@ impl Movie {
 
     pub fn finish(self, steps: usize) -> AppResult<()> {
         match self {
-            Self::Record(out) => out.publish(steps)?,
+            Self::Record(out) => {
+                let path = out.path.clone();
+                out.publish(steps, |_| Ok(()))?;
+                println!("Recorded {steps} input frames: {}", path.display());
+            }
             Self::Play(replay) => println!("Replayed {steps} of {} input frames", replay.frames),
             Self::Off => {}
         }

@@ -454,6 +454,14 @@ extern "C" fn retro_run() {
                 video([1u32, 2, 3, 4].as_ptr().cast(), 2, 2, 8);
                 return;
             }
+            "skip-video" => {
+                if core.frame == 0 {
+                    let color = if button == 0 { 0x03e0u16 } else { 0x7c00 };
+                    video([color; 4].as_ptr().cast(), 2, 2, 4);
+                }
+                core.frame += 1;
+                return;
+            }
             "unnegotiated-repeat" => {
                 video(pixels.as_ptr().cast(), 2, 2, 6);
                 video(ptr::null(), 2, 2, 6);

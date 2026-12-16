@@ -1,0 +1,375 @@
+#![cfg(unix)]
+
+mod support;
+
+use std::fs;
+use std::io::{BufRead, BufReader, Cursor, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::OnceLock;
+
+use base64::prelude::{BASE64_STANDARD, Engine};
+use retroflux_trace::movie::Replay;
+use serde_json::Value;
+
+fn pulse() -> &'static Path {
+    static CORE: OnceLock<PathBuf> = OnceLock::new();
+    CORE.get_or_init(|| support::build_core("retroflux-pulse-libretro"))
+}
+
+fn play(dir: &Path, core: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux"));
+    cmd.current_dir(dir)
+        .args(["playtest", "--core"])
+        .arg(core)
+        .args(["--record-input", "route.rfm", "--choice", "idle"]);
+    cmd
+}
+
+fn masks(dir: &Path) -> Vec<u16> {
+    let mut movie = Replay::open(&dir.join("route.rfm")).unwrap();
+    (0..movie.frames)
+        .map(|_| {
+            let bytes = movie.read_frame().unwrap();
+            assert!(bytes[2..].iter().all(|&b| b == 0));
+            u16::from_le_bytes([bytes[0], bytes[1]])
+        })
+        .collect()
+}
+
+#[test]
+fn novelty_movie_replays_without_a_player_and_exposes_a_stride_change() {
+    let dir = support::TestDir::new("novelty");
+    let output = play(&dir.0, pulse())
+        .args(["--choice", "b", "--decisions", "3"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Verified 9 frames from power-on"));
+    assert_eq!(masks(&dir.0), [0, 0, 0, 1, 1, 1, 1, 1, 1]);
+    let mut diff = Command::new(env!("CARGO_BIN_EXE_retroflux"));
+    diff.current_dir(&dir.0)
+        .args(["diff", "--reference"])
+        .arg(pulse())
+        .arg("--candidate")
+        .arg(pulse())
+        .args(["--replay-input", "route.rfm"]);
+    let matched = diff.output().unwrap();
+    assert!(matched.status.success(), "{matched:?}");
+    assert!(String::from_utf8_lossy(&matched.stdout).contains("Matched 9 frames"));
+    let changed = diff
+        .args(["--candidate-option", "pulse_stride=2"])
+        .output()
+        .unwrap();
+    assert_eq!(changed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&changed.stdout).contains("First difference at frame 2"));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+}
+
+fn model(command: Command, replies: &[&str], observe: impl FnMut(Value) + Send) -> Output {
+    serve_model(command, "200 OK", replies, observe)
+}
+
+fn serve_model(
+    mut command: Command,
+    status: &str,
+    replies: &[&str],
+    mut observe: impl FnMut(Value) + Send,
+) -> Output {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    command
+        .args([
+            "--player",
+            "model",
+            "--goal",
+            "Keep the bar red",
+            "--endpoint",
+        ])
+        .arg(format!("http://{address}/upstream/test/v1/decisions"))
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("NO_PROXY", "");
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for reply in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut lines = reader.by_ref().lines().map(Result::unwrap);
+                assert_eq!(
+                    lines.next().as_deref(),
+                    Some("POST /upstream/test/v1/decisions HTTP/1.1")
+                );
+                let headers = lines
+                    .take_while(|line| !line.is_empty())
+                    .map(|line| line.to_ascii_lowercase())
+                    .collect::<Vec<_>>();
+                assert!(
+                    headers
+                        .iter()
+                        .any(|h| h == "content-type: application/json")
+                );
+                let size = headers
+                    .iter()
+                    .find_map(|h| h.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let mut body = vec![0; size];
+                reader.read_exact(&mut body).unwrap();
+                observe(serde_json::from_slice(&body).unwrap());
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                    Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+            }
+        });
+        let out = command.output().unwrap();
+        // Wake the listener if the command failed before the expected request.
+        let _ = TcpStream::connect(address);
+        out
+    })
+}
+
+const A: &str = r#"{"decisions":[{"id":"move","type":"choice","choice":"A"}]}"#;
+const B: &str = r#"{"decisions":[{"id":"move","type":"choice","choice":"B","probabilities":{"B":0.9,"A":0.1}}]}"#;
+
+fn first_row(image: &Value) -> Vec<u8> {
+    let url = image
+        .as_str()
+        .unwrap()
+        .strip_prefix("data:image/png;base64,")
+        .unwrap();
+    let bytes = BASE64_STANDARD.decode(url).unwrap();
+    let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+    let mut rgb = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut rgb).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    rgb[..info.line_size].to_vec()
+}
+
+#[test]
+fn decisions_see_simulated_outcomes_but_only_chosen_chords_reach_the_next_turn() {
+    let dir = support::TestDir::new("decide");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "right+b",
+        "--decisions",
+        "2",
+        "--hold",
+        "2",
+        "--set-option",
+        "pulse_stride=2",
+    ]);
+    let mut requests = Vec::new();
+    let out = model(cmd, &[B, A], |request| {
+        assert!(!dir.0.join("route.rfm").exists());
+        requests.push(request);
+    });
+    assert!(out.status.success(), "{out:?}");
+    let first = &requests[0];
+    assert!(first.get("model").is_none());
+    assert!(first.get("order_passes").is_none());
+    assert!(
+        first["decisions"][0]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Keep the bar red")
+    );
+    assert_eq!(first["decisions"].as_array().unwrap().len(), 1);
+    let question = &first["decisions"][0];
+    assert_eq!(question["id"], "move");
+    assert_eq!(question["type"], "choice");
+    assert_eq!(question["options"][0]["key"], "A");
+    assert_eq!(question["options"][1]["key"], "B");
+    assert!(
+        question["options"][1]["description"]
+            .as_str()
+            .unwrap()
+            .contains("right+b")
+    );
+    let images = first["images"].as_array().unwrap();
+    assert_eq!(images.len(), 2);
+    let idle = first_row(&images[0]);
+    let chord = first_row(&images[1]);
+    let column = idle.len() / 16;
+    assert_eq!(&idle[2 * column..][..3], [0, 255, 0]);
+    assert_eq!(&chord[14 * column..][..3], [255, 0, 0]);
+    let next = &requests[1];
+    assert_eq!(next["images"].as_array().unwrap().len(), 3);
+    assert_eq!(next["images"][0], images[1]);
+    assert!(next["state"].as_str().unwrap().contains("right+b"));
+    assert_eq!(masks(&dir.0), [0x81, 0x81, 0, 0]);
+}
+
+#[test]
+fn previews_retain_the_visible_screen_across_steps_without_video() {
+    let dir = support::TestDir::new("skip-video");
+    let core = support::build_core("retroflux-test-core");
+    let mut cmd = play(&dir.0, &core);
+    cmd.env("RETROFLUX_SCENARIO", "skip-video").args([
+        "--choice",
+        "a",
+        "--hold",
+        "2",
+        "--decisions",
+        "2",
+    ]);
+    let mut images = Vec::new();
+    let out = model(cmd, &[B, A], |request| {
+        images.push(request["images"].clone())
+    });
+    assert!(out.status.success(), "{out:?}");
+    // Only step one draws. The chosen red screen stays visible even if the
+    // entire second hold skips video, including after releasing the button.
+    let first = images[0].as_array().unwrap();
+    assert_eq!(first.len(), 2);
+    assert_eq!(&first_row(&first[0])[..3], [0, 255, 0]);
+    assert_eq!(&first_row(&first[1])[..3], [255, 0, 0]);
+    let next = images[1].as_array().unwrap();
+    assert_eq!(next.len(), 3);
+    assert!(next.iter().all(|image| image == &first[1]));
+    assert_eq!(masks(&dir.0), [0x100, 0x100, 0, 0]);
+}
+
+#[test]
+fn shutdown_mid_hold_keeps_only_executed_steps() {
+    let dir = support::TestDir::new("play-shutdown");
+    let core = support::build_core("retroflux-test-core");
+    let out = play(&dir.0, &core)
+        .env("RETROFLUX_SCENARIO", "observe")
+        .args([
+            "--player",
+            "first",
+            "--choice",
+            "start",
+            "--hold",
+            "5",
+            "--decisions",
+            "3",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Core requested shutdown"));
+    assert_eq!(masks(&dir.0), [0, 0, 0]);
+}
+
+#[test]
+fn changed_content_at_final_replay_blocks_publication() {
+    let dir = support::TestDir::new("unstable");
+    let content = dir.0.join("start.pulse");
+    fs::write(&content, [1]).unwrap();
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args(["--choice", "b", "--decisions", "1"])
+        .arg(&content);
+    let out = model(cmd, &[A], |_| fs::write(&content, [2]).unwrap());
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("replay diverged at frame 0"),
+        "{out:?}"
+    );
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    assert!(!dir.0.join("route.rfm").exists());
+}
+
+#[test]
+fn invalid_model_reply_does_not_publish_partial_movies() {
+    let dir = support::TestDir::new("bad-player");
+    for reply in [
+        r#"{"decisions":[{"id":"move","type":"choice","choice":"C"}]}"#,
+        r#"{"decisions":[{"id":"other","type":"choice","choice":"B"}]}"#,
+        r#"{"decisions":[{"id":"move","type":"choice","choice":"A"},{"id":"move","type":"choice","choice":"B"}]}"#,
+        "false",
+        "not json",
+    ] {
+        let mut cmd = play(&dir.0, pulse());
+        cmd.args(["--choice", "b", "--decisions", "2"]);
+        let out = model(cmd, &[A, reply], |_| {});
+        assert!(!out.status.success());
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn model_does_not_forward_screens_to_redirects_or_accept_oversized_replies() {
+    let dir = support::TestDir::new("model-http");
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    target.set_nonblocking(true).unwrap();
+    let redirect = format!(
+        "307 Temporary Redirect\r\nLocation: http://{}/",
+        target.local_addr().unwrap()
+    );
+    let oversized = format!("{A}{}", " ".repeat(65536));
+    for (status, body) in [(redirect.as_str(), A), ("200 OK", oversized.as_str())] {
+        let mut cmd = play(&dir.0, pulse());
+        cmd.args(["--choice", "b", "--decisions", "1"]);
+        let out = serve_model(cmd, status, &[body], |_| {});
+        assert!(!out.status.success());
+        assert_eq!(
+            target.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn existing_movie_is_never_overwritten() {
+    let dir = support::TestDir::new("existing");
+    let path = dir.0.join("route.rfm");
+    fs::write(&path, "keep").unwrap();
+    let out = play(&dir.0, pulse())
+        .args(["--choice", "b", "--decisions", "1"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(fs::read(path).unwrap(), b"keep");
+}
+
+#[test]
+fn model_requires_explicit_opt_in_endpoint_and_goal() {
+    let dir = support::TestDir::new("opt-in");
+    for args in [
+        ["--player", "model", "--goal", "red"],
+        ["--player", "model", "--endpoint", "http://localhost"],
+        ["--goal", "red", "--endpoint", "http://localhost"],
+    ] {
+        let out = play(&dir.0, Path::new("missing"))
+            .args(["--choice", "b", "--decisions", "1"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains("worker"),
+            "{out:?}"
+        );
+    }
+}
+
+#[test]
+fn reject_invalid_controls_and_budgets_before_loading_the_oracle() {
+    let dir = support::TestDir::new("bad-choice");
+    for args in [
+        ["--choice", "b+B", "--decisions", "1"],
+        ["--choice", "bad", "--decisions", "1"],
+        ["--choice", "idle", "--decisions", "1"],
+        ["--choice", "b", "--decisions", "65"],
+        ["--choice", "b", "--decisions", "0"],
+    ] {
+        let out = play(&dir.0, Path::new("missing"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains("worker"),
+            "{out:?}"
+        );
+    }
+}
