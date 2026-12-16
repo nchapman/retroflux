@@ -143,7 +143,17 @@ T-cycles, not video dots, and strictly increasing times after the first fetch.
 For a native movie capture, use `retroflux_trace::sm83::movie::Movie::open(path,
 rom, first)`. Iterate `movie.buttons()` from the **beginning** (one byte per
 frontend step; bits 0–7 are A, B, Select, Start, Right, Left, Up, Down).
-Supply each byte to the port before stepping it. Construct
+Supply each byte to the port before stepping it.
+
+`Movie::open` uses Gambatte's mapping. If your export maps controls differently,
+use `Movie::open_with_mapper(path, rom, first, |mask| port_buttons(mask))`
+with the same conversion your export uses. The closure receives player one's
+raw `u16` joypad mask once per step in order, **including pre-roll**, and
+returns the Game Boy byte above. It can keep state across calls. For example,
+a port that ignores X should not inject Gambatte's turbo A presses. The
+checksum still identifies the original movie, not either mapping.
+
+Construct
 `movie::Writer::new(out, &movie, format, model, count)` and, starting at
 `first`, call `writer.push(step, Record::Instruction(snapshot))` or
 `writer.push(step, Record::Bus(event))`, then `finish()`. Use the one-based

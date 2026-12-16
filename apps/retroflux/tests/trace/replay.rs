@@ -21,6 +21,49 @@ fn recording(dir: &Path, guest: &[u8], masks: &[u16]) {
 }
 
 #[test]
+fn candidate_mapping_includes_pre_roll_without_changing_trace_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("route.rfm");
+    // Hold X/Y and all directions across the start, release, then press A and X.
+    let masks = [0x2f2, 0x2f2, 0x2f2, 0x2f2, 0, 0x300];
+    recording(dir.path(), &rom(), &masks);
+    let reference = movie::Movie::open(&path, &rom(), 3).unwrap();
+    let mut seen = Vec::new();
+    let candidate = movie::Movie::open_with_mapper(&path, &rom(), 3, |mask| {
+        seen.push(mask);
+        // Direct mapping for these controls: no turbo or direction cancellation.
+        (mask & 0xf0) as u8 | ((mask >> 8) & 1) as u8
+    })
+    .unwrap();
+    assert_eq!(seen, masks);
+    assert_eq!(reference.buttons(), [3, 3, 0, 0, 0, 1]);
+    assert_eq!(candidate.buttons(), [0xf0, 0xf0, 0xf0, 0xf0, 0, 1]);
+    let header = |input: &movie::Movie| input.header(Format::Instructions, Model::Dmg, 1);
+    assert_eq!(header(&candidate), header(&reference));
+    assert_eq!(header(&candidate).movie.unwrap().first, 3);
+}
+
+#[test]
+fn invalid_movies_are_rejected_before_candidate_mapping() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("route.rfm");
+    recording(dir.path(), &rom(), &[0]);
+    let rejected = |rom: &[u8], first| {
+        assert!(
+            movie::Movie::open_with_mapper(&path, rom, first, |_| panic!("unexpected input"))
+                .is_err()
+        );
+    };
+    rejected(&[1], 1);
+    rejected(&rom(), 0);
+    rejected(&rom(), 2);
+    let mut data = fs::read(&path).unwrap();
+    data[40] ^= 1;
+    fs::write(&path, data).unwrap();
+    rejected(&rom(), 1);
+}
+
+#[test]
 fn compares_step_alignment_even_when_cpu_timing_is_ignored() {
     let dir = tempfile::tempdir().unwrap();
     let make = |first, second, buttons| {

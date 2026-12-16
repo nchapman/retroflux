@@ -24,7 +24,7 @@ impl Window {
     }
 }
 
-/// Player one's Game Boy inputs with the pinned Gambatte defaults.
+/// Player one's Game Boy inputs and the verified recording's trace identity.
 pub struct Movie {
     window: Window,
     rom_hash: [u8; 32],
@@ -32,7 +32,22 @@ pub struct Movie {
 }
 
 impl Movie {
+    /// Map inputs with the pinned Gambatte defaults.
     pub fn open(path: &Path, rom: &[u8], first: u32) -> io::Result<Self> {
+        let mut turbo = [0; 2];
+        Self::open_with_mapper(path, rom, first, |mask| map_buttons(mask, &mut turbo))
+    }
+
+    /// Verify the movie, ROM and one-based start, then map player one's raw
+    /// virtual joypad mask once per step in order, including all pre-roll.
+    /// Return the Game Boy bits described by [`Self::buttons`]. The trace
+    /// identifies the original recording, not the mapped bytes.
+    pub fn open_with_mapper(
+        path: &Path,
+        rom: &[u8],
+        first: u32,
+        mut mapper: impl FnMut(u16) -> u8,
+    ) -> io::Result<Self> {
         let mut replay = Replay::open(path)?;
         let id = blake3::Hasher::new().update(&[1]).update(rom).finalize();
         replay.check_content(*id.as_bytes())?;
@@ -46,13 +61,9 @@ impl Movie {
         };
         window.validate()?;
         let mut buttons = Vec::with_capacity(window.frames as usize);
-        let mut turbo = [0; 2];
         for _ in 0..window.frames {
             let frame = replay.read_frame()?;
-            buttons.push(map_buttons(
-                u16::from_le_bytes([frame[0], frame[1]]),
-                &mut turbo,
-            ));
+            buttons.push(mapper(u16::from_le_bytes([frame[0], frame[1]])));
         }
         Ok(Self {
             window,
