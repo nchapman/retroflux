@@ -1,0 +1,256 @@
+//! Scoped, synchronous routing for libretro's context-free callbacks.
+
+use std::cell::Cell;
+use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use retroflux_core::{Control, Device, Host, PixelFormat, StereoSample, VideoFrame};
+use retroflux_libretro_sys::*;
+
+use super::environment::Environment;
+use crate::CoreError;
+
+// Only the thread executing a core call can see its stack-local route. Other
+// threads, including workers started by the core, can only signal failure.
+thread_local! {
+    static ACTIVE: Cell<*mut ()> = const { Cell::new(ptr::null_mut()) };
+}
+static UNROUTED: AtomicBool = AtomicBool::new(false);
+
+struct Route<'call, 'services> {
+    env: &'call mut Environment,
+    host: Option<&'call mut Host<'services>>,
+    running: bool,
+    failure: Option<&'static str>,
+}
+
+struct ClearRoute;
+impl Drop for ClearRoute {
+    fn drop(&mut self) {
+        ACTIVE.set(ptr::null_mut());
+    }
+}
+
+pub(super) fn check_thread() -> Result<(), CoreError> {
+    if UNROUTED.swap(false, Ordering::AcqRel) {
+        Err(CoreError::Callback(
+            "off-thread, nested or out-of-scope callback",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Run exactly one export with no live access to the routed fields by its caller.
+pub(super) fn invoke<T>(
+    env: &mut Environment,
+    host: Option<&mut Host<'_>>,
+    running: bool,
+    call: impl FnOnce() -> T,
+) -> Result<T, CoreError> {
+    if !ACTIVE.get().is_null() {
+        return Err(CoreError::Callback("nested core operation"));
+    }
+    let mut route = Route {
+        env,
+        host,
+        running,
+        failure: None,
+    };
+    ACTIVE.set((&raw mut route).cast());
+    let guard = ClearRoute;
+    let result = call();
+    drop(guard);
+    check_thread()?;
+    match route.failure {
+        Some(reason) => Err(CoreError::Callback(reason)),
+        None => Ok(result),
+    }
+}
+
+type Response<T> = Result<T, &'static str>;
+
+fn dispatch<T: Copy>(fallback: T, action: impl FnOnce(&mut Route<'_, '_>) -> Response<T>) -> T {
+    // Remove the pointer before borrowing, including while a host method or a
+    // panic hook is running. Recursive callbacks therefore cannot alias it.
+    let raw = ACTIVE.take();
+    if raw.is_null() {
+        UNROUTED.store(true, Ordering::Release);
+        return fallback;
+    }
+    // SAFETY: Only invoke installs a pointer, on this thread, and clears it before
+    // the stack frame expires. No borrow or value in T can escape from the route:
+    // dispatch's closure is lifetime-generic and returns only ABI scalar values.
+    let route = unsafe { &mut *raw.cast::<Route<'_, '_>>() };
+    let result = if route.failure.is_some() || UNROUTED.load(Ordering::Acquire) {
+        fallback
+    } else {
+        match catch_unwind(AssertUnwindSafe(|| action(route))) {
+            Ok(Ok(value)) => value,
+            Ok(Err(reason)) => {
+                route.failure = Some(reason);
+                fallback
+            }
+            Err(payload) => {
+                // Even dropping a user-provided panic payload can panic again.
+                std::mem::forget(payload);
+                route.failure = Some("host panicked during callback");
+                fallback
+            }
+        }
+    };
+    ACTIVE.set(raw);
+    result
+}
+
+pub(super) unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
+    dispatch(false, |r| {
+        // SAFETY: open requires a valid argument for the command, used synchronously.
+        Ok(unsafe { r.env.command(r.host.as_deref_mut(), r.running, cmd, data) })
+    })
+}
+
+pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u32, pitch: usize) {
+    dispatch((), |r| {
+        let Some(host) = &mut r.host else {
+            return Ok(());
+        };
+        if data.is_null() {
+            return if r.env.can_dupe && host.video.repeat_frame() {
+                Ok(())
+            } else {
+                Err("unavailable or unnegotiated duplicate frame")
+            };
+        }
+        if data.addr() == usize::MAX
+            || width == 0
+            || height == 0
+            || r.env
+                .av
+                .is_some_and(|av| width > av.geometry.max_width || height > av.geometry.max_height)
+        {
+            return Err("invalid software frame dimensions or hardware buffer");
+        }
+        let format = r.env.format;
+        let bpp = if format == PixelFormat::Xrgb8888 {
+            4
+        } else {
+            2
+        };
+        let row = (width as usize)
+            .checked_mul(bpp)
+            .ok_or("video row overflow")?;
+        let len = pitch
+            .checked_mul(height as usize - 1)
+            .and_then(|n| n.checked_add(row))
+            .filter(|&n| pitch >= row && n <= 256 * 1024 * 1024)
+            .ok_or("invalid or oversized video buffer")?;
+        let mut padded;
+        let pixels = if row == pitch {
+            // SAFETY: For packed video the validated rows are contiguous and readable
+            // under the core contract for the duration of this callback.
+            unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) }
+        } else {
+            // Padding may be uninitialized. Preserve pitch without reading the gaps
+            // or assuming there is any trailing padding after the final pixel.
+            padded = vec![0; len];
+            for (i, dest) in padded.chunks_mut(pitch).enumerate() {
+                // SAFETY: Each visible row is readable by contract; offsets and row
+                // length were checked above. The new buffer cannot alias the source.
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        data.cast::<u8>().add(i * pitch),
+                        dest.as_mut_ptr(),
+                        row,
+                    )
+                };
+            }
+            &padded
+        };
+        host.video.submit_frame(VideoFrame {
+            data: pixels,
+            width,
+            height,
+            pitch,
+            format,
+        });
+        Ok(())
+    });
+}
+
+pub(super) unsafe extern "C" fn audio(left: i16, right: i16) {
+    dispatch((), |r| {
+        if let Some(host) = &mut r.host
+            && host.audio.write_samples(&[StereoSample { left, right }]) != 1
+        {
+            return Err("audio sink rejected a sample");
+        }
+        Ok(())
+    });
+}
+
+pub(super) unsafe extern "C" fn audio_batch(data: *const i16, frames: usize) -> usize {
+    dispatch(0, |r| {
+        let Some(host) = &mut r.host else {
+            return Ok(0);
+        };
+        if frames == 0 {
+            return Ok(0);
+        }
+        if data.is_null() || !data.is_aligned() || frames > isize::MAX as usize / 4 {
+            return Err("invalid interleaved audio buffer");
+        }
+        // SAFETY: The caller supplies frames pairs of aligned, initialized samples
+        // and the byte length fits isize. No assumptions about StereoSample's ABI.
+        let samples = unsafe { std::slice::from_raw_parts(data, frames * 2) };
+        let mut scratch = [StereoSample { left: 0, right: 0 }; 512];
+        let mut total = 0;
+        for chunk in samples.chunks(scratch.len() * 2) {
+            let batch = &mut scratch[..chunk.len() / 2];
+            for (sample, pair) in batch.iter_mut().zip(chunk.as_chunks::<2>().0) {
+                *sample = StereoSample {
+                    left: pair[0],
+                    right: pair[1],
+                };
+            }
+            let accepted = host.audio.write_samples(batch);
+            if accepted > batch.len() {
+                return Err("invalid audio consumption count");
+            }
+            total += accepted;
+            if accepted != batch.len() {
+                break;
+            }
+        }
+        Ok(total)
+    })
+}
+
+pub(super) unsafe extern "C" fn poll() {
+    dispatch((), |r| {
+        if let Some(host) = &mut r.host {
+            host.input.poll();
+        }
+        Ok(())
+    });
+}
+
+pub(super) unsafe extern "C" fn input(port: u32, device: u32, index: u32, id: u32) -> i16 {
+    dispatch(0, |r| {
+        let Some(host) = &mut r.host else {
+            return Ok(0);
+        };
+        let device = match device {
+            RETRO_DEVICE_JOYPAD => Device::Joypad,
+            RETRO_DEVICE_ANALOG => Device::Analog,
+            RETRO_DEVICE_MOUSE => Device::Mouse,
+            RETRO_DEVICE_KEYBOARD => Device::Keyboard,
+            RETRO_DEVICE_POINTER => Device::Pointer,
+            RETRO_DEVICE_LIGHTGUN => Device::LightGun,
+            _ => return Ok(0),
+        };
+        Ok(host.input.state(port, Control { device, index, id }))
+    })
+}

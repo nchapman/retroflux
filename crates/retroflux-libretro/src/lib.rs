@@ -1,11 +1,13 @@
-//! Inspect a trusted native libretro core without initializing it or loading content.
+//! Inspect and run one trusted native libretro core on the calling thread.
 
 use thiserror::Error;
+
+mod content;
 
 #[allow(unsafe_code)]
 mod loader;
 
-pub use loader::LibretroCore;
+pub use loader::{Directories, LibretroCore, LibretroSession};
 
 /// An owned snapshot; no strings or slices borrow memory from the core.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,11 +22,30 @@ pub struct SystemInfo {
 
 #[derive(Debug, Error)]
 pub enum CoreError {
+    #[error("content: {0}")]
+    Content(String),
+    #[error("could not prepare directory {}: {source}", path.display())]
+    Directory {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
+    #[error("libretro callback failed: {0}")]
+    Callback(&'static str),
+    #[error("the core did not advertise content-free execution")]
+    ContentRequired,
+    #[error("the core rejected the content in retro_load_game")]
+    LoadRejected,
+    #[error("core supplied invalid or unsupported AV settings")]
+    InvalidAv,
+    #[error("the core requested shutdown during setup")]
+    Shutdown,
+    #[error("the libretro session has ended")]
+    Ended,
     #[error("could not resolve core path: {0}")]
     Path(#[source] std::io::Error),
     #[error("could not load native library: {0}")]
     Load(#[source] libloading::Error),
-    #[error("a core is already loaded; start a new process to inspect another core")]
+    #[error("a core is already loaded; start a new process to load another core")]
     AlreadyLoaded,
     #[error("missing required export {name}: {source}")]
     MissingExport {
@@ -37,6 +58,6 @@ pub enum CoreError {
     IncompatibleApi { expected: u32, found: u32 },
     #[error("core did not supply {0}")]
     MissingMetadata(&'static str),
-    #[error("core supplied invalid UTF-8 in {0}")]
+    #[error("invalid UTF-8 in {0}")]
     InvalidEncoding(&'static str),
 }

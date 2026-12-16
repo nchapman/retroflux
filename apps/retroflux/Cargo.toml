@@ -14,6 +14,11 @@ retroflux-runtime.workspace = true
 retroflux-video.workspace = true
 retroflux-window.workspace = true
 
+[dev-dependencies]
+retroflux-pulse = { path = "../../cores/pulse" }
+retroflux-sdk.workspace = true
+retroflux-test-host.workspace = true
+
 # Only the explicit --core trust decision may invoke the unsafe loader.
 [lints.rust]
 unsafe_code = "deny"

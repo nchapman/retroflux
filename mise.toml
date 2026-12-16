@@ -66,6 +66,10 @@ description = "Inspect the verified macOS ARM64 Gambatte build (no ROM required)
 depends = ["gambatte:fetch"]
 run = 'RETROFLUX_GAMBATTE="$PWD/target/compatibility/gambatte/gambatte_libretro.dylib" cargo test --locked -p retroflux --test info -- --ignored --exact gambatte'
 
+[tasks."pulse:check"]
+description = "Compare native Pulse with its exported libretro cdylib frame by frame"
+run = "cargo test --locked -p retroflux --test pulse"
+
 [tasks.test-core]
-description = "Build the diagnostic cdylib skeleton (not yet a loadable core)"
+description = "Build the independent diagnostic libretro core"
 run = "cargo build --locked -p retroflux-test-core"

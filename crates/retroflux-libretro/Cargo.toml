@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 libloading.workspace = true
 thiserror.workspace = true
+zip.workspace = true
 retroflux-core.workspace = true
 retroflux-libretro-sys.workspace = true
 

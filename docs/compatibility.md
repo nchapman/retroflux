@@ -1,8 +1,8 @@
 # Compatibility status
 
-**Retroflux has inspected Gambatte on macOS ARM64, not run gameplay.** The [Pulse tests](../cores/pulse/tests/headless.rs)
-cover the native SDK and headless runtime, not the libretro ABI. The [candidate matrix](../PLAN.md#candidate-real-core-matrix)
-is a list of future targets, not a support claim.
+**Headless execution verified on macOS ARM64** with exported Pulse, an independent
+diagnostic core and the pinned Gambatte binary. The [candidate matrix](../PLAN.md#candidate-real-core-matrix)
+is a list of targets, not a support claim.
 
 ## Gambatte (Game Boy and Game Boy Color)
 
@@ -34,19 +34,35 @@ server separately, verify its provenance and metadata, then update both the
 `mise.toml` pin and this table. The signature is ad hoc, not proof of publisher
 identity. Gameplay testing requires a separate, legally distributable test ROM.
 
-## Phase 2: Local checks (planned)
+### Headless smoke test
 
-Compare native Pulse with the same emulator exported as a libretro `cdylib` and
-loaded into Retroflux. Replay identical content, inputs and resets, then compare
-AV configuration, pixels and stereo samples. This check requires no RetroArch.
-Build the [independent diagnostic core](../tests/test-core) separately, without
-the SDK or exporter, to catch ABI mistakes that a round trip might hide.
+In Phase 2, Retroflux 0.1.0 ran the pinned build with four local single-game
+Game Boy ZIPs, default legacy options, no firmware and neutral inputs. Each
+fresh process completed 600 steps and 600 video presentations at 160×144,
+about 59.73 fps and 32,768 Hz, receiving over 329,000 stereo frames. Rumble
+was unavailable. These were execution checks, not pixel-accuracy comparisons
+or tests of save persistence. No content is included. To repeat with your own
+lawful test file, run `mise run gambatte:check` and follow the [CLI example](../README.md#inspect-a-core).
+
+## Phase 2: Local checks
+
+- `mise run pulse:check` builds the [Pulse cdylib](../cores/pulse-libretro) and
+  [compares](../apps/retroflux/tests/pulse.rs) AV settings, every frame and ordered
+  stereo samples with native Pulse, including direction changes and a reset.
+- `mise exec -- cargo test --locked -p retroflux --test diagnostic` builds the
+  [independent Rust core](../tests/test-core) with handwritten ABI declarations,
+  no SDK, exporter or generated bindings. A [C host](../tests/test-core/smoke.c)
+  checks the exports against the pinned header. The [scenarios](../apps/retroflux/tests/diagnostic.rs)
+  run in fresh processes and check callback results, startup failures, shutdown,
+  malformed buffers, callback thread and panic handling, and teardown order.
+
+Both run during `mise run check` without external downloads or RetroArch once
+Cargo dependencies are available.
 
 ## Phase 3: Oracle workflow (planned)
 
 1. Use both exported Pulse and the independent diagnostic core. Build each once per host target.
-   `mise run test-core` currently builds only the shared library skeleton:
-   it has no libretro entry points and is not loadable by a frontend.
+   `mise run build` builds both; `mise run test-core` builds just the diagnostic core.
 2. For each fixture, run the same binary and bounded scenario in a pinned RetroArch release and
    Retroflux with equivalent, isolated configuration. Record observations inside
    the core. No RetroArch source or internal instrumentation is involved.

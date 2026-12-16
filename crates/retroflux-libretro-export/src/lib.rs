@@ -1,5 +1,110 @@
-//! Future core-side adapter: export an SDK emulator as a libretro cdylib.
+//! Export a synchronous SDK emulator as a software libretro core.
 //!
-//! This is the opposite direction from `retroflux-libretro` (the frontend loader).
-//! No C entry points or export macro until the shared ABI is pinned and verified.
-//! The independent oracle fixture must not depend on this adapter.
+//! # Safety contract for the frontend
+//! Follow the pinned libretro ABI. Make stateful calls serially on one thread
+//! from callback registration through deinit, without reentry. Callbacks must
+//! remain callable through deinit, not unwind, and consume borrowed data before
+//! returning. Supply writable aligned output structs and readable game info
+//! with immutable bytes valid for the load call. Only load trusted native code.
+
+#[allow(unsafe_code)]
+mod ffi;
+
+#[doc(hidden)]
+pub use ffi::{Callback, Export, State};
+#[doc(hidden)]
+pub use retroflux_core::PixelFormat;
+#[doc(hidden)]
+pub use retroflux_libretro_sys as sys;
+
+/// Invoke once at crate scope in a dedicated `cdylib` with no other provider
+/// of `retro_*` symbols. The format must match every frame submitted by the
+/// emulator (`Rgb565`, `Xrgb1555` or `Xrgb8888`). See the crate safety contract.
+#[macro_export]
+macro_rules! export_core {
+    ($emulator:ty, $format:ident) => {
+        const _: () = {
+            use $crate::{sys, Callback};
+            use std::ffi::{c_char, c_void};
+            std::thread_local! {
+                static STATE: std::cell::RefCell<$crate::State<$emulator>> = Default::default();
+            }
+            // SAFETY: STATE is private to this one static export instance.
+            #[allow(unsafe_code)]
+            static CORE: $crate::Export<$emulator> =
+                unsafe { $crate::Export::new(&STATE, $crate::PixelFormat::$format) };
+
+            $crate::libretro_symbols! {
+                retro_api_version() -> u32 { sys::RETRO_API_VERSION }
+                retro_get_system_info(info: *mut sys::retro_system_info) -> () {
+                    // SAFETY: caller supplies writable system info per the ABI.
+                    unsafe { CORE.system_info(info) }
+                }
+                retro_get_system_av_info(info: *mut sys::retro_system_av_info) -> () {
+                    // SAFETY: caller supplies writable AV info per the ABI.
+                    unsafe { CORE.av_info(info) }
+                }
+                retro_set_environment(cb: sys::retro_environment_t) -> () {
+                    // SAFETY: registered callbacks are valid through deinit.
+                    unsafe { CORE.register(Callback::Environment(cb)) }
+                }
+                retro_set_video_refresh(cb: sys::retro_video_refresh_t) -> () {
+                    // SAFETY: registered callbacks are valid through deinit.
+                    unsafe { CORE.register(Callback::Video(cb)) }
+                }
+                retro_set_audio_sample(cb: sys::retro_audio_sample_t) -> () {
+                    // SAFETY: registered callbacks are valid through deinit.
+                    unsafe { CORE.register(Callback::Sample(cb)) }
+                }
+                retro_set_audio_sample_batch(cb: sys::retro_audio_sample_batch_t) -> () {
+                    // SAFETY: registered callbacks are valid through deinit.
+                    unsafe { CORE.register(Callback::Batch(cb)) }
+                }
+                retro_set_input_poll(cb: sys::retro_input_poll_t) -> () {
+                    // SAFETY: registered callbacks are valid through deinit.
+                    unsafe { CORE.register(Callback::Poll(cb)) }
+                }
+                retro_set_input_state(cb: sys::retro_input_state_t) -> () {
+                    // SAFETY: registered callbacks are valid through deinit.
+                    unsafe { CORE.register(Callback::Input(cb)) }
+                }
+                retro_init() -> () { CORE.init() }
+                retro_deinit() -> () { CORE.deinit() }
+                retro_load_game(game: *const sys::retro_game_info) -> bool {
+                    // SAFETY: caller supplies readable game info and bytes or null.
+                    unsafe { CORE.load(game) }
+                }
+                retro_unload_game() -> () { CORE.unload() }
+                retro_reset() -> () { CORE.reset() }
+                retro_run() -> () { CORE.run() }
+                retro_set_controller_port_device(port: u32, device: u32) -> () {
+                    CORE.controller(port, device)
+                }
+                retro_get_region() -> u32 { 0 } // RETRO_REGION_NTSC
+                retro_serialize_size() -> usize { 0 }
+                retro_serialize(_data: *mut c_void, _len: usize) -> bool { false }
+                retro_unserialize(_data: *const c_void, _len: usize) -> bool { false }
+                retro_cheat_reset() -> () {}
+                retro_cheat_set(_index: u32, _enabled: bool, _code: *const c_char) -> () {}
+                retro_load_game_special(_kind: u32, _info: *const sys::retro_game_info, _count: usize) -> bool { false }
+                retro_get_memory_data(_id: u32) -> *mut c_void { std::ptr::null_mut() }
+                retro_get_memory_size(_id: u32) -> usize { 0 }
+            }
+        };
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! libretro_symbols {
+    ($($name:ident($($arg:ident: $ty:ty),*) -> $result:ty $body:block)*) => {
+        $(
+            // SAFETY: one invocation per dedicated cdylib owns these ABI symbols.
+            #[allow(unsafe_code)]
+            #[unsafe(no_mangle)]
+            unsafe extern "C" fn $name($($arg: $ty),*) -> $result $body
+        )*
+        // Check completeness and signatures against the pinned bindings.
+        const _: $crate::sys::Exports = $crate::sys::Exports { $($name),* };
+    };
+}

@@ -11,6 +11,9 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 bindgen libretro.h --allowlist-function 'retro_.*' --allowlist-var RETRO_API_VERSION \
+    --allowlist-type 'retro_(variable|pixel_format)' --no-prepend-enum-name \
+    --allowlist-var 'RETRO_ENVIRONMENT_(GET_CAN_DUPE|SHUTDOWN|SET_PERFORMANCE_LEVEL|GET_SYSTEM_DIRECTORY|SET_PIXEL_FORMAT|GET_VARIABLE|SET_VARIABLES|GET_VARIABLE_UPDATE|SET_SUPPORT_NO_GAME|GET_SAVE_DIRECTORY|SET_SYSTEM_AV_INFO|SET_GEOMETRY)' \
+    --allowlist-var 'RETRO_DEVICE_(JOYPAD|MOUSE|KEYBOARD|LIGHTGUN|ANALOG|POINTER)' \
     --no-layout-tests --no-doc-comments --rust-target 1.85 --rust-edition 2024 \
     --dynamic-loading Exports --dynamic-link-require-all --output "$tmp/raw.rs"
 
@@ -22,7 +25,7 @@ awk '
     END { if (!found) exit 1 }
 ' "$tmp/raw.rs" > "$tmp/bindings.rs"
 
-case "$1" in
+case "${1:-}" in
     generate) cp "$tmp/bindings.rs" src/bindings.rs ;;
     check)
         diff -u src/bindings.rs "$tmp/bindings.rs"

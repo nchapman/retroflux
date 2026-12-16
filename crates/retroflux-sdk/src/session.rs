@@ -1,4 +1,4 @@
-use retroflux_core::{Host, Session};
+use retroflux_core::{AvInfo, Host, Session};
 
 use crate::{Content, CoreError, Emulator, FrameContext, Step};
 
@@ -26,6 +26,11 @@ impl<E: Emulator> NativeSession<E> {
         })
     }
 
+    /// Query the loaded machine without advancing it or configuring a host.
+    pub fn av_info(&self) -> AvInfo {
+        self.emulator.av_info()
+    }
+
     /// Reset the machine, retaining loaded content. A terminated session must be reloaded.
     pub fn reset(&mut self) -> Result<(), CoreError> {
         if self.state == State::Ended {
@@ -43,7 +48,7 @@ impl<E: Emulator> Session for NativeSession<E> {
     fn step(&mut self, host: &mut Host<'_>) -> Result<Step, CoreError> {
         match self.state {
             State::Ended => return Err("cannot step an ended session".into()),
-            State::NeedsConfiguration if !host.av.configure(self.emulator.av_info()) => {
+            State::NeedsConfiguration if !host.av.configure(self.av_info()) => {
                 self.state = State::Ended;
                 return Err("host rejected the emulator AV configuration".into());
             }

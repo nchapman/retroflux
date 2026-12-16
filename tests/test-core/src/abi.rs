@@ -1,0 +1,107 @@
+//! Handwritten subset of the pinned public libretro.h. See ../smoke.c for the
+//! independent C caller, including the exports that have no diagnostic behavior.
+use std::ffi::{c_char, c_void};
+
+pub type Environment = extern "C" fn(u32, *mut c_void) -> bool;
+pub type Video = extern "C" fn(*const c_void, u32, u32, usize);
+pub type Sample = extern "C" fn(i16, i16);
+pub type Batch = extern "C" fn(*const i16, usize) -> usize;
+pub type Poll = extern "C" fn();
+pub type Input = extern "C" fn(u32, u32, u32, u32) -> i16;
+
+pub const GET_CAN_DUPE: u32 = 3;
+pub const SHUTDOWN: u32 = 7;
+pub const SET_PERFORMANCE_LEVEL: u32 = 8;
+pub const GET_SYSTEM_DIRECTORY: u32 = 9;
+pub const SET_PIXEL_FORMAT: u32 = 10;
+pub const GET_VARIABLE: u32 = 15;
+pub const SET_VARIABLES: u32 = 16;
+pub const GET_VARIABLE_UPDATE: u32 = 17;
+pub const SET_SUPPORT_NO_GAME: u32 = 18;
+pub const GET_LOG_INTERFACE: u32 = 27;
+pub const GET_SAVE_DIRECTORY: u32 = 31;
+pub const SET_SYSTEM_AV_INFO: u32 = 32;
+pub const SET_GEOMETRY: u32 = 37;
+
+#[repr(C)]
+pub struct SystemInfo {
+    pub name: *const c_char,
+    pub version: *const c_char,
+    pub extensions: *const c_char,
+    pub need_fullpath: bool,
+    pub block_extract: bool,
+}
+
+#[repr(C)]
+pub struct GameInfo {
+    pub path: *const c_char,
+    pub data: *const c_void,
+    pub size: usize,
+    pub meta: *const c_char,
+}
+
+#[repr(C)]
+pub struct Variable {
+    pub key: *const c_char,
+    pub value: *const c_char,
+}
+
+#[repr(C)]
+pub struct Geometry {
+    pub width: u32,
+    pub height: u32,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub aspect: f32,
+}
+
+#[repr(C)]
+pub struct Timing {
+    pub fps: f64,
+    pub sample_rate: f64,
+}
+
+#[repr(C)]
+pub struct AvInfo {
+    pub geometry: Geometry,
+    pub timing: Timing,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn retro_api_version() -> u32 {
+    1
+}
+#[unsafe(no_mangle)]
+extern "C" fn retro_set_controller_port_device(_: u32, _: u32) {}
+#[unsafe(no_mangle)]
+extern "C" fn retro_serialize_size() -> usize {
+    0
+}
+#[unsafe(no_mangle)]
+extern "C" fn retro_serialize(_: *mut c_void, _: usize) -> bool {
+    false
+}
+#[unsafe(no_mangle)]
+extern "C" fn retro_unserialize(_: *const c_void, _: usize) -> bool {
+    false
+}
+#[unsafe(no_mangle)]
+extern "C" fn retro_cheat_reset() {}
+#[unsafe(no_mangle)]
+extern "C" fn retro_cheat_set(_: u32, _: bool, _: *const c_char) {}
+#[unsafe(no_mangle)]
+extern "C" fn retro_load_game_special(_: u32, _: *const GameInfo, _: usize) -> bool {
+    false
+}
+#[unsafe(no_mangle)]
+extern "C" fn retro_get_region() -> u32 {
+    0
+}
+#[unsafe(no_mangle)]
+extern "C" fn retro_get_memory_data(_: u32) -> *mut c_void {
+    std::ptr::null_mut()
+}
+#[unsafe(no_mangle)]
+extern "C" fn retro_get_memory_size(_: u32) -> usize {
+    0
+}

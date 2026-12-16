@@ -1,2 +1,359 @@
-//! Original diagnostic core for observing frontend behavior through the public ABI.
-//! This build target deliberately exports no libretro symbols until the ABI is pinned.
+//! Synchronous, owner-thread diagnostic fixture. One scenario per process.
+mod abi;
+
+use std::cell::RefCell;
+use std::env;
+use std::ffi::{CStr, c_char};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::ptr;
+
+use abi::*;
+
+#[derive(Default)]
+struct Core {
+    scenario: String,
+    environment: Option<Environment>,
+    video: Option<Video>,
+    sample: Option<Sample>,
+    batch: Option<Batch>,
+    poll: Option<Poll>,
+    input: Option<Input>,
+    system: *const c_char,
+    save: *const c_char,
+    frame: u32,
+}
+
+// Fail the isolated test process on fixture contract violations. Never unwind
+// into a frontend, or let a failed assertion look like an expected load error.
+fn with_core<T>(f: impl FnOnce(&mut Core) -> T + std::panic::UnwindSafe) -> T {
+    thread_local! {
+        static CORE: RefCell<Core> = RefCell::new(Core {
+            scenario: env::var("RETROFLUX_SCENARIO").unwrap_or_default(),
+            ..Core::default()
+        });
+    }
+    std::panic::catch_unwind(|| CORE.with_borrow_mut(f)).unwrap_or_else(|_| std::process::abort())
+}
+
+fn trace(event: &str) {
+    if let Some(path) = env::var_os("RETROFLUX_TRACE") {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(file, "{event}").unwrap();
+    }
+}
+
+macro_rules! setter {
+    ($name:ident, $field:ident, $ty:ty) => {
+        #[unsafe(no_mangle)]
+        extern "C" fn $name(callback: $ty) {
+            with_core(|core| core.$field = Some(callback));
+        }
+    };
+}
+setter!(retro_set_video_refresh, video, Video);
+setter!(retro_set_audio_sample, sample, Sample);
+setter!(retro_set_audio_sample_batch, batch, Batch);
+setter!(retro_set_input_poll, poll, Poll);
+setter!(retro_set_input_state, input, Input);
+
+impl Core {
+    fn request<T>(&self, command: u32, data: &mut T) -> bool {
+        self.environment.unwrap()(command, ptr::from_mut(data).cast())
+    }
+
+    fn shutdown(&self) {
+        assert!(self.environment.unwrap()(SHUTDOWN, ptr::null_mut()));
+    }
+
+    fn check_option(&self) {
+        let mut variable = Variable {
+            key: c"diagnostic_mode".as_ptr(),
+            value: ptr::null(),
+        };
+        assert!(self.request(GET_VARIABLE, &mut variable));
+        assert!(!variable.value.is_null());
+        // SAFETY: A successful lookup returns a readable frontend-owned C string.
+        assert_eq!(unsafe { CStr::from_ptr(variable.value) }, c"first");
+        let mut updated = true;
+        assert!(self.request(GET_VARIABLE_UPDATE, &mut updated));
+        assert!(!updated);
+    }
+
+    fn directory(&self, command: u32) -> *const c_char {
+        let mut path: *const c_char = ptr::null();
+        assert!(self.request(command, &mut path));
+        assert!(!path.is_null());
+        path
+    }
+
+    fn check_storage(&self) {
+        self.check_option();
+        assert_eq!(self.directory(GET_SYSTEM_DIRECTORY), self.system);
+        assert_eq!(self.directory(GET_SAVE_DIRECTORY), self.save);
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn retro_set_environment(callback: Environment) {
+    with_core(|core| {
+        trace("environment");
+        core.environment = Some(callback);
+        if core.scenario == "play" {
+            assert!(callback(GET_VARIABLE, ptr::null_mut()));
+            assert!(callback(SET_VARIABLES, ptr::null_mut()));
+            let mut missing = Variable {
+                key: c"unknown".as_ptr(),
+                value: c"not cleared".as_ptr(),
+            };
+            assert!(core.request(GET_VARIABLE, &mut missing));
+            assert!(missing.value.is_null());
+        }
+        let mut definition = *b"Mode; first|second\0";
+        let mut options = [
+            Variable {
+                key: c"diagnostic_mode".as_ptr(),
+                value: definition.as_ptr().cast(),
+            },
+            Variable {
+                key: ptr::null(),
+                value: ptr::null(),
+            },
+        ];
+        assert!(core.request(SET_VARIABLES, &mut options));
+        definition.fill(0);
+        core.check_option();
+        if core.scenario != "requires-content" {
+            assert!(core.request(SET_SUPPORT_NO_GAME, &mut true));
+        }
+        assert!(!core.request(0x7fff, &mut 0u32));
+        let mut log: Option<unsafe extern "C" fn(u32, *const c_char, ...)> = None;
+        if !core.request(GET_LOG_INTERFACE, &mut log) {
+            eprintln!("diagnostic: logging to stderr");
+            trace("stderr");
+        }
+        core.system = core.directory(GET_SYSTEM_DIRECTORY);
+        core.save = core.directory(GET_SAVE_DIRECTORY);
+        for path in [core.system, core.save] {
+            // SAFETY: The directory requests returned non-null frontend C strings.
+            trace(unsafe { CStr::from_ptr(path) }.to_str().unwrap());
+        }
+        if core.scenario == "shutdown-setter" {
+            core.shutdown();
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn retro_get_system_info(out: *mut SystemInfo) {
+    with_core(|core| {
+        trace("metadata");
+        if core.environment.is_some() {
+            assert!(core.video.is_some() && core.batch.is_some() && core.sample.is_some());
+            assert!(core.poll.is_some() && core.input.is_some());
+        }
+        let info = SystemInfo {
+            name: c"Diagnostic".as_ptr(),
+            version: c"1".as_ptr(),
+            extensions: c"diag".as_ptr(),
+            need_fullpath: core.scenario == "path",
+            block_extract: false,
+        };
+        // SAFETY: The frontend supplies writable retro_system_info storage.
+        unsafe { out.write(info) };
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn retro_init() {
+    with_core(|core| {
+        trace("init");
+        core.check_storage();
+        if core.scenario == "shutdown-init" {
+            core.shutdown();
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
+    with_core(|core| {
+        trace("load");
+        assert!(core.request(SET_PERFORMANCE_LEVEL, &mut 2u32));
+        match core.scenario.as_str() {
+            "path" | "memory" => {
+                assert!(!game.is_null());
+                // SAFETY: Non-null game information is valid for this call.
+                let game = unsafe { &*game };
+                if core.scenario == "path" {
+                    assert!(!game.path.is_null());
+                    // SAFETY: need_fullpath guarantees a readable UTF-8 path.
+                    let path = unsafe { CStr::from_ptr(game.path) }.to_str().unwrap();
+                    assert_eq!(std::fs::read(path).unwrap(), b"test\0data");
+                } else {
+                    assert!(!game.data.is_null());
+                    assert_eq!(game.size, 9);
+                    // SAFETY: The frontend lends size bytes for memory content.
+                    let bytes =
+                        unsafe { std::slice::from_raw_parts(game.data.cast::<u8>(), game.size) };
+                    assert_eq!(bytes, b"test\0data");
+                }
+                assert!(core.request(SET_PIXEL_FORMAT, &mut 2u32)); // RGB565
+            }
+            "xrgb" => {
+                assert!(game.is_null());
+                assert!(core.request(SET_PIXEL_FORMAT, &mut 1u32));
+                assert!(!core.request(SET_PIXEL_FORMAT, &mut 0x7fff_ffffu32));
+            }
+            _ => assert!(game.is_null()),
+        }
+        if core.scenario == "shutdown-load" {
+            core.shutdown();
+        }
+        core.scenario != "reject-load"
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn retro_get_system_av_info(out: *mut AvInfo) {
+    with_core(|core| {
+        trace("av");
+        let info = AvInfo {
+            geometry: Geometry {
+                width: 2,
+                height: 2,
+                max_width: 2,
+                max_height: 2,
+                aspect: 0.0,
+            },
+            timing: Timing {
+                fps: if core.scenario == "invalid-av" {
+                    0.0
+                } else {
+                    60.0
+                },
+                sample_rate: 48000.0,
+            },
+        };
+        // SAFETY: The frontend supplies writable retro_system_av_info storage.
+        unsafe { out.write(info) };
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn retro_run() {
+    with_core(|core| {
+        trace("run");
+        core.poll.unwrap()();
+        let axis = core.input.unwrap()(1, 5, 1, 0); // right analog X
+        let button = core.input.unwrap()(0, 1, 0, 8); // joypad A
+        let video = core.video.unwrap();
+        let pixels = [1u16, 2, 99, 3, 4, 99];
+        match core.scenario.as_str() {
+            "xrgb" => {
+                video([1u32, 2, 3, 4].as_ptr().cast(), 2, 2, 8);
+                return;
+            }
+            "unnegotiated-repeat" => {
+                video(pixels.as_ptr().cast(), 2, 2, 6);
+                video(ptr::null(), 2, 2, 6);
+                return;
+            }
+            "off-thread" | "bad-step-and-unload" => {
+                let env = core.environment.unwrap();
+                let accepted =
+                    std::thread::spawn(move || env(GET_CAN_DUPE, ptr::from_mut(&mut false).cast()))
+                        .join()
+                        .unwrap();
+                assert!(!accepted);
+                return;
+            }
+            "short-pitch" | "zero-pitch" => {
+                // Both malformed strides still leave every pixel in bounds.
+                let pitch = if core.scenario == "short-pitch" { 2 } else { 0 };
+                video(pixels.as_ptr().cast(), 2, 2, pitch);
+                return;
+            }
+            "panic-video" => {
+                let mut can_repeat = true;
+                assert!(core.request(GET_CAN_DUPE, &mut can_repeat) && !can_repeat);
+            }
+            "path" => core.sample.unwrap()(axis, button),
+            _ => {
+                let samples = [axis, button, -7, core.frame as i16];
+                let count = core.batch.unwrap()(samples.as_ptr(), 2);
+                if core.scenario == "panic-audio" {
+                    assert_eq!(count, 0);
+                    return;
+                }
+                assert_eq!(count, 2);
+            }
+        }
+        match core.frame {
+            0 => video(pixels.as_ptr().cast(), 2, 2, 6),
+            1 => {
+                let mut can_repeat = false;
+                assert!(core.request(GET_CAN_DUPE, &mut can_repeat) && can_repeat);
+                video(ptr::null(), 2, 2, 6);
+            }
+            _ => {
+                let mut geometry = Geometry {
+                    width: 1,
+                    height: 2,
+                    max_width: 2,
+                    max_height: 2,
+                    aspect: 1.5,
+                };
+                assert!(core.request(SET_GEOMETRY, &mut geometry));
+                let mut av = AvInfo {
+                    geometry: Geometry {
+                        width: 3,
+                        height: 1,
+                        max_width: 3,
+                        max_height: 2,
+                        aspect: 0.0,
+                    },
+                    timing: Timing {
+                        fps: 50.0,
+                        sample_rate: 44100.0,
+                    },
+                };
+                assert!(core.request(SET_SYSTEM_AV_INFO, &mut av));
+                video(pixels.as_ptr().cast(), 3, 1, 6);
+                core.shutdown();
+            }
+        }
+        core.frame += 1;
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn retro_reset() {
+    with_core(|core| {
+        trace("reset");
+        core.check_storage();
+        core.frame = 0;
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn retro_unload_game() {
+    with_core(|core| {
+        trace("unload");
+        if matches!(core.scenario.as_str(), "bad-unload" | "bad-step-and-unload") {
+            core.video.unwrap()([1u16; 4].as_ptr().cast(), 2, 2, 2);
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn retro_deinit() {
+    with_core(|core| {
+        trace("deinit");
+        core.check_storage();
+    });
+}

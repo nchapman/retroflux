@@ -65,18 +65,44 @@ capture, accumulated stereo samples and AV history. Reset retains observations
 and queued input. Use bounded runs: audio history grows with the frame count.
 The SDK itself never depends on the test host or platform crates.
 
-## Native versus libretro
+## Export a libretro core
 
-Native cores are linked as Rust libraries, not dynamically loaded Rust plugins.
-The first SDK supports fixed packed software frames and synchronous execution.
-Path-based loading, variable-sized buffers, optional save-state traits and
-exported cores are future work.
+Keep the emulator as a normal Rust library. Put the C entry points in a separate
+`cdylib` so native users do not link global `retro_*` symbols. Copy the
+[Pulse wrapper manifest](cores/pulse-libretro/Cargo.toml), changing the package
+name and emulator dependency. Its [entire adapter](cores/pulse-libretro/src/lib.rs)
+is a single invocation of the [exporter](crates/retroflux-libretro-export):
 
-With the ABI pinned, phase 2 will use the [export crate](crates/retroflux-libretro-export)
-to wrap Pulse as a standard libretro `cdylib`. The same `Emulator` implementation
-will run natively and through Retroflux's loader. Compare those outputs locally
-before testing the exported binary in RetroArch in phase 3. Advanced export
-features such as save states and options remain in phase 7.
+```rust
+retroflux_libretro_export::export_core!(retroflux_pulse::Pulse, Rgb565);
+```
+
+Invoke it **once** in a dedicated library that owns all 25 libretro symbols.
+The format (`Rgb565`, `Xrgb8888` or `Xrgb1555`) must match every submitted
+frame. Keep geometry and timing fixed for the loaded content, including after
+reset. Use NUL-free metadata and list extensions without dots. The wrapper
+negotiates no-content support at registration and the software format at load.
+A null game means no content; a non-null game supplies bytes, not a path.
+The frontend reads AV settings with `retro_get_system_av_info` after loading.
+
+```sh
+mise exec -- cargo build --locked -p retroflux-pulse-libretro
+mise exec -- cargo test --locked -p retroflux-libretro-export
+```
+
+The debug library is `target/debug/libretroflux_pulse_libretro.dylib` on macOS,
+`target/debug/libretroflux_pulse_libretro.so` on Linux or
+`target/debug/retroflux_pulse_libretro.dll` on Windows.
+
+The frontend must make stateful calls synchronously on one thread, without
+reentry, and keep callbacks valid through `retro_deinit`. The exporter polls
+once per frame, forwards joypad controls, and prefers interleaved stereo batches
+with a single-sample fallback. Shutdown, a core error, an unwinding panic or a
+callback contract violation stops stepping and requests frontend shutdown.
+Unload and deinitialize before starting a fresh session. Only run trusted
+native code: panic containment cannot protect against invalid C pointers,
+foreign exceptions or aborts. Save states, memory access, cheats, special
+loading, core options and hardware rendering are not supported.
 
 Keep [the independent diagnostic core](tests/test-core) separate from this SDK
 and exporter: otherwise a shared ABI error could hide a frontend bug. See the

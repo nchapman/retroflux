@@ -1,4 +1,5 @@
 /target/
+.retroflux/
 /.pi/
 .DS_Store
 /mise.local.toml

@@ -11,6 +11,12 @@ use retroflux_libretro_sys::{Exports, RETRO_API_VERSION, retro_system_info};
 
 use crate::{CoreError, SystemInfo};
 
+mod callbacks;
+mod environment;
+mod session;
+
+pub use session::{Directories, LibretroSession};
+
 // A library may register process-lifetime hooks even before retro_init.
 static OCCUPIED: AtomicBool = AtomicBool::new(false);
 
@@ -35,7 +41,12 @@ impl LibretroCore {
     ///
     /// Metadata must contain valid C booleans and null or readable, NUL-terminated
     /// string pointers. The core must keep the strings valid throughout its lifetime.
-    /// Symbol names and API version checks cannot establish these guarantees.
+    /// For playback, the core must honor the public callback types, buffer lengths
+    /// and lifetimes. In particular, command arguments must be valid for the
+    /// command, pixel rows and interleaved samples must be readable and immutable
+    /// during submission, and frontend strings must not be modified or freed.
+    /// No callbacks may outlive deinitialization. Symbol names and API version
+    /// checks cannot establish these guarantees.
     pub unsafe fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         // Never let a bare filename trigger the platform library search path.
         let path = path.as_ref().canonicalize().map_err(CoreError::Path)?;

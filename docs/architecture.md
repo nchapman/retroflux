@@ -12,17 +12,17 @@ no native handles, C pointers, graphics types or external dependencies.
 | [audio](../crates/retroflux-audio/src/lib.rs) | Stereo capture in submission order |
 | [input](../crates/retroflux-input/src/lib.rs) | Replay one virtual controller snapshot per poll |
 | [window](../crates/retroflux-window/src/lib.rs) | Reserved for native windows and events |
-| [libretro](../crates/retroflux-libretro/src/lib.rs) | Dynamic loading, export validation and owned metadata |
+| [libretro](../crates/retroflux-libretro/src/lib.rs) | Dynamic loading, environment, callback routing and session lifecycle |
 | [libretro-sys](../crates/retroflux-libretro-sys/src/lib.rs) | Pinned public header and generated ABI declarations |
 | [SDK](../crates/retroflux-sdk/src/lib.rs) | Safe core authoring API and native session adapter |
 | [Pulse](../cores/pulse/src/lib.rs) | Deterministic test machine depending only on the SDK |
 | [test host](../crates/retroflux-test-host/src/lib.rs) | Composition root for bounded SDK tests and examples |
-| [libretro-export](../crates/retroflux-libretro-export/src/lib.rs) | Reserved for exporting SDK cores through the C ABI |
+| [libretro-export](../crates/retroflux-libretro-export/src/lib.rs) | Exports SDK cores through the C ABI without the loader |
 | [app](../apps/retroflux) | CLI and headless composition tests |
 
-Native cores implement the runtime's session contract through the SDK.
-The libretro adapter currently supports inspection only. The [SDK guide](../CORE_SDK.md) explains how
-to use the native path without a window, dynamic library or emulator binary.
+The SDK and libretro adapter both implement the runtime's session contract.
+The [SDK guide](../CORE_SDK.md) explains the native path and the thin
+[Pulse export wrapper](../cores/pulse-libretro).
 
 ## Core inspection
 
@@ -46,6 +46,43 @@ the handle. Owned metadata can outlive the handle without borrowing core memory.
 Keep in-process loader tests in separate integration test binaries, as in the
 [lifetime test](../apps/retroflux/tests/loader_lifetime.rs).
 
+## Playback
+
+[`LibretroCore::start`](../crates/retroflux-libretro/src/loader/session.rs)
+registers callbacks before querying metadata or initializing the core. It loads
+content, obtains the initial AV settings and configures the host. Only a
+successful load is paired with unload; every completed init is paired with
+deinit, including on failure. Explicit `close` routes callbacks to the host
+and reports teardown errors. Drop still services environment requests and
+cleans up, but has no borrowed AV or input services.
+
+Each synchronous call installs a [thread-local route](../crates/retroflux-libretro/src/loader/callbacks.rs)
+to the current host and environment. A callback removes that route while
+borrowing it. Nested or off-thread callbacks get fallback values and signal a
+terminal error without touching the host. Unwinding host panics are caught
+inside the callback boundary, not after returning through C. The loader does
+not support asynchronous callbacks, hardware frames or a variadic log interface.
+
+The [environment](../crates/retroflux-libretro/src/loader/environment.rs)
+copies legacy option definitions and supplies their first values. No settings
+are persisted. Directory and option strings remain valid through deinit.
+Software frames default to 0RGB1555; RGB565 and XRGB8888 are negotiated.
+Duplicate frames require explicit negotiation and a host with repeat support.
+Geometry and timing changes are applied synchronously to the current host.
+
+## Content
+
+[Content preparation](../crates/retroflux-libretro/src/content.rs) supplies
+owned bytes or a path according to `need_fullpath`. A ZIP is passed unchanged if
+the core advertises ZIP support or sets `block_extract`. Otherwise exactly one
+file must match a listed extension, ignoring case. Memory cores get the decoded
+bytes and a descriptive path. Path-only cores get a temporary file removed
+after teardown. Unsafe paths, symlinks and ambiguous matches are rejected.
+Files read into memory, archives opened for extraction and decoded members
+are limited to 256 MiB each; archives may have up to 4,096 entries. Direct
+path-only files are not subject to the memory limit. Omitting content requires
+`SET_SUPPORT_NO_GAME`.
+
 ## One headless run
 
 The application borrows four independent services into a `Host` and passes it
@@ -55,7 +92,8 @@ Execution returns on budget exhaustion, shutdown or the first error. Do not
 resume after shutdown or failure. This runner has no wall clock or pacing.
 
 Frame data is borrowed only for the call. The recorder owns a copy, including
-row padding. Audio counts are stereo frames. The AV history accepts complete,
+row spacing. The libretro bridge copies only initialized pixel bytes, zeroing
+gaps between rows. Audio counts are stereo frames. The AV history accepts complete,
 valid configurations in order; a rejected configuration leaves history intact.
 Audio and AV history grow with the run and are intended for bounded tests,
 not real-time playback.
@@ -66,6 +104,6 @@ not real-time playback.
 - Only the libretro loader and exporter depend on the raw ABI. Translate to the
   shared contracts rather than expose header types to platform services.
 - Connect window events and display surfaces at the application boundary.
-- The workspace forbids unsafe code by default. The app and libretro adapter
-  deny it with local exceptions for explicit trusted loading (including the
-  fixture test) and the loader module. Keep new exceptions narrow and audited. See the [callback safety plan](../PLAN.md#callback-safety).
+- The workspace forbids unsafe code by default. Exceptions are limited to
+  trusted loading, FFI adapters and symbols, and ABI tests and fixtures.
+  See the [callback safety plan](../PLAN.md#callback-safety).

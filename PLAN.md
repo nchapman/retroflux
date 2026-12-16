@@ -1,6 +1,6 @@
 # Retroflux implementation plan
 
-**Status: Phases 0, 0a ([native SDK](CORE_SDK.md)) and 1 (core inspection) complete.** The [README](README.md) summarizes current functionality; later milestones are planned.
+**Status: Phases 0 through 2 complete, including [SDK export](CORE_SDK.md) and headless execution.** The [README](README.md) summarizes current functionality; later milestones are planned.
 
 Retroflux is a clean-room Rust frontend for unmodified, dynamically loaded libretro cores. RetroArch is a black-box behavioral oracle, not an implementation or architecture reference. The first playable target is a software-rendered core on macOS ARM64. Keep the portable layers usable on Linux and Windows from day one.
 
@@ -92,11 +92,11 @@ Neither the runtime nor platform services depend on the SDK.
 
 With the shared ABI pinned, keep these two directions separate:
 
-- `retroflux-libretro` will load existing compiled cores into the runtime.
-- `retroflux-libretro-export` will adapt SDK cores to standard C exports.
-  In phase 2, build a thin `cdylib` wrapper around the existing Pulse emulator.
-  Support software video, stereo audio, joypad input, reset and loading with or
-  without content. Keep the exporter independent of the frontend loader.
+- `retroflux-libretro` loads existing compiled cores into the runtime.
+- `retroflux-libretro-export` adapts SDK cores to standard C exports.
+  A thin [cdylib wrapper](cores/pulse-libretro) exports the existing Pulse emulator
+  with software video, stereo audio, joypad input, reset and loading with or
+  without content. The exporter is independent of the frontend loader.
   Defer advanced export features such as save states and options to phase 7.
 
 ## 4. Shared contracts
@@ -267,6 +267,7 @@ mise run demo
 mise run bench
 mise run run
 mise run test-core
+mise run pulse:check
 mise run gambatte:fetch  # opt-in, macOS ARM64
 mise run gambatte:check  # verify and inspect the pinned build
 mise run oracle:capture

@@ -10,6 +10,10 @@
 
 int main(void) {
     puts("#![allow(non_camel_case_types)]\ninclude!(\"bindings.rs\");\nuse std::mem::offset_of;");
+    LAYOUT(retro_variable);
+    FIELD(retro_variable, key);
+    FIELD(retro_variable, value);
+    printf("const _: () = assert!(size_of::<retro_pixel_format>() == %zu);\n", sizeof(enum retro_pixel_format));
     LAYOUT(retro_system_info);
     FIELD(retro_system_info, library_name);
     FIELD(retro_system_info, library_version);

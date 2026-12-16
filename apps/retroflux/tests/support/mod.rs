@@ -1,0 +1,44 @@
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Per-test files, including saves and traces, are removed even on unwind.
+pub struct TestDir(pub PathBuf);
+
+impl TestDir {
+    pub fn new(prefix: &str) -> Self {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let pid = std::process::id();
+        for n in 0..100 {
+            let path = root.join(format!("{prefix}-{pid}-{n}"));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("create test directory: {e}"),
+            }
+        }
+        panic!("could not create a unique test directory");
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Build the actual cdylib even for a clean `cargo test -p retroflux`.
+/// Use a separate target directory rather than guessing the outer Cargo profile.
+pub fn build_core(package: &str) -> PathBuf {
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cores");
+    let status = Command::new(env!("CARGO"))
+        .args(["build", "--locked", "--lib", "-p", package, "--target-dir"])
+        .arg(&target)
+        .status()
+        .expect("build local core");
+    assert!(status.success(), "could not build {package}");
+    let name = package.replace('-', "_");
+    target
+        .join("debug")
+        .join(format!("{DLL_PREFIX}{name}{DLL_SUFFIX}"))
+}
