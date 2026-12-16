@@ -12,7 +12,7 @@ without asking players to choose between speed and accuracy builds.
 
 Prefer a different emulator? [Bring a trusted libretro core](../README.md#run-a-core).
 Running compatible third-party cores is a goal in its own right, not just a way
-to test our ports. Those cores define [their own options](../README.md#core-options).
+to test our ports. Those cores define [their own options](cli.md#core-options).
 We support those choices without adopting every one as a Retroflux setting.
 
 ## Make the engineering decisions

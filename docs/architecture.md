@@ -341,7 +341,7 @@ scripted input can also supply explicit values for other device classes.
 `winit` sends physical key codes, press/release events and focus changes to the
 application. It reserves Esc and F11 and ignores auto-repeat and synthetic key
 presses. [Desktop bindings](../apps/retroflux/src/controls.rs) translate the
-[CLI names](../README.md#controls) before any core is loaded. Windowed playback
+[CLI names](cli.md#controls) before any core is loaded. Windowed playback
 sends complete keyboard/focus snapshots to the worker so a skipped update
 cannot leave a key held. The worker samples `gilrs` before each emulation
 step, never from inside an ABI callback.

@@ -42,7 +42,7 @@ fresh process completed 600 steps and 600 video presentations at 160×144,
 about 59.73 fps and 32,768 Hz, receiving over 329,000 stereo frames. Rumble
 was unavailable. These were execution checks, not pixel-accuracy comparisons
 or tests of save persistence. No content is included. To repeat with your own
-lawful test file, run `mise run gambatte:check` and follow the [CLI example](../README.md#inspect-a-core).
+lawful test file, run `mise run gambatte:check` and follow the [CLI example](cli.md#inspect-a-core).
 
 ### Windowed smoke test
 
@@ -181,7 +181,7 @@ axis identity, polling, focus changes, release and replay. The [desktop binding
 tests](../apps/retroflux/src/controls/tests.rs) check defaults and CLI overrides.
 An [integration test](../apps/retroflux/tests/physical.rs) sends mapped keys and
 simulated pad samples through the exported Pulse core and checks the returned pixels.
-To check a physical device, run [Pulse in a window](../README.md#controls).
+To check a physical device, run [Pulse in a window](cli.md#controls).
 Hold Z or the bottom face button to reverse the bar, then release, switch focus
 or unplug the pad. Check that the bar resumes moving right when no other source
 holds B. Use the D-pad for Game Boy directions.
