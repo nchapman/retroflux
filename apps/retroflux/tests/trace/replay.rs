@@ -25,19 +25,33 @@ fn candidate_mapping_includes_pre_roll_without_changing_trace_identity() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("route.rfm");
     // Hold X/Y and all directions across the start, release, then press A and X.
-    let masks = [0x2f2, 0x2f2, 0x2f2, 0x2f2, 0, 0x300];
+    let masks = [
+        0x2f2, 0x2f2, 0x2f2, 0x2f2, 0, 0x300, 0x10, 0x20, 0x40,
+        0x80, // Up, Down, Left, Right individually
+        0x01, 0x04, 0x08, // B, Select, Start
+    ];
     recording(dir.path(), &rom(), &masks);
     let reference = movie::Movie::open(&path, &rom(), 3).unwrap();
     let mut seen = Vec::new();
     let candidate = movie::Movie::open_with_mapper(&path, &rom(), 3, |mask| {
         seen.push(mask);
-        // Direct mapping for these controls: no turbo or direction cancellation.
-        (mask & 0xf0) as u8 | ((mask >> 8) & 1) as u8
+        // Game Boy bit order, without turbo or direction cancellation.
+        use retroflux_core::Button::{A, B, Down, Left, Right, Select, Start, Up};
+        let pad = retroflux_core::Joypad(mask);
+        [A, B, Select, Start, Right, Left, Up, Down]
+            .into_iter()
+            .enumerate()
+            .fold(0, |bits, (bit, button)| {
+                bits | (u8::from(pad.pressed(button)) << bit)
+            })
     })
     .unwrap();
     assert_eq!(seen, masks);
-    assert_eq!(reference.buttons(), [3, 3, 0, 0, 0, 1]);
-    assert_eq!(candidate.buttons(), [0xf0, 0xf0, 0xf0, 0xf0, 0, 1]);
+    assert_eq!(&reference.buttons()[..6], [3, 3, 0, 0, 0, 1]);
+    assert_eq!(&candidate.buttons()[..6], [0xf0, 0xf0, 0xf0, 0xf0, 0, 1]);
+    for movie in [&reference, &candidate] {
+        assert_eq!(&movie.buttons()[6..], [0x40, 0x80, 0x20, 0x10, 2, 4, 8]);
+    }
     let header = |input: &movie::Movie| input.header(Format::Instructions, Model::Dmg, 1);
     assert_eq!(header(&candidate), header(&reference));
     assert_eq!(header(&candidate).movie.unwrap().first, 3);
