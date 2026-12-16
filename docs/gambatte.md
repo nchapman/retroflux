@@ -1,43 +1,57 @@
 # Gambatte port handoff
 
-Gambatte is our first native Rust emulator port and our first real test of the
-[SDK](../CORE_SDK.md). The goal is a Game Boy / Game Boy Color core that works
-natively and through the libretro exporter. Choose the implementation approach
-and first milestone. **If the SDK gets in the way, show us where and suggest a
-better interface.** A small example from the port is more useful than a list of
-hypothetical requirements.
+Retroflux GB is our first native emulator port. Start with `../retroflux-gb/PLAN.md`
+for current coverage, test commands, known differences and open work. The
+sibling repository already has a DMG/CGB machine in `src/` and a thin
+`libretro/` export of the same Rust core. Keep the machine independent of C,
+frontend devices and reference executables. If the [SDK](../CORE_SDK.md) gets
+in the way, bring back a small example and a suggested interface change.
 
-Before adopting emulator code, establish the upstream revision, license and
-attribution requirements. Follow the [clean-room policy](clean-room.md) for
-frontend work. Don't commit game images, firmware, binaries or raw captures.
+The [clean-room policy](clean-room.md) governs the frontend. Retroflux GB is
+an attributed `GPL-2.0-only` port of [Gambatte at c29be25](https://github.com/libretro/gambatte-libretro/tree/c29be25df4e65241cb91830f138e2ef93a4cbdbd).
+Follow the port's license and attribution rules. Translate behavior into safe,
+idiomatic Rust, not the C++ class structure. Don't commit ROMs, firmware,
+binaries or raw captures.
 
 ## What to match
 
-[Match upstream Gambatte first](design.md#match-the-oracle-first). Pin the
-model and options for each comparison. The port need only implement the
-selected behavior, not Gambatte's full option set. Native and exported Rust
-paths must agree, but both can share a porting error.
-[Compare the export with the pinned upstream build](diff.md#establish-port-parity)
-on generated cartridges and [recorded gameplay](movies.md). Use [instruction
-and bus traces](traces.md) to find where execution first diverges when the
-adapter reproduces the chosen configuration. It doesn't inherit `diff` options.
-Establish parity before changing behavior, even to correct a suspected
-upstream bug.
+Keep three questions separate:
 
-## Useful starting points
+- **Does the export preserve native behavior?** In `retroflux-gb`,
+  `tests/headless.rs` exercises the SDK and persistence. `libretro/tests/parity.rs`
+  compares native and exported frames, audio and state, including cross-restore.
+  Both paths can share an emulation bug.
+- **Does the port match Gambatte?** [Pin the upstream build, model and selected
+  options](design.md#match-the-oracle-first) and establish exact behavioral
+  parity before introducing changes. The port needn't implement the whole
+  option menu. Record what matched and where coverage or differences remain.
+- **Does it match hardware?** Compare both machines against independent tests
+  such as Mooneye and Blargg. Passing every case Gambatte passes is a useful
+  regression check, not proof of identical execution or audio samples.
 
-- [Pulse](../cores/pulse) and its [wrapper](../cores/pulse-libretro) demonstrate
-  the two entry points. The [parity test](../apps/retroflux/tests/pulse.rs)
-  compares native and exported output under the same inputs.
-- The [generated MBC3 cartridge](../apps/retroflux/tests/compatibility.rs) tests
-  boot, input, a running counter and persistent clock data without a boot ROM.
-  `mise run compatibility` runs **pinned external binaries** on macOS ARM64,
-  not the new port. The [observed results](compatibility.md#phase-8-gambatte-cartridge-probe)
-  are a starting point. Compare deterministic observations, not opaque
-  state files or wall-clock values.
-- In particular, the pinned build starts RAM at `0xff` and restores RAM from
-  snapshots. The SDK defaults to zero unless a core supplies power-on bytes,
-  and keeps battery RAM and RTC separate from snapshots. Check that a fresh
-  load retains saved progress and that restoring a snapshot resumes the machine
-  without silently replacing newer persistent data. Use a distinct core name
-  or isolated save directory to avoid mixing incompatible files.
+The GB plan already reports additional Mooneye passes and a HuC3 handshake
+absent from Gambatte. Track these differences explicitly with their evidence
+and tests. Identify the last matching revision for each affected workload if
+one exists. Otherwise record the parity gap rather than claiming a baseline
+or reverting a hardware-backed fix just to make the comparison pass.
+
+## Compare a run
+
+In `retroflux-gb`, `mise run check` is ROM-free. See its plan for the opt-in
+`mise run verify` prerequisites, including the local game sample. In this
+repository, `mise run compatibility` checks **external binaries**, not the port.
+The [generated MBC3 probe](compatibility.md#phase-8-gambatte-cartridge-probe)
+provides a repeatable starting point for input, battery and clock checks.
+
+1. [Compare the exported port with the pinned libretro build](diff.md#establish-port-parity)
+   on the same content and [recorded inputs](movies.md). Record option values
+   separately; the movie doesn't store them.
+2. For a mismatch, [trace the same movie](traces.md#trace-a-gameplay-recording)
+   when the adapter reproduces the selected configuration. It doesn't inherit
+   `diff` options. The GB `examples/trace.rs` prints text; `diff-trace` needs
+   matching binary records from the [native trace writer](traces.md#emit-a-native-rust-trace).
+3. Compare deterministic observations, not wall-clock readings or opaque
+   state files across emulators. The pinned Gambatte build restores battery
+   RAM from snapshots. The port keeps SDK-managed battery RAM separate so
+   restoring a snapshot doesn't roll back newer saves. Use isolated save
+   directories when testing persistence.
