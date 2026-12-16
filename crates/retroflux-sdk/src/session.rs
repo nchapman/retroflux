@@ -1,13 +1,16 @@
 use std::cell::Cell;
 
-use retroflux_core::{AvInfo, Host, MAX_STATE_BYTES, SaveRam, SaveState, Session};
+use retroflux_core::{AvInfo, Host, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session};
 
-use crate::{Content, CoreError, Emulator, FrameContext, Step};
+use crate::{Content, CoreError, Emulator, FrameContext, Region, Step};
 
 /// Adapt an emulator to the runtime without a dynamic library or C callbacks.
 pub struct NativeSession<E> {
     emulator: E,
     battery: Box<[Cell<u8>]>,
+    rtc: Box<[Cell<u8>]>,
+    state_bytes: usize,
+    mode: AvInfo,
     state: State,
 }
 
@@ -24,33 +27,59 @@ impl<E: Emulator> NativeSession<E> {
         if matches!(content, Content::None) && !E::INFO.supports_no_content {
             return Err(format!("{} requires content", E::INFO.name).into());
         }
-        if E::SAVE_RAM_BYTES > 16 * 1024 * 1024 {
+        crate::options::validate_definitions::<E>()?;
+        let mut emulator = E::load(content)?;
+        let mode = emulator.av_info();
+        for option in E::OPTIONS {
+            emulator.set_option(option.key, option.default)?;
+            if emulator.av_info() != mode {
+                return Err("core changed the loaded AV mode".into());
+            }
+        }
+        let save_ram_bytes = emulator.save_ram_bytes();
+        let rtc_bytes = emulator.rtc_bytes();
+        let state_bytes = emulator.state_bytes();
+        if save_ram_bytes > 16 * 1024 * 1024 {
             return Err("battery RAM exceeds 16 MiB".into());
         }
-        if E::STATE_BYTES > MAX_STATE_BYTES {
+        if rtc_bytes > 16 * 1024 * 1024 {
+            return Err("RTC exceeds 16 MiB".into());
+        }
+        if state_bytes > MAX_STATE_BYTES {
             return Err("machine state exceeds MAX_STATE_BYTES".into());
         }
-        crate::options::validate(E::OPTIONS)?;
-        let mut session = Self {
-            emulator: E::load(content)?,
-            battery: vec![Cell::new(0); E::SAVE_RAM_BYTES].into_boxed_slice(),
+        Ok(Self {
+            emulator,
+            mode,
+            battery: vec![Cell::new(0); save_ram_bytes].into_boxed_slice(),
+            rtc: vec![Cell::new(0); rtc_bytes].into_boxed_slice(),
+            state_bytes,
             state: State::NeedsConfiguration,
-        };
-        for option in E::OPTIONS {
-            session.set_option(option.key, option.default)?;
-        }
-        Ok(session)
+        })
     }
 
     /// Query the loaded machine without advancing it or configuring a host.
     pub fn av_info(&self) -> AvInfo {
-        self.emulator.av_info()
+        self.mode
+    }
+
+    pub fn region(&self) -> Region {
+        self.emulator.region()
+    }
+
+    pub fn state_bytes(&self) -> usize {
+        self.state_bytes
     }
 
     /// Fixed storage valid until unload. A frontend may retain the cell pointer
     /// and access it between synchronous calls, never concurrently with the core.
     pub fn battery(&self) -> &[Cell<u8>] {
         &self.battery
+    }
+
+    /// Independent clock storage with the same lifetime as [`Self::battery`].
+    pub fn rtc(&self) -> &[Cell<u8>] {
+        &self.rtc
     }
 
     pub fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
@@ -68,25 +97,26 @@ impl<E: Emulator> NativeSession<E> {
     /// Capture only machine state. Clean shutdown still permits a final capture.
     pub fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
         self.require_readable()?;
-        Self::check_state_size(bytes.len())?;
+        Self::check_state_size(self.state_bytes, bytes.len())?;
         self.emulator.serialize(bytes)
     }
 
     /// Restore without host callbacks. A failed restore ends the session.
     pub fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
         self.require_active()?;
+        let expected = self.state_bytes;
         self.with_fixed_av(|emulator| {
-            Self::check_state_size(bytes.len())?;
+            Self::check_state_size(expected, bytes.len())?;
             emulator.unserialize(bytes)
         })
     }
 
-    fn check_state_size(size: usize) -> Result<(), CoreError> {
-        if E::STATE_BYTES == 0 {
+    fn check_state_size(expected: usize, size: usize) -> Result<(), CoreError> {
+        if expected == 0 {
             return Err("save states are unsupported".into());
         }
-        if size != E::STATE_BYTES {
-            return Err(format!("expected {} state bytes, got {size}", E::STATE_BYTES).into());
+        if size != expected {
+            return Err(format!("expected {expected} state bytes, got {size}").into());
         }
         Ok(())
     }
@@ -95,11 +125,10 @@ impl<E: Emulator> NativeSession<E> {
         &mut self,
         apply: impl FnOnce(&mut E) -> Result<(), CoreError>,
     ) -> Result<(), CoreError> {
-        let mode = self.av_info();
         // A hook may partially mutate the machine before returning an error.
         let previous = std::mem::replace(&mut self.state, State::Failed);
         apply(&mut self.emulator)?;
-        if self.av_info() != mode {
+        if self.emulator.av_info() != self.mode {
             return Err("core changed the loaded AV mode".into());
         }
         self.state = previous;
@@ -126,7 +155,7 @@ impl<E: Emulator> NativeSession<E> {
     }
 
     fn configure(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
-        if !host.av.configure(self.av_info()) {
+        if !crate::frame::valid_mode(self.mode) || !host.av.configure(self.mode) {
             self.state = State::Failed;
             return Err("host rejected the emulator AV configuration".into());
         }
@@ -157,11 +186,18 @@ impl<E: Emulator> Session for NativeSession<E> {
 
         host.input.poll();
         let result = self.emulator.run_frame(&mut FrameContext {
+            mode: &mut self.mode,
+            av: host.av,
             battery: &self.battery,
+            rtc: &self.rtc,
             input: host.input,
             audio: host.audio,
             video: host.video,
         });
+        if result.is_ok() && self.emulator.av_info() != self.mode {
+            self.state = State::Failed;
+            return Err("core AV mode does not match the accepted configuration".into());
+        }
         self.state = match result {
             Ok(Step::Continue) => State::Running,
             Ok(Step::Shutdown) => State::Shutdown,
@@ -179,31 +215,56 @@ impl<E: Emulator> SaveRam for NativeSession<E> {
 
     fn read_save_ram(&mut self, _: &mut Host<'_>, bytes: &mut [u8]) -> Result<(), CoreError> {
         self.require_readable()?;
-        if bytes.len() != self.battery().len() {
-            return Err("save RAM size mismatch".into());
-        }
-        for (byte, cell) in bytes.iter_mut().zip(self.battery()) {
-            *byte = cell.get();
-        }
-        Ok(())
+        read_memory(self.battery(), bytes, "save RAM")
     }
 
     fn restore_save_ram(&mut self, _: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
         self.require_active()?;
-        if bytes.len() != self.battery().len() {
-            return Err("save RAM size mismatch".into());
-        }
-        for (cell, &byte) in self.battery().iter().zip(bytes) {
-            cell.set(byte);
-        }
-        Ok(())
+        restore_memory(self.battery(), bytes, "save RAM")
     }
+}
+
+impl<E: Emulator> Rtc for NativeSession<E> {
+    fn rtc_size(&mut self, _: &mut Host<'_>) -> Result<usize, CoreError> {
+        self.require_readable()?;
+        Ok(self.rtc().len())
+    }
+
+    fn read_rtc(&mut self, _: &mut Host<'_>, bytes: &mut [u8]) -> Result<(), CoreError> {
+        self.require_readable()?;
+        read_memory(self.rtc(), bytes, "RTC")
+    }
+
+    fn restore_rtc(&mut self, _: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
+        self.require_active()?;
+        restore_memory(self.rtc(), bytes, "RTC")
+    }
+}
+
+fn read_memory(memory: &[Cell<u8>], bytes: &mut [u8], name: &str) -> Result<(), CoreError> {
+    if bytes.len() != memory.len() {
+        return Err(format!("{name} size mismatch").into());
+    }
+    for (byte, cell) in bytes.iter_mut().zip(memory) {
+        *byte = cell.get();
+    }
+    Ok(())
+}
+
+fn restore_memory(memory: &[Cell<u8>], bytes: &[u8], name: &str) -> Result<(), CoreError> {
+    if bytes.len() != memory.len() {
+        return Err(format!("{name} size mismatch").into());
+    }
+    for (cell, &byte) in memory.iter().zip(bytes) {
+        cell.set(byte);
+    }
+    Ok(())
 }
 
 impl<E: Emulator> SaveState for NativeSession<E> {
     fn capture_state(&mut self, _: &mut Host<'_>) -> Result<Vec<u8>, CoreError> {
         self.require_readable()?;
-        let mut bytes = vec![0; E::STATE_BYTES];
+        let mut bytes = vec![0; self.state_bytes];
         self.serialize(&mut bytes)?;
         Ok(bytes)
     }

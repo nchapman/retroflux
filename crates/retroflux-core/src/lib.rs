@@ -4,8 +4,8 @@ mod audio;
 mod input;
 mod video;
 
-pub use audio::{AudioSink, StereoSample};
-pub use input::{Control, Device, InputSource};
+pub use audio::{AudioBuffer, AudioSink, StereoSample};
+pub use input::{Button, Control, Device, InputSource, Joypad};
 pub use video::{Geometry, PixelFormat, VideoFrame, VideoSink};
 
 /// Complete configuration, including changes requested partway through a frame.
@@ -20,6 +20,12 @@ pub trait AvSink {
     /// Apply the whole configuration in submission order. On rejection, keep the old one.
     #[must_use]
     fn configure(&mut self, info: AvInfo) -> bool;
+
+    /// Request a transient message for the given number of emulated frames.
+    /// False means the host does not provide notifications.
+    fn message(&mut self, _text: &str, _frames: u32) -> bool {
+        false
+    }
 }
 
 /// Services borrowed for a synchronous call, not retained between steps.
@@ -50,6 +56,14 @@ pub trait SaveRam: Session {
     fn save_ram_size(&mut self, host: &mut Host<'_>) -> Result<usize, Self::Error>;
     fn read_save_ram(&mut self, host: &mut Host<'_>, bytes: &mut [u8]) -> Result<(), Self::Error>;
     fn restore_save_ram(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), Self::Error>;
+}
+
+/// Battery-backed real-time clock data, independent of [`SaveRam`].
+/// The same size and transfer rules as [`SaveRam`] apply.
+pub trait Rtc: Session {
+    fn rtc_size(&mut self, host: &mut Host<'_>) -> Result<usize, Self::Error>;
+    fn read_rtc(&mut self, host: &mut Host<'_>, bytes: &mut [u8]) -> Result<(), Self::Error>;
+    fn restore_rtc(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), Self::Error>;
 }
 
 /// Maximum opaque save state payload, excluding any file metadata.

@@ -1,10 +1,10 @@
 use retroflux_core::{
-    AudioSink, AvSink, Host, InputSource, MAX_STATE_BYTES, SaveRam, SaveState, Session, VideoFrame,
-    VideoSink,
+    AudioSink, AvSink, Host, InputSource, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session,
+    VideoFrame, VideoSink,
 };
 use retroflux_sdk::{
     AvInfo, Content, Control, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry,
-    NativeSession, Step, StereoSample,
+    NativeSession, Region, Step, StereoSample,
 };
 
 #[derive(Default)]
@@ -56,8 +56,18 @@ impl Emulator for Machine {
         extensions: &[],
         supports_no_content: true,
     };
-    const SAVE_RAM_BYTES: usize = 2;
-    const STATE_BYTES: usize = 1;
+    fn region(&self) -> Region {
+        Region::Pal
+    }
+    fn save_ram_bytes(&self) -> usize {
+        self.increment.into()
+    }
+    fn rtc_bytes(&self) -> usize {
+        self.increment as usize + 1
+    }
+    fn state_bytes(&self) -> usize {
+        self.increment as usize / 2
+    }
     const OPTIONS: &'static [CoreOption] = &[CoreOption {
         key: "increment",
         description: "Increment",
@@ -88,6 +98,8 @@ impl Emulator for Machine {
             panic!("wrong battery size")
         };
         counter.set(counter.get() + 1);
+        let tick = &frame.rtc()[2];
+        tick.set(tick.get() + 1);
         self.count += self.increment;
         match action.get() {
             0 => Ok(Step::Continue),
@@ -189,6 +201,10 @@ fn clean_shutdown_allows_only_final_reads() {
         assert!(session.step(host).is_err());
         assert!(session.set_option("increment", "one").is_err());
         assert!(session.restore_save_ram(host, &[0; 2]).is_err());
+        assert!(session.restore_rtc(host, &[0; 3]).is_err());
+        let mut rtc = [0; 3];
+        session.read_rtc(host, &mut rtc).unwrap();
+        assert_eq!(rtc, [0, 0, 1]);
         assert!(session.unserialize(&[3]).is_err());
         assert_eq!(session.capture_state(host).unwrap(), [2]);
         let mut bytes = [0; 2];
@@ -203,6 +219,8 @@ fn frame_errors_failed_restores_and_av_changes_are_terminal() {
         let check_failed = |session: &mut NativeSession<Machine>, host: &mut Host<'_>| {
             assert!(session.capture_state(host).is_err());
             assert!(session.read_save_ram(host, &mut [0; 2]).is_err());
+            assert!(session.read_rtc(host, &mut [0; 3]).is_err());
+            assert!(session.rtc_size(host).is_err());
             assert!(session.step(host).is_err());
         };
         for bytes in [&[][..], &[1, 2], &[254], &[255]] {
@@ -220,8 +238,33 @@ fn frame_errors_failed_restores_and_av_changes_are_terminal() {
     });
 }
 
-struct Minimal<const RAM: usize, const STATE: usize>;
-impl<const RAM: usize, const STATE: usize> Emulator for Minimal<RAM, STATE> {
+#[test]
+fn loaded_sizes_follow_defaults_not_live_changes_and_clock_storage_is_stable() {
+    with_host(|host| {
+        let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
+        assert_eq!(session.region(), Region::Pal);
+        let clock = session.rtc().as_ptr();
+        session.restore_rtc(host, &[4, 5, 6]).unwrap();
+        assert!(session.restore_rtc(host, &[1]).is_err());
+        assert!(session.read_rtc(host, &mut [0; 4]).is_err());
+        session.set_option("increment", "one").unwrap();
+        session.step(host).unwrap();
+        session.reset().unwrap();
+        session.restore_state(host, &[3]).unwrap();
+        assert_eq!(session.state_bytes(), 1);
+        assert_eq!(session.capture_state(host).unwrap(), [3]);
+        assert_eq!(session.save_ram_size(host).unwrap(), 2);
+        assert_eq!(session.rtc_size(host).unwrap(), 3);
+        assert_eq!(clock, session.rtc().as_ptr());
+        let mut rtc = [0; 3];
+        session.read_rtc(host, &mut rtc).unwrap();
+        assert_eq!(rtc, [4, 5, 7]);
+    });
+}
+
+struct Minimal<const RAM: usize, const STATE: usize, const RTC: usize = 0>;
+impl<const RAM: usize, const STATE: usize, const RTC: usize> Emulator for Minimal<RAM, STATE, RTC> {
+    const RTC_BYTES: usize = RTC;
     const INFO: CoreInfo = Machine::INFO;
     const SAVE_RAM_BYTES: usize = RAM;
     const STATE_BYTES: usize = STATE;
@@ -240,11 +283,15 @@ impl<const RAM: usize, const STATE: usize> Emulator for Minimal<RAM, STATE> {
 #[test]
 fn persistence_is_optional_and_bounded_before_allocation() {
     type ExcessRam = Minimal<{ 16 * 1024 * 1024 + 1 }, 0>;
+    type ExcessRtc = Minimal<0, 0, { 16 * 1024 * 1024 + 1 }>;
+    assert!(NativeSession::<ExcessRtc>::load(Content::None).is_err());
     type ExcessState = Minimal<0, { MAX_STATE_BYTES + 1 }>;
     assert!(NativeSession::<ExcessRam>::load(Content::None).is_err());
     assert!(NativeSession::<ExcessState>::load(Content::None).is_err());
     with_host(|host| {
         let mut session = NativeSession::<Minimal<0, 0>>::load(Content::None).unwrap();
+        assert_eq!(session.region(), Region::Ntsc);
+        assert_eq!(session.rtc_size(host).unwrap(), 0);
         assert_eq!(session.save_ram_size(host).unwrap(), 0);
         assert!(session.capture_state(host).is_err());
         assert!(session.set_option("key", "value").is_err());

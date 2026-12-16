@@ -50,6 +50,44 @@ fn reverse_inverts_the_tone() {
 }
 ```
 
+## First handheld port: Gambatte
+
+Start with a native library and the test host; add the wrapper only after the
+same cartridge can boot, reset and resume natively. The pinned Gambatte binary
+is a **comparison target**, not a dependency. The [generated MBC3 cartridge](apps/retroflux/tests/compatibility.rs)
+and [observations](docs/compatibility.md#phase-8-gambatte-cartridge-probe)
+are a small acceptance test without proprietary game data or a boot ROM.
+`mise run compatibility` exercises the existing binary on macOS ARM64, **not**
+a Rust port. Establish upstream source, licensing and attribution separately
+before any emulator code is adopted. Do not use RetroArch source.
+
+- Use `Content::Bytes` for the cartridge. Determine the mapper and RAM/clock
+  capacities from the loaded cartridge, not from file names. Keep emulated
+  registers, counters and the audio phase in the machine. Keep the battery
+  and persistent clock bytes in SDK storage; the SDK doesn't tick the RTC or
+  define its encoding. Inject a controllable clock into the machine for tests.
+- Report the actual frame rate (for example `4_194_304.0 / 70_224.0`), not
+  60 Hz. At 32,768 Hz the samples per step aren't integral. Carry the remainder
+  across steps and snapshots rather than rounding every frame.
+- Get one digital snapshot per player. The same button identifiers work for
+  `INPUT_DESCRIPTORS` and scripted input. For example, inside `run_frame`:
+
+```rust
+use retroflux_sdk::Button;
+
+let pad = frame.joypad(0);
+let a = pad.pressed(Button::A);
+let start = pad.pressed(Button::Start);
+// Feed the emulated controller, then advance the machine.
+frame.present_rgb565(&pixels, 160, 144, stride_in_pixels)?;
+frame.write_audio(&samples)?;
+```
+
+  Push `[((0, Button::A.control()), 1)].into()` into `host.input` to test
+  a press; the next empty poll releases it. Verify neutral input, RAM and RTC
+  persistence on fresh load, then restore a snapshot. Check raw pixels and
+  sample sequences in native and exported runs, not just step counts.
+
 ## Lifecycle and boundaries
 
 `NativeSession<E>` implements the runtime's `Session`. It configures the host
@@ -57,7 +95,7 @@ before the first frame and again after reset. Reset must preserve the AV mode;
 a change ends the session immediately. A zero-frame budget does not configure the host.
 Use the same host services for the lifetime of the session. Each frame polls
 input once before calling the core. `FrameContext` borrows those services only
-for that call. The SDK treats rejected configuration, short audio writes
+for that call. The SDK treats rejected initial configuration, short audio writes
 propagated by the core, and core errors as terminal. `Step::Shutdown` also ends
 the session. Load a new machine rather than resuming an ended one.
 
@@ -72,23 +110,44 @@ Cores that omit these hooks keep the original behavior. The SDK owns the
 buffers and the host chooses storage locations. No file or C API is required
 in an emulator.
 
-- **Battery RAM.** Set `SAVE_RAM_BYTES` (maximum 16 MiB). The session allocates
+- **Battery and RTC.** Set `SAVE_RAM_BYTES` and/or `RTC_BYTES` (each up to 16 MiB),
+  or override `save_ram_bytes()` and `rtc_bytes()` for per-cartridge sizes. The session allocates
   zeroed bytes once. Use `frame.save_ram()[index].get()` and `.set(byte)`
   during a frame. This storage survives reset and is independent of machine
-  snapshots. A native host can use the `SaveRam` contract with `SaveFile`.
-- **Machine snapshots.** Set `STATE_BYTES` (maximum 64 MiB) and implement
+  snapshots. `frame.rtc()` works the same way. Native hosts can pair `SaveRam`
+  and `Rtc` with `SaveFile::open` and `SaveFile::open_rtc`. The exporter exposes
+  stable pointers for each nonempty region until unload.
+- **Machine snapshots.** Set `STATE_BYTES` or override `state_bytes()` (maximum
+  64 MiB) and implement
   `serialize` and `unserialize` over exact-size byte slices. Use an explicit
   portable format, validate before mutation and never serialize pointers or
   Rust layout. Keep AV settings fixed. The SDK exposes `SaveState` to hosts;
-  a zero size means unsupported.
+  a zero size means unsupported. All three storage sizes are sampled once after
+  applying option defaults and remain fixed for that load.
 - **Options.** Declare static `CoreOption` entries in `OPTIONS` and handle
   `set_option`. Defaults are applied after load, before stepping. Supply a
   unique nonempty key, a description without `;`, distinct nonempty values
   without `|`, and a default from that list. Use NUL-free strings. Hosts can
-  change a selection between steps. The exporter uses legacy `SET_VARIABLES`
-  for compatibility and polls for updates. If a frontend returns a stale or
+  change a selection between steps. Declare up to 128 choices. Use
+  `OPTION_CATEGORIES` and `OPTION_METADATA` for groups, explanations and
+  display labels in value order. The exporter negotiates v2, v1 or legacy
+  definitions and polls for updates. If a frontend returns a stale or
   non-UTF-8 choice, the exporter uses the declared default. A missing response
   leaves the selection alone. Direct native requests still reject invalid values.
+
+- **Input and region.** Declare `INPUT_DESCRIPTORS` for control labels. The
+  default `region()` is `Region::Ntsc`; override it for PAL machines. Timing
+  always comes from `av_info()`, not the region.
+- **Software video.** For runtime buffers, use `present_rgb565`,
+  `present_xrgb1555` or `present_xrgb8888` with a typed slice, width, height
+  and stride in **pixels**. Final-row padding is optional. Keep dimensions
+  aligned with the negotiated mode. To change geometry, timing or sample rate
+  during a frame, call `frame.configure(next)` **before** new output. Update
+  your machine's `av_info()` only on success. Rejection leaves the old mode
+  usable. An unannounced change is terminal. Reset, restore and option hooks
+  must preserve the mode; queue changes for the next frame.
+- **Notifications.** `frame.message(text, frames)` returns false when the
+  host doesn't offer messages. The libretro frontend prints to stderr.
 
 [Pulse](cores/pulse/src/lib.rs) saves the next column in a one-byte snapshot.
 Its separate battery byte counts frames modulo 256. Its `pulse_stride` option
@@ -122,8 +181,8 @@ retroflux_libretro_export::export_core!(retroflux_pulse::Pulse, Rgb565);
 
 Invoke it **once** in a dedicated library that owns all 25 libretro symbols.
 The format (`Rgb565`, `Xrgb8888` or `Xrgb1555`) must match every submitted
-frame. Keep geometry and timing fixed for the loaded content, including after
-reset. Use NUL-free metadata and list extensions without dots. The wrapper
+frame. Only a successful in-frame negotiation may change the mode.
+Use NUL-free metadata and list extensions without dots. The wrapper
 negotiates no-content support at registration and the software format at load.
 A null game means no content; a non-null game supplies bytes, not a path.
 The frontend reads AV settings with `retro_get_system_av_info` after loading.
@@ -139,11 +198,13 @@ The debug library is `target/debug/libretroflux_pulse_libretro.dylib` on macOS,
 
 The frontend must make stateful calls synchronously on one thread, without
 reentry, and keep callbacks valid through `retro_deinit`. The exporter polls
-once per frame, forwards joypad controls, and prefers interleaved stereo batches
+once per frame, forwards device queries, and prefers interleaved stereo batches
 with a single-sample fallback when no batch callback is installed.
 
-- Present a complete frame on every step, even if the pixels are unchanged.
-  The exporter does not negotiate duplicate frames or replay missing video.
+- `frame.joypad(port)` uses a negotiated mask or queries the 16 buttons
+  individually. A disconnected port reads as neutral.
+- For unchanged video, try `frame.repeat_frame()`. Submit pixels if it returns
+  false, including the first presentation and after exported mode changes.
 - A frontend may consume fewer stereo frames than submitted. The exporter
   forwards the count without buffering or retrying. `frame.write_audio` reports
   a short write as an error; propagating it with `?` ends the session, even
@@ -154,7 +215,7 @@ contract violation stops stepping and requests frontend shutdown.
 Unload and deinitialize before starting a fresh session. Only run trusted
 native code: panic containment cannot protect against invalid C pointers,
 foreign exceptions or aborts. The exporter does not provide cheats, special
-loading, hardware rendering or memory regions other than save RAM.
+loading, hardware rendering or memory regions other than save RAM and RTC.
 
 Keep [the independent diagnostic core](tests/test-core) separate from this SDK
 and exporter: otherwise a shared ABI error could hide a frontend bug. See the

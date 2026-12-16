@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use retroflux_core::{AudioSink, InputSource, PixelFormat, VideoFrame, VideoSink};
+use retroflux_core::{AudioSink, AvInfo, AvSink, InputSource, PixelFormat, VideoFrame, VideoSink};
 
 use crate::{Control, CoreError, StereoSample};
 
@@ -11,8 +11,23 @@ pub enum Pixels<'a, const W: usize, const H: usize> {
     Xrgb8888(&'a [[u32; W]; H]),
 }
 
+pub(crate) fn valid_mode(info: AvInfo) -> bool {
+    let positive = |value: f64| value.is_finite() && value > 0.;
+    info.geometry.width > 0
+        && info.geometry.height > 0
+        && info
+            .geometry
+            .aspect_ratio
+            .is_none_or(|ratio| positive(ratio.into()))
+        && positive(info.frames_per_second)
+        && positive(info.sample_rate_hz)
+}
+
 /// Frame-scoped services. Input is already polled and stays stable for this call.
 pub struct FrameContext<'a> {
+    pub(crate) mode: &'a mut AvInfo,
+    pub(crate) av: &'a mut dyn AvSink,
+    pub(crate) rtc: &'a [Cell<u8>],
     pub(crate) battery: &'a [Cell<u8>],
     pub(crate) input: &'a dyn InputSource,
     pub(crate) audio: &'a mut dyn AudioSink,
@@ -23,6 +38,38 @@ impl FrameContext<'_> {
     /// Battery-backed bytes shared with the frontend between frames.
     pub fn save_ram(&self) -> &[Cell<u8>] {
         self.battery
+    }
+
+    /// Real-time clock bytes shared with the frontend between frames.
+    pub fn rtc(&self) -> &[Cell<u8>] {
+        self.rtc
+    }
+
+    /// Apply a complete mode now. Update the machine's AV info only on success.
+    #[must_use]
+    pub fn configure(&mut self, info: AvInfo) -> bool {
+        if !valid_mode(info) || !self.av.configure(info) {
+            return false;
+        }
+        *self.mode = info;
+        true
+    }
+
+    /// Request a temporary frontend notification, if supported.
+    pub fn message(&mut self, text: &str, frames: u32) -> bool {
+        self.av.message(text, frames)
+    }
+
+    /// Present the previous frame again if available; otherwise draw normally.
+    #[must_use]
+    pub fn repeat_frame(&mut self) -> bool {
+        self.video.supports_repeat() && self.video.repeat_frame()
+    }
+
+    /// Read all digital controls from the already-polled port, e.g.
+    /// `frame.joypad(0).pressed(Button::Start)`.
+    pub fn joypad(&self, port: u32) -> crate::Joypad {
+        self.input.joypad(port)
     }
 
     pub fn input(&self, port: u32, control: Control) -> i16 {
@@ -37,6 +84,68 @@ impl FrameContext<'_> {
                 format!("audio sink accepted {written} of {} frames", samples.len()).into(),
             );
         }
+        Ok(())
+    }
+
+    /// Present RGB565 rows. Stride counts pixels; final row padding is optional.
+    pub fn present_rgb565(
+        &mut self,
+        pixels: &[u16],
+        width: u32,
+        height: u32,
+        stride: usize,
+    ) -> Result<(), CoreError> {
+        self.present_slice(pixels, width, height, stride, PixelFormat::Rgb565)
+    }
+
+    /// Present XRGB1555 rows. Stride counts pixels; final row padding is optional.
+    pub fn present_xrgb1555(
+        &mut self,
+        pixels: &[u16],
+        width: u32,
+        height: u32,
+        stride: usize,
+    ) -> Result<(), CoreError> {
+        self.present_slice(pixels, width, height, stride, PixelFormat::Xrgb1555)
+    }
+
+    /// Present XRGB8888 rows. Stride counts pixels; final row padding is optional.
+    pub fn present_xrgb8888(
+        &mut self,
+        pixels: &[u32],
+        width: u32,
+        height: u32,
+        stride: usize,
+    ) -> Result<(), CoreError> {
+        self.present_slice(pixels, width, height, stride, PixelFormat::Xrgb8888)
+    }
+
+    fn present_slice<T: bytemuck::Pod>(
+        &mut self,
+        pixels: &[T],
+        width: u32,
+        height: u32,
+        stride: usize,
+        format: PixelFormat,
+    ) -> Result<(), CoreError> {
+        if width == 0 || height == 0 || stride < width as usize {
+            return Err("invalid frame dimensions or stride".into());
+        }
+        let pitch = stride
+            .checked_mul(size_of::<T>())
+            .ok_or("frame pitch overflow")?;
+        let required = stride
+            .checked_mul(height as usize - 1)
+            .and_then(|offset| offset.checked_add(width as usize))
+            .ok_or("frame size overflow")?;
+        let visible = pixels.get(..required).ok_or("frame buffer is too short")?;
+        self.video.submit_frame(VideoFrame {
+            data: bytemuck::cast_slice(visible),
+            width,
+            height,
+            pitch,
+            format,
+        });
         Ok(())
     }
 

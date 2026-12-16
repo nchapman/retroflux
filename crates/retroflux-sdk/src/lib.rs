@@ -6,8 +6,8 @@ mod options;
 mod session;
 
 pub use frame::{FrameContext, Pixels};
-pub use options::CoreOption;
-pub use retroflux_core::{AvInfo, Control, Device, Geometry, Step, StereoSample};
+pub use options::{CoreOption, InputDescriptor, OptionCategory, OptionMetadata};
+pub use retroflux_core::{AvInfo, Button, Control, Device, Geometry, Joypad, Step, StereoSample};
 pub use session::NativeSession;
 
 /// Core-specific errors can be propagated with `?` without a shared error enum.
@@ -19,6 +19,12 @@ pub struct CoreInfo {
     pub version: &'static str,
     pub extensions: &'static [&'static str],
     pub supports_no_content: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Region {
+    Ntsc,
+    Pal,
 }
 
 /// Content is borrowed only during load. An empty file is distinct from no file.
@@ -33,19 +39,45 @@ pub trait Emulator: Sized {
     const INFO: CoreInfo;
     /// Fixed battery storage exposed through [`FrameContext::save_ram`], at most 16 MiB.
     const SAVE_RAM_BYTES: usize = 0;
-    /// Fixed machine snapshot size, excluding battery RAM. Zero disables snapshots.
+    /// Independent real-time clock storage exposed through [`FrameContext::rtc`], at most 16 MiB.
+    const RTC_BYTES: usize = 0;
+    /// Machine snapshot size, excluding battery RAM and RTC. Zero disables snapshots.
     const STATE_BYTES: usize = 0;
     /// Defaults are applied immediately after load, before the first frame.
     const OPTIONS: &'static [CoreOption] = &[];
 
+    const OPTION_CATEGORIES: &'static [OptionCategory] = &[];
+    const OPTION_METADATA: &'static [OptionMetadata] = &[];
+    const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &[];
+
     fn load(content: Content<'_>) -> Result<Self, CoreError>;
+    /// After a frame, must reflect the last mode accepted by [`FrameContext::configure`].
     fn av_info(&self) -> AvInfo;
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError>;
+
+    fn region(&self) -> Region {
+        Region::Ntsc
+    }
+
+    /// Sampled once after load and option defaults. Override for content-dependent RAM.
+    fn save_ram_bytes(&self) -> usize {
+        Self::SAVE_RAM_BYTES
+    }
+
+    /// Sampled once after load and option defaults, like [`Self::save_ram_bytes`].
+    fn rtc_bytes(&self) -> usize {
+        Self::RTC_BYTES
+    }
+
+    /// Sampled once after load and option defaults, at most 64 MiB.
+    fn state_bytes(&self) -> usize {
+        Self::STATE_BYTES
+    }
 
     /// Reset machine state without changing the loaded AV mode.
     fn reset(&mut self);
 
-    /// Write exactly `STATE_BYTES` bytes of machine state.
+    /// Write exactly the loaded [`Self::state_bytes`] count of machine state.
     fn serialize(&self, _bytes: &mut [u8]) -> Result<(), CoreError> {
         Err("save states are unsupported".into())
     }

@@ -1,3 +1,4 @@
+use std::cell::{Cell, OnceCell};
 use std::collections::HashSet;
 use std::ffi::{CStr, CString};
 use std::ptr;
@@ -24,6 +25,7 @@ pub(super) struct Callbacks {
     pub sample: sys::retro_audio_sample_t,
     pub poll: sys::retro_input_poll_t,
     pub input: sys::retro_input_state_t,
+    pub bitmasks: OnceCell<bool>,
 }
 
 impl Callbacks {
@@ -42,7 +44,7 @@ impl Callbacks {
         })
     }
 
-    pub fn register_options(&mut self, options: &[CoreOption]) {
+    pub fn register_options(&mut self, options: &[CoreOption], modern: bool) {
         let Some(env) = self.environment else { return };
         if options.is_empty() {
             return;
@@ -70,6 +72,9 @@ impl Callbacks {
                 key: ptr::null(),
                 value: ptr::null(),
             });
+        }
+        if modern {
+            return;
         }
         // SAFETY: SET_VARIABLES reads the terminated table without modifying it.
         unsafe {
@@ -162,19 +167,91 @@ impl Callbacks {
 pub(super) struct Bridge<'a> {
     pub cb: &'a Callbacks,
     pub format: PixelFormat,
-    pub av: AvInfo,
+    pub av: &'a Cell<AvInfo>,
+    pub last_pitch: &'a Cell<Option<usize>>,
+    pub can_dupe: OnceCell<bool>,
     pub disconnected: &'a HashSet<u32>,
     pub failed: &'a AtomicBool,
 }
 
 impl AvSink for &Bridge<'_> {
     fn configure(&mut self, info: AvInfo) -> bool {
+        if self.failed.load(Relaxed) {
+            return false;
+        }
         // The frontend obtains the initial configuration via get_system_av_info.
-        !self.failed.load(Relaxed) && self.av == info
+        if self.av.get() == info {
+            return true;
+        }
+        let Some(env) = self.cb.environment else {
+            return false;
+        };
+        if !super::valid_av(info) {
+            return false;
+        }
+        let mut mode = super::system_av_info(info);
+        // SAFETY: SET_SYSTEM_AV_INFO reads one live AV struct synchronously.
+        let accepted = unsafe {
+            env(
+                sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO,
+                ptr::from_mut(&mut mode).cast(),
+            )
+        };
+        if !accepted || self.failed.load(Relaxed) {
+            return false;
+        }
+        self.av.set(info);
+        // The frontend can reinitialize its video driver on a mode change.
+        self.last_pitch.set(None);
+        true
+    }
+
+    fn message(&mut self, text: &str, frames: u32) -> bool {
+        if self.failed.load(Relaxed) {
+            return false;
+        }
+        let (Some(env), Ok(text)) = (self.cb.environment, CString::new(text)) else {
+            return false;
+        };
+        let mut message = sys::retro_message {
+            msg: text.as_ptr(),
+            frames,
+        };
+        // SAFETY: the message and its NUL-terminated text live through this call.
+        let accepted = unsafe {
+            env(
+                sys::RETRO_ENVIRONMENT_SET_MESSAGE,
+                ptr::from_mut(&mut message).cast(),
+            )
+        };
+        accepted && !self.failed.load(Relaxed)
     }
 }
 
 impl InputSource for &Bridge<'_> {
+    fn joypad(&self, port: u32) -> retroflux_core::Joypad {
+        use retroflux_core::Joypad;
+
+        if self.failed.load(Relaxed) || self.disconnected.contains(&port) {
+            return Joypad::default();
+        }
+        if *self.cb.bitmasks.get_or_init(|| {
+            self.cb.environment.is_some_and(|env| {
+                // SAFETY: The capability probe takes no payload.
+                unsafe { env(sys::RETRO_ENVIRONMENT_GET_INPUT_BITMASKS, ptr::null_mut()) }
+            })
+        }) {
+            let control = Control {
+                device: Device::Joypad,
+                index: 0,
+                id: sys::RETRO_DEVICE_ID_JOYPAD_MASK,
+            };
+            Joypad(self.state(port, control) as u16)
+        } else {
+            Joypad::read(self, port)
+        }
+    }
+
     fn poll(&mut self) {
         if !self.failed.load(Relaxed) {
             if let Some(poll) = self.cb.poll {
@@ -188,23 +265,26 @@ impl InputSource for &Bridge<'_> {
     }
 
     fn state(&self, port: u32, control: Control) -> i16 {
-        if self.failed.load(Relaxed)
-            || control.device != Device::Joypad
-            || self.disconnected.contains(&port)
-        {
+        if self.failed.load(Relaxed) || self.disconnected.contains(&port) {
             return 0;
         }
         let Some(input) = self.cb.input else {
             self.failed.store(true, Relaxed);
             return 0;
         };
-        // SAFETY: live callback, scalar joypad coordinates only.
-        let value = unsafe { input(port, sys::RETRO_DEVICE_JOYPAD, control.index, control.id) };
+        let device = match control.device {
+            Device::Joypad => sys::RETRO_DEVICE_JOYPAD,
+            Device::Analog => sys::RETRO_DEVICE_ANALOG,
+            Device::Mouse => sys::RETRO_DEVICE_MOUSE,
+            Device::Keyboard => sys::RETRO_DEVICE_KEYBOARD,
+            Device::Pointer => sys::RETRO_DEVICE_POINTER,
+            Device::LightGun => sys::RETRO_DEVICE_LIGHTGUN,
+        };
+        // SAFETY: live callback, scalar input coordinates only.
+        let value = unsafe { input(port, device, control.index, control.id) };
         trace!(
-            "input port={port} device={} index={} id={} value={value}",
-            sys::RETRO_DEVICE_JOYPAD,
-            control.index,
-            control.id
+            "input port={port} device={device} index={} id={} value={value}",
+            control.index, control.id
         );
         value
     }
@@ -217,10 +297,10 @@ impl VideoSink for &Bridge<'_> {
         }
         if let Some(video) = self.cb.video
             && frame.format == self.format
-            && frame.width == self.av.geometry.width
-            && frame.height == self.av.geometry.height
+            && frame.width == self.av.get().geometry.width
+            && frame.height == self.av.get().geometry.height
         {
-            // SAFETY: SDK packed rows remain borrowed through this synchronous call.
+            // SAFETY: SDK pixel rows remain borrowed through this synchronous call.
             unsafe {
                 video(
                     frame.data.as_ptr().cast(),
@@ -229,6 +309,7 @@ impl VideoSink for &Bridge<'_> {
                     frame.pitch,
                 )
             };
+            self.last_pitch.set(Some(frame.pitch));
             trace!(
                 "video format={} width={} height={} pitch={} duplicate=false",
                 super::oracle::format_name(frame.format),
@@ -241,8 +322,44 @@ impl VideoSink for &Bridge<'_> {
         }
     }
 
+    fn supports_repeat(&self) -> bool {
+        if self.failed.load(Relaxed) || self.last_pitch.get().is_none() || self.cb.video.is_none() {
+            return false;
+        }
+        // Probe only on demand, once even if the SDK checks before repeating.
+        *self.can_dupe.get_or_init(|| {
+            let Some(env) = self.cb.environment else {
+                return false;
+            };
+            let mut supported = false;
+            // SAFETY: GET_CAN_DUPE writes one bool during this call.
+            let available = unsafe {
+                env(
+                    sys::RETRO_ENVIRONMENT_GET_CAN_DUPE,
+                    ptr::from_mut(&mut supported).cast(),
+                )
+            };
+            available && supported && !self.failed.load(Relaxed)
+        })
+    }
+
     fn repeat_frame(&mut self) -> bool {
-        false
+        if !self.supports_repeat() {
+            return false;
+        }
+        let (Some(video), Some(pitch)) = (self.cb.video, self.last_pitch.get()) else {
+            return false;
+        };
+        let g = self.av.get().geometry;
+        // SAFETY: frontend accepts null to repeat the preceding software frame.
+        unsafe { video(ptr::null(), g.width, g.height, pitch) };
+        trace!(
+            "video format={} width={} height={} pitch={pitch} duplicate=true",
+            super::oracle::format_name(self.format),
+            g.width,
+            g.height
+        );
+        !self.failed.load(Relaxed)
     }
 }
 

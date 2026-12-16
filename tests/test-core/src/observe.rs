@@ -235,11 +235,10 @@ impl Core {
 
 #[unsafe(no_mangle)]
 extern "C" fn retro_set_controller_port_device(port: u32, device: u32) {
-    with_core(|core| {
-        if core.observing() {
-            trace(&format!("controller port={port} device={device}"));
-        }
-    });
+    let scenario = super::scenario();
+    if enabled(&scenario) || scenario == "capabilities" {
+        trace(&format!("controller port={port} device={device}"));
+    }
 }
 
 // The counter is the fixture's only emulated state. Negotiated frontend

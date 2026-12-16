@@ -8,3 +8,37 @@
 mod bindings;
 
 pub use bindings::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directory_alias_uses_current_name() {
+        assert_eq!(
+            environment_name(RETRO_ENVIRONMENT_GET_CONTENT_DIRECTORY),
+            Some("GET_CORE_ASSETS_DIRECTORY")
+        );
+    }
+
+    #[test]
+    fn experimental_bit_distinguishes_commands() {
+        assert_eq!(
+            environment_name(RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS),
+            Some("SET_SERIALIZATION_QUIRKS")
+        );
+        assert_eq!(
+            environment_name(RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT),
+            Some("SET_HW_SHARED_CONTEXT")
+        );
+    }
+
+    #[test]
+    fn unknown_commands_have_no_name() {
+        assert_eq!(environment_name(u32::MAX), None);
+        assert_eq!(
+            environment_name(RETRO_ENVIRONMENT_PRIVATE | RETRO_ENVIRONMENT_SHUTDOWN),
+            None
+        );
+    }
+}

@@ -94,6 +94,7 @@ fn windowed_playback_accepts_optional_budget_and_display_options() {
             "4:a=south",
         ],
         &["--no-gamepads"],
+        &["--controller", "1=257", "--controller", "4=0"],
         &["--mute"],
         &[
             "--volume",
@@ -154,6 +155,81 @@ fn rejects_malformed_or_inapplicable_bindings_before_loading_a_core() {
             .unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
     }
+}
+
+#[test]
+fn rejects_malformed_or_conflicting_controller_flags_before_loading_a_core() {
+    for flags in [
+        &["--controller", "1"][..],
+        &["--controller", "0=1"],
+        &["--controller", "5=1"],
+        &["--controller", "1=pad"],
+        &["--controller", "1=4294967296"],
+        &["--controller", "1=0", "--list-options"],
+        &["--list-controllers", "--controller", "1=1"],
+        &["--list-controllers", "--list-options"],
+        &["--list-controllers", "--frames", "0"],
+        &["--list-controllers", "--load-state", "0"],
+        &["--list-controllers", "--save-state", "0"],
+        &["--list-controllers", "--reset-options"],
+        &["--list-controllers", "--set-option", "x=y"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
+            .args(["run", "--core", "missing"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{flags:?}: {output:?}");
+    }
+}
+
+#[test]
+fn duplicate_controller_players_are_rejected_before_loading_a_core() {
+    let output = run(&[
+        "run",
+        "--core",
+        "missing",
+        "--headless",
+        "--frames",
+        "1",
+        "--controller",
+        "1=257",
+        "--controller",
+        "01=0",
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("duplicate --controller player 1"));
+}
+
+#[test]
+fn inspection_and_failed_disconnect_leave_an_unregistered_core_without_saves() {
+    let library = support::build_core("retroflux-pulse-libretro");
+    let temp = support::TestDir::new("pulse-controllers");
+    let pulse = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_retroflux"))
+            .current_dir(&temp.0)
+            .args(["run", "--core"])
+            .arg(&library)
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+
+    let listing = pulse(&["--list-controllers"]);
+    assert!(listing.status.success(), "{listing:?}");
+    let stdout = String::from_utf8(listing.stdout).unwrap();
+    assert!(stdout.contains("No controller types registered."));
+    assert!(!stdout.contains("Frames:"));
+
+    let output = pulse(&["--headless", "--frames", "1", "--controller", "1=0"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--list-controllers"));
+    assert_eq!(
+        fs::read_dir(temp.0.join(".retroflux/saves"))
+            .unwrap()
+            .count(),
+        0
+    );
 }
 
 #[test]

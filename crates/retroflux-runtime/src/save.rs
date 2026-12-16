@@ -1,10 +1,10 @@
-//! Save RAM policy for file-backed frontends. No I/O during stepping.
+//! Battery RAM and RTC policy for file-backed frontends. No I/O during stepping.
 
 use std::fs::File;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-use retroflux_core::{Host, SaveRam};
+use retroflux_core::{Host, Rtc, SaveRam};
 
 use crate::storage;
 
@@ -27,8 +27,30 @@ impl SaveFile {
     /// The directory must already exist. Identify the selected content by
     /// bytes, not paths, so moves, renames and ZIP extraction preserve saves.
     pub fn open(directory: &Path, core: &str, content: impl Read, size: usize) -> io::Result<Self> {
+        Self::open_region(directory, core, content, size, "srm")
+    }
+
+    /// Use the same identity as save RAM, but a separate file and lock.
+    pub fn open_rtc(
+        directory: &Path,
+        core: &str,
+        content: impl Read,
+        size: usize,
+    ) -> io::Result<Self> {
+        Self::open_region(directory, core, content, size, "rtc")
+    }
+
+    fn open_region(
+        directory: &Path,
+        core: &str,
+        content: impl Read,
+        size: usize,
+        extension: &str,
+    ) -> io::Result<Self> {
         if !(1..=16 * 1024 * 1024).contains(&size) {
-            return Err(io::Error::other("expected 1 byte to 16 MiB of save RAM"));
+            return Err(io::Error::other(
+                "expected 1 byte to 16 MiB of battery data",
+            ));
         }
         let mut key = blake3::Hasher::new();
         key.update(&(core.len() as u64).to_le_bytes());
@@ -36,7 +58,7 @@ impl SaveFile {
         key.update_reader(content)?;
         let path = directory
             .canonicalize()?
-            .join(format!("{}.srm", key.finalize().to_hex()));
+            .join(format!("{}.{extension}", key.finalize().to_hex()));
         let lock = storage::lock(&path)?;
         let original = read_existing(&path, size)?;
         Ok(Self {
@@ -57,8 +79,20 @@ impl SaveFile {
         session: &mut S,
         host: &mut Host<'_>,
     ) -> Result<(), S::Error> {
+        self.restore_with(|bytes| session.restore_save_ram(host, bytes))
+    }
+
+    pub fn restore_rtc<S: Rtc>(
+        &self,
+        session: &mut S,
+        host: &mut Host<'_>,
+    ) -> Result<(), S::Error> {
+        self.restore_with(|bytes| session.restore_rtc(host, bytes))
+    }
+
+    fn restore_with<E>(&self, restore: impl FnOnce(&[u8]) -> Result<(), E>) -> Result<(), E> {
         if let Some(bytes) = &self.original {
-            session.restore_save_ram(host, bytes)?;
+            restore(bytes)?;
         }
         Ok(())
     }
@@ -69,8 +103,23 @@ impl SaveFile {
         session: &mut S,
         host: &mut Host<'_>,
     ) -> Result<PendingSave, S::Error> {
+        self.capture_with(|bytes| session.read_save_ram(host, bytes))
+    }
+
+    pub fn capture_rtc<S: Rtc>(
+        self,
+        session: &mut S,
+        host: &mut Host<'_>,
+    ) -> Result<PendingSave, S::Error> {
+        self.capture_with(|bytes| session.read_rtc(host, bytes))
+    }
+
+    fn capture_with<E>(
+        self,
+        read: impl FnOnce(&mut [u8]) -> Result<(), E>,
+    ) -> Result<PendingSave, E> {
         let mut bytes = vec![0; self.size];
-        session.read_save_ram(host, &mut bytes)?;
+        read(&mut bytes)?;
         Ok(PendingSave { file: self, bytes })
     }
 }

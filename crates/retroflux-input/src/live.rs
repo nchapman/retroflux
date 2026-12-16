@@ -7,48 +7,7 @@ use crate::Snapshot;
 
 pub const PLAYERS: usize = 4;
 
-/// Virtual joypad buttons, ordered by the control IDs used by the core contract.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(usize)]
-pub enum Button {
-    B,
-    Y,
-    Select,
-    Start,
-    Up,
-    Down,
-    Left,
-    Right,
-    A,
-    X,
-    L,
-    R,
-    L2,
-    R2,
-    L3,
-    R3,
-}
-
-impl Button {
-    pub const ALL: [Self; 16] = [
-        Self::B,
-        Self::Y,
-        Self::Select,
-        Self::Start,
-        Self::Up,
-        Self::Down,
-        Self::Left,
-        Self::Right,
-        Self::A,
-        Self::X,
-        Self::L,
-        Self::R,
-        Self::L2,
-        Self::R2,
-        Self::L3,
-        Self::R3,
-    ];
-}
+pub use retroflux_core::Button;
 
 /// One physical pad normalized to the default button layout, before rebinding.
 /// Sticks are left then right, each with X (right positive) and Y (down positive).
@@ -179,6 +138,14 @@ impl<K: Eq + Hash> LiveInput<K> {
 }
 
 impl<K: Eq + Hash> InputSource for LiveInput<K> {
+    fn supported_devices(&self) -> &[Device] {
+        &[Device::Joypad, Device::Analog]
+    }
+
+    fn max_users(&self) -> Option<u32> {
+        Some(PLAYERS as u32)
+    }
+
     fn poll(&mut self) {
         self.current.clear();
         for (port, (bindings, pad)) in self.bindings.iter().zip(&self.pads).enumerate() {
@@ -228,6 +195,13 @@ mod tests {
         let mut players = std::array::from_fn(|_| Bindings::default());
         players[0].bind_key(Button::B, Some('z'));
         players
+    }
+
+    #[test]
+    fn advertises_virtual_controls_even_without_connected_pads() {
+        let live = LiveInput::new(bindings());
+        assert_eq!(live.supported_devices(), &[Device::Joypad, Device::Analog]);
+        assert_eq!(live.max_users(), Some(PLAYERS as u32));
     }
 
     #[test]

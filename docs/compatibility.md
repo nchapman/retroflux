@@ -353,6 +353,38 @@ comparisons, not evidence of correct or incorrect gameplay. This is supplemental
 coverage, not a reproducible fixture: only the generated programs above have
 published content hashes.
 
+## Phase 8: Gambatte cartridge probe
+
+`mise run compatibility` also runs the [generated Game Boy program](../apps/retroflux/tests/compatibility.rs)
+against the [pinned Gambatte build](#gambatte-game-boy-and-game-boy-color).
+The original 32 KiB MBC3 cartridge has a blank logo area and requires no boot
+ROM. SHA-256: `092c82823a255268a492c4228e25afaada4b8adcec44cb2d48871b491715e912`.
+This tests the unmodified library, not a native emulator port.
+
+Retroflux 0.1.0, macOS ARM64, headless, neutral input, default options,
+isolated save directory. The first four RAM bytes are the boot counter,
+vblank counter, RTC marker read at boot and neutral button bits (decimal).
+
+| Fresh process | Stereo frames | RAM bytes |
+| --- | ---: | --- |
+| 40 steps, save slot 0 | 21,910 | 0, 39, 0, 15 |
+| 10 steps, battery files only | 5,452 | 1, 9, 128, 15 |
+| 60 steps from slot 0 | 32,918 | 0, 99, 0, 15 |
+
+The second boot reads a marker from the emulated clock registers. Removing
+only the RTC file in a control run changed that marker from 128 to 0. This
+doesn't assert exact wall-clock bytes or long-term timekeeping. The first run's
+`--compatibility-report` showed 8,192 bytes of RAM, 8 RTC bytes, 26,934 bytes
+of state, 160×144 RGB565 at ~59.7275 fps, 32,768 Hz, 40 polls and 40 joypad
+masks. The core registered 32 options and 12 control labels, but no alternate
+controller types.
+
+Requests returning false included rumble, VFS, memory maps, achievements,
+fast-forward override and an unknown experimental command (`0x1006d` in this
+build). These didn't prevent the test from completing. Don't infer the
+unknown command's meaning from its number. The [roadmap](../PLAN.md#console-first-roadmap)
+tracks the remaining work.
+
 ## Recording a result
 
 Include host OS and architecture, frontend version and configuration, core build

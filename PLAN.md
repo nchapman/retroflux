@@ -1,6 +1,6 @@
 # Retroflux implementation plan
 
-**Status: Phases 0–7 complete.** [Save RAM](docs/architecture.md#save-ram) and [save states](docs/architecture.md#save-states) are supported. [Core options](docs/architecture.md#core-options) are configurable. Native and [exported SDK cores](CORE_SDK.md) can opt into these capabilities. [Compatibility checks](docs/compatibility.md#phase-7e-nestopia-and-snes9x) cover pinned Gambatte, Nestopia and Snes9x builds. See the [README](README.md) for current functionality.
+**Status: Phases 0–8 complete.** The [console-first roadmap](#console-first-roadmap) prioritizes the first native handheld port. [Save RAM](docs/architecture.md#save-ram) and [save states](docs/architecture.md#save-states) are supported. [Core options](docs/architecture.md#core-options) are configurable. Native and [exported SDK cores](CORE_SDK.md) can opt into these capabilities. [Compatibility checks](docs/compatibility.md#phase-7e-nestopia-and-snes9x) cover pinned Gambatte, Nestopia and Snes9x builds. See the [README](README.md) for current functionality.
 
 Retroflux is a clean-room Rust frontend for unmodified, dynamically loaded libretro cores. RetroArch is a black-box behavioral oracle, not an implementation or architecture reference. The first playable target is a software-rendered core on macOS ARM64. Keep the portable layers usable on Linux and Windows from day one.
 
@@ -300,7 +300,10 @@ retroflux run --core snes9x_libretro.dylib --headless --frames 600 game.sfc
 | 5. Input | Keyboard, gamepads and mappings | Control emulated content interactively. |
 | 6. Audio and timing | Playback, resampling and pacing | Demonstrate synchronized real-time execution and bounded queue behavior. |
 | 7. Compatibility | Persistent and modern options, save RAM, serialization quirks, states, advanced export features and broader environment support | Publish tested results for representative unmodified cores. |
-| 8. Advanced support | Hardware rendering, extra devices, disk control and advanced timing | Demonstrate each additional capability with a compatible core and focused tests. |
+| 8. Console SDK and diagnostics | Compatibility report, logging, timing, controller negotiation, RTC, dynamic software AV, richer native and exported options | Demonstrate controller and persistence behavior with fixtures and a [generated MBC3 test](docs/compatibility.md#phase-8-gambatte-cartridge-probe). |
+| 9. First port | Native Gambatte library and thin exporter | Boot a generated cartridge, verify controller, RTC, RAM, snapshots, pixels and audio natively and through the ABI. |
+| 10. Console playback | Runtime controls, configuration and durability | Verify pause, reset, slot hotkeys, remapping and periodic saves under stalls and failure. |
+| 11. Extended compatibility | Firmware, additional cartridge peripherals and disc systems | Add each capability to the SDK and frontend with a real test case, not just a successful probe. |
 
 ### Phase 7 checklist
 
@@ -312,6 +315,35 @@ retroflux run --core snes9x_libretro.dylib --headless --frames 600 game.sfc
 
 Keep hardware rendering, measured display synchronization, rewind/run-ahead,
 netplay, a graphical library and shaders out of Phase 7.
+
+### Console-first roadmap
+
+1. **Gambatte (GB/GBC) first.** Follow the [SDK port checklist](CORE_SDK.md#first-handheld-port-gambatte).
+   Establish provenance and licensing for the chosen source before starting.
+   Keep the emulator independent of C and platform services. Use a test clock
+   for RTC advancement and verify both masked and individual button reads.
+   Exercise monochrome and color modes, mapper changes, audio continuity,
+   reset, snapshots and restart with generated or redistributable inputs.
+2. **Close gaps from real cartridges.** Rumble needs device routing, strength,
+   disconnect and stop behavior. Fast-forward overrides need pacing, audio
+   and input policy. For firmware and auxiliary files, design a native host
+   service plus content overrides, extended game info and VFS lifetimes.
+   Don't expose host paths by default or claim an unsupported callback.
+   Preserve unknown IDs until the pinned public contract defines them.
+3. **Everyday controls.** Add pause/frame advance, reset, fast-forward,
+   in-session slots and safe autosaves. Flush stale AV and input after timeline
+   changes. Persist per-core and per-game mappings, controller choices and
+   overrides with explicit precedence. Add runtime option visibility updates.
+4. **SDK and ABI follow-through.** Support port-type changes in native machines,
+   richer logging and notifications, state sizes that change during play,
+   memory maps, cheats, firmware, disk control, subsystems and multi-file
+   content when backed by tests. The current per-load sizes are not arbitrary
+   variable serialization. Instrumentation and memory maps alone are not an
+   achievements implementation.
+5. **Later, not prerequisites.** Hardware rendering, measured display sync,
+   rewind/run-ahead, netplay, graphical library, shaders and achievements.
+   Defer computer-style raw keyboard/text, mouse, MIDI and other specialty
+   peripherals; prioritize controller-based consoles and handhelds.
 
 ## 10. Original phase 0 scope (completed)
 

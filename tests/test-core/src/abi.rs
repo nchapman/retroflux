@@ -16,21 +16,69 @@ pub const SHUTDOWN: u32 = 7;
 pub const SET_PERFORMANCE_LEVEL: u32 = 8;
 pub const GET_SYSTEM_DIRECTORY: u32 = 9;
 pub const SET_PIXEL_FORMAT: u32 = 10;
+pub const SET_INPUT_DESCRIPTORS: u32 = 11;
 pub const GET_VARIABLE: u32 = 15;
 pub const SET_VARIABLES: u32 = 16;
 pub const GET_VARIABLE_UPDATE: u32 = 17;
 pub const SET_SUPPORT_NO_GAME: u32 = 18;
+pub const SET_FRAME_TIME_CALLBACK: u32 = 21;
 pub const GET_LOG_INTERFACE: u32 = 27;
 pub const GET_SAVE_DIRECTORY: u32 = 31;
 pub const SET_SYSTEM_AV_INFO: u32 = 32;
+pub const SET_CONTROLLER_INFO: u32 = 35;
 pub const SET_GEOMETRY: u32 = 37;
+pub const GET_LANGUAGE: u32 = 39;
 pub const SET_SERIALIZATION_QUIRKS: u32 = 44;
+const EXPERIMENTAL: u32 = 0x10000;
+pub const GET_AUDIO_VIDEO_ENABLE: u32 = 47 | EXPERIMENTAL;
+pub const GET_INPUT_BITMASKS: u32 = 51 | EXPERIMENTAL;
 pub const SET_CORE_OPTIONS: u32 = 53;
+pub const GET_INPUT_MAX_USERS: u32 = 61;
+pub const SET_AUDIO_BUFFER_STATUS_CALLBACK: u32 = 62;
 pub const SET_CORE_OPTIONS_V2: u32 = 67;
 pub const SET_VARIABLE: u32 = 70;
 pub const CORE_VARIABLE_SIZE: u64 = 1 << 2;
 pub const FRONT_VARIABLE_SIZE: u64 = 1 << 3;
 pub const SINGLE_SESSION: u64 = 1 << 4;
+
+#[repr(C)]
+pub struct ControllerDescription {
+    pub desc: *const c_char,
+    pub id: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct ControllerInfo {
+    pub types: *const ControllerDescription,
+    pub num_types: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct InputDescriptor {
+    pub port: u32,
+    pub device: u32,
+    pub index: u32,
+    pub id: u32,
+    pub description: *const c_char,
+}
+
+#[repr(C)]
+pub struct FrameTimeCallback {
+    pub callback: Option<extern "C" fn(i64)>,
+    pub reference: i64,
+}
+
+#[repr(C)]
+pub struct AudioBufferStatusCallback {
+    pub callback: Option<extern "C" fn(bool, u32, bool)>,
+}
+
+#[repr(C)]
+pub struct LogCallback {
+    pub log: Option<unsafe extern "C" fn(u32, *const c_char, ...)>,
+}
 
 #[repr(C)]
 pub struct SystemInfo {

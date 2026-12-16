@@ -107,6 +107,7 @@ unsafe extern "C" {
 static SERIAL: Mutex<()> = Mutex::new(());
 
 thread_local! {
+    static MODERN: Cell<usize> = const { Cell::new(0) };
     static TABLE: Cell<*const sys::retro_variable> = const { Cell::new(ptr::null()) };
     static CHOICE: Cell<Option<&'static CStr>> = const { Cell::new(Some(c"2")) };
     static SUPPORTED: Cell<bool> = const { Cell::new(true) };
@@ -290,6 +291,46 @@ fn missing_queries_keep_the_selection_but_hook_errors_stop_the_session() {
         UPDATED.set(true);
         retro_run();
         assert!(SHUTDOWN.get());
+        retro_unload_game();
+        retro_deinit();
+    }
+}
+
+unsafe extern "C" fn modern_environment(cmd: u32, data: *mut c_void) -> bool {
+    // SAFETY: GET_CORE_OPTIONS_VERSION supplies an unsigned output. All
+    // other payloads are forwarded unchanged to the regular frontend.
+    unsafe {
+        match cmd {
+            sys::RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION => *data.cast::<u32>() = 2,
+            sys::RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 => {
+                MODERN.set(MODERN.get() + 1);
+                return false; // Categories unsupported, options still registered.
+            }
+            _ => return environment(cmd, data),
+        }
+    }
+    true
+}
+
+#[test]
+fn modern_options_skip_legacy_submission_but_keep_queries_and_updates() {
+    let _guard = SERIAL.lock().unwrap();
+    // SAFETY: sole owner, static callbacks, RAM inspected only while loaded.
+    unsafe {
+        retro_set_environment(Some(modern_environment));
+        retro_set_input_poll(Some(poll));
+        retro_init();
+        assert!(retro_load_game(ptr::null()));
+        let ram = retro_get_memory_data(sys::RETRO_MEMORY_SAVE_RAM).cast::<u8>();
+        assert!(!ram.is_null());
+        retro_run();
+        assert_eq!(*ram.add(1), 2);
+        CHOICE.set(Some(c"3"));
+        UPDATED.set(true);
+        retro_run();
+        assert_eq!(*ram.add(1), 5);
+        assert_eq!(MODERN.get(), 1);
+        assert!(TABLE.get().is_null());
         retro_unload_game();
         retro_deinit();
     }

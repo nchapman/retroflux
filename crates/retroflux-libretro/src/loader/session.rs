@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use retroflux_core::{Host, MAX_STATE_BYTES, SaveRam, SaveState, Session, Step};
-use retroflux_libretro_sys::RETRO_MEMORY_SAVE_RAM;
+use retroflux_core::{AudioBuffer, Host, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session, Step};
+use retroflux_libretro_sys::{RETRO_MEMORY_RTC, RETRO_MEMORY_SAVE_RAM};
 use retroflux_libretro_sys::{retro_game_geometry, retro_system_av_info, retro_system_timing};
 
 use super::callbacks::{self, invoke};
@@ -61,9 +61,12 @@ impl LibretroCore {
         directories: Directories,
         options: BTreeMap<String, String>,
     ) -> Result<LibretroSession, CoreError> {
+        let mut env = Environment::new(directories, options)?;
+        env.path = self.path.clone();
+        env.report = self.observer.map(|_| Default::default());
         let mut session = LibretroSession {
             core: self,
-            env: Environment::new(directories, options)?,
+            env,
             content: None,
             initialized: false,
             loaded: false,
@@ -175,6 +178,45 @@ impl LibretroSession {
         callbacks::check_thread()
     }
 
+    /// Current button and axis labels, updated when the core re-registers.
+    pub fn input_descriptors(&self) -> &[super::InputDescriptor] {
+        self.env.input.descriptors()
+    }
+
+    /// Controller choices, including any device subclasses advertised by the core.
+    pub fn controllers(&self) -> &[super::ControllerType] {
+        self.env.input.controllers()
+    }
+
+    /// Select an advertised controller, or disconnect a port (device 0).
+    /// Unspecified ports keep the core's default joypad behavior.
+    pub fn set_controller(
+        &mut self,
+        host: &mut Host<'_>,
+        port: u32,
+        device: u32,
+    ) -> Result<(), CoreError> {
+        if self.state != State::Active {
+            return Err(CoreError::Ended);
+        }
+        if host.input.max_users().is_some_and(|n| port >= n)
+            || !self
+                .controllers()
+                .iter()
+                .any(|c| c.port == port && (device == 0 || c.id == device))
+        {
+            return Err(CoreError::Controller { port, device });
+        }
+        self.begin_operation()?;
+        invoke(&mut self.env, Some(host), false, || {
+            // SAFETY: Active session and a port/device from this core's registration.
+            unsafe { (self.core.exports.retro_set_controller_port_device)(port, device) }
+        })?;
+        self.check_shutdown()?;
+        self.state = State::Active;
+        Ok(())
+    }
+
     /// Current options in registration order, including hidden options.
     pub fn options(&self) -> &[CoreOption] {
         self.env.options.entries()
@@ -228,9 +270,10 @@ impl LibretroSession {
 
     /// Reacquire the region for each transfer. Never retain pointers over
     /// another export, including a second memory query.
-    fn with_save_ram<T>(
+    fn with_memory<T>(
         &mut self,
         host: &mut Host<'_>,
+        id: u32,
         expected: Option<usize>,
         transfer: impl FnOnce(&mut [u8]) -> T,
     ) -> Result<T, CoreError> {
@@ -238,10 +281,17 @@ impl LibretroSession {
         let exports = &self.core.exports;
         let size = invoke(&mut self.env, Some(host), false, || {
             // SAFETY: The content is loaded, even after a shutdown step.
-            unsafe { (exports.retro_get_memory_size)(RETRO_MEMORY_SAVE_RAM) }
+            unsafe { (exports.retro_get_memory_size)(id) }
         })?;
         if state == State::Active {
             self.check_shutdown()?;
+        }
+        if let Some(report) = &mut self.env.report {
+            match id {
+                RETRO_MEMORY_SAVE_RAM => report.ram = Some(size),
+                RETRO_MEMORY_RTC => report.rtc = Some(size),
+                _ => {}
+            }
         }
         if size > 16 * 1024 * 1024 {
             return Err(CoreError::SaveRam("region exceeds 16 MiB"));
@@ -256,7 +306,7 @@ impl LibretroSession {
         } else {
             let data = invoke(&mut self.env, Some(host), false, || {
                 // SAFETY: Query the same region on the owner thread.
-                unsafe { (exports.retro_get_memory_data)(RETRO_MEMORY_SAVE_RAM) }
+                unsafe { (exports.retro_get_memory_data)(id) }
             })?;
             if state == State::Active {
                 self.check_shutdown()?;
@@ -280,6 +330,9 @@ impl LibretroSession {
         })?;
         if state == State::Active {
             self.check_shutdown()?;
+        }
+        if let Some(report) = &mut self.env.report {
+            report.state = Some(size);
         }
         self.env.quirks.check_persistent()?;
         if size == 0 {
@@ -323,8 +376,55 @@ impl LibretroSession {
                 unsafe { (self.core.exports.retro_deinit)() }
             }));
         }
+        if let Some(mut report) = self.env.report.take() {
+            report.options = self.options().len();
+            report.descriptors = self.input_descriptors().len();
+            report.controllers = self.controllers().len();
+            if let Some(observer) = self.core.observer {
+                observer(&report);
+            }
+        }
         result
     }
+
+    fn before_frame(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
+        if let Some(cb) = self.env.buffer_status {
+            let fps = self.env.av.expect("loaded AV").timing.fps;
+            let (active, occupancy, likely) = audio_status(host.audio.buffer(), fps);
+            invoke(&mut self.env, Some(host), false, || {
+                // SAFETY: Registered by the loaded core, invoked synchronously before run.
+                unsafe { cb(active, occupancy, likely) }
+            })?;
+        }
+        if !self.env.shutdown
+            && let Some(time) = self.env.frame_time
+            && let Some(cb) = time.callback
+        {
+            let mut delta = time.reference;
+            if self.core.realtime {
+                let now = std::time::Instant::now();
+                if let Some(previous) = self.env.last_frame.replace(now) {
+                    delta = i64::try_from((now - previous).as_micros()).unwrap_or(i64::MAX);
+                }
+            }
+            invoke(&mut self.env, Some(host), false, || {
+                // SAFETY: Current owner-thread callback, one scalar interval in microseconds.
+                unsafe { cb(delta) }
+            })?;
+        }
+        Ok(())
+    }
+}
+
+fn audio_status(buffer: Option<AudioBuffer>, fps: f64) -> (bool, u32, bool) {
+    let Some(s) = buffer else {
+        return (false, 0, false);
+    };
+    let percent = s.queued.saturating_mul(100) / s.capacity.max(1);
+    // During priming the device isn't consuming the queue yet. Skipping
+    // video to compensate for a predicted underrun would be premature.
+    let low = s.running && (s.queued as f64) * fps < f64::from(s.rate_hz);
+    (true, percent.min(100) as u32, low)
 }
 
 impl Session for LibretroSession {
@@ -332,6 +432,11 @@ impl Session for LibretroSession {
 
     fn step(&mut self, host: &mut Host<'_>) -> Result<Step, CoreError> {
         self.begin_operation()?;
+        self.before_frame(host)?;
+        if self.env.shutdown {
+            self.state = State::Shutdown;
+            return Ok(Step::Shutdown);
+        }
         invoke(&mut self.env, Some(host), true, || {
             // SAFETY: Only successfully loaded, active sessions reach this point.
             unsafe { (self.core.exports.retro_run)() }
@@ -347,18 +452,43 @@ impl Session for LibretroSession {
 
 impl SaveRam for LibretroSession {
     fn save_ram_size(&mut self, host: &mut Host<'_>) -> Result<usize, CoreError> {
-        self.with_save_ram(host, None, |ram| ram.len())
+        self.with_memory(host, RETRO_MEMORY_SAVE_RAM, None, |ram| ram.len())
     }
 
     fn read_save_ram(&mut self, host: &mut Host<'_>, bytes: &mut [u8]) -> Result<(), CoreError> {
-        self.with_save_ram(host, Some(bytes.len()), |ram| bytes.copy_from_slice(ram))
+        self.with_memory(host, RETRO_MEMORY_SAVE_RAM, Some(bytes.len()), |ram| {
+            bytes.copy_from_slice(ram)
+        })
     }
 
     fn restore_save_ram(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
         if self.state != State::Active {
             return Err(CoreError::Ended);
         }
-        self.with_save_ram(host, Some(bytes.len()), |ram| ram.copy_from_slice(bytes))
+        self.with_memory(host, RETRO_MEMORY_SAVE_RAM, Some(bytes.len()), |ram| {
+            ram.copy_from_slice(bytes)
+        })
+    }
+}
+
+impl Rtc for LibretroSession {
+    fn rtc_size(&mut self, host: &mut Host<'_>) -> Result<usize, CoreError> {
+        self.with_memory(host, RETRO_MEMORY_RTC, None, |rtc| rtc.len())
+    }
+
+    fn read_rtc(&mut self, host: &mut Host<'_>, bytes: &mut [u8]) -> Result<(), CoreError> {
+        self.with_memory(host, RETRO_MEMORY_RTC, Some(bytes.len()), |rtc| {
+            bytes.copy_from_slice(rtc)
+        })
+    }
+
+    fn restore_rtc(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
+        if self.state != State::Active {
+            return Err(CoreError::Ended);
+        }
+        self.with_memory(host, RETRO_MEMORY_RTC, Some(bytes.len()), |rtc| {
+            rtc.copy_from_slice(bytes)
+        })
     }
 }
 
@@ -429,6 +559,23 @@ impl Drop for LibretroSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buffering_distinguishes_muted_priming_and_less_than_one_frame() {
+        let mut queue = AudioBuffer {
+            queued: 400,
+            capacity: 1600,
+            rate_hz: 48000,
+            running: false,
+        };
+        assert_eq!(audio_status(None, 60.), (false, 0, false));
+        assert_eq!(audio_status(Some(queue), 60.), (true, 25, false));
+        queue.running = true;
+        assert_eq!(audio_status(Some(queue), 60.), (true, 25, true));
+        queue.queued = 800;
+        assert_eq!(audio_status(Some(queue), 60.), (true, 50, false));
+        assert_eq!(audio_status(Some(queue), 50.), (true, 50, true));
+    }
 
     #[test]
     fn state_length_is_bounded_before_allocation_or_transfer() {

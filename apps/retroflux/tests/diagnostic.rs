@@ -154,7 +154,10 @@ fn diagnostic() {
         let events = fs::read_to_string(trace).unwrap();
         let mut events = events.lines();
         assert_eq!(events.next(), Some("environment"), "{scenario}");
-        assert_eq!(events.next(), Some("stderr"), "{scenario}");
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("diagnostic: logging to stderr"),
+            "{scenario}: {output:?}"
+        );
         for name in ["system", "save"] {
             let path = dir.join(name);
             assert!(path.is_dir());

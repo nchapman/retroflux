@@ -7,7 +7,10 @@ mod content;
 #[allow(unsafe_code)]
 mod loader;
 
-pub use loader::{CoreOption, CoreOptionCategory, Directories, LibretroCore, LibretroSession};
+pub use loader::{
+    CompatibilityReport, ControllerType, CoreOption, CoreOptionCategory, Directories,
+    InputDescriptor, LibretroCore, LibretroSession,
+};
 
 /// An owned snapshot; no strings or slices borrow memory from the core.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +25,8 @@ pub struct SystemInfo {
 
 #[derive(Debug, Error)]
 pub enum CoreError {
+    #[error("controller {device} is unavailable on port {port} (zero-based)")]
+    Controller { port: u32, device: u32 },
     #[error("invalid core option {key:?}: {reason}")]
     Option { key: String, reason: &'static str },
     #[error("content: {0}")]

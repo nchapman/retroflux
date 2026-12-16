@@ -108,7 +108,11 @@ fn dispatch<T: Copy>(fallback: T, action: impl FnOnce(&mut Route<'_, '_>) -> Res
 pub(super) unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
     dispatch(false, |r| {
         // SAFETY: open requires a valid argument for the command, used synchronously.
-        Ok(unsafe { r.env.command(r.host.as_deref_mut(), r.running, cmd, data) })
+        let accepted = unsafe { r.env.command(r.host.as_deref_mut(), r.running, cmd, data) };
+        if let Some(report) = &mut r.env.report {
+            report.command(cmd, accepted);
+        }
+        Ok(accepted)
     })
 }
 
@@ -119,6 +123,9 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
         };
         if data.is_null() {
             return if r.env.can_dupe && host.video.repeat_frame() {
+                if let Some(report) = &mut r.env.report {
+                    report.repeats += 1;
+                }
                 Ok(())
             } else {
                 Err("unavailable or unnegotiated duplicate frame")
@@ -169,6 +176,9 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             }
             &padded
         };
+        if let Some(report) = &mut r.env.report {
+            report.video += 1;
+        }
         host.video.submit_frame(VideoFrame {
             data: pixels,
             width,
@@ -186,6 +196,11 @@ pub(super) unsafe extern "C" fn audio(left: i16, right: i16) {
             && host.audio.write_samples(&[StereoSample { left, right }]) != 1
         {
             return Err("audio sink rejected a sample");
+        }
+        if r.host.is_some()
+            && let Some(report) = &mut r.env.report
+        {
+            report.samples += 1;
         }
         Ok(())
     });
@@ -224,6 +239,9 @@ pub(super) unsafe extern "C" fn audio_batch(data: *const i16, frames: usize) -> 
                 break;
             }
         }
+        if let Some(report) = &mut r.env.report {
+            report.samples += total as u64;
+        }
         Ok(total)
     })
 }
@@ -231,6 +249,9 @@ pub(super) unsafe extern "C" fn audio_batch(data: *const i16, frames: usize) -> 
 pub(super) unsafe extern "C" fn poll() {
     dispatch((), |r| {
         if let Some(host) = &mut r.host {
+            if let Some(report) = &mut r.env.report {
+                report.polls += 1;
+            }
             host.input.poll();
         }
         Ok(())
@@ -242,6 +263,9 @@ pub(super) unsafe extern "C" fn input(port: u32, device: u32, index: u32, id: u3
         let Some(host) = &mut r.host else {
             return Ok(0);
         };
+        if let Some(report) = &mut r.env.report {
+            report.input(device, id);
+        }
         let device = match device {
             RETRO_DEVICE_JOYPAD => Device::Joypad,
             RETRO_DEVICE_ANALOG => Device::Analog,
@@ -251,6 +275,13 @@ pub(super) unsafe extern "C" fn input(port: u32, device: u32, index: u32, id: u3
             RETRO_DEVICE_LIGHTGUN => Device::LightGun,
             _ => return Ok(0),
         };
+        if device == Device::Joypad && id == RETRO_DEVICE_ID_JOYPAD_MASK {
+            return Ok(if index == 0 {
+                host.input.joypad(port).0 as i16
+            } else {
+                0
+            });
+        }
         Ok(host.input.state(port, Control { device, index, id }))
     })
 }

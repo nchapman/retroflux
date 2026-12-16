@@ -5,13 +5,20 @@ use std::path::PathBuf;
 use retroflux_core::{AvInfo, AvSink, Geometry, Host, PixelFormat};
 use retroflux_libretro_sys::*;
 
-use super::Directories;
 use super::options::Options;
+use super::{CompatibilityReport, Directories, diagnostics, input::InputInfo};
 use crate::CoreError;
+use std::time::Instant;
 
 /// All storage handed to the core lives through retro_deinit. Moving a CString
 /// (including by rehashing the table) does not move its character buffer.
 pub(super) struct Environment {
+    pub(super) path: Option<CString>,
+    pub(super) input: InputInfo,
+    pub(super) report: Option<CompatibilityReport>,
+    pub(super) frame_time: Option<retro_frame_time_callback>,
+    pub(super) last_frame: Option<Instant>,
+    pub(super) buffer_status: retro_audio_buffer_status_callback_t,
     system: CString,
     save: CString,
     pub(super) options: Options,
@@ -39,6 +46,12 @@ impl Environment {
         options: BTreeMap<String, String>,
     ) -> Result<Self, CoreError> {
         Ok(Self {
+            path: None,
+            input: InputInfo::default(),
+            report: None,
+            frame_time: None,
+            last_frame: None,
+            buffer_status: None,
             system: directory(dirs.system)?,
             save: directory(dirs.save)?,
             options: Options::new(options),
@@ -66,7 +79,7 @@ impl Environment {
         {
             return false;
         }
-        let accepted = sink.configure(AvInfo {
+        let info = AvInfo {
             geometry: Geometry {
                 width: g.base_width,
                 height: g.base_height,
@@ -74,8 +87,12 @@ impl Environment {
             },
             frames_per_second: t.fps,
             sample_rate_hz: t.sample_rate,
-        });
+        };
+        let accepted = sink.configure(info);
         if accepted {
+            if let Some(report) = &mut self.report {
+                report.av = Some((info, self.format));
+            }
             self.av = Some(av);
         }
         accepted
@@ -89,9 +106,41 @@ impl Environment {
         cmd: u32,
         data: *mut c_void,
     ) -> bool {
-        if cmd == RETRO_ENVIRONMENT_SHUTDOWN {
-            self.shutdown = true;
-            return true;
+        // SAFETY: These commands handle null explicitly (including probes).
+        unsafe {
+            match cmd {
+                RETRO_ENVIRONMENT_SHUTDOWN => {
+                    self.shutdown = true;
+                    return true;
+                }
+                RETRO_ENVIRONMENT_GET_INPUT_DEVICE_CAPABILITIES
+                | RETRO_ENVIRONMENT_GET_INPUT_MAX_USERS
+                | RETRO_ENVIRONMENT_GET_INPUT_BITMASKS
+                | RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS
+                | RETRO_ENVIRONMENT_SET_CONTROLLER_INFO => {
+                    return self.input.command(host, cmd, data);
+                }
+                RETRO_ENVIRONMENT_GET_LOG_INTERFACE
+                | RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION
+                | RETRO_ENVIRONMENT_SET_MESSAGE
+                | RETRO_ENVIRONMENT_SET_MESSAGE_EXT => return diagnostics::command(cmd, data),
+                RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK => {
+                    self.buffer_status = data
+                        .cast::<retro_audio_buffer_status_callback>()
+                        .as_ref()
+                        .and_then(|cb| cb.callback);
+                    return true;
+                }
+                RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE => {
+                    // Muted and headless runs still count source output.
+                    if !data.is_null() {
+                        data.cast::<retro_av_enable_flags>()
+                            .write(RETRO_AV_ENABLE_VIDEO | RETRO_AV_ENABLE_AUDIO);
+                    }
+                    return true;
+                }
+                _ => {}
+            }
         }
         if data.is_null() {
             // SAFETY: Option commands define their own null probes and resets.
@@ -102,6 +151,24 @@ impl Environment {
         // specified input or output type. No reference to core storage escapes.
         unsafe {
             match cmd {
+                RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK => {
+                    let cb = data.cast::<retro_frame_time_callback>();
+                    // reference may be unset when clearing the callback.
+                    self.frame_time = (*cb).callback.map(|_| cb.read());
+                    self.last_frame = None;
+                }
+                RETRO_ENVIRONMENT_GET_LIBRETRO_PATH => data
+                    .cast::<*const std::ffi::c_char>()
+                    .write(self.path.as_ref().map_or(std::ptr::null(), |p| p.as_ptr())),
+                RETRO_ENVIRONMENT_GET_USERNAME => data
+                    .cast::<*const std::ffi::c_char>()
+                    .write(std::ptr::null()),
+                RETRO_ENVIRONMENT_GET_LANGUAGE => {
+                    data.cast::<retro_language>().write(RETRO_LANGUAGE_ENGLISH)
+                }
+                RETRO_ENVIRONMENT_GET_OVERSCAN | RETRO_ENVIRONMENT_GET_FASTFORWARDING => {
+                    data.cast::<bool>().write(false)
+                }
                 RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY => data
                     .cast::<*const std::ffi::c_char>()
                     .write(self.system.as_ptr()),

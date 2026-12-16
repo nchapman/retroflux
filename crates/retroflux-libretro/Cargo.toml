@@ -11,6 +11,9 @@ zip.workspace = true
 retroflux-core.workspace = true
 retroflux-libretro-sys.workspace = true
 
+[build-dependencies]
+cc.workspace = true
+
 # Only the loader module may call native code.
 [lints.rust]
 unsafe_code = "deny"

@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ffi::{CString, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::{self, LocalKey, ThreadId};
 
 use retroflux_core::{Host, PixelFormat, Session, Step};
-use retroflux_sdk::{AvInfo, Content, Emulator, NativeSession};
+use retroflux_sdk::{AvInfo, Content, Emulator, NativeSession, Region};
 
 use crate::sys;
 
@@ -22,6 +22,7 @@ macro_rules! trace {
 }
 
 mod callbacks;
+mod metadata;
 use callbacks::Callbacks;
 
 pub enum Callback {
@@ -33,8 +34,36 @@ pub enum Callback {
     Input(sys::retro_input_state_t),
 }
 
+fn valid_av(av: AvInfo) -> bool {
+    let g = av.geometry;
+    g.width != 0
+        && g.height != 0
+        && g.aspect_ratio.is_none_or(|v| v.is_finite() && v > 0.0)
+        && [av.frames_per_second, av.sample_rate_hz]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0.0)
+}
+
+fn system_av_info(av: AvInfo) -> sys::retro_system_av_info {
+    let g = av.geometry;
+    sys::retro_system_av_info {
+        geometry: sys::retro_game_geometry {
+            base_width: g.width,
+            base_height: g.height,
+            max_width: g.width,
+            max_height: g.height,
+            aspect_ratio: g.aspect_ratio.unwrap_or_default(),
+        },
+        timing: sys::retro_system_timing {
+            fps: av.frames_per_second,
+            sample_rate: av.sample_rate_hz,
+        },
+    }
+}
+
 struct Machine<E> {
-    av: AvInfo,
+    av: Cell<AvInfo>,
+    last_pitch: Cell<Option<usize>>,
     session: NativeSession<E>,
     #[cfg(feature = "oracle")]
     frame: u64,
@@ -45,18 +74,12 @@ impl<E: Emulator> Machine<E> {
         let mut session = NativeSession::<E>::load(content).ok()?;
         callbacks.read_options(&mut session).ok()?;
         let av = session.av_info();
-        let g = av.geometry;
-        if g.width == 0
-            || g.height == 0
-            || g.aspect_ratio.is_some_and(|v| !v.is_finite() || v <= 0.0)
-            || [av.frames_per_second, av.sample_rate_hz]
-                .iter()
-                .any(|v| !v.is_finite() || *v <= 0.0)
-        {
+        if !valid_av(av) {
             return None;
         }
         Some(Self {
-            av,
+            av: Cell::new(av),
+            last_pitch: Cell::new(None),
             session,
             #[cfg(feature = "oracle")]
             frame: 0,
@@ -207,23 +230,10 @@ impl<E: Emulator> Export<E> {
             return;
         }
         let av = self.call(Operation::Active, |state| {
-            state.machine.as_ref().map(|machine| machine.av)
+            state.machine.as_ref().map(|machine| machine.av.get())
         });
         let info = if let Some(av) = av {
-            let g = av.geometry;
-            sys::retro_system_av_info {
-                geometry: sys::retro_game_geometry {
-                    base_width: g.width,
-                    base_height: g.height,
-                    max_width: g.width,
-                    max_height: g.height,
-                    aspect_ratio: g.aspect_ratio.unwrap_or_default(),
-                },
-                timing: sys::retro_system_timing {
-                    fps: av.frames_per_second,
-                    sample_rate: av.sample_rate_hz,
-                },
-            }
+            system_av_info(av)
         } else {
             // SAFETY: all fields are integer or floating point. Zero dimensions
             // signal failure rather than leaving caller memory uninitialized.
@@ -252,8 +262,10 @@ impl<E: Emulator> Export<E> {
                 Callback::Environment(env) => {
                     trace!("environment");
                     cb.environment = env;
+                    cb.bitmasks.take();
                     state.no_content = E::INFO.supports_no_content && cb.support_no_game();
-                    cb.register_options(E::OPTIONS);
+                    let modern = metadata::register::<E>(env);
+                    cb.register_options(E::OPTIONS, modern);
                 }
                 Callback::Video(video) => {
                     trace!("register callback=video");
@@ -338,13 +350,24 @@ impl<E: Emulator> Export<E> {
         });
     }
 
+    pub fn region(&self) -> u32 {
+        self.call(Operation::Active, |state| match &state.machine {
+            Some(machine) if machine.session.region() == Region::Pal => sys::RETRO_REGION_PAL,
+            _ => sys::RETRO_REGION_NTSC,
+        })
+    }
+
     pub fn memory(&self, id: u32) -> (*mut c_void, usize) {
         self.call(Operation::Active, |state| {
             let Some(machine) = &state.machine else {
                 return Default::default();
             };
-            let ram = machine.session.battery();
-            if id != sys::RETRO_MEMORY_SAVE_RAM || ram.is_empty() {
+            let ram = match id {
+                sys::RETRO_MEMORY_SAVE_RAM => machine.session.battery(),
+                sys::RETRO_MEMORY_RTC => machine.session.rtc(),
+                _ => return Default::default(),
+            };
+            if ram.is_empty() {
                 return Default::default();
             }
             // Cell<u8> has u8 layout. The SDK keeps the allocation stable and
@@ -355,11 +378,10 @@ impl<E: Emulator> Export<E> {
 
     pub fn serialize_size(&self) -> usize {
         self.call(Operation::Active, |state| {
-            if state.machine.is_some() {
-                E::STATE_BYTES
-            } else {
-                0
-            }
+            state
+                .machine
+                .as_ref()
+                .map_or(0, |machine| machine.session.state_bytes())
         })
     }
 
@@ -371,7 +393,11 @@ impl<E: Emulator> Export<E> {
             let Some(machine) = &state.machine else {
                 return false;
             };
-            if data.is_null() || len == 0 || len != E::STATE_BYTES || len > isize::MAX as usize {
+            if data.is_null()
+                || len == 0
+                || len != machine.session.state_bytes()
+                || len > isize::MAX as usize
+            {
                 return false;
             }
             // SAFETY: the checked output range is exclusive per contract. C may
@@ -392,7 +418,11 @@ impl<E: Emulator> Export<E> {
             let Some(machine) = &mut state.machine else {
                 return false;
             };
-            if data.is_null() || len == 0 || len != E::STATE_BYTES || len > isize::MAX as usize {
+            if data.is_null()
+                || len == 0
+                || len != machine.session.state_bytes()
+                || len > isize::MAX as usize
+            {
                 return false;
             }
             // SAFETY: checked length, byte alignment, immutable per contract.
@@ -411,7 +441,7 @@ impl<E: Emulator> Export<E> {
     pub fn controller(&self, port: u32, device: u32) {
         self.call(Operation::Active, |state| {
             trace!("controller port={port} device={device}");
-            if device == sys::RETRO_DEVICE_JOYPAD {
+            if device & sys::RETRO_DEVICE_MASK != sys::RETRO_DEVICE_NONE {
                 state.disconnected.remove(&port);
             } else {
                 state.disconnected.insert(port);
@@ -454,7 +484,9 @@ impl<E: Emulator> Export<E> {
             }
             let bridge = callbacks::Bridge {
                 cb: &state.callbacks,
-                av: machine.av,
+                av: &machine.av,
+                last_pitch: &machine.last_pitch,
+                can_dupe: Default::default(),
                 format: self.format,
                 disconnected: &state.disconnected,
                 failed: &self.failed,

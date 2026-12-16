@@ -9,7 +9,7 @@ use retroflux_core::Host;
 use retroflux_libretro::{Directories, LibretroSession};
 use retroflux_runtime::OptionFile;
 
-use super::{AppResult, finish, open};
+use super::{AppResult, controls, finish, open};
 
 type Choices = BTreeMap<String, String>;
 
@@ -18,14 +18,6 @@ pub(super) fn arguments(run: Command) -> Command {
         Arg::new("list-options")
             .long("list-options")
             .action(ArgAction::SetTrue)
-            .conflicts_with_all([
-                "set-option",
-                "reset-options",
-                "frames",
-                "headless",
-                "save-state",
-                "load-state",
-            ])
             .help("Load content, list core options and exit before playback"),
     )
     .arg(
@@ -67,7 +59,12 @@ pub(super) fn start(
     args: &ArgMatches,
 ) -> AppResult<(LibretroSession, Preferences)> {
     let requested = overrides(args)?;
-    let core = open(path)?;
+    let controllers = controls::controllers(args)?;
+    let mut core = open(path)?;
+    core.set_realtime(!args.get_flag("headless") && !args.contains_id("inspection"));
+    if args.get_flag("compatibility-report") {
+        core.on_compatibility_report(|report| eprint!("{report}"));
+    }
     let file = OptionFile::open(&directories.save, path)?;
     let mut choices = if args.get_flag("reset-options") {
         Choices::new()
@@ -75,7 +72,7 @@ pub(super) fn start(
         file.values().clone()
     };
     choices.extend(requested.clone());
-    let session = core.start_with_options(host, content, directories, choices)?;
+    let mut session = core.start_with_options(host, content, directories, choices)?;
     for (key, value) in requested {
         let option = session.options().iter().find(|o| o.key == key);
         if !option.is_some_and(|o| o.values.contains(&value)) {
@@ -86,6 +83,15 @@ pub(super) fn start(
                     o.values
                 ),
             };
+            return finish(Err(reason.into()), session.close(host));
+        }
+    }
+    for (port, device) in controllers {
+        if let Err(error) = session.set_controller(host, port, device) {
+            let reason = format!(
+                "--controller {}={device}: {error}; use --list-controllers",
+                port + 1
+            );
             return finish(Err(reason.into()), session.close(host));
         }
     }

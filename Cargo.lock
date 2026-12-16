@@ -1877,6 +1877,7 @@ dependencies = [
 name = "retroflux-libretro"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "libloading 0.9.1",
  "retroflux-core",
  "retroflux-libretro-sys",

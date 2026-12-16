@@ -54,11 +54,16 @@ mise run pulse:check
 The first command reports 60 video presentations and 48,000 stereo frames.
 The second compares pixels, audio and AV settings against native Pulse.
 The frame limit counts emulation steps, not window redraws.
+Add `--compatibility-report` to see the environment requests and responses,
+AV mode, controller activity and observed memory sizes on stderr. A false
+response can be a rejected value or probe, not necessarily a missing feature.
+See the [Gambatte probe](docs/compatibility.md#phase-8-gambatte-cartridge-probe).
 Use `--system-dir` and `--save-dir` to override the default `.retroflux/system`
 and `.retroflux/saves` directories in the working directory.
 
-For games with battery-backed RAM, Retroflux prints the raw `.srm` path,
-loads it before the first step and saves on clean exit. This includes
+Retroflux prints the paths for battery-backed RAM (`.srm`) and real-time
+clock data (`.rtc`) when exposed by the core, loads them before the first
+step and saves on clean exit. This includes
 headless runs. Use `--no-save-ram` for a fresh run that won't touch frontend
 saves. The file follows the core name and game bytes, even if you rename
 the game. [Save RAM](docs/architecture.md#save-ram) is not a save state;
@@ -101,6 +106,11 @@ the core's native speed, not the monitor refresh rate. See
 for device tests and Pulse's mono limitation.
 
 ## Controls
+
+Use `--list-controllers` to inspect the core's controller IDs and control
+labels without playing. For a listed port, `--controller PLAYER=ID` selects
+a controller for this run (players start at 1; ID 0 disconnects). Repeat for
+other players. Cores with labels but no controller choices use their defaults.
 
 Hold **Z** or the bottom face button in Pulse: the green bar turns red and
 moves left. Release it to resume moving right. These are the default bindings:

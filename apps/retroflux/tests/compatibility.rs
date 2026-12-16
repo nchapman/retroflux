@@ -3,6 +3,7 @@
 mod support;
 
 use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
 
 // Each program increments battery byte 0 at boot and mirrors a volatile
@@ -67,28 +68,42 @@ struct Probe {
     final_height: usize,
 }
 
+fn fixture(name: &str, file: &str, image: &[u8], hash: &str) -> (support::TestDir, PathBuf) {
+    let dir = support::TestDir::new(name);
+    let root = std::env::var_os("RETROFLUX_CORES").expect("use mise run compatibility");
+    let stem = name.to_ascii_lowercase();
+    let core = PathBuf::from(root)
+        .join(&stem)
+        .join(format!("{stem}_libretro.dylib"));
+    fs::write(dir.0.join(file), image).unwrap();
+    let digest = Command::new("shasum")
+        .args(["-a", "256", file])
+        .current_dir(&dir.0)
+        .output()
+        .unwrap();
+    assert!(digest.status.success(), "{digest:?}");
+    assert_eq!(
+        String::from_utf8(digest.stdout)
+            .unwrap()
+            .split_whitespace()
+            .next(),
+        Some(hash)
+    );
+
+    (dir, core)
+}
+
+fn audio_frames(out: &str) -> u32 {
+    out.lines()
+        .find_map(|line| line.strip_prefix("Audio: "))
+        .and_then(|s| s.strip_suffix(" stereo frames"))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("{out}"))
+}
+
 impl Probe {
     fn check(&self, image: Vec<u8>) {
-        let dir = support::TestDir::new(self.name);
-        let root = std::env::var_os("RETROFLUX_CORES").expect("use mise run compatibility");
-        let stem = self.name.to_ascii_lowercase();
-        let core = std::path::PathBuf::from(root)
-            .join(&stem)
-            .join(format!("{stem}_libretro.dylib"));
-        fs::write(dir.0.join(self.file), &image).unwrap();
-        let digest = Command::new("shasum")
-            .args(["-a", "256", self.file])
-            .current_dir(&dir.0)
-            .output()
-            .unwrap();
-        assert!(digest.status.success(), "{digest:?}");
-        assert_eq!(
-            String::from_utf8(digest.stdout)
-                .unwrap()
-                .split_whitespace()
-                .next(),
-            Some(self.hash)
-        );
+        let (dir, core) = fixture(self.name, self.file, &image, self.hash);
 
         // Each command gets a fresh process and shares only the test directory.
         let cli = |command: &str, args: &[&str]| {
@@ -125,12 +140,7 @@ impl Probe {
             );
             assert!(out.contains(&format!("AV: 256x{height} at 60.09")), "{out}");
             assert!(out.contains(&format!(", {} Hz", self.rate)), "{out}");
-            let samples: u32 = out
-                .lines()
-                .find_map(|line| line.strip_prefix("Audio: "))
-                .and_then(|s| s.strip_suffix(" stereo frames"))
-                .and_then(|s| s.parse().ok())
-                .unwrap_or_else(|| panic!("{out}"));
+            let samples = audio_frames(&out);
             // Allow one step of batching at either end of a run.
             let expected = (f64::from(frames * self.rate) / 60.099).round() as u32;
             assert!(samples.abs_diff(expected) <= self.rate / 60, "{out}");
@@ -200,4 +210,113 @@ fn snes9x() {
         final_height: 239,
     }
     .check(snes());
+}
+
+fn game_boy() -> Vec<u8> {
+    let mut image = vec![0u8; 32768];
+    // Jump over the header, leaving the logo area blank. No boot ROM.
+    image[0x100..0x104].copy_from_slice(&[0, 0xc3, 0x50, 0x01]);
+    image[0x134..0x13d].copy_from_slice(b"RETROFLUX");
+    image[0x147..0x14a].copy_from_slice(&[0x10, 0, 2]); // MBC3 timer + RAM + battery, 32 KiB ROM, 8 KiB RAM
+    image[0x14d] = image[0x134..=0x14c]
+        .iter()
+        .fold(0u8, |sum, b| sum.wrapping_sub(*b).wrapping_sub(1));
+    let program = [
+        0xf3, // DI
+        0x3e, 0x0a, 0xea, 0, 0, // enable RAM and timer
+        0x21, 0, 0xa0, // HL = RAM / RTC window
+        0xaf, 0xea, 0, 0x60, 0x3c, 0xea, 0, 0x60, // latch RTC (0 -> 1)
+        0x3e, 0x0b, 0xea, 0, 0x40, 0x56, // D = latched day low
+        0x3e, 0x0a, 0xea, 0, 0x40, 0x36, 0, // set hour to zero, far from rollover
+        0x3c, 0xea, 0, 0x40, 0x7a, 0xee, 0x80, 0x77, // toggle day bit 7
+        0xaf, 0xea, 0, 0x40, 0x34, // select RAM bank 0; increment boot count
+        0x7a, 0xea, 2, 0xa0, // mirror original day to RAM[2]
+        0xaf, 0xe0, 0, 0x47, // select both joypad rows; clear B
+        0xf0, 0x44, 0xfe, 144, 0x30, 0xfa, // wait for active display
+        0xf0, 0x44, 0xfe, 144, 0x38, 0xfa, // wait for vblank
+        0x04, 0x78, 0xea, 1, 0xa0, // mirror ++B to RAM[1]
+        0xf0, 0, 0xe6, 15, 0xea, 3, 0xa0, // mirror active-low buttons to RAM[3]
+        0x18, 0xe6, // loop
+    ];
+    image[0x150..0x150 + program.len()].copy_from_slice(&program);
+    let sum = image
+        .iter()
+        .fold(0u16, |sum, b| sum.wrapping_add(u16::from(*b)));
+    image[0x14e..0x150].copy_from_slice(&sum.to_be_bytes());
+    image
+}
+
+#[test]
+#[ignore = "use mise run compatibility to verify the native binary first"]
+fn gambatte() {
+    let image = game_boy();
+    let (dir, core) = fixture(
+        "Gambatte",
+        "counter.gb",
+        &image,
+        "092c82823a255268a492c4228e25afaada4b8adcec44cb2d48871b491715e912",
+    );
+    let run = |frames: u32, args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
+            .current_dir(&dir.0)
+            .args(["run", "--core"])
+            .arg(&core)
+            .args([
+                "counter.gb",
+                "--headless",
+                "--save-dir",
+                "saves",
+                "--frames",
+            ])
+            .arg(frames.to_string())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        if args.contains(&"--compatibility-report") {
+            eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+        }
+        let out = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            out.contains(&format!("Frames: {frames}\nVideo: {frames} presentations")),
+            "{out}"
+        );
+        assert!(
+            out.contains("AV: 160x144 at 59.7275") && out.contains(", 32768 Hz"),
+            "{out}"
+        );
+        let samples = audio_frames(&out);
+        let expected = (f64::from(frames * 32768) / 59.7275).round() as u32;
+        assert!(samples.abs_diff(expected) <= 549, "{out}"); // one step of batching
+
+        let battery = retroflux_runtime::SaveFile::open(
+            &dir.0.join("saves"),
+            "Gambatte",
+            image.as_slice(),
+            8192,
+        )
+        .unwrap();
+        let ram = fs::read(battery.path()).unwrap();
+        let rtc = fs::read(battery.path().with_extension("rtc")).unwrap();
+        assert_eq!(ram.len(), 8192);
+        assert_eq!(rtc.len(), 8);
+        assert_eq!(ram[3], 0x0f, "expected neutral joypad");
+        println!(
+            "Gambatte: {frames} steps, 160x144, {samples} stereo frames, RAM {:?}, {} RTC bytes",
+            &ram[..4],
+            rtc.len()
+        );
+        ram
+    };
+
+    // This build starts SRAM at 0xff. The first boot wraps the counter.
+    let first = run(40, &["--save-state", "0", "--compatibility-report"]);
+    assert_eq!(&first[..2], &[0, 39]);
+    let restart = run(10, &[]);
+    assert_eq!(&restart[..2], &[1, 9]);
+    // The cartridge reads back the marker through the RTC registers, without
+    // depending on the host clock or interpreting the core's opaque .rtc bytes.
+    assert_eq!(restart[2], first[2] ^ 0x80);
+    let resumed = run(60, &["--load-state", "0"]);
+    assert_eq!(&resumed[..3], &[0, 99, first[2]]);
 }

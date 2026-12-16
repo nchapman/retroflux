@@ -8,7 +8,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
+use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
 use retroflux_core::{AudioSink, AvInfo, Host, Session, Step, StereoSample};
 use retroflux_input::ScriptedInput;
 use retroflux_libretro::{CoreError, Directories, LibretroCore};
@@ -36,6 +36,14 @@ fn cli() -> Command {
             Command::new("run")
                 .about("Run a trusted core in a window (Esc exits, F11 toggles fullscreen) or headlessly")
                 .arg(core)
+                .group(
+                    ArgGroup::new("inspection")
+                        .args(["list-options", "list-controllers"])
+                        .conflicts_with_all([
+                            "controller", "set-option", "reset-options", "frames", "headless",
+                            "save-state", "load-state",
+                        ]),
+                )
                 .arg(
                     Arg::new("content")
                         .value_name("CONTENT")
@@ -79,10 +87,16 @@ fn cli() -> Command {
                         .help("Directory for firmware and other system files"),
                 )
                 .arg(
+                    Arg::new("compatibility-report")
+                        .long("compatibility-report")
+                        .action(ArgAction::SetTrue)
+                        .help("Summarize observed core requests and playback on stderr at teardown"),
+                )
+                .arg(
                     Arg::new("no-save-ram")
                         .long("no-save-ram")
                         .action(ArgAction::SetTrue)
-                        .help("Skip frontend save RAM loading and saving"),
+                        .help("Skip frontend save RAM and RTC loading and saving"),
                 )
                 .arg(
                     Arg::new("save-dir")
@@ -190,7 +204,7 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
         system: args.get_one::<PathBuf>("system-dir").unwrap().clone(),
         save: args.get_one::<PathBuf>("save-dir").unwrap().clone(),
     };
-    if !args.get_flag("headless") && !args.get_flag("list-options") {
+    if !args.get_flag("headless") && !args.contains_id("inspection") {
         return windowed::run(path, content, directories, budget, args);
     }
     let budget = budget.unwrap_or(0);
@@ -204,8 +218,12 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
         av: &mut av,
     };
     let (mut session, prefs) = options::start(path, &mut host, content, directories, args)?;
-    if args.get_flag("list-options") {
-        prefs.list(&session);
+    if args.contains_id("inspection") {
+        if args.get_flag("list-options") {
+            prefs.list(&session);
+        } else {
+            controls::list(&session);
+        }
         return Ok(session.close(&mut host)?);
     }
     let result = (|| -> AppResult<_> {

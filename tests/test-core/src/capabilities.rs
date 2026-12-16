@@ -1,0 +1,102 @@
+//! Headless frontend probes. Callbacks trace independently of the borrowed Core.
+use std::ptr;
+
+use super::abi::*;
+use super::{Core, INPUT, trace};
+
+const JOYPAD: u32 = 1;
+const TEST_PAD: u32 = (1 << 8) | JOYPAD; // RETRO_DEVICE_SUBCLASS(JOYPAD, 0)
+const JOYPAD_A: u32 = 8;
+const JOYPAD_MASK: u32 = 256;
+const REFERENCE: i64 = 1_000_000 / 60;
+
+pub(super) fn log_probe(callback: LogCallback) {
+    const LOG_INFO: u32 = 1;
+    // SAFETY: The frontend supplied this logger. Arguments match %s and %u.
+    unsafe {
+        callback.log.unwrap()(
+            LOG_INFO,
+            c"%s id=%u\n".as_ptr(),
+            c"Test Pad".as_ptr(),
+            TEST_PAD,
+        );
+    }
+}
+
+extern "C" fn frame_time(usec: i64) {
+    trace(&format!("frame-time usec={usec}"));
+}
+
+extern "C" fn buffer_status(active: bool, occupancy: u32, likely: bool) {
+    trace(&format!(
+        "buffer active={active} occupancy={occupancy} underrun={likely}"
+    ));
+}
+
+impl Core {
+    pub(super) fn register_capabilities(&self) {
+        let pad = ControllerDescription {
+            desc: c"Test Pad".as_ptr(),
+            id: TEST_PAD,
+        };
+        let mut ports = [
+            ControllerInfo {
+                types: &raw const pad,
+                num_types: 1,
+            },
+            ControllerInfo::default(),
+        ];
+        let mut buttons = [
+            InputDescriptor {
+                port: 0,
+                device: JOYPAD,
+                index: 0,
+                id: JOYPAD_A,
+                description: c"Test Button".as_ptr(),
+            },
+            InputDescriptor::default(),
+        ];
+        assert!(self.request(SET_CONTROLLER_INFO, &mut ports));
+        assert!(self.request(SET_INPUT_DESCRIPTORS, &mut buttons));
+        assert!(self.environment.unwrap()(
+            GET_INPUT_BITMASKS,
+            ptr::null_mut()
+        ));
+        let mut users = 0u32;
+        assert!(self.request(GET_INPUT_MAX_USERS, &mut users));
+        assert!(users > 0);
+        let mut language = u32::MAX;
+        assert!(self.request(GET_LANGUAGE, &mut language));
+        assert_eq!(language, 0); // RETRO_LANGUAGE_ENGLISH
+        let mut enabled = 0u32;
+        assert!(self.request(GET_AUDIO_VIDEO_ENABLE, &mut enabled));
+        assert_eq!(enabled, 1 | 2); // Video and audio
+
+        let mut timing = FrameTimeCallback {
+            callback: Some(frame_time),
+            reference: REFERENCE,
+        };
+        let mut audio = AudioBufferStatusCallback {
+            callback: Some(buffer_status),
+        };
+        assert!(self.request(SET_FRAME_TIME_CALLBACK, &mut timing));
+        assert!(self.request(SET_AUDIO_BUFFER_STATUS_CALLBACK, &mut audio));
+    }
+
+    pub(super) fn check_capabilities(&self, button: i16) {
+        let mask = INPUT.get().unwrap()(0, JOYPAD, 0, JOYPAD_MASK);
+        assert_eq!((mask >> JOYPAD_A) & 1, button);
+        // Check two consecutive reference intervals, then a frame with neither callback.
+        if self.frame == 1 {
+            let mut clear = FrameTimeCallback {
+                callback: None,
+                reference: 0,
+            };
+            assert!(self.request(SET_FRAME_TIME_CALLBACK, &mut clear));
+            assert!(self.environment.unwrap()(
+                SET_AUDIO_BUFFER_STATUS_CALLBACK,
+                ptr::null_mut()
+            ));
+        }
+    }
+}

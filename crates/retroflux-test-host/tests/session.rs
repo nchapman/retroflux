@@ -100,3 +100,157 @@ fn short_audio_write_propagates_and_ends_the_session() {
     );
     assert!(session.reset().is_err());
 }
+
+struct Switching {
+    mode: AvInfo,
+    action: u8,
+}
+
+impl Emulator for Switching {
+    const INFO: CoreInfo = OneShot::INFO;
+
+    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+        let Content::Bytes([action]) = content else {
+            return Err("expected one action".into());
+        };
+        Ok(Self {
+            mode: OneShot { width: 1 }.av_info(),
+            action: *action,
+        })
+    }
+
+    fn av_info(&self) -> AvInfo {
+        self.mode
+    }
+
+    fn reset(&mut self) {}
+
+    fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        let mut next = self.mode;
+        next.geometry.width = 2;
+        next.geometry.height = 2;
+        next.frames_per_second = 50.;
+        match self.action {
+            0 => {
+                assert!(!frame.repeat_frame());
+                assert!(frame.configure(next));
+                self.mode = next;
+                let pixels = Vec::from([1, 2, 0xffff, 3, 4, 0]);
+                frame.present_rgb565(&pixels, 2, 2, 3)?;
+                assert!(frame.repeat_frame());
+                self.action = 1;
+            }
+            1 => {
+                frame.present_xrgb1555(&[1, 2, 3, 4], 2, 2, 2)?;
+                self.action = 2;
+            }
+            2 => frame.present_xrgb8888(&[1, 2, 0, 3, 4], 2, 2, 3)?,
+            3 => self.mode = next,
+            4 => assert!(frame.configure(next)),
+            5 => {
+                assert!(frame.present_rgb565(&[], 0, 1, 1).is_err());
+                assert!(frame.present_rgb565(&[], 1, 0, 1).is_err());
+                assert!(frame.present_xrgb1555(&[0; 4], 2, 2, 1).is_err());
+                assert!(frame.present_xrgb8888(&[0; 4], 2, 2, 3).is_err());
+                assert!(frame.present_xrgb8888(&[0], 1, 1, usize::MAX).is_err());
+                assert!(frame.present_rgb565(&[], 1, 4, usize::MAX / 2).is_err());
+            }
+            _ => {
+                assert!(!frame.configure(AvInfo {
+                    sample_rate_hz: f64::NAN,
+                    ..next
+                }));
+                assert!(!frame.configure(AvInfo {
+                    frames_per_second: 0.,
+                    ..next
+                }));
+                assert!(!frame.configure(next));
+                assert!(frame.message("mode unavailable", 10));
+                assert!(!frame.repeat_frame());
+            }
+        }
+        Ok(Step::Continue)
+    }
+}
+
+#[test]
+fn negotiated_modes_persist_across_reset_and_pitched_pixels_preserve_row_gaps() {
+    let mut host = TestHost::<Switching>::load(Content::Bytes(&[0])).unwrap();
+    host.run_frames(1).unwrap();
+    let mode = host.session().av_info();
+    assert_eq!(mode.frames_per_second, 50.);
+    assert_eq!(host.av.changes(), &[OneShot { width: 1 }.av_info(), mode]);
+    assert_eq!(host.video.presentations(), 2);
+    let frame = host.video.last_frame().unwrap();
+    assert_eq!(frame.format, PixelFormat::Rgb565);
+    assert_eq!((frame.width, frame.height, frame.pitch), (2, 2, 6));
+    assert_eq!(
+        frame.data,
+        [1u16, 2, 0xffff, 3, 4].map(u16::to_ne_bytes).as_flattened()
+    );
+    host.reset().unwrap();
+    host.run_frames(1).unwrap();
+    assert_eq!(host.av.changes()[2], mode);
+    assert_eq!(
+        host.video.last_frame().unwrap().format,
+        PixelFormat::Xrgb1555
+    );
+    host.run_frames(1).unwrap();
+    let frame = host.video.last_frame().unwrap();
+    assert_eq!(frame.format, PixelFormat::Xrgb8888);
+    assert_eq!(frame.pitch, 12);
+    assert_eq!(frame.data.len(), 20);
+}
+
+#[test]
+fn unannounced_or_unapplied_mode_changes_are_terminal() {
+    for action in [3, 4] {
+        let mut host = TestHost::<Switching>::load(Content::Bytes(&[action])).unwrap();
+        assert!(host.run_frames(1).is_err());
+        assert!(host.reset().is_err());
+    }
+}
+
+#[test]
+fn invalid_slices_never_reach_the_sink() {
+    let mut host = TestHost::<Switching>::load(Content::Bytes(&[5])).unwrap();
+    host.run_frames(1).unwrap();
+    assert_eq!(host.video.presentations(), 0);
+}
+
+#[test]
+fn rejected_changes_preserve_the_mode_and_optional_services_follow_sink_support() {
+    struct RejectChanges(Vec<AvInfo>);
+    impl retroflux_core::AvSink for RejectChanges {
+        fn configure(&mut self, info: AvInfo) -> bool {
+            self.0.push(info);
+            self.0.len() == 1
+        }
+        fn message(&mut self, text: &str, frames: u32) -> bool {
+            assert_eq!((text, frames), ("mode unavailable", 10));
+            true
+        }
+    }
+    struct NoRepeat;
+    impl retroflux_core::VideoSink for NoRepeat {
+        fn submit_frame(&mut self, _: retroflux_core::VideoFrame<'_>) {
+            unreachable!()
+        }
+        fn repeat_frame(&mut self) -> bool {
+            panic!("repeat not advertised")
+        }
+    }
+    let mut session = NativeSession::<Switching>::load(Content::Bytes(&[6])).unwrap();
+    let initial = session.av_info();
+    let mut av = RejectChanges(vec![]);
+    let mut host = Host {
+        av: &mut av,
+        audio: &mut retroflux_audio::AudioRecorder::default(),
+        video: &mut NoRepeat,
+        input: &mut retroflux_input::ScriptedInput::default(),
+    };
+    session.step(&mut host).unwrap();
+    assert_eq!(session.av_info(), initial);
+    assert_eq!(av.0.len(), 2);
+    assert_eq!(av.0[1].frames_per_second, 50.);
+}

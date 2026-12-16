@@ -61,7 +61,25 @@ to the current host and environment. A callback removes that route while
 borrowing it. Nested or off-thread callbacks get fallback values and signal a
 terminal error without touching the host. Unwinding host panics are caught
 inside the callback boundary, not after returning through C. The loader does
-not support asynchronous callbacks, hardware frames or a variadic log interface.
+not support asynchronous playback callbacks or hardware frames. A small
+[C11 shim](../crates/retroflux-libretro/src/loader/log.c) implements variadic
+logging with a 4,095-byte text limit, without borrowing session state.
+Legacy and extended messages also use stderr, not a timed graphical overlay.
+Output from trusted cores can contain paths, game names or other private text.
+
+`--compatibility-report` enables [per-session counters](../crates/retroflux-libretro/src/loader/report.rs)
+through teardown, even after a rejected load. It records both outcomes for at
+most 256 distinct command IDs, preserving experimental bits and counting excess
+requests. It doesn't issue extra probes, include payloads or infer support
+from false returns. A size appears only if queried. Failures before session
+creation (e.g. a missing library) have no callback report.
+
+When registered, buffer status and frame time run on the owner thread before
+each step. Headless runs use the supplied reference interval; realtime runs
+use it once, then elapsed microseconds. Buffer occupancy is the percentage
+of the device queue's capacity, not the latency target. Below one emulation
+period while draining, flag a likely underrun. Muted and headless runs signal
+an inactive device but still count submitted source samples.
 
 The [environment](../crates/retroflux-libretro/src/loader/environment.rs)
 keeps directory and option strings valid through deinit.
@@ -137,18 +155,19 @@ not real-time playback.
 
 The optional [`SaveRam`](../crates/retroflux-core/src/lib.rs) contract copies
 bytes synchronously. The [libretro adapter](../crates/retroflux-libretro/src/loader/session.rs)
-queries `RETRO_MEMORY_SAVE_RAM` after loading and reacquires the region for
+queries `RETRO_MEMORY_SAVE_RAM` and the independent `RETRO_MEMORY_RTC`
+(via `Rtc`) after loading and reacquires the region for
 each copy. Zero size means unsupported. Reject null nonempty regions, sizes
 above 16 MiB and length changes. A clean shutdown step still permits a final
 read before unload; an operation failure does not. The core must provide
 initialized, exclusively accessible bytes until the next call.
 
 [Runtime storage](../crates/retroflux-runtime/src/save.rs) uses raw, exact-size
-`.srm` files in the save directory. The filename is the lowercase BLAKE3 digest
+`.srm` and `.rtc` files in the save directory. The filename is the lowercase BLAKE3 digest
 of the UTF-8 core name length (u64 little-endian), core name and selected
-content bytes, plus `.srm`. This excludes core version, paths and any ZIP wrapper
-decoded by the frontend. Full-path games require one streaming read at startup.
-The CLI prints the path. A sibling `.srm.lock` file stays on disk; the OS lock
+content bytes, plus the region extension. This excludes core version, paths and any ZIP wrapper
+decoded by the frontend. Full-path games require a streaming read per identity at startup.
+The CLI prints each path. A sibling `.srm.lock` or `.rtc.lock` file stays on disk; the OS lock
 is held only during the run. Use a trusted local directory and don't move or
 edit saves or lock files during play.
 
@@ -160,14 +179,15 @@ For updates, sync a temporary file in the same directory, recheck the old bytes
 for external changes, then atomically replace the destination. A missing save
 leaves initialization to the core. A mismatched length stops startup rather
 than truncating or padding. Raw saves have no checksum: same-size corruption
-cannot be detected. There are no mid-run checkpoints or RTC files
-yet. No-content and zero-step runs skip save RAM. `--no-save-ram` skips
+cannot be detected. Each file is atomic, not the pair. Cores own RTC format
+and clock behavior. There are no mid-run checkpoints. No-content and zero-step
+runs skip both regions. `--no-save-ram` skips
 frontend management, not writes a core makes itself using the save directory.
 
 ## Save states
 
 The [CLI](../apps/retroflux/src/persistence.rs) restores a trusted slot **after**
-save RAM and **before** the first step, window, playback deadline or audio
+save RAM and RTC and **before** the first step, window, playback deadline or audio
 stream. This starts a fresh timeline: no previous upload, samples or drift
 correction survive. The adapter refreshes AV configuration after a successful
 restore. A failed restore ends the run without stepping or saving. These are
@@ -175,9 +195,9 @@ launch and exit operations, not in-play hotkeys. State operations require a
 nonzero frame budget or an unbounded run. Closing a ready window before the
 first step still captures an explicitly requested slot, but not battery RAM.
 
-On exit, copy RAM and then state before unloading. Commit only after successful
+On exit, copy RAM, RTC and then state before unloading. Commit only after successful
 teardown. Unsupported state capture reports an error but doesn't discard an
-already captured battery save. A failed RAM read blocks further core reads,
+already captured battery save. A failed RAM or RTC read blocks further core reads,
 including snapshot capture. Neither capture failure discards valid frontend
 preferences. A failed step or teardown prevents all publication. Cores may embed
 battery data in their state. Loading an older slot can roll back the battery
@@ -301,6 +321,16 @@ A blocked drawable can delay window input and painting, not the worker's
 next deadline or audio production.
 
 ## Physical input and replay
+
+The [adapter](../crates/retroflux-libretro/src/loader/input.rs) copies control
+labels and controller choices synchronously. `--list-controllers` inspects the
+loaded definitions. `--controller PLAYER=ID` sends the full advertised ID
+(including subclass bits) or 0 to disconnect a listed port before restoring
+saves. It doesn't create a physical peripheral. Without selection the core
+keeps its defaults. Controller selection and rebinding are independent.
+A joypad mask reads all 16 buttons from one poll, preserving the high bit
+across the signed ABI. Live sessions advertise joypads and analog axes;
+scripted input can also supply explicit values for other device classes.
 
 `winit` sends physical key codes, press/release events and focus changes to the
 application. It reserves Esc and F11 and ignores auto-repeat and synthetic key

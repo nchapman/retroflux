@@ -1,4 +1,4 @@
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, CString, c_char};
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::path::Path;
@@ -12,11 +12,16 @@ use retroflux_libretro_sys::{Exports, RETRO_API_VERSION, retro_system_info};
 use crate::{CoreError, SystemInfo};
 
 mod callbacks;
+mod diagnostics;
 mod environment;
+mod input;
 mod options;
+mod report;
 mod session;
 
+pub use input::{ControllerType, InputDescriptor};
 pub use options::{CoreOption, CoreOptionCategory};
+pub use report::CompatibilityReport;
 pub use session::{Directories, LibretroSession};
 
 // A library may register process-lifetime hooks even before retro_init.
@@ -25,6 +30,9 @@ static OCCUPIED: AtomicBool = AtomicBool::new(false);
 /// One owner-thread handle. Dropping it does not unload the native library.
 pub struct LibretroCore {
     exports: Exports,
+    path: Option<CString>,
+    realtime: bool,
+    observer: Option<fn(&CompatibilityReport)>,
     _library: ManuallyDrop<Library>,
     _owner_thread: PhantomData<Rc<()>>,
 }
@@ -49,7 +57,7 @@ impl LibretroCore {
     /// during submission, and frontend strings must not be modified or freed.
     /// Serialization must leave initialized bytes on success. State buffers
     /// are valid only for the synchronous call; restore input is read-only.
-    /// Non-null save RAM must be initialized, readable and exclusively writable
+    /// Non-null save RAM and RTC storage must be initialized, readable and exclusively writable
     /// for the reported byte count until the next core call. It must not alias
     /// frontend storage or be accessed asynchronously.
     /// No callbacks may outlive deinitialization. Symbol names and API version
@@ -92,9 +100,24 @@ impl LibretroCore {
 
         Ok(Self {
             exports,
+            path: path.to_str().and_then(|s| CString::new(s).ok()),
+            realtime: false,
+            observer: None,
             _library: library,
             _owner_thread: PhantomData,
         })
+    }
+
+    /// Use elapsed wall time for frame-time callbacks. By default, unpaced
+    /// and single-step hosts deliver the core's reference interval.
+    pub fn set_realtime(&mut self, realtime: bool) {
+        self.realtime = realtime;
+    }
+
+    /// Collect bounded statistics and deliver them once after teardown, even
+    /// if initialization fails. No additional core requests are made.
+    pub fn on_compatibility_report(&mut self, observer: fn(&CompatibilityReport)) {
+        self.observer = Some(observer);
     }
 
     /// Copy static metadata. This does not install callbacks or initialize the core.

@@ -90,7 +90,7 @@ impl Trace<'_> {
             self.expect(&format!("no_game requested=true accepted={no_game}"))?;
         }
         if !self.scenario.pulse() {
-            self.expect(&format!("logging accepted={}", self.reference && active))?;
+            self.expect(&format!("logging accepted={active}"))?;
         }
         self.storage(active)
     }

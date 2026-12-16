@@ -10,14 +10,15 @@ fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-bindgen libretro.h --allowlist-function 'retro_.*' --allowlist-var RETRO_API_VERSION --allowlist-var RETRO_MEMORY_SAVE_RAM \
+bindgen libretro.h --allowlist-function 'retro_.*' --allowlist-var RETRO_API_VERSION \
+    --allowlist-var 'RETRO_MEMORY_(SAVE_RAM|RTC)' --allowlist-var 'RETRO_REGION_.*' \
+    --allowlist-var 'RETRO_DEVICE_(NONE|MASK|ID_JOYPAD_MASK|JOYPAD|MOUSE|KEYBOARD|LIGHTGUN|ANALOG|POINTER)' \
+    --allowlist-var 'RETRO_ENVIRONMENT_.*' --allowlist-var 'RETRO_SERIALIZATION_QUIRK_.*' \
     --allowlist-type 'retro_core_option(s_intl|s_v2_intl|_display)' --allowlist-var RETRO_NUM_CORE_OPTION_VALUES_MAX \
-    --allowlist-var 'RETRO_ENVIRONMENT_(GET_CORE_OPTIONS_VERSION|SET_CORE_OPTIONS(_INTL|_V2|_V2_INTL|_DISPLAY)?|SET_VARIABLE)' \
-    --allowlist-type 'retro_(variable|pixel_format)' --no-prepend-enum-name \
-    --allowlist-var 'RETRO_ENVIRONMENT_(GET_CAN_DUPE|SHUTDOWN|SET_PERFORMANCE_LEVEL|GET_SYSTEM_DIRECTORY|SET_PIXEL_FORMAT|GET_VARIABLE|SET_VARIABLES|GET_VARIABLE_UPDATE|SET_SUPPORT_NO_GAME|GET_SAVE_DIRECTORY|SET_SYSTEM_AV_INFO|SET_GEOMETRY)' \
-    --allowlist-var 'RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS(_2)?' --allowlist-var 'RETRO_SERIALIZATION_QUIRK_.*' \
-    --allowlist-var 'RETRO_DEVICE_(JOYPAD|MOUSE|KEYBOARD|LIGHTGUN|ANALOG|POINTER)' \
-    --no-layout-tests --no-doc-comments --rust-target 1.85 --rust-edition 2024 \
+    --allowlist-type 'retro_(variable|pixel_format|av_enable_flags|language|message|message_ext|log_callback|log_level)' \
+    --allowlist-type 'retro_(frame_time_callback|input_descriptor|controller_description|controller_info)' \
+    --allowlist-type 'retro_(audio_buffer_status_callback|game_info_ext|system_content_info_override)' \
+    --no-prepend-enum-name --no-layout-tests --no-doc-comments --rust-target 1.85 --rust-edition 2024 \
     --dynamic-loading Exports --dynamic-link-require-all --output "$tmp/raw.rs"
 
 # Keep bindgen's signatures, not its loader: the adapter owns the handle and errors.
@@ -27,6 +28,34 @@ awk '
     { print }
     END { if (!found) exit 1 }
 ' "$tmp/raw.rs" > "$tmp/bindings.rs"
+
+# Match the full command, including the experimental bit. For equal values,
+# the header lists the deprecated directory alias before its replacement.
+cat >> "$tmp/bindings.rs" <<'EOF'
+
+/// Returns the public constant name without `RETRO_ENVIRONMENT_`.
+pub fn environment_name(cmd: u32) -> Option<&'static str> {
+    match cmd {
+EOF
+awk '
+    /^pub const RETRO_ENVIRONMENT_/ {
+        if ($4 != "u32" || $6 !~ /^[0-9]+;$/) exit 1
+        if (!($6 in names)) values[++count] = $6
+        sub(/:$/, "", $3)
+        names[$6] = $3
+    }
+    END {
+        if (!count) exit 1
+        for (i = 1; i <= count; i++) {
+            name = names[values[i]]
+            short_name = name
+            sub(/^RETRO_ENVIRONMENT_/, "", short_name)
+            printf "        %s => Some(\"%s\"),\n", name, short_name
+        }
+        print "        _ => None,\n    }\n}"
+    }
+' "$tmp/raw.rs" >> "$tmp/bindings.rs"
+rustfmt --edition 2024 "$tmp/bindings.rs"
 
 case "${1:-}" in
     generate) cp "$tmp/bindings.rs" src/bindings.rs ;;

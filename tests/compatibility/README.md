@@ -32,7 +32,7 @@ the comparison report are for review, not a raw trace equality test.
 - Diagnostic: require active options `first|second`, value `first`, no update,
   and distinct, stable system/save responses at registration, init and deinit.
   Paths are interned locally in encounter order. Compare roles and equality,
-  never absolute prefixes. Active logging is available only on the reference.
+  never absolute prefixes. Require active logging on both frontends.
 - The reference makes two extra environment calls before active setup and two
   before playback. In the diagnostic it makes another pair **inside** the AV
   change. Validate the probe responses separately: no options, logging or
@@ -51,7 +51,8 @@ the comparison report are for review, not a raw trace equality test.
 
 ## Reviewed run
 
-All six pairs passed on macOS 27.0.1 (26A434), ARM64, Rust 1.99.0 debug,
+This capture predates Retroflux logging support. All six pairs passed on
+macOS 27.0.1 (26A434), ARM64, Rust 1.99.0 debug,
 Retroflux 0.1.0 and RetroArch 1.22.2 (69a4f0ea), using [this config](retroarch.cfg).
 Two consecutive captures produced the same event hashes. Successful runs saw
 5 AV/input registrations in Retroflux vs 17 in the reference; neither side

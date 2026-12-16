@@ -14,8 +14,8 @@
 //! or a readable, NUL-terminated string valid until the next environment call.
 //! State buffers need only byte alignment. Supply one disjoint allocation range
 //! of the declared length, exclusively writable for serialize or initialized and
-//! immutable for unserialize. Neither may alias core storage (including save RAM).
-//! Access the returned save RAM only between calls on the owner thread, within
+//! immutable for unserialize. Neither may alias core storage (including save RAM and RTC).
+//! Access returned save RAM and RTC only between calls on the owner thread, within
 //! the reported size and before unload or deinit. Only load trusted native code.
 
 #[allow(unsafe_code)]
@@ -91,7 +91,7 @@ macro_rules! export_core {
                 retro_set_controller_port_device(port: u32, device: u32) -> () {
                     CORE.controller(port, device)
                 }
-                retro_get_region() -> u32 { 0 } // RETRO_REGION_NTSC
+                retro_get_region() -> u32 { CORE.region() }
                 retro_serialize_size() -> usize { CORE.serialize_size() }
                 retro_serialize(data: *mut c_void, len: usize) -> bool {
                     // SAFETY: caller supplies disjoint writable storage or null.

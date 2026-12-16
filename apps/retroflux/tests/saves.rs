@@ -114,7 +114,8 @@ fn save_follows_selected_bytes_through_zip_and_full_path_extraction() {
 fn unsupported_state_capture_does_not_lose_completed_battery_save() {
     let game = Game::new();
     let path = game.seed(HEADLESS);
-    game.run("save-normal", 1, &["--headless", "--save-state", "0"], 1);
+    game.run("save-rtc", 1, &["--headless", "--save-state", "0"], 1);
+    assert_eq!(fs::read(path.with_extension("rtc")).unwrap(), [43, 255]);
     assert_eq!(fs::read(path).unwrap(), [3, 13, 23, 2]);
 }
 
@@ -122,12 +123,16 @@ fn unsupported_state_capture_does_not_lose_completed_battery_save() {
 fn failed_ram_capture_keeps_the_old_battery_but_publishes_valid_preferences() {
     let game = Game::new();
     let path = game.seed(HEADLESS);
-    game.run(
+    let rtc = path.with_extension("rtc");
+    fs::write(&rtc, [11, 22]).unwrap();
+    let events = game.run(
         "save-resize",
         1,
         &["--headless", "--set-option", "diagnostic_mode=second"],
         1,
     );
+    assert!(events.contains("rtc=[11, 22]"), "{events}");
+    assert_eq!(fs::read(rtc).unwrap(), [11, 22]);
     assert_eq!(fs::read(path).unwrap(), [2, 12, 22, 1]);
     let events = game.run("save-resize", 1, OPT_OUT, 0);
     assert!(events.contains("step mode=second"), "{events}");
@@ -204,4 +209,52 @@ fn wrong_lengths_are_rejected_but_opt_out_ignores_the_bad_file() {
         assert!(events.contains("initial=[0, 10, 20, 255]"), "{events}");
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
+}
+
+#[test]
+fn rtc_round_trips_independently_with_or_without_ram() {
+    let game = Game::new();
+    let events = game.run("save-rtc-only", 2, HEADLESS, 0);
+    assert!(events.contains("rtc=[42, 254]"), "{events}");
+    assert!(game.files().is_empty());
+    let events = game.run("save-rtc-shutdown", 10, HEADLESS, 0);
+    assert!(events.contains("rtc=[44, 0]"), "{events}");
+    assert!(events.contains("initial=[0, 10, 20, 255]"), "{events}");
+    let [ram]: [_; 1] = game.files().try_into().unwrap();
+    let rtc = ram.with_extension("rtc");
+    assert_eq!(fs::read(&ram).unwrap(), [1, 11, 21, 0]);
+    assert_eq!(fs::read(&rtc).unwrap(), [45, 1]);
+    let events = game.run("save-rtc", 1, HEADLESS, 0);
+    assert!(events.contains("rtc=[45, 1]"), "{events}");
+    assert!(events.contains("initial=[1, 11, 21, 0]"), "{events}");
+    assert_eq!(fs::read(rtc).unwrap(), [46, 2]);
+}
+
+#[test]
+fn invalid_rtc_blocks_play_but_opt_out_and_zero_steps_skip_the_region() {
+    let game = Game::new();
+    let rtc = game.seed(HEADLESS).with_extension("rtc");
+    assert!(!rtc.exists());
+    let events = game.run("save-rtc-null", 1, HEADLESS, 1);
+    assert!(!events.lines().any(|e| e == "run"), "{events}");
+    fs::write(&rtc, [9]).unwrap();
+    let events = game.run("save-rtc", 1, HEADLESS, 1);
+    assert!(!events.lines().any(|e| e == "run"), "{events}");
+    let events = game.run("save-rtc", 1, OPT_OUT, 0);
+    assert!(!events.contains("rtc-size"), "{events}");
+    let events = game.run("save-rtc", 0, HEADLESS, 0);
+    assert!(!events.contains("rtc-size"), "{events}");
+    assert_eq!(fs::read(rtc).unwrap(), [9]);
+}
+
+#[test]
+fn failed_rtc_capture_preserves_old_clock_and_publishes_completed_ram() {
+    let game = Game::new();
+    let ram = game.seed(HEADLESS);
+    let rtc = ram.with_extension("rtc");
+    fs::write(&rtc, [7, 8]).unwrap();
+    let events = game.run("save-rtc-resize", 1, HEADLESS, 1);
+    assert!(events.contains("rtc=[7, 8]"), "{events}");
+    assert_eq!(fs::read(rtc).unwrap(), [7, 8]);
+    assert_eq!(fs::read(ram).unwrap(), [3, 13, 23, 2]);
 }

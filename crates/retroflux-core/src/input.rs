@@ -17,7 +17,96 @@ pub struct Control {
     pub id: u32,
 }
 
+/// Virtual joypad buttons, ordered by the control IDs used by the core contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Button {
+    B,
+    Y,
+    Select,
+    Start,
+    Up,
+    Down,
+    Left,
+    Right,
+    A,
+    X,
+    L,
+    R,
+    L2,
+    R2,
+    L3,
+    R3,
+}
+
+impl Button {
+    pub const ALL: [Self; 16] = [
+        Self::B,
+        Self::Y,
+        Self::Select,
+        Self::Start,
+        Self::Up,
+        Self::Down,
+        Self::Left,
+        Self::Right,
+        Self::A,
+        Self::X,
+        Self::L,
+        Self::R,
+        Self::L2,
+        Self::R2,
+        Self::L3,
+        Self::R3,
+    ];
+}
+impl Button {
+    pub const fn control(self) -> Control {
+        Control {
+            device: Device::Joypad,
+            index: 0,
+            id: self as u32,
+        }
+    }
+}
+
+/// All digital controls from one port at a single poll.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Joypad(pub u16);
+
+impl Joypad {
+    pub fn pressed(self, button: Button) -> bool {
+        self.0 & (1 << button as usize) != 0
+    }
+
+    /// Fallback for sources without a native bitmask operation.
+    pub fn read(input: &(impl InputSource + ?Sized), port: u32) -> Self {
+        let mut bits = 0;
+        for button in Button::ALL {
+            if input.state(port, button.control()) != 0 {
+                bits |= 1 << button as usize;
+            }
+        }
+        Self(bits)
+    }
+}
+
 pub trait InputSource {
+    /// Read without advancing the current input snapshot.
+    fn joypad(&self, port: u32) -> Joypad {
+        Joypad::read(self, port)
+    }
+
+    /// Device classes this source can supply, independent of current button state.
+    /// By default no support is advertised; individual queries still work.
+    fn supported_devices(&self) -> &[Device] {
+        &[]
+    }
+
+    /// Exclusive upper bound on active ports, or `None` if unknown.
+    fn max_users(&self) -> Option<u32> {
+        None
+    }
+
     fn poll(&mut self);
     fn state(&self, port: u32, control: Control) -> i16;
 }

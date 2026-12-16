@@ -63,3 +63,24 @@ fn rejects_symlink_even_when_target_length_matches() {
     assert!(open().is_err());
     assert_eq!(fs::read(target).unwrap(), b"data");
 }
+
+#[test]
+fn rtc_shares_ram_identity_but_not_its_lock_or_payload() {
+    let dir = tempfile::tempdir().unwrap();
+    let ram = SaveFile::open(dir.path(), "core", &b"rom"[..], 4).unwrap();
+    let open = |size| SaveFile::open_rtc(dir.path(), "core", &b"rom"[..], size);
+    assert!(open(0).is_err());
+    assert!(open(16 * 1024 * 1024 + 1).is_err());
+    let rtc = open(2).unwrap();
+    assert_eq!(rtc.path(), ram.path().with_extension("rtc"));
+    assert!(open(2).is_err());
+    PendingSave {
+        file: rtc,
+        bytes: vec![12, 34],
+    }
+    .commit()
+    .unwrap();
+    assert!(!ram.path().exists());
+    assert!(open(3).is_err());
+    assert_eq!(open(2).unwrap().original.unwrap(), [12, 34]);
+}

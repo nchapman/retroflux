@@ -1,0 +1,39 @@
+#include "libretro.h"
+#include <stdarg.h>
+#include <stdio.h>
+
+enum { MAX_TEXT = 4095 };
+
+void retroflux_message(enum retro_log_level level, const char *text)
+{
+    const char *label;
+    switch (level) {
+    case RETRO_LOG_DEBUG: label = "DEBUG"; break;
+    case RETRO_LOG_INFO:  label = "INFO"; break;
+    case RETRO_LOG_WARN:  label = "WARN"; break;
+    case RETRO_LOG_ERROR: label = "ERROR"; break;
+    default:              label = "UNKNOWN"; break;
+    }
+
+    int len = 0;
+    while (len < MAX_TEXT && text[len])
+        ++len;
+    while (len && (text[len - 1] == '\n' || text[len - 1] == '\r'))
+        --len;
+    if (len)
+        fprintf(stderr, "[core %s] %.*s\n", label, len, text);
+}
+
+/* Stable Rust can call but cannot define a variadic C callback. */
+void RETRO_CALLCONV retroflux_log(enum retro_log_level level, const char *fmt, ...)
+{
+    if (!fmt)
+        return;
+    char text[MAX_TEXT + 1];
+    va_list args;
+    va_start(args, fmt);
+    int result = vsnprintf(text, sizeof text, fmt, args);
+    va_end(args);
+    if (result >= 0)
+        retroflux_message(level, text);
+}

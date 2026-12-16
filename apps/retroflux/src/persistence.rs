@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{Arg, ArgMatches, Command, value_parser};
-use retroflux_core::{Host, SaveRam, SaveState};
+use retroflux_core::{Host, Rtc, SaveRam, SaveState};
 use retroflux_libretro::LibretroSession;
 use retroflux_runtime::{PendingSave, SaveFile, StateSlots};
 
@@ -19,7 +19,7 @@ pub(super) fn arguments(run: Command) -> Command {
     };
     run.arg(slot(
         "load-state",
-        "Restore a trusted state (0–9) before the first step, after save RAM",
+        "Restore a trusted state (0–9) before the first step, after save RAM and RTC",
     ))
     .arg(slot(
         "save-state",
@@ -29,6 +29,7 @@ pub(super) fn arguments(run: Command) -> Command {
 
 pub(super) struct Persistence {
     pub(super) ram: Option<SaveFile>,
+    pub(super) rtc: Option<SaveFile>,
     pub(super) target: Option<(StateSlots, u8)>,
 }
 
@@ -41,11 +42,10 @@ impl Persistence {
         args: &ArgMatches,
     ) -> AppResult<Self> {
         let directory = args.get_one::<PathBuf>("save-dir").unwrap();
-        let ram = if !args.get_flag("no-save-ram")
+        let battery = !args.get_flag("no-save-ram")
             && args.contains_id("content")
-            && args.get_one::<usize>("frames") != Some(&0)
-            && let size @ 1.. = session.save_ram_size(host)?
-        {
+            && args.get_one::<usize>("frames") != Some(&0);
+        let ram = if battery && let size @ 1.. = session.save_ram_size(host)? {
             let file = SaveFile::open(
                 directory,
                 session.core_name(),
@@ -55,6 +55,25 @@ impl Persistence {
             .map_err(|e| format!("loading save RAM: {e}"))?;
             file.restore(session, host)?;
             println!("Save RAM: {size} bytes at {}", file.path().display());
+            Some(file)
+        } else {
+            None
+        };
+        let rtc = if battery
+            && let size @ 1.. = session
+                .rtc_size(host)
+                .map_err(|e| format!("checking RTC: {e}"))?
+        {
+            let file = SaveFile::open_rtc(
+                directory,
+                session.core_name(),
+                session.content_reader()?.ok_or("missing loaded content")?,
+                size,
+            )
+            .map_err(|e| format!("loading RTC: {e}"))?;
+            file.restore_rtc(session, host)
+                .map_err(|e| format!("restoring RTC: {e}"))?;
+            println!("RTC: {size} bytes at {}", file.path().display());
             Some(file)
         } else {
             None
@@ -79,10 +98,10 @@ impl Persistence {
         } else {
             None
         };
-        Ok(Self { ram, target })
+        Ok(Self { ram, rtc, target })
     }
 
-    pub(super) fn capture<S: SaveRam + SaveState>(
+    pub(super) fn capture<S: SaveRam + Rtc + SaveState>(
         self,
         session: &mut S,
         host: &mut Host<'_>,
@@ -92,26 +111,31 @@ impl Persistence {
         S::Error: std::fmt::Display,
     {
         let mut pending = Pending::default();
-        if steps != 0
-            && let Some(file) = self.ram
-        {
-            match file.capture(session, host) {
-                Ok(save) => pending.ram = Some(save),
-                Err(err) => {
-                    // A failed core read is terminal. Keep frontend preferences
-                    // eligible for commit, but don't call the core for a snapshot.
-                    pending.capture_error = Some(match self.target {
-                        Some((_, slot)) => {
-                            format!("{err}; skipped state slot {slot} after RAM failure")
-                        }
-                        None => err.to_string(),
-                    });
-                    return pending;
+        if steps != 0 {
+            // A failed core read is terminal. Keep earlier captures and frontend
+            // preferences eligible for commit, but skip all further reads.
+            let capture_battery = || -> Result<(), (&str, S::Error)> {
+                if let Some(file) = self.ram {
+                    pending.ram = Some(file.capture(session, host).map_err(|e| ("RAM", e))?);
                 }
+                if let Some(file) = self.rtc {
+                    pending.rtc = Some(file.capture_rtc(session, host).map_err(|e| ("RTC", e))?);
+                }
+                Ok(())
+            };
+            if let Err((region, err)) = capture_battery() {
+                let mut message = format!("capturing {region}: {err}");
+                if let Some((_, slot)) = self.target {
+                    message.push_str(&format!(
+                        "; skipped state slot {slot} after {region} failure"
+                    ));
+                }
+                pending.capture_error = Some(message);
+                return pending;
             }
         }
         // An explicit snapshot is meaningful even if a window was closed
-        // before the first step. A failed snapshot doesn't invalidate RAM.
+        // before the first step. A failed snapshot doesn't invalidate battery saves.
         if let Some((slots, slot)) = self.target {
             match session.capture_state(host) {
                 Ok(bytes) => pending.state = Some(Snapshot { slots, slot, bytes }),
@@ -126,6 +150,7 @@ impl Persistence {
 pub(super) struct Pending {
     pub(super) options: Option<super::options::PendingOptions>,
     ram: Option<PendingSave>,
+    rtc: Option<PendingSave>,
     state: Option<Snapshot>,
     capture_error: Option<String>,
 }
@@ -141,10 +166,10 @@ impl Pending {
         // Publish independently: e.g. unsupported serialization must not
         // discard the battery save or valid option changes from this run.
         let mut failures: Vec<_> = self.capture_error.into_iter().collect();
-        if let Some(ram) = self.ram
-            && let Err(err) = ram.commit()
-        {
-            failures.push(err.to_string());
+        for save in [self.ram, self.rtc].into_iter().flatten() {
+            if let Err(err) = save.commit() {
+                failures.push(err.to_string());
+            }
         }
         if let Some(Snapshot { slots, slot, bytes }) = self.state {
             match slots.save(slot, &bytes) {

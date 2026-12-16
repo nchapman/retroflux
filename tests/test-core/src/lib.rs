@@ -1,5 +1,6 @@
 //! Synchronous, owner-thread diagnostic fixture. One scenario per process.
 mod abi;
+mod capabilities;
 mod observe;
 mod options;
 
@@ -11,6 +12,9 @@ use std::io::Write;
 use std::ptr;
 
 use abi::*;
+
+// Public libretro.h memory block ID, independent of the frontend bindings.
+const RETRO_MEMORY_RTC: u32 = 1;
 
 #[derive(Default)]
 struct Core {
@@ -36,6 +40,7 @@ thread_local! {
         }
         ram
     };
+    static RTC: [Cell<u8>; 2] = const { [Cell::new(42), Cell::new(254)] };
     static CORE: RefCell<Core> = RefCell::new(Core {
         scenario: scenario(),
         ..Core::default()
@@ -80,6 +85,14 @@ setter!(retro_set_input_poll, POLL, Poll, "poll");
 setter!(retro_set_input_state, INPUT, Input, "input");
 
 impl Core {
+    fn has_rtc(&self) -> bool {
+        self.scenario.starts_with("save-rtc") || self.scenario == "save-resize"
+    }
+
+    fn has_ram(&self) -> bool {
+        self.scenario.starts_with("save-") && self.scenario != "save-rtc-only"
+    }
+
     fn request<T>(&self, command: u32, data: &mut T) -> bool {
         self.environment.unwrap()(command, ptr::from_mut(data).cast())
     }
@@ -153,10 +166,12 @@ extern "C" fn retro_set_environment(callback: Environment) {
             assert!(core.request(SET_SUPPORT_NO_GAME, &mut true));
         }
         assert!(!core.request(0x7fff, &mut 0u32));
-        let mut log: Option<unsafe extern "C" fn(u32, *const c_char, ...)> = None;
+        let mut log = LogCallback { log: None };
         if !core.request(GET_LOG_INTERFACE, &mut log) {
             eprintln!("diagnostic: logging to stderr");
             trace("stderr");
+        } else if core.scenario == "capabilities" {
+            capabilities::log_probe(log);
         }
         core.system = core.directory(GET_SYSTEM_DIRECTORY);
         core.save = core.directory(GET_SAVE_DIRECTORY);
@@ -221,6 +236,7 @@ extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
         }
         assert!(core.request(SET_PERFORMANCE_LEVEL, &mut 2u32));
         match core.scenario.as_str() {
+            "capabilities" => core.register_capabilities(),
             "path" | "memory" | "save-path" => {
                 assert!(!game.is_null());
                 // SAFETY: Non-null game information is valid for this call.
@@ -294,28 +310,35 @@ extern "C" fn retro_get_system_av_info(out: *mut AvInfo) {
 
 #[unsafe(no_mangle)]
 extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
-    with_core(|core| {
-        if id != RETRO_MEMORY_SAVE_RAM
-            || !core.scenario.starts_with("save-")
-            || core.scenario == "save-null"
-        {
-            return ptr::null_mut();
+    // Cell permits frontend writes between calls without borrowing Core.
+    with_core(|core| match id {
+        RETRO_MEMORY_SAVE_RAM if core.has_ram() && core.scenario != "save-null" => {
+            SAVE_RAM.with(|ram| ram.as_ptr().cast_mut().cast())
         }
-        // Cell permits frontend writes between calls without borrowing Core.
-        SAVE_RAM.with(|ram| ram.as_ptr().cast_mut().cast())
+        RETRO_MEMORY_RTC if core.has_rtc() && core.scenario != "save-rtc-null" => {
+            RTC.with(|rtc| rtc.as_ptr().cast_mut().cast())
+        }
+        _ => ptr::null_mut(),
     })
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn retro_get_memory_size(id: u32) -> usize {
-    with_core(|core| {
-        if id != RETRO_MEMORY_SAVE_RAM || !core.scenario.starts_with("save-") {
-            return 0;
+    with_core(|core| match id {
+        RETRO_MEMORY_SAVE_RAM if core.has_ram() => {
+            if core.scenario == "save-resize" && core.frame > 0 {
+                return 3;
+            }
+            SAVE_RAM.with(Vec::len)
         }
-        if core.scenario == "save-resize" && core.frame > 0 {
-            return 3;
+        RETRO_MEMORY_RTC if core.has_rtc() => {
+            trace("rtc-size");
+            if core.scenario == "save-rtc-resize" && core.frame > 0 {
+                return 1;
+            }
+            RTC.with(|rtc| rtc.len())
         }
-        SAVE_RAM.with(Vec::len)
+        _ => 0,
     })
 }
 
@@ -359,9 +382,22 @@ extern "C" fn retro_run() {
         POLL.get().unwrap()();
         let axis = INPUT.get().unwrap()(1, 5, 1, 0); // right analog X
         let button = INPUT.get().unwrap()(0, 1, 0, 8); // joypad A
+        if core.scenario == "capabilities" {
+            core.check_capabilities(button);
+        }
         let video = VIDEO.get().unwrap();
         let pixels = [1u16, 2, 99, 3, 4, 99];
         if core.scenario.starts_with("save-") {
+            if core.has_rtc() {
+                RTC.with(|rtc| {
+                    if core.frame == 0 {
+                        trace(&format!("rtc={:?}", rtc.each_ref().map(Cell::get)));
+                    }
+                    for byte in rtc {
+                        byte.set(byte.get().wrapping_add(1));
+                    }
+                });
+            }
             SAVE_RAM.with(|ram| {
                 if core.frame == 0 {
                     let initial = std::array::from_fn::<_, 4, _>(|i| ram[i].get());
@@ -374,7 +410,10 @@ extern "C" fn retro_run() {
             core.frame += 1;
             let bad_step = core.scenario == "save-bad-step" && core.frame == 2;
             video(pixels.as_ptr().cast(), 2, 2, if bad_step { 2 } else { 6 });
-            if core.scenario == "save-shutdown" {
+            if matches!(
+                core.scenario.as_str(),
+                "save-shutdown" | "save-rtc-shutdown"
+            ) {
                 core.shutdown();
             }
             return;

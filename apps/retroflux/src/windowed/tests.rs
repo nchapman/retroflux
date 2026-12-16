@@ -24,6 +24,7 @@ fn capture(dir: &Path, steps: usize) -> (Report, std::path::PathBuf) {
     let path = ram.path().to_owned();
     let saves = Persistence {
         ram: Some(ram),
+        rtc: None,
         target: Some((slots(dir), 0)),
     };
     for _ in 0..steps {

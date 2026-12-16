@@ -72,7 +72,7 @@ environment
 scenario version=1 name=observe-reject
 define key=diagnostic_mode choices=first|second accepted=true
 no_game requested=true accepted=true
-logging accepted=false
+logging accepted=true
 {STORAGE}init
 {STORAGE}load
 performance level=2 accepted=true

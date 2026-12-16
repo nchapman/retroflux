@@ -191,6 +191,16 @@ struct Samples<'a> {
 }
 
 impl AudioSink for Samples<'_> {
+    fn buffer(&self) -> Option<retroflux_core::AudioBuffer> {
+        let stats = self.output.stats();
+        Some(retroflux_core::AudioBuffer {
+            queued: stats.queued,
+            capacity: stats.capacity,
+            rate_hz: stats.rate,
+            running: stats.running,
+        })
+    }
+
     fn write_samples(&mut self, samples: &[StereoSample]) -> usize {
         if self.error.is_none() {
             self.error = self.output.write(self.rate.get(), samples).err();
