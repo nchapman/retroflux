@@ -58,6 +58,9 @@ failure can point to a way to improve on upstream **after parity**. Where
 independent evidence is scarce, the oracle may be our only correctness
 reference. Preserve its behavior rather than guessing at a fix.
 
+See [From gameplay to an emulator acceptance suite](port-verification.md)
+for a proposed workflow and definition of done for new ports.
+
 ## Decide what fidelity is worth
 
 Protect game behavior, save integrity and timing that games rely on. Preserve

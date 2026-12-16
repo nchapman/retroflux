@@ -206,6 +206,10 @@ Record a [reproducible parity baseline](docs/diff.md#establish-port-parity) befo
 deliberately changing behavior. The RetroArch checks below concern frontend
 compatibility, not the correctness of an emulated machine.
 
+The [port verification proposal](docs/port-verification.md) describes how to
+prepare a gameplay-based acceptance suite before implementation, starting
+with a scripted Pulse run and a Game Boy playtester pilot.
+
 ### Phase 2: Native versus exported Pulse
 
 Run the same bounded input script through native Pulse and through its exported `cdylib` loaded by Retroflux. Compare AV configuration, per-frame pixels and ordered stereo samples. Include direction changes, reset and a nonzero starting column. Run these checks headlessly without RetroArch.
