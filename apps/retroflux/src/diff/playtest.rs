@@ -10,7 +10,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 
 use super::peer::{Peer, Summary};
 use super::{AppResult, Frame, Replay, controls, movie::Recording};
-use player::{Choice, Decision, Player, Screen};
+use player::{Choice, Decision, Filmstrip, Player, Screen};
 
 pub(super) fn command(core: Arg, content: Arg) -> Command {
     Command::new("playtest")
@@ -190,8 +190,7 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
     };
     let mut movie = Recording::create(path, route.start.content.unwrap())?;
     let mut seen = HashSet::new();
-    let mut screen = player.screen(&mut live)?;
-    let mut previous = None;
+    let mut filmstrip = Filmstrip::new(player.screen(&mut live)?);
     let mut counts = vec![0; actions.len()];
     for decision in 1..=decisions {
         let mut choices = Vec::new();
@@ -202,9 +201,8 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
         let mut turn = Decision {
             decision,
             frame: route.steps.len(),
-            previous,
             hold,
-            screen,
+            filmstrip: &filmstrip,
             choices,
         };
         let selected = player.choose(&turn, &counts, route.deadline)?;
@@ -219,8 +217,6 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
             route.steps.push((input, actual));
         }
         counts[selected] += 1;
-        previous = Some(buttons);
-        screen = outcome.screen;
         eprintln!(
             "Decision {decision}: {buttons} × {} → frame {}",
             outcome.steps.len(),
@@ -229,6 +225,9 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
         if outcome.shutdown {
             eprintln!("Core requested shutdown");
             break;
+        }
+        if matches!(player, Player::Model { .. }) {
+            filmstrip.advance(buttons, outcome.steps.len(), outcome.screen);
         }
     }
     live.close()?;

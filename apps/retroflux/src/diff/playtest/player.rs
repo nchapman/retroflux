@@ -182,12 +182,35 @@ impl<'a> Choice<'a> {
     }
 }
 
+// Keep decision boundaries, not a sample of wall-clock time. Model latency
+// and the number of speculative branches must not change the history.
+pub(super) struct Filmstrip<'a> {
+    past: Vec<(Screen, &'a str, usize)>,
+    current: Screen,
+}
+
+impl<'a> Filmstrip<'a> {
+    pub fn new(current: Screen) -> Self {
+        Self {
+            past: Vec::new(),
+            current,
+        }
+    }
+
+    pub fn advance(&mut self, buttons: &'a str, steps: usize, next: Screen) {
+        if self.past.len() == 3 {
+            self.past.remove(0);
+        }
+        let before = std::mem::replace(&mut self.current, next);
+        self.past.push((before, buttons, steps));
+    }
+}
+
 pub(super) struct Decision<'a> {
     pub decision: u32,
     pub frame: usize,
     pub hold: u32,
-    pub previous: Option<&'a str>,
-    pub screen: Screen,
+    pub filmstrip: &'a Filmstrip<'a>,
     pub choices: Vec<Choice<'a>>,
 }
 
@@ -205,14 +228,26 @@ impl Decision<'_> {
             }
             None => "no image".to_owned(),
         };
-        let mut state = format!(
-            "Game turn {} at frame {}. Last input: {}. Current screen: {}. Simulated outcomes after holding each input for up to {} steps:",
-            self.decision,
-            self.frame,
-            self.previous.unwrap_or("none"),
-            label(&self.screen),
+        let mut state = format!("Game turn {} at frame {}.", self.decision, self.frame);
+        if !self.filmstrip.past.is_empty() {
+            state.push_str("\nPlayed (oldest first): ");
+            for (before, buttons, steps) in &self.filmstrip.past {
+                state.push_str(&format!(
+                    "{} --{buttons} ({steps} steps)--> ",
+                    label(before)
+                ));
+            }
+        }
+        let current = label(&self.filmstrip.current);
+        if !self.filmstrip.past.is_empty() {
+            state.push_str(&current);
+        }
+        state.push_str(&format!(
+            "\nCurrent screen: {current}. Simulated outcomes from here after up to {} steps:",
             self.hold
-        );
+        ));
+        // Refer to images, not fixed option letters, in the shared state:
+        // the scorer evaluates more than one option order.
         let options = self
             .choices
             .iter()
@@ -220,15 +255,17 @@ impl Decision<'_> {
             .map(|(i, c)| {
                 let image = label(&c.screen);
                 state.push_str(&format!(
-                    "\n{} = {image} ({} for {} steps; {} unseen pictures, {} changes{})",
-                    key(i),
+                    "\n{image} ({} for {} steps; {} unseen pictures, {} changes{})",
                     c.buttons,
                     c.steps.len(),
                     c.new_images,
                     c.changes,
                     if c.shutdown { "; ends play" } else { "" }
                 ));
-                json!({"key": key(i), "description": format!("{image} ({})", c.buttons)})
+                json!({
+                    "key": key(i),
+                    "description": format!("{}: the outcome shown in {image}", c.buttons)
+                })
             })
             .collect::<Vec<_>>();
         json!({

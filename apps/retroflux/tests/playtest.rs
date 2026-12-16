@@ -209,6 +209,49 @@ fn decisions_see_simulated_outcomes_but_only_chosen_chords_reach_the_next_turn()
 }
 
 #[test]
+fn filmstrip_pairs_only_the_last_three_played_inputs_with_their_screens() {
+    let dir = support::TestDir::new("filmstrip");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args(["--choice", "b", "--hold", "2", "--decisions", "6"]);
+    let mut turns = Vec::new();
+    let out = model(cmd, &[B, A, B, B, A, A], |request| turns.push(request));
+    assert!(out.status.success(), "{out:?}");
+
+    // Pulse has no frame at power-on. History must not shift preview labels
+    // for missing images or include the unchosen alternative.
+    let chosen = |turn: usize, choice: usize| {
+        let images = turns[turn]["images"].as_array().unwrap();
+        &images[images.len() - 2 + choice]
+    };
+    assert_eq!(turns[2]["images"].as_array().unwrap().len(), 4);
+    assert_eq!(turns[2]["images"][0], *chosen(0, 1));
+    assert_eq!(turns[2]["images"][1], *chosen(1, 0));
+
+    let last = &turns[5];
+    let images = last["images"].as_array().unwrap();
+    assert_eq!(images.len(), 6);
+    for (i, choice) in [0, 1, 1, 0].into_iter().enumerate() {
+        assert!(&images[i] == chosen(i + 1, choice), "wrong image at {i}");
+    }
+    let state = last["state"].as_str().unwrap();
+    assert!(
+        state.contains(
+            "image 1 --b (2 steps)--> image 2 --b (2 steps)--> image 3 --idle (2 steps)--> image 4"
+        ),
+        "{state}"
+    );
+    assert!(state.contains("Current screen: image 4"));
+    for (option, label) in last["decisions"][0]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(["image 5", "image 6"])
+    {
+        assert!(option["description"].as_str().unwrap().contains(label));
+    }
+}
+
+#[test]
 fn previews_retain_the_visible_screen_across_steps_without_video() {
     let dir = support::TestDir::new("skip-video");
     let core = support::build_core("retroflux-test-core");

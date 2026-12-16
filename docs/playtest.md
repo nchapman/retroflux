@@ -40,11 +40,25 @@ not authenticate the server or encrypt traffic itself.
 "$rf" diff --reference "$pulse" --candidate "$pulse" --replay-input target/red.rfm
 ```
 
-Only `--player model` sends observations. Each turn sends one JSON POST:
-`state` describes the turn, previous input and simulated outcomes; `images`
-contains PNG data URLs for the current screen and the end of each preview
-when available. A skipped video callback leaves the previous picture visible.
-The text numbers the images starting at 1. The single
+Only `--player model` sends observations. Each turn sends one JSON POST.
+The `images` array starts with a filmstrip of the last three played inputs
+(up to four screens, oldest first), then one preview per choice. The `state`
+text links each pair of screens with the buttons held and the number of
+steps executed. For example:
+
+```text
+Played (oldest first): image 1 --right (6 steps)--> image 2 --a (6 steps)--> image 3
+Current screen: image 3. Simulated outcomes from here after up to 6 steps:
+```
+
+Screens are PNG data URLs numbered from 1. Missing screens are marked
+`no image` and take no slot. A skipped video callback leaves the previous
+picture visible. Only selected, verified outcomes enter the filmstrip.
+It needs no game-specific memory map. At 60 steps per second, `--hold 6`
+spaces the pictures 100 ms apart **in the game**. Wall-clock time between
+decisions depends on preview work and model latency.
+
+The single
 `decisions` entry has ID `move`, type `choice`, the goal in its instructions
 and keys `A` onward in command-line order. Retroflux sends `"order_passes": 2`
 so the scorer evaluates two option orders to reduce position bias. Both passes
