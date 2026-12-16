@@ -16,6 +16,7 @@ pub(super) struct Environment {
     save: CString,
     definitions: HashMap<CString, CString>,
     responses: HashSet<CString>,
+    pub(super) quirks: SerializationQuirks,
     pub(super) no_game: bool,
     pub(super) shutdown: bool,
     pub(super) can_dupe: bool,
@@ -40,6 +41,7 @@ impl Environment {
             save: directory(dirs.save)?,
             definitions: HashMap::new(),
             responses: HashSet::new(),
+            quirks: SerializationQuirks::default(),
             no_game: false,
             shutdown: false,
             can_dupe: false,
@@ -108,6 +110,11 @@ impl Environment {
                     .cast::<*const std::ffi::c_char>()
                     .write(self.save.as_ptr()),
                 RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => self.no_game = data.cast::<bool>().read(),
+                RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS
+                | RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS_2 => {
+                    let flags = data.cast::<u64>();
+                    flags.write(self.quirks.negotiate(flags.read()));
+                }
                 RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL => {} // Advisory only.
                 RETRO_ENVIRONMENT_GET_CAN_DUPE => {
                     self.can_dupe = host.is_some_and(|h| h.video.supports_repeat());
@@ -199,5 +206,109 @@ impl Environment {
         let pointer = value.as_ptr();
         self.responses.insert(value);
         pointer
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SerializationQuirks(u64);
+
+impl SerializationQuirks {
+    // Incomplete states suffice for ordinary saves. The file layer requires
+    // the same platform and endianness even when the core doesn't request it.
+    const SUPPORTED: u64 = (RETRO_SERIALIZATION_QUIRK_INCOMPLETE
+        | RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE
+        | RETRO_SERIALIZATION_QUIRK_CORE_VARIABLE_SIZE
+        | RETRO_SERIALIZATION_QUIRK_FRONT_VARIABLE_SIZE
+        | RETRO_SERIALIZATION_QUIRK_ENDIAN_DEPENDENT
+        | RETRO_SERIALIZATION_QUIRK_PLATFORM_DEPENDENT) as u64;
+
+    fn negotiate(&mut self, flags: u64) -> u64 {
+        // Keep even unacknowledged restrictions for persistence checks, without
+        // preventing ordinary playback. The header specifies one declaration.
+        self.0 |= flags;
+        (flags & Self::SUPPORTED) | u64::from(RETRO_SERIALIZATION_QUIRK_FRONT_VARIABLE_SIZE)
+    }
+
+    pub(super) fn check_persistent(&self) -> Result<(), CoreError> {
+        if self.0 & u64::from(RETRO_SERIALIZATION_QUIRK_SINGLE_SESSION) != 0 {
+            return Err(CoreError::SaveState(
+                "single-session states cannot be persisted",
+            ));
+        }
+        if self.0 & !Self::SUPPORTED != 0 {
+            return Err(CoreError::SaveState("unknown serialization quirks"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn variable_size(&self) -> bool {
+        self.0 & u64::from(RETRO_SERIALIZATION_QUIRK_CORE_VARIABLE_SIZE) != 0
+    }
+
+    pub(super) fn unavailable(&self, reason: &'static str) -> CoreError {
+        if self.0 & u64::from(RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE) != 0 {
+            CoreError::SaveState("serialization failed; core possibly not ready (MUST_INITIALIZE)")
+        } else {
+            CoreError::SaveState(reason)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_commands_negotiate_initialization_without_disabling_persistence() {
+        for cmd in [
+            RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS,
+            RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS_2,
+        ] {
+            let mut env = Environment::new(Directories {
+                system: ".".into(),
+                save: ".".into(),
+            })
+            .unwrap();
+            let mut flags = u64::from(RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE);
+            // SAFETY: Both commands take a live, writable uint64_t.
+            assert!(unsafe { env.command(None, false, cmd, (&raw mut flags).cast()) });
+            assert_ne!(
+                flags & u64::from(RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE),
+                0
+            );
+            env.quirks.check_persistent().unwrap();
+            assert!(
+                env.quirks
+                    .unavailable("unsupported")
+                    .to_string()
+                    .contains("MUST_INITIALIZE")
+            );
+        }
+    }
+
+    #[test]
+    fn variable_size_is_acknowledged_but_only_the_core_can_request_it() {
+        let mut quirks = SerializationQuirks::default();
+        let front = u64::from(RETRO_SERIALIZATION_QUIRK_FRONT_VARIABLE_SIZE);
+        assert_eq!(quirks.negotiate(front), front);
+        assert!(!quirks.variable_size());
+        let flags = u64::from(
+            RETRO_SERIALIZATION_QUIRK_CORE_VARIABLE_SIZE
+                | RETRO_SERIALIZATION_QUIRK_INCOMPLETE
+                | RETRO_SERIALIZATION_QUIRK_ENDIAN_DEPENDENT
+                | RETRO_SERIALIZATION_QUIRK_PLATFORM_DEPENDENT,
+        );
+        assert_eq!(quirks.negotiate(flags), flags | front);
+        assert!(quirks.variable_size());
+        quirks.check_persistent().unwrap();
+    }
+
+    #[test]
+    fn unsupported_restrictions_are_cleared_but_still_block_persistence() {
+        for bit in [u64::from(RETRO_SERIALIZATION_QUIRK_SINGLE_SESSION), 1 << 63] {
+            let mut quirks = SerializationQuirks::default();
+            assert_eq!(quirks.negotiate(bit) & bit, 0);
+            assert!(quirks.check_persistent().is_err());
+        }
     }
 }

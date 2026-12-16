@@ -24,6 +24,10 @@ pub const GET_LOG_INTERFACE: u32 = 27;
 pub const GET_SAVE_DIRECTORY: u32 = 31;
 pub const SET_SYSTEM_AV_INFO: u32 = 32;
 pub const SET_GEOMETRY: u32 = 37;
+pub const SET_SERIALIZATION_QUIRKS: u32 = 44;
+pub const CORE_VARIABLE_SIZE: u64 = 1 << 2;
+pub const FRONT_VARIABLE_SIZE: u64 = 1 << 3;
+pub const SINGLE_SESSION: u64 = 1 << 4;
 
 #[repr(C)]
 pub struct SystemInfo {

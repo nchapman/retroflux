@@ -134,9 +134,40 @@ For updates, sync a temporary file in the same directory, recheck the old bytes
 for external changes, then atomically replace the destination. A missing save
 leaves initialization to the core. A mismatched length stops startup rather
 than truncating or padding. Raw saves have no checksum: same-size corruption
-cannot be detected. There are no mid-run checkpoints, RTC files or save states
-yet. No-content and zero-step runs skip persistence. `--no-save-ram` skips
+cannot be detected. There are no mid-run checkpoints or RTC files
+yet. No-content and zero-step runs skip save RAM. `--no-save-ram` skips
 frontend management, not writes a core makes itself using the save directory.
+
+## Save states
+
+The [CLI](../apps/retroflux/src/persistence.rs) restores a trusted slot **after**
+save RAM and **before** the first step, window, playback deadline or audio
+stream. This starts a fresh timeline: no previous upload, samples or drift
+correction survive. The adapter refreshes AV configuration after a successful
+restore. A failed restore ends the run without stepping or saving. These are
+launch and exit operations, not in-play hotkeys. State operations require a
+nonzero frame budget or an unbounded run.
+
+On exit, copy RAM and then state before unloading. Commit only after successful
+teardown. The two files are independent: unsupported state capture still reports
+an error but doesn't discard an already captured battery save. Cores may embed
+battery data in their state. Loading an older slot can roll back the battery
+save; use `--no-save-ram` to keep the two timelines separate.
+
+[StateSlots](../crates/retroflux-runtime/src/state.rs) names slots by core name,
+content presence and selected bytes, including a distinct no-content identity.
+Each `.stateN` has a versioned header and a BLAKE3 checksum over the header
+fields and payload. Reject mismatched core name or version, content, OS,
+architecture, endianness or pointer width. Neither a checksum nor matching
+metadata guarantees safety or that different builds with the same version are
+compatible. Only use trusted cores and files.
+
+The [adapter](../crates/retroflux-libretro/src/loader/session.rs) queries size
+for each operation and accepts 1 byte through 64 MiB. It supports ordinary
+incomplete states and negotiated variable lengths, but rejects single-session
+or unknown restrictions for disk persistence. Cores needing initialization
+can decline an early restore; the host doesn't run hidden warm-up steps.
+States are not a promise of deterministic replay.
 
 ## Windowed playback
 

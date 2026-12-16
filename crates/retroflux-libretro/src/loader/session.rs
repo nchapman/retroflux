@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use retroflux_core::{Host, SaveRam, Session, Step};
+use retroflux_core::{Host, MAX_STATE_BYTES, SaveRam, SaveState, Session, Step};
 use retroflux_libretro_sys::RETRO_MEMORY_SAVE_RAM;
 use retroflux_libretro_sys::{retro_game_geometry, retro_system_av_info, retro_system_timing};
 
@@ -29,6 +29,7 @@ pub struct LibretroSession {
     loaded: bool,
     state: State,
     core_name: String,
+    core_version: String,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -55,6 +56,7 @@ impl LibretroCore {
             loaded: false,
             state: State::Active,
             core_name: String::new(),
+            core_version: String::new(),
         };
         if let Err(error) = session.initialize(host, content) {
             // Preserve the original failure even if cleanup also fails.
@@ -102,6 +104,7 @@ impl LibretroSession {
             None => return Err(CoreError::ContentRequired),
         };
         self.core_name = info.name;
+        self.core_version = info.version;
         let game = self.content.as_ref().map(Content::game_info);
         invoke(&mut self.env, Some(host), false, || {
             let pointer = game.as_ref().map_or(ptr::null(), ptr::from_ref);
@@ -164,10 +167,26 @@ impl LibretroSession {
         &self.core_name
     }
 
+    /// The version reported alongside the core name during registration.
+    pub fn core_version(&self) -> &str {
+        &self.core_version
+    }
+
     /// Selected content bytes for identification. Full-path content must
     /// remain unchanged while loaded. No-content runs have no reader.
     pub fn content_reader(&self) -> std::io::Result<Option<Box<dyn std::io::Read + '_>>> {
         self.content.as_ref().map(Content::reader).transpose()
+    }
+
+    // Final reads may follow a clean shutdown, but must never revive the session.
+    fn begin_read(&mut self) -> Result<State, CoreError> {
+        let state = self.state;
+        if state == State::Failed {
+            return Err(CoreError::Ended);
+        }
+        self.state = State::Failed;
+        callbacks::check_thread()?;
+        Ok(state)
     }
 
     /// Reacquire the region for each transfer. Never retain pointers over
@@ -178,12 +197,7 @@ impl LibretroSession {
         expected: Option<usize>,
         transfer: impl FnOnce(&mut [u8]) -> T,
     ) -> Result<T, CoreError> {
-        let state = self.state;
-        if state == State::Failed {
-            return Err(CoreError::Ended);
-        }
-        self.state = State::Failed;
-        callbacks::check_thread()?;
+        let state = self.begin_read()?;
         let exports = &self.core.exports;
         let size = invoke(&mut self.env, Some(host), false, || {
             // SAFETY: The content is loaded, even after a shutdown step.
@@ -219,6 +233,23 @@ impl LibretroSession {
         };
         self.state = state;
         Ok(result)
+    }
+
+    fn state_size(&mut self, host: &mut Host<'_>, state: State) -> Result<usize, CoreError> {
+        self.env.quirks.check_persistent()?;
+        let size = invoke(&mut self.env, Some(host), false, || {
+            // SAFETY: Content remains loaded until teardown, including after shutdown.
+            unsafe { (self.core.exports.retro_serialize_size)() }
+        })?;
+        if state == State::Active {
+            self.check_shutdown()?;
+        }
+        self.env.quirks.check_persistent()?;
+        if size == 0 {
+            return Err(self.env.quirks.unavailable("serialization is unsupported"));
+        }
+        check_state_length(size)?;
+        Ok(size)
     }
 
     /// Reset without unloading content, then refresh the host's AV configuration.
@@ -294,8 +325,77 @@ impl SaveRam for LibretroSession {
     }
 }
 
+fn check_state_length(len: usize) -> Result<(), CoreError> {
+    if !(1..=MAX_STATE_BYTES).contains(&len) {
+        return Err(CoreError::SaveState(
+            "payload must be nonempty and at most 64 MiB",
+        ));
+    }
+    Ok(())
+}
+
+impl SaveState for LibretroSession {
+    fn capture_state(&mut self, host: &mut Host<'_>) -> Result<Vec<u8>, CoreError> {
+        let state = self.begin_read()?;
+        let size = self.state_size(host, state)?;
+        let mut bytes = vec![0; size];
+        let saved = invoke(&mut self.env, Some(host), false, || {
+            // SAFETY: The initialized output spans exactly the freshly queried size
+            // and is exclusively writable for this synchronous call.
+            unsafe { (self.core.exports.retro_serialize)(bytes.as_mut_ptr().cast(), size) }
+        })?;
+        if state == State::Active {
+            self.check_shutdown()?;
+        }
+        self.env.quirks.check_persistent()?;
+        if !saved {
+            return Err(self.env.quirks.unavailable("retro_serialize failed"));
+        }
+        self.state = state;
+        Ok(bytes)
+    }
+
+    fn restore_state(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
+        self.begin_operation()?;
+        check_state_length(bytes.len())?;
+        let size = self.state_size(host, State::Active)?;
+        if !self.env.quirks.variable_size() && bytes.len() != size {
+            return Err(CoreError::SaveState(
+                "payload size differs from core state size",
+            ));
+        }
+        let restored = invoke(&mut self.env, Some(host), false, || {
+            // SAFETY: Input remains readable for the call. Pass its actual length,
+            // not the current capture size, which may differ for variable states.
+            unsafe { (self.core.exports.retro_unserialize)(bytes.as_ptr().cast(), bytes.len()) }
+        })?;
+        self.check_shutdown()?;
+        self.env.quirks.check_persistent()?;
+        if !restored {
+            return Err(self.env.quirks.unavailable("retro_unserialize failed"));
+        }
+        self.configure(host)?;
+        self.state = State::Active;
+        Ok(())
+    }
+}
+
 impl Drop for LibretroSession {
     fn drop(&mut self) {
         let _ = self.teardown(None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_length_is_bounded_before_allocation_or_transfer() {
+        assert!(check_state_length(0).is_err());
+        check_state_length(1).unwrap();
+        check_state_length(MAX_STATE_BYTES).unwrap();
+        assert!(check_state_length(MAX_STATE_BYTES + 1).is_err());
+        assert!(check_state_length(usize::MAX).is_err());
     }
 }

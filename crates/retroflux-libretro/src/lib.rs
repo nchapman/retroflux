@@ -37,10 +37,12 @@ pub enum CoreError {
     LoadRejected,
     #[error("core supplied invalid or unsupported AV settings")]
     InvalidAv,
-    #[error("the core requested shutdown during setup")]
+    #[error("the core requested shutdown")]
     Shutdown,
     #[error("invalid save RAM: {0}")]
     SaveRam(&'static str),
+    #[error("save state: {0}")]
+    SaveState(&'static str),
     #[error("the libretro session has ended")]
     Ended,
     #[error("could not resolve core path: {0}")]

@@ -45,6 +45,8 @@ impl LibretroCore {
     /// and lifetimes. In particular, command arguments must be valid for the
     /// command, pixel rows and interleaved samples must be readable and immutable
     /// during submission, and frontend strings must not be modified or freed.
+    /// Serialization must leave initialized bytes on success. State buffers
+    /// are valid only for the synchronous call; restore input is read-only.
     /// Non-null save RAM must be initialized, readable and exclusively writable
     /// for the reported byte count until the next core call. It must not alias
     /// frontend storage or be accessed asynchronously.

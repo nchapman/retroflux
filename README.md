@@ -64,6 +64,12 @@ saves. The file follows the core name and game bytes, even if you rename
 the game. [Save RAM](docs/architecture.md#save-ram) is not a save state;
 force-quitting loses changes since launch.
 
+Use `--save-state 0` to capture a session on clean exit, then `--load-state 0`
+to resume it on the next launch. Slots 0–9 live under `--save-dir`. Both flags
+work together, including headlessly. Only load trusted [state files](docs/architecture.md#save-states).
+A state can include older battery data. Use `--no-save-ram` when exploring an
+old state without updating the game's battery save.
+
 ## Audio
 
 Windowed playback uses the default audio output. Use `--volume 25` for 25% gain

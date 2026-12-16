@@ -32,7 +32,14 @@ impl AvInfo {
 pub(super) fn enabled(scenario: &str) -> bool {
     matches!(
         scenario,
-        "observe" | "observe-memory" | "observe-path" | "observe-reject"
+        "observe"
+            | "observe-memory"
+            | "observe-path"
+            | "observe-reject"
+            | "state-variable"
+            | "state-single"
+            | "state-reject"
+            | "state-large"
     )
 }
 
@@ -57,7 +64,9 @@ impl Core {
         trace(&format!(
             "define key=diagnostic_mode choices=first|second accepted={accepted}"
         ));
-        if matches!(self.scenario.as_str(), "observe" | "observe-reject") {
+        if self.scenario.starts_with("state-")
+            || matches!(self.scenario.as_str(), "observe" | "observe-reject")
+        {
             let accepted = self.request(SET_SUPPORT_NO_GAME, &mut true);
             trace(&format!("no_game requested=true accepted={accepted}"));
         }
@@ -126,10 +135,21 @@ impl Core {
             Some(g) if !g.path.is_null() => "path",
             Some(_) => "empty",
         };
-        let loaded = matches!(
-            (self.scenario.as_str(), mode),
-            ("observe", "none") | ("observe-memory", "memory") | ("observe-path", "path")
-        );
+        // State probes are only used with Retroflux, never with the oracle.
+        if self.scenario == "state-variable" {
+            let mut flags = CORE_VARIABLE_SIZE;
+            assert!(self.request(SET_SERIALIZATION_QUIRKS, &mut flags));
+            assert_ne!(flags & FRONT_VARIABLE_SIZE, 0);
+        }
+        if self.scenario == "state-single" {
+            let mut flags = SINGLE_SESSION;
+            self.request(SET_SERIALIZATION_QUIRKS, &mut flags);
+        }
+        let loaded = (self.scenario.starts_with("state-") && mode == "none")
+            || matches!(
+                (self.scenario.as_str(), mode),
+                ("observe", "none") | ("observe-memory", "memory") | ("observe-path", "path")
+            );
         if loaded {
             self.observation.rgb565 = self.request(SET_PIXEL_FORMAT, &mut 2u32);
             trace(&format!(
@@ -231,7 +251,11 @@ extern "C" fn retro_serialize_size() -> usize {
         if !core.observing() {
             return 0;
         }
-        let size = if core.observation.loaded {
+        let size = if core.scenario == "state-large" {
+            64 * 1024 * 1024 + 1
+        } else if core.scenario == "state-variable" && core.frame != 0 {
+            8
+        } else if core.observation.loaded {
             size_of::<State>()
         } else {
             0
@@ -247,7 +271,10 @@ extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
         if !core.observing() {
             return false;
         }
-        let accepted = core.observation.loaded && !data.is_null() && size >= size_of::<State>();
+        let accepted = core.scenario != "state-reject"
+            && core.observation.loaded
+            && !data.is_null()
+            && size >= size_of::<State>();
         if accepted {
             // SAFETY: The frontend lends size writable bytes. State has alignment 1.
             unsafe { data.cast::<State>().write(core.frame.to_le_bytes()) };
@@ -267,7 +294,16 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
             return false;
         }
         let mut accepted = false;
-        if core.observation.loaded && !data.is_null() && size == size_of::<State>() {
+        let expected = if core.scenario == "state-variable" {
+            8
+        } else {
+            size_of::<State>()
+        };
+        if core.scenario != "state-reject"
+            && core.observation.loaded
+            && !data.is_null()
+            && size == expected
+        {
             // SAFETY: The frontend lends size initialized bytes. State has alignment 1.
             let frame = u32::from_le_bytes(unsafe { data.cast::<State>().read() });
             if frame <= 3 {

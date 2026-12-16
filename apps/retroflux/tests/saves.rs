@@ -111,6 +111,14 @@ fn save_follows_selected_bytes_through_zip_and_full_path_extraction() {
 }
 
 #[test]
+fn unsupported_state_capture_does_not_lose_completed_battery_save() {
+    let game = Game::new();
+    let path = game.seed(HEADLESS);
+    game.run("save-normal", 1, &["--headless", "--save-state", "0"], 1);
+    assert_eq!(fs::read(path).unwrap(), [3, 13, 23, 2]);
+}
+
+#[test]
 fn zero_frames_do_not_create_a_save() {
     let game = Game::new();
     let events = game.run("save-normal", 0, HEADLESS, 0);

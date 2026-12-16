@@ -1,4 +1,5 @@
 mod controls;
+mod persistence;
 mod sound;
 mod windowed;
 
@@ -7,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
-use retroflux_core::{AudioSink, AvInfo, Host, SaveRam, Session, Step, StereoSample};
+use retroflux_core::{AudioSink, AvInfo, Host, Session, Step, StereoSample};
 use retroflux_input::ScriptedInput;
-use retroflux_libretro::{CoreError, Directories, LibretroCore, LibretroSession};
-use retroflux_runtime::{AvHistory, SaveFile, run_steps};
+use retroflux_libretro::{CoreError, Directories, LibretroCore};
+use retroflux_runtime::{AvHistory, run_steps};
 use retroflux_video::FrameRecorder;
 
 type AppResult<T> = Result<T, Box<dyn Error>>;
@@ -92,6 +93,7 @@ fn cli() -> Command {
                 ),
         )
         .subcommand(Command::new("audio-devices").about("List audio output IDs and names"))
+        .mut_subcommand("run", persistence::arguments)
         .mut_subcommand("run", sound::arguments)
         .mut_subcommand("run", controls::arguments)
 }
@@ -178,6 +180,9 @@ impl AudioSink for AudioCount {
 
 fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
     let budget = args.get_one::<usize>("frames").copied();
+    if budget == Some(0) && (args.contains_id("save-state") || args.contains_id("load-state")) {
+        return Err("state slots require a nonzero frame budget".into());
+    }
     let content = args.get_one::<PathBuf>("content").map(PathBuf::as_path);
     let directories = Directories {
         system: args.get_one::<PathBuf>("system-dir").unwrap().clone(),
@@ -199,17 +204,13 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
     };
     let mut session = core.start(&mut host, content, directories)?;
     let result = (|| -> AppResult<_> {
-        let save = load_save(&mut session, &mut host, args)?;
+        let saves = persistence::Persistence::restore(&mut session, &mut host, args)?;
         let frames = count_frames(&mut session, &mut host, budget)?;
-        let pending = save
-            .map(|file| file.capture(&mut session, &mut host))
-            .transpose()?;
+        let pending = saves.capture(&mut session, &mut host)?;
         Ok((frames, pending))
     })();
     let (frames, pending) = finish(result, session.close(&mut host))?;
-    if let Some(pending) = pending {
-        pending.commit()?;
-    }
+    pending.commit()?;
     summary(
         frames,
         video.presentations(),
@@ -217,33 +218,6 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
         av.changes().last().copied(),
     );
     Ok(())
-}
-
-fn load_save(
-    session: &mut LibretroSession,
-    host: &mut Host<'_>,
-    args: &ArgMatches,
-) -> AppResult<Option<SaveFile>> {
-    if args.get_flag("no-save-ram")
-        || !args.contains_id("content")
-        || args.get_one::<usize>("frames") == Some(&0)
-    {
-        return Ok(None);
-    }
-    let size = session.save_ram_size(host)?;
-    if size == 0 {
-        return Ok(None);
-    }
-    let file = SaveFile::open(
-        args.get_one::<PathBuf>("save-dir").unwrap(),
-        session.core_name(),
-        session.content_reader()?.ok_or("missing loaded content")?,
-        size,
-    )
-    .map_err(|e| format!("loading save RAM: {e}"))?;
-    file.restore(session, host)?;
-    println!("Save RAM: {size} bytes at {}", file.path().display());
-    Ok(Some(file))
 }
 
 fn finish<T>(result: AppResult<T>, close: Result<(), CoreError>) -> AppResult<T> {

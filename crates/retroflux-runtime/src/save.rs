@@ -1,11 +1,12 @@
 //! Save RAM policy for file-backed frontends. No I/O during stepping.
 
 use std::fs::File;
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use retroflux_core::{Host, SaveRam};
-use tempfile::NamedTempFile;
+
+use crate::storage;
 
 /// Exclusive access to one raw save. Hold the sibling lock across load, play
 /// and atomic replacement: locking the replaced file would lose the lock.
@@ -36,14 +37,7 @@ impl SaveFile {
         let path = directory
             .canonicalize()?
             .join(format!("{}.srm", key.finalize().to_hex()));
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(path.with_extension("srm.lock"))?;
-        lock.try_lock()
-            .map_err(|err| io::Error::other(format!("cannot lock {}: {err}", path.display())))?;
+        let lock = storage::lock(&path)?;
         let original = read_existing(&path, size)?;
         Ok(Self {
             path,
@@ -94,21 +88,15 @@ impl PendingSave {
         if file.original.as_ref() == Some(&self.bytes) {
             return Ok(());
         }
-        let directory = file.path.parent().expect("save path has a directory");
-        let mut temp = NamedTempFile::new_in(directory)?;
-        temp.write_all(&self.bytes)?;
-        temp.as_file().sync_all()?;
-        // The lock serializes Retroflux writers. Also catch external changes
-        // made while playing, including deletion or a newly imported save.
-        if read_existing(&file.path, file.size)? != file.original {
-            return Err(io::Error::other(
-                "save changed during play; refusing to overwrite",
-            ));
-        }
-        temp.persist(&file.path).map_err(|e| e.error)?;
-        #[cfg(unix)]
-        File::open(directory)?.sync_all()?;
-        Ok(())
+        storage::publish(&file.path, &[&self.bytes], || {
+            // Catch external changes made while playing, including deletion or import.
+            if read_existing(&file.path, file.size)? != file.original {
+                return Err(io::Error::other(
+                    "save changed during play; refusing to overwrite",
+                ));
+            }
+            Ok(())
+        })
     }
 }
 

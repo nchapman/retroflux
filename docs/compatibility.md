@@ -120,7 +120,7 @@ negotiated duplicate; frame 2 requests geometry and AV changes, then shutdown.
 Always impose a separate frame budget: shutdown may be declined. In these
 scenarios the loaded core can save and restore a four-byte little-endian
 frame counter (0–3). Restoring forces a fresh video submission. The C host
-exercises these exports; Retroflux does not yet expose save states.
+exercises these exports independently of Retroflux's save-state slots.
 
 ## Phase 3: RetroArch oracle
 
@@ -256,6 +256,21 @@ for one local game. Two 300-step release runs in a temporary save directory
 left byte-identical saves. In a separate probe, a marker inserted into a
 disposable save survived one step in a fresh process. This checks transfer,
 not the game's own save menu, RTC or long-term progress.
+
+## Phase 7b: Save states
+
+[Slot integration tests](../apps/retroflux/tests/states.rs) resume the diagnostic
+frame counter across processes, branch to another slot, and check the resulting
+shutdown step and audio count. They also cover rejected transfers, size changes,
+and single-session restrictions. Only the `observe*` scenarios are for the
+external oracle. `mise run video:check` checks cross-mode restoration.
+
+On macOS ARM64 with the pinned Gambatte build, one local game, neutral input
+and `--no-save-ram`, the state after 300 steps, a fresh process restore and
+300 further steps was byte-identical to the state after 600 uninterrupted steps.
+Each file was 18,814 bytes including the header. The two runs differed by one
+source stereo frame in aggregate; the state comparison does not imply identical
+audio across restarts or general determinism.
 
 ## Recording a result
 

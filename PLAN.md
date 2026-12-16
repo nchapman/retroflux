@@ -1,6 +1,6 @@
 # Retroflux implementation plan
 
-**Status: Phases 0–6 complete; Phase 7 underway.** [Save RAM](docs/architecture.md#save-ram) is the first compatibility milestone. Save states, modern options and advanced [SDK export](CORE_SDK.md) remain open. See the [README](README.md) for current functionality.
+**Status: Phases 0–6 complete; Phase 7 underway.** [Save RAM](docs/architecture.md#save-ram) and [save states](docs/architecture.md#save-states) are supported. Modern options and advanced [SDK export](CORE_SDK.md) remain open. See the [README](README.md) for current functionality.
 
 Retroflux is a clean-room Rust frontend for unmodified, dynamically loaded libretro cores. RetroArch is a black-box behavioral oracle, not an implementation or architecture reference. The first playable target is a software-rendered core on macOS ARM64. Keep the portable layers usable on Linux and Windows from day one.
 
@@ -301,6 +301,17 @@ retroflux run --core snes9x_libretro.dylib --headless --frames 600 game.sfc
 | 6. Audio and timing | Playback, resampling and pacing | Demonstrate synchronized real-time execution and bounded queue behavior. |
 | 7. Compatibility | Persistent and modern options, save RAM, serialization quirks, states, advanced export features and broader environment support | Publish tested results for representative unmodified cores. |
 | 8. Advanced support | Hardware rendering, extra devices, disk control and advanced timing | Demonstrate each additional capability with a compatible core and focused tests. |
+
+### Phase 7 checklist
+
+- [x] **7a — Save RAM.** Restore before stepping, commit atomically after teardown, and verify preservation across failures.
+- [x] **7b — Save states.** Negotiate serialization quirks, verify identity and integrity, and exercise slots across headless and windowed launches.
+- [ ] **7c — Options.** Accept modern definitions and categories alongside legacy ones, validate overrides, persist per-core choices and test update notifications.
+- [ ] **7d — SDK parity.** Expose optional save RAM, serialization and options to native Rust cores and the C exporter. Test native and exported behavior against the same inputs.
+- [ ] **7e — Compatibility.** Expand beyond Gambatte with representative software-rendered cores. Record exact tested builds, capabilities and gaps; implement environment calls based on observed needs.
+
+Keep hardware rendering, measured display synchronization, rewind/run-ahead,
+netplay, a graphical library and shaders out of Phase 7.
 
 ## 10. Original phase 0 scope (completed)
 
