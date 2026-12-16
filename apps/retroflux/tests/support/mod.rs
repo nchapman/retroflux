@@ -30,15 +30,24 @@ impl Drop for TestDir {
 /// Build the actual cdylib even for a clean `cargo test -p retroflux`.
 /// Use a separate target directory rather than guessing the outer Cargo profile.
 pub fn build_core(package: &str) -> PathBuf {
+    build_cdylib(package, None)
+}
+
+pub fn build_cdylib(package: &str, example: Option<&str>) -> PathBuf {
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cores");
-    let status = Command::new(env!("CARGO"))
-        .args(["build", "--locked", "--lib", "-p", package, "--target-dir"])
-        .arg(&target)
-        .status()
-        .expect("build local core");
+    let mut build = Command::new(env!("CARGO"));
+    build
+        .args(["build", "--locked", "-p", package, "--target-dir"])
+        .arg(&target);
+    let mut output = target.join("debug");
+    if let Some(example) = example {
+        build.args(["--example", example]);
+        output.push("examples");
+    } else {
+        build.arg("--lib");
+    }
+    let status = build.status().expect("build local core");
     assert!(status.success(), "could not build {package}");
-    let name = package.replace('-', "_");
-    target
-        .join("debug")
-        .join(format!("{DLL_PREFIX}{name}{DLL_SUFFIX}"))
+    let name = example.unwrap_or(package).replace('-', "_");
+    output.join(format!("{DLL_PREFIX}{name}{DLL_SUFFIX}"))
 }

@@ -61,7 +61,34 @@ fn system_av_info(av: AvInfo) -> sys::retro_system_av_info {
     }
 }
 
+// Never expose a mutable C pointer into a safe emulator's shared slice.
+// Pin the reported length, not the emulator's storage. Allocate only on read.
+struct Observation {
+    size: usize,
+    snapshot: Vec<u8>,
+}
+
+impl Observation {
+    fn new(size: usize) -> Option<Self> {
+        (size <= 16 * 1024 * 1024).then_some(Self {
+            size,
+            snapshot: Vec::new(),
+        })
+    }
+
+    fn refresh(&mut self, bytes: &[u8]) -> *mut c_void {
+        if self.size == 0 || bytes.len() != self.size {
+            return std::ptr::null_mut();
+        }
+        self.snapshot.clear();
+        self.snapshot.extend_from_slice(bytes);
+        self.snapshot.as_mut_ptr().cast()
+    }
+}
+
 struct Machine<E> {
+    system: Observation,
+    video: Observation,
     av: Cell<AvInfo>,
     last_pitch: Cell<Option<usize>>,
     session: NativeSession<E>,
@@ -78,6 +105,8 @@ impl<E: Emulator> Machine<E> {
             return None;
         }
         Some(Self {
+            system: Observation::new(session.system_ram().len())?,
+            video: Observation::new(session.video_ram().len())?,
             av: Cell::new(av),
             last_pitch: Cell::new(None),
             session,
@@ -357,12 +386,33 @@ impl<E: Emulator> Export<E> {
         })
     }
 
-    pub fn memory(&self, id: u32) -> (*mut c_void, usize) {
+    pub fn memory_size(&self, id: u32) -> usize {
         self.call(Operation::Active, |state| {
             let Some(machine) = &state.machine else {
+                return 0;
+            };
+            match id {
+                sys::RETRO_MEMORY_SYSTEM_RAM => machine.system.size,
+                sys::RETRO_MEMORY_VIDEO_RAM => machine.video.size,
+                sys::RETRO_MEMORY_SAVE_RAM => machine.session.battery().len(),
+                sys::RETRO_MEMORY_RTC => machine.session.rtc().len(),
+                _ => 0,
+            }
+        })
+    }
+
+    pub fn memory_data(&self, id: u32) -> *mut c_void {
+        self.call(Operation::Active, |state| {
+            let Some(machine) = &mut state.machine else {
                 return Default::default();
             };
             let ram = match id {
+                sys::RETRO_MEMORY_SYSTEM_RAM => {
+                    return machine.system.refresh(machine.session.system_ram());
+                }
+                sys::RETRO_MEMORY_VIDEO_RAM => {
+                    return machine.video.refresh(machine.session.video_ram());
+                }
                 sys::RETRO_MEMORY_SAVE_RAM => machine.session.battery(),
                 sys::RETRO_MEMORY_RTC => machine.session.rtc(),
                 _ => return Default::default(),
@@ -372,7 +422,7 @@ impl<E: Emulator> Export<E> {
             }
             // Cell<u8> has u8 layout. The SDK keeps the allocation stable and
             // only borrows it shared; the frontend writes only between calls.
-            (ram.as_ptr().cast_mut().cast(), ram.len())
+            ram.as_ptr().cast_mut().cast()
         })
     }
 

@@ -99,6 +99,25 @@ fn reports_every_divergent_channel_at_the_first_scripted_press_despite_extra_pol
 }
 
 #[test]
+fn sdk_ram_views_report_the_first_changed_frame_and_offsets() {
+    let core = support::build_cdylib("retroflux-libretro-export", Some("ram_views"));
+    let out = check(
+        diff(&core, &core).args([
+            "--compare",
+            "system,vram",
+            "--candidate-option",
+            "ram_increment=2",
+            "--press",
+            "3:a",
+        ]),
+        1,
+    );
+    assert!(out.contains("First difference at frame 3"), "{out}");
+    assert!(out.contains("system: offset 0x0002: 0x01 vs 0x02"), "{out}");
+    assert!(out.contains("vram: offset 0x0001: 0x10 vs 0x20"), "{out}");
+}
+
+#[test]
 fn different_archive_selections_are_not_a_core_divergence() {
     use std::io::Write;
     use zip::{ZipWriter, write::SimpleFileOptions};

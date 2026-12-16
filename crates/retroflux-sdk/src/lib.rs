@@ -59,6 +59,23 @@ pub trait Emulator: Sized {
         Region::Ntsc
     }
 
+    /// Current system/work RAM for observation. Empty means unsupported.
+    /// Return raw bytes in a fixed, documented order (e.g. physical banks in
+    /// ascending order, without mirrors). Keep the length and layout constant
+    /// for this load, including across reset and restore. The backing address
+    /// may change. The libretro exporter accepts at most 16 MiB per view.
+    ///
+    /// Queries must not affect the machine. These borrows do not provide
+    /// persistence or change what the emulator must serialize.
+    fn system_ram(&self) -> &[u8] {
+        &[]
+    }
+
+    /// Current video RAM, not rendered pixels. Same contract as [`Self::system_ram`].
+    fn video_ram(&self) -> &[u8] {
+        &[]
+    }
+
     /// Sampled once after load and option defaults. Override for content-dependent RAM.
     fn save_ram_bytes(&self) -> usize {
         Self::SAVE_RAM_BYTES

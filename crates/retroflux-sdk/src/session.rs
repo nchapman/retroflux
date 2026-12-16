@@ -73,6 +73,16 @@ impl<E: Emulator> NativeSession<E> {
         self.state_bytes
     }
 
+    /// Borrow the current [`Emulator::system_ram`] without a copy.
+    pub fn system_ram(&self) -> &[u8] {
+        self.emulator.system_ram()
+    }
+
+    /// Borrow the current [`Emulator::video_ram`] without a copy.
+    pub fn video_ram(&self) -> &[u8] {
+        self.emulator.video_ram()
+    }
+
     /// Fixed storage valid until unload. A frontend may retain the cell pointer
     /// and access it between synchronous calls, never concurrently with the core.
     pub fn battery(&self) -> &[Cell<u8>] {

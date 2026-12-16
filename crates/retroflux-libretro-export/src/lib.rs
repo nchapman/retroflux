@@ -16,7 +16,13 @@
 //! of the declared length, exclusively writable for serialize or initialized and
 //! immutable for unserialize. Neither may alias core storage (including save RAM and RTC).
 //! Access returned save RAM and RTC only between calls on the owner thread, within
-//! the reported size and before unload or deinit. Only load trusted native code.
+//! the reported size and before unload or deinit.
+//!
+//! System and video RAM are independent observation snapshots. Query the size
+//! then the data for each read. Read only the reported bytes on the owner
+//! thread before the next core call; never retain the pointer. Each data
+//! query refreshes the snapshot, including after reset or state restore.
+//! Writes do not affect the emulator. Only load trusted native code.
 
 #[allow(unsafe_code)]
 mod ffi;
@@ -104,8 +110,8 @@ macro_rules! export_core {
                 retro_cheat_reset() -> () {}
                 retro_cheat_set(_index: u32, _enabled: bool, _code: *const c_char) -> () {}
                 retro_load_game_special(_kind: u32, _info: *const sys::retro_game_info, _count: usize) -> bool { false }
-                retro_get_memory_data(id: u32) -> *mut c_void { CORE.memory(id).0 }
-                retro_get_memory_size(id: u32) -> usize { CORE.memory(id).1 }
+                retro_get_memory_data(id: u32) -> *mut c_void { CORE.memory_data(id) }
+                retro_get_memory_size(id: u32) -> usize { CORE.memory_size(id) }
             }
         };
     };

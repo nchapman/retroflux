@@ -12,7 +12,7 @@ use retroflux_sdk::{
 };
 
 struct Counter {
-    value: u16,
+    value: [u8; 2],
     increment: u16,
 }
 
@@ -34,7 +34,7 @@ impl Emulator for Counter {
 
     fn load(_: Content<'_>) -> Result<Self, CoreError> {
         Ok(Self {
-            value: 0,
+            value: [0; 2],
             increment: 0,
         })
     }
@@ -51,8 +51,15 @@ impl Emulator for Counter {
         }
     }
 
+    fn system_ram(&self) -> &[u8] {
+        if SHORT_VIEW.get() {
+            return &self.value[..1];
+        }
+        &self.value
+    }
+
     fn reset(&mut self) {
-        self.value = 0;
+        self.value = [0; 2];
     }
 
     fn set_option(&mut self, _: &str, value: &str) -> Result<(), CoreError> {
@@ -64,21 +71,22 @@ impl Emulator for Counter {
     }
 
     fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
-        bytes.copy_from_slice(&self.value.to_le_bytes());
+        bytes.copy_from_slice(&self.value);
         Ok(())
     }
 
     fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
-        self.value = u16::from_le_bytes(bytes.try_into()?);
-        assert_ne!(self.value, u16::MAX, "probe state panic");
+        self.value.copy_from_slice(bytes);
+        assert_ne!(self.value, [255; 2], "probe state panic");
         Ok(())
     }
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
-        self.value += self.increment;
+        let value = u16::from_le_bytes(self.value) + self.increment;
+        self.value = value.to_le_bytes();
         let ram = frame.save_ram();
-        ram[1].set(ram[0].get() + self.value as u8);
-        Ok(if self.value == 8 {
+        ram[1].set(ram[0].get() + value as u8);
+        Ok(if value == 8 {
             Step::Shutdown
         } else {
             Step::Continue
@@ -100,6 +108,7 @@ unsafe extern "C" {
     fn retro_serialize(data: *mut c_void, len: usize) -> bool;
     fn retro_unserialize(data: *const c_void, len: usize) -> bool;
     fn retro_run();
+    fn retro_reset();
     fn retro_unload_game();
     fn retro_deinit();
 }
@@ -111,6 +120,7 @@ thread_local! {
     static TABLE: Cell<*const sys::retro_variable> = const { Cell::new(ptr::null()) };
     static CHOICE: Cell<Option<&'static CStr>> = const { Cell::new(Some(c"2")) };
     static SUPPORTED: Cell<bool> = const { Cell::new(true) };
+    static SHORT_VIEW: Cell<bool> = const { Cell::new(false) };
     static REJECT_OPTION: Cell<bool> = const { Cell::new(false) };
     static UPDATED: Cell<bool> = const { Cell::new(false) };
     static SHUTDOWN: Cell<bool> = const { Cell::new(false) };
@@ -140,6 +150,69 @@ unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
 }
 
 extern "C" fn poll() {}
+
+#[test]
+fn a_shortened_ram_view_cannot_expose_less_than_the_reported_size() {
+    let _guard = SERIAL.lock().unwrap();
+    const SYSTEM: u32 = sys::RETRO_MEMORY_SYSTEM_RAM;
+    // SAFETY: sole owner and static callback. Never dereference a short view.
+    unsafe {
+        retro_set_environment(Some(environment));
+        retro_init();
+        assert!(retro_load_game(ptr::null()));
+        assert_eq!(retro_get_memory_size(SYSTEM), 2);
+        assert!(!retro_get_memory_data(SYSTEM).is_null());
+        SHORT_VIEW.set(true);
+        assert_eq!(retro_get_memory_size(SYSTEM), 2);
+        assert!(retro_get_memory_data(SYSTEM).is_null());
+        SHORT_VIEW.set(false);
+        retro_unload_game();
+        retro_deinit();
+    }
+}
+
+#[test]
+fn observation_queries_follow_machine_state_but_cannot_change_it() {
+    let _guard = SERIAL.lock().unwrap();
+    const SYSTEM: u32 = sys::RETRO_MEMORY_SYSTEM_RAM;
+    const VIDEO: u32 = sys::RETRO_MEMORY_VIDEO_RAM;
+    // SAFETY: sole owner, static callbacks, disjoint state input. Reacquire
+    // each two-byte observation and access it only until the next call.
+    unsafe {
+        retro_set_environment(Some(environment));
+        retro_set_input_poll(Some(poll));
+        retro_init();
+        assert_eq!(retro_get_memory_size(SYSTEM), 0);
+        assert!(retro_get_memory_data(SYSTEM).is_null());
+        assert!(retro_load_game(ptr::null()));
+        assert_eq!(retro_get_memory_size(VIDEO), 0);
+        assert!(retro_get_memory_data(VIDEO).is_null());
+        let snapshot = || {
+            assert_eq!(retro_get_memory_size(SYSTEM), 2);
+            let data = retro_get_memory_data(SYSTEM).cast::<[u8; 2]>();
+            assert!(!data.is_null());
+            data
+        };
+        assert_eq!(*snapshot(), [0, 0]);
+        retro_run();
+        assert_eq!(*snapshot(), [2, 0]);
+        *snapshot() = [99, 0];
+        assert_eq!(*snapshot(), [2, 0]);
+        retro_reset();
+        assert_eq!(*snapshot(), [0, 0]);
+        assert!(retro_unserialize([6_u8, 0].as_ptr().cast(), 2));
+        assert_eq!(*snapshot(), [6, 0]);
+        retro_run();
+        assert!(SHUTDOWN.get());
+        assert_eq!(*snapshot(), [8, 0]);
+        retro_unload_game();
+        assert_eq!(retro_get_memory_size(SYSTEM), 0);
+        assert!(retro_get_memory_data(SYSTEM).is_null());
+        assert!(retro_load_game(ptr::null()));
+        assert_eq!(*snapshot(), [0, 0]);
+        retro_deinit();
+    }
+}
 
 #[test]
 fn options_battery_and_states_follow_the_loaded_session() {

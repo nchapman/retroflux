@@ -109,6 +109,24 @@ For example, if a new filter changes samples, retain exact audio regression
 checks against the approved new output and keep comparing video, timing and
 unaffected memory against upstream.
 
+## Expose RAM from an SDK port
+
+Implement `Emulator::system_ram(&self) -> &[u8]` for work RAM and/or
+`Emulator::video_ram(&self) -> &[u8]` for video RAM. Both default to empty
+(unsupported). Return a side-effect-free view of the actual bytes, not a CPU
+bus read or a rendered image. Document the order, including banks and mirrors,
+and match the reference layout. Keep each length and layout fixed for a load;
+the backing allocation may move. See the [counter example](../crates/retroflux-libretro-export/examples/ram_views.rs).
+
+`NativeSession` borrows these slices directly. The exporter records their
+sizes at load (up to 16 MiB each). Only `retro_get_memory_data` copies a
+requested region into exporter-owned storage. Query size then data anew at
+each boundary, including after reset or state restore. Consume the bytes
+before the next core call. Writes to the copy never reach the machine.
+Unload discards both snapshots. This adds no per-frame copy during ordinary
+play and changes neither battery/RTC persistence nor serialization: the port
+still saves and restores machine RAM as needed.
+
 `mise exec -- cargo test --locked -p retroflux --test diff` exercises controlled
 mismatches and failure handling. `mise run compatibility` additionally compares
 two pinned Gambatte instances on the generated MBC3 cartridge, excluding RTC
