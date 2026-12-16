@@ -26,6 +26,13 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .help("New movie; published only after successful replay"),
         )
         .arg(
+            Arg::new("prefix-input")
+                .long("prefix-input")
+                .value_name("PATH")
+                .value_parser(value_parser!(PathBuf))
+                .help("Replay a movie before choosing, including its inputs in the new movie"),
+        )
+        .arg(
             Arg::new("choice")
                 .long("choice")
                 .required(true)
@@ -62,6 +69,12 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .help(
                     "Send preview images to this trusted HTTP /v1/decisions endpoint (model only)",
                 ),
+        )
+        .arg(
+            Arg::new("prefer-new-views")
+                .long("prefer-new-views")
+                .action(ArgAction::SetTrue)
+                .help("Hint when a preview looks different from the recent filmstrip (model only)"),
         )
         .arg(
             Arg::new("goal")
@@ -117,6 +130,33 @@ impl Route {
         }
         core.step(input)?;
         core.receive(frame as u64)
+    }
+
+    fn extend_from_movie(
+        &mut self,
+        live: &mut Peer,
+        path: &Path,
+        movie: &mut Recording,
+        seen: &mut HashSet<[u8; 32]>,
+    ) -> AppResult<()> {
+        let mut prefix = Replay::open(path)?;
+        prefix.check_content(self.start.content.unwrap())?;
+        // Every preview replays these steps and retains their summaries.
+        if prefix.frames > 10_000 {
+            return Err("playtest prefix exceeds 10000 frames".into());
+        }
+        for frame in 1..=prefix.frames {
+            let input = Frame(prefix.read_frame()?);
+            let actual = self.advance(live, frame as usize, input)?;
+            if actual.shutdown {
+                return Err(format!("core shut down during prefix at frame {frame}").into());
+            }
+            movie.push(input)?;
+            seen.insert(actual.hashes[0]);
+            self.steps.push((input, actual));
+        }
+        eprintln!("Replayed {} prefix frames before decisions", prefix.frames);
+        Ok(())
     }
 
     // Verify every prefix, not just the point where the next decision starts.
@@ -190,6 +230,9 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
     };
     let mut movie = Recording::create(path, route.start.content.unwrap())?;
     let mut seen = HashSet::new();
+    if let Some(prefix) = args.get_one::<PathBuf>("prefix-input") {
+        route.extend_from_movie(&mut live, prefix, &mut movie, &mut seen)?;
+    }
     let mut filmstrip = Filmstrip::new(player.screen(&mut live)?);
     let mut counts = vec![0; actions.len()];
     for decision in 1..=decisions {
@@ -198,7 +241,12 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
             let (steps, picture) = preview(&route, args, input, hold, &player)?;
             choices.push(Choice::observe(buttons, steps, &seen, picture));
         }
+        let held = route
+            .steps
+            .last()
+            .and_then(|(input, _)| actions.iter().position(|(_, action)| action == input));
         let mut turn = Decision {
+            held,
             hold,
             filmstrip: &filmstrip,
             choices,

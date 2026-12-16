@@ -61,6 +61,39 @@ Adjust the choices too: the Catrap example can't climb ladders without
 `--choice up`. A repeated chord keeps its buttons down. To press a button
 again, choose an input that omits it first.
 
+### Try another round from the same position
+
+If the previous movie reaches Round 2, use it as a fixed starting point.
+Keep the general controls separate from the game's rules. Neither needs
+level-specific directions:
+
+```sh
+controls='Arrows move. Hold Up on ladders; walk off sideways at the top.'
+game='Walk the black cat into enemies. Push rocks into holes.'
+"$rf" playtest --core "$core" --player model --endpoint "$DECISION_URL" \
+  --prefix-input target/catrap.rfm --record-input target/catrap-extended.rfm \
+  --goal "$controls $game" --prefer-new-views \
+  --choice left --choice right --choice up --choice down \
+  --hold 40 --decisions 20 "$rom"
+```
+
+`--prefix-input` works with any player. It replays a complete movie of up to
+10,000 frames before the first decision, checks the checksum and content,
+and rejects shutdown during setup. The new movie includes the prefix, so
+replay still starts at power-on. The decision budget counts only new moves.
+The filmstrip starts at the last prefix screen; a matching final input still
+counts as held. The offline novelty player counts prefix video observations
+as seen. Prefix frames add work to **every** preview.
+
+`--prefer-new-views` is an optional model hint, not a filter. When a turn
+offers both familiar and different previews, it labels them `same view`
+(current), `recent view` (earlier in the filmstrip) or `new view` and asks
+the model to prefer new views. It skips the hint if the current screen or
+any preview is missing, or a choice ends play. Same-sized previews match
+when fewer than 1% of their RGB pixels differ, so a ticking clock alone
+needn't look like progress. This can miss small but important movements,
+so try without it too. It never changes verification or drops a choice.
+
 ### What the model sees
 
 Only `--player model` sends observations. Each turn sends one JSON POST.

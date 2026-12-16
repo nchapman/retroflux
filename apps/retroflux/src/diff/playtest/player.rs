@@ -10,19 +10,53 @@ use serde_json::{Value, json};
 
 use super::{AppResult, Peer, Summary};
 
-pub(super) type Screen = Option<String>;
+pub(super) type Screen = Option<Picture>;
+
+pub(super) struct Picture {
+    url: String,
+    width: usize,
+    rgb: Vec<u8>,
+}
+
+impl Picture {
+    // A blinking sprite or ticking clock needn't count as a new scene.
+    // This heuristic is for prompting only, never replay or PNG deduplication.
+    fn resembles(&self, other: &Self) -> bool {
+        if self.width != other.width || self.rgb.len() != other.rgb.len() {
+            return false;
+        }
+        let pixels = self.rgb.as_chunks::<3>().0;
+        let mut changed = 0;
+        for (a, b) in pixels.iter().zip(other.rgb.as_chunks::<3>().0) {
+            if a != b {
+                changed += 1;
+                if changed * 100 >= pixels.len() {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
 
 pub(super) enum Player<'a> {
     First,
     Novelty,
-    Model { endpoint: &'a str, goal: &'a str },
+    Model {
+        endpoint: &'a str,
+        goal: &'a str,
+        prefer_new_views: bool,
+    },
 }
 
 impl<'a> Player<'a> {
     pub fn new(args: &'a ArgMatches) -> AppResult<Self> {
         let name = args.get_one::<String>("player").unwrap().as_str();
-        if name != "model" && (args.contains_id("goal") || args.contains_id("endpoint")) {
-            return Err("--endpoint and --goal require --player model".into());
+        let prefer_new_views = args.get_flag("prefer-new-views");
+        if name != "model"
+            && (args.contains_id("goal") || args.contains_id("endpoint") || prefer_new_views)
+        {
+            return Err("--endpoint, --goal and --prefer-new-views require --player model".into());
         }
         match name {
             "first" => Ok(Self::First),
@@ -33,7 +67,11 @@ impl<'a> Player<'a> {
                 if !endpoint.starts_with("http://") || goal.is_empty() {
                     return Err("expected a trusted http:// endpoint and nonempty goal".into());
                 }
-                Ok(Self::Model { endpoint, goal })
+                Ok(Self::Model {
+                    endpoint,
+                    goal,
+                    prefer_new_views,
+                })
             }
             _ => unreachable!("validated by clap"),
         }
@@ -47,7 +85,7 @@ impl<'a> Player<'a> {
         if video.is_empty() {
             return Ok(None);
         }
-        Ok(Some(image_url(&video)?))
+        Ok(Some(picture(&video)?))
     }
 
     pub fn choose(&self, turn: &Decision, counts: &[usize], deadline: Instant) -> AppResult<usize> {
@@ -65,8 +103,12 @@ impl<'a> Player<'a> {
                     )
                 })
                 .unwrap()),
-            Self::Model { endpoint, goal } => {
-                let body = serde_json::to_vec(&turn.request(goal))?;
+            Self::Model {
+                endpoint,
+                goal,
+                prefer_new_views,
+            } => {
+                let body = serde_json::to_vec(&turn.request(goal, *prefer_new_views))?;
                 let timeout = deadline
                     .saturating_duration_since(Instant::now())
                     .min(Duration::from_secs(60));
@@ -108,7 +150,7 @@ impl<'a> Player<'a> {
 
 // The diff image has a little-endian width, height and presentation count,
 // followed by tightly packed RGBA8. Bound image size and enlarge tiny probes.
-fn image_url(video: &[u8]) -> AppResult<String> {
+fn picture(video: &[u8]) -> AppResult<Picture> {
     let (header, pixels) = video.split_at_checked(12).ok_or("short video header")?;
     let width = u32::from_le_bytes(header[..4].try_into()?) as usize;
     let height = u32::from_le_bytes(header[4..8].try_into()?) as usize;
@@ -133,10 +175,11 @@ fn image_url(video: &[u8]) -> AppResult<String> {
     let mut encoder = png::Encoder::new(&mut png, w as u32, h as u32);
     encoder.set_color(png::ColorType::Rgb);
     encoder.write_header()?.write_image_data(&rgb)?;
-    Ok(format!(
-        "data:image/png;base64,{}",
-        BASE64_STANDARD.encode(png)
-    ))
+    Ok(Picture {
+        url: format!("data:image/png;base64,{}", BASE64_STANDARD.encode(png)),
+        width: w,
+        rgb,
+    })
 }
 
 pub(super) struct Choice<'a> {
@@ -207,6 +250,7 @@ impl<'a> Filmstrip<'a> {
 }
 
 pub(super) struct Decision<'a> {
+    pub held: Option<usize>,
     pub hold: u32,
     pub filmstrip: &'a Filmstrip<'a>,
     pub choices: Vec<Choice<'a>>,
@@ -217,12 +261,37 @@ fn key(index: usize) -> String {
 }
 
 impl Decision<'_> {
-    fn request(&self, goal: &str) -> Value {
+    fn view_hints(&self) -> Option<Vec<&'static str>> {
+        let current = self.filmstrip.current.as_ref()?;
+        let mut hints = Vec::new();
+        for choice in &self.choices {
+            if choice.shutdown {
+                return None;
+            }
+            let preview = choice.screen.as_ref()?;
+            hints.push(if preview.resembles(current) {
+                "same view"
+            } else if self
+                .filmstrip
+                .past
+                .iter()
+                .any(|(screen, _, _)| screen.as_ref().is_some_and(|past| preview.resembles(past)))
+            {
+                "recent view"
+            } else {
+                "new view"
+            });
+        }
+        // Spend tokens only when the comparison can distinguish alternatives.
+        (hints.contains(&"new view") && hints.iter().any(|&h| h != "new view")).then_some(hints)
+    }
+
+    fn request(&self, goal: &str, prefer_new_views: bool) -> Value {
         // Number identical PNGs once, even when several buttons yield the
         // same picture. Keep each option: future states can still differ.
         let mut images = Vec::new();
         let mut label = |screen: &Screen| {
-            let Some(url) = screen else {
+            let Some(Picture { url, .. }) = screen else {
                 return "no image".to_owned();
             };
             if let Some(i) = images.iter().position(|seen| seen == url) {
@@ -249,15 +318,25 @@ impl Decision<'_> {
             self.hold
         ));
 
+        let hints = if prefer_new_views {
+            self.view_hints()
+        } else {
+            None
+        };
+        if hints.is_some() {
+            state.push_str(" Prefer new views.");
+        }
         let options = self
             .choices
             .iter()
             .enumerate()
             .map(|(i, c)| {
-                let held = c.buttons != "idle"
-                    && past.last().is_some_and(|(_, last, _)| *last == c.buttons);
+                let held = c.buttons != "idle" && self.held == Some(i);
                 let prefix = if held { "hold " } else { "" };
                 let mut description = format!("{prefix}{} → {}", c.buttons, label(&c.screen));
+                if let Some(hints) = &hints {
+                    description.push_str(&format!(" ({})", hints[i]));
+                }
                 if c.shutdown {
                     description.push_str(&format!(" (ends play after {} steps)", c.steps.len()));
                 }
@@ -286,4 +365,26 @@ fn selection(response: &Value, count: usize) -> AppResult<usize> {
         return Ok(index);
     }
     Err("decision model did not select a valid move".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Picture;
+
+    #[test]
+    fn view_similarity_ignores_less_than_one_percent_of_pixels() {
+        let blank = || Picture {
+            url: String::new(),
+            width: 20,
+            rgb: vec![0; 20 * 10 * 3],
+        };
+        let mut preview = blank();
+        preview.rgb[..3].fill(255);
+        assert!(preview.resembles(&blank()));
+        preview.rgb[3] = 1;
+        assert!(!preview.resembles(&blank()));
+        preview.rgb.fill(0);
+        preview.width = 10;
+        assert!(!preview.resembles(&blank()));
+    }
 }

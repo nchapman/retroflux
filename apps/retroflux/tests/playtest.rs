@@ -283,6 +283,107 @@ fn previews_retain_the_visible_screen_across_steps_without_video() {
 }
 
 #[test]
+fn prefix_starts_decisions_at_the_last_screen_and_stays_in_the_new_movie() {
+    let dir = support::TestDir::new("prefix");
+    let mut setup = play(&dir.0, pulse());
+    setup.args(["--choice", "b", "--decisions", "1", "--hold", "2"]);
+    let mut screen = Value::Null;
+    let out = model(setup, &[B], |request| screen = request["images"][1].clone());
+    assert!(out.status.success(), "{out:?}");
+    let prefix = dir.0.join("prefix.rfm");
+    fs::rename(dir.0.join("route.rfm"), &prefix).unwrap();
+    let original = fs::read(&prefix).unwrap();
+
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "b",
+        "--decisions",
+        "1",
+        "--prefix-input",
+        "prefix.rfm",
+    ]);
+    let out = model(cmd, &[A], |request| {
+        assert_eq!(request["images"][0], screen);
+        assert_eq!(
+            request["decisions"][0]["options"][1]["description"],
+            "hold b → image 3"
+        );
+    });
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(masks(&dir.0), [1, 1, 0, 0, 0]);
+    assert_eq!(fs::read(prefix).unwrap(), original);
+}
+
+#[test]
+fn prefix_for_other_content_is_rejected_without_publishing() {
+    let dir = support::TestDir::new("prefix-content");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args(["--choice", "b", "--decisions", "1"]);
+    assert!(cmd.output().unwrap().status.success());
+    fs::rename(dir.0.join("route.rfm"), dir.0.join("prefix.rfm")).unwrap();
+    fs::write(dir.0.join("other.pulse"), [3]).unwrap();
+    let out = cmd
+        .args(["--prefix-input", "prefix.rfm", "other.pulse"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("different content"));
+    assert!(!dir.0.join("route.rfm").exists());
+}
+
+#[test]
+fn mixed_previews_can_hint_at_new_views_without_changing_the_selection() {
+    let dir = support::TestDir::new("views");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "b",
+        "--decisions",
+        "3",
+        "--hold",
+        "16",
+        "--prefer-new-views",
+    ]);
+    // Pulse wraps in 16 steps. Select the unchanged screen despite the hint.
+    let mut turns = Vec::new();
+    let out = model(cmd, &[B, B, A], |request| turns.push(request));
+    assert!(out.status.success(), "{out:?}");
+    assert!(!turns[0]["state"].as_str().unwrap().contains("Prefer"));
+    assert!(
+        turns[1]["state"]
+            .as_str()
+            .unwrap()
+            .contains("Prefer new views")
+    );
+    let options = &turns[1]["decisions"][0]["options"];
+    assert_eq!(options[0]["description"], "idle → image 2 (new view)");
+    assert_eq!(options[1]["description"], "hold b → image 1 (same view)");
+    assert_eq!(masks(&dir.0), [[1; 32].as_slice(), &[0; 16]].concat());
+}
+
+#[test]
+fn view_hints_distinguish_backtracking_from_standing_still() {
+    let dir = support::TestDir::new("recent-view");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "b",
+        "--decisions",
+        "3",
+        "--hold",
+        "2",
+        "--prefer-new-views",
+    ]);
+    let mut turns = Vec::new();
+    let out = model(cmd, &[B, A, A], |request| turns.push(request));
+    assert!(out.status.success(), "{out:?}");
+    let options = &turns[2]["decisions"][0]["options"];
+    assert_eq!(options[1]["description"], "b → image 1 (recent view)");
+    assert_eq!(options[0]["description"], "idle → image 3 (new view)");
+}
+
+#[test]
 fn shutdown_mid_hold_keeps_only_executed_steps() {
     let dir = support::TestDir::new("play-shutdown");
     let core = support::build_core("retroflux-test-core");
@@ -303,6 +404,23 @@ fn shutdown_mid_hold_keeps_only_executed_steps() {
     assert!(out.status.success(), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("Core requested shutdown"));
     assert_eq!(masks(&dir.0), [0, 0, 0]);
+
+    fs::rename(dir.0.join("route.rfm"), dir.0.join("end.rfm")).unwrap();
+    let out = play(&dir.0, &core)
+        .env("RETROFLUX_SCENARIO", "observe")
+        .args([
+            "--choice",
+            "a",
+            "--decisions",
+            "1",
+            "--prefix-input",
+            "end.rfm",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("shut down during prefix at frame 3"));
+    assert!(!dir.0.join("route.rfm").exists());
 }
 
 #[test]
@@ -409,6 +527,7 @@ fn model_requires_explicit_opt_in_endpoint_and_goal() {
         ["--player", "model", "--goal", "red"],
         ["--player", "model", "--endpoint", "http://localhost"],
         ["--goal", "red", "--endpoint", "http://localhost"],
+        ["--player", "first", "--prefer-new-views", "game.pulse"],
     ] {
         let out = play(&dir.0, Path::new("missing"))
             .args(["--choice", "b", "--decisions", "1"])
