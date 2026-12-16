@@ -1,0 +1,40 @@
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PixelFormat {
+    Xrgb1555,
+    Rgb565,
+    Xrgb8888,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Geometry {
+    pub width: u32,
+    pub height: u32,
+    /// None means use the ratio of width to height.
+    pub aspect_ratio: Option<f32>,
+}
+
+/// Borrowed software pixels. Pitch is the distance in bytes between row starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoFrame<'a> {
+    pub data: &'a [u8],
+    pub width: u32,
+    pub height: u32,
+    pub pitch: usize,
+    pub format: PixelFormat,
+}
+
+pub trait VideoSink {
+    /// Consume the pixels now or copy them before returning.
+    fn submit_frame(&mut self, frame: VideoFrame<'_>);
+
+    /// Advertise only when the previous frame can be presented again.
+    fn supports_repeat(&self) -> bool {
+        false
+    }
+
+    /// False if unsupported or no previous frame is available.
+    #[must_use]
+    fn repeat_frame(&mut self) -> bool {
+        false
+    }
+}

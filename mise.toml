@@ -1,0 +1,23 @@
+[tools]
+rust = { version = "1.99.0", components = ["rustfmt", "clippy"] }
+
+[tasks.build]
+run = "cargo build --locked --workspace"
+
+[tasks.test]
+run = "cargo test --locked --workspace"
+
+[tasks.check]
+run = [
+    "cargo fmt --all --check",
+    "cargo clippy --locked --workspace --all-targets -- -D warnings",
+    { task = "build" },
+    { task = "test" },
+]
+
+[tasks.run]
+run = "cargo run --locked -p retroflux --"
+
+[tasks.test-core]
+description = "Build the diagnostic cdylib skeleton (not yet a loadable core)"
+run = "cargo build --locked -p retroflux-test-core"
