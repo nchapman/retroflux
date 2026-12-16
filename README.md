@@ -70,6 +70,21 @@ work together, including headlessly. Only load trusted [state files](docs/archit
 A state can include older battery data. Use `--no-save-ram` when exploring an
 old state without updating the game's battery save.
 
+## Core options
+
+List the core's keys, current selections, defaults and valid values without
+opening a window or stepping the game:
+
+```sh
+target/debug/retroflux run --core "$CORE" "$GAME" --list-options
+```
+
+Use `--set-option KEY=VALUE` once per choice. For example, Gambatte accepts
+`--set-option gambatte_audio_resampler=cc`. Choices apply during startup
+and persist on clean exit. Use `--reset-options` to start from defaults.
+[Preferences](docs/architecture.md#core-options) are scoped to the resolved
+core library path within `--save-dir`, not to an individual game.
+
 ## Audio
 
 Windowed playback uses the default audio output. Use `--volume 25` for 25% gain

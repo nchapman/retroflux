@@ -1,6 +1,7 @@
 //! Synchronous, owner-thread diagnostic fixture. One scenario per process.
 mod abi;
 mod observe;
+mod options;
 
 use std::cell::{Cell, RefCell};
 use std::env;
@@ -96,20 +97,6 @@ impl Core {
         assert!(self.environment.unwrap()(SHUTDOWN, ptr::null_mut()));
     }
 
-    fn check_option(&self) {
-        let mut variable = Variable {
-            key: c"diagnostic_mode".as_ptr(),
-            value: ptr::null(),
-        };
-        assert!(self.request(GET_VARIABLE, &mut variable));
-        assert!(!variable.value.is_null());
-        // SAFETY: A successful lookup returns a readable frontend-owned C string.
-        assert_eq!(unsafe { CStr::from_ptr(variable.value) }, c"first");
-        let mut updated = true;
-        assert!(self.request(GET_VARIABLE_UPDATE, &mut updated));
-        assert!(!updated);
-    }
-
     fn directory(&self, command: u32) -> *const c_char {
         let mut path: *const c_char = ptr::null();
         assert!(self.request(command, &mut path));
@@ -117,12 +104,12 @@ impl Core {
         path
     }
 
-    fn probe_storage(&mut self) {
+    fn probe_storage(&mut self, stage: Option<&str>) {
         if self.observing() {
             self.observe_storage();
             return;
         }
-        self.check_option();
+        self.check_option(stage);
         assert_eq!(self.directory(GET_SYSTEM_DIRECTORY), self.system);
         assert_eq!(self.directory(GET_SAVE_DIRECTORY), self.save);
     }
@@ -161,20 +148,7 @@ extern "C" fn retro_set_environment(callback: Environment) {
             assert!(core.request(GET_VARIABLE, &mut missing));
             assert!(missing.value.is_null());
         }
-        let mut definition = *b"Mode; first|second\0";
-        let mut options = [
-            Variable {
-                key: c"diagnostic_mode".as_ptr(),
-                value: definition.as_ptr().cast(),
-            },
-            Variable {
-                key: ptr::null(),
-                value: ptr::null(),
-            },
-        ];
-        assert!(core.request(SET_VARIABLES, &mut options));
-        definition.fill(0);
-        core.check_option();
+        core.register_options();
         if core.scenario != "requires-content" {
             assert!(core.request(SET_SUPPORT_NO_GAME, &mut true));
         }
@@ -227,7 +201,7 @@ extern "C" fn retro_get_system_info(out: *mut SystemInfo) {
 extern "C" fn retro_init() {
     with_core(|core| {
         trace("init");
-        core.probe_storage();
+        core.probe_storage(Some("init"));
         if core.scenario == "off-thread-init" {
             core.check_off_thread();
         }
@@ -379,6 +353,9 @@ extern "C" fn retro_run() {
             return;
         }
         trace("run");
+        if core.frame == 0 && core.testing_options() {
+            core.step_options();
+        }
         POLL.get().unwrap()();
         let axis = INPUT.get().unwrap()(1, 5, 1, 0); // right analog X
         let button = INPUT.get().unwrap()(0, 1, 0, 8); // joypad A
@@ -477,7 +454,7 @@ extern "C" fn retro_run() {
 extern "C" fn retro_reset() {
     with_core(|core| {
         trace("reset");
-        core.probe_storage();
+        core.probe_storage(None);
         core.frame = 0;
         core.observation.previous_frame = false;
     });
@@ -504,7 +481,7 @@ extern "C" fn retro_unload_game() {
 extern "C" fn retro_deinit() {
     with_core(|core| {
         trace("deinit");
-        core.probe_storage();
+        core.probe_storage(None);
         if core.scenario == "off-thread-deinit" {
             core.check_off_thread();
         }

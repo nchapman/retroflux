@@ -21,6 +21,13 @@ pub const RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: u32 = 31;
 pub const RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: u32 = 32;
 pub const RETRO_ENVIRONMENT_SET_GEOMETRY: u32 = 37;
 pub const RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS: u32 = 44;
+pub const RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION: u32 = 52;
+pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS: u32 = 53;
+pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL: u32 = 54;
+pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY: u32 = 55;
+pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2: u32 = 67;
+pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL: u32 = 68;
+pub const RETRO_ENVIRONMENT_SET_VARIABLE: u32 = 70;
 pub const RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS_2: u32 = 87;
 pub const RETRO_SERIALIZATION_QUIRK_INCOMPLETE: u32 = 1;
 pub const RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE: u32 = 2;
@@ -29,6 +36,7 @@ pub const RETRO_SERIALIZATION_QUIRK_FRONT_VARIABLE_SIZE: u32 = 8;
 pub const RETRO_SERIALIZATION_QUIRK_SINGLE_SESSION: u32 = 16;
 pub const RETRO_SERIALIZATION_QUIRK_ENDIAN_DEPENDENT: u32 = 32;
 pub const RETRO_SERIALIZATION_QUIRK_PLATFORM_DEPENDENT: u32 = 64;
+pub const RETRO_NUM_CORE_OPTION_VALUES_MAX: u32 = 128;
 pub const RETRO_PIXEL_FORMAT_0RGB1555: retro_pixel_format = 0;
 pub const RETRO_PIXEL_FORMAT_XRGB8888: retro_pixel_format = 1;
 pub const RETRO_PIXEL_FORMAT_RGB565: retro_pixel_format = 2;
@@ -72,6 +80,64 @@ pub struct retro_system_av_info {
 pub struct retro_variable {
     pub key: *const ::std::os::raw::c_char,
     pub value: *const ::std::os::raw::c_char,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_core_option_display {
+    pub key: *const ::std::os::raw::c_char,
+    pub visible: bool,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_core_option_value {
+    pub value: *const ::std::os::raw::c_char,
+    pub label: *const ::std::os::raw::c_char,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_core_option_definition {
+    pub key: *const ::std::os::raw::c_char,
+    pub desc: *const ::std::os::raw::c_char,
+    pub info: *const ::std::os::raw::c_char,
+    pub values: [retro_core_option_value; 128usize],
+    pub default_value: *const ::std::os::raw::c_char,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_core_options_intl {
+    pub us: *mut retro_core_option_definition,
+    pub local: *mut retro_core_option_definition,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_core_option_v2_category {
+    pub key: *const ::std::os::raw::c_char,
+    pub desc: *const ::std::os::raw::c_char,
+    pub info: *const ::std::os::raw::c_char,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_core_option_v2_definition {
+    pub key: *const ::std::os::raw::c_char,
+    pub desc: *const ::std::os::raw::c_char,
+    pub desc_categorized: *const ::std::os::raw::c_char,
+    pub info: *const ::std::os::raw::c_char,
+    pub info_categorized: *const ::std::os::raw::c_char,
+    pub category_key: *const ::std::os::raw::c_char,
+    pub values: [retro_core_option_value; 128usize],
+    pub default_value: *const ::std::os::raw::c_char,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_core_options_v2 {
+    pub categories: *mut retro_core_option_v2_category,
+    pub definitions: *mut retro_core_option_v2_definition,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_core_options_v2_intl {
+    pub us: *mut retro_core_options_v2,
+    pub local: *mut retro_core_options_v2,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

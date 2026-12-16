@@ -16,7 +16,7 @@ use triple_buffer::{Input, Output, TripleBuffer};
 
 use super::persistence::{Pending, Persistence};
 use super::sound::Sound;
-use super::{AppResult, AudioCount, describe, finish, open, summary};
+use super::{AppResult, AudioCount, describe, finish, options, summary};
 
 #[cfg(test)]
 mod tests;
@@ -133,9 +133,9 @@ impl Playback {
         pacing: PlaybackLoop,
         ready: Sender<DisplayPort>,
     ) -> AppResult<Report> {
-        let core = open(path)?;
         let (mut playback, frames, keys) = Self::new(args);
-        let mut session = core.start(&mut playback.host(), content, directories)?;
+        let (mut session, prefs) =
+            options::start(path, &mut playback.host(), content, directories, args)?;
         let (begin, start) = mpsc::channel();
         let result =
             Persistence::restore(&mut session, &mut playback.host(), args).and_then(|saves| {
@@ -155,6 +155,7 @@ impl Playback {
                             saves.capture(&mut session, &mut playback.host())?;
                     }
                 }
+                playback.report.pending.options = Some(prefs.capture(&session));
                 Ok(())
             });
         finish(result, session.close(&mut playback.host()))?;

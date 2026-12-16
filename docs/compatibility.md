@@ -272,6 +272,19 @@ Each file was 18,814 bytes including the header. The two runs differed by one
 source stereo frame in aggregate; the state comparison does not imply identical
 audio across restarts or general determinism.
 
+## Phase 7c: Core options
+
+The [CLI tests](../apps/retroflux/tests/options.rs) trace legacy, v1 and v2
+selections at registration, initialization and playback. They check persistent
+overrides, reset, malformed settings, core-driven changes and notification
+consumption. The `options-*` fixtures are Retroflux-only.
+
+With the pinned Gambatte library and a local game on macOS ARM64,
+`--set-option gambatte_audio_resampler=cc` changed the core-reported source
+rate from 32,768 to 65,536 Hz. A fresh process retained 65,536 Hz and
+`--reset-options` restored 32,768 Hz. All four 60-step runs reported the same
+native frame rate. This tests a core setting, not a change to the output device.
+
 ## Recording a result
 
 Include host OS and architecture, frontend version and configuration, core build

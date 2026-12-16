@@ -1,4 +1,5 @@
 mod controls;
+mod options;
 mod persistence;
 mod sound;
 mod windowed;
@@ -93,6 +94,7 @@ fn cli() -> Command {
                 ),
         )
         .subcommand(Command::new("audio-devices").about("List audio output IDs and names"))
+        .mut_subcommand("run", options::arguments)
         .mut_subcommand("run", persistence::arguments)
         .mut_subcommand("run", sound::arguments)
         .mut_subcommand("run", controls::arguments)
@@ -188,11 +190,10 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
         system: args.get_one::<PathBuf>("system-dir").unwrap().clone(),
         save: args.get_one::<PathBuf>("save-dir").unwrap().clone(),
     };
-    if !args.get_flag("headless") {
+    if !args.get_flag("headless") && !args.get_flag("list-options") {
         return windowed::run(path, content, directories, budget, args);
     }
-    let core = open(path)?;
-    let budget = budget.expect("--headless requires --frames");
+    let budget = budget.unwrap_or(0);
     let mut video = FrameRecorder::default();
     let mut audio = AudioCount::default();
     let mut av = AvHistory::default();
@@ -202,11 +203,16 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
         input: &mut ScriptedInput::default(),
         av: &mut av,
     };
-    let mut session = core.start(&mut host, content, directories)?;
+    let (mut session, prefs) = options::start(path, &mut host, content, directories, args)?;
+    if args.get_flag("list-options") {
+        prefs.list(&session);
+        return Ok(session.close(&mut host)?);
+    }
     let result = (|| -> AppResult<_> {
         let saves = persistence::Persistence::restore(&mut session, &mut host, args)?;
         let frames = count_frames(&mut session, &mut host, budget)?;
-        let pending = saves.capture(&mut session, &mut host)?;
+        let mut pending = saves.capture(&mut session, &mut host)?;
+        pending.options = Some(prefs.capture(&session));
         Ok((frames, pending))
     })();
     let (frames, pending) = finish(result, session.close(&mut host))?;

@@ -98,12 +98,17 @@ impl Persistence {
                 .capture_state(host)
                 .map(|bytes| Snapshot { slots, slot, bytes })
         });
-        Ok(Pending { ram, state })
+        Ok(Pending {
+            ram,
+            state,
+            options: None,
+        })
     }
 }
 
 #[derive(Default)]
 pub(super) struct Pending {
+    pub(super) options: Option<super::options::PendingOptions>,
     ram: Option<PendingSave>,
     state: Option<Result<Snapshot, CoreError>>,
 }
@@ -116,15 +121,32 @@ struct Snapshot {
 
 impl Pending {
     pub(super) fn commit(self) -> AppResult<()> {
-        if let Some(ram) = self.ram {
-            ram.commit()?;
+        // Publish independently: e.g. unsupported serialization must not
+        // discard the battery save or valid option changes from this run.
+        let mut failures = Vec::new();
+        if let Some(ram) = self.ram
+            && let Err(err) = ram.commit()
+        {
+            failures.push(err.to_string());
         }
-        if let Some(Snapshot { slots, slot, bytes }) = self.state.transpose()? {
-            slots
-                .save(slot, &bytes)
-                .map_err(|e| format!("saving state slot {slot}: {e}"))?;
-            println!("Saved state {slot}: {}", slots.path(slot).display());
+        if let Some(snapshot) = self.state {
+            match snapshot {
+                Err(err) => failures.push(err.to_string()),
+                Ok(Snapshot { slots, slot, bytes }) => match slots.save(slot, &bytes) {
+                    Ok(()) => println!("Saved state {slot}: {}", slots.path(slot).display()),
+                    Err(err) => failures.push(format!("saving state slot {slot}: {err}")),
+                },
+            }
         }
-        Ok(())
+        if let Some(options) = self.options
+            && let Err(err) = options.commit()
+        {
+            failures.push(format!("saving core options: {err}"));
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("; ").into())
+        }
     }
 }

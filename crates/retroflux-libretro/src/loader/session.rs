@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
@@ -5,9 +6,9 @@ use retroflux_core::{Host, MAX_STATE_BYTES, SaveRam, SaveState, Session, Step};
 use retroflux_libretro_sys::RETRO_MEMORY_SAVE_RAM;
 use retroflux_libretro_sys::{retro_game_geometry, retro_system_av_info, retro_system_timing};
 
-use super::LibretroCore;
 use super::callbacks::{self, invoke};
 use super::environment::Environment;
+use super::{CoreOption, CoreOptionCategory, LibretroCore};
 use crate::CoreError;
 use crate::content::Content;
 
@@ -48,9 +49,21 @@ impl LibretroCore {
         content: Option<&Path>,
         directories: Directories,
     ) -> Result<LibretroSession, CoreError> {
+        self.start_with_options(host, content, directories, BTreeMap::new())
+    }
+
+    /// Apply preferences as soon as options are registered, even in retro_set_environment.
+    /// Unknown keys are ignored and stale values fall back to the declared default.
+    pub fn start_with_options(
+        self,
+        host: &mut Host<'_>,
+        content: Option<&Path>,
+        directories: Directories,
+        options: BTreeMap<String, String>,
+    ) -> Result<LibretroSession, CoreError> {
         let mut session = LibretroSession {
             core: self,
-            env: Environment::new(directories)?,
+            env: Environment::new(directories, options)?,
             content: None,
             initialized: false,
             loaded: false,
@@ -160,6 +173,30 @@ impl LibretroSession {
         // A failed operation is terminal. Only commit a successful continuation.
         self.state = State::Failed;
         callbacks::check_thread()
+    }
+
+    /// Current options in registration order, including hidden options.
+    pub fn options(&self) -> &[CoreOption] {
+        self.env.options.entries()
+    }
+
+    /// Supplied preferences plus explicit changes by the core or host.
+    /// Includes dormant keys for other content, but not implicit defaults.
+    pub fn option_preferences(&self) -> &BTreeMap<String, String> {
+        self.env.options.preferences()
+    }
+
+    /// V2 categories in registration order.
+    pub fn option_categories(&self) -> &[CoreOptionCategory] {
+        self.env.options.categories()
+    }
+
+    /// Change a selection between steps. Invalid requests leave the session usable.
+    pub fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
+        if self.state != State::Active {
+            return Err(CoreError::Ended);
+        }
+        self.env.options.set(key, value)
     }
 
     /// The name reported during registration, independent of the library path.

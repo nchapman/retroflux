@@ -1,12 +1,12 @@
-use std::collections::{HashMap, HashSet};
-use std::ffi::{CStr, CString, c_void};
+use std::collections::BTreeMap;
+use std::ffi::{CString, c_void};
 use std::path::PathBuf;
-use std::ptr;
 
 use retroflux_core::{AvInfo, AvSink, Geometry, Host, PixelFormat};
 use retroflux_libretro_sys::*;
 
 use super::Directories;
+use super::options::Options;
 use crate::CoreError;
 
 /// All storage handed to the core lives through retro_deinit. Moving a CString
@@ -14,8 +14,7 @@ use crate::CoreError;
 pub(super) struct Environment {
     system: CString,
     save: CString,
-    definitions: HashMap<CString, CString>,
-    responses: HashSet<CString>,
+    pub(super) options: Options,
     pub(super) quirks: SerializationQuirks,
     pub(super) no_game: bool,
     pub(super) shutdown: bool,
@@ -35,12 +34,14 @@ fn directory(path: PathBuf) -> Result<CString, CoreError> {
 }
 
 impl Environment {
-    pub(super) fn new(dirs: Directories) -> Result<Self, CoreError> {
+    pub(super) fn new(
+        dirs: Directories,
+        options: BTreeMap<String, String>,
+    ) -> Result<Self, CoreError> {
         Ok(Self {
             system: directory(dirs.system)?,
             save: directory(dirs.save)?,
-            definitions: HashMap::new(),
-            responses: HashSet::new(),
+            options: Options::new(options),
             quirks: SerializationQuirks::default(),
             no_game: false,
             shutdown: false,
@@ -93,10 +94,8 @@ impl Environment {
             return true;
         }
         if data.is_null() {
-            return matches!(
-                cmd,
-                RETRO_ENVIRONMENT_GET_VARIABLE | RETRO_ENVIRONMENT_SET_VARIABLES
-            );
+            // SAFETY: Option commands define their own null probes and resets.
+            return unsafe { self.options.command(cmd, data) };
         }
 
         // SAFETY: Each branch uses the non-null pointer only as the named command's
@@ -142,70 +141,10 @@ impl Environment {
                     av.geometry.aspect_ratio = (*g).aspect_ratio;
                     return host.is_some_and(|h| self.configure(h.av, av));
                 }
-                RETRO_ENVIRONMENT_SET_VARIABLES => return self.set_variables(data.cast()),
-                RETRO_ENVIRONMENT_GET_VARIABLE => {
-                    let query = data.cast::<retro_variable>();
-                    let key = (*query).key;
-                    (*query).value = if key.is_null() {
-                        ptr::null()
-                    } else {
-                        self.default_value(CStr::from_ptr(key))
-                    };
-                }
-                RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE => data.cast::<bool>().write(false),
-                _ => return false,
+                _ => return self.options.command(cmd, data),
             }
         }
         true
-    }
-
-    unsafe fn set_variables(&mut self, mut item: *const retro_variable) -> bool {
-        let mut next = HashMap::new();
-        loop {
-            // SAFETY: SET_VARIABLES supplies a sentinel-terminated array of C strings.
-            unsafe {
-                let retro_variable { key, value } = item.read();
-                if key.is_null() {
-                    if !value.is_null() {
-                        return false;
-                    }
-                    self.definitions = next;
-                    return true;
-                }
-                if value.is_null() {
-                    return false;
-                }
-                next.insert(
-                    CStr::from_ptr(key).to_owned(),
-                    CStr::from_ptr(value).to_owned(),
-                );
-                item = item.add(1);
-            }
-        }
-    }
-
-    fn default_value(&mut self, key: &CStr) -> *const std::ffi::c_char {
-        let Some(definition) = self.definitions.get(key) else {
-            return ptr::null();
-        };
-        let Some(values) = definition.as_bytes().splitn(2, |&b| b == b';').nth(1) else {
-            return ptr::null();
-        };
-        let first = values
-            .strip_prefix(b" ")
-            .unwrap_or(values)
-            .split(|&b| b == b'|')
-            .next()
-            .unwrap();
-        // Intern responses separately: replacing definitions must not invalidate an
-        // earlier GET_VARIABLE result still in use by the core.
-        let value = CString::new(first).expect("part of a C string");
-        if let Some(existing) = self.responses.get(&value) {
-            return existing.as_ptr();
-        }
-        let pointer = value.as_ptr();
-        self.responses.insert(value);
-        pointer
     }
 }
 
@@ -264,10 +203,13 @@ mod tests {
             RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS,
             RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS_2,
         ] {
-            let mut env = Environment::new(Directories {
-                system: ".".into(),
-                save: ".".into(),
-            })
+            let mut env = Environment::new(
+                Directories {
+                    system: ".".into(),
+                    save: ".".into(),
+                },
+                BTreeMap::new(),
+            )
             .unwrap();
             let mut flags = u64::from(RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE);
             // SAFETY: Both commands take a live, writable uint64_t.

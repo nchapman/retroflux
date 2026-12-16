@@ -2,7 +2,9 @@
 
 mod clock;
 mod drift;
+mod options;
 mod pacing;
+pub use options::OptionFile;
 mod save;
 mod state;
 mod storage;

@@ -13,8 +13,10 @@ use crate::{CoreError, SystemInfo};
 
 mod callbacks;
 mod environment;
+mod options;
 mod session;
 
+pub use options::{CoreOption, CoreOptionCategory};
 pub use session::{Directories, LibretroSession};
 
 // A library may register process-lifetime hooks even before retro_init.

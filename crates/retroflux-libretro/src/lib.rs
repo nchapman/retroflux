@@ -7,7 +7,7 @@ mod content;
 #[allow(unsafe_code)]
 mod loader;
 
-pub use loader::{Directories, LibretroCore, LibretroSession};
+pub use loader::{CoreOption, CoreOptionCategory, Directories, LibretroCore, LibretroSession};
 
 /// An owned snapshot; no strings or slices borrow memory from the core.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +22,8 @@ pub struct SystemInfo {
 
 #[derive(Debug, Error)]
 pub enum CoreError {
+    #[error("invalid core option {key:?}: {reason}")]
+    Option { key: String, reason: &'static str },
     #[error("content: {0}")]
     Content(String),
     #[error("could not prepare directory {}: {source}", path.display())]

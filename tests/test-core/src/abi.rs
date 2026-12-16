@@ -25,6 +25,9 @@ pub const GET_SAVE_DIRECTORY: u32 = 31;
 pub const SET_SYSTEM_AV_INFO: u32 = 32;
 pub const SET_GEOMETRY: u32 = 37;
 pub const SET_SERIALIZATION_QUIRKS: u32 = 44;
+pub const SET_CORE_OPTIONS: u32 = 53;
+pub const SET_CORE_OPTIONS_V2: u32 = 67;
+pub const SET_VARIABLE: u32 = 70;
 pub const CORE_VARIABLE_SIZE: u64 = 1 << 2;
 pub const FRONT_VARIABLE_SIZE: u64 = 1 << 3;
 pub const SINGLE_SESSION: u64 = 1 << 4;
@@ -50,6 +53,50 @@ pub struct GameInfo {
 pub struct Variable {
     pub key: *const c_char,
     pub value: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct OptionValue {
+    pub value: *const c_char,
+    pub label: *const c_char,
+}
+
+pub type OptionValues = [OptionValue; 128];
+
+#[repr(C)]
+pub struct OptionDefinition {
+    pub key: *const c_char,
+    pub desc: *const c_char,
+    pub info: *const c_char,
+    pub values: OptionValues,
+    pub default_value: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct OptionCategory {
+    pub key: *const c_char,
+    pub desc: *const c_char,
+    pub info: *const c_char,
+}
+
+#[repr(C)]
+pub struct OptionDefinitionV2 {
+    pub key: *const c_char,
+    pub desc: *const c_char,
+    pub desc_categorized: *const c_char,
+    pub info: *const c_char,
+    pub info_categorized: *const c_char,
+    pub category_key: *const c_char,
+    pub values: OptionValues,
+    pub default_value: *const c_char,
+}
+
+#[repr(C)]
+pub struct OptionsV2 {
+    pub categories: *mut OptionCategory,
+    pub definitions: *mut OptionDefinitionV2,
 }
 
 #[repr(C)]

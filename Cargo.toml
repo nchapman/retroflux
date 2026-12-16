@@ -20,6 +20,7 @@ rtrb = "0.4.1"
 rubato = { version = "5.1.1", default-features = false }
 tempfile = "3"
 thiserror = "2"
+toml = "1"
 triple_buffer = "9.0.1"
 wgpu = "31"
 winit = "0.30"

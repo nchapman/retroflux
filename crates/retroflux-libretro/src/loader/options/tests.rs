@@ -1,0 +1,309 @@
+use super::*;
+use crate::Directories;
+use crate::loader::environment::Environment;
+
+fn environment(preferences: &[(&str, &str)]) -> Environment {
+    Environment::new(
+        Directories {
+            system: ".".into(),
+            save: ".".into(),
+        },
+        preferences
+            .iter()
+            .map(|&(k, v)| (k.into(), v.into()))
+            .collect(),
+    )
+    .unwrap()
+}
+
+// Exercise dispatch, including its handling of null pointers and unsupported calls.
+macro_rules! request {
+    ($env:expr, $command:ident, $arg:expr) => {{
+        let data = ptr::from_mut(&mut $arg).cast();
+        // SAFETY: Each fixture pairs the command with the matching live ABI
+        // object, keeping all nested arrays and strings alive for the call.
+        unsafe { $env.command(None, false, $command, data) }
+    }};
+}
+
+fn null(env: &mut Environment, command: u32) -> bool {
+    // SAFETY: The adapter checks for null before accessing command data.
+    unsafe { env.command(None, false, command, ptr::null_mut()) }
+}
+
+fn updated(env: &mut Environment) -> bool {
+    let mut flag = false;
+    assert!(request!(env, RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, flag));
+    flag
+}
+
+fn query(env: &mut Environment, key: &CStr) -> *const c_char {
+    let mut var = retro_variable {
+        key: key.as_ptr(),
+        value: c"untouched".as_ptr(),
+    };
+    assert!(request!(env, RETRO_ENVIRONMENT_GET_VARIABLE, var));
+    var.value
+}
+
+const END: retro_variable = retro_variable {
+    key: ptr::null(),
+    value: ptr::null(),
+};
+const KEY: &CStr = c"mode";
+
+#[test]
+fn preferences_are_applied_at_registration_and_updates_survive_polls_until_read() {
+    let mut env = environment(&[("mode", "fast"), ("missing", "x")]);
+    let mut version = 0_u32;
+    assert!(request!(
+        env,
+        RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION,
+        version
+    ));
+    assert_eq!(version, 2);
+    let mut definitions = [
+        retro_variable {
+            key: KEY.as_ptr(),
+            value: c"Speed; slow|fast".as_ptr(),
+        },
+        END,
+    ];
+    assert!(request!(env, RETRO_ENVIRONMENT_SET_VARIABLES, definitions));
+    assert_eq!(env.options.entries()[0].default, "slow");
+    assert!(!updated(&mut env));
+    let first = query(&mut env, KEY);
+    assert!(!first.is_null());
+    env.options.set("mode", "fast").unwrap();
+    assert!(!updated(&mut env));
+    env.options.set("mode", "slow").unwrap();
+    for command in [
+        RETRO_ENVIRONMENT_GET_VARIABLE,
+        RETRO_ENVIRONMENT_SET_VARIABLES,
+        RETRO_ENVIRONMENT_SET_VARIABLE,
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY,
+    ] {
+        assert!(null(&mut env, command));
+    }
+    assert!(updated(&mut env));
+    assert!(updated(&mut env));
+    let second = query(&mut env, KEY);
+    assert!(!second.is_null());
+    assert!(!updated(&mut env));
+    let mut change = retro_variable {
+        key: KEY.as_ptr(),
+        value: first,
+    };
+    assert!(request!(env, RETRO_ENVIRONMENT_SET_VARIABLE, change));
+    assert!(updated(&mut env));
+    assert_eq!(env.options.entries()[0].value, "fast");
+    assert_eq!(query(&mut env, KEY), first);
+    assert!(!updated(&mut env));
+    assert!(null(&mut env, RETRO_ENVIRONMENT_SET_CORE_OPTIONS));
+    assert!(env.options.entries().is_empty());
+    assert!(query(&mut env, KEY).is_null());
+    definitions[0].value = c"Speed; normal|turbo".as_ptr();
+    assert!(request!(env, RETRO_ENVIRONMENT_SET_VARIABLES, definitions));
+    assert_eq!(env.options.entries()[0].value, "normal");
+    assert!(!query(&mut env, KEY).is_null());
+    // SAFETY: Both GET results must remain readable even after removing the definitions.
+    unsafe {
+        assert_eq!(CStr::from_ptr(first), c"fast");
+        assert_eq!(CStr::from_ptr(second), c"slow");
+    }
+}
+
+#[test]
+fn malformed_legacy_replacements_and_invalid_changes_leave_existing_selection_alone() {
+    let mut env = environment(&[]);
+    let mut definitions = [
+        retro_variable {
+            key: KEY.as_ptr(),
+            value: c"Speed; slow|fast".as_ptr(),
+        },
+        END,
+    ];
+    assert!(request!(env, RETRO_ENVIRONMENT_SET_VARIABLES, definitions));
+    for value in [
+        ptr::null(),
+        c"bad".as_ptr(),
+        c"bad; a||b".as_ptr(),
+        c"bad; \xff".as_ptr(),
+    ] {
+        definitions[0].value = value;
+        assert!(!request!(env, RETRO_ENVIRONMENT_SET_VARIABLES, definitions));
+    }
+    for (key, value) in [
+        (ptr::null(), c"fast".as_ptr()),
+        (c"".as_ptr(), c"fast".as_ptr()),
+        (c"missing".as_ptr(), c"fast".as_ptr()),
+        (KEY.as_ptr(), ptr::null()),
+        (KEY.as_ptr(), c"".as_ptr()),
+        (KEY.as_ptr(), c"FAST".as_ptr()),
+        (KEY.as_ptr(), c"\xff".as_ptr()),
+    ] {
+        let mut var = retro_variable { key, value };
+        assert!(!request!(env, RETRO_ENVIRONMENT_SET_VARIABLE, var));
+    }
+    assert!(env.options.set("missing", "fast").is_err());
+    assert!(env.options.set("mode", "unknown").is_err());
+    assert_eq!(env.options.entries()[0].value, "slow");
+    assert!(!updated(&mut env));
+    assert!(query(&mut env, c"missing").is_null());
+    assert!(!null(&mut env, RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE));
+    assert!(!null(&mut env, RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION));
+}
+
+const EMPTY: retro_core_option_value = retro_core_option_value {
+    value: ptr::null(),
+    label: ptr::null(),
+};
+const V1_END: retro_core_option_definition = retro_core_option_definition {
+    key: ptr::null(),
+    desc: ptr::null(),
+    info: ptr::null(),
+    values: [EMPTY; RETRO_NUM_CORE_OPTION_VALUES_MAX as usize],
+    default_value: ptr::null(),
+};
+
+#[test]
+fn v1_full_array_stale_preference_and_invalid_defaults_in_both_interfaces() {
+    let mut env = environment(&[("mode", "retired")]);
+    let choices: Vec<_> = (0..RETRO_NUM_CORE_OPTION_VALUES_MAX)
+        .map(|i| CString::new(i.to_string()).unwrap())
+        .collect();
+    let valid = retro_core_option_definition {
+        key: KEY.as_ptr(),
+        desc: c"Mode".as_ptr(),
+        info: c"Choose one".as_ptr(),
+        values: std::array::from_fn(|i| retro_core_option_value {
+            value: choices[i].as_ptr(),
+            ..EMPTY
+        }),
+        default_value: choices.last().unwrap().as_ptr(),
+    };
+    let mut definitions = [
+        retro_core_option_definition {
+            key: c"bad".as_ptr(),
+            default_value: c"absent".as_ptr(),
+            ..valid
+        },
+        valid,
+        V1_END,
+    ];
+    assert!(request!(
+        env,
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS,
+        definitions
+    ));
+    assert_eq!(env.options.entries().len(), 1);
+    assert_eq!(env.options.entries()[0].value, "127");
+    env.options.set("mode", "5").unwrap();
+    let mut intl = retro_core_options_intl {
+        us: definitions.as_mut_ptr(),
+        local: ptr::null_mut(),
+    };
+    assert!(request!(env, RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL, intl));
+    drop(choices);
+    let entry = &env.options.entries()[0];
+    assert_eq!(
+        entry.values.len(),
+        RETRO_NUM_CORE_OPTION_VALUES_MAX as usize
+    );
+    assert_eq!(entry.value, "5");
+    assert_eq!(entry.info.as_deref(), Some("Choose one"));
+    intl.us = ptr::null_mut();
+    assert!(!request!(
+        env,
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL,
+        intl
+    ));
+    assert_eq!(env.options.entries().len(), 1);
+}
+
+#[test]
+fn v2_copies_us_metadata_resolves_categories_and_keeps_hidden_values_available() {
+    let mut env = environment(&[]);
+    let mut categories = [
+        retro_core_option_v2_category {
+            key: c"video".as_ptr(),
+            desc: c"Video".as_ptr(),
+            info: c"Display settings".as_ptr(),
+        },
+        retro_core_option_v2_category {
+            key: ptr::null(),
+            desc: ptr::null(),
+            info: ptr::null(),
+        },
+    ];
+    // SAFETY: All fields are raw pointers (including the nested value pairs).
+    let end: retro_core_option_v2_definition = unsafe { std::mem::zeroed() };
+    let mut valid = retro_core_option_v2_definition {
+        key: KEY.as_ptr(),
+        desc: c"Video Mode".as_ptr(),
+        desc_categorized: c"Mode".as_ptr(),
+        category_key: categories[0].key,
+        info_categorized: c"Select mode".as_ptr(),
+        default_value: c"1".as_ptr(),
+        ..end
+    };
+    let label = CString::new("On").unwrap();
+    valid.values[0] = retro_core_option_value {
+        value: c"0".as_ptr(),
+        ..EMPTY
+    };
+    valid.values[1] = retro_core_option_value {
+        value: c"1".as_ptr(),
+        label: label.as_ptr(),
+    };
+    let mut definitions = [
+        valid,
+        retro_core_option_v2_definition {
+            key: c"other".as_ptr(),
+            category_key: c"unknown".as_ptr(),
+            ..valid
+        },
+        end,
+    ];
+    let mut set = retro_core_options_v2 {
+        categories: categories.as_mut_ptr(),
+        definitions: definitions.as_mut_ptr(),
+    };
+    assert!(request!(env, RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, set));
+    assert_eq!(env.options.entries()[1].category, None);
+    assert!(null(&mut env, RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2));
+    assert!(env.options.categories().is_empty());
+    let mut intl = retro_core_options_v2_intl {
+        us: &raw mut set,
+        local: ptr::null_mut(),
+    };
+    assert!(request!(
+        env,
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL,
+        intl
+    ));
+    drop(label);
+    assert_eq!(
+        env.options.categories()[0].info.as_deref(),
+        Some("Display settings")
+    );
+    let entry = &env.options.entries()[0];
+    assert_eq!(entry.category.as_deref(), Some("video"));
+    assert_eq!(entry.description, "Video Mode");
+    assert_eq!(entry.description_categorized.as_deref(), Some("Mode"));
+    assert_eq!(entry.info_categorized.as_deref(), Some("Select mode"));
+    assert_eq!(entry.labels, [None, Some("On".into())]);
+    assert!(entry.visible);
+    let mut display = retro_core_option_display {
+        key: KEY.as_ptr(),
+        visible: false,
+    };
+    assert!(request!(
+        env,
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY,
+        display
+    ));
+    assert!(!env.options.entries()[0].visible);
+    assert!(!updated(&mut env));
+    assert!(!query(&mut env, KEY).is_null());
+}

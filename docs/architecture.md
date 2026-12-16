@@ -64,13 +64,37 @@ inside the callback boundary, not after returning through C. The loader does
 not support asynchronous callbacks, hardware frames or a variadic log interface.
 
 The [environment](../crates/retroflux-libretro/src/loader/environment.rs)
-copies legacy option definitions and supplies their first values. No settings
-are persisted. Directory and option strings remain valid through deinit.
+keeps directory and option strings valid through deinit.
 Software frames default to 0RGB1555; RGB565 and XRGB8888 are negotiated.
 Duplicate frames require explicit negotiation and a host with repeat support.
 Geometry and timing changes are applied synchronously to the current host.
 `SET_GEOMETRY` cannot increase the existing maximum dimensions. Retroflux
 returns false for invalid or rejected changes and retains the old settings.
+
+## Core options
+
+The [adapter](../crates/retroflux-libretro/src/loader/options.rs) copies legacy,
+v1 and v2 definitions and returns API version 2. International sets use the
+US definitions. The session exposes choices, labels, descriptions, categories
+and visibility to other frontends. `set_option` and core `SET_VARIABLE`
+requests validate choices. After a change, `GET_VARIABLE_UPDATE` remains true
+until `GET_VARIABLE`, not merely until the next poll. Previously returned
+strings remain valid even across registration changes.
+
+The [CLI](../apps/retroflux/src/options.rs) loads preferences before callback
+registration. Precedence is explicit `--set-option`, saved choice, then declared
+default. Stale saved choices fall back to defaults; invalid explicit choices
+stop the run before stepping. `--list-options` loads content to include any
+game-specific definitions, then closes without opening devices or updating
+persistence. It shows all keys, including hidden ones.
+
+[OptionFile](../crates/retroflux-runtime/src/options.rs) stores UTF-8 string
+pairs in a TOML file under `--save-dir`. Its filename hashes the canonical
+library path, available before registration without a second metadata call.
+Moving the library starts a fresh profile. Updates use sibling locking,
+conflict detection and atomic replacement. Untouched defaults aren't pinned.
+Save states don't capture frontend preferences; use compatible settings when
+restoring a slot.
 
 ## Content
 
