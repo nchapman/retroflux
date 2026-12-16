@@ -65,6 +65,46 @@ capture, accumulated stereo samples and AV history. Reset retains observations
 and queued input. Use bounded runs: audio history grows with the frame count.
 The SDK itself never depends on the test host or platform crates.
 
+## Optional capabilities
+
+Cores that omit these hooks keep the original behavior. The SDK owns the
+buffers and the host chooses storage locations. No file or C API is required
+in an emulator.
+
+- **Battery RAM.** Set `SAVE_RAM_BYTES` (maximum 16 MiB). The session allocates
+  zeroed bytes once. Use `frame.save_ram()[index].get()` and `.set(byte)`
+  during a frame. This storage survives reset and is independent of machine
+  snapshots. A native host can use the `SaveRam` contract with `SaveFile`.
+- **Machine snapshots.** Set `STATE_BYTES` (maximum 64 MiB) and implement
+  `serialize` and `unserialize` over exact-size byte slices. Use an explicit
+  portable format, validate before mutation and never serialize pointers or
+  Rust layout. Keep AV settings fixed. The SDK exposes `SaveState` to hosts;
+  a zero size means unsupported.
+- **Options.** Declare static `CoreOption` entries in `OPTIONS` and handle
+  `set_option`. Defaults are applied after load, before stepping. Supply a
+  unique nonempty key, a description without `;`, distinct nonempty values
+  without `|`, and a default from that list. Use NUL-free strings. Hosts can
+  change a selection between steps. The exporter uses legacy `SET_VARIABLES`
+  for compatibility and polls for updates.
+
+[Pulse](cores/pulse/src/lib.rs) saves the next column in a one-byte snapshot.
+Its separate battery byte counts frames modulo 256. Its `pulse_stride` option
+chooses one or two columns per frame. For example, with a test host:
+
+```rust
+use retroflux_pulse::Pulse;
+use retroflux_sdk::Content;
+use retroflux_test_host::TestHost;
+
+let mut host = TestHost::<Pulse>::load(Content::None).unwrap();
+host.session().set_option("pulse_stride", "2").unwrap();
+host.run_frames(3).unwrap();
+let mut state = [0];
+host.session().serialize(&mut state).unwrap();
+assert_eq!(state, [6]);
+assert_eq!(host.session().battery()[0].get(), 3);
+```
+
 ## Export a libretro core
 
 Keep the emulator as a normal Rust library. Put the C entry points in a separate
@@ -110,8 +150,8 @@ Shutdown, a core error, an unwinding core panic or a detected callback
 contract violation stops stepping and requests frontend shutdown.
 Unload and deinitialize before starting a fresh session. Only run trusted
 native code: panic containment cannot protect against invalid C pointers,
-foreign exceptions or aborts. Save states, memory access, cheats, special
-loading, core options and hardware rendering are not supported.
+foreign exceptions or aborts. The exporter does not provide cheats, special
+loading, hardware rendering or memory regions other than save RAM.
 
 Keep [the independent diagnostic core](tests/test-core) separate from this SDK
 and exporter: otherwise a shared ABI error could hide a frontend bug. See the

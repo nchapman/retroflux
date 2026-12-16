@@ -27,6 +27,11 @@ impl<E: Emulator> TestHost<E> {
         })
     }
 
+    /// Access the same machine for optional capabilities between frame budgets.
+    pub fn session(&mut self) -> &mut NativeSession<E> {
+        &mut self.session
+    }
+
     pub fn run_frames(&mut self, budget: usize) -> Result<Step, CoreError> {
         let mut host = Host {
             input: &mut self.input,

@@ -5,7 +5,13 @@
 //! from callback registration through deinit, without reentry. Callbacks must
 //! remain callable through deinit, not unwind, and consume borrowed data before
 //! returning. Supply writable aligned output structs and readable game info
-//! with immutable bytes valid for the load call. Only load trusted native code.
+//! with immutable bytes valid for the load call. GET_VARIABLE must return null
+//! or a readable, NUL-terminated string valid until the next environment call.
+//! State buffers need only byte alignment. Supply one disjoint allocation range
+//! of the declared length, exclusively writable for serialize or initialized and
+//! immutable for unserialize. Neither may alias core storage (including save RAM).
+//! Access the returned save RAM only between calls on the owner thread, within
+//! the reported size and before unload or deinit. Only load trusted native code.
 
 #[allow(unsafe_code)]
 mod ffi;
@@ -81,14 +87,20 @@ macro_rules! export_core {
                     CORE.controller(port, device)
                 }
                 retro_get_region() -> u32 { 0 } // RETRO_REGION_NTSC
-                retro_serialize_size() -> usize { 0 }
-                retro_serialize(_data: *mut c_void, _len: usize) -> bool { false }
-                retro_unserialize(_data: *const c_void, _len: usize) -> bool { false }
+                retro_serialize_size() -> usize { CORE.serialize_size() }
+                retro_serialize(data: *mut c_void, len: usize) -> bool {
+                    // SAFETY: caller supplies disjoint writable storage or null.
+                    unsafe { CORE.serialize(data, len) }
+                }
+                retro_unserialize(data: *const c_void, len: usize) -> bool {
+                    // SAFETY: caller supplies disjoint immutable bytes or null.
+                    unsafe { CORE.unserialize(data, len) }
+                }
                 retro_cheat_reset() -> () {}
                 retro_cheat_set(_index: u32, _enabled: bool, _code: *const c_char) -> () {}
                 retro_load_game_special(_kind: u32, _info: *const sys::retro_game_info, _count: usize) -> bool { false }
-                retro_get_memory_data(_id: u32) -> *mut c_void { std::ptr::null_mut() }
-                retro_get_memory_size(_id: u32) -> usize { 0 }
+                retro_get_memory_data(id: u32) -> *mut c_void { CORE.memory(id).0 }
+                retro_get_memory_size(id: u32) -> usize { CORE.memory(id).1 }
             }
         };
     };

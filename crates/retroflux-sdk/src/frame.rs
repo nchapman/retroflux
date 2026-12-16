@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use retroflux_core::{AudioSink, InputSource, PixelFormat, VideoFrame, VideoSink};
 
 use crate::{Control, CoreError, StereoSample};
@@ -11,12 +13,18 @@ pub enum Pixels<'a, const W: usize, const H: usize> {
 
 /// Frame-scoped services. Input is already polled and stays stable for this call.
 pub struct FrameContext<'a> {
+    pub(crate) battery: &'a [Cell<u8>],
     pub(crate) input: &'a dyn InputSource,
     pub(crate) audio: &'a mut dyn AudioSink,
     pub(crate) video: &'a mut dyn VideoSink,
 }
 
 impl FrameContext<'_> {
+    /// Battery-backed bytes shared with the frontend between frames.
+    pub fn save_ram(&self) -> &[Cell<u8>] {
+        self.battery
+    }
+
     pub fn input(&self, port: u32, control: Control) -> i16 {
         self.input.state(port, control)
     }

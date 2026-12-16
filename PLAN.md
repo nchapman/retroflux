@@ -1,6 +1,6 @@
 # Retroflux implementation plan
 
-**Status: Phases 0–6 complete; Phase 7 underway.** [Save RAM](docs/architecture.md#save-ram) and [save states](docs/architecture.md#save-states) are supported. [Core options](docs/architecture.md#core-options) are configurable. Advanced [SDK export](CORE_SDK.md) and broader compatibility checks remain open. See the [README](README.md) for current functionality.
+**Status: Phases 0–6 complete; Phase 7 underway.** [Save RAM](docs/architecture.md#save-ram) and [save states](docs/architecture.md#save-states) are supported. [Core options](docs/architecture.md#core-options) are configurable. Native and [exported SDK cores](CORE_SDK.md) can opt into these capabilities. Broader compatibility checks remain open. See the [README](README.md) for current functionality.
 
 Retroflux is a clean-room Rust frontend for unmodified, dynamically loaded libretro cores. RetroArch is a black-box behavioral oracle, not an implementation or architecture reference. The first playable target is a software-rendered core on macOS ARM64. Keep the portable layers usable on Linux and Windows from day one.
 
@@ -307,7 +307,7 @@ retroflux run --core snes9x_libretro.dylib --headless --frames 600 game.sfc
 - [x] **7a — Save RAM.** Restore before stepping, commit atomically after teardown, and verify preservation across failures.
 - [x] **7b — Save states.** Negotiate serialization quirks, verify identity and integrity, and exercise slots across headless and windowed launches.
 - [x] **7c — Options.** Accept modern definitions and categories alongside legacy ones, validate overrides, persist per-core choices and test update notifications.
-- [ ] **7d — SDK parity.** Expose optional save RAM, serialization and options to native Rust cores and the C exporter. Test native and exported behavior against the same inputs.
+- [x] **7d — SDK parity.** Expose optional save RAM, serialization and options to native Rust cores and the C exporter. Test native and exported behavior against the same inputs.
 - [ ] **7e — Compatibility.** Expand beyond Gambatte with representative software-rendered cores. Record exact tested builds, capabilities and gaps; implement environment calls based on observed needs.
 
 Keep hardware rendering, measured display synchronization, rewind/run-ahead,

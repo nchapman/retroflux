@@ -2,8 +2,8 @@
 //! No external assets, wall clock or platform APIs.
 
 use retroflux_sdk::{
-    AvInfo, Content, Control, CoreError, CoreInfo, Device, Emulator, FrameContext, Geometry,
-    Pixels, Step, StereoSample,
+    AvInfo, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator, FrameContext,
+    Geometry, Pixels, Step, StereoSample,
 };
 
 const WIDTH: usize = 16;
@@ -21,6 +21,7 @@ pub const REVERSE: Control = Control {
 pub struct Pulse {
     start: usize,
     column: usize,
+    stride: usize,
 }
 
 impl Emulator for Pulse {
@@ -31,6 +32,44 @@ impl Emulator for Pulse {
         supports_no_content: true,
     };
 
+    // A frame counter in battery memory is independent of time travel.
+    const SAVE_RAM_BYTES: usize = 1;
+    const STATE_BYTES: usize = 1;
+    const OPTIONS: &'static [CoreOption] = &[CoreOption {
+        key: "pulse_stride",
+        description: "Columns per frame",
+        default: "1",
+        values: &["1", "2"],
+    }];
+
+    fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
+        self.stride = match (key, value) {
+            ("pulse_stride", "1") => 1,
+            ("pulse_stride", "2") => 2,
+            _ => return Err("invalid Pulse stride".into()),
+        };
+        Ok(())
+    }
+
+    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        let [column] = bytes else {
+            return Err("invalid Pulse state size".into());
+        };
+        *column = self.column as u8;
+        Ok(())
+    }
+
+    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        let [column] = bytes else {
+            return Err("invalid Pulse state size".into());
+        };
+        if usize::from(*column) >= WIDTH {
+            return Err("invalid Pulse column".into());
+        }
+        self.column = usize::from(*column);
+        Ok(())
+    }
+
     fn load(content: Content<'_>) -> Result<Self, CoreError> {
         let start = match content {
             Content::None => 0,
@@ -40,6 +79,7 @@ impl Emulator for Pulse {
         Ok(Self {
             start,
             column: start,
+            stride: 1,
         })
     }
 
@@ -74,7 +114,13 @@ impl Emulator for Pulse {
         });
         frame.write_audio(&samples)?;
 
-        let stride = if reverse { WIDTH - 1 } else { 1 };
+        let counter = &frame.save_ram()[0];
+        counter.set(counter.get().wrapping_add(1));
+        let stride = if reverse {
+            WIDTH - self.stride
+        } else {
+            self.stride
+        };
         self.column = (self.column + stride) % WIDTH;
         Ok(Step::Continue)
     }

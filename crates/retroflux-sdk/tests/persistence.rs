@@ -1,0 +1,228 @@
+use retroflux_core::{
+    AudioSink, AvSink, Host, InputSource, MAX_STATE_BYTES, SaveRam, SaveState, Session, VideoFrame,
+    VideoSink,
+};
+use retroflux_sdk::{
+    AvInfo, Content, Control, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry,
+    NativeSession, Step, StereoSample,
+};
+
+#[derive(Default)]
+struct Sink(usize);
+
+impl AvSink for Sink {
+    fn configure(&mut self, _: AvInfo) -> bool {
+        self.0 += 1;
+        true
+    }
+}
+impl AudioSink for Sink {
+    fn write_samples(&mut self, samples: &[StereoSample]) -> usize {
+        samples.len()
+    }
+}
+impl VideoSink for Sink {
+    fn submit_frame(&mut self, _: VideoFrame<'_>) {}
+}
+impl InputSource for Sink {
+    fn poll(&mut self) {}
+    fn state(&self, _: u32, _: Control) -> i16 {
+        0
+    }
+}
+
+fn with_host(run: impl FnOnce(&mut Host<'_>)) -> usize {
+    let mut av = Sink::default();
+    run(&mut Host {
+        av: &mut av,
+        video: &mut Sink::default(),
+        audio: &mut Sink::default(),
+        input: &mut Sink::default(),
+    });
+    av.0
+}
+
+#[derive(Default)]
+struct Machine {
+    count: u8,
+    increment: u8,
+    changed_mode: bool,
+}
+
+impl Emulator for Machine {
+    const INFO: CoreInfo = CoreInfo {
+        name: "counter",
+        version: "1",
+        extensions: &[],
+        supports_no_content: true,
+    };
+    const SAVE_RAM_BYTES: usize = 2;
+    const STATE_BYTES: usize = 1;
+    const OPTIONS: &'static [CoreOption] = &[CoreOption {
+        key: "increment",
+        description: "Increment",
+        values: &["one", "two", "resize"],
+        default: "two",
+    }];
+
+    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+        Ok(Self::default())
+    }
+    fn reset(&mut self) {
+        self.count = 0;
+    }
+    fn av_info(&self) -> AvInfo {
+        AvInfo {
+            geometry: Geometry {
+                width: if self.changed_mode { 2 } else { 1 },
+                height: 1,
+                aspect_ratio: None,
+            },
+            frames_per_second: 60.,
+            sample_rate_hz: 48000.,
+        }
+    }
+    fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        let [counter, action] = frame.save_ram() else {
+            panic!("wrong battery size")
+        };
+        counter.set(counter.get() + 1);
+        self.count += self.increment;
+        match action.get() {
+            0 => Ok(Step::Continue),
+            1 => Ok(Step::Shutdown),
+            _ => Err("frame failed".into()),
+        }
+    }
+    fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
+        assert_eq!(key, "increment");
+        match value {
+            "one" => self.increment = 1,
+            "two" => self.increment = 2,
+            "resize" => self.changed_mode = true,
+            _ => panic!("undeclared value"),
+        }
+        Ok(())
+    }
+    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        bytes.copy_from_slice(&[self.count]);
+        Ok(())
+    }
+    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        self.count = bytes[0];
+        self.changed_mode = self.count == 255;
+        if self.count == 254 {
+            return Err("bad snapshot".into());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn snapshots_leave_stable_battery_and_live_options_alone() {
+    let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
+    let pointer = session.battery().as_ptr();
+    let configurations = with_host(|host| {
+        assert_eq!(session.save_ram_size(host).unwrap(), 2);
+        let mut ram = [9; 2];
+        session.read_save_ram(host, &mut ram).unwrap();
+        assert_eq!(ram, [0, 0]);
+        session.restore_save_ram(host, &[7, 0]).unwrap();
+        assert!(session.restore_save_ram(host, &[8]).is_err());
+        assert!(session.read_save_ram(host, &mut [0; 3]).is_err());
+        assert!(session.serialize(&mut [0; 2]).is_err());
+        session.step(host).unwrap();
+        let mut snapshot = [0];
+        session.serialize(&mut snapshot).unwrap();
+        assert_eq!(snapshot, [2]);
+        assert!(session.set_option("unknown", "one").is_err());
+        assert!(session.set_option("increment", "three").is_err());
+        session.set_option("increment", "one").unwrap();
+        session.step(host).unwrap();
+        session.reset().unwrap();
+        session.restore_state(host, &snapshot).unwrap();
+        session.step(host).unwrap();
+        assert_eq!(session.capture_state(host).unwrap(), [3]);
+        session.read_save_ram(host, &mut ram).unwrap();
+        assert_eq!(ram, [10, 0]);
+    });
+    assert_eq!(configurations, 2);
+    assert_eq!(pointer, session.battery().as_ptr());
+    session.unserialize(&[4]).unwrap();
+    let mut bytes = [0];
+    session.serialize(&mut bytes).unwrap();
+    assert_eq!(bytes, [4]);
+}
+
+#[test]
+fn clean_shutdown_allows_only_final_reads() {
+    with_host(|host| {
+        let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
+        session.battery()[1].set(1);
+        assert_eq!(session.step(host).unwrap(), Step::Shutdown);
+        assert!(session.reset().is_err());
+        assert!(session.step(host).is_err());
+        assert!(session.set_option("increment", "one").is_err());
+        assert!(session.restore_save_ram(host, &[0; 2]).is_err());
+        assert!(session.unserialize(&[3]).is_err());
+        assert_eq!(session.capture_state(host).unwrap(), [2]);
+        let mut bytes = [0; 2];
+        session.read_save_ram(host, &mut bytes).unwrap();
+        assert_eq!(bytes, [1, 1]);
+    });
+}
+
+#[test]
+fn frame_errors_failed_restores_and_av_changes_are_terminal() {
+    with_host(|host| {
+        let check_failed = |session: &mut NativeSession<Machine>, host: &mut Host<'_>| {
+            assert!(session.capture_state(host).is_err());
+            assert!(session.read_save_ram(host, &mut [0; 2]).is_err());
+            assert!(session.step(host).is_err());
+        };
+        for bytes in [&[][..], &[1, 2], &[254], &[255]] {
+            let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
+            assert!(session.restore_state(host, bytes).is_err());
+            check_failed(&mut session, host);
+        }
+        let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
+        assert!(session.set_option("increment", "resize").is_err());
+        check_failed(&mut session, host);
+        let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
+        session.battery()[1].set(2);
+        assert!(session.step(host).is_err());
+        check_failed(&mut session, host);
+    });
+}
+
+struct Minimal<const RAM: usize, const STATE: usize>;
+impl<const RAM: usize, const STATE: usize> Emulator for Minimal<RAM, STATE> {
+    const INFO: CoreInfo = Machine::INFO;
+    const SAVE_RAM_BYTES: usize = RAM;
+    const STATE_BYTES: usize = STATE;
+    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+        Ok(Self)
+    }
+    fn reset(&mut self) {}
+    fn av_info(&self) -> AvInfo {
+        Machine::default().av_info()
+    }
+    fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        Ok(Step::Continue)
+    }
+}
+
+#[test]
+fn persistence_is_optional_and_bounded_before_allocation() {
+    type ExcessRam = Minimal<{ 16 * 1024 * 1024 + 1 }, 0>;
+    type ExcessState = Minimal<0, { MAX_STATE_BYTES + 1 }>;
+    assert!(NativeSession::<ExcessRam>::load(Content::None).is_err());
+    assert!(NativeSession::<ExcessState>::load(Content::None).is_err());
+    with_host(|host| {
+        let mut session = NativeSession::<Minimal<0, 0>>::load(Content::None).unwrap();
+        assert_eq!(session.save_ram_size(host).unwrap(), 0);
+        assert!(session.capture_state(host).is_err());
+        assert!(session.set_option("key", "value").is_err());
+        assert_eq!(session.step(host).unwrap(), Step::Continue);
+    });
+}

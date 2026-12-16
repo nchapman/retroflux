@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ffi::{CStr, CString};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -6,6 +7,7 @@ use retroflux_core::{
     AudioSink, AvInfo, AvSink, Control, Device, InputSource, PixelFormat, StereoSample, VideoFrame,
     VideoSink,
 };
+use retroflux_sdk::{CoreError, CoreOption, Emulator, NativeSession};
 
 use crate::sys;
 
@@ -14,6 +16,9 @@ use crate::sys;
 #[derive(Default)]
 pub(super) struct Callbacks {
     pub environment: sys::retro_environment_t,
+    // Both the terminated table and its backing strings live through deinit.
+    strings: Vec<(CString, CString)>,
+    variables: Vec<sys::retro_variable>,
     pub video: sys::retro_video_refresh_t,
     pub batch: sys::retro_audio_sample_batch_t,
     pub sample: sys::retro_audio_sample_t,
@@ -35,6 +40,87 @@ impl Callbacks {
             trace!("no_game requested=true accepted={accepted}");
             accepted
         })
+    }
+
+    pub fn register_options(&mut self, options: &[CoreOption]) {
+        let Some(env) = self.environment else { return };
+        if options.is_empty() {
+            return;
+        }
+        if self.variables.is_empty() {
+            for option in options {
+                let mut definition = format!("{}; {}", option.description, option.default);
+                for &value in option.values {
+                    if value != option.default {
+                        definition.push('|');
+                        definition.push_str(value);
+                    }
+                }
+                self.strings.push((
+                    CString::new(option.key).expect("NUL in option key"),
+                    CString::new(definition).expect("NUL in option definition"),
+                ));
+            }
+            self.variables
+                .extend(self.strings.iter().map(|(key, value)| sys::retro_variable {
+                    key: key.as_ptr(),
+                    value: value.as_ptr(),
+                }));
+            self.variables.push(sys::retro_variable {
+                key: ptr::null(),
+                value: ptr::null(),
+            });
+        }
+        // SAFETY: SET_VARIABLES reads the terminated table without modifying it.
+        unsafe {
+            env(
+                sys::RETRO_ENVIRONMENT_SET_VARIABLES,
+                self.variables.as_ptr().cast_mut().cast(),
+            )
+        };
+    }
+
+    pub fn options_updated(&self) -> bool {
+        !self.variables.is_empty()
+            && self.environment.is_some_and(|env| {
+                let mut updated = false;
+                // SAFETY: GET_VARIABLE_UPDATE writes one bool synchronously.
+                let supported = unsafe {
+                    env(
+                        sys::RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE,
+                        ptr::from_mut(&mut updated).cast(),
+                    )
+                };
+                supported && updated
+            })
+    }
+
+    pub fn read_options<E: Emulator>(
+        &self,
+        session: &mut NativeSession<E>,
+    ) -> Result<(), CoreError> {
+        let Some(env) = self.environment else {
+            return Ok(());
+        };
+        for (option, (key, _)) in E::OPTIONS.iter().zip(&self.strings) {
+            let mut query = sys::retro_variable {
+                key: key.as_ptr(),
+                value: ptr::null(),
+            };
+            // SAFETY: GET_VARIABLE reads our live key and writes query.value.
+            let supported = unsafe {
+                env(
+                    sys::RETRO_ENVIRONMENT_GET_VARIABLE,
+                    ptr::from_mut(&mut query).cast(),
+                )
+            };
+            if supported && !query.value.is_null() {
+                // SAFETY: frontend guarantees a readable C string until the next query.
+                let value = unsafe { CStr::from_ptr(query.value) };
+                session.set_option(option.key, value.to_str()?)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn negotiate(&self, format: PixelFormat) -> bool {

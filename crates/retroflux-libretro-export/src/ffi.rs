@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::ffi::CString;
+use std::ffi::{CString, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
@@ -41,8 +41,9 @@ struct Machine<E> {
 }
 
 impl<E: Emulator> Machine<E> {
-    fn load(content: Content<'_>) -> Option<Self> {
-        let session = NativeSession::<E>::load(content).ok()?;
+    fn load(content: Content<'_>, callbacks: &Callbacks) -> Option<Self> {
+        let mut session = NativeSession::<E>::load(content).ok()?;
+        callbacks.read_options(&mut session).ok()?;
         let av = session.av_info();
         let g = av.geometry;
         if g.width == 0
@@ -252,6 +253,7 @@ impl<E: Emulator> Export<E> {
                     trace!("environment");
                     cb.environment = env;
                     state.no_content = E::INFO.supports_no_content && cb.support_no_game();
+                    cb.register_options(E::OPTIONS);
                 }
                 Callback::Video(video) => {
                     trace!("register callback=video");
@@ -313,7 +315,7 @@ impl<E: Emulator> Export<E> {
                 }
                 _ => return false,
             };
-            let Some(machine) = Machine::load(content) else {
+            let Some(machine) = Machine::load(content, &state.callbacks) else {
                 return false;
             };
             if !state.callbacks.negotiate(self.format) || self.failed.load(Relaxed) {
@@ -336,6 +338,76 @@ impl<E: Emulator> Export<E> {
         });
     }
 
+    pub fn memory(&self, id: u32) -> (*mut c_void, usize) {
+        self.call(Operation::Active, |state| {
+            let Some(machine) = &state.machine else {
+                return Default::default();
+            };
+            let ram = machine.session.battery();
+            if id != sys::RETRO_MEMORY_SAVE_RAM || ram.is_empty() {
+                return Default::default();
+            }
+            // Cell<u8> has u8 layout. The SDK keeps the allocation stable and
+            // only borrows it shared; the frontend writes only between calls.
+            (ram.as_ptr().cast_mut().cast(), ram.len())
+        })
+    }
+
+    pub fn serialize_size(&self) -> usize {
+        self.call(Operation::Active, |state| {
+            if state.machine.is_some() {
+                E::STATE_BYTES
+            } else {
+                0
+            }
+        })
+    }
+
+    /// # Safety
+    /// Non-null `data` must be exclusively writable for `len` bytes in a
+    /// single allocation, disjoint from core storage.
+    pub unsafe fn serialize(&self, data: *mut c_void, len: usize) -> bool {
+        self.call(Operation::Active, |state| {
+            let Some(machine) = &state.machine else {
+                return false;
+            };
+            if data.is_null() || len == 0 || len != E::STATE_BYTES || len > isize::MAX as usize {
+                return false;
+            }
+            // SAFETY: the checked output range is exclusive per contract. C may
+            // supply uninitialized memory, so initialize it before borrowing.
+            let bytes = unsafe {
+                data.cast::<u8>().write_bytes(0, len);
+                std::slice::from_raw_parts_mut(data.cast(), len)
+            };
+            machine.session.serialize(bytes).is_ok()
+        })
+    }
+
+    /// # Safety
+    /// Non-null `data` must be immutable and readable for `len` bytes in a
+    /// single allocation, disjoint from core storage.
+    pub unsafe fn unserialize(&self, data: *const c_void, len: usize) -> bool {
+        self.call(Operation::Active, |state| {
+            let Some(machine) = &mut state.machine else {
+                return false;
+            };
+            if data.is_null() || len == 0 || len != E::STATE_BYTES || len > isize::MAX as usize {
+                return false;
+            }
+            // SAFETY: checked length, byte alignment, immutable per contract.
+            let bytes = unsafe { std::slice::from_raw_parts(data.cast(), len) };
+            if machine.session.is_shutdown() {
+                return false;
+            }
+            if machine.session.unserialize(bytes).is_err() {
+                self.failed.store(true, Relaxed);
+                return false;
+            }
+            true
+        })
+    }
+
     pub fn controller(&self, port: u32, device: u32) {
         self.call(Operation::Active, |state| {
             trace!("controller port={port} device={device}");
@@ -351,6 +423,7 @@ impl<E: Emulator> Export<E> {
         self.call(Operation::Active, |state| {
             trace!("reset");
             if let Some(machine) = &mut state.machine
+                && !machine.session.is_shutdown()
                 && machine.session.reset().is_err()
             {
                 self.failed.store(true, Relaxed);
@@ -363,10 +436,21 @@ impl<E: Emulator> Export<E> {
             let Some(machine) = &mut state.machine else {
                 return;
             };
+            if machine.session.is_shutdown() {
+                return;
+            }
             #[cfg(feature = "oracle")]
             {
                 trace!("run frame={}", machine.frame);
                 machine.frame = machine.frame.wrapping_add(1);
+            }
+            if state.callbacks.options_updated()
+                && state.callbacks.read_options(&mut machine.session).is_err()
+            {
+                self.failed.store(true, Relaxed);
+            }
+            if self.failed.load(Relaxed) {
+                return;
             }
             let bridge = callbacks::Bridge {
                 cb: &state.callbacks,
@@ -381,8 +465,11 @@ impl<E: Emulator> Export<E> {
                 audio: &mut &bridge,
                 av: &mut &bridge,
             });
-            if !matches!(result, Ok(Step::Continue)) {
-                self.failed.store(true, Relaxed);
+            match result {
+                Ok(Step::Continue) => {}
+                // The frontend still needs save RAM and state before unload.
+                Ok(Step::Shutdown) => state.callbacks.shutdown(),
+                Err(_) => self.failed.store(true, Relaxed),
             }
         });
     }

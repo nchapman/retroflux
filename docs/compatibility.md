@@ -285,6 +285,15 @@ rate from 32,768 to 65,536 Hz. A fresh process retained 65,536 Hz and
 `--reset-options` restored 32,768 Hz. All four 60-step runs reported the same
 native frame rate. This tests a core setting, not a change to the output device.
 
+## Phase 7d: SDK and export parity
+
+`mise run pulse:check` compares native and exported Pulse with the same input
+script, including a stride change between frames, capture, restore, and battery
+counter wraparound. A separate CLI test starts three fresh processes with a
+one-byte content file: stride 2 produces a snapshot at column 11, and restoring
+it advances to 13 while the battery records all six frames across sessions.
+The independent diagnostic library and C ABI checks remain separate.
+
 ## Recording a result
 
 Include host OS and architecture, frontend version and configuration, core build

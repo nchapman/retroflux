@@ -3,7 +3,7 @@ mod support;
 use std::fs;
 
 use retroflux_audio::AudioRecorder;
-use retroflux_core::{Host, Step};
+use retroflux_core::{Host, SaveRam, SaveState, Step};
 use retroflux_input::ScriptedInput;
 use retroflux_libretro::{Directories, LibretroCore};
 use retroflux_pulse::{Pulse, REVERSE};
@@ -29,6 +29,47 @@ impl Capture {
             av: &mut self.av,
         }
     }
+}
+
+#[test]
+fn exported_pulse_keeps_machine_state_battery_and_preferences_independent() {
+    let library = support::build_core("retroflux-pulse-libretro");
+    let temp = support::TestDir::new("pulse-resume");
+    let dir = &temp.0;
+    fs::write(dir.join("column.pulse"), [7]).unwrap();
+    let run = |args: &[&str]| {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_retroflux"))
+            .current_dir(dir)
+            .args(["run", "--core"])
+            .arg(&library)
+            .args(["column.pulse", "--headless", "--save-dir", "saves"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    };
+    run(&[
+        "--frames",
+        "2",
+        "--set-option",
+        "pulse_stride=2",
+        "--save-state",
+        "0",
+    ]);
+    run(&["--frames", "3"]);
+    run(&["--frames", "1", "--load-state", "0", "--save-state", "1"]);
+    let directory = dir.join("saves");
+    let slots = retroflux_runtime::StateSlots::new(
+        &directory,
+        "Pulse",
+        env!("CARGO_PKG_VERSION"),
+        Some(&[7][..]),
+    )
+    .unwrap();
+    assert_eq!(slots.load(0).unwrap(), [11]);
+    assert_eq!(slots.load(1).unwrap(), [13]);
+    let battery = retroflux_runtime::SaveFile::open(&directory, "Pulse", &[7][..], 1).unwrap();
+    assert_eq!(fs::read(battery.path()).unwrap(), [6]);
 }
 
 #[test]
@@ -85,5 +126,58 @@ fn exported_pulse_matches_native_frame_by_frame() {
             );
         }
     }
+    // Both resets retained the separate battery-backed frame count.
+    assert_eq!(native.session().battery()[0].get(), 10);
+    assert_eq!(session.save_ram_size(&mut exported.host()).unwrap(), 1);
+    let mut counter = [0];
+    session
+        .read_save_ram(&mut exported.host(), &mut counter)
+        .unwrap();
+    assert_eq!(counter, [10]);
+    session
+        .restore_save_ram(&mut exported.host(), &[254])
+        .unwrap();
+    native.session().battery()[0].set(254);
+
+    let mut checkpoint = [0];
+    native.session().serialize(&mut checkpoint).unwrap();
+    assert_eq!(checkpoint, [6]);
+    assert_eq!(
+        session.capture_state(&mut exported.host()).unwrap(),
+        checkpoint
+    );
+    assert_eq!(session.options()[0].key, "pulse_stride");
+    assert!(session.set_option("pulse_stride", "3").is_err());
+    assert!(native.session().set_option("pulse_stride", "3").is_err());
+    session.set_option("pulse_stride", "2").unwrap();
+    native.session().set_option("pulse_stride", "2").unwrap();
+
+    for (i, column) in [6, 8, 6].into_iter().enumerate() {
+        if i == 2 {
+            session
+                .restore_state(&mut exported.host(), &checkpoint)
+                .unwrap();
+            native.session().unserialize(&checkpoint).unwrap();
+        }
+        assert_eq!(native.run_frames(1).unwrap(), Step::Continue);
+        assert_eq!(
+            run_steps(&mut session, &mut exported.host(), 1).unwrap(),
+            Step::Continue
+        );
+        assert_eq!(exported.video.last_frame(), native.video.last_frame());
+        let frame = exported.video.last_frame().unwrap();
+        assert_eq!(
+            frame.data[2 * column..2 * column + 2],
+            0x07e0u16.to_ne_bytes()
+        );
+        assert_eq!(exported.audio.samples(), native.audio.samples());
+        session
+            .read_save_ram(&mut exported.host(), &mut counter)
+            .unwrap();
+        assert_eq!(counter, [native.session().battery()[0].get()]);
+    }
+    assert_eq!(counter, [1]);
+    // Settings and battery RAM are not rewound with the saved column.
+    assert_eq!(session.capture_state(&mut exported.host()).unwrap(), [8]);
     session.close(&mut exported.host()).unwrap();
 }

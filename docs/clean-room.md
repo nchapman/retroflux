@@ -34,8 +34,9 @@ as an ABI specification or a source of frontend behavior.
   in the header. Retain that notice when redistributing the declarations.
 - Run `mise run bindings:generate` with libclang installed. The
   [script](../tools/bindings.sh) verifies the hash, runs bindgen-cli 0.72.1 on
-  `retro_.*` functions, their referenced types, legacy variables, pixel formats,
-  selected device and environment constants and `RETRO_API_VERSION`, and
+  `retro_.*` functions, their referenced types, legacy and modern core option types,
+  pixel formats, save RAM, serialization quirks, selected device and environment
+  constants and `RETRO_API_VERSION`, and
   keeps the declarations and typed export table without bindgen's loader.
   Ordinary builds use the [checked-in result](../crates/retroflux-libretro-sys/src/bindings.rs).
 - Run `mise run bindings:check` on the target host. It regenerates in a temporary

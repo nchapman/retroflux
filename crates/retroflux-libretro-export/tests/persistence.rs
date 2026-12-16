@@ -1,0 +1,210 @@
+//! Optional SDK capabilities through the generated C entry points.
+#![allow(unsafe_code)]
+
+use std::cell::Cell;
+use std::ffi::{CStr, c_void};
+use std::ptr;
+
+use retroflux_libretro_export::{export_core, sys};
+use retroflux_sdk::{
+    AvInfo, Content, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry, Step,
+};
+
+struct Counter {
+    value: u16,
+    increment: u16,
+}
+
+impl Emulator for Counter {
+    const INFO: CoreInfo = CoreInfo {
+        name: "Counter",
+        version: "1",
+        extensions: &[],
+        supports_no_content: true,
+    };
+    const SAVE_RAM_BYTES: usize = 2;
+    const STATE_BYTES: usize = 2;
+    const OPTIONS: &'static [CoreOption] = &[CoreOption {
+        key: "counter_step",
+        description: "Increment",
+        default: "1",
+        values: &["2", "1", "3"],
+    }];
+
+    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+        Ok(Self {
+            value: 0,
+            increment: 0,
+        })
+    }
+
+    fn av_info(&self) -> AvInfo {
+        AvInfo {
+            geometry: Geometry {
+                width: 1,
+                height: 1,
+                aspect_ratio: None,
+            },
+            frames_per_second: 60.,
+            sample_rate_hz: 48000.,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.value = 0;
+    }
+
+    fn set_option(&mut self, _: &str, value: &str) -> Result<(), CoreError> {
+        self.increment = value.parse()?;
+        Ok(())
+    }
+
+    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        bytes.copy_from_slice(&self.value.to_le_bytes());
+        Ok(())
+    }
+
+    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        self.value = u16::from_le_bytes(bytes.try_into()?);
+        assert_ne!(self.value, u16::MAX, "probe state panic");
+        Ok(())
+    }
+
+    fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        self.value += self.increment;
+        let ram = frame.save_ram();
+        ram[1].set(ram[0].get() + self.value as u8);
+        Ok(if self.value == 8 {
+            Step::Shutdown
+        } else {
+            Step::Continue
+        })
+    }
+}
+
+export_core!(Counter, Xrgb1555);
+
+// SAFETY: these declarations link to the generated, signature-checked exports.
+unsafe extern "C" {
+    fn retro_set_environment(cb: sys::retro_environment_t);
+    fn retro_set_input_poll(cb: sys::retro_input_poll_t);
+    fn retro_init();
+    fn retro_load_game(game: *const sys::retro_game_info) -> bool;
+    fn retro_get_memory_data(id: u32) -> *mut c_void;
+    fn retro_get_memory_size(id: u32) -> usize;
+    fn retro_serialize_size() -> usize;
+    fn retro_serialize(data: *mut c_void, len: usize) -> bool;
+    fn retro_unserialize(data: *const c_void, len: usize) -> bool;
+    fn retro_run();
+    fn retro_unload_game();
+    fn retro_deinit();
+}
+
+thread_local! {
+    static TABLE: Cell<*const sys::retro_variable> = const { Cell::new(ptr::null()) };
+    static CHOICE: Cell<&'static CStr> = const { Cell::new(c"2") };
+    static UPDATED: Cell<bool> = const { Cell::new(false) };
+    static SHUTDOWN: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
+    // SAFETY: each command receives its corresponding typed ABI payload.
+    unsafe {
+        match cmd {
+            sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => return true,
+            sys::RETRO_ENVIRONMENT_SET_VARIABLES => TABLE.set(data.cast()),
+            sys::RETRO_ENVIRONMENT_GET_VARIABLE => {
+                let query = &mut *data.cast::<sys::retro_variable>();
+                if CStr::from_ptr(query.key) == c"counter_step" {
+                    query.value = CHOICE.get().as_ptr();
+                }
+            }
+            sys::RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE => {
+                *data.cast::<bool>() = UPDATED.replace(false)
+            }
+            sys::RETRO_ENVIRONMENT_SHUTDOWN => SHUTDOWN.set(true),
+            _ => return false,
+        }
+    }
+    true
+}
+
+extern "C" fn poll() {}
+
+#[test]
+fn options_battery_and_states_follow_the_loaded_session() {
+    const RAM: u32 = sys::RETRO_MEMORY_SAVE_RAM;
+    // Offset the state buffer by one byte to exercise unaligned access.
+    let mut storage = [0xaaaa_u16; 2];
+    // SAFETY: sole owner, static callbacks, separate state storage. RAM and
+    // option pointers are inspected only between calls while live.
+    unsafe {
+        retro_set_environment(Some(environment));
+        retro_set_input_poll(Some(poll));
+        retro_init();
+        let table = TABLE.get();
+        assert!(!table.is_null());
+        assert_eq!(CStr::from_ptr((*table).key), c"counter_step");
+        assert_eq!(CStr::from_ptr((*table).value), c"Increment; 1|2|3");
+        assert!((*table.add(1)).key.is_null() && (*table.add(1)).value.is_null());
+        assert_eq!(retro_serialize_size(), 0);
+        assert!(retro_get_memory_data(RAM).is_null());
+        assert!(retro_load_game(ptr::null()));
+        assert_eq!(retro_get_memory_size(RAM), 2);
+        assert_eq!(retro_get_memory_size(1), 0);
+        assert!(retro_get_memory_data(1).is_null());
+        let ram = retro_get_memory_data(RAM).cast::<u8>();
+        assert!(!ram.is_null());
+        *ram = 10;
+        retro_run();
+        assert_eq!(*ram.add(1), 12);
+
+        let bytes = storage.as_mut_ptr().cast::<u8>().add(1);
+        assert_eq!(retro_serialize_size(), 2);
+        assert!(!retro_serialize(ptr::null_mut(), 2));
+        assert!(!retro_unserialize(ptr::null(), 2));
+        for len in [0, 1, 3] {
+            assert!(!retro_serialize(bytes.cast(), len));
+            assert!(!retro_unserialize(bytes.cast(), len));
+        }
+        assert!(retro_serialize(bytes.cast(), 2));
+        assert_eq!(bytes.sub(1).cast::<[u8; 4]>().read(), [0xaa, 2, 0, 0xaa]);
+        CHOICE.set(c"3");
+        retro_run();
+        assert_eq!(*ram.add(1), 14); // No update signalled yet.
+        UPDATED.set(true);
+        retro_run();
+        assert_eq!(*ram.add(1), 17);
+        *ram = 20;
+        assert!(retro_unserialize(bytes.cast(), 2));
+        assert_eq!(retro_get_memory_data(RAM), ram.cast());
+        retro_run();
+        assert_eq!(*ram.add(1), 25); // Restored counter, current RAM and option.
+        retro_run();
+        assert!(SHUTDOWN.get());
+        retro_run(); // Even a late run must leave the final snapshot readable.
+        assert_eq!(retro_get_memory_size(RAM), 2);
+        assert_eq!(retro_get_memory_data(RAM), ram.cast());
+        assert_eq!(*ram.add(1), 28);
+        assert!(retro_serialize(bytes.cast(), 2));
+        assert_eq!(bytes.cast::<[u8; 2]>().read(), [8, 0]);
+        retro_unload_game();
+        assert_eq!(retro_get_memory_size(RAM), 0);
+        assert_eq!(retro_serialize_size(), 0);
+        assert!(!retro_serialize(bytes.cast(), 2));
+        assert!(!retro_unserialize(bytes.cast(), 2));
+
+        retro_deinit();
+        SHUTDOWN.set(false);
+        retro_set_environment(Some(environment));
+        retro_init();
+        assert!(retro_load_game(ptr::null()));
+        assert!(!SHUTDOWN.get());
+        assert!(!retro_unserialize([255_u8; 2].as_ptr().cast(), 2));
+        assert!(SHUTDOWN.get());
+        assert!(retro_get_memory_data(RAM).is_null());
+        assert_eq!(retro_serialize_size(), 0);
+        retro_unload_game();
+        retro_deinit();
+    }
+}
