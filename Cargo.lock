@@ -1844,6 +1844,7 @@ dependencies = [
  "retroflux-runtime",
  "retroflux-sdk",
  "retroflux-test-host",
+ "retroflux-trace",
  "retroflux-video",
  "retroflux-window",
  "tempfile",
@@ -1951,6 +1952,13 @@ dependencies = [
  "retroflux-runtime",
  "retroflux-sdk",
  "retroflux-video",
+]
+
+[[package]]
+name = "retroflux-trace"
+version = "0.1.0"
+dependencies = [
+ "blake3",
 ]
 
 [[package]]

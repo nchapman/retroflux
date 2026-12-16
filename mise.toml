@@ -33,6 +33,13 @@ description = "Check binding drift and compare Rust layouts with the public C he
 tools = { "cargo:bindgen-cli" = "0.72.1" }
 run = "sh tools/bindings.sh check"
 
+[tasks."gambatte:trace"]
+description = "Build and verify the local instruction adapter from pinned sibling Gambatte source"
+run = [
+    "sh tools/gambatte-trace/build.sh",
+    'RETROFLUX_TRACE_ADAPTER="$PWD/target/gambatte-trace" cargo test --locked -p retroflux --test trace -- --ignored --exact gambatte',
+]
+
 [tasks."gambatte:fetch"]
 description = "Fetch the pinned Gambatte core for opt-in macOS ARM64 tests"
 run = "sh tools/fetch-core.sh gambatte"

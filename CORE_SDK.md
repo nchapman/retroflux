@@ -71,6 +71,10 @@ Push `[((0, Button::A.control()), 1)].into()` into `host.input` to test
 a press; the next empty poll releases it. The same button identifiers work
 for `INPUT_DESCRIPTORS` and scripted input.
 
+For instruction-level debugging of a Game Boy port, the optional
+[trace writer](docs/traces.md#emit-a-native-rust-trace) works as a dev-dependency.
+It adds no hooks or dependencies to the SDK or the exported core.
+
 ## Lifecycle and boundaries
 
 `NativeSession<E>` implements the runtime's `Session`. It configures the host

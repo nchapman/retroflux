@@ -26,6 +26,7 @@ triple_buffer = "9.0.1"
 wgpu = "31"
 winit = "0.30"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+retroflux-trace = { path = "crates/retroflux-trace" }
 retroflux-sdk = { path = "crates/retroflux-sdk" }
 retroflux-test-host = { path = "crates/retroflux-test-host" }
 retroflux-core = { path = "crates/retroflux-core" }

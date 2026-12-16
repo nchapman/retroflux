@@ -69,8 +69,9 @@ Record the builds, settings, input script and content identity. The runner
 controls input and stepping, not host clock reads, uninitialized power-on
 values or core-specific scheduling. The first observable difference need not
 be the causal instruction, and agreement does not prove accuracy. Check
-hardware-based test outcomes separately. Instruction, register and bus traces
-would require additional core instrumentation; this tool doesn't assume it.
+hardware-based test outcomes separately. For Game Boy ports, [instruction traces](traces.md) can narrow a difference
+to a CPU fetch using instrumented builds; ordinary libretro cores do not
+provide those records.
 
 `mise exec -- cargo test --locked -p retroflux --test diff` exercises controlled
 mismatches and failure handling. `mise run compatibility` additionally compares

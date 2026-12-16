@@ -1,4 +1,5 @@
 /target/
+*.rft
 .retroflux/
 /.pi/
 .DS_Store

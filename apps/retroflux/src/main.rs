@@ -4,6 +4,7 @@ mod diff;
 mod options;
 mod persistence;
 mod sound;
+mod trace;
 mod windowed;
 
 use std::error::Error;
@@ -116,7 +117,7 @@ fn cli() -> Command {
         .mut_subcommand("run", controls::arguments);
     #[cfg(unix)]
     let cli = diff::commands(cli);
-    cli
+    trace::commands(cli)
 }
 
 fn main() -> ExitCode {
@@ -134,6 +135,9 @@ fn main() -> ExitCode {
     #[cfg(unix)]
     if command == "diff" {
         return diff::run(args);
+    }
+    if matches!(command, "trace" | "diff-trace") {
+        return trace::run(command, args);
     }
     if command == "audio-devices" {
         return match retroflux_audio::output_devices() {
