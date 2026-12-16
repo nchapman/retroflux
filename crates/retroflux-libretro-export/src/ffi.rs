@@ -11,6 +11,16 @@ use retroflux_sdk::{AvInfo, Content, Emulator, NativeSession};
 
 use crate::sys;
 
+#[cfg(feature = "oracle")]
+mod oracle;
+
+macro_rules! trace {
+    ($($arg:tt)*) => {{
+        #[cfg(feature = "oracle")]
+        crate::ffi::oracle::append(format_args!($($arg)*));
+    }};
+}
+
 mod callbacks;
 use callbacks::Callbacks;
 
@@ -26,6 +36,8 @@ pub enum Callback {
 struct Machine<E> {
     av: AvInfo,
     session: NativeSession<E>,
+    #[cfg(feature = "oracle")]
+    frame: u64,
 }
 
 impl<E: Emulator> Machine<E> {
@@ -42,7 +54,12 @@ impl<E: Emulator> Machine<E> {
         {
             return None;
         }
-        Some(Self { av, session })
+        Some(Self {
+            av,
+            session,
+            #[cfg(feature = "oracle")]
+            frame: 0,
+        })
     }
 }
 
@@ -157,6 +174,7 @@ impl<E: Emulator> Export<E> {
             return;
         }
         let strings = self.contain(|| {
+            trace!("metadata");
             self.metadata.get_or_init(|| {
                 let info = E::INFO;
                 [
@@ -210,6 +228,16 @@ impl<E: Emulator> Export<E> {
             // signal failure rather than leaving caller memory uninitialized.
             unsafe { std::mem::zeroed() }
         };
+        trace!(
+            "av width={} height={} max_width={} max_height={} aspect={} fps={} rate={}",
+            info.geometry.base_width,
+            info.geometry.base_height,
+            info.geometry.max_width,
+            info.geometry.max_height,
+            info.geometry.aspect_ratio,
+            info.timing.fps,
+            info.timing.sample_rate,
+        );
         // SAFETY: writable per contract; no frontend memory is retained.
         unsafe { out.write(info) };
     }
@@ -221,31 +249,54 @@ impl<E: Emulator> Export<E> {
             let cb = &mut state.callbacks;
             match callback {
                 Callback::Environment(env) => {
+                    trace!("environment");
                     cb.environment = env;
                     state.no_content = E::INFO.supports_no_content && cb.support_no_game();
                 }
-                Callback::Video(video) => cb.video = video,
-                Callback::Sample(sample) => cb.sample = sample,
-                Callback::Batch(batch) => cb.batch = batch,
-                Callback::Poll(poll) => cb.poll = poll,
-                Callback::Input(input) => cb.input = input,
+                Callback::Video(video) => {
+                    trace!("register callback=video");
+                    cb.video = video;
+                }
+                Callback::Sample(sample) => {
+                    trace!("register callback=sample");
+                    cb.sample = sample;
+                }
+                Callback::Batch(batch) => {
+                    trace!("register callback=batch");
+                    cb.batch = batch;
+                }
+                Callback::Poll(poll) => {
+                    trace!("register callback=poll");
+                    cb.poll = poll;
+                }
+                Callback::Input(input) => {
+                    trace!("register callback=input");
+                    cb.input = input;
+                }
             }
         });
     }
 
     pub fn init(&self) {
-        self.call(Operation::Register, |state| state.initialized = true);
+        self.call(Operation::Register, |state| {
+            trace!("init");
+            state.initialized = true;
+        });
     }
 
     pub fn deinit(&self) {
-        self.call(Operation::Deinit, |state| drop(std::mem::take(state)));
+        self.call(Operation::Deinit, |state| {
+            trace!("deinit");
+            drop(std::mem::take(state));
+        });
     }
 
     /// # Safety
     /// `game` must be null or point to readable, aligned game info. Nonempty
     /// data must be one immutable allocation readable for `size` bytes during load.
     pub unsafe fn load(&self, game: *const sys::retro_game_info) -> bool {
-        self.call(Operation::Active, |state| {
+        trace!("load");
+        let loaded = self.call(Operation::Active, |state| {
             if !state.initialized || state.machine.is_some() {
                 return false;
             }
@@ -270,15 +321,24 @@ impl<E: Emulator> Export<E> {
             }
             state.machine = Some(machine);
             true
-        })
+        });
+        trace!(
+            "content mode={} loaded={loaded}",
+            if game.is_null() { "none" } else { "memory" }
+        );
+        loaded
     }
 
     pub fn unload(&self) {
-        self.call(Operation::Unload, |state| drop(state.machine.take()));
+        self.call(Operation::Unload, |state| {
+            trace!("unload");
+            drop(state.machine.take());
+        });
     }
 
     pub fn controller(&self, port: u32, device: u32) {
         self.call(Operation::Active, |state| {
+            trace!("controller port={port} device={device}");
             if device == sys::RETRO_DEVICE_JOYPAD {
                 state.disconnected.remove(&port);
             } else {
@@ -289,6 +349,7 @@ impl<E: Emulator> Export<E> {
 
     pub fn reset(&self) {
         self.call(Operation::Active, |state| {
+            trace!("reset");
             if let Some(machine) = &mut state.machine
                 && machine.session.reset().is_err()
             {
@@ -302,6 +363,11 @@ impl<E: Emulator> Export<E> {
             let Some(machine) = &mut state.machine else {
                 return;
             };
+            #[cfg(feature = "oracle")]
+            {
+                trace!("run frame={}", machine.frame);
+                machine.frame = machine.frame.wrapping_add(1);
+            }
             let bridge = callbacks::Bridge {
                 cb: &state.callbacks,
                 av: machine.av,

@@ -43,5 +43,13 @@ as an ABI specification or a source of frontend behavior.
   to compare sizes, alignments and field offsets with Rust. Review any ABI update
   alongside the header, hash, probe, loader and independent C fixture.
 
-No external core or oracle baseline is included. Track behavioral evidence
-using the [compatibility procedure](compatibility.md).
+### RetroArch 1.22.2, macOS ARM64
+
+The [release pin and commands](compatibility.md#phase-3-retroarch-oracle) and
+[reviewed observations](../tests/compatibility/README.md) use only the signed
+release, public CLI and settings, and calls observed at our fixtures' ABI.
+`retro_get_system_info` is permitted at any time by the header. During
+`SET_SYSTEM_AV_INFO` we also observed nested environment probes. The fixture
+answers those transient requests separately; Retroflux is not required to
+issue them. See the [C reproduction](../tests/test-core/smoke.c). Only authored
+assertions and provenance are tracked, not external binaries or raw traces.

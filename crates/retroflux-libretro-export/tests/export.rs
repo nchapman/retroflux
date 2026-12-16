@@ -278,3 +278,64 @@ fn short_batch_ends_the_session_without_retrying_as_single_samples() {
     assert_eq!(log.polls, 1);
     assert_eq!(log.commands.last(), Some(&sys::RETRO_ENVIRONMENT_SHUTDOWN));
 }
+
+#[test]
+fn trace_is_opt_in_and_records_the_actual_batch_response() {
+    // Isolate the process-wide trace setting without mutating the test runner's environment.
+    use std::io::Write;
+    struct TraceFile(std::path::PathBuf);
+    impl Drop for TraceFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "retroflux-export-{}-{stamp}.trace",
+        std::process::id()
+    ));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    let path = TraceFile(path);
+    file.write_all(b"existing\n").unwrap();
+    drop(file);
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "short_batch_ends_the_session_without_retrying_as_single_samples",
+        ])
+        .env("RETROFLUX_TRACE", &path.0)
+        .output()
+        .unwrap();
+    let trace = std::fs::read_to_string(&path.0).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    if cfg!(feature = "oracle") {
+        assert_eq!(
+            trace,
+            "existing
+environment
+no_game requested=true accepted=true
+register callback=poll
+register callback=input
+register callback=video
+register callback=sample
+init
+load
+pixel requested=xrgb8888 accepted=true
+content mode=memory loaded=true
+register callback=batch
+run frame=0
+poll
+video format=xrgb8888 width=1 height=1 pitch=4 duplicate=false
+input port=2 device=1 index=0 id=7 value=1
+audio submitted=1 consumed=0
+unload
+deinit
+"
+        );
+    } else {
+        assert_eq!(trace, "existing\n");
+    }
+}

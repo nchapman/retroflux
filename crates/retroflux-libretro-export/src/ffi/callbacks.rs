@@ -26,12 +26,14 @@ impl Callbacks {
         self.environment.is_some_and(|env| {
             let mut supported = true;
             // SAFETY: SET_SUPPORT_NO_GAME reads a bool during registration.
-            unsafe {
+            let accepted = unsafe {
                 env(
                     sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME,
                     ptr::from_mut(&mut supported).cast(),
                 )
-            }
+            };
+            trace!("no_game requested=true accepted={accepted}");
+            accepted
         })
     }
 
@@ -43,12 +45,17 @@ impl Callbacks {
         };
         self.environment.is_some_and(|env| {
             // SAFETY: SET_PIXEL_FORMAT reads a retro_pixel_format during load.
-            unsafe {
+            let accepted = unsafe {
                 env(
                     sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT,
                     ptr::from_mut(&mut pixel).cast(),
                 )
-            }
+            };
+            trace!(
+                "pixel requested={} accepted={accepted}",
+                super::oracle::format_name(format)
+            );
+            accepted
         })
     }
 
@@ -81,6 +88,7 @@ impl InputSource for &Bridge<'_> {
             if let Some(poll) = self.cb.poll {
                 // SAFETY: live owner-thread callback, no payload.
                 unsafe { poll() };
+                trace!("poll");
             } else {
                 self.failed.store(true, Relaxed);
             }
@@ -99,7 +107,14 @@ impl InputSource for &Bridge<'_> {
             return 0;
         };
         // SAFETY: live callback, scalar joypad coordinates only.
-        unsafe { input(port, sys::RETRO_DEVICE_JOYPAD, control.index, control.id) }
+        let value = unsafe { input(port, sys::RETRO_DEVICE_JOYPAD, control.index, control.id) };
+        trace!(
+            "input port={port} device={} index={} id={} value={value}",
+            sys::RETRO_DEVICE_JOYPAD,
+            control.index,
+            control.id
+        );
+        value
     }
 }
 
@@ -122,6 +137,13 @@ impl VideoSink for &Bridge<'_> {
                     frame.pitch,
                 )
             };
+            trace!(
+                "video format={} width={} height={} pitch={} duplicate=false",
+                super::oracle::format_name(frame.format),
+                frame.width,
+                frame.height,
+                frame.pitch
+            );
         } else {
             self.failed.store(true, Relaxed);
         }
@@ -141,16 +163,24 @@ impl AudioSink for &Bridge<'_> {
             // StereoSample has Rust layout. Interleave explicitly, counting frames.
             let data: Vec<_> = samples.iter().flat_map(|s| [s.left, s.right]).collect();
             // SAFETY: data holds two contiguous i16s per frame until return.
-            return unsafe { batch(data.as_ptr(), samples.len()) };
+            let consumed = unsafe { batch(data.as_ptr(), samples.len()) };
+            trace!("audio submitted={} consumed={consumed}", samples.len());
+            return consumed;
         }
         if let Some(sample) = self.cb.sample {
             for (i, s) in samples.iter().enumerate() {
                 if self.failed.load(Relaxed) {
+                    trace!("audio submitted={i} consumed={i}");
                     return i;
                 }
                 // SAFETY: live callback with the two channels passed by value.
                 unsafe { sample(s.left, s.right) };
             }
+            trace!(
+                "audio submitted={} consumed={}",
+                samples.len(),
+                samples.len()
+            );
             return samples.len();
         }
         0

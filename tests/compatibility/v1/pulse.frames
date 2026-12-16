@@ -1,0 +1,16 @@
+av width=16 height=8 max_width=16 max_height=8 aspect=0 fps=60 rate=48000
+run frame=0
+poll
+input port=0 device=1 index=0 id=0 value=0
+video format=rgb565 width=16 height=8 pitch=32 duplicate=false
+audio submitted=800 consumed=800
+run frame=1
+poll
+input port=0 device=1 index=0 id=0 value=0
+video format=rgb565 width=16 height=8 pitch=32 duplicate=false
+audio submitted=800 consumed=800
+run frame=2
+poll
+input port=0 device=1 index=0 id=0 value=0
+video format=rgb565 width=16 height=8 pitch=32 duplicate=false
+audio submitted=800 consumed=800

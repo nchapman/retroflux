@@ -5,7 +5,15 @@
 #include <string.h>
 
 static unsigned polls, batches, frames, changes;
-static bool registered, shutdown_requested, limited;
+static bool registered, shutdown_requested, limited, replaced;
+static void RETRO_CALLCONV replacement_video(const void *, unsigned, unsigned, size_t);
+
+static bool RETRO_CALLCONV probe(unsigned command, void *data)
+{
+    (void)data;
+    assert(command != RETRO_ENVIRONMENT_SHUTDOWN);
+    return false;
+}
 
 static bool RETRO_CALLCONV environment(unsigned command, void *data)
 {
@@ -20,6 +28,14 @@ static bool RETRO_CALLCONV environment(unsigned command, void *data)
         case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
             *(const char **)data = paths[queries++ % 2];
             return true;
+        case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: {
+            static struct retro_system_info during_run;
+            retro_get_system_info(&during_run);
+            assert(!strcmp(during_run.library_name, "Diagnostic"));
+            retro_set_environment(probe);
+            retro_set_video_refresh(replacement_video);
+            return false;
+        }
         case RETRO_ENVIRONMENT_SHUTDOWN:
             shutdown_requested = true;
             return false; /* keep running after the request */
@@ -110,6 +126,12 @@ static void RETRO_CALLCONV video(const void *data, unsigned width, unsigned heig
     frames++;
 }
 
+static void RETRO_CALLCONV replacement_video(const void *data, unsigned w, unsigned h, size_t pitch)
+{
+    replaced = true;
+    video(data, w, h, pitch);
+}
+
 int main(int argc, char **argv)
 {
     limited = argc == 2 && !strcmp(argv[1], "limited");
@@ -156,6 +178,7 @@ int main(int argc, char **argv)
     retro_run();
     retro_run();
     assert(polls == 3 && frames == 3 && batches == 3 && shutdown_requested);
+    assert(replaced == limited);
     assert(changes == (limited ? 0u : 2u));
     if (limited) {
         uint8_t state[4];

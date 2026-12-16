@@ -1,8 +1,9 @@
 # Retroflux
 
 Retroflux is a clean-room Rust frontend for unmodified libretro cores. The frontend
-and each platform service are independent crates. RetroArch will serve as a
-black-box compatibility reference, not a dependency.
+and each platform service are independent crates. RetroArch serves as an
+[opt-in black-box compatibility reference](docs/compatibility.md#phase-3-retroarch-oracle),
+not a runtime dependency.
 
 Run a trusted libretro core headlessly, or write a core with the [Rust SDK](CORE_SDK.md)
 and export it as a standard dynamic library. [Pulse](cores/pulse) demonstrates

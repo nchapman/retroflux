@@ -115,22 +115,47 @@ scenarios the loaded core can save and restore a four-byte little-endian
 frame counter (0–3). Restoring forces a fresh video submission. The C host
 exercises these exports; Retroflux does not yet expose save states.
 
-## Phase 3: Oracle workflow (planned)
+## Phase 3: RetroArch oracle
 
-1. Use both exported Pulse and the independent diagnostic core. Build each once per host target.
-   `mise run build` builds both; `mise run test-core` builds just the diagnostic core.
-2. For each fixture, run the same binary and bounded scenario in a pinned RetroArch release and
-   Retroflux with equivalent, isolated configuration. Record observations inside
-   the core. No RetroArch source or internal instrumentation is involved.
-3. Use the [oracle tool](../tools/oracle) to check scenario-specific values and
-   ordering. Automated reference capture and comparison are not implemented yet. Normalized diffs
-   will help review discrepancies; they will not decide pass/fail on their own.
-4. Test delivered pixels and stereo samples separately in headless sinks. A core
-   can observe callback results, not what the user actually sees or hears.
+All [six v1 scenarios](../tests/compatibility/README.md) passed on macOS ARM64.
+This is an opt-in check of two fixtures against one release, **not** a general
+compatibility claim. No RetroArch installation, source or instrumentation is used.
 
-For example, after a successful load require unload before deinitialization;
-after a rejected load require no unload. Allow different absolute path prefixes,
-but not a change of directory role. List allowed differences per scenario.
+```sh
+mise run oracle:capture  # downloads and executes the pinned release
+mise run oracle:compare  # checks the latest complete capture, without launching it
+```
+
+`mise run oracle:fetch` alone stages the [official universal Metal DMG](https://buildbot.libretro.com/stable/1.22.2/apple/osx/universal/RetroArch_Metal.dmg)
+(about 222 MiB) under `target/oracle`. The [fetch script](../tools/oracle/fetch.sh)
+checks the image before mounting it read-only, copies the app locally and
+verifies its executable hash, architecture and code signature. A cached bundle
+must pass verification too. A pin mismatch fails without replacing the app.
+
+| Reference | Verified value |
+| --- | --- |
+| `--version` | `1.22.2 (Git 69a4f0ea) Nov 20 2025` |
+| Signing identity | Developer ID Application: Daniel De Matteis (`UK699V5ZS8`) |
+| DMG SHA-256 | `81b79121ba26d539064ae13b4d0419a120c3d165afbe656cf5f5412b15fdb434` |
+| Universal executable SHA-256 | `ed90b54434a2899de0ddbfed59f335255fb462c8691bd970a1a761ebb5656d65` |
+
+The [runner](../tools/oracle/src/main.rs) builds the diagnostic and exported
+Pulse once in a separate target directory. Pulse tracing is compiled only with
+its `oracle` feature. Both frontends use the same copies for every scenario.
+Each process gets an empty inherited environment, private home, config, temp,
+system, save and state directories and a 20-second deadline. The reference
+uses public `--config`, `-L` and `--max-frames` options with a [null-driver
+configuration](../tests/compatibility/retroarch.cfg); Retroflux uses `run
+--headless --frames`. This isolates settings, not native code or OS services.
+
+The capture ID in `target/oracle/latest` is updated only after all runs finish.
+Each `target/oracle/<id>/` contains a manifest, copies of the local builds,
+versions, per-run config, generated inputs, exit codes, logs and fixture events.
+Comparison verifies these builds, inputs, settings, statuses and event hashes
+before evaluating the [scenario rules and reviewed differences](../tests/compatibility/README.md).
+Keep those local directories private. Delete old captures to reclaim space.
+`mise exec -- cargo test --locked -p retroflux-oracle` tests the checker and
+watchdog offline. Use `mise run pulse:check` separately for pixel and sample parity.
 
 ## Recording a result
 

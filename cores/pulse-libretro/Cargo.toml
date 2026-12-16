@@ -7,6 +7,9 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+oracle = ["retroflux-libretro-export/oracle"]
+
 [dependencies]
 retroflux-libretro-export = { path = "../../crates/retroflux-libretro-export" }
 retroflux-pulse = { path = "../pulse" }

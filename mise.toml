@@ -13,6 +13,7 @@ run = [
     "cargo clippy --locked --workspace --all-targets -- -D warnings",
     { task = "build" },
     { task = "test" },
+    "cargo test --locked -p retroflux-libretro-export --features oracle --test export",
 ]
 
 [tasks.run]
@@ -69,6 +70,22 @@ run = 'RETROFLUX_GAMBATTE="$PWD/target/compatibility/gambatte/gambatte_libretro.
 [tasks."pulse:check"]
 description = "Compare native Pulse with its exported libretro cdylib frame by frame"
 run = "cargo test --locked -p retroflux --test pulse"
+
+[tasks."oracle:fetch"]
+description = "Verify or fetch the pinned RetroArch release under target/oracle (macOS ARM64)"
+run = "sh tools/oracle/fetch.sh"
+
+[tasks."oracle:capture"]
+description = "Run both local fixtures under Retroflux and RetroArch in isolated directories"
+depends = ["oracle:fetch"]
+run = [
+    "cargo build --locked --target-dir target/oracle/build -p retroflux -p retroflux-test-core -p retroflux-pulse-libretro --features retroflux-pulse-libretro/oracle",
+    "cargo run --locked -p retroflux-oracle -- capture",
+]
+
+[tasks."oracle:compare"]
+description = "Check the latest complete capture against versioned compatibility assertions"
+run = "cargo run --locked -p retroflux-oracle -- compare"
 
 [tasks.test-core]
 description = "Build the independent diagnostic libretro core"

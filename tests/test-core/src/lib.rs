@@ -2,7 +2,7 @@
 mod abi;
 mod observe;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::env;
 use std::ffi::{CStr, c_char};
 use std::fs::OpenOptions;
@@ -16,25 +16,25 @@ struct Core {
     scenario: String,
     observation: observe::Observation,
     environment: Option<Environment>,
-    video: Option<Video>,
-    sample: Option<Sample>,
-    batch: Option<Batch>,
-    poll: Option<Poll>,
-    input: Option<Input>,
     system: *const c_char,
     save: *const c_char,
     frame: u32,
 }
 
+fn scenario() -> String {
+    env::var("RETROFLUX_SCENARIO").unwrap_or_else(|_| "observe".into())
+}
+
+thread_local! {
+    static CORE: RefCell<Core> = RefCell::new(Core {
+        scenario: scenario(),
+        ..Core::default()
+    });
+}
+
 // Fail the isolated test process on fixture contract violations. Never unwind
 // into a frontend, or let a failed assertion look like an expected load error.
 fn with_core<T>(f: impl FnOnce(&mut Core) -> T + std::panic::UnwindSafe) -> T {
-    thread_local! {
-        static CORE: RefCell<Core> = RefCell::new(Core {
-            scenario: env::var("RETROFLUX_SCENARIO").unwrap_or_else(|_| "observe".into()),
-            ..Core::default()
-        });
-    }
     std::panic::catch_unwind(|| CORE.with_borrow_mut(f)).unwrap_or_else(|_| std::process::abort())
 }
 
@@ -49,24 +49,25 @@ fn trace(event: &str) {
     }
 }
 
+// A frontend may replace callbacks synchronously during SET_SYSTEM_AV_INFO.
+// Keep these slots independent of the machine borrowed by retro_run.
 macro_rules! setter {
-    ($name:ident, $field:ident, $ty:ty) => {
+    ($name:ident, $slot:ident, $ty:ty, $label:literal) => {
+        thread_local! { static $slot: Cell<Option<$ty>> = const { Cell::new(None) }; }
         #[unsafe(no_mangle)]
         extern "C" fn $name(callback: $ty) {
-            with_core(|core| {
-                if core.observing() {
-                    trace(concat!("register callback=", stringify!($field)));
-                }
-                core.$field = Some(callback);
-            });
+            $slot.set(Some(callback));
+            if observe::enabled(&scenario()) {
+                trace(concat!("register callback=", $label));
+            }
         }
     };
 }
-setter!(retro_set_video_refresh, video, Video);
-setter!(retro_set_audio_sample, sample, Sample);
-setter!(retro_set_audio_sample_batch, batch, Batch);
-setter!(retro_set_input_poll, poll, Poll);
-setter!(retro_set_input_state, input, Input);
+setter!(retro_set_video_refresh, VIDEO, Video, "video");
+setter!(retro_set_audio_sample, SAMPLE, Sample, "sample");
+setter!(retro_set_audio_sample_batch, BATCH, Batch, "batch");
+setter!(retro_set_input_poll, POLL, Poll, "poll");
+setter!(retro_set_input_state, INPUT, Input, "input");
 
 impl Core {
     fn request<T>(&self, command: u32, data: &mut T) -> bool {
@@ -120,6 +121,20 @@ impl Core {
 
 #[unsafe(no_mangle)]
 extern "C" fn retro_set_environment(callback: Environment) {
+    // RetroArch 1.22.2 probes the core again inside SET_SYSTEM_AV_INFO.
+    // Answer that synchronous probe without replacing the live session's route.
+    if CORE.with(|slot| slot.try_borrow().is_err()) {
+        let mut probe = Core {
+            scenario: scenario(),
+            environment: Some(callback),
+            ..Core::default()
+        };
+        if probe.observing() {
+            trace("environment nested=true");
+            probe.observe_registration();
+            return;
+        }
+    }
     with_core(|core| {
         trace("environment");
         core.environment = Some(callback);
@@ -177,22 +192,26 @@ extern "C" fn retro_set_environment(callback: Environment) {
 
 #[unsafe(no_mangle)]
 extern "C" fn retro_get_system_info(out: *mut SystemInfo) {
-    with_core(|core| {
-        trace("metadata");
-        if !core.observing() && core.environment.is_some() {
-            assert!(core.video.is_some() && core.batch.is_some() && core.sample.is_some());
-            assert!(core.poll.is_some() && core.input.is_some());
-        }
-        let info = SystemInfo {
-            name: c"Diagnostic".as_ptr(),
-            version: c"1".as_ptr(),
-            extensions: c"diag".as_ptr(),
-            need_fullpath: matches!(core.scenario.as_str(), "path" | "observe-path"),
-            block_extract: false,
-        };
-        // SAFETY: The frontend supplies writable retro_system_info storage.
-        unsafe { out.write(info) };
-    });
+    // Metadata is callable at any time, including during an AV change.
+    let scenario = scenario();
+    trace("metadata");
+    if !observe::enabled(&scenario) {
+        with_core(|core| {
+            if core.environment.is_some() {
+                assert!(VIDEO.get().is_some() && BATCH.get().is_some() && SAMPLE.get().is_some());
+                assert!(POLL.get().is_some() && INPUT.get().is_some());
+            }
+        });
+    }
+    let info = SystemInfo {
+        name: c"Diagnostic".as_ptr(),
+        version: c"1".as_ptr(),
+        extensions: c"diag".as_ptr(),
+        need_fullpath: matches!(scenario.as_str(), "path" | "observe-path"),
+        block_extract: false,
+    };
+    // SAFETY: The frontend supplies writable retro_system_info storage.
+    unsafe { out.write(info) };
 }
 
 #[unsafe(no_mangle)]
@@ -319,10 +338,10 @@ extern "C" fn retro_run() {
             return;
         }
         trace("run");
-        core.poll.unwrap()();
-        let axis = core.input.unwrap()(1, 5, 1, 0); // right analog X
-        let button = core.input.unwrap()(0, 1, 0, 8); // joypad A
-        let video = core.video.unwrap();
+        POLL.get().unwrap()();
+        let axis = INPUT.get().unwrap()(1, 5, 1, 0); // right analog X
+        let button = INPUT.get().unwrap()(0, 1, 0, 8); // joypad A
+        let video = VIDEO.get().unwrap();
         let pixels = [1u16, 2, 99, 3, 4, 99];
         match core.scenario.as_str() {
             "xrgb" => {
@@ -346,7 +365,7 @@ extern "C" fn retro_run() {
             }
             "panic-input" => {
                 assert_eq!((axis, button), (0, 0));
-                assert_eq!(core.batch.unwrap()([0, 0].as_ptr(), 1), 0);
+                assert_eq!(BATCH.get().unwrap()([0, 0].as_ptr(), 1), 0);
                 return;
             }
             "panic-av" => {
@@ -366,10 +385,10 @@ extern "C" fn retro_run() {
                 let mut can_repeat = true;
                 assert!(core.request(GET_CAN_DUPE, &mut can_repeat) && !can_repeat);
             }
-            "path" => core.sample.unwrap()(axis, button),
+            "path" => SAMPLE.get().unwrap()(axis, button),
             _ => {
                 let samples = [axis, button, -7, core.frame as i16];
-                let count = core.batch.unwrap()(samples.as_ptr(), 2);
+                let count = BATCH.get().unwrap()(samples.as_ptr(), 2);
                 if core.scenario == "panic-audio" {
                     assert_eq!(count, 0);
                     return;
@@ -414,7 +433,7 @@ extern "C" fn retro_unload_game() {
             core.check_off_thread();
         }
         if matches!(core.scenario.as_str(), "bad-unload" | "bad-step-and-unload") {
-            core.video.unwrap()([1u16; 4].as_ptr().cast(), 2, 2, 2);
+            VIDEO.get().unwrap()([1u16; 4].as_ptr().cast(), 2, 2, 2);
         }
     });
 }

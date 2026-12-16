@@ -3,7 +3,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
 use super::abi::*;
-use super::{Core, new_av, resized, trace, with_core};
+use super::{BATCH, Core, INPUT, POLL, VIDEO, new_av, resized, trace, with_core};
 
 #[derive(Default)]
 pub(super) struct Observation {
@@ -29,12 +29,16 @@ impl AvInfo {
     }
 }
 
+pub(super) fn enabled(scenario: &str) -> bool {
+    matches!(
+        scenario,
+        "observe" | "observe-memory" | "observe-path" | "observe-reject"
+    )
+}
+
 impl Core {
     pub(super) fn observing(&self) -> bool {
-        matches!(
-            self.scenario.as_str(),
-            "observe" | "observe-memory" | "observe-path" | "observe-reject"
-        )
+        enabled(&self.scenario)
     }
 
     pub(super) fn observe_registration(&mut self) {
@@ -142,17 +146,17 @@ impl Core {
 
     pub(super) fn observe_frame(&mut self) {
         trace(&format!("run frame={}", self.frame));
-        self.poll.unwrap()();
+        POLL.get().unwrap()();
         trace("poll");
         let input = |port, device, index, id| {
-            let value = self.input.unwrap()(port, device, index, id);
+            let value = INPUT.get().unwrap()(port, device, index, id);
             trace(&format!(
                 "input port={port} device={device} index={index} id={id} value={value}"
             ));
             value
         };
         let samples = [input(1, 5, 1, 0), input(0, 1, 0, 8), -7, self.frame as i16];
-        let consumed = self.batch.unwrap()(samples.as_ptr(), 2);
+        let consumed = BATCH.get().unwrap()(samples.as_ptr(), 2);
         trace(&format!("audio submitted=2 consumed={consumed}"));
 
         let (mut width, mut height) = (2, 2);
@@ -187,7 +191,7 @@ impl Core {
         } else {
             pixels.as_ptr().cast()
         };
-        self.video.unwrap()(data, width, height, 6);
+        VIDEO.get().unwrap()(data, width, height, 6);
         let format = if self.observation.rgb565 {
             "rgb565"
         } else {
