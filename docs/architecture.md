@@ -153,7 +153,9 @@ is held only during the run. Use a trusted local directory and don't move or
 edit saves or lock files during play.
 
 Both CLI modes restore before stepping, capture before unloading and commit
-only after successful completion and teardown. Unchanged saves aren't rewritten.
+only after successful emulation and teardown. Once the worker completes a step,
+a presentation error alone does not discard its progress. The CLI still reports
+the display error and any save errors. Unchanged saves aren't rewritten.
 For updates, sync a temporary file in the same directory, recheck the old bytes
 for external changes, then atomically replace the destination. A missing save
 leaves initialization to the core. A mismatched length stops startup rather
@@ -170,11 +172,14 @@ stream. This starts a fresh timeline: no previous upload, samples or drift
 correction survive. The adapter refreshes AV configuration after a successful
 restore. A failed restore ends the run without stepping or saving. These are
 launch and exit operations, not in-play hotkeys. State operations require a
-nonzero frame budget or an unbounded run.
+nonzero frame budget or an unbounded run. Closing a ready window before the
+first step still captures an explicitly requested slot, but not battery RAM.
 
 On exit, copy RAM and then state before unloading. Commit only after successful
-teardown. The two files are independent: unsupported state capture still reports
-an error but doesn't discard an already captured battery save. Cores may embed
+teardown. Unsupported state capture reports an error but doesn't discard an
+already captured battery save. A failed RAM read blocks further core reads,
+including snapshot capture. Neither capture failure discards valid frontend
+preferences. A failed step or teardown prevents all publication. Cores may embed
 battery data in their state. Loading an older slot can roll back the battery
 save; use `--no-save-ram` to keep the two timelines separate.
 

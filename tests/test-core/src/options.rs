@@ -28,7 +28,12 @@ impl Core {
     pub(super) fn testing_options(&self) -> bool {
         matches!(
             self.scenario.as_str(),
-            "options-legacy" | "options-v1" | "options-v2" | "options-change"
+            "options-legacy"
+                | "options-v1"
+                | "options-v2"
+                | "options-change"
+                | "save-resize"
+                | "save-bad-unload"
         )
     }
 

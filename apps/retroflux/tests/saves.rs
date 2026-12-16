@@ -119,6 +119,36 @@ fn unsupported_state_capture_does_not_lose_completed_battery_save() {
 }
 
 #[test]
+fn failed_ram_capture_keeps_the_old_battery_but_publishes_valid_preferences() {
+    let game = Game::new();
+    let path = game.seed(HEADLESS);
+    game.run(
+        "save-resize",
+        1,
+        &["--headless", "--set-option", "diagnostic_mode=second"],
+        1,
+    );
+    assert_eq!(fs::read(path).unwrap(), [2, 12, 22, 1]);
+    let events = game.run("save-resize", 1, OPT_OUT, 0);
+    assert!(events.contains("step mode=second"), "{events}");
+}
+
+#[test]
+fn failed_teardown_discards_preferences_as_well_as_battery_changes() {
+    let game = Game::new();
+    let path = game.seed(HEADLESS);
+    game.run(
+        "save-bad-unload",
+        1,
+        &["--headless", "--set-option", "diagnostic_mode=second"],
+        1,
+    );
+    assert_eq!(fs::read(path).unwrap(), [2, 12, 22, 1]);
+    let events = game.run("save-resize", 1, OPT_OUT, 0);
+    assert!(events.contains("step mode=first"), "{events}");
+}
+
+#[test]
 fn zero_frames_do_not_create_a_save() {
     let game = Game::new();
     let events = game.run("save-normal", 0, HEADLESS, 0);

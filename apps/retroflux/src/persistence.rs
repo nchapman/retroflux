@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Arg, ArgMatches, Command, value_parser};
 use retroflux_core::{Host, SaveRam, SaveState};
-use retroflux_libretro::{CoreError, LibretroSession};
+use retroflux_libretro::LibretroSession;
 use retroflux_runtime::{PendingSave, SaveFile, StateSlots};
 
 use super::AppResult;
@@ -28,8 +28,8 @@ pub(super) fn arguments(run: Command) -> Command {
 }
 
 pub(super) struct Persistence {
-    ram: Option<SaveFile>,
-    target: Option<(StateSlots, u8)>,
+    pub(super) ram: Option<SaveFile>,
+    pub(super) target: Option<(StateSlots, u8)>,
 }
 
 impl Persistence {
@@ -82,27 +82,43 @@ impl Persistence {
         Ok(Self { ram, target })
     }
 
-    pub(super) fn capture(
+    pub(super) fn capture<S: SaveRam + SaveState>(
         self,
-        session: &mut LibretroSession,
+        session: &mut S,
         host: &mut Host<'_>,
-    ) -> AppResult<Pending> {
-        let ram = self
-            .ram
-            .map(|file| file.capture(session, host))
-            .transpose()?;
-        // A core may not support serialization. Keep the already captured
-        // battery save independent; teardown must still succeed for either.
-        let state = self.target.map(|(slots, slot)| {
-            session
-                .capture_state(host)
-                .map(|bytes| Snapshot { slots, slot, bytes })
-        });
-        Ok(Pending {
-            ram,
-            state,
-            options: None,
-        })
+        steps: usize,
+    ) -> Pending
+    where
+        S::Error: std::fmt::Display,
+    {
+        let mut pending = Pending::default();
+        if steps != 0
+            && let Some(file) = self.ram
+        {
+            match file.capture(session, host) {
+                Ok(save) => pending.ram = Some(save),
+                Err(err) => {
+                    // A failed core read is terminal. Keep frontend preferences
+                    // eligible for commit, but don't call the core for a snapshot.
+                    pending.capture_error = Some(match self.target {
+                        Some((_, slot)) => {
+                            format!("{err}; skipped state slot {slot} after RAM failure")
+                        }
+                        None => err.to_string(),
+                    });
+                    return pending;
+                }
+            }
+        }
+        // An explicit snapshot is meaningful even if a window was closed
+        // before the first step. A failed snapshot doesn't invalidate RAM.
+        if let Some((slots, slot)) = self.target {
+            match session.capture_state(host) {
+                Ok(bytes) => pending.state = Some(Snapshot { slots, slot, bytes }),
+                Err(err) => pending.capture_error = Some(err.to_string()),
+            }
+        }
+        pending
     }
 }
 
@@ -110,7 +126,8 @@ impl Persistence {
 pub(super) struct Pending {
     pub(super) options: Option<super::options::PendingOptions>,
     ram: Option<PendingSave>,
-    state: Option<Result<Snapshot, CoreError>>,
+    state: Option<Snapshot>,
+    capture_error: Option<String>,
 }
 
 struct Snapshot {
@@ -123,19 +140,16 @@ impl Pending {
     pub(super) fn commit(self) -> AppResult<()> {
         // Publish independently: e.g. unsupported serialization must not
         // discard the battery save or valid option changes from this run.
-        let mut failures = Vec::new();
+        let mut failures: Vec<_> = self.capture_error.into_iter().collect();
         if let Some(ram) = self.ram
             && let Err(err) = ram.commit()
         {
             failures.push(err.to_string());
         }
-        if let Some(snapshot) = self.state {
-            match snapshot {
-                Err(err) => failures.push(err.to_string()),
-                Ok(Snapshot { slots, slot, bytes }) => match slots.save(slot, &bytes) {
-                    Ok(()) => println!("Saved state {slot}: {}", slots.path(slot).display()),
-                    Err(err) => failures.push(format!("saving state slot {slot}: {err}")),
-                },
+        if let Some(Snapshot { slots, slot, bytes }) = self.state {
+            match slots.save(slot, &bytes) {
+                Ok(()) => println!("Saved state {slot}: {}", slots.path(slot).display()),
+                Err(err) => failures.push(format!("saving state slot {slot}: {err}")),
             }
         }
         if let Some(options) = self.options

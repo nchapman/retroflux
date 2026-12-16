@@ -55,7 +55,7 @@ pub(super) fn run(
     let (stop, pacing) = playback_loop();
     let (ready, startup) = mpsc::channel();
     let mut draws = 0;
-    let report = thread::scope(|scope| -> AppResult<Report> {
+    thread::scope(|scope| -> AppResult<()> {
         let worker = thread::Builder::new()
             .name("retroflux-core".into())
             .spawn_scoped(scope, move || {
@@ -69,14 +69,32 @@ pub(super) fn run(
         };
         stop.stop();
         let result = worker.join().map_err(|_| "emulation thread panicked")?;
-        if display.is_err()
-            && let Err(error) = &result
-        {
-            eprintln!("error: emulation also failed: {error}");
+        finish_window(display, result, draws)
+    })
+}
+
+fn finish_window(
+    display: AppResult<()>,
+    result: Result<Report, String>,
+    draws: usize,
+) -> AppResult<()> {
+    // Only a worker that completed teardown returns a report. A display
+    // failure after playback must not discard its captured progress.
+    let report = match (result, display) {
+        (Err(core), Err(draw)) => {
+            return Err(format!("{draw}; emulation also failed: {core}").into());
         }
-        display?;
-        Ok(result?)
-    })?;
+        (Err(core), Ok(())) => return Err(core.into()),
+        (Ok(report), Err(draw)) => {
+            if report.steps != 0
+                && let Err(save) = report.pending.commit()
+            {
+                return Err(format!("{draw}; saving also failed: {save}").into());
+            }
+            return Err(draw);
+        }
+        (Ok(report), Ok(())) => report,
+    };
     report.pending.commit()?;
     summary(
         report.steps,
@@ -150,10 +168,9 @@ impl Playback {
                     && let Ok(wake) = start.recv()
                 {
                     playback.play(&mut session, args, budget, pacing, || wake.frame_ready())?;
-                    if playback.report.steps != 0 {
-                        playback.report.pending =
-                            saves.capture(&mut session, &mut playback.host())?;
-                    }
+                    let steps = playback.report.steps;
+                    playback.report.pending =
+                        saves.capture(&mut session, &mut playback.host(), steps);
                 }
                 playback.report.pending.options = Some(prefs.capture(&session));
                 Ok(())

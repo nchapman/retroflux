@@ -16,6 +16,7 @@ retroflux-video.workspace = true
 retroflux-window.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 retroflux-audio = { workspace = true, features = ["simulation"] }
 retroflux-pulse = { path = "../../cores/pulse" }
 retroflux-sdk.workspace = true

@@ -211,7 +211,7 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
     let result = (|| -> AppResult<_> {
         let saves = persistence::Persistence::restore(&mut session, &mut host, args)?;
         let frames = count_frames(&mut session, &mut host, budget)?;
-        let mut pending = saves.capture(&mut session, &mut host)?;
+        let mut pending = saves.capture(&mut session, &mut host, frames);
         pending.options = Some(prefs.capture(&session));
         Ok((frames, pending))
     })();
