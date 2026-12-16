@@ -114,6 +114,11 @@ firmware, saves and raw captures private.
 
 ## License
 
-No license has been selected yet for Retroflux's original code. The vendored
-[libretro header](crates/retroflux-libretro-sys/libretro.h) retains its MIT
-notice. External emulator cores are licensed separately.
+Retroflux's original code and documentation are licensed under the
+[MIT License](LICENSE). The vendored [libretro header](crates/retroflux-libretro-sys/libretro.h)
+retains its own MIT notice.
+
+Emulator ports follow their upstream licenses and attribution requirements.
+For example, [Retroflux GB](docs/gambatte.md) is a separate GPL-2.0-only port
+of Gambatte. The [local trace build](docs/traces.md#reference-provenance)
+also includes GPL-licensed Gambatte code.
