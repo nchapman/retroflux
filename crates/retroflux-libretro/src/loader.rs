@@ -28,8 +28,13 @@ impl LibretroCore {
     /// # Safety
     ///
     /// The caller must trust the library and its dependencies to execute in this process.
-    /// Present symbols must match the public libretro ABI. In particular, metadata must
-    /// contain valid C booleans and null or stable, NUL-terminated string pointers.
+    /// Present symbols must match the public libretro ABI. No exception or panic may
+    /// unwind across the C boundary. The core must not reenter inspection, retain
+    /// caller-provided output pointers, or access those buffers outside the synchronous
+    /// call. It must not race the frontend's reads with unsynchronized writes.
+    ///
+    /// Metadata must contain valid C booleans and null or readable, NUL-terminated
+    /// string pointers. The core must keep the strings valid throughout its lifetime.
     /// Symbol names and API version checks cannot establish these guarantees.
     pub unsafe fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         // Never let a bare filename trigger the platform library search path.
@@ -38,8 +43,18 @@ impl LibretroCore {
             return Err(CoreError::AlreadyLoaded);
         }
 
-        // SAFETY: The caller accepts execution of this library's initialization code.
-        let library = match unsafe { Library::new(&path) } {
+        #[cfg(unix)]
+        let loaded = {
+            use libloading::os::unix::{self, RTLD_LOCAL, RTLD_NOW};
+            // Resolve imports used only by playback now, while we can report load errors.
+            // SAFETY: The caller trusts the library and its dependencies to execute.
+            unsafe { unix::Library::open(Some(&path), RTLD_NOW | RTLD_LOCAL) }.map(Library::from)
+        };
+        #[cfg(not(unix))]
+        // SAFETY: The caller trusts the library and its dependencies to execute.
+        let loaded = unsafe { Library::new(&path) };
+
+        let library = match loaded {
             Ok(handle) => ManuallyDrop::new(handle),
             Err(error) => {
                 OCCUPIED.store(false, Ordering::Release);
@@ -66,16 +81,24 @@ impl LibretroCore {
 
     /// Copy static metadata. This does not install callbacks or initialize the core.
     pub fn system_info(&self) -> Result<SystemInfo, CoreError> {
-        let mut raw = retro_system_info {
+        const EMPTY: retro_system_info = retro_system_info {
             library_name: ptr::null(),
             library_version: ptr::null(),
             valid_extensions: ptr::null(),
             need_fullpath: false,
             block_extract: false,
         };
-        // SAFETY: The output is initialized and writable. The ABI permits this query
-        // before retro_init, and open requires valid pointers for the lifetime of the core.
-        unsafe { (self.exports.retro_get_system_info)(&mut raw) };
+        // Honor the strict reading of retro_get_system_info's static allocation rule.
+        static mut OUTPUT: retro_system_info = EMPTY;
+        let output = &raw mut OUTPUT;
+        // SAFETY: OCCUPIED permits one handle, confined to its owner thread. The open
+        // contract rules out reentry and concurrent or deferred access. No reference
+        // to OUTPUT is formed. Reset before each synchronous call and copy the result.
+        let raw = unsafe {
+            output.write(EMPTY);
+            (self.exports.retro_get_system_info)(output);
+            output.read()
+        };
 
         let extensions = if raw.valid_extensions.is_null() {
             Vec::new()

@@ -1,8 +1,9 @@
+use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Arg, Command, value_parser};
-use retroflux_libretro::LibretroCore;
+use retroflux_libretro::{CoreError, LibretroCore};
 
 fn main() -> ExitCode {
     let mut cli = Command::new("retroflux")
@@ -40,6 +41,11 @@ fn main() -> ExitCode {
         Ok(info) => info,
         Err(error) => {
             eprintln!("error: {}: {error}", path.display());
+            if let CoreError::Load(loader) = &error
+                && let Some(detail) = loader.source()
+            {
+                eprintln!("  {detail}");
+            }
             return ExitCode::FAILURE;
         }
     };

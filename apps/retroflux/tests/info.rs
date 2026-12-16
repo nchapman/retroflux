@@ -1,6 +1,10 @@
-use std::env::{self, consts::DLL_SUFFIX};
-use std::path::{Path, PathBuf};
+mod fixtures;
+
+use std::env;
+use std::path::Path;
 use std::process::{Command, Output};
+
+use fixtures::fixture;
 
 fn inspect(path: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_retroflux"))
@@ -8,41 +12,6 @@ fn inspect(path: &Path) -> Output {
         .arg(path)
         .output()
         .expect("run retroflux info")
-}
-
-// Build against the public C header, not the frontend's generated Rust declarations.
-fn fixture(variant: &str) -> PathBuf {
-    let app = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(variant);
-    std::fs::create_dir_all(&dir).unwrap();
-    let destination = dir.join(format!("test core{DLL_SUFFIX}"));
-    let include = app.join("../../crates/retroflux-libretro-sys");
-    let source = app.join("tests/fixtures/inspection.c");
-    let msvc = cfg!(target_env = "msvc");
-    let compiler = env::var_os("CC").unwrap_or_else(|| if msvc { "cl" } else { "cc" }.into());
-    let mut cmd = Command::new(compiler);
-    cmd.current_dir(&dir);
-    if msvc {
-        cmd.args(["/nologo", "/LD", "/std:c11", "/I"])
-            .arg(include)
-            .arg(format!("/D{variant}"))
-            .arg(source)
-            .arg("/Fe:test core.dll");
-    } else {
-        cmd.arg(if cfg!(target_os = "macos") {
-            "-dynamiclib"
-        } else {
-            "-shared"
-        })
-        .args(["-std=c11", "-fPIC", "-I"])
-        .arg(include)
-        .arg(format!("-D{variant}"))
-        .arg(source)
-        .arg("-o")
-        .arg(&destination);
-    }
-    assert!(cmd.status().expect("compile C fixture").success());
-    destination
 }
 
 fn metadata(path: &Path) -> Vec<String> {
@@ -55,12 +24,13 @@ fn metadata(path: &Path) -> Vec<String> {
         .collect()
 }
 
-fn fails(path: &Path, expected: &str) {
+fn fails(path: &Path, expected: &str) -> String {
     let output = inspect(path);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(expected), "{stderr}");
     assert!(stderr.contains(&*path.to_string_lossy()), "{stderr}");
+    stderr.into_owned()
 }
 
 #[test]
@@ -75,21 +45,14 @@ fn accepts_an_absent_extension_list() {
     assert_eq!(output[3], "");
 }
 
+#[cfg(unix)]
 #[test]
-fn dropping_the_handle_does_not_allow_in_process_replacement() {
-    use retroflux_libretro::{CoreError, LibretroCore};
-
-    let path = fixture("LIFETIME");
-    // SAFETY: This test builds the fixture from our C source against the pinned header.
-    #[allow(unsafe_code)]
-    let open = || unsafe { LibretroCore::open(&path) };
-    let snapshot = {
-        let core = open().unwrap();
-        assert!(matches!(open(), Err(CoreError::AlreadyLoaded)));
-        core.system_info().unwrap()
-    };
-    assert_eq!(snapshot.name, "Fixture");
-    assert!(matches!(open(), Err(CoreError::AlreadyLoaded)));
+fn unresolved_playback_import_is_rejected_at_load() {
+    let stderr = fails(
+        &fixture("UNRESOLVED_IMPORT"),
+        "could not load native library",
+    );
+    assert!(stderr.contains("retroflux_missing_dependency"), "{stderr}");
 }
 
 #[test]

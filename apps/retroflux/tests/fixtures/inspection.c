@@ -1,5 +1,8 @@
 // Independent ABI fixture. Inspection must never call lifecycle or playback exports.
 #include <stdlib.h>
+#if defined(LIFETIME) && defined(__APPLE__)
+#include <dlfcn.h>
+#endif
 #include "libretro.h"
 
 unsigned retro_api_version(void) {
@@ -14,7 +17,21 @@ void retro_get_system_info(struct retro_system_info *info) {
 #ifdef BAD_API
     abort();
 #endif
-    info->library_name = "Fixture";
+    const char *name = "Fixture";
+#ifdef LIFETIME
+    // Repeated queries should reuse the static output slot, without stale fields.
+    static uintptr_t first_address;
+    if (first_address && (first_address != (uintptr_t)info || info->library_name))
+        name = "Changed address or stale output";
+    first_address = (uintptr_t)info;
+#ifdef __APPLE__
+    // Static storage belongs to a loaded image, not a thread stack or heap.
+    Dl_info image;
+    if (!dladdr(info, &image))
+        name = "Non-static output";
+#endif
+#endif
+    info->library_name = name;
     info->library_version = "0.2";
     info->valid_extensions = "gb|gbc|dmg";
     info->need_fullpath = true;
@@ -39,7 +56,11 @@ void retro_deinit(void) { abort(); }
 void retro_get_system_av_info(struct retro_system_av_info *info) { abort(); }
 void retro_set_controller_port_device(unsigned port, unsigned device) { abort(); }
 void retro_reset(void) { abort(); }
-#ifndef MISSING_RUN
+#ifdef UNRESOLVED_IMPORT
+// Only playback references this missing function. Lazy binding can hide it during inspection.
+extern void retroflux_missing_dependency(void);
+void retro_run(void) { retroflux_missing_dependency(); }
+#elif !defined(MISSING_RUN)
 void retro_run(void) { abort(); }
 #endif
 size_t retro_serialize_size(void) { abort(); }

@@ -28,14 +28,23 @@ to use the native path without a window, dynamic library or emulator binary.
 
 The CLI treats an explicit `--core` path as permission to execute a trusted
 native library. This is not a sandbox. The [loader](../crates/retroflux-libretro/src/loader.rs)
-resolves all 25 exports, checks the API version and copies static system info
-without installing callbacks or invoking `retro_init`. Validation cannot prove
-that native signatures or pointers are sound.
+requests eager, local binding on Unix (`RTLD_NOW | RTLD_LOCAL`) so missing
+imports can fail at load rather than during playback. It resolves all 25 exports,
+checks the API version and copies static system info without installing callbacks
+or invoking `retro_init`. Validation cannot prove that native signatures or
+pointers are sound.
+
+The header asks for statically allocated system info. The loader resets one
+static output slot per query and immediately copies the result. Only the owner
+thread can query it. The core must fill it synchronously without retaining the
+pointer, reentering inspection or unwinding across the C boundary.
 
 The handle stays on its opening thread. Once the OS loads a core, the loader
 retains the mapping until process exit, even if validation fails or the handle
 is dropped. Use a fresh process for the next core: native hooks may outlive
 the handle. Owned metadata can outlive the handle without borrowing core memory.
+Keep in-process loader tests in separate integration test binaries, as in the
+[lifetime test](../apps/retroflux/tests/loader_lifetime.rs).
 
 ## One headless run
 
