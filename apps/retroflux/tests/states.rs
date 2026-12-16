@@ -81,9 +81,23 @@ fn restore_controls_next_frame_and_shutdown_and_can_branch_to_another_slot() {
 }
 
 #[test]
+fn a_state_saved_after_size_decreases_restores_on_a_fresh_core() {
+    let game = Game::new();
+    game.run("state-shrink", SAVE, 0);
+    let (events, _) = game.run("state-shrink", LOAD, 0);
+    assert!(
+        events.contains("restore size=4 accepted=true frame=1"),
+        "{events}"
+    );
+    assert!(events.contains("run frame=1"));
+}
+
+#[test]
 fn negotiated_variable_state_can_exceed_initial_size() {
     let game = Game::new();
     game.run("state-variable", SAVE, 0);
+    let (events, _) = game.run("observe", LOAD, 1);
+    assert!(!events.contains("restore size=") && !events.contains("run frame="));
     let (events, _) = game.run("state-variable", LOAD, 0);
     assert!(
         events.contains("restore size=8 accepted=true frame=1"),

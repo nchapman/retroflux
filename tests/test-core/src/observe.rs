@@ -37,6 +37,7 @@ pub(super) fn enabled(scenario: &str) -> bool {
             | "observe-path"
             | "observe-reject"
             | "state-variable"
+            | "state-shrink"
             | "state-single"
             | "state-reject"
             | "state-large"
@@ -253,7 +254,9 @@ extern "C" fn retro_serialize_size() -> usize {
         }
         let size = if core.scenario == "state-large" {
             64 * 1024 * 1024 + 1
-        } else if core.scenario == "state-variable" && core.frame != 0 {
+        } else if (core.scenario == "state-variable" && core.frame != 0)
+            || (core.scenario == "state-shrink" && core.frame == 0 && core.observation.loaded)
+        {
             8
         } else if core.observation.loaded {
             size_of::<State>()

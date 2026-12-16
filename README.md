@@ -145,6 +145,10 @@ mise run gambatte:check
 mise run run -- info --core target/compatibility/gambatte/gambatte_libretro.dylib
 ```
 
+On macOS ARM64, `mise run compatibility` downloads and runs the
+[pinned cores](docs/compatibility.md#phase-7e-nestopia-and-snes9x). It checks
+Gambatte metadata and exercises Nestopia and Snes9x with generated test programs.
+
 To run Gambatte, supply your own lawful Game Boy content:
 
 ```sh

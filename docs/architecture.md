@@ -189,7 +189,11 @@ compatible. Only use trusted cores and files.
 The [adapter](../crates/retroflux-libretro/src/loader/session.rs) queries size
 for each operation and accepts 1 byte through 64 MiB. It supports ordinary
 incomplete states and negotiated variable lengths, but rejects single-session
-or unknown restrictions for disk persistence. Cores needing initialization
+or unknown restrictions for disk persistence. A fresh core's capture size is
+not an exact restore length. The [public header](../crates/retroflux-libretro-sys/libretro.h#L10017)
+permits the size to decrease after load. Pass a shorter state at its actual
+length, without padding; require negotiated variable sizes to exceed the
+current capture size. The core must honor the length and validate the format. Cores needing initialization
 can decline an early restore; the host doesn't run hidden warm-up steps.
 States are not a promise of deterministic replay.
 

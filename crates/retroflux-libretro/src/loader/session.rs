@@ -396,14 +396,17 @@ impl SaveState for LibretroSession {
         self.begin_operation()?;
         check_state_length(bytes.len())?;
         let size = self.state_size(host, State::Active)?;
-        if !self.env.quirks.variable_size() && bytes.len() != size {
+        // The ABI allows capture size to decrease after load even without
+        // variable-size negotiation. An earlier session can therefore have
+        // saved fewer bytes than a fresh instance currently needs to write.
+        if !self.env.quirks.variable_size() && bytes.len() > size {
             return Err(CoreError::SaveState(
-                "payload size differs from core state size",
+                "payload exceeds core state size without variable-size support",
             ));
         }
         let restored = invoke(&mut self.env, Some(host), false, || {
             // SAFETY: Input remains readable for the call. Pass its actual length,
-            // not the current capture size, which may differ for variable states.
+            // not the current capture size. The core validates the saved format.
             unsafe { (self.core.exports.retro_unserialize)(bytes.as_ptr().cast(), bytes.len()) }
         })?;
         self.check_shutdown()?;

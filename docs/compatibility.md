@@ -1,7 +1,7 @@
 # Compatibility status
 
 **Headless execution verified on macOS ARM64** with exported Pulse, an independent
-diagnostic core and the pinned Gambatte binary. The [candidate matrix](../PLAN.md#candidate-real-core-matrix)
+diagnostic core and pinned binaries of Gambatte, Nestopia and Snes9x. The [candidate matrix](../PLAN.md#candidate-real-core-matrix)
 is a list of targets, not a support claim.
 
 ## Gambatte (Game Boy and Game Boy Color)
@@ -31,7 +31,7 @@ CLI process. No ROM or firmware is needed.
 The nightly URL moves. If the hash changes, the task fails without replacing
 the local file. To adopt a new build, review the artifact from the official
 server separately, verify its provenance and metadata, then update both the
-`mise.toml` pin and this table. The signature is ad hoc, not proof of publisher
+[fetch script](../tools/fetch-core.sh) pin and this table. The signature is ad hoc, not proof of publisher
 identity. Gameplay testing requires a separate, legally distributable test ROM.
 
 ### Headless smoke test
@@ -293,6 +293,65 @@ counter wraparound. A separate CLI test starts three fresh processes with a
 one-byte content file: stride 2 produces a snapshot at column 11, and restoring
 it advances to 13 while the battery records all six frames across sessions.
 The independent diagnostic library and C ABI checks remain separate.
+
+## Phase 7e: Nestopia and Snes9x
+
+Run `mise run compatibility` on macOS ARM64. This **downloads and executes
+native code**. It checks Gambatte metadata, then runs the [counter tests](../apps/retroflux/tests/compatibility.rs)
+in fresh Retroflux CLI processes. No user content, firmware, window or audio
+device is needed. Normal workspace tests skip external binaries.
+
+The [fetch script](../tools/fetch-core.sh) checks the extracted SHA-256,
+architecture and ad hoc signature even for cached copies. These unmodified
+[official nightlies](https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/)
+were dated 2026-12-15. If a nightly changes, follow the review procedure above;
+do not simply accept the new digest.
+
+| API 1 build | Extracted dylib SHA-256 | Generated content SHA-256 |
+| --- | --- | --- |
+| Nestopia `2.0.0 d071ee0` | `337260e23ec6b19485e3a0ba9d1f4d502a37b76ce29b0b3f7ca79a18707a9342` | `d2a89b06156fd9a1e6a304123ed10bd5b9d87da8eb1cc169f9b952017c2a6385` |
+| Snes9x `1.63 af870e0` | `f8176c8eb3df1a3bf7a537413e16f13d812227af4bfc8107f7868e427330293a` | `ae0e22e6bdec2bdceb52e336bbf33c1412d9752ed8fd299919bb56753ebc7e40` |
+
+Retroflux 0.1.0, headless with neutral input. The original iNES and LoROM
+programs increment a boot byte in battery RAM and copy a volatile vblank
+counter into the next byte. Each test selects one option, saves slot 0 after
+40 steps, verifies the persisted choice, boots again for 10 steps without
+a state, then restores slot 0 for 60 more steps. Both cores produced one
+presentation per step at about 60.099 fps and exposed 8 KiB of save RAM.
+
+| Selection (other defaults unchanged) | Reported geometry | Source audio (stereo frames per run) | First two save bytes, decimal |
+| --- | --- | --- | --- |
+| `nestopia_blargg_ntsc_filter=disabled` | 256×224 | 48,000 Hz (31,883 / 7,922 / 47,921) | 1,39 → 2,9 → 1,99 |
+| `snes9x_overscan=auto` | 256×224 → 256×239 | 32,040 Hz (21,249 / 5,256 / 31,485) | 97,39 → 98,9 → 97,99 |
+
+Both snapshots restored the older battery contents, not just CPU state.
+Snes9x started with byte 96 and reported the taller mode after the program
+enabled overscan at vblank 64. Nestopia's default composite filter instead
+reported 602×224. With default options Nestopia wrote a 21,822-byte snapshot
+while a fresh launch reported 21,831 bytes. The [header](../crates/retroflux-libretro-sys/libretro.h#L10017)
+allows shrinking capture sizes; the [regression test](../apps/retroflux/tests/states.rs)
+checks restoration at the saved length without a per-core exception.
+
+These probes check execution and the frontend's AV and storage contracts, not
+pixel accuracy, audible output, controller behavior, arbitrary cartridges or
+deterministic replay. No additional environment calls were required for these
+programs. The other candidate cores remain unverified.
+
+### Additional local ZIP smoke test
+
+With the same pinned cores on macOS ARM64, a release build ran 15 private ZIPs
+per system (five each labeled USA, Japan and Europe). Each used defaults,
+neutral input, no firmware and temporary storage. All 45 completed 300 steps,
+restored in a new process for another 300 and separately ran 600 uninterrupted
+steps from clean storage. Every run produced audio and video. Two Snes9x cases
+presented 601 frames in 600 steps: presentation count is not a step clock.
+
+Comparing final state files in that pass, 15/15 Gambatte, 0/15 Nestopia and
+14/15 Snes9x pairs matched byte for byte. The differing Snes9x case matched on
+retest and also varied between two uninterrupted runs. These are opaque byte
+comparisons, not evidence of correct or incorrect gameplay. This is supplemental
+coverage, not a reproducible fixture: only the generated programs above have
+published content hashes.
 
 ## Recording a result
 
