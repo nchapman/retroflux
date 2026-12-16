@@ -1,4 +1,10 @@
-//! Deterministic virtual input for headless runs.
+//! Physical controls mapped onto virtual ports, plus device-free replay.
+
+mod gamepads;
+mod live;
+
+pub use gamepads::Gamepads;
+pub use live::{Bindings, Button, LiveInput, PLAYERS, Pad};
 
 use std::collections::{HashMap, VecDeque};
 

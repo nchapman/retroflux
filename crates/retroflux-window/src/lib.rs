@@ -7,11 +7,12 @@ use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::PhysicalKey;
 use winit::window::{Fullscreen, WindowId};
 
+pub use winit::keyboard::KeyCode;
 pub use winit::window::Window;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -20,6 +21,8 @@ pub trait Application {
     /// Return the next deadline, or `None` to present the last frame and exit.
     fn advance(&mut self, now: Instant) -> Result<Option<Instant>>;
     fn draw(&mut self, window: &Window) -> Result<()>;
+    fn key(&mut self, code: KeyCode, pressed: bool);
+    fn focus(&mut self, focused: bool);
 }
 
 /// Create the presentation state only once the OS supplies a live window.
@@ -62,8 +65,10 @@ where
             .with_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
         self.result = (|| {
             let window = Arc::new(events.create_window(attributes)?);
+            let mut app = init(window.clone())?;
+            app.focus(window.has_focus());
             self.active = Some(Active {
-                app: init(window.clone())?,
+                app,
                 window,
                 next: Instant::now(),
             });
@@ -83,16 +88,28 @@ where
         }
         match event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => events.exit(),
-            WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed && !event.repeat =>
-            {
-                match event.logical_key {
-                    Key::Named(NamedKey::Escape) => events.exit(),
-                    Key::Named(NamedKey::F11) => {
+            WindowEvent::Focused(focused) => app.focus(focused),
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
+                // Don't resurrect keys held across a focus change or repeat hotkeys.
+                let pressed = event.state.is_pressed();
+                if pressed && (is_synthetic || event.repeat) {
+                    return;
+                }
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
+                match code {
+                    KeyCode::Escape if pressed => events.exit(),
+                    KeyCode::F11 if pressed => {
                         let fullscreen = window.fullscreen().is_none();
                         window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
                     }
-                    _ => {}
+                    KeyCode::Escape | KeyCode::F11 => {}
+                    _ => app.key(code, pressed),
                 }
             }
             WindowEvent::Resized(_) | WindowEvent::Occluded(false) => window.request_redraw(),

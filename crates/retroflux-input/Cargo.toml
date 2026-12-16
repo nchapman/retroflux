@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 retroflux-core.workspace = true
+gilrs.workspace = true
 
 [lints]
 workspace = true

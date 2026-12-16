@@ -85,6 +85,15 @@ fn windowed_playback_accepts_optional_budget_and_display_options() {
         &[][..],
         &["--frames", "3"],
         &["--fullscreen", "--integer-scale"],
+        &[
+            "--bind",
+            "1:B=space",
+            "--bind",
+            "2:start=tab",
+            "--bind-pad",
+            "4:a=south",
+        ],
+        &["--no-gamepads"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
             .args(["run", "--core", "missing"])
@@ -94,6 +103,29 @@ fn windowed_playback_accepts_optional_budget_and_display_options() {
         // Parsing should reach the loader without requiring a real display.
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stderr).contains("missing"));
+    }
+}
+
+#[test]
+fn rejects_malformed_or_inapplicable_bindings_before_loading_a_core() {
+    for args in [
+        &["--bind", "0:b=x"][..],
+        &["--bind", "5:a=x"],
+        &["--bind", "1:missing=x"],
+        &["--bind", "1:a=escape"],
+        &["--bind", "1:b=f11"],
+        &["--bind-pad", "1:b=z"],
+        &["--bind-pad", "1:a=east", "--no-gamepads"],
+        &["--bind", "b=x"],
+        &["--headless", "--frames", "2", "--bind", "2:a=w"],
+        &["--headless", "--frames", "2", "--bind-pad", "2:a=none"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
+            .args(["run", "--core", "missing"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
     }
 }
 

@@ -2,19 +2,18 @@ use std::path::Path;
 use std::time::Instant;
 
 use retroflux_core::{Host, Session, Step};
-use retroflux_input::ScriptedInput;
+use retroflux_input::{Gamepads, LiveInput};
 use retroflux_libretro::{Directories, LibretroCore, LibretroSession};
 use retroflux_runtime::PlaybackClock;
 use retroflux_video::{Presenter, Scale, SoftwareVideo};
-use retroflux_window::{Application, Window};
+use retroflux_window::{Application, KeyCode, Window};
 
 use super::{AppResult, AudioCount, finish, summary};
 
-#[derive(Default)]
 struct Playback {
     video: SoftwareVideo,
     audio: AudioCount,
-    input: ScriptedInput,
+    input: LiveInput<KeyCode>,
     clock: PlaybackClock,
     steps: usize,
     draws: usize,
@@ -36,19 +35,41 @@ pub(super) fn run(
     content: Option<&Path>,
     directories: Directories,
     budget: Option<usize>,
-    fullscreen: bool,
-    scale: Scale,
+    args: &clap::ArgMatches,
 ) -> AppResult<()> {
-    let mut playback = Playback::default();
+    let scale = if args.get_flag("integer-scale") {
+        Scale::Integer
+    } else {
+        Scale::Fit
+    };
+    let mut playback = Playback {
+        input: super::controls::input(args),
+        video: SoftwareVideo::default(),
+        audio: AudioCount::default(),
+        clock: PlaybackClock::default(),
+        steps: 0,
+        draws: 0,
+    };
     let mut session = core.start(&mut playback.host(), content, directories)?;
     // Keep ownership outside the event loop: even window/GPU initialization
     // failures must unload content and deinitialize with the live host.
     let result = if budget == Some(0) {
         Ok(())
     } else {
-        retroflux_window::run(fullscreen, |window| {
+        retroflux_window::run(args.get_flag("fullscreen"), |window| {
             Ok(Display {
                 presenter: Presenter::new(window, scale)?,
+                pads: if args.get_flag("no-gamepads") {
+                    None
+                } else {
+                    Gamepads::new()
+                        .inspect_err(|error| {
+                            eprintln!(
+                                "warning: gamepads unavailable, using keyboard only: {error}"
+                            );
+                        })
+                        .ok()
+                },
                 playback: &mut playback,
                 session: &mut session,
                 budget,
@@ -68,13 +89,25 @@ pub(super) fn run(
 
 struct Display<'a> {
     presenter: Presenter,
+    pads: Option<Gamepads>,
     playback: &'a mut Playback,
     session: &'a mut LibretroSession,
     budget: Option<usize>,
 }
 
 impl Application for Display<'_> {
+    fn key(&mut self, code: KeyCode, pressed: bool) {
+        self.playback.input.key(code, pressed);
+    }
+
+    fn focus(&mut self, focused: bool) {
+        self.playback.input.focus(focused);
+    }
+
     fn advance(&mut self, now: Instant) -> AppResult<Option<Instant>> {
+        if let Some(pads) = &mut self.pads {
+            self.playback.input.set_pads(pads.sample());
+        }
         let state = self.session.step(&mut self.playback.host())?;
         self.playback.video.check()?;
         self.playback.steps += 1;

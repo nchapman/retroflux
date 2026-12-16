@@ -8,12 +8,13 @@ not a runtime dependency.
 Run a trusted software-rendered libretro core in a window or headlessly, or
 write a core with the [Rust SDK](CORE_SDK.md) and export it as a standard dynamic
 library. [Pulse](cores/pulse) demonstrates both execution paths without a ROM.
-Audio is counted but not played, and game controls remain neutral.
+Windowed runs accept keyboard and gamepad input. Audio is counted but not played.
 
 ## Build and test
 
 Install [mise](https://mise.jdx.dev/) and a C11 compiler and linker (on macOS, the Xcode
-Command Line Tools). Review `mise.toml` before trusting it. From the repository root:
+Command Line Tools). Linux builds also need `pkg-config` and the libudev development
+headers for gamepads. Review `mise.toml` before trusting it. From the repository root:
 
 ```sh
 mise trust
@@ -55,6 +56,41 @@ The second compares pixels, audio and AV settings against native Pulse.
 The frame limit counts emulation steps, not window redraws.
 Use `--system-dir` and `--save-dir` to override the default `.retroflux/system`
 and `.retroflux/saves` directories in the working directory.
+
+## Controls
+
+Hold **Z** or the bottom face button in Pulse: the green bar turns red and
+moves left. Release it to resume moving right. These are the default bindings:
+
+| Virtual control | Player 1 keyboard | Gamepad |
+| --- | --- | --- |
+| Directions | Arrow keys | D-pad |
+| B / A | Z / X | South / east |
+| Y / X | A / S | West / north |
+| Select / Start | Right Shift / Enter | Select / Start |
+| L / R | Q / W | Shoulders |
+| L2 / R2 | E / R | Triggers |
+| L3 / R3 | D / F | Stick clicks |
+
+Up to four pads get the first available player slots. Player 1 can use the
+keyboard and first pad together. Both sticks report analog axes; use the D-pad
+for digital games. `--no-gamepads` skips controller detection. Losing window
+focus releases game controls. Headless runs never read physical devices.
+
+Rebind for one run by repeating `--bind PLAYER:BUTTON=KEY` or
+`--bind-pad PLAYER:BUTTON=SOURCE`. For example, add these flags to `run`:
+
+```sh
+--bind 1:b=space --bind 2:start=tab --bind-pad 1:a=south --bind-pad 1:b=east
+```
+
+Players are numbered 1–4. Names are case-insensitive. Use the table's virtual
+button names, `up`, `down`, `left` or `right`. Pad sources use the same names
+except face buttons use `south`, `east`, `west` or `north`. Keys are physical
+US positions: letters, digits, directions, `enter`, `space`, `tab`, `backspace`,
+`lshift`, `rshift`, `comma`, `period`, `slash` or `semicolon`. `none` removes a
+binding. Moving a source within a player clears its previous action; the last
+assignment wins. Esc and F11 are reserved for the window.
 
 ## Inspect a core
 

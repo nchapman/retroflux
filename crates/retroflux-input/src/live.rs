@@ -1,0 +1,303 @@
+use std::collections::HashSet;
+use std::hash::Hash;
+
+use retroflux_core::{Control, Device, InputSource};
+
+use crate::Snapshot;
+
+pub const PLAYERS: usize = 4;
+
+/// Virtual joypad buttons, ordered by the control IDs used by the core contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Button {
+    B,
+    Y,
+    Select,
+    Start,
+    Up,
+    Down,
+    Left,
+    Right,
+    A,
+    X,
+    L,
+    R,
+    L2,
+    R2,
+    L3,
+    R3,
+}
+
+impl Button {
+    pub const ALL: [Self; 16] = [
+        Self::B,
+        Self::Y,
+        Self::Select,
+        Self::Start,
+        Self::Up,
+        Self::Down,
+        Self::Left,
+        Self::Right,
+        Self::A,
+        Self::X,
+        Self::L,
+        Self::R,
+        Self::L2,
+        Self::R2,
+        Self::L3,
+        Self::R3,
+    ];
+}
+
+/// One physical pad normalized to the default button layout, before rebinding.
+/// Sticks are left then right, each with X (right positive) and Y (down positive).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pad {
+    pub buttons: [bool; 16],
+    pub sticks: [[i16; 2]; 2],
+}
+
+/// One player's mappings. The application provides the physical keyboard key
+/// type, so replay and controller code need no window-system dependency.
+#[derive(Clone, Debug)]
+pub struct Bindings<K> {
+    keys: [Option<K>; 16],
+    buttons: [Option<Button>; 16],
+}
+
+impl<K> Default for Bindings<K> {
+    fn default() -> Self {
+        Self {
+            keys: [const { None }; 16],
+            buttons: Button::ALL.map(Some),
+        }
+    }
+}
+
+impl<K: Eq> Bindings<K> {
+    pub fn bind_key(&mut self, target: Button, key: Option<K>) {
+        replace(&mut self.keys, target, key);
+    }
+
+    pub fn bind_pad(&mut self, target: Button, source: Option<Button>) {
+        replace(&mut self.buttons, target, source);
+    }
+}
+
+// Moving a physical input should not silently fire its original action too.
+fn replace<T: Eq>(map: &mut [Option<T>; 16], target: Button, source: Option<T>) {
+    if source.is_some()
+        && let Some(old) = map.iter_mut().find(|slot| **slot == source)
+    {
+        *old = None;
+    }
+    map[target as usize] = source;
+}
+
+/// Physical changes are pending until the core polls. No operating-system
+/// functions are called from the input callbacks.
+pub struct LiveInput<K> {
+    bindings: [Bindings<K>; PLAYERS],
+    held: HashSet<K>,
+    pads: [Pad; PLAYERS],
+    focused: bool,
+    current: Snapshot,
+}
+
+impl<K: Eq + Hash> LiveInput<K> {
+    pub fn new(bindings: [Bindings<K>; PLAYERS]) -> Self {
+        Self {
+            bindings,
+            held: HashSet::new(),
+            pads: [Pad::default(); PLAYERS],
+            focused: true,
+            current: Snapshot::new(),
+        }
+    }
+
+    pub fn key(&mut self, key: K, pressed: bool) {
+        if self.focused && pressed {
+            self.held.insert(key);
+        } else {
+            self.held.remove(&key);
+        }
+    }
+
+    pub fn set_pads(&mut self, pads: [Pad; PLAYERS]) {
+        if self.focused {
+            self.pads = pads;
+        }
+    }
+
+    pub fn focus(&mut self, focused: bool) {
+        self.focused = focused;
+        if !focused {
+            self.held.clear();
+            self.pads = [Pad::default(); PLAYERS];
+        }
+    }
+
+    /// Clone this after a poll to replay the same responses with `ScriptedInput`.
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.current
+    }
+}
+
+impl<K: Eq + Hash> InputSource for LiveInput<K> {
+    fn poll(&mut self) {
+        self.current.clear();
+        for (port, (bindings, pad)) in self.bindings.iter().zip(&self.pads).enumerate() {
+            let mut record = |device, index, id, value| {
+                if value != 0 {
+                    self.current
+                        .insert((port as u32, Control { device, index, id }), value);
+                }
+            };
+            for button in Button::ALL {
+                let i = button as usize;
+                let key = bindings.keys[i]
+                    .as_ref()
+                    .is_some_and(|k| self.held.contains(k));
+                let pressed = bindings.buttons[i].is_some_and(|b| pad.buttons[b as usize]);
+                if key || pressed {
+                    record(Device::Joypad, 0, i as u32, 1);
+                    record(Device::Analog, 2, i as u32, i16::MAX);
+                }
+            }
+            for (stick, axes) in pad.sticks.iter().enumerate() {
+                for (axis, &value) in axes.iter().enumerate() {
+                    record(Device::Analog, stick as u32, axis as u32, value);
+                }
+            }
+        }
+    }
+
+    fn state(&self, port: u32, control: Control) -> i16 {
+        self.current.get(&(port, control)).copied().unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ScriptedInput;
+
+    const B: Control = Control {
+        device: Device::Joypad,
+        index: 0,
+        id: 0,
+    };
+    const A: Control = Control { id: 8, ..B };
+
+    fn bindings() -> [Bindings<char>; PLAYERS] {
+        let mut players = std::array::from_fn(|_| Bindings::default());
+        players[0].bind_key(Button::B, Some('z'));
+        players
+    }
+
+    #[test]
+    fn state_changes_only_on_poll_and_can_be_replayed() {
+        let mut live = LiveInput::new(bindings());
+        let mut replay = ScriptedInput::default();
+        live.key('z', true);
+        assert_eq!(live.state(0, B), 0);
+        live.poll();
+        replay.push(live.snapshot().clone());
+        live.key('z', false);
+        assert_eq!(live.state(0, B), 1);
+        live.poll();
+        assert_eq!(live.state(0, B), 0);
+        replay.push(live.snapshot().clone());
+        replay.poll();
+        assert_eq!(replay.state(0, B), 1);
+        replay.poll();
+        assert_eq!(replay.state(0, B), 0);
+    }
+
+    #[test]
+    fn keyboard_and_pad_holds_are_independent_and_clear_on_focus_loss() {
+        let mut input = LiveInput::new(bindings());
+        let mut pads = [Pad::default(); PLAYERS];
+        pads[0].buttons[Button::B as usize] = true;
+        input.key('z', true);
+        input.set_pads(pads);
+        input.key('z', false);
+        input.poll();
+        assert_eq!(input.state(0, B), 1);
+        input.key('z', true);
+        input.set_pads([Pad::default(); PLAYERS]);
+        input.poll();
+        assert_eq!(input.state(0, B), 1);
+        input.set_pads(pads);
+        input.focus(false);
+        input.key('z', true);
+        input.set_pads(pads);
+        input.poll();
+        assert!(input.snapshot().is_empty());
+        input.focus(true);
+        input.poll();
+        assert!(input.snapshot().is_empty());
+    }
+
+    #[test]
+    fn moving_and_unbinding_sources_does_not_duplicate_actions_or_cross_ports() {
+        let mut players = bindings();
+        players[0].bind_key(Button::A, Some('z'));
+        players[1].bind_pad(Button::B, Some(Button::A));
+        players[2].bind_pad(Button::A, None);
+        let mut input = LiveInput::new(players);
+        input.key('z', true);
+        let mut pads = [Pad::default(); PLAYERS];
+        for pad in &mut pads[1..] {
+            pad.buttons[Button::A as usize] = true;
+        }
+        input.set_pads(pads);
+        input.poll();
+        for (port, (a, b)) in [(1, 0), (0, 1), (0, 0), (1, 0), (0, 0)]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(input.state(port as u32, A), a);
+            assert_eq!(input.state(port as u32, B), b);
+            assert_eq!(
+                input.state(
+                    port as u32,
+                    Control {
+                        device: Device::Analog,
+                        index: 2,
+                        id: 8
+                    }
+                ),
+                a * i16::MAX
+            );
+        }
+    }
+
+    #[test]
+    fn both_sticks_keep_axis_identity_and_clear_on_disconnect() {
+        let mut input = LiveInput::new(bindings());
+        let mut pads = [Pad::default(); PLAYERS];
+        pads[2].sticks = [[-123, 456], [i16::MAX, i16::MIN]];
+        input.set_pads(pads);
+        input.poll();
+        for (index, id, value) in [
+            (0, 0, -123),
+            (0, 1, 456),
+            (1, 0, i16::MAX),
+            (1, 1, i16::MIN),
+        ] {
+            let axis = Control {
+                device: Device::Analog,
+                index,
+                id,
+            };
+            assert_eq!(input.state(2, axis), value);
+            assert_eq!(input.state(1, axis), 0);
+        }
+        assert_eq!(input.snapshot().len(), 4);
+        input.set_pads([Pad::default(); PLAYERS]);
+        input.poll();
+        assert!(input.snapshot().is_empty());
+    }
+}

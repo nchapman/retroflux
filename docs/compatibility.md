@@ -174,6 +174,25 @@ the diagnostic changes geometry and timing, repeats a frame, then requests
 shutdown. No external content or RetroArch is needed. Ordinary `mise run check`
 tests conversion, viewport calculations and pacing without opening a window.
 
+## Phase 5: Controls
+
+The offline [input tests](../crates/retroflux-input/src/live.rs) check port and
+axis identity, polling, focus changes, release and replay. The [desktop binding
+tests](../apps/retroflux/src/controls/tests.rs) check defaults and CLI overrides.
+An [integration test](../apps/retroflux/tests/physical.rs) sends mapped keys and
+simulated pad samples through the exported Pulse core and checks the returned pixels.
+To check a physical device, run [Pulse in a window](../README.md#controls).
+Hold Z or the bottom face button to reverse the bar, then release, switch focus
+or unplug the pad. Check that the bar resumes moving right when no other source
+holds B. Use the D-pad for Game Boy directions.
+
+Two local 900-step runs of the pinned Gambatte build on macOS ARM64 used the
+same Game Boy ZIP. Both produced matching frame hashes at step 600. Injecting a
+mapped Enter press (Start) for steps 601–610 changed the frame by step 606;
+the neutral run's frame stayed unchanged at steps 606, 661 and 900. This
+exercises the mapping and real core callbacks, not OS key delivery or a physical
+controller. No third-party content or captured frames are included.
+
 ## Recording a result
 
 Include host OS and architecture, frontend version and configuration, core build

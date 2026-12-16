@@ -1,3 +1,4 @@
+mod controls;
 mod windowed;
 
 use std::error::Error;
@@ -9,18 +10,18 @@ use retroflux_core::{AudioSink, AvInfo, Host, Session, Step, StereoSample};
 use retroflux_input::ScriptedInput;
 use retroflux_libretro::{CoreError, Directories, LibretroCore};
 use retroflux_runtime::{AvHistory, run_steps};
-use retroflux_video::{FrameRecorder, Scale};
+use retroflux_video::FrameRecorder;
 
 type AppResult<T> = Result<T, Box<dyn Error>>;
 
-fn main() -> ExitCode {
+fn cli() -> Command {
     let core = Arg::new("core")
         .long("core")
         .required(true)
         .value_name("PATH")
         .value_parser(value_parser!(PathBuf))
         .help("Trusted libretro library (executes native code in this process)");
-    let mut cli = Command::new("retroflux")
+    Command::new("retroflux")
         .version(env!("CARGO_PKG_VERSION"))
         .about("A clean-room libretro frontend")
         .subcommand(
@@ -82,8 +83,12 @@ fn main() -> ExitCode {
                         .default_value(".retroflux/saves")
                         .help("Directory for core saves"),
                 ),
-        );
+        )
+        .mut_subcommand("run", controls::arguments)
+}
 
+fn main() -> ExitCode {
+    let mut cli = cli();
     let matches = cli.get_matches_mut();
     let Some((command, args)) = matches.subcommand() else {
         return match cli.print_help() {
@@ -149,19 +154,7 @@ fn run(core: LibretroCore, args: &ArgMatches) -> AppResult<()> {
         save: args.get_one::<PathBuf>("save-dir").unwrap().clone(),
     };
     if !args.get_flag("headless") {
-        let scale = if args.get_flag("integer-scale") {
-            Scale::Integer
-        } else {
-            Scale::Fit
-        };
-        return windowed::run(
-            core,
-            content,
-            directories,
-            budget,
-            args.get_flag("fullscreen"),
-            scale,
-        );
+        return windowed::run(core, content, directories, budget, args);
     }
     let budget = budget.expect("--headless requires --frames");
     let mut video = FrameRecorder::default();

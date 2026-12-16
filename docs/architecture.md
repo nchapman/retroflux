@@ -10,7 +10,7 @@ no native handles, C pointers, graphics types or external dependencies.
 | [runtime](../crates/retroflux-runtime/src/lib.rs) | Bounded stepping, AV history and a monotonic playback clock |
 | [video](../crates/retroflux-video/src/lib.rs) | Headless capture, software conversion, scaling and GPU presentation |
 | [audio](../crates/retroflux-audio/src/lib.rs) | Stereo capture in submission order |
-| [input](../crates/retroflux-input/src/lib.rs) | Replay one virtual controller snapshot per poll |
+| [input](../crates/retroflux-input/src/lib.rs) | Physical gamepads, per-player bindings, polled snapshots and replay |
 | [window](../crates/retroflux-window/src/lib.rs) | Native desktop window, redraws, deadlines and window controls |
 | [libretro](../crates/retroflux-libretro/src/lib.rs) | Dynamic loading, environment, callback routing and session lifecycle |
 | [libretro-sys](../crates/retroflux-libretro-sys/src/lib.rs) | Pinned public header and generated ABI declarations |
@@ -114,8 +114,8 @@ not real-time playback.
 The [application](../apps/retroflux/src/windowed.rs) starts the core on the main
 thread and borrows it into a `winit` event loop. It creates the `wgpu` surface
 when the window is ready and closes the session with the same host after the
-loop returns, including on window or renderer setup errors. Input is neutral;
-audio is counted and discarded. There is no device clock or audio drift correction.
+loop returns, including on window or renderer setup errors. Audio is counted
+and discarded. There is no device clock or audio drift correction.
 
 The [runtime clock](../crates/retroflux-runtime/src/clock.rs) retains just the
 latest AV mode and schedules steps from the core's frame rate. Late wakeups do
@@ -135,6 +135,25 @@ the current physical window. Integer mode uses whole multiples of the submitted
 frame height with aspect-corrected width, falling back to fractional fit if
 necessary. Empty or occluded surfaces can skip a draw. A lost surface ends the
 run. Hardware-rendered cores remain unsupported.
+
+## Physical input and replay
+
+`winit` sends physical key codes, press/release events and focus changes to the
+application. It reserves Esc and F11 and ignores auto-repeat and synthetic key
+presses. [Desktop bindings](../apps/retroflux/src/controls.rs) translate the
+[CLI names](../README.md#controls) before any core is loaded. Windowed playback
+samples `gilrs` before each emulation step, never from inside an ABI callback.
+Gamepad setup failure leaves keyboard control available. Headless playback
+uses `ScriptedInput` and does not initialize the device backend.
+
+[LiveInput](../crates/retroflux-input/src/live.rs) combines keyboard and pad
+buttons per player. Focus loss clears held keys and pad samples; after refocus,
+pads are sampled again and keys require new presses. Each core poll freezes a
+snapshot keyed by port, device, index and ID. Repeated queries see the same
+values until the next poll. Analog sticks are independent of digital directions;
+analog button queries return full pressure for a held digital button. Cloning
+`snapshot()` after each poll supplies the sequence for `ScriptedInput::push`.
+This is joypad emulation, not raw keyboard, mouse or text input to a core.
 
 ## Dependency rules
 
