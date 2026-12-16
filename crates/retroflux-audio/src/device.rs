@@ -1,0 +1,160 @@
+use std::sync::atomic::Ordering;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
+use retroflux_core::StereoSample;
+
+use super::queue::{Reader, Stats, Writer, queue};
+use super::resample::Converter;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// The stream owns only the reader. All DSP and stream management run on the host thread.
+pub struct Output {
+    stream: Option<Stream>,
+    writer: Writer,
+    converter: Converter,
+    input_rate: f64,
+}
+
+impl Output {
+    /// Use the system default or an exact CPAL device ID. Never change the
+    /// device's sample rate to follow a core.
+    pub fn open(id: Option<&str>, input_rate: f64, latency_ms: u32, volume: u8) -> Result<Self> {
+        let host = cpal::default_host();
+        let device = match id {
+            Some(id) => host
+                .device_by_id(&id.parse()?)
+                .ok_or("unknown output device")?,
+            None => host
+                .default_output_device()
+                .ok_or("no default output device")?,
+        };
+        let supported = device.default_output_config()?;
+        let format = supported.sample_format();
+        let config = supported.config();
+        if config.channels == 0 {
+            return Err("output has no channels".into());
+        }
+        let (mut output, reader) = Self::pair(input_rate, config.sample_rate, latency_ms, volume)?;
+        let stream = match format {
+            SampleFormat::F32 => build::<f32>(device, config, reader),
+            SampleFormat::F64 => build::<f64>(device, config, reader),
+            SampleFormat::I16 => build::<i16>(device, config, reader),
+            SampleFormat::U16 => build::<u16>(device, config, reader),
+            SampleFormat::I32 => build::<i32>(device, config, reader),
+            SampleFormat::I24 => build::<cpal::I24>(device, config, reader),
+            other => return Err(format!("unsupported output format {other}").into()),
+        }?;
+        stream.play()?;
+        output.stream = Some(stream);
+        Ok(output)
+    }
+
+    /// Drive the real stereo callback with a synthetic device clock.
+    #[cfg(feature = "simulation")]
+    pub fn simulated(
+        input_rate: f64,
+        rate: u32,
+        latency_ms: u32,
+    ) -> Result<(Self, impl FnMut(&mut [f32]))> {
+        let (output, mut reader) = Self::pair(input_rate, rate, latency_ms, 100)?;
+        Ok((output, move |samples: &mut [f32]| reader.render(samples, 2)))
+    }
+
+    fn pair(input_rate: f64, rate: u32, latency_ms: u32, volume: u8) -> Result<(Self, Reader)> {
+        if !(16..=128).contains(&latency_ms) || volume > 100 {
+            return Err("expected 16–128 ms latency and 0–100% volume".into());
+        }
+        let converter = Converter::new(input_rate, rate)?;
+        let (writer, reader) = queue(rate, latency_ms, f32::from(volume) / 100.0);
+        Ok((
+            Self {
+                stream: None,
+                writer,
+                converter,
+                input_rate,
+            },
+            reader,
+        ))
+    }
+
+    pub fn stats(&self) -> Stats {
+        self.writer.stats()
+    }
+
+    /// Apply feedback once per emulation step. Positive correction produces more audio.
+    pub fn prepare(&mut self, fps: f64, correction: f64) -> Result<()> {
+        if self.writer.failed() {
+            return Err("output stream failed or requested an oversized buffer".into());
+        }
+        self.writer
+            .set_period((f64::from(self.stats().rate) / fps).ceil() as usize);
+        self.converter.set_correction(correction)?;
+        Ok(())
+    }
+
+    pub fn write(&mut self, input_rate: f64, samples: &[StereoSample]) -> Result<()> {
+        if self.input_rate != input_rate {
+            // Old queued frames are already at device rate. Only the incomplete
+            // input chunk and filter history belong to the old mode.
+            self.converter = Converter::new(input_rate, self.stats().rate)?;
+            self.input_rate = input_rate;
+        }
+        self.converter
+            .write(samples, |frames| self.writer.write(frames))?;
+        Ok(())
+    }
+
+    pub fn reset(&mut self) {
+        self.writer.flush();
+        self.converter.reset();
+    }
+}
+
+pub fn output_devices() -> Result<Vec<(String, String)>> {
+    // An output can disappear during enumeration. Keep the selectable IDs
+    // even when the driver cannot provide a friendly name.
+    let devices = cpal::default_host().output_devices()?;
+    Ok(devices
+        .filter_map(|device| {
+            let id = device.id().ok()?.to_string();
+            let name = device
+                .description()
+                .map(|info| info.name().to_owned())
+                .unwrap_or_default();
+            Some((id, name))
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests;
+
+fn build<T: SizedSample + FromSample<f32>>(
+    device: Device,
+    config: StreamConfig,
+    mut reader: Reader,
+) -> Result<Stream> {
+    let channels = usize::from(config.channels);
+    let shared = reader.shared.clone();
+    Ok(device.build_output_stream(
+        config,
+        move |output: &mut [T], _| reader.render(output, channels),
+        move |error| stream_event(&shared, error.kind()),
+        None,
+    )?)
+}
+
+fn stream_event(shared: &super::queue::Shared, kind: cpal::ErrorKind) {
+    use cpal::ErrorKind;
+    match kind {
+        // CPAL keeps the stream active after an automatic reroute or a denied
+        // priority boost. A lost or invalidated stream is a different event.
+        ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied => {}
+        ErrorKind::Xrun => {
+            shared.xruns.fetch_add(1, Ordering::Relaxed);
+        }
+        _ => shared.failed.store(true, Ordering::Relaxed),
+    }
+}

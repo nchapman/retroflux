@@ -1,13 +1,14 @@
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use retroflux_core::{Host, Session, Step};
+use retroflux_core::{Host, Step};
 use retroflux_input::{Gamepads, LiveInput};
 use retroflux_libretro::{Directories, LibretroCore, LibretroSession};
 use retroflux_runtime::PlaybackClock;
 use retroflux_video::{Presenter, Scale, SoftwareVideo};
 use retroflux_window::{Application, KeyCode, Window};
 
+use super::sound::Sound;
 use super::{AppResult, AudioCount, finish, summary};
 
 struct Playback {
@@ -17,6 +18,8 @@ struct Playback {
     clock: PlaybackClock,
     steps: usize,
     draws: usize,
+    stalls: usize,
+    worst_late: Duration,
 }
 
 impl Playback {
@@ -49,16 +52,26 @@ pub(super) fn run(
         clock: PlaybackClock::default(),
         steps: 0,
         draws: 0,
+        stalls: 0,
+        worst_late: Duration::ZERO,
     };
     let mut session = core.start(&mut playback.host(), content, directories)?;
     // Keep ownership outside the event loop: even window/GPU initialization
     // failures must unload content and deinitialize with the live host.
+    let mut sound = None;
     let result = if budget == Some(0) {
         Ok(())
     } else {
         retroflux_window::run(args.get_flag("fullscreen"), |window| {
+            let presenter = Presenter::new(window, scale)?;
+            let mode = playback
+                .clock
+                .current()
+                .ok_or("missing initial AV settings")?;
+            sound = Sound::open(args, mode)?;
             Ok(Display {
-                presenter: Presenter::new(window, scale)?,
+                sound: &mut sound,
+                presenter,
                 pads: if args.get_flag("no-gamepads") {
                     None
                 } else {
@@ -76,6 +89,12 @@ pub(super) fn run(
             })
         })
     };
+    if result.is_ok()
+        && let Some(sound) = &sound
+    {
+        sound.report();
+    }
+    drop(sound);
     finish(result, session.close(&mut playback.host()))?;
     summary(
         playback.steps,
@@ -84,11 +103,17 @@ pub(super) fn run(
         playback.clock.current(),
     );
     println!("Display: {} frames presented", playback.draws);
+    println!(
+        "Timing: {} resyncs, {:.2} ms worst step lateness (including stalls)",
+        playback.stalls,
+        playback.worst_late.as_secs_f64() * 1000.0
+    );
     Ok(())
 }
 
 struct Display<'a> {
     presenter: Presenter,
+    sound: &'a mut Option<Sound>,
     pads: Option<Gamepads>,
     playback: &'a mut Playback,
     session: &'a mut LibretroSession,
@@ -108,7 +133,15 @@ impl Application for Display<'_> {
         if let Some(pads) = &mut self.pads {
             self.playback.input.set_pads(pads.sample());
         }
-        let state = self.session.step(&mut self.playback.host())?;
+        let playback = &mut self.playback;
+        let stalled = playback.clock.stalled(now);
+        playback.stalls += usize::from(stalled);
+        playback.worst_late = playback.worst_late.max(playback.clock.lateness(now));
+        let mode = playback
+            .clock
+            .current()
+            .ok_or("missing initial AV settings")?;
+        let state = Sound::step(self.sound, self.session, playback.host(), mode, stalled)?;
         self.playback.video.check()?;
         self.playback.steps += 1;
         if state == Step::Shutdown || self.budget == Some(self.playback.steps) {

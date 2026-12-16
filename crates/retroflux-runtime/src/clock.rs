@@ -16,16 +16,20 @@ impl PlaybackClock {
         self.current
     }
 
+    pub fn lateness(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.deadline.unwrap_or(now))
+    }
+
+    pub fn stalled(&self, now: Instant) -> bool {
+        self.lateness(now) > self.period.saturating_mul(3)
+    }
+
     /// Advance after one step. Stay on the original timeline through normal
     /// scheduling jitter, but don't replay a backlog after sleep or a long stall.
     pub fn next_deadline(&mut self, now: Instant) -> Option<Instant> {
         self.current?;
         let previous = self.deadline.unwrap_or(now);
-        let base = if now.saturating_duration_since(previous) > self.period.saturating_mul(3) {
-            now
-        } else {
-            previous
-        };
+        let base = if self.stalled(now) { now } else { previous };
         self.deadline = base.checked_add(self.period);
         self.deadline
     }
@@ -96,7 +100,9 @@ mod tests {
         }
         assert_eq!(clock.current(), Some(MODE));
         let wake = now + Duration::from_secs(60);
+        assert!(clock.stalled(wake));
         let next = clock.next_deadline(wake).unwrap();
+        assert!(!clock.stalled(wake));
         assert_eq!(next, wake + Duration::from_secs_f64(1.0 / 59.94));
         assert!(clock.configure(AvInfo {
             frames_per_second: 50.0,

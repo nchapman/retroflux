@@ -94,6 +94,15 @@ fn windowed_playback_accepts_optional_budget_and_display_options() {
             "4:a=south",
         ],
         &["--no-gamepads"],
+        &["--mute"],
+        &[
+            "--volume",
+            "0",
+            "--audio-latency",
+            "16",
+            "--audio-device",
+            "coreaudio:test",
+        ],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
             .args(["run", "--core", "missing"])
@@ -103,6 +112,24 @@ fn windowed_playback_accepts_optional_budget_and_display_options() {
         // Parsing should reach the loader without requiring a real display.
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stderr).contains("missing"));
+    }
+}
+
+#[test]
+fn rejects_invalid_or_inapplicable_audio_options_before_loading_a_core() {
+    for flags in [
+        &["--volume", "101"][..],
+        &["--audio-latency", "15"],
+        &["--audio-latency", "129"],
+        &["--mute", "--audio-device", "missing"],
+        &["--headless", "--frames", "1", "--volume", "0"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
+            .args(["run", "--core", "missing"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{flags:?}: {output:?}");
     }
 }
 

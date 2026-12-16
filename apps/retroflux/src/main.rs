@@ -1,4 +1,5 @@
 mod controls;
+mod sound;
 mod windowed;
 
 use std::error::Error;
@@ -84,6 +85,8 @@ fn cli() -> Command {
                         .help("Directory for core saves"),
                 ),
         )
+        .subcommand(Command::new("audio-devices").about("List audio output IDs and names"))
+        .mut_subcommand("run", sound::arguments)
         .mut_subcommand("run", controls::arguments)
 }
 
@@ -99,6 +102,20 @@ fn main() -> ExitCode {
             }
         };
     };
+    if command == "audio-devices" {
+        return match retroflux_audio::output_devices() {
+            Ok(devices) => {
+                for (id, name) in devices {
+                    println!("{id}\t{name}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let path = args.get_one::<PathBuf>("core").expect("required by clap");
     #[allow(unsafe_code)]
     // SAFETY: --core is an explicit request to execute a trusted, ABI-conforming
@@ -135,7 +152,7 @@ fn inspect(core: LibretroCore) -> Result<(), CoreError> {
     Ok(())
 }
 
-// Neither playback mode needs to keep the soundtrack in memory.
+// Count source frames independently of device-rate output.
 #[derive(Default)]
 struct AudioCount(u64);
 

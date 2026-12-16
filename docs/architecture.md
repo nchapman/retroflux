@@ -9,7 +9,7 @@ no native handles, C pointers, graphics types or external dependencies.
 | [core](../crates/retroflux-core/src/lib.rs) | Session, host, software frames, stereo samples, control queries and AV changes |
 | [runtime](../crates/retroflux-runtime/src/lib.rs) | Bounded stepping, AV history and a monotonic playback clock |
 | [video](../crates/retroflux-video/src/lib.rs) | Headless capture, software conversion, scaling and GPU presentation |
-| [audio](../crates/retroflux-audio/src/lib.rs) | Stereo capture in submission order |
+| [audio](../crates/retroflux-audio/src/lib.rs) | Stereo capture, streaming resampling, bounded queue and device output |
 | [input](../crates/retroflux-input/src/lib.rs) | Physical gamepads, per-player bindings, polled snapshots and replay |
 | [window](../crates/retroflux-window/src/lib.rs) | Native desktop window, redraws, deadlines and window controls |
 | [libretro](../crates/retroflux-libretro/src/lib.rs) | Dynamic loading, environment, callback routing and session lifecycle |
@@ -114,8 +114,9 @@ not real-time playback.
 The [application](../apps/retroflux/src/windowed.rs) starts the core on the main
 thread and borrows it into a `winit` event loop. It creates the `wgpu` surface
 when the window is ready and closes the session with the same host after the
-loop returns, including on window or renderer setup errors. Audio is counted
-and discarded. There is no device clock or audio drift correction.
+loop returns, including on window or renderer setup errors. Only windowed
+steps feed the output device. Headless runs count source audio without
+opening a device or consulting the clock.
 
 The [runtime clock](../crates/retroflux-runtime/src/clock.rs) retains just the
 latest AV mode and schedules steps from the core's frame rate. Late wakeups do
@@ -135,6 +136,40 @@ the current physical window. Integer mode uses whole multiples of the submitted
 frame height with aspect-corrected width, falling back to fractional fit if
 necessary. Empty or occluded surfaces can skip a draw. A lost surface ends the
 run. Hardware-rendered cores remain unsupported.
+
+## Audio and clock drift
+
+The [windowed host](../apps/retroflux/src/sound.rs) applies accepted sample-rate
+changes in callback order, including between writes within one step. Single and
+batch writes fill the same preallocated ~3 ms stereo block. On the emulation
+thread, a [streaming sinc converter](../crates/retroflux-audio/src/resample.rs)
+maps signed 16-bit samples to the device rate (8–192 kHz supported at each end).
+A source-rate change discards the partial input block and filter state, not
+already converted audio. Geometry changes do neither.
+
+The [SPSC queue](../crates/retroflux-audio/src/queue.rs) stores stereo frames.
+Capacity is three times the requested latency or 125 ms, whichever is larger.
+The target allows for a core period plus the largest observed device request,
+up to half capacity. Overflow drops the newest output without blocking the core.
+The device callback waits for priming **by returning silence**, then consumes
+available frames, applies gain and clips to the output format. Mono gets the
+channel average; extra channels get silence. A short read zero-fills the rest
+and returns to priming. The callback never allocates, locks, logs or calls
+the core. CPAL automatic reroutes, denied priority boosts and device xruns
+leave playback active. Requests above half capacity and terminal stream errors
+disable output for the rest of the run; we don't reopen lost streams. For devices
+with very large callbacks, restart with a larger latency setting. On exit we
+stop rather than wait for queued audio to drain.
+
+Before each step the [runtime controller](../crates/retroflux-runtime/src/drift.rs)
+estimates mean depth from the pre-step trough plus half a frame. A filtered PI
+controller adjusts the output/input ratio (more output if low), limited to
+±0.5% and 0.2 percentage points per second during normal tracking. This can
+slightly shift pitch; it never changes the emulation rate. Reset feedback on
+discontinuities. On a clock resync, discard stale queued frames by sequence
+number and reset filter history. This compensates for oscillator drift, not
+sustained overload, display refresh mismatch or constant hardware latency.
+GPU presentation and core execution still share the window thread.
 
 ## Physical input and replay
 

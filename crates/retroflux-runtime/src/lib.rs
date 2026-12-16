@@ -1,7 +1,9 @@
 //! Unpaced stepping and a monotonic playback clock without platform dependencies.
 
 mod clock;
+mod drift;
 pub use clock::PlaybackClock;
+pub use drift::DriftControl;
 
 use retroflux_core::{AvInfo, AvSink, Host, Session, Step};
 

@@ -74,6 +74,14 @@ run = [
     "cargo test --locked -p retroflux --test windowed -- --ignored",
 ]
 
+[tasks."audio:bench"]
+description = "Measure streaming resampler and stereo queue throughput without an audio device"
+run = 'cargo test --locked --release -p retroflux-audio benchmark_stereo_pipeline -- --ignored --nocapture'
+
+[tasks."audio:check"]
+description = "Run Pulse with a real window and audio stream at zero volume"
+run = 'cargo test --locked -p retroflux --test audio -- --ignored'
+
 [tasks."pulse:check"]
 description = "Compare native Pulse with its exported libretro cdylib frame by frame"
 run = "cargo test --locked -p retroflux --test pulse"

@@ -193,6 +193,35 @@ the neutral run's frame stayed unchanged at steps 606, 661 and 900. This
 exercises the mapping and real core callbacks, not OS key delivery or a physical
 controller. No third-party content or captured frames are included.
 
+## Phase 6: Audio and timing
+
+`mise run check` includes [stereo signal and alias rejection tests](../crates/retroflux-audio/src/resample.rs),
+[simulated output](../crates/retroflux-audio/src/device/tests.rs) and an
+[hour of simulated time](../crates/retroflux-runtime/src/drift.rs) per core
+cadence (59.7275, 59.94 and 50 Hz). The long runs model frame counts, scheduling
+jitter, variable callback sizes and device drift without doing DSP. They verify
+bounded occupancy, mean correction and native step deadlines. The short tests
+exercise actual conversion, clipping, mode changes, overflow and re-priming.
+A [closed-loop simulation](../apps/retroflux/src/sound/tests.rs) drives the
+same host, converter and callback as windowed playback, with a fast device
+clock, an in-step sample-rate change, a stall and eventual device loss.
+`mise run audio:bench` measures release-mode stereo throughput without a device.
+
+`mise run audio:check` opens a window and plays 180 steps of exported Pulse
+at zero gain. It checks the source budget and that a real device callback
+consumed converted frames. It does not verify analog output or measure
+end-to-end latency. For a listening check, run Pulse at low volume with
+stereo speakers or headphones. Expect a steady 480 Hz square wave. The
+channels have opposite polarity, so Pulse cancels on a mono downmix.
+
+On macOS ARM64 a 44.1 kHz output played both Pulse (48 kHz, 600 steps,
+25% gain, 64 ms target) and the pinned Gambatte core (32,768 Hz, 900 steps,
+20% gain, 32 ms target). Both were audible and reported zero queue underruns,
+drops and device xruns. Three 1,800-step release Gambatte runs at 32, 48 and
+64 ms also had zero underruns. An earlier 3,600-step debug run at 32 ms saw
+four queue underruns and two clock resyncs, with 68 ms worst lateness.
+These are local observations, not a latency guarantee.
+
 ## Recording a result
 
 Include host OS and architecture, frontend version and configuration, core build

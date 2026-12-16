@@ -1,4 +1,10 @@
-//! In-memory stereo capture for bounded headless runs.
+//! Bounded device playback and in-memory capture for headless runs.
+
+mod device;
+mod queue;
+mod resample;
+pub use device::{Output, output_devices};
+pub use queue::Stats;
 
 use retroflux_core::{AudioSink, StereoSample};
 

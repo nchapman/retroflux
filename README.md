@@ -8,13 +8,13 @@ not a runtime dependency.
 Run a trusted software-rendered libretro core in a window or headlessly, or
 write a core with the [Rust SDK](CORE_SDK.md) and export it as a standard dynamic
 library. [Pulse](cores/pulse) demonstrates both execution paths without a ROM.
-Windowed runs accept keyboard and gamepad input. Audio is counted but not played.
+Windowed runs play audio and accept keyboard and gamepad input.
 
 ## Build and test
 
 Install [mise](https://mise.jdx.dev/) and a C11 compiler and linker (on macOS, the Xcode
-Command Line Tools). Linux builds also need `pkg-config` and the libudev development
-headers for gamepads. Review `mise.toml` before trusting it. From the repository root:
+Command Line Tools). Linux builds also need `pkg-config` and the development
+headers for libudev and ALSA. Review `mise.toml` before trusting it. From the repository root:
 
 ```sh
 mise trust
@@ -38,8 +38,8 @@ After `mise run build`, try the exported Pulse core on macOS:
 target/debug/retroflux run --core target/debug/libretroflux_pulse_libretro.dylib
 ```
 
-A green bar should move across a black background. **Esc** or closing the window
-exits; **F11** toggles fullscreen. Use `--fullscreen` to start fullscreen or
+Expect a moving green bar and a steady 480 Hz tone on stereo output. **Esc**
+or closing the window exits; **F11** toggles fullscreen. Use `--fullscreen` to start fullscreen or
 `--integer-scale` to scale source rows by a whole number when possible. Both
 modes preserve the core's display aspect. Add `--frames N` for a bounded run.
 `mise run video:check` checks GPU output and opens two short-lived windows.
@@ -56,6 +56,21 @@ The second compares pixels, audio and AV settings against native Pulse.
 The frame limit counts emulation steps, not window redraws.
 Use `--system-dir` and `--save-dir` to override the default `.retroflux/system`
 and `.retroflux/saves` directories in the working directory.
+
+## Audio
+
+Windowed playback uses the default audio output. Use `--volume 25` for 25% gain
+or `--mute` to skip audio setup entirely. To choose another device, run
+`target/debug/retroflux audio-devices` and pass the first column as
+`--audio-device 'ID'`. An unavailable default output warns and continues
+muted; an invalid explicit choice fails at startup.
+
+If audio breaks up, try `--audio-latency 64`. This sets the software queue
+target in milliseconds (16–128, default 32), not total latency. Large device
+buffers or slow core frame rates may raise the target. Emulation runs at
+the core's native speed, not the monitor refresh rate. See
+[audio and timing checks](docs/compatibility.md#phase-6-audio-and-timing)
+for device tests and Pulse's mono limitation.
 
 ## Controls
 

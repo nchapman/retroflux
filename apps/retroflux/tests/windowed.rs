@@ -18,7 +18,7 @@ fn present_until_budget_or_core_shutdown() {
         let trace = dir.0.join("events");
         let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
             .current_dir(&dir.0)
-            .args(["run", "--frames", "60", "--core"])
+            .args(["run", "--mute", "--frames", "60", "--core"])
             .arg(support::build_core(package))
             .args(flags)
             .env("RETROFLUX_SCENARIO", "observe")
