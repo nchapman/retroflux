@@ -9,8 +9,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use clap::ArgMatches;
-use retroflux_core::{Session, Step};
-use retroflux_libretro::{Directories, LibretroSession};
+use retroflux_core::{SaveState, Session, Step};
+use retroflux_libretro::{CoreError, Directories, LibretroSession};
 
 use super::super::{finish, open, options};
 use super::{
@@ -23,6 +23,8 @@ const STEP: u8 = 1;
 const INSPECT: u8 = 2;
 const CLOSE: u8 = 3;
 const SCREEN: u8 = 4;
+const CHECKPOINT: u8 = 5;
+const RESTORE: u8 = 6;
 // Reply header: status, unavailable mask. Instead of hashes, an invalid
 // block ends the run with a channel index and length-prefixed loader reason.
 const INVALID_MEMORY: u8 = 2;
@@ -162,6 +164,25 @@ impl Peer {
         Ok(())
     }
 
+    pub fn checkpoint(&mut self) -> AppResult<bool> {
+        self.state_command(CHECKPOINT)
+    }
+
+    pub fn restore(&mut self) -> AppResult<bool> {
+        self.state_command(RESTORE)
+    }
+
+    fn state_command(&mut self, command: u8) -> AppResult<bool> {
+        self.socket.write_all(&[command, 0, 0])?;
+        let mut status = [0];
+        self.socket.read_exact(&mut status)?;
+        match status {
+            [0] => Ok(false),
+            [1] => Ok(true),
+            _ => Err("invalid worker checkpoint response".into()),
+        }
+    }
+
     pub fn inspect(&mut self, index: usize) -> AppResult<Vec<u8>> {
         self.request_bytes([INSPECT, index as u8, 0])
     }
@@ -225,6 +246,37 @@ pub(crate) fn worker(path: &Path, args: &ArgMatches) -> AppResult<()> {
     Ok(())
 }
 
+// State bytes stay in this worker. Keep the frontend's history alongside
+// them: a core can skip video or repeat the previous picture after restore.
+#[derive(Default)]
+struct Checkpoint(Option<(Vec<u8>, Capture)>);
+
+impl Checkpoint {
+    fn apply(
+        &mut self,
+        command: u8,
+        session: &mut LibretroSession,
+        capture: &mut Capture,
+    ) -> AppResult<bool> {
+        let result = match command {
+            CHECKPOINT => session.capture_state(&mut capture.host()).map(|bytes| {
+                self.0 = Some((bytes, capture.clone()));
+            }),
+            RESTORE => {
+                let (bytes, saved) = self.0.as_ref().ok_or("missing checkpoint")?;
+                *capture = saved.clone();
+                session.restore_state(&mut capture.host(), bytes)
+            }
+            _ => return Err("invalid checkpoint command".into()),
+        };
+        match result {
+            Ok(()) => Ok(true),
+            Err(CoreError::SaveState(_)) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
 fn serve(
     socket: &mut UnixStream,
     session: &mut LibretroSession,
@@ -234,6 +286,7 @@ fn serve(
     // Two cores can select different ZIP members from the same path.
     socket.write_all(&movie::content_id(session)?)?;
     let mut step = Step::Continue;
+    let mut checkpoint = Checkpoint::default();
     loop {
         let (snapshot, unavailable, screen) = match capture.snapshot(session, channels)? {
             Snapshot::Data {
@@ -266,16 +319,12 @@ fn serve(
             summary.extend(blake3::hash(bytes).as_bytes());
         }
         socket.write_all(&summary)?;
-        let mut input = Frame::default();
-        loop {
+        let command = loop {
             let mut request = [0; 3];
             socket.read_exact(&mut request)?;
             let bytes: &[u8] = match request {
                 [CLOSE, _, _] => return Ok(()),
-                [STEP, _, _] => {
-                    socket.read_exact(&mut input.0)?;
-                    break;
-                }
+                [op @ (STEP | CHECKPOINT | RESTORE), 0, 0] => break op,
                 [SCREEN, 0, 0] => screen,
                 [INSPECT, index, _] => snapshot
                     .get(index as usize)
@@ -284,8 +333,23 @@ fn serve(
             };
             socket.write_all(&u32::try_from(bytes.len())?.to_le_bytes())?;
             socket.write_all(bytes)?;
-        }
+        };
         drop(snapshot);
+        if command != STEP {
+            // State operations invalidate the observation above. Resume
+            // with a step, or only allow teardown after a state error.
+            let ready = checkpoint.apply(command, session, capture)?;
+            socket.write_all(&[u8::from(ready)])?;
+            let mut next = [0; 3];
+            socket.read_exact(&mut next)?;
+            match next {
+                [CLOSE, 0, 0] => return Ok(()),
+                [STEP, 0, 0] if ready => (),
+                _ => return Err("invalid command after checkpoint operation".into()),
+            }
+        }
+        let mut input = Frame::default();
+        socket.read_exact(&mut input.0)?;
         capture.begin(input);
         step = session.step(&mut capture.host())?;
     }

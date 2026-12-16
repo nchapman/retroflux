@@ -10,7 +10,7 @@ const MAX_RGBA_BYTES: usize = 256 * 1024 * 1024;
 pub type Upload<'a> = (u32, u32, &'a [u8]);
 
 /// Converts borrowed software frames immediately, retaining only the latest upload.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SoftwareVideo {
     rgba: Arc<Vec<u8>>,
     pending: Option<(u32, u32)>,

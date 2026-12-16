@@ -39,6 +39,82 @@ fn masks(dir: &Path) -> Vec<u16> {
 }
 
 #[test]
+fn checkpoint_previews_match_power_on_previews() {
+    let dir = support::TestDir::new("checkpoint");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args(["--choice", "b", "--decisions", "5", "--hold", "3"]);
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert!(log.contains("Using checkpoint previews"), "{out:?}");
+    assert!(!log.contains("using replay previews"), "{out:?}");
+    let path = dir.0.join("route.rfm");
+    let fast = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    let out = cmd.args(["--preview", "replay"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(fs::read(path).unwrap(), fast);
+}
+
+#[test]
+fn unsupported_checkpoints_fall_back_without_touching_the_live_session() {
+    // state-reject declines capture; state-variable declines a restore
+    // from the four-byte initial state after advancing to eight bytes.
+    for scenario in ["state-reject", "state-variable", "state-single"] {
+        let dir = support::TestDir::new(scenario);
+        let out = state_probe(&dir.0, scenario).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("using replay previews"),
+            "{out:?}"
+        );
+        assert_eq!(masks(&dir.0), [0, 0]);
+    }
+}
+
+fn state_probe(dir: &Path, scenario: &str) -> Command {
+    let core = support::build_core("retroflux-test-core");
+    let mut cmd = play(dir, &core);
+    cmd.env("RETROFLUX_SCENARIO", scenario).args([
+        "--player",
+        "first",
+        "--choice",
+        "a",
+        "--hold",
+        "1",
+        "--decisions",
+        "2",
+    ]);
+    cmd
+}
+
+#[test]
+fn restored_video_drift_blocks_publication_but_replay_mode_works() {
+    let dir = support::TestDir::new("checkpoint-drift");
+    let mut cmd = state_probe(&dir.0, "state-video-drift");
+    let out = cmd.output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("checkpoint preview diverged at frame 1"),
+        "{out:?}"
+    );
+    assert!(!dir.0.join("route.rfm").exists());
+
+    let out = cmd.args(["--preview", "replay"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(masks(&dir.0), [0, 0]);
+}
+
+#[test]
+fn restored_audio_drift_does_not_replace_uninterrupted_audio() {
+    let dir = support::TestDir::new("resampler");
+    let out = state_probe(&dir.0, "state-audio-drift").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Using checkpoint previews"));
+    assert_eq!(masks(&dir.0), [0, 0]);
+}
+
+#[test]
 fn novelty_movie_replays_without_a_player_and_exposes_a_stride_change() {
     let dir = support::TestDir::new("novelty");
     let output = play(&dir.0, pulse())
@@ -250,6 +326,33 @@ fn filmstrip_pairs_only_the_last_three_played_inputs_with_their_screens() {
     {
         assert_eq!(option["description"], label);
     }
+}
+
+#[test]
+fn checkpoint_worker_reuses_the_boundary_screen_not_the_previous_alternative() {
+    let dir = support::TestDir::new("checkpoint-screen");
+    let core = support::build_core("retroflux-test-core");
+    let mut cmd = play(&dir.0, &core);
+    cmd.env("RETROFLUX_SCENARIO", "state-skip-video")
+        .env("RETROFLUX_TRACE", "events")
+        .args(["--choice", "a", "--hold", "1", "--decisions", "2"]);
+    let mut turns = Vec::new();
+    let out = model(cmd, &[A, B], |request| turns.push(request));
+    assert!(out.status.success(), "{out:?}");
+
+    // At the second boundary idle draws white, then A skips video. Its
+    // preview must retain the original black screen despite that white draw.
+    let next = &turns[1];
+    assert_eq!(&first_row(&next["images"][0])[..3], [0, 0, 0]);
+    assert_eq!(&first_row(&next["images"][1])[..3], [255, 255, 255]);
+    let options = &next["decisions"][0]["options"];
+    assert_eq!(options[0]["description"], "idle → image 2");
+    assert_eq!(options[1]["description"], "a → image 1");
+    // Live, branch, witness, then final verifier. No per-choice loads.
+    let events = fs::read_to_string(dir.0.join("events")).unwrap();
+    assert_eq!(events.matches("content mode=none loaded=true").count(), 4);
+    assert_eq!(events.matches("serialize size=").count(), 2);
+    assert_eq!(events.matches("restore size=").count(), 4);
 }
 
 #[test]

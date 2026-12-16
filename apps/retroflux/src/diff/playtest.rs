@@ -1,5 +1,5 @@
-//! A paused oracle and disposable power-on previews. Only the selected inputs
-//! reach the live session and the movie. No assumptions about save states.
+//! Keep checkpoints in a separate preview worker. The live core and the
+//! independent power-on verifier never load or capture state.
 mod player;
 
 use std::collections::HashSet;
@@ -53,6 +53,13 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .default_value("3")
                 .value_parser(value_parser!(u32).range(1..=60))
                 .help("Steps per choice (1–60)"),
+        )
+        .arg(
+            Arg::new("preview")
+                .long("preview")
+                .default_value("auto")
+                .value_parser(["auto", "replay"])
+                .help("Try worker-local checkpoints or always preview from power-on"),
         )
         .arg(
             Arg::new("player")
@@ -141,7 +148,7 @@ impl Route {
     ) -> AppResult<()> {
         let mut prefix = Replay::open(path)?;
         prefix.check_content(self.start.content.unwrap())?;
-        // Every preview replays these steps and retains their summaries.
+        // Retain a summary per step, including during replay fallback.
         if prefix.frames > 10_000 {
             return Err("playtest prefix exceeds 10000 frames".into());
         }
@@ -195,24 +202,89 @@ fn check(label: &str, frame: usize, expected: &Summary, actual: &Summary) -> App
 
 fn preview(
     route: &Route,
-    args: &ArgMatches,
+    branch: &mut Peer,
     input: Frame,
     hold: u32,
     player: &Player,
 ) -> AppResult<(Vec<Summary>, Screen)> {
-    let mut branch = route.replay(args, None)?;
     let mut steps = Vec::new();
     for _ in 0..hold {
-        let result = route.advance(&mut branch, route.steps.len() + steps.len() + 1, input)?;
+        let result = route.advance(branch, route.steps.len() + steps.len() + 1, input)?;
         let shutdown = result.shutdown;
         steps.push(result);
         if shutdown {
             break;
         }
     }
-    let screen = player.screen(&mut branch)?;
-    branch.close()?;
-    Ok((steps, screen))
+    Ok((steps, player.screen(branch)?))
+}
+
+struct Checkpoints {
+    branch: Peer,
+    // Some cores omit audio resampler history from otherwise useful states.
+    // Keep one uninterrupted oracle for exact selected-step checks.
+    witness: Peer,
+}
+
+impl Checkpoints {
+    fn choices<'a>(
+        &mut self,
+        route: &Route,
+        actions: &[(&'a str, Frame)],
+        hold: u32,
+        player: &Player,
+        seen: &HashSet<[u8; 32]>,
+    ) -> AppResult<Option<Vec<Choice<'a>>>> {
+        if !self.branch.checkpoint()? {
+            return Ok(None);
+        }
+        let mut choices = Vec::new();
+        for &(buttons, input) in actions {
+            let (steps, picture) = preview(route, &mut self.branch, input, hold, player)?;
+            // Shutdown is terminal for this worker. Never mix restored and
+            // replay-only outcomes if any branch can't be rewound.
+            if steps.last().unwrap().shutdown || !self.branch.restore()? {
+                return Ok(None);
+            }
+            choices.push(Choice::observe(buttons, steps, seen, picture));
+        }
+        Ok(Some(choices))
+    }
+
+    fn commit_step(
+        &mut self,
+        route: &Route,
+        input: Frame,
+        preview: &Summary,
+        actual: &Summary,
+    ) -> AppResult<()> {
+        let frame = route.steps.len() + 1;
+        let observed = route.advance(&mut self.witness, frame, input)?;
+        check("uninterrupted witness", frame, &observed, actual)?;
+        // The branch is back at the decision boundary. Follow the chosen
+        // input so the next checkpoint costs one hold, not the whole route.
+        let resumed = route.advance(&mut self.branch, frame, input)?;
+        for result in [preview, &resumed] {
+            // Oracle channels are video, audio, AV. Only speculative audio
+            // may differ; the witness and final replay include it.
+            if result.shutdown != actual.shutdown
+                || result.unavailable != actual.unavailable
+                || result.hashes[0] != actual.hashes[0]
+                || result.hashes[2] != actual.hashes[2]
+            {
+                return Err(format!(
+                    "checkpoint preview diverged at frame {frame}; retry with --preview replay"
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    fn close(self) -> AppResult<()> {
+        self.branch.close()?;
+        self.witness.close()
+    }
 }
 
 pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
@@ -235,12 +307,36 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
     }
     let mut filmstrip = Filmstrip::new(player.screen(&mut live)?);
     let mut counts = vec![0; actions.len()];
+    let mut checkpoints = if args.get_one::<String>("preview").unwrap() == "auto" {
+        Some(Checkpoints {
+            branch: route.replay(args, None)?,
+            witness: route.replay(args, None)?,
+        })
+    } else {
+        None
+    };
     for decision in 1..=decisions {
-        let mut choices = Vec::new();
-        for &(buttons, input) in &actions {
-            let (steps, picture) = preview(&route, args, input, hold, &player)?;
-            choices.push(Choice::observe(buttons, steps, &seen, picture));
-        }
+        let choices = if let Some(workers) = &mut checkpoints
+            && let Some(choices) = workers.choices(&route, &actions, hold, &player, &seen)?
+        {
+            if decision == 1 {
+                eprintln!("Using checkpoint previews");
+            }
+            choices
+        } else {
+            if let Some(workers) = checkpoints.take() {
+                workers.close()?;
+                eprintln!("Checkpoint unavailable or branch ended; using replay previews");
+            }
+            let mut choices = Vec::new();
+            for &(buttons, input) in &actions {
+                let mut worker = route.replay(args, None)?;
+                let (steps, picture) = preview(&route, &mut worker, input, hold, &player)?;
+                worker.close()?;
+                choices.push(Choice::observe(buttons, steps, &seen, picture));
+            }
+            choices
+        };
         let held = route
             .steps
             .last()
@@ -257,7 +353,11 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
         for expected in &outcome.steps {
             let frame = route.steps.len() + 1;
             let actual = route.advance(&mut live, frame, input)?;
-            check("selected preview", frame, expected, &actual)?;
+            if let Some(workers) = &mut checkpoints {
+                workers.commit_step(&route, input, expected, &actual)?;
+            } else {
+                check("selected preview", frame, expected, &actual)?;
+            }
             movie.push(input)?;
             seen.insert(actual.hashes[0]);
             route.steps.push((input, actual));
@@ -275,6 +375,9 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
         if matches!(player, Player::Model { .. }) {
             filmstrip.advance(buttons, outcome.steps.len(), outcome.screen);
         }
+    }
+    if let Some(workers) = checkpoints {
+        workers.close()?;
     }
     live.close()?;
     seen.remove(blake3::hash(&[]).as_bytes());

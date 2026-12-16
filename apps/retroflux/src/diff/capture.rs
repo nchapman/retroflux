@@ -8,7 +8,7 @@ use super::{AppResult, Channel, Frame};
 
 // The coordinator advances this mask once per step, not once per poll. A
 // difference in polling frequency must not shift the rest of the input script.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Pad(u16);
 
 impl InputSource for Pad {
@@ -32,7 +32,7 @@ impl InputSource for Pad {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Audio {
     bytes: Vec<u8>,
     overflow: bool,
@@ -52,7 +52,7 @@ impl AudioSink for Audio {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Mode(Option<AvInfo>);
 
 impl AvSink for Mode {
@@ -76,7 +76,7 @@ pub(super) enum Snapshot<'a> {
     },
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Capture {
     input: Pad,
     movie: Option<Frame>,

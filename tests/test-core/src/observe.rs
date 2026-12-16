@@ -11,6 +11,7 @@ pub(super) struct Observation {
     rgb565: bool,
     pub(super) loaded: bool,
     pub(super) previous_frame: bool,
+    restored: bool,
 }
 
 impl AvInfo {
@@ -36,6 +37,9 @@ pub(super) fn enabled(scenario: &str) -> bool {
             | "observe-memory"
             | "observe-path"
             | "observe-reject"
+            | "state-skip-video"
+            | "state-video-drift"
+            | "state-audio-drift"
             | "state-variable"
             | "state-shrink"
             | "state-single"
@@ -161,6 +165,7 @@ impl Core {
         self.frame = 0;
         self.observation.previous_frame = false;
         self.observation.loaded = loaded;
+        self.observation.restored = false;
         trace(&format!("content mode={mode} loaded={loaded}"));
         loaded
     }
@@ -176,7 +181,18 @@ impl Core {
             ));
             value
         };
-        let samples = [input(1, 5, 1, 0), input(0, 1, 0, 8), -7, self.frame as i16];
+        if self.scenario == "state-skip-video" {
+            if input(0, 1, 0, 8) == 0 {
+                let color = if self.frame == 0 { 0u16 } else { 0xffff };
+                VIDEO.get().unwrap()([color; 4].as_ptr().cast(), 2, 2, 4);
+            }
+            self.frame += 1;
+            return;
+        }
+        let mut samples = [input(1, 5, 1, 0), input(0, 1, 0, 8), -7, self.frame as i16];
+        if self.scenario == "state-audio-drift" && self.observation.restored {
+            samples[2] += 1;
+        }
         let consumed = BATCH.get().unwrap()(samples.as_ptr(), 2);
         trace(&format!("audio submitted=2 consumed={consumed}"));
 
@@ -206,7 +222,10 @@ impl Core {
                 (width, height) = (av.geometry.width, av.geometry.height);
             }
         }
-        let pixels = [1u16, 2, 99, 3, 4, 99];
+        let mut pixels = [1u16, 2, 99, 3, 4, 99];
+        if self.scenario == "state-video-drift" && self.observation.restored {
+            pixels[0] = 0xffff;
+        }
         let data = if duplicate {
             ptr::null()
         } else {
@@ -310,6 +329,7 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
             let frame = u32::from_le_bytes(unsafe { data.cast::<State>().read() });
             if frame <= 3 {
                 core.frame = frame;
+                core.observation.restored = true;
                 core.observation.previous_frame = false;
                 accepted = true;
             }

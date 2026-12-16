@@ -83,7 +83,7 @@ and rejects shutdown during setup. The new movie includes the prefix, so
 replay still starts at power-on. The decision budget counts only new moves.
 The filmstrip starts at the last prefix screen; a matching final input still
 counts as held. The offline novelty player counts prefix video observations
-as seen. Prefix frames add work to **every** preview.
+as seen. With checkpoints, each worker runs the prefix once, not once per choice.
 
 `--prefer-new-views` is an optional model hint, not a filter. When a turn
 offers both familiar and different previews, it labels them `same view`
@@ -138,14 +138,24 @@ An invalid reply or request failure aborts the run; there's no fallback move.
   both), 1–64 decisions and 1–60 steps per hold (default 3). The core can
   stop early. Pass content as a positional path and repeat
   `--set-option KEY=VALUE` as needed. Keep core, options and content fixed for replay.
-- The live core pauses during scoring. Each preview starts a fresh worker,
-  checks the whole selected prefix and tries one hold. This avoids relying on
-  save states but replay work grows quadratically with decision count. Start
-  small. The coordinator checks a ten-minute budget between steps.
-- After every selected step, Retroflux checks the live result against the
-  preview. It then reads the staged movie and verifies the complete route
-  from power-on before publishing without overwrite. Checks cover content,
-  input, video, audio, AV settings and shutdown, not internal machine state.
+- The live core pauses during scoring. By default (`--preview auto`), a
+  separate worker checkpoints the core and visible screen once per decision,
+  tries each hold and restores after each one. It then follows the selected
+  inputs. Only this worker uses save states; they never leave its process.
+- If the core rejects capture or restore, or a preview ends play, Retroflux
+  discards the batch and switches to fresh power-on previews for the rest of
+  the run. Force this slower path with `--preview replay`. It checks the whole
+  prefix for each choice, so work grows quadratically with decisions. Both
+  modes check a ten-minute budget between steps.
+- The selected checkpoint preview and the worker following that choice must
+  match live video, AV settings and shutdown on every step. A mismatch stops
+  the run; retry with `--preview replay`. Restored audio can drift, so a second
+  uninterrupted core checks **all** live channels, including audio. In replay
+  mode the selected power-on preview itself provides that exact check.
+- Before publishing without overwrite, Retroflux reads the staged movie and
+  verifies the complete route from power-on in a fresh process. Checks cover
+  content, input, video, audio, AV settings and shutdown, not internal machine
+  state or the accuracy of unselected previews.
 - **Verification proves repeatability, not goal completion.** For Pulse, `b`
   shows a red bar and `idle` a green one. Check the decision log or watch a
   replay. For real games, review an independent milestone before accepting a
