@@ -42,39 +42,39 @@ not authenticate the server or encrypt traffic itself.
 
 ### Keep the prompt short
 
-The model gets the trimmed `--goal` on every turn. Combine one reusable
-controls hint with one game-specific rule. For example, with your own
-Catrap cartridge dump and a compatible core:
+The model gets the trimmed `--goal` on every turn. Start with the controls
+and a few game rules, not a route through a level. For a Catrap baseline
+from power-on, set `core` to a compatible core and `rom` to your own dump.
+Keep the same six choices available in menus and during play:
 
 ```sh
-controls='Start: title only. A: confirm. Arrows move. Holding won’t press again.'
-game='Play as the black cat. Walk toward enemies to defeat them. Push rocks into holes.'
+controls='Start: title only. A: confirm PLAY or undo. Arrows move. Up climbs ladders.'
+game='Explore as the black cat. Walk into enemies to defeat them. Push rocks into holes.'
 "$rf" playtest --core "$core" --player model --endpoint "$DECISION_URL" \
-  --goal "$controls $game" --choice left --choice right --choice start --choice a \
-  --hold 40 --decisions 32 --record-input target/catrap.rfm "$rom"
+  --goal "$controls $game" --choice left --choice right --choice up \
+  --choice down --choice start --choice a \
+  --hold 40 --decisions 64 --record-input target/catrap.rfm "$rom"
 ```
 
-For Alleyway, try the same controls hint with
-`game='A serves. Catch the ball: choose the preview with paddle closest to ball horizontally.'`
-and shorter holds (`--hold 22`). These are examples, not built-in mappings.
-Adjust the choices too: the Catrap example can't climb ladders without
-`--choice up`. A repeated chord keeps its buttons down. To press a button
-again, choose an input that omits it first.
+This gives the model 64 decisions (up to 2,560 frames) with individual
+screenshots, recent inputs and simulated previews. The controls are advice,
+not restrictions: the model can still choose Start during play. A repeated
+chord keeps its buttons down. To press a button again, release it first.
 
-### Try another round from the same position
+For Alleyway, try left, right, Start and A with shorter holds (`--hold 22`)
+and a different goal: `Start: title only. A serves. Arrows move. Catch the
+ball with the paddle.` These are examples, not built-in mappings.
 
-If the previous movie reaches Round 2, use it as a fixed starting point.
-Keep the general controls separate from the game's rules. Neither needs
-level-specific directions:
+### Continue from a verified movie
+
+To see what happens just beyond the decision limit, run this after the
+Catrap example with the same goal and choices:
 
 ```sh
-controls='Arrows move. Hold Up on ladders; walk off sideways at the top.'
-game='Walk the black cat into enemies. Push rocks into holes.'
 "$rf" playtest --core "$core" --player model --endpoint "$DECISION_URL" \
   --prefix-input target/catrap.rfm --record-input target/catrap-extended.rfm \
-  --goal "$controls $game" --prefer-new-views \
-  --choice left --choice right --choice up --choice down \
-  --hold 40 --decisions 20 "$rom"
+  --goal "$controls $game" --choice left --choice right --choice up \
+  --choice down --choice start --choice a --hold 40 --decisions 4 "$rom"
 ```
 
 `--prefix-input` works with any player. It replays a complete movie of up to
