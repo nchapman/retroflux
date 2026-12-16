@@ -12,11 +12,28 @@ gb=$tmp/libgambatte
 # Preserve the actual fetch (including HALT bug PC handling). The second site
 # is the CB extension, not a new instruction. Refuse a changed dispatch shape.
 awk '
+    /^#define PC_READ\(dest\)/ {
+        if (!sub(/mem_\.read\(/, "::trace_read(mem_, ")) exit 1
+        print
+        sub(/PC_READ/, "OP_READ")
+        if (!sub(/cycleCounter\)/, "cycleCounter, BusKind::Fetch)")) exit 1
+        print
+        next
+    }
+    # Includes the direct LD A,(HL-) read outside the READ macro. Only
+    # instrument FF macros, not the internal IF/IE checks for the HALT bug.
+    {
+        reads += sub(/mem_\.read\(/, "::trace_read(mem_, ")
+        writes += sub(/mem_\.write\(/, "::trace_write(mem_, ")
+    }
+    /^#define FF_READ/  { ffreads += sub(/mem_\.ff_read\(/, "::trace_read<true>(mem_, ") }
+    /^#define FF_WRITE/ { ffwrites += sub(/mem_\.ff_write\(/, "::trace_write<true>(mem_, ") }
     /^[[:space:]]*PC_READ\(opcode\);/ {
         if (++sites == 1) {
             print "const unsigned trace_pc = pc;"
             print "const unsigned long trace_cc = cycleCounter;"
         }
+        sub(/PC_READ/, "OP_READ")
         print
         if (sites == 1) print "if (opcode != 0xCB)"
         op = sites == 1 ? "opcode" : "(0xCB00 | opcode)"
@@ -25,13 +42,18 @@ awk '
         next
     }
     { print }
-    END { if (sites != 2) exit 1 }
+    END { if (sites != 2 || reads != 2 || writes != 1 || ffreads != 1 || ffwrites != 1) exit 1 }
 ' "$gb/src/cpu.cpp" > "$tmp/instrumented.cpp"
 
-set -- "$tmp/instrumented.cpp"
-for source in "$gb"/src/*.cpp "$gb"/src/mem/*.cpp "$gb"/src/sound/*.cpp "$gb"/src/video/*.cpp; do
-    if [ "$source" != "$gb/src/cpu.cpp" ]; then set -- "$@" "$source"; fi
-done
+# Interrupt entry pushes PC outside CPU::process. Exclude cheat writes.
+awk '
+    { pushes += sub(/memory\.write\(sp_,/, "::trace_write(memory, sp_,"); print }
+    END { if (pushes != 2) exit 1 }
+' "$gb/src/interrupter.cpp" > "$tmp/interrupts.cpp"
+
+mv "$tmp/instrumented.cpp" "$gb/src/cpu.cpp"
+mv "$tmp/interrupts.cpp" "$gb/src/interrupter.cpp"
+set -- "$gb"/src/*.cpp "$gb"/src/mem/*.cpp "$gb"/src/sound/*.cpp "$gb"/src/video/*.cpp
 "${CXX:-c++}" -std=c++17 -O2 -D__LIBRETRO__ -DVIDEO_RGB565 \
     -DHAVE_STDINT_H -DHAVE_INTTYPES_H -I"$tmp/common" -I"$gb/include" \
     -I"$gb/src" -I"$gb/libretro" -I"$gb/libretro-common/include" \

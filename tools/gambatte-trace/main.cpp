@@ -16,12 +16,34 @@ void cartridge_set_rumble(unsigned) {}
 extern "C" void gambatte_log(enum retro_log_level, const char *, ...) {}
 
 static unsigned remaining;
+static bool bus;
+
+static void emit(const unsigned char *record, unsigned size) {
+    if (std::fwrite(record, size, 1, stdout) != 1) std::exit(4);
+    --remaining;
+}
+
+void trace_bus(unsigned long ticks, unsigned address, unsigned data, BusKind kind) {
+    if (!bus || !remaining) return;
+    static const auto epoch = ticks;
+    unsigned char record[13]{};
+    auto relative = ticks - epoch;
+    for (unsigned i = 0; i < 8; ++i) {
+        record[i] = static_cast<unsigned char>(relative);
+        relative >>= 8;
+    }
+    record[8] = static_cast<unsigned char>(address);
+    record[9] = static_cast<unsigned char>(address >> 8);
+    record[10] = static_cast<unsigned char>(data);
+    record[11] = static_cast<unsigned char>(kind);
+    emit(record, sizeof record);
+}
 
 void trace_fetch(unsigned long ticks, unsigned pc, unsigned opcode, unsigned sp,
                  unsigned a, unsigned f, unsigned b, unsigned c, unsigned d,
                  unsigned e, unsigned h, unsigned l) {
     // Finish the current runFor so that normal teardown and I/O checks run.
-    if (!remaining) return;
+    if (bus || !remaining) return;
     static const auto epoch = ticks;
     unsigned char record[22];
     unsigned pos = 0;
@@ -36,12 +58,12 @@ void trace_fetch(unsigned long ticks, unsigned pc, unsigned opcode, unsigned sp,
     put(opcode, 2);
     put(sp, 2);
     for (auto reg : {a, f, b, c, d, e, h, l}) put(reg, 1);
-    if (std::fwrite(record, sizeof record, 1, stdout) != 1) std::exit(4);
-    --remaining;
+    emit(record, sizeof record);
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) return 2;
+    bus = argc == 4 && std::string_view(argv[3]) == "bus";
+    if (argc != 3 && !bus) return 2;
     const std::string_view model(argv[1]);
     if (model != "dmg" && model != "cgb") return 2;
     const char *end = argv[2] + std::strlen(argv[2]);
@@ -65,7 +87,8 @@ int main(int argc, char **argv) {
         gb.runFor(pixels.data(), 160, audio.data(), audio.size(), samples);
     }
     if (remaining) {
-        std::fprintf(stderr, "Gambatte: fetch budget exhausted (%u records missing)\n", remaining);
+        std::fprintf(stderr, "Gambatte: %s budget exhausted (%u records missing)\n",
+                     bus ? "bus" : "fetch", remaining);
         return 5;
     }
     return std::fflush(stdout) == 0 ? 0 : 4;

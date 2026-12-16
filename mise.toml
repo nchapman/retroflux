@@ -34,9 +34,10 @@ tools = { "cargo:bindgen-cli" = "0.72.1" }
 run = "sh tools/bindings.sh check"
 
 [tasks."gambatte:trace"]
-description = "Build and verify the local instruction adapter from pinned sibling Gambatte source"
+description = "Build and verify the local instruction and CPU bus adapter from pinned sibling Gambatte source"
 run = [
     "sh tools/gambatte-trace/build.sh",
+    "sh tools/gambatte-trace/test.sh",
     'RETROFLUX_TRACE_ADAPTER="$PWD/target/gambatte-trace" cargo test --locked -p retroflux --test trace -- --ignored --exact gambatte',
 ]
 

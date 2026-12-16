@@ -1,4 +1,4 @@
-//! Offline instruction lockstep. No core code runs during comparison.
+//! Offline CPU lockstep. No core code runs during comparison.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::process::{Command as Process, ExitCode};
 use std::time::{Duration, Instant};
 
-use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
-use retroflux_trace::sm83::{Header, Instruction, Model, Reader};
+use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
+use retroflux_trace::sm83::{Format, Instruction, Model, Record, TraceHeader, TraceReader};
 use tempfile::NamedTempFile;
 
 use super::AppResult;
@@ -21,9 +21,15 @@ pub(super) fn commands(cli: Command) -> Command {
             .value_name("PATH")
             .value_parser(value_parser!(PathBuf))
     };
+    let budget = |name: &'static str| {
+        Arg::new(name)
+            .long(name)
+            .value_name("N")
+            .value_parser(value_parser!(u32).range(1..=10_000_000))
+    };
     cli.subcommand(
         Command::new("trace")
-            .about("Capture a post-boot SM83 instruction trace with a trusted adapter executable")
+            .about("Capture a post-boot SM83 instruction or bus trace")
             .arg(path("adapter").help("Trusted trace executable, not a libretro library"))
             .arg(path("output").help("New .rft file (never overwritten)"))
             .arg(
@@ -32,13 +38,13 @@ pub(super) fn commands(cli: Command) -> Command {
                     .default_value("dmg")
                     .value_parser(["dmg", "cgb"]),
             )
-            .arg(
-                Arg::new("instructions")
-                    .long("instructions")
-                    .required(true)
-                    .value_name("N")
-                    .value_parser(value_parser!(u32).range(1..=10_000_000)),
+            .group(
+                ArgGroup::new("budget")
+                    .args(["instructions", "bus-events"])
+                    .required(true),
             )
+            .arg(budget("instructions").help("Capture N pre-execution instruction snapshots"))
+            .arg(budget("bus-events").help("Capture N CPU bus accesses, including opcode fetches"))
             .arg(
                 Arg::new("rom")
                     .required(true)
@@ -48,7 +54,7 @@ pub(super) fn commands(cli: Command) -> Command {
     )
     .subcommand(
         Command::new("diff-trace")
-            .about("Locate the first divergent SM83 instruction in two .rft traces")
+            .about("Locate the first divergent SM83 record in two .rft traces")
             .arg(path("reference"))
             .arg(path("candidate"))
             .arg(
@@ -56,14 +62,14 @@ pub(super) fn commands(cli: Command) -> Command {
                     .long("history")
                     .default_value("8")
                     .value_name("N")
-                    .help("Preceding matching instructions to show")
+                    .help("Preceding matching records to show")
                     .value_parser(value_parser!(u32).range(0..=256)),
             )
             .arg(
                 Arg::new("ignore-timing")
                     .long("ignore-timing")
                     .action(ArgAction::SetTrue)
-                    .help("Compare opcode and registers without requiring equal T-cycle counts"),
+                    .help("Compare all fields except T-cycle counts"),
             ),
     )
 }
@@ -90,7 +96,14 @@ fn capture(args: &ArgMatches) -> AppResult<()> {
     }
     let adapter = args.get_one::<PathBuf>("adapter").unwrap().canonicalize()?;
     let model = args.get_one::<String>("model").unwrap();
-    let count = *args.get_one::<u32>("instructions").unwrap();
+    let (format, count, unit) = match args.get_one::<u32>("bus-events") {
+        Some(&count) => (Format::Bus, count, "bus events"),
+        None => (
+            Format::Instructions,
+            *args.get_one::<u32>("instructions").unwrap(),
+            "instructions",
+        ),
+    };
     let mut rom = Vec::new();
     const MAX_ROM: usize = 8 * 1024 * 1024;
     File::open(args.get_one::<PathBuf>("rom").unwrap())?
@@ -103,7 +116,8 @@ fn capture(args: &ArgMatches) -> AppResult<()> {
     let mut input = tempfile::tempfile()?;
     input.write_all(&rom)?;
     input.rewind()?;
-    let header = Header::new(
+    let header = TraceHeader::new(
+        format,
         if model == "dmg" {
             Model::Dmg
         } else {
@@ -121,10 +135,13 @@ fn capture(args: &ArgMatches) -> AppResult<()> {
         .arg(count.to_string())
         .stdin(input)
         .stdout(file.as_file().try_clone()?);
+    if format == Format::Bus {
+        command.arg("bus");
+    }
     execute(&mut command, file.as_file(), header.file_size())?;
     drop(command);
     file.rewind()?;
-    let mut records = Reader::new(
+    let mut records = TraceReader::new(
         BufReader::new(file.as_file()),
         file.as_file().metadata()?.len(),
     )?;
@@ -133,10 +150,7 @@ fn capture(args: &ArgMatches) -> AppResult<()> {
     }
     while records.read()?.is_some() {}
     file.persist_noclobber(path)?;
-    println!(
-        "Captured {count} instructions ({model}) in {}",
-        path.display()
-    );
+    println!("Captured {count} {unit} ({model}) in {}", path.display());
     Ok(())
 }
 
@@ -154,7 +168,7 @@ fn execute(command: &mut Process, file: &File, limit: u64) -> AppResult<()> {
                 return Ok(());
             }
             if file.metadata()?.len() > limit {
-                return Err("adapter exceeded instruction budget".into());
+                return Err("adapter exceeded record budget".into());
             }
             if start.elapsed() > Duration::from_secs(60) {
                 return Err("adapter exceeded 60 seconds".into());
@@ -174,19 +188,26 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
         let path = args.get_one::<PathBuf>(side).unwrap();
         let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let len = file.metadata()?.len();
-        Ok(Reader::new(BufReader::new(file), len).map_err(|e| format!("{side}: {e}"))?)
+        Ok(TraceReader::new(BufReader::new(file), len).map_err(|e| format!("{side}: {e}"))?)
     };
     let mut reference = open("reference")?;
     let mut candidate = open("candidate")?;
     let header = reference.header();
+    if header.format != candidate.header().format {
+        return Err("cannot compare instruction and bus traces".into());
+    }
+    let (position, unit, matched) = match header.format {
+        Format::Instructions => ("before instruction", "instruction", "instruction fetches"),
+        Format::Bus => ("at bus event", "bus event", "bus events"),
+    };
     if header.rom_hash != candidate.header().rom_hash {
         return Err("different ROMs".into());
     }
     if header.model != candidate.header().model {
         return Err("different hardware models".into());
     }
-    if header.instructions != candidate.header().instructions {
-        return Err("different instruction budgets".into());
+    if header.count != candidate.header().count {
+        return Err(format!("different {unit} budgets").into());
     }
     let history = *args.get_one::<u32>("history").unwrap() as usize;
     let mut previous = VecDeque::with_capacity(history);
@@ -194,7 +215,7 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
     if !timing {
         println!("Ignoring T-cycle differences; history shows reference times");
     }
-    for index in 1..=header.instructions {
+    for index in 1..=header.count {
         let left = reference
             .read()
             .map_err(|e| format!("reference #{index}: {e}"))?
@@ -205,15 +226,15 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
             .unwrap();
         let mut comparable = right;
         if !timing {
-            comparable.ticks = left.ticks;
+            match &mut comparable {
+                Record::Instruction(i) => i.ticks = left.ticks(),
+                Record::Bus(e) => e.ticks = left.ticks(),
+            }
         }
         if left != comparable {
-            println!(
-                "First difference before instruction #{index} ({:?})",
-                header.model
-            );
-            for (n, instruction) in previous {
-                println!("  #{n} {instruction}");
+            println!("First difference {position} #{index} ({:?})", header.model);
+            for (n, record) in previous {
+                println!("  #{n} {record}");
             }
             println!("reference: {left}\ncandidate: {right}");
             differences(left, right, timing);
@@ -226,17 +247,32 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
             previous.push_back((index, left));
         }
     }
-    println!(
-        "Matched {} instruction fetches ({:?})",
-        header.instructions, header.model
-    );
+    println!("Matched {} {matched} ({:?})", header.count, header.model);
     Ok(true)
 }
 
-fn differences(a: Instruction, b: Instruction, timing: bool) {
-    if timing && a.ticks != b.ticks {
-        println!("  T-cycles: {} vs {}", a.ticks, b.ticks);
+fn differences(a: Record, b: Record, timing: bool) {
+    if timing && a.ticks() != b.ticks() {
+        println!("  T-cycles: {} vs {}", a.ticks(), b.ticks());
     }
+    match (a, b) {
+        (Record::Instruction(a), Record::Instruction(b)) => instruction_differences(a, b),
+        (Record::Bus(a), Record::Bus(b)) => {
+            if a.kind != b.kind {
+                println!("  kind: {:?} vs {:?}", a.kind, b.kind);
+            }
+            if a.address != b.address {
+                println!("  address: 0x{:04X} vs 0x{:04X}", a.address, b.address);
+            }
+            if a.data != b.data {
+                println!("  data: 0x{:02X} vs 0x{:02X}", a.data, b.data);
+            }
+        }
+        _ => unreachable!("checked matching trace formats"),
+    }
+}
+
+fn instruction_differences(a: Instruction, b: Instruction) {
     for (name, x, y) in [
         ("PC", a.pc, b.pc),
         ("opcode", a.opcode, b.opcode),

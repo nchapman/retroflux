@@ -2,7 +2,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use retroflux_trace::sm83::{Instruction, Model, Writer};
+use retroflux_trace::sm83::bus::{self, Event, Kind};
+use retroflux_trace::sm83::{Header, Instruction, Model, Reader, Writer};
 
 fn rom() -> Vec<u8> {
     let mut rom = vec![0; 32768];
@@ -105,6 +106,24 @@ fn diff(a: &[u8], b: &[u8], args: &[&str], status: i32) -> String {
 }
 
 #[test]
+fn instruction_reader_and_writer_keep_the_original_v1_layout() {
+    let rows = expected(Model::Dmg);
+    let bytes = trace(Model::Dmg, &rom(), &rows);
+    assert_eq!(&bytes[..13], b"RFXSM83\x01\x00\x06\x00\x00\x00");
+    assert_eq!(bytes.len(), 45 + 6 * 22);
+    let header = Header::new(Model::Dmg, &rom(), 6);
+    let mut encoded = Vec::new();
+    header.write_to(&mut encoded).unwrap();
+    assert_eq!(encoded, &bytes[..45]);
+    let mut reader = Reader::new(bytes.as_slice(), header.file_size()).unwrap();
+    assert_eq!(reader.header(), header);
+    for row in rows {
+        assert_eq!(reader.read().unwrap(), Some(row));
+    }
+    assert_eq!(reader.read().unwrap(), None);
+}
+
+#[test]
 fn native_writer_rejects_bad_budgets_and_incomplete_cb_fetches() {
     let start = expected(Model::Dmg)[0];
     assert!(Writer::new(Vec::new(), Model::Dmg, &rom(), 0).is_err());
@@ -188,22 +207,195 @@ fn rejects_wrong_inputs_and_truncated_or_malformed_records() {
     assert!(diff(&a, &bad, &[], 2).contains("candidate #2"));
 }
 
-fn capture(dir: &Path, adapter: &Path, model: &str) -> Command {
-    fs::write(dir.join("guest.gb"), rom()).unwrap();
+fn capture_command(dir: &Path, adapter: &Path, model: &str, guest: &[u8]) -> Command {
+    fs::write(dir.join("guest.gb"), guest).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux"));
     cmd.current_dir(dir)
         .args(["trace", "--adapter"])
         .arg(adapter)
-        .args([
-            "--model",
-            model,
-            "--instructions",
-            "6",
-            "--output",
-            "out.rft",
-            "guest.gb",
-        ]);
+        .args(["--model", model, "--output", "out.rft", "guest.gb"]);
     cmd
+}
+
+fn capture(dir: &Path, adapter: &Path, model: &str) -> Command {
+    let mut cmd = capture_command(dir, adapter, model, &rom());
+    cmd.args(["--instructions", "6"]);
+    cmd
+}
+
+fn bus_rom() -> Vec<u8> {
+    let mut guest = rom();
+    // LD HL,$C000; LD (HL),$0F; SWAP (HL); JR to itself.
+    guest[0x100..0x109].copy_from_slice(&[0x21, 0, 0xc0, 0x36, 15, 0xcb, 0x36, 0x18, 0xfe]);
+    guest
+}
+
+fn events() -> [Event; 13] {
+    use Kind::{Fetch, Read, Write};
+    [
+        (0, Fetch, 0x100, 0x21),
+        (4, Read, 0x101, 0),
+        (8, Read, 0x102, 0xc0),
+        (12, Fetch, 0x103, 0x36),
+        (16, Read, 0x104, 15),
+        (20, Write, 0xc000, 15),
+        (24, Fetch, 0x105, 0xcb),
+        (28, Fetch, 0x106, 0x36),
+        (32, Read, 0xc000, 15),
+        (36, Write, 0xc000, 0xf0),
+        (40, Fetch, 0x107, 0x18),
+        (44, Read, 0x108, 0xfe),
+        (52, Fetch, 0x107, 0x18),
+    ]
+    .map(|(ticks, kind, address, data)| Event {
+        ticks,
+        kind,
+        address,
+        data,
+    })
+}
+
+fn bus_trace(model: Model, events: &[Event]) -> Vec<u8> {
+    let mut writer = bus::Writer::new(Vec::new(), model, &bus_rom(), events.len() as u32).unwrap();
+    for &event in events {
+        writer.push(event).unwrap();
+    }
+    writer.finish().unwrap()
+}
+
+#[test]
+fn bus_writer_checks_budget_first_fetch_and_timing() {
+    let start = events()[0];
+    assert!(bus::Writer::new(Vec::new(), Model::Dmg, &bus_rom(), 0).is_err());
+    let mut writer = bus::Writer::new(Vec::new(), Model::Dmg, &bus_rom(), 2).unwrap();
+    assert!(
+        writer
+            .push(Event {
+                kind: Kind::Read,
+                ..start
+            })
+            .is_err()
+    );
+    assert!(writer.push(Event { ticks: 4, ..start }).is_err());
+    writer.push(start).unwrap();
+    assert!(writer.push(start).is_err());
+    assert!(writer.finish().is_err());
+    let mut writer = bus::Writer::new(Vec::new(), Model::Dmg, &bus_rom(), 1).unwrap();
+    writer.push(start).unwrap();
+    assert!(writer.push(events()[1]).is_err());
+}
+
+#[test]
+fn bus_diff_reports_each_changed_field_and_uses_reference_history() {
+    let mut rows = events();
+    let reference = bus_trace(Model::Dmg, &rows);
+    rows[8].ticks = 33;
+    let candidate = bus_trace(Model::Dmg, &rows);
+    assert!(diff(&reference, &candidate, &[], 1).contains("T-cycles: 32 vs 33"));
+    assert!(
+        diff(&reference, &candidate, &["--ignore-timing"], 0).contains("Matched 13 bus events")
+    );
+    rows[9].kind = Kind::Read;
+    rows[9].address = 0xc001;
+    rows[9].data = 15;
+    let candidate = bus_trace(Model::Dmg, &rows);
+    let text = diff(
+        &reference,
+        &candidate,
+        &["--history", "1", "--ignore-timing"],
+        1,
+    );
+    assert!(text.contains("at bus event #10"));
+    assert!(text.contains("#9 t=32 Read address=C000 data=0F"));
+    assert!(!text.contains("#8 "));
+    assert!(text.contains("kind: Write vs Read"));
+    assert!(text.contains("address: 0xC000 vs 0xC001"));
+    assert!(text.contains("data: 0xF0 vs 0x0F"));
+}
+
+#[test]
+fn bus_format_rejects_mixed_and_invalid_traces() {
+    let a = bus_trace(Model::Dmg, &events());
+    assert_eq!(&a[..8], b"RFXSBUS\x01");
+    assert_eq!(a.len(), 45 + 13 * 13);
+    assert_eq!(
+        &a[45 + 9 * 13..45 + 10 * 13],
+        &[36, 0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0xf0, 2, 0]
+    );
+    assert!(Reader::new(a.as_slice(), a.len() as u64).is_err());
+    let instructions = trace(Model::Dmg, &bus_rom(), &expected(Model::Dmg));
+    assert!(diff(&a, &instructions, &[], 2).contains("instruction and bus traces"));
+    let prefix = bus_trace(Model::Dmg, &events()[..7]);
+    assert!(diff(&a, &prefix, &[], 2).contains("different bus event budgets"));
+    assert!(diff(&a, &a[..a.len() - 1], &[], 2).contains("trace length"));
+    for (offset, value, reason) in [
+        (11, 1, "first bus event"),
+        (13, 0, "T-cycles"),
+        (13 + 11, 3, "unknown bus event kind"),
+        (13 + 12, 1, "reserved"),
+    ] {
+        let mut bad = a.clone();
+        bad[45 + offset] = value;
+        assert!(diff(&a, &bad, &["--ignore-timing"], 2).contains(reason));
+    }
+}
+
+#[test]
+fn capture_requires_exactly_one_positive_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        &[][..],
+        &["--bus-events", "0"],
+        &["--bus-events", "1", "--instructions", "1"],
+    ] {
+        let output = capture_command(dir.path(), Path::new("missing"), "dmg", &rom())
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("--bus-events")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn synthetic_bus_adapter_receives_exact_arguments_and_only_valid_output_is_published() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = dir.path().join("adapter");
+    fs::write(
+        &adapter,
+        br#"#!/bin/sh
+set -e
+test "$*" = 'cgb 13 bus'
+cmp guest.gb -
+cat records
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&adapter, fs::Permissions::from_mode(0o755)).unwrap();
+    let expected = bus_trace(Model::Cgb, &events());
+    let run = || {
+        capture_command(dir.path(), &adapter, "cgb", &bus_rom())
+            .args(["--bus-events", "13"])
+            .output()
+            .unwrap()
+    };
+    let path = dir.path().join("out.rft");
+    let records = dir.path().join("records");
+    let mut bad = expected[45..].to_vec();
+    *bad.last_mut().unwrap() = 1;
+    fs::write(&records, bad).unwrap();
+    assert_eq!(run().status.code(), Some(2));
+    assert!(!path.exists());
+    fs::write(records, &expected[45..]).unwrap();
+    let output = run();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read(path).unwrap(), expected);
 }
 
 #[cfg(unix)]
@@ -239,5 +431,15 @@ fn gambatte() {
         let actual = fs::read(dir.path().join("out.rft")).unwrap();
         let expected = trace(model, &rom(), &expected(model));
         assert!(diff(&actual, &expected, &[], 0).contains("Matched 6"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let output = capture_command(dir.path(), Path::new(&adapter), name, &bus_rom())
+            .args(["--bus-events", "13"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let actual = fs::read(dir.path().join("out.rft")).unwrap();
+        let expected = bus_trace(model, &events());
+        assert!(diff(&actual, &expected, &[], 0).contains("Matched 13 bus events"));
     }
 }
