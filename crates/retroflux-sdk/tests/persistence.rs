@@ -68,6 +68,14 @@ impl Emulator for Machine {
     fn state_bytes(&self) -> usize {
         self.increment as usize / 2
     }
+    fn init_save_ram(&self, bytes: &mut [u8]) {
+        assert_eq!(bytes, [0; 2]);
+        bytes[0] = self.increment;
+    }
+    fn init_rtc(&self, bytes: &mut [u8]) {
+        assert_eq!(bytes, [0; 3]);
+        bytes[0] = self.increment + 1;
+    }
     const OPTIONS: &'static [CoreOption] = &[CoreOption {
         key: "increment",
         description: "Increment",
@@ -132,6 +140,24 @@ impl Emulator for Machine {
 }
 
 #[test]
+fn restored_zeroes_survive_first_step_reset_and_state_restore() {
+    let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
+    with_host(|host| {
+        session.restore_save_ram(host, &[0; 2]).unwrap();
+        session.restore_rtc(host, &[0; 3]).unwrap();
+        session.step(host).unwrap();
+        session.reset().unwrap();
+        session.restore_state(host, &[7]).unwrap();
+        let mut ram = [0; 2];
+        let mut rtc = [0; 3];
+        session.read_save_ram(host, &mut ram).unwrap();
+        session.read_rtc(host, &mut rtc).unwrap();
+        assert_eq!(ram, [1, 0]);
+        assert_eq!(rtc, [0, 0, 1]);
+    });
+}
+
+#[test]
 fn snapshots_leave_stable_battery_and_live_options_alone() {
     let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
     let pointer = session.battery().as_ptr();
@@ -139,7 +165,7 @@ fn snapshots_leave_stable_battery_and_live_options_alone() {
         assert_eq!(session.save_ram_size(host).unwrap(), 2);
         let mut ram = [9; 2];
         session.read_save_ram(host, &mut ram).unwrap();
-        assert_eq!(ram, [0, 0]);
+        assert_eq!(ram, [2, 0]);
         session.restore_save_ram(host, &[7, 0]).unwrap();
         assert!(session.restore_save_ram(host, &[8]).is_err());
         assert!(session.read_save_ram(host, &mut [0; 3]).is_err());
@@ -204,12 +230,12 @@ fn clean_shutdown_allows_only_final_reads() {
         assert!(session.restore_rtc(host, &[0; 3]).is_err());
         let mut rtc = [0; 3];
         session.read_rtc(host, &mut rtc).unwrap();
-        assert_eq!(rtc, [0, 0, 1]);
+        assert_eq!(rtc, [3, 0, 1]);
         assert!(session.unserialize(&[3]).is_err());
         assert_eq!(session.capture_state(host).unwrap(), [2]);
         let mut bytes = [0; 2];
         session.read_save_ram(host, &mut bytes).unwrap();
-        assert_eq!(bytes, [1, 1]);
+        assert_eq!(bytes, [3, 1]);
     });
 }
 
@@ -268,6 +294,12 @@ impl<const RAM: usize, const STATE: usize, const RTC: usize> Emulator for Minima
     const INFO: CoreInfo = Machine::INFO;
     const SAVE_RAM_BYTES: usize = RAM;
     const STATE_BYTES: usize = STATE;
+    fn init_save_ram(&self, _: &mut [u8]) {
+        panic!("absent or oversized regions must not be initialized")
+    }
+    fn init_rtc(&self, _: &mut [u8]) {
+        panic!("absent or oversized regions must not be initialized")
+    }
     fn load(_: Content<'_>) -> Result<Self, CoreError> {
         Ok(Self)
     }

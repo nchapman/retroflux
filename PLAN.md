@@ -318,12 +318,9 @@ netplay, a graphical library and shaders out of Phase 7.
 
 ### Console-first roadmap
 
-1. **Gambatte (GB/GBC) first.** Follow the [SDK port checklist](CORE_SDK.md#first-handheld-port-gambatte).
-   Establish provenance and licensing for the chosen source before starting.
-   Keep the emulator independent of C and platform services. Use a test clock
-   for RTC advancement and verify both masked and individual button reads.
-   Exercise monochrome and color modes, mapper changes, audio continuity,
-   reset, snapshots and restart with generated or redistributable inputs.
+1. **Gambatte (GB/GBC) first.** See the [port handoff](docs/gambatte.md).
+   Use the port to learn where the SDK helps or gets in the way. Let real
+   emulator requirements guide the next SDK changes.
 2. **Close gaps from real cartridges.** Rumble needs device routing, strength,
    disconnect and stop behavior. Fast-forward overrides need pacing, audio
    and input policy. For firmware and auxiliary files, design a native host

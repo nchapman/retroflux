@@ -52,25 +52,9 @@ fn reverse_inverts_the_tone() {
 
 ## First handheld port: Gambatte
 
-Start with a native library and the test host; add the wrapper only after the
-same cartridge can boot, reset and resume natively. The pinned Gambatte binary
-is a **comparison target**, not a dependency. The [generated MBC3 cartridge](apps/retroflux/tests/compatibility.rs)
-and [observations](docs/compatibility.md#phase-8-gambatte-cartridge-probe)
-are a small acceptance test without proprietary game data or a boot ROM.
-`mise run compatibility` exercises the existing binary on macOS ARM64, **not**
-a Rust port. Establish upstream source, licensing and attribution separately
-before any emulator code is adopted. Do not use RetroArch source.
-
-- Use `Content::Bytes` for the cartridge. Determine the mapper and RAM/clock
-  capacities from the loaded cartridge, not from file names. Keep emulated
-  registers, counters and the audio phase in the machine. Keep the battery
-  and persistent clock bytes in SDK storage; the SDK doesn't tick the RTC or
-  define its encoding. Inject a controllable clock into the machine for tests.
-- Report the actual frame rate (for example `4_194_304.0 / 70_224.0`), not
-  60 Hz. At 32,768 Hz the samples per step aren't integral. Carry the remainder
-  across steps and snapshots rather than rounding every frame.
-- Get one digital snapshot per player. The same button identifiers work for
-  `INPUT_DESCRIPTORS` and scripted input. For example, inside `run_frame`:
+The [port handoff](docs/gambatte.md) links to the generated cartridge and
+observations from the existing binary. Here's an example of the SDK calls
+a handheld core might make inside `run_frame`:
 
 ```rust
 use retroflux_sdk::Button;
@@ -83,10 +67,9 @@ frame.present_rgb565(&pixels, 160, 144, stride_in_pixels)?;
 frame.write_audio(&samples)?;
 ```
 
-  Push `[((0, Button::A.control()), 1)].into()` into `host.input` to test
-  a press; the next empty poll releases it. Verify neutral input, RAM and RTC
-  persistence on fresh load, then restore a snapshot. Check raw pixels and
-  sample sequences in native and exported runs, not just step counts.
+Push `[((0, Button::A.control()), 1)].into()` into `host.input` to test
+a press; the next empty poll releases it. The same button identifiers work
+for `INPUT_DESCRIPTORS` and scripted input.
 
 ## Lifecycle and boundaries
 
@@ -111,8 +94,13 @@ buffers and the host chooses storage locations. No file or C API is required
 in an emulator.
 
 - **Battery and RTC.** Set `SAVE_RAM_BYTES` and/or `RTC_BYTES` (each up to 16 MiB),
-  or override `save_ram_bytes()` and `rtc_bytes()` for per-cartridge sizes. The session allocates
-  zeroed bytes once. Use `frame.save_ram()[index].get()` and `.set(byte)`
+  or override `save_ram_bytes()` and `rtc_bytes()` for per-cartridge sizes.
+  Each nonempty region starts zeroed. Override `init_save_ram(&self, bytes: &mut [u8])`
+  or `init_rtc(&self, bytes: &mut [u8])` to supply power-on contents (for
+  example, `bytes.fill(0xff)`). These hooks run once per load, **before** the
+  host restores any saved bytes. An all-zero save is valid and replaces those
+  defaults. Never infer a missing save from its contents on the first frame.
+  Use `frame.save_ram()[index].get()` and `.set(byte)`
   during a frame. This storage survives reset and is independent of machine
   snapshots. `frame.rtc()` works the same way. Native hosts can pair `SaveRam`
   and `Rtc` with `SaveFile::open` and `SaveFile::open_rtc`. The exporter exposes
@@ -123,7 +111,9 @@ in an emulator.
   portable format, validate before mutation and never serialize pointers or
   Rust layout. Keep AV settings fixed. The SDK exposes `SaveState` to hosts;
   a zero size means unsupported. All three storage sizes are sampled once after
-  applying option defaults and remain fixed for that load.
+  applying option defaults, before frontend overrides, and remain fixed for
+  that load. Restoring a snapshot doesn't roll back SDK-managed RAM or RTC.
+  The SDK stores clock bytes but doesn't interpret or advance them.
 - **Options.** Declare static `CoreOption` entries in `OPTIONS` and handle
   `set_option`. Defaults are applied after load, before stepping. Supply a
   unique nonempty key, a description without `;`, distinct nonempty values
@@ -161,11 +151,18 @@ use retroflux_test_host::TestHost;
 let mut host = TestHost::<Pulse>::load(Content::None).unwrap();
 host.session().set_option("pulse_stride", "2").unwrap();
 host.run_frames(3).unwrap();
-let mut state = [0];
-host.session().serialize(&mut state).unwrap();
+let state = host.capture_state().unwrap();
 assert_eq!(state, [6]);
-assert_eq!(host.session().battery()[0].get(), 3);
+host.run_frames(1).unwrap();
+host.restore_state(&state).unwrap();
+assert_eq!(host.capture_state().unwrap(), [6]);
+assert_eq!(host.save_ram().unwrap(), [4]); // The fourth frame still counts.
 ```
+
+For a fresh-load test, copy `host.save_ram()?` and `host.rtc()?` into a new
+test host with `restore_save_ram(&ram)?` and `restore_rtc(&rtc)?`. If resuming
+a snapshot, call `restore_state(&state)?` last, as the CLI does. See the
+[round-trip test](crates/retroflux-test-host/tests/persistence.rs).
 
 ## Export a libretro core
 

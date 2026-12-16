@@ -69,6 +69,14 @@ pub trait Emulator: Sized {
         Self::RTC_BYTES
     }
 
+    /// Set power-on contents of nonempty battery RAM. Called once per load on
+    /// zeroed bytes after option defaults, before the host can restore a save.
+    /// Never called on reset or snapshot restore.
+    fn init_save_ram(&self, _bytes: &mut [u8]) {}
+
+    /// Set power-on contents of nonempty RTC storage, like [`Self::init_save_ram`].
+    fn init_rtc(&self, _bytes: &mut [u8]) {}
+
     /// Sampled once after load and option defaults, at most 64 MiB.
     fn state_bytes(&self) -> usize {
         Self::STATE_BYTES

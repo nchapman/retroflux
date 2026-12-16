@@ -48,11 +48,13 @@ impl<E: Emulator> NativeSession<E> {
         if state_bytes > MAX_STATE_BYTES {
             return Err("machine state exceeds MAX_STATE_BYTES".into());
         }
+        let battery = power_on_memory(save_ram_bytes, |bytes| emulator.init_save_ram(bytes));
+        let rtc = power_on_memory(rtc_bytes, |bytes| emulator.init_rtc(bytes));
         Ok(Self {
             emulator,
             mode,
-            battery: vec![Cell::new(0); save_ram_bytes].into_boxed_slice(),
-            rtc: vec![Cell::new(0); rtc_bytes].into_boxed_slice(),
+            battery,
+            rtc,
             state_bytes,
             state: State::NeedsConfiguration,
         })
@@ -239,6 +241,14 @@ impl<E: Emulator> Rtc for NativeSession<E> {
         self.require_active()?;
         restore_memory(self.rtc(), bytes, "RTC")
     }
+}
+
+fn power_on_memory(size: usize, init: impl FnOnce(&mut [u8])) -> Box<[Cell<u8>]> {
+    let mut bytes = vec![0; size];
+    if !bytes.is_empty() {
+        init(&mut bytes);
+    }
+    bytes.into_iter().map(Cell::new).collect()
 }
 
 fn read_memory(memory: &[Cell<u8>], bytes: &mut [u8], name: &str) -> Result<(), CoreError> {

@@ -37,6 +37,14 @@ impl Emulator for Port {
         })
     }
 
+    fn init_save_ram(&self, bytes: &mut [u8]) {
+        bytes.fill(0xff);
+    }
+
+    fn init_rtc(&self, bytes: &mut [u8]) {
+        bytes[0] = self.size as u8;
+    }
+
     fn region(&self) -> Region {
         Region::Pal
     }
@@ -276,6 +284,26 @@ fn supported_joypad_masks_preserve_the_high_bit_in_one_query() {
     let log = LOG.take();
     assert_eq!(log.mask_queries, 1);
     assert_eq!(log.pads, [0x8100]);
+}
+
+#[test]
+fn power_on_defaults_are_visible_before_run_and_never_replace_restored_zeroes() {
+    let _guard = SERIAL.lock().unwrap();
+    start();
+    // SAFETY: start loaded a machine with two one-byte regions. Access only
+    // between synchronous calls, on the owner thread and before unload.
+    unsafe {
+        let ram = retro_get_memory_data(sys::RETRO_MEMORY_SAVE_RAM).cast::<u8>();
+        let rtc = retro_get_memory_data(sys::RETRO_MEMORY_RTC).cast::<u8>();
+        assert!(!ram.is_null() && !rtc.is_null());
+        assert_eq!((*ram, *rtc), (0xff, 1));
+        *ram = 0;
+        *rtc = 0;
+        retro_run();
+        assert_eq!((*ram, *rtc), (0, 1)); // One tick from the restored RTC.
+        retro_unload_game();
+        retro_deinit();
+    }
 }
 
 #[test]
