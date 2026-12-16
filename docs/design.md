@@ -37,9 +37,14 @@ Keep useful reference implementations in tests and diagnostics.
 ## Match the oracle first
 
 When porting an emulator, **make an exact behavioral port first. Only then
-choose where to diverge.** The oracle is a pinned version of the upstream
-emulator. Match what it does, including quirks, without requiring identical
-source code or internal data structures.
+choose where to diverge.** The oracle is a pinned upstream build **in a
+specific configuration**. Choose and record that configuration up front.
+It needn't be the upstream default.
+
+For example, if upstream offers three audio filters, we can select one and
+port only that filter. Match its output sample for sample, quirks included.
+We don't have to port the other two or expose a filter setting. Exactness
+applies to the chosen behavior, not the upstream menu or source layout.
 
 Our [comparison tools](diff.md#establish-port-parity) stop at the first
 difference. Change the audio filter on day one and every run can stop at the

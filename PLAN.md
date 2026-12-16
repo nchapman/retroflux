@@ -201,7 +201,7 @@ The runtime owns the emulation clock. Do not run one emulated frame per window r
 
 ## 7. Compatibility and oracle testing
 
-For emulator ports, [match the pinned upstream emulator first](docs/design.md#match-the-oracle-first).
+For emulator ports, [match the chosen configuration of a pinned upstream build](docs/design.md#match-the-oracle-first).
 Record a [reproducible parity baseline](docs/diff.md#establish-port-parity) before
 deliberately changing behavior. The RetroArch checks below concern frontend
 compatibility, not the correctness of an emulated machine.

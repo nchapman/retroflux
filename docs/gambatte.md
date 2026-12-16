@@ -13,12 +13,16 @@ frontend work. Don't commit game images, firmware, binaries or raw captures.
 
 ## What to match
 
-[Match upstream Gambatte first](design.md#match-the-oracle-first). Native
-and exported Rust paths must agree, but both can share a porting error.
+[Match upstream Gambatte first](design.md#match-the-oracle-first). Pin the
+model and options for each comparison. The port need only implement the
+selected behavior, not Gambatte's full option set. Native and exported Rust
+paths must agree, but both can share a porting error.
 [Compare the export with the pinned upstream build](diff.md#establish-port-parity)
 on generated cartridges and [recorded gameplay](movies.md). Use [instruction
-and bus traces](traces.md) to find where execution first diverges. Establish
-parity before changing behavior, even to correct a suspected upstream bug.
+and bus traces](traces.md) to find where execution first diverges when the
+adapter reproduces the chosen configuration. It doesn't inherit `diff` options.
+Establish parity before changing behavior, even to correct a suspected
+upstream bug.
 
 ## Useful starting points
 

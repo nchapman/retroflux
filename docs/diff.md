@@ -12,9 +12,13 @@ For a [new port](design.md#match-the-oracle-first), the reference is the
 upstream **emulator**. The [RetroArch oracle](compatibility.md#phase-3-retroarch-oracle)
 tests a different question: how two frontends host the same core.
 
-1. Pin the upstream revision and build. Record the model, options, content
-   hashes, input sequences and step budgets. Run each build against itself
-   first to identify nondeterministic inputs such as a real-time clock.
+1. Pin the upstream revision, build and chosen configuration. Record the
+   model and effective option values, including relevant defaults. An
+   [input movie](movies.md) doesn't store them. Use `--reference-option` for
+   upstream overrides; a port that implements the selected behavior directly
+   needs no corresponding `--candidate-option`. Record content hashes, inputs
+   and step budgets. Compare each build against itself to detect clock or
+   other nondeterminism.
 2. Compare the port against upstream on the same workloads. Match pixels,
    audio samples, AV settings and comparable memory exactly. Investigate the
    first mismatch, fix it and replay. Narrowing the channels can help diagnose
