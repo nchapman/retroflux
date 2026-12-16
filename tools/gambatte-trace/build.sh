@@ -12,6 +12,13 @@ gb=$tmp/libgambatte
 # Preserve the actual fetch (including HALT bug PC handling). The second site
 # is the CB extension, not a new instruction. Refuse a changed dispatch shape.
 awk '
+    /cycleCounter_ = mem_\.resetCounters\(cycleCounter_\);/ {
+        ++rebases
+        print "{ const auto before = cycleCounter_;"
+        print
+        print "  ::trace_rebase(before, cycleCounter_); }"
+        next
+    }
     /^#define PC_READ\(dest\)/ {
         if (!sub(/mem_\.read\(/, "::trace_read(mem_, ")) exit 1
         print
@@ -42,7 +49,7 @@ awk '
         next
     }
     { print }
-    END { if (sites != 2 || reads != 2 || writes != 1 || ffreads != 1 || ffwrites != 1) exit 1 }
+    END { if (sites != 2 || rebases != 1 || reads != 2 || writes != 1 || ffreads != 1 || ffwrites != 1) exit 1 }
 ' "$gb/src/cpu.cpp" > "$tmp/instrumented.cpp"
 
 # Interrupt entry pushes PC outside CPU::process. Exclude cheat writes.

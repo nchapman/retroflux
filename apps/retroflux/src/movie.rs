@@ -1,8 +1,9 @@
 //! A movie records one virtual controller frame per emulation step, never
 //! keyboard events, presentation times or a core's input polling schedule.
 
-use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use retroflux_trace::movie::MAGIC;
+pub(super) use retroflux_trace::movie::Replay;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Arg, ArgGroup, ArgMatches, Command, value_parser};
@@ -13,9 +14,6 @@ use tempfile::NamedTempFile;
 
 use super::AppResult;
 
-const MAGIC: &[u8; 8] = b"RFXINPT\x01";
-const HEADER: u64 = 8 + 32;
-const FOOTER: u64 = 32;
 const BYTES: usize = 10 * PLAYERS;
 
 pub(super) fn replay_arg() -> Arg {
@@ -132,57 +130,6 @@ impl InputSource for Frame {
     }
 }
 
-pub(super) struct Replay {
-    input: BufReader<File>,
-    content: [u8; 32],
-    pub frames: u64,
-}
-
-impl Replay {
-    pub fn open(path: &Path) -> AppResult<Self> {
-        let mut file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let size = file.metadata()?.len();
-        if size <= HEADER + FOOTER || !(size - HEADER - FOOTER).is_multiple_of(BYTES as u64) {
-            return Err("empty or invalid input recording length".into());
-        }
-        let mut magic = [0; 8];
-        file.read_exact(&mut magic)?;
-        if magic != *MAGIC {
-            return Err("not a Retroflux input recording v1".into());
-        }
-        let mut content = [0; 32];
-        file.read_exact(&mut content)?;
-        // Verify the entire stream even when playing only a short prefix.
-        file.rewind()?;
-        let mut hash = blake3::Hasher::new();
-        hash.update_reader((&mut file).take(size - FOOTER))?;
-        let mut checksum = [0; 32];
-        file.read_exact(&mut checksum)?;
-        if hash.finalize().as_bytes() != &checksum {
-            return Err("input recording checksum mismatch".into());
-        }
-        file.seek(SeekFrom::Start(HEADER))?;
-        Ok(Self {
-            input: BufReader::new(file),
-            content,
-            frames: (size - HEADER - FOOTER) / BYTES as u64,
-        })
-    }
-
-    pub fn check_content(&self, actual: [u8; 32]) -> AppResult<()> {
-        if self.content != actual {
-            return Err("input recording is for different content".into());
-        }
-        Ok(())
-    }
-
-    pub fn next(&mut self) -> AppResult<Frame> {
-        let mut frame = Frame::default();
-        self.input.read_exact(&mut frame.0)?;
-        Ok(frame)
-    }
-}
-
 pub(super) struct Recording {
     file: BufWriter<NamedTempFile>,
     path: PathBuf,
@@ -261,7 +208,7 @@ impl Movie {
     pub fn advance(&mut self, live: &mut dyn InputSource) -> AppResult<Option<Frame>> {
         match self {
             Self::Off => Ok(None),
-            Self::Play(replay) => Ok(Some(replay.next()?)),
+            Self::Play(replay) => Ok(Some(Frame(replay.read_frame()?))),
             Self::Record(out) => {
                 let frame = Frame::sample(live);
                 out.push(frame)?;

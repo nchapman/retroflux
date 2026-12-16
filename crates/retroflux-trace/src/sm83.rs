@@ -1,10 +1,11 @@
 //! Game Boy instruction and CPU bus traces. All integers are little-endian on disk.
-//! A capture starts at the first post-boot fetch with neutral controls.
+//! V1 uses neutral controls. V2 records the frontend step for movie-driven captures.
 
 use std::fmt;
 use std::io::{self, Read, Write};
 
 pub mod bus;
+pub mod movie;
 
 const BUS_MAGIC: &[u8; 8] = b"RFXSBUS\x01";
 const INSTRUCTION_MAGIC: &[u8; 8] = b"RFXSM83\x01";
@@ -138,6 +139,7 @@ impl Header {
             format: Format::Instructions,
             model: self.model,
             count: self.instructions,
+            movie: None,
             rom_hash: self.rom_hash,
         }
     }
@@ -157,7 +159,7 @@ pub struct Reader<R>(TraceReader<R>);
 impl<R: Read> Reader<R> {
     pub fn new(input: R, file_size: u64) -> io::Result<Self> {
         let reader = TraceReader::new(input, file_size)?;
-        if reader.header.format != Format::Instructions {
+        if reader.header.format != Format::Instructions || reader.header.movie.is_some() {
             return Err(invalid("not an SM83 v1 instruction trace"));
         }
         Ok(Self(reader))
@@ -190,6 +192,7 @@ pub enum Format {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TraceHeader {
     pub format: Format,
+    pub movie: Option<movie::Window>,
     pub model: Model,
     pub count: u32,
     pub rom_hash: [u8; 32],
@@ -201,6 +204,7 @@ impl TraceHeader {
             format,
             model,
             count,
+            movie: None,
             rom_hash: *blake3::hash(rom).as_bytes(),
         }
     }
@@ -210,23 +214,39 @@ impl TraceHeader {
             Format::Instructions => INSTRUCTION_BYTES,
             Format::Bus => bus::RECORD_BYTES,
         };
-        HEADER_BYTES + u64::from(self.count) * size as u64
+        let base = HEADER_BYTES + u64::from(self.count) * size as u64;
+        if self.movie.is_some() {
+            base + 40 + 4 * u64::from(self.count)
+        } else {
+            base
+        }
     }
 
     pub fn write_to(&self, mut out: impl Write) -> io::Result<()> {
         if self.count == 0 {
             return Err(invalid("empty trace budget"));
         }
-        out.write_all(match self.format {
-            Format::Instructions => INSTRUCTION_MAGIC,
-            Format::Bus => BUS_MAGIC,
-        })?;
+        let mut magic = match self.format {
+            Format::Instructions => *INSTRUCTION_MAGIC,
+            Format::Bus => *BUS_MAGIC,
+        };
+        if let Some(window) = self.movie {
+            window.validate()?;
+            magic[7] = 2;
+        }
+        out.write_all(&magic)?;
         out.write_all(&[match self.model {
             Model::Dmg => 0,
             Model::Cgb => 1,
         }])?;
         out.write_all(&self.count.to_le_bytes())?;
-        out.write_all(&self.rom_hash)
+        out.write_all(&self.rom_hash)?;
+        if let Some(window) = self.movie {
+            out.write_all(&window.checksum)?;
+            out.write_all(&window.first.to_le_bytes())?;
+            out.write_all(&window.frames.to_le_bytes())?;
+        }
+        Ok(())
     }
 }
 
@@ -244,22 +264,28 @@ impl Record {
         }
     }
 
-    fn validate(&self, previous: Option<u64>) -> io::Result<()> {
+    fn validate(&self, previous: Option<u64>, after_preroll: bool) -> io::Result<()> {
         match self {
             Self::Instruction(i)
                 if i.opcode == 0xcb || (i.opcode > 0xff && i.opcode >> 8 != 0xcb) =>
             {
                 return Err(invalid("expected a base opcode or 0xcbxx"));
             }
-            Self::Bus(e) if previous.is_none() && e.kind != bus::Kind::Fetch => {
+            Self::Bus(e) if !after_preroll && previous.is_none() && e.kind != bus::Kind::Fetch => {
                 return Err(invalid("first bus event must be an opcode fetch"));
             }
             _ => {}
         }
-        if !previous.map_or(self.ticks() == 0, |last| self.ticks() > last) {
-            return Err(invalid(
-                "T-cycles must start at zero and increase at every record",
-            ));
+        match previous {
+            None if (self.ticks() == 0) == after_preroll => {
+                return Err(invalid(
+                    "initial T-cycles must be zero at power-on and positive after pre-roll",
+                ));
+            }
+            Some(last) if self.ticks() <= last => {
+                return Err(invalid("T-cycles must increase at every record"));
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -274,10 +300,49 @@ impl fmt::Display for Record {
     }
 }
 
+#[derive(Default)]
+struct Position {
+    ticks: Option<u64>,
+    frame: Option<u32>,
+}
+
+impl Position {
+    fn advance(
+        &mut self,
+        header: &TraceHeader,
+        frame: Option<u32>,
+        record: Record,
+    ) -> io::Result<()> {
+        if !matches!(
+            (header.format, record),
+            (Format::Bus, Record::Bus(_)) | (Format::Instructions, Record::Instruction(_))
+        ) {
+            return Err(invalid("record does not match trace format"));
+        }
+        if let Some(window) = header.movie {
+            let step = frame.ok_or_else(|| invalid("missing movie frame"))?;
+            if self.frame.is_none() && window.first == 1 && step != 1 {
+                return Err(invalid("power-on trace must start at movie frame 1"));
+            }
+            if step < self.frame.unwrap_or(window.first) || step > window.frames {
+                return Err(invalid("movie frame out of order or outside recording"));
+            }
+        }
+        record.validate(
+            self.ticks,
+            header.movie.is_some_and(|window| window.first > 1),
+        )?;
+        self.ticks = Some(record.ticks());
+        self.frame = frame;
+        Ok(())
+    }
+}
+
 struct TraceWriter<W> {
     out: W,
+    header: TraceHeader,
     remaining: u32,
-    previous: Option<u64>,
+    position: Position,
 }
 
 impl<W: Write> TraceWriter<W> {
@@ -285,21 +350,28 @@ impl<W: Write> TraceWriter<W> {
         header.write_to(&mut out)?;
         Ok(Self {
             out,
+            header,
             remaining: header.count,
-            previous: None,
+            position: Position::default(),
         })
     }
 
     fn push(&mut self, record: Record) -> io::Result<()> {
+        self.push_frame(None, record)
+    }
+
+    fn push_frame(&mut self, frame: Option<u32>, record: Record) -> io::Result<()> {
         if self.remaining == 0 {
             return Err(invalid("trace budget exceeded"));
         }
-        record.validate(self.previous)?;
+        self.position.advance(&self.header, frame, record)?;
+        if let Some(step) = frame {
+            self.out.write_all(&step.to_le_bytes())?;
+        }
         match record {
             Record::Instruction(i) => i.write_to(&mut self.out)?,
             Record::Bus(e) => e.write_to(&mut self.out)?,
         }
-        self.previous = Some(record.ticks());
         self.remaining -= 1;
         Ok(())
     }
@@ -317,7 +389,7 @@ pub struct TraceReader<R> {
     input: R,
     header: TraceHeader,
     remaining: u32,
-    previous: Option<u64>,
+    position: Position,
 }
 
 impl<R: Read> TraceReader<R> {
@@ -328,10 +400,14 @@ impl<R: Read> TraceReader<R> {
         let mut count = [0; 4];
         let mut rom_hash = [0; 32];
         input.read_exact(&mut magic)?;
+        let replay = magic[7] == 2;
+        if replay {
+            magic[7] = 1;
+        }
         let format = match &magic {
             INSTRUCTION_MAGIC => Format::Instructions,
             BUS_MAGIC => Format::Bus,
-            _ => return Err(invalid("not an SM83 v1 instruction or bus trace")),
+            _ => return Err(invalid("not an SM83 instruction or bus trace")),
         };
         input.read_exact(&mut model)?;
         let model = match model[0] {
@@ -342,7 +418,25 @@ impl<R: Read> TraceReader<R> {
         input.read_exact(&mut count)?;
         let count = u32::from_le_bytes(count);
         input.read_exact(&mut rom_hash)?;
+        let movie = if replay {
+            let mut checksum = [0; 32];
+            let mut first = [0; 4];
+            let mut frames = [0; 4];
+            input.read_exact(&mut checksum)?;
+            input.read_exact(&mut first)?;
+            input.read_exact(&mut frames)?;
+            let window = movie::Window {
+                checksum,
+                first: u32::from_le_bytes(first),
+                frames: u32::from_le_bytes(frames),
+            };
+            window.validate()?;
+            Some(window)
+        } else {
+            None
+        };
         let header = TraceHeader {
+            movie,
             format,
             model,
             count,
@@ -355,7 +449,7 @@ impl<R: Read> TraceReader<R> {
             input,
             header,
             remaining: count,
-            previous: None,
+            position: Position::default(),
         })
     }
 
@@ -363,16 +457,27 @@ impl<R: Read> TraceReader<R> {
         self.header
     }
 
+    /// The last successfully read record's one-based movie frame, if applicable.
+    pub fn frame(&self) -> Option<u32> {
+        self.position.frame
+    }
+
     pub fn read(&mut self) -> io::Result<Option<Record>> {
         if self.remaining == 0 {
             return Ok(None);
         }
+        let frame = if self.header.movie.is_some() {
+            let mut bytes = [0; 4];
+            self.input.read_exact(&mut bytes)?;
+            Some(u32::from_le_bytes(bytes))
+        } else {
+            None
+        };
         let record = match self.header.format {
             Format::Instructions => Record::Instruction(Instruction::read_from(&mut self.input)?),
             Format::Bus => Record::Bus(bus::Event::read_from(&mut self.input)?),
         };
-        record.validate(self.previous)?;
-        self.previous = Some(record.ticks());
+        self.position.advance(&self.header, frame, record)?;
         self.remaining -= 1;
         Ok(Some(record))
     }

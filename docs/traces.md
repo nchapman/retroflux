@@ -28,17 +28,52 @@ The task builds a **local test executable**, not a core library. It verifies
 both DMG and CGB against generated programs with independent expectations
 for addition, flags, a CB-prefixed swap, RAM accesses and a branch. `trace`
 executes the adapter as trusted native code. Use an uncompressed 32 KiB–8 MiB
-cartridge. Use `--model cgb` for forced Color mode. No BIOS, saves or button
-presses. Pick a reproducible program; a core reading a wall clock may diverge
-from itself.
+cartridge. Use `--model cgb` for forced Color mode. No BIOS or saves; controls
+are neutral unless you supply an input movie. Pick a reproducible program;
+a core reading a wall clock may diverge from itself.
 
 Choose exactly one budget: `--instructions N` for register snapshots or
 `--bus-events N` for individual CPU accesses. The latter can end mid-instruction,
 even between the two opcode bytes of a CB instruction. The CLI accepts 1 to
 10,000,000 records and caps runs at 60 seconds.
-The reference also limits itself to 1,200 `runFor` calls and 30 seconds so a
-permanently halted CPU cannot stall capture. A short run is an error, not a
-successful match. The CLI never overwrites an existing output file.
+The reference also limits itself to 30 seconds (and, for neutral traces,
+1,200 `runFor` calls) so a permanently halted CPU cannot stall capture.
+A short run is an error, not a successful match. The CLI never overwrites an existing output file.
+
+## Trace a gameplay recording
+
+If [frame comparison](diff.md) finds a difference at step 603, replay the
+[same input movie](movies.md) and start tracing a few steps earlier:
+
+```sh
+target/debug/retroflux trace --adapter target/gambatte-trace \
+  --replay-input target/route.rfm --from-frame 600 --model dmg \
+  --instructions 30000 --output target/route-reference.rft "$ROM"
+
+target/debug/retroflux diff-trace --reference target/route-reference.rft \
+  --candidate target/route-candidate.rft --history 16
+```
+
+Use `--bus-events N` instead of `--instructions N` to inspect memory accesses.
+`--from-frame` is one-based (default 1). Both machines still execute the
+entire prefix from power-on. Only the output is trimmed. A late trace can
+miss the original cause: move the start earlier if the first record already
+differs. Choose a budget that fits before the movie ends. There is no neutral
+tail or partial output. Movies for CPU tracing are limited to 10 million steps.
+
+The reference reproduces the pinned single-player Gambatte defaults, not
+arbitrary core options. Only player one's Game Boy controls affect execution.
+Opposing directions cancel; X/Y turbo A/B for two steps on, two off. Each
+step samples input before checking for duplicate frames. Gambatte runs in
+2,064-sample chunks until a blit, accounting for duplicates with 35,112
+samples per frame. A duplicate consumes an input step but emits no CPU events.
+Do not approximate steps by dividing a CPU timestamp by 70,224. Other cores
+or settings may schedule input differently.
+
+Movie traces include the movie checksum, starting step and each record's
+frontend step. `diff-trace` refuses mismatched movies or starting steps and
+reports step misalignment even with `--ignore-timing`. CPU timestamps stay
+relative to the first power-on fetch, including all skipped steps.
 
 ## Emit a native Rust trace
 
@@ -105,6 +140,15 @@ stack accesses, but not DMA transfers, PPU accesses or diagnostic reads.
 Idle cycles produce timestamp gaps, not events. As for instructions, use CPU
 T-cycles, not video dots, and strictly increasing times after the first fetch.
 
+For a native movie capture, use `retroflux_trace::sm83::movie::Movie::open(path,
+rom, first)`. Iterate `movie.buttons()` from the **beginning** (one byte per
+frontend step; bits 0–7 are A, B, Select, Start, Right, Left, Up, Down).
+Supply each byte to the port before stepping it. Construct
+`movie::Writer::new(out, &movie, format, model, count)` and, starting at
+`first`, call `writer.push(step, Record::Instruction(snapshot))` or
+`writer.push(step, Record::Bus(event))`, then `finish()`. Use the one-based
+step and original T-cycle timeline. The writer does not run the emulator.
+
 ## Compare
 
 ```sh
@@ -140,10 +184,10 @@ of untaken conditional branches and STOP padding. Its placement of internal
 cycles around PUSH and RST may differ from another implementation. Check
 the hardware behavior before treating such a mismatch as a port bug.
 
-## Adapter and file contract (v1)
+## Adapter and file contract
 
-An external `--adapter` receives `dmg|cgb N` for instructions or `dmg|cgb N bus`
-for bus events. Read the cartridge from stdin and write exactly `N` (decimal)
+For a neutral (v1) trace, an external `--adapter` receives `dmg|cgb N` for
+instructions or `dmg|cgb N bus` for bus events. Read the cartridge from stdin and write exactly `N` (decimal)
 raw records to stdout, without a header. Use stderr for diagnostics and exit
 nonzero on failure. `Instruction::write_to` and `bus::Event::write_to` emit raw
 records; the respective writers produce complete files. `sm83::TraceReader`
@@ -157,8 +201,18 @@ auto-detects either file format. All integers are unsigned little-endian:
 - Bus event (13 bytes): u64 ticks; u16 address; u8 data; u8 kind (`0` fetch,
   `1` read, `2` write); u8 reserved (must be zero).
 
+For a movie (v2), append three arguments: `movie ROM_BYTES FIRST_STEP`
+(decimal sizes). Stdin is exactly ROM_BYTES cartridge bytes followed by the
+mapped button bytes above, including the prefix, through EOF. Do not read
+a path from a recording. Replay from step 1 and emit exactly N records from
+FIRST_STEP onward. Prefix each raw record on stdout with its u32 step.
+The file header uses version byte 2 and extends the 45 bytes above with
+the 32-byte movie checksum, u32 FIRST_STEP and u32 total movie steps.
+All other fields keep their v1 encodings.
+
 Keep captures private and local. One million instructions take about 22 MB;
-one million bus events take about 13 MB. Don't commit ROMs, traces or executables.
+one million bus events take about 13 MB. Movie records add 4 MB per million.
+Don't commit ROMs, traces or executables.
 
 ## Reference provenance
 

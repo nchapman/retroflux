@@ -1,0 +1,195 @@
+use super::{capture_command, diff, events, rom};
+use retroflux_trace::sm83::{Format, Model, Record, TraceReader, bus::Kind, movie};
+use std::fs;
+use std::path::Path;
+
+fn recording(dir: &Path, guest: &[u8], masks: &[u16]) {
+    let mut bytes = b"RFXINPT\x01".to_vec();
+    bytes.extend(
+        blake3::Hasher::new()
+            .update(&[1])
+            .update(guest)
+            .finalize()
+            .as_bytes(),
+    );
+    for mask in masks {
+        bytes.extend(mask.to_le_bytes());
+        bytes.extend([0; 38]);
+    }
+    bytes.extend(blake3::hash(&bytes).as_bytes());
+    fs::write(dir.join("route.rfm"), bytes).unwrap();
+}
+
+#[test]
+fn compares_step_alignment_even_when_cpu_timing_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let make = |first, second, buttons| {
+        recording(dir.path(), &super::bus_rom(), &[0, buttons, 0]);
+        let input =
+            movie::Movie::open(&dir.path().join("route.rfm"), &super::bus_rom(), first).unwrap();
+        let mut writer =
+            movie::Writer::new(Vec::new(), &input, Format::Bus, Model::Dmg, 2).unwrap();
+        let mut rows = events();
+        if first > 1 {
+            rows[0].ticks += 100;
+            rows[1].ticks += 100;
+        }
+        writer.push(first, Record::Bus(rows[0])).unwrap();
+        writer.push(second, Record::Bus(rows[1])).unwrap();
+        writer.finish().unwrap()
+    };
+    let reference = make(1, 2, 1);
+    assert_eq!(&reference[..8], b"RFXSBUS\x02");
+    assert_eq!(reference.len(), 85 + 2 * 17);
+    assert!(diff(&reference, &reference, &[], 0).contains("Matched 2"));
+    let text = diff(&reference, &make(1, 3, 1), &["--ignore-timing"], 1);
+    assert!(text.contains("#1 frame=1"), "{text}");
+    assert!(
+        text.contains("Movie frame: reference 2, candidate 3"),
+        "{text}"
+    );
+    for different in [
+        make(1, 2, 2),
+        make(2, 2, 1),
+        super::bus_trace(Model::Dmg, &events()[..2]),
+    ] {
+        assert!(diff(&reference, &different, &[], 2).contains("different input recordings"));
+    }
+    for step in [0u32, 4] {
+        let mut invalid = reference.clone();
+        invalid[102..106].copy_from_slice(&step.to_le_bytes());
+        assert!(diff(&reference, &invalid, &[], 2).contains("candidate #2"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn movie_adapter_gets_the_full_button_prefix_and_matches_a_native_trace() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    recording(path, &rom(), &[0x100, 0x81, 0]);
+    let movie = movie::Movie::open(&path.join("route.rfm"), &rom(), 2).unwrap();
+    let mut native =
+        movie::Writer::new(Vec::new(), &movie, Format::Instructions, Model::Dmg, 1).unwrap();
+    let mut row = super::expected(Model::Dmg)[4];
+    row.ticks = 65732;
+    native.push(2, Record::Instruction(row)).unwrap();
+    let expected = native.finish().unwrap();
+
+    let adapter = path.join("adapter");
+    fs::write(
+        &adapter,
+        br#"#!/bin/sh
+set -e
+test "$*" = 'dmg 1 movie 32768 2'
+cmp stream -
+cat record
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&adapter, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut stream = rom();
+    stream.extend([1, 0x12, 0]);
+    fs::write(path.join("stream"), stream).unwrap();
+    let mut record = 2u32.to_le_bytes().to_vec();
+    row.write_to(&mut record).unwrap();
+    fs::write(path.join("record"), record).unwrap();
+    let out = capture_command(path, &adapter, "dmg", &rom())
+        .args([
+            "--instructions",
+            "1",
+            "--replay-input",
+            "route.rfm",
+            "--from-frame",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(fs::read(path.join("out.rft")).unwrap(), expected);
+}
+
+#[test]
+fn invalid_replay_setup_fails_before_executing_an_adapter() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let adapter = std::env::current_exe().unwrap();
+    let capture = |start: &str| {
+        capture_command(path, &adapter, "dmg", &rom())
+            .args([
+                "--instructions",
+                "6",
+                "--replay-input",
+                "route.rfm",
+                "--from-frame",
+                start,
+            ])
+            .output()
+            .unwrap()
+    };
+    recording(path, &rom(), &[0]);
+    let out = capture("2");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("outside the input recording"));
+    recording(path, &[1; 32768], &[0]);
+    let out = capture("1");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("different content"));
+    assert!(!path.join("out.rft").exists());
+}
+
+// The guest selects the action buttons and repeatedly loads JOYP into A.
+// The third frame must see the release even after skipping the first two.
+pub(super) fn check_joypad(adapter: &Path, model: &str) {
+    let mut guest = rom();
+    guest[0x100..0x108].copy_from_slice(&[0x3e, 0x10, 0xe0, 0, 0xf0, 0, 0x18, 0xfc]);
+    let capture = |kind: &str, first: &str, count: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        recording(dir.path(), &guest, &[0x100, 1, 0]);
+        let output = capture_command(dir.path(), adapter, model, &guest)
+            .args([
+                kind,
+                count,
+                "--replay-input",
+                "route.rfm",
+                "--from-frame",
+                first,
+            ])
+            .output()
+            .unwrap();
+        let path = dir.path().join("out.rft");
+        if count == "100000" {
+            assert_eq!(output.status.code(), Some(2));
+            assert!(String::from_utf8_lossy(&output.stderr).contains("movie ended"));
+            assert!(!path.exists());
+            return Vec::new();
+        }
+        assert!(output.status.success(), "{output:?}");
+        let bytes = fs::read(path).unwrap();
+        let mut reader = TraceReader::new(bytes.as_slice(), bytes.len() as u64).unwrap();
+        let mut rows = Vec::new();
+        while let Some(record) = reader.read().unwrap() {
+            rows.push((reader.frame().unwrap(), record));
+        }
+        rows
+    };
+    let all = capture("--bus-events", "1", "31000");
+    let mut values = Vec::new();
+    for &(step, record) in &all {
+        if let Record::Bus(e) = record
+            && e.kind == Kind::Read
+            && e.address == 0xff00
+            && values.last() != Some(&(step, e.data))
+        {
+            values.push((step, e.data));
+        }
+    }
+    assert_eq!(values, [(1, 0xde), (2, 0xdd), (3, 0xdf)]);
+    let third = all.iter().position(|(step, _)| *step == 3).unwrap();
+    assert_eq!(capture("--bus-events", "3", "12"), all[third..third + 12]);
+    let instructions = capture("--instructions", "2", "5");
+    assert!(instructions.iter().any(|(step, record)| matches!(record,
+        Record::Instruction(i) if *step == 2 && i.pc == 0x106 && i.a == 0xdd && i.ticks > 0)));
+    capture("--instructions", "3", "100000");
+}

@@ -51,8 +51,10 @@ opaque serialized core state. Keep the core revisions, option choices and
 firmware consistent and record them separately. Core frame-time callbacks
 use reference intervals, but a core can still consult the clock or initialize
 memory differently. A frontend step isn't necessarily one hardware refresh.
-The separate [CPU trace adapter](traces.md) runs with neutral input; it does
-not infer sub-frame bus timing from a movie.
+For Game Boy ports, pass the same movie to [CPU tracing](traces.md#trace-a-gameplay-recording)
+with `--from-frame N` to inspect a short section of the run. A trace adapter
+advances the real emulated machine from power-on; the movie does not contain
+sub-frame timing or checkpoints.
 
 ## `.rfm` v1
 

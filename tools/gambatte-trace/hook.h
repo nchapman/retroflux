@@ -3,6 +3,8 @@ void trace_fetch(unsigned long ticks, unsigned pc, unsigned opcode, unsigned sp,
                  unsigned a, unsigned f, unsigned b, unsigned c, unsigned d,
                  unsigned e, unsigned h, unsigned l);
 
+void trace_rebase(unsigned long before, unsigned long after);
+
 enum class BusKind : unsigned char { Fetch = 0, Read = 1, Write = 2 };
 void trace_bus(unsigned long ticks, unsigned address, unsigned data, BusKind kind);
 

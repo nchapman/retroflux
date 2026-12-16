@@ -8,6 +8,7 @@ use std::process::{Command as Process, ExitCode};
 use std::time::{Duration, Instant};
 
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
+use retroflux_trace::sm83::movie::Movie;
 use retroflux_trace::sm83::{Format, Instruction, Model, Record, TraceHeader, TraceReader};
 use tempfile::NamedTempFile;
 
@@ -32,6 +33,15 @@ pub(super) fn commands(cli: Command) -> Command {
             .about("Capture a post-boot SM83 instruction or bus trace")
             .arg(path("adapter").help("Trusted trace executable, not a libretro library"))
             .arg(path("output").help("New .rft file (never overwritten)"))
+            .arg(super::movie::replay_arg())
+            .arg(
+                Arg::new("from-frame")
+                    .long("from-frame")
+                    .value_name("N")
+                    .value_parser(value_parser!(u32).range(1..))
+                    .requires("replay-input")
+                    .help("Play from power-on but start recording at movie step N (one-based)"),
+            )
             .arg(
                 Arg::new("model")
                     .long("model")
@@ -115,17 +125,20 @@ fn capture(args: &ArgMatches) -> AppResult<()> {
     // The adapter reads exactly the bytes we hashed, not a second open of the path.
     let mut input = tempfile::tempfile()?;
     input.write_all(&rom)?;
+    let hardware = if model == "dmg" {
+        Model::Dmg
+    } else {
+        Model::Cgb
+    };
+    let header = if let Some(path) = args.get_one::<PathBuf>("replay-input") {
+        let first = args.get_one::<u32>("from-frame").copied().unwrap_or(1);
+        let movie = Movie::open(path, &rom, first)?;
+        input.write_all(movie.buttons())?;
+        movie.header(format, hardware, count)
+    } else {
+        TraceHeader::new(format, hardware, &rom, count)
+    };
     input.rewind()?;
-    let header = TraceHeader::new(
-        format,
-        if model == "dmg" {
-            Model::Dmg
-        } else {
-            Model::Cgb
-        },
-        &rom,
-        count,
-    );
     let mut file = NamedTempFile::new_in(path.parent().ok_or("expected an output file")?)?;
     header.write_to(&mut file)?;
     // The duplicated descriptor shares the offset immediately after the header.
@@ -138,6 +151,12 @@ fn capture(args: &ArgMatches) -> AppResult<()> {
     if format == Format::Bus {
         command.arg("bus");
     }
+    if let Some(movie) = header.movie {
+        command
+            .arg("movie")
+            .arg(rom.len().to_string())
+            .arg(movie.first.to_string());
+    }
     execute(&mut command, file.as_file(), header.file_size())?;
     drop(command);
     file.rewind()?;
@@ -149,7 +168,14 @@ fn capture(args: &ArgMatches) -> AppResult<()> {
         return Err("adapter modified the trace header".into());
     }
     while records.read()?.is_some() {}
+    let last = records.frame();
     file.persist_noclobber(path)?;
+    if let (Some(movie), Some(last)) = (header.movie, last) {
+        println!(
+            "Movie frames {} through {last} of {}",
+            movie.first, movie.frames
+        );
+    }
     println!("Captured {count} {unit} ({model}) in {}", path.display());
     Ok(())
 }
@@ -203,6 +229,9 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
     if header.rom_hash != candidate.header().rom_hash {
         return Err("different ROMs".into());
     }
+    if header.movie != candidate.header().movie {
+        return Err("different input recordings or starting frames".into());
+    }
     if header.model != candidate.header().model {
         return Err("different hardware models".into());
     }
@@ -231,10 +260,17 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
                 Record::Bus(e) => e.ticks = left.ticks(),
             }
         }
-        if left != comparable {
+        if left != comparable || reference.frame() != candidate.frame() {
             println!("First difference {position} #{index} ({:?})", header.model);
-            for (n, record) in previous {
-                println!("  #{n} {record}");
+            for (n, frame, record) in previous {
+                if let Some(step) = frame {
+                    println!("  #{n} frame={step} {record}");
+                } else {
+                    println!("  #{n} {record}");
+                }
+            }
+            if let (Some(a), Some(b)) = (reference.frame(), candidate.frame()) {
+                println!("Movie frame: reference {a}, candidate {b}");
             }
             println!("reference: {left}\ncandidate: {right}");
             differences(left, right, timing);
@@ -244,7 +280,7 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
             if previous.len() == history {
                 previous.pop_front();
             }
-            previous.push_back((index, left));
+            previous.push_back((index, reference.frame(), left));
         }
     }
     println!("Matched {} {matched} ({:?})", header.count, header.model);

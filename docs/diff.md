@@ -45,7 +45,9 @@ polls in a step. Unspecified inputs are neutral.
 To replay a real session instead of scripting presses, [record an input
 movie](movies.md) and pass `--replay-input route.rfm` instead of `--press`.
 This supplies all four players and both sticks to each core. The movie sets
-the step limit unless `--frames` requests a shorter prefix.
+the step limit unless `--frames` requests a shorter prefix. For a Game Boy
+difference at frame N, [trace the same movie](traces.md#trace-a-gameplay-recording)
+starting a few steps before N to look for an earlier cause.
 
 ## Reading the result
 

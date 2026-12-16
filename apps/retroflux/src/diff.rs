@@ -197,7 +197,7 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
         {
             a.close()?;
             b.close()?;
-            return Err(error);
+            return Err(error.into());
         }
         if left.shutdown != right.shutdown {
             differences.push(format!("shutdown: {} vs {}", left.shutdown, right.shutdown));
@@ -213,7 +213,7 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
         }
         frame += 1;
         if let Some(movie) = &mut replay {
-            input = movie.next()?;
+            input = Frame(movie.read_frame()?);
         } else {
             let mask = presses
                 .iter()

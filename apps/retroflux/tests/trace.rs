@@ -4,6 +4,8 @@ use std::process::Command;
 
 use retroflux_trace::sm83::bus::{self, Event, Kind};
 use retroflux_trace::sm83::{Header, Instruction, Model, Reader, Writer};
+#[path = "trace/replay.rs"]
+mod replay;
 
 fn rom() -> Vec<u8> {
     let mut rom = vec![0; 32768];
@@ -438,6 +440,7 @@ fn gambatte() {
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
+        replay::check_joypad(Path::new(&adapter), name);
         let actual = fs::read(dir.path().join("out.rft")).unwrap();
         let expected = bus_trace(model, &events());
         assert!(diff(&actual, &expected, &[], 0).contains("Matched 13 bus events"));
