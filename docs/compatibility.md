@@ -4,12 +4,20 @@
 cover the native SDK and headless runtime, not the libretro ABI. The [candidate matrix](../PLAN.md#candidate-real-core-matrix)
 is a list of future targets, not a support claim.
 
-## Diagnostic workflow (planned)
+## Phase 2: Local checks (planned)
 
-1. Build [our independent diagnostic core](../tests/test-core) once per host target.
+Compare native Pulse with the same emulator exported as a libretro `cdylib` and
+loaded into Retroflux. Replay identical content, inputs and resets, then compare
+AV configuration, pixels and stereo samples. This check requires no RetroArch.
+Build the [independent diagnostic core](../tests/test-core) separately, without
+the SDK or exporter, to catch ABI mistakes that a round trip might hide.
+
+## Phase 3: Oracle workflow (planned)
+
+1. Use both exported Pulse and the independent diagnostic core. Build each once per host target.
    `mise run test-core` currently builds only the shared library skeleton:
    it has no libretro entry points and is not loadable by a frontend.
-2. Run the same binary and bounded scenario in a pinned RetroArch release and
+2. For each fixture, run the same binary and bounded scenario in a pinned RetroArch release and
    Retroflux with equivalent, isolated configuration. Record observations inside
    the core. No RetroArch source or internal instrumentation is involved.
 3. Use the [oracle tool](../tools/oracle) to check scenario-specific values and

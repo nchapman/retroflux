@@ -94,9 +94,10 @@ After phase 1 pins the shared ABI, keep these two directions separate:
 
 - `retroflux-libretro` will load existing compiled cores into the runtime.
 - `retroflux-libretro-export` will adapt SDK cores to standard C exports.
-  Keep it independent of the frontend loader. Target native/exported Pulse
-  comparisons in phase 7. Do not build the phase 2 oracle fixture with the
-  exporter; it must exercise the public ABI independently.
+  In phase 2, build a thin `cdylib` wrapper around the existing Pulse emulator.
+  Support software video, stereo audio, joypad input, reset and loading with or
+  without content. Keep the exporter independent of the frontend loader.
+  Defer advanced export features such as save states and options to phase 7.
 
 ## 4. Shared contracts
 
@@ -197,10 +198,18 @@ The runtime owns the emulation clock. Do not run one emulated frame per window r
 
 ## 7. Compatibility and oracle testing
 
-Build an original diagnostic libretro core as a Rust `cdylib` with C ABI exports. Verify its ABI independently against the public header so shared binding mistakes do not pass unnoticed. Run the **same binary** in RetroArch and Retroflux, with identical scripted scenarios and equivalent configuration. Capture observations from the core, not from RetroArch internals.
+### Phase 2: Native versus exported Pulse
+
+Run the same bounded input script through native Pulse and through its exported `cdylib` loaded by Retroflux. Compare AV configuration, per-frame pixels and ordered stereo samples. Include direction changes, reset and a nonzero starting column. Run these checks headlessly without RetroArch.
+
+Also build a separate diagnostic core as a Rust `cdylib` that depends on neither the SDK nor the exporter. Verify its ABI independently against the public header so shared binding mistakes do not pass unnoticed.
+
+### Phase 3: RetroArch oracle
+
+For each fixture (exported Pulse and the independent diagnostic core), run the **same binary** in RetroArch and Retroflux with identical scripted scenarios and equivalent configuration. Compare input responses, lifecycle ordering and other observations from the core, not RetroArch internals.
 
 ```text
-                   diagnostic core
+                    fixture binary
                     /           \
                RetroArch      Retroflux
                    |              |
@@ -282,12 +291,12 @@ retroflux run --core snes9x_libretro.dylib --headless --frames 600 game.sfc
 | 0. Scaffold | Workspace, boundaries, mise, docs, checks | Clean build and passing checks; CLI help and version work. |
 | 0a. Native SDK | Emulator trait, native session, test host and Pulse | Run deterministic audio, video and input checks without a core library or devices. |
 | 1. ABI | Pinned bindings, loader and inspection | Inspect a local fixture, diagnose incompatible libraries and demonstrate real-core metadata separately (opt-in). |
-| 2. Headless execution | Lifecycle, callbacks, baseline environment including default options, and diagnostic core | Execute deterministic frames and exercise startup and teardown failures without platform services. |
-| 3. Oracle | Capture and compare traces | Pass scenario assertions against reviewed observations from a pinned RetroArch release. |
+| 2. Headless execution and basic export | Lifecycle, callbacks, default options, independent diagnostic core and Pulse `cdylib` | Match native and exported Pulse output in Retroflux and test startup and teardown failures headlessly. |
+| 3. Oracle | Capture and compare traces for exported Pulse and the independent diagnostic core | Both fixtures pass scenario assertions against a pinned RetroArch release. |
 | 4. Video | Window, software pixel conversion and GPU presentation | Display frames from real software-rendered cores using the phase 2 baseline. |
 | 5. Input | Keyboard, gamepads and mappings | Control emulated content interactively. |
 | 6. Audio and timing | Playback, resampling and pacing | Demonstrate synchronized real-time execution and bounded queue behavior. |
-| 7. Compatibility | Persistent and modern options, save RAM, serialization quirks, states, export and broader environment support | Publish tested results for representative unmodified cores. |
+| 7. Compatibility | Persistent and modern options, save RAM, serialization quirks, states, advanced export features and broader environment support | Publish tested results for representative unmodified cores. |
 | 8. Advanced support | Hardware rendering, extra devices, disk control and advanced timing | Demonstrate each additional capability with a compatible core and focused tests. |
 
 ## 10. Original phase 0 scope (completed)

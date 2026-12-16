@@ -72,10 +72,12 @@ The first SDK supports fixed packed software frames and synchronous execution.
 Path-based loading, variable-sized buffers, optional save-state traits and
 exported cores are future work.
 
-The [export crate](crates/retroflux-libretro-export) reserves the opposite
-boundary from the frontend loader. Once the ABI is pinned and verified, a thin
-`cdylib` wrapper should be able to export the same `Emulator` implementation as
-a standard libretro core. Compare exported Pulse with its native output. Keep
-[the independent diagnostic core](tests/test-core) separate from this SDK and
-exporter: otherwise a shared ABI error could hide a frontend bug. See the
+After phase 1 pins the ABI, phase 2 will use the [export crate](crates/retroflux-libretro-export)
+to wrap Pulse as a standard libretro `cdylib`. The same `Emulator` implementation
+will run natively and through Retroflux's loader. Compare those outputs locally
+before testing the exported binary in RetroArch in phase 3. Advanced export
+features such as save states and options remain in phase 7.
+
+Keep [the independent diagnostic core](tests/test-core) separate from this SDK
+and exporter: otherwise a shared ABI error could hide a frontend bug. See the
 [oracle procedure](docs/compatibility.md).
