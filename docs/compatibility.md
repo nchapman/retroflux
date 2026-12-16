@@ -56,8 +56,64 @@ lawful test file, run `mise run gambatte:check` and follow the [CLI example](../
   run in fresh processes and check callback results, startup failures, shutdown,
   malformed buffers, callback thread and panic handling, and teardown order.
 
-Both run during `mise run check` without external downloads or RetroArch once
-Cargo dependencies are available.
+- `mise exec -- cargo test --locked -p retroflux --test observations` checks
+  [diagnostic traces](../apps/retroflux/tests/observations.rs) across fresh
+  CLI processes, including ZIP content in memory and full-path modes.
+
+These run during `mise run check` without external downloads or RetroArch once
+Cargo dependencies are available. The C host requires a C11 compiler (`CC`,
+default `cc` or `cl` in an MSVC developer shell). It also acts as a limited
+frontend: early metadata inspection, missing or relocated directory strings,
+unsupported options, partial audio consumption, and declined AV changes and
+shutdown. It checks that reset and state restoration affect subsequent output.
+
+### Diagnostic scenarios and traces
+
+Use **only** the following `RETROFLUX_SCENARIO` values with an external frontend.
+Each selects the [observation code](../tests/test-core/src/observe.rs) in the
+same diagnostic binary. Use one synchronous session per process.
+
+| Scenario | Content | Expected load |
+| --- | --- | --- |
+| `observe` (default) | None | Accept if the frontend supports no-content execution |
+| `observe-memory` | Nonempty `.diag` file | Accept memory buffer |
+| `observe-path` | Same `.diag` file | Accept full path |
+| `observe-reject` | None | Return false; no unload |
+
+All other scenarios are **Retroflux-only**. This includes assertion-based
+regressions like `play`, `memory`, `path` and `xrgb`, startup and teardown
+probes, and deliberate faults such as malformed pitches, off-thread calls,
+unnegotiated repeats and host panics. They may abort the process. The strict
+fixtures also write local directory names when tracing is enabled.
+
+Example local capture on macOS (use the platform library suffix elsewhere):
+
+```sh
+mise run build
+out=$(mktemp -d target/diagnostic.XXXXXX)
+RETROFLUX_SCENARIO=observe RETROFLUX_TRACE="$PWD/$out/events" \
+  target/debug/retroflux run --headless --frames 4 \
+  --core target/debug/libretroflux_test_core.dylib \
+  --system-dir "$out/system" --save-dir "$out/save"
+```
+
+Use a fresh, writable trace path for each process. Version 1 appends one UTF-8
+line per event: an event name followed by zero or more space-separated
+`key=value` fields. Line order is significant; registration and metadata
+queries can precede the `scenario` event. Directory values are `null` or
+zero-based IDs assigned to distinct byte strings in order of first appearance,
+not paths or pointer addresses. Compare role, availability and stability
+within a run, not numeric IDs across frontends. An `accepted` field records
+the callback return; ignore output fields on rejection. Audio counts are
+stereo frames, video pitch is in bytes, and input coordinates are ABI numbers.
+
+The fixture requests RGB565 (fallback 0RGB1555), polls once per frame, queries
+analog and joypad input and submits two stereo frames. Frame 1 attempts a
+negotiated duplicate; frame 2 requests geometry and AV changes, then shutdown.
+Always impose a separate frame budget: shutdown may be declined. In these
+scenarios the loaded core can save and restore a four-byte little-endian
+frame counter (0–3). Restoring forces a fresh video submission. The C host
+exercises these exports; Retroflux does not yet expose save states.
 
 ## Phase 3: Oracle workflow (planned)
 
@@ -67,7 +123,7 @@ Cargo dependencies are available.
    Retroflux with equivalent, isolated configuration. Record observations inside
    the core. No RetroArch source or internal instrumentation is involved.
 3. Use the [oracle tool](../tools/oracle) to check scenario-specific values and
-   ordering. Capture and comparison are not implemented yet. Normalized diffs
+   ordering. Automated reference capture and comparison are not implemented yet. Normalized diffs
    will help review discrepancies; they will not decide pass/fail on their own.
 4. Test delivered pixels and stereo samples separately in headless sinks. A core
    can observe callback results, not what the user actually sees or hears.

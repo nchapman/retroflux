@@ -1,5 +1,6 @@
 //! Synchronous, owner-thread diagnostic fixture. One scenario per process.
 mod abi;
+mod observe;
 
 use std::cell::RefCell;
 use std::env;
@@ -13,6 +14,7 @@ use abi::*;
 #[derive(Default)]
 struct Core {
     scenario: String,
+    observation: observe::Observation,
     environment: Option<Environment>,
     video: Option<Video>,
     sample: Option<Sample>,
@@ -29,7 +31,7 @@ struct Core {
 fn with_core<T>(f: impl FnOnce(&mut Core) -> T + std::panic::UnwindSafe) -> T {
     thread_local! {
         static CORE: RefCell<Core> = RefCell::new(Core {
-            scenario: env::var("RETROFLUX_SCENARIO").unwrap_or_default(),
+            scenario: env::var("RETROFLUX_SCENARIO").unwrap_or_else(|_| "observe".into()),
             ..Core::default()
         });
     }
@@ -51,7 +53,12 @@ macro_rules! setter {
     ($name:ident, $field:ident, $ty:ty) => {
         #[unsafe(no_mangle)]
         extern "C" fn $name(callback: $ty) {
-            with_core(|core| core.$field = Some(callback));
+            with_core(|core| {
+                if core.observing() {
+                    trace(concat!("register callback=", stringify!($field)));
+                }
+                core.$field = Some(callback);
+            });
         }
     };
 }
@@ -64,6 +71,15 @@ setter!(retro_set_input_state, input, Input);
 impl Core {
     fn request<T>(&self, command: u32, data: &mut T) -> bool {
         self.environment.unwrap()(command, ptr::from_mut(data).cast())
+    }
+
+    fn check_off_thread(&self) {
+        let env = self.environment.unwrap();
+        let accepted =
+            std::thread::spawn(move || env(GET_CAN_DUPE, ptr::from_mut(&mut false).cast()))
+                .join()
+                .unwrap();
+        assert!(!accepted);
     }
 
     fn shutdown(&self) {
@@ -91,7 +107,11 @@ impl Core {
         path
     }
 
-    fn check_storage(&self) {
+    fn probe_storage(&mut self) {
+        if self.observing() {
+            self.observe_storage();
+            return;
+        }
         self.check_option();
         assert_eq!(self.directory(GET_SYSTEM_DIRECTORY), self.system);
         assert_eq!(self.directory(GET_SAVE_DIRECTORY), self.save);
@@ -103,6 +123,10 @@ extern "C" fn retro_set_environment(callback: Environment) {
     with_core(|core| {
         trace("environment");
         core.environment = Some(callback);
+        if core.observing() {
+            core.observe_registration();
+            return;
+        }
         if core.scenario == "play" {
             assert!(callback(GET_VARIABLE, ptr::null_mut()));
             assert!(callback(SET_VARIABLES, ptr::null_mut()));
@@ -142,6 +166,9 @@ extern "C" fn retro_set_environment(callback: Environment) {
             // SAFETY: The directory requests returned non-null frontend C strings.
             trace(unsafe { CStr::from_ptr(path) }.to_str().unwrap());
         }
+        if core.scenario == "off-thread-setter" {
+            core.check_off_thread();
+        }
         if core.scenario == "shutdown-setter" {
             core.shutdown();
         }
@@ -152,7 +179,7 @@ extern "C" fn retro_set_environment(callback: Environment) {
 extern "C" fn retro_get_system_info(out: *mut SystemInfo) {
     with_core(|core| {
         trace("metadata");
-        if core.environment.is_some() {
+        if !core.observing() && core.environment.is_some() {
             assert!(core.video.is_some() && core.batch.is_some() && core.sample.is_some());
             assert!(core.poll.is_some() && core.input.is_some());
         }
@@ -160,7 +187,7 @@ extern "C" fn retro_get_system_info(out: *mut SystemInfo) {
             name: c"Diagnostic".as_ptr(),
             version: c"1".as_ptr(),
             extensions: c"diag".as_ptr(),
-            need_fullpath: core.scenario == "path",
+            need_fullpath: matches!(core.scenario.as_str(), "path" | "observe-path"),
             block_extract: false,
         };
         // SAFETY: The frontend supplies writable retro_system_info storage.
@@ -172,7 +199,10 @@ extern "C" fn retro_get_system_info(out: *mut SystemInfo) {
 extern "C" fn retro_init() {
     with_core(|core| {
         trace("init");
-        core.check_storage();
+        core.probe_storage();
+        if core.scenario == "off-thread-init" {
+            core.check_off_thread();
+        }
         if core.scenario == "shutdown-init" {
             core.shutdown();
         }
@@ -183,6 +213,10 @@ extern "C" fn retro_init() {
 extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
     with_core(|core| {
         trace("load");
+        if core.observing() {
+            // SAFETY: retro_load_game lends a valid descriptor or a null pointer.
+            return core.observe_load(unsafe { game.as_ref() });
+        }
         assert!(core.request(SET_PERFORMANCE_LEVEL, &mut 2u32));
         match core.scenario.as_str() {
             "path" | "memory" => {
@@ -211,6 +245,9 @@ extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
             }
             _ => assert!(game.is_null()),
         }
+        if core.scenario == "off-thread-load" {
+            core.check_off_thread();
+        }
         if core.scenario == "shutdown-load" {
             core.shutdown();
         }
@@ -221,7 +258,6 @@ extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn retro_get_system_av_info(out: *mut AvInfo) {
     with_core(|core| {
-        trace("av");
         let info = AvInfo {
             geometry: Geometry {
                 width: 2,
@@ -239,14 +275,49 @@ extern "C" fn retro_get_system_av_info(out: *mut AvInfo) {
                 sample_rate: 48000.0,
             },
         };
+        if core.observing() {
+            trace(&format!("av {}", info.fields()));
+        } else {
+            trace("av");
+        }
         // SAFETY: The frontend supplies writable retro_system_av_info storage.
         unsafe { out.write(info) };
     });
 }
 
+fn resized() -> Geometry {
+    Geometry {
+        width: 1,
+        height: 2,
+        max_width: 2,
+        max_height: 2,
+        aspect: 1.5,
+    }
+}
+
+fn new_av() -> AvInfo {
+    AvInfo {
+        geometry: Geometry {
+            width: 3,
+            height: 1,
+            max_width: 3,
+            max_height: 2,
+            aspect: 0.0,
+        },
+        timing: Timing {
+            fps: 50.0,
+            sample_rate: 44100.0,
+        },
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn retro_run() {
     with_core(|core| {
+        if core.observing() {
+            core.observe_frame();
+            return;
+        }
         trace("run");
         core.poll.unwrap()();
         let axis = core.input.unwrap()(1, 5, 1, 0); // right analog X
@@ -264,12 +335,7 @@ extern "C" fn retro_run() {
                 return;
             }
             "off-thread" | "bad-step-and-unload" => {
-                let env = core.environment.unwrap();
-                let accepted =
-                    std::thread::spawn(move || env(GET_CAN_DUPE, ptr::from_mut(&mut false).cast()))
-                        .join()
-                        .unwrap();
-                assert!(!accepted);
+                core.check_off_thread();
                 return;
             }
             "short-pitch" | "zero-pitch" => {
@@ -277,6 +343,24 @@ extern "C" fn retro_run() {
                 let pitch = if core.scenario == "short-pitch" { 2 } else { 0 };
                 video(pixels.as_ptr().cast(), 2, 2, pitch);
                 return;
+            }
+            "panic-input" => {
+                assert_eq!((axis, button), (0, 0));
+                assert_eq!(core.batch.unwrap()([0, 0].as_ptr(), 1), 0);
+                return;
+            }
+            "panic-av" => {
+                assert!(!core.request(SET_SYSTEM_AV_INFO, &mut new_av()));
+                return;
+            }
+            "reject-geometry" => {
+                let mut oversized = Geometry {
+                    width: 3,
+                    max_width: 3,
+                    ..resized()
+                };
+                // SET_GEOMETRY cannot raise the negotiated maximum, even if supplied.
+                assert!(!core.request(SET_GEOMETRY, &mut oversized));
             }
             "panic-video" => {
                 let mut can_repeat = true;
@@ -301,28 +385,8 @@ extern "C" fn retro_run() {
                 video(ptr::null(), 2, 2, 6);
             }
             _ => {
-                let mut geometry = Geometry {
-                    width: 1,
-                    height: 2,
-                    max_width: 2,
-                    max_height: 2,
-                    aspect: 1.5,
-                };
-                assert!(core.request(SET_GEOMETRY, &mut geometry));
-                let mut av = AvInfo {
-                    geometry: Geometry {
-                        width: 3,
-                        height: 1,
-                        max_width: 3,
-                        max_height: 2,
-                        aspect: 0.0,
-                    },
-                    timing: Timing {
-                        fps: 50.0,
-                        sample_rate: 44100.0,
-                    },
-                };
-                assert!(core.request(SET_SYSTEM_AV_INFO, &mut av));
+                assert!(core.request(SET_GEOMETRY, &mut resized()));
+                assert!(core.request(SET_SYSTEM_AV_INFO, &mut new_av()));
                 video(pixels.as_ptr().cast(), 3, 1, 6);
                 core.shutdown();
             }
@@ -335,8 +399,9 @@ extern "C" fn retro_run() {
 extern "C" fn retro_reset() {
     with_core(|core| {
         trace("reset");
-        core.check_storage();
+        core.probe_storage();
         core.frame = 0;
+        core.observation.previous_frame = false;
     });
 }
 
@@ -344,6 +409,10 @@ extern "C" fn retro_reset() {
 extern "C" fn retro_unload_game() {
     with_core(|core| {
         trace("unload");
+        core.observation.loaded = false;
+        if core.scenario == "off-thread-unload" {
+            core.check_off_thread();
+        }
         if matches!(core.scenario.as_str(), "bad-unload" | "bad-step-and-unload") {
             core.video.unwrap()([1u16; 4].as_ptr().cast(), 2, 2, 2);
         }
@@ -354,6 +423,9 @@ extern "C" fn retro_unload_game() {
 extern "C" fn retro_deinit() {
     with_core(|core| {
         trace("deinit");
-        core.check_storage();
+        core.probe_storage();
+        if core.scenario == "off-thread-deinit" {
+            core.check_off_thread();
+        }
     });
 }

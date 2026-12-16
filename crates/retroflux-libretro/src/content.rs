@@ -2,7 +2,7 @@
 
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,6 +16,7 @@ use crate::{CoreError, SystemInfo};
 // handed directly to a full-path core need not fit in frontend memory.
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
+const MAX_DIRECTORY_BYTES: u32 = 8 * 1024 * 1024;
 
 pub(super) struct Content {
     path: CString,
@@ -41,8 +42,7 @@ impl Content {
             && !info.block_extract
             && !supports(info, "zip");
         if extract {
-            check_size(metadata.len())?;
-            let mut archive = ZipArchive::new(BufReader::new(File::open(&path)?))?;
+            let mut archive = open_archive(File::open(&path)?)?;
             let (index, member) = select_member(&archive, info)?;
             let file = archive.by_index(index)?;
             let size = file.size();
@@ -107,7 +107,79 @@ fn supports(info: &SystemInfo, extension: &str) -> bool {
         .any(|ext| ext.eq_ignore_ascii_case(extension))
 }
 
-fn select_member<R: Read + io::Seek>(
+// zip 9.9 allocates metadata before returning ZipArchive and can retry earlier
+// end records. Require its last candidate to be a conventional single-disk
+// ZIP32 footer, with a real first header and a directory ending exactly there.
+// With these invariants zip won't search for another directory on parse errors.
+fn open_archive(file: File) -> io::Result<ZipArchive<BufReader<File>>> {
+    const FOOTER: usize = 22;
+    let invalid = || io::Error::other("invalid or unsupported ZIP directory");
+    let length = file.metadata()?.len();
+    check_size(length)?;
+    let mut reader = BufReader::new(file);
+    let mut tail = vec![0; (length as usize).min(FOOTER + u16::MAX as usize)];
+    let base = length - tail.len() as u64;
+    reader.seek(SeekFrom::Start(base))?;
+    reader.read_exact(&mut tail)?;
+    let index = tail
+        .windows(4)
+        .rposition(|w| w == b"PK\x05\x06")
+        .ok_or_else(invalid)?;
+    let end = &tail[index..];
+    if end.len() < FOOTER
+        || end.len() != FOOTER + usize::from(le16(end, 20))
+        || end[4..8] != [0; 4]
+        || le16(end, 8) != le16(end, 10)
+    {
+        return Err(invalid());
+    }
+    let count = usize::from(le16(end, 10));
+    if count > MAX_ENTRIES {
+        return Err(io::Error::other("too many ZIP entries"));
+    }
+    let size = le32(end, 12);
+    let start = le32(end, 16);
+    if size > MAX_DIRECTORY_BYTES {
+        return Err(io::Error::other("ZIP directory too large"));
+    }
+    if u64::from(start) + u64::from(size) != base + index as u64 {
+        return Err(invalid());
+    }
+
+    // Count physical headers (including duplicates) without allocating names,
+    // extras or comments. Reject both undercounts and out-of-bounds fields.
+    reader.seek(SeekFrom::Start(u64::from(start)))?;
+    let mut remaining = size;
+    for _ in 0..count {
+        let mut header = [0; 46];
+        remaining = remaining
+            .checked_sub(header.len() as u32)
+            .ok_or_else(invalid)?;
+        reader.read_exact(&mut header)?;
+        if &header[..4] != b"PK\x01\x02" || le16(&header, 34) != 0 {
+            return Err(invalid());
+        }
+        let variable = u32::from(le16(&header, 28))
+            + u32::from(le16(&header, 30))
+            + u32::from(le16(&header, 32));
+        remaining = remaining.checked_sub(variable).ok_or_else(invalid)?;
+        reader.seek_relative(i64::from(variable))?;
+    }
+    if remaining != 0 {
+        return Err(invalid());
+    }
+    Ok(ZipArchive::new(reader)?)
+}
+
+fn le16(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+}
+
+fn le32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+fn select_member<R: Read + Seek>(
     archive: &ZipArchive<R>,
     info: &SystemInfo,
 ) -> io::Result<(usize, PathBuf)> {
@@ -332,8 +404,132 @@ mod tests {
         for index in 0..=MAX_ENTRIES {
             writer.add_directory(index.to_string(), options).unwrap();
         }
-        fs::write(&path, writer.finish().unwrap().into_inner()).unwrap();
+        let mut bytes = writer.finish().unwrap().into_inner();
+        fs::write(&path, &bytes).unwrap();
         fails(&path, "too many");
+
+        // The count must fail before even the first directory entry is parsed.
+        let start = directory_start(&bytes);
+        bytes[start] = 0;
+        fs::write(&path, bytes).unwrap();
+        fails(&path, "too many");
+    }
+
+    // Fixtures without archive comments end in the 22-byte ZIP32 footer.
+    fn directory_start(bytes: &[u8]) -> usize {
+        let footer = &bytes[bytes.len() - 22..];
+        u32::from_le_bytes(footer[16..20].try_into().unwrap()) as usize
+    }
+
+    #[test]
+    fn accepts_entry_limit_long_comment_and_zip64_member() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.0.join("fixture.zip");
+        let mut writer = ZipWriter::new(io::Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default();
+        for index in 1..MAX_ENTRIES {
+            writer.add_directory(index.to_string(), options).unwrap();
+        }
+        writer.set_comment("x".repeat(u16::MAX as usize)).unwrap();
+        writer
+            .start_file("game.rom", options.large_file(true))
+            .unwrap();
+        writer.write_all(b"game").unwrap();
+        fs::write(&path, writer.finish().unwrap().into_inner()).unwrap();
+        assert_eq!(
+            Content::prepare(&path, &core()).unwrap().data.unwrap(),
+            b"game"
+        );
+    }
+
+    #[test]
+    fn rejects_undercounted_directory() {
+        let dir = TempDir::new().unwrap();
+        let path = archive(&dir, &["game.rom", "notes.txt"]);
+        let mut bytes = fs::read(&path).unwrap();
+        let end = bytes.len() - 22;
+        // Both counts agree but omit the last directory entry.
+        bytes[end + 8..end + 12].copy_from_slice(&[1, 0, 1, 0]);
+        fs::write(&path, bytes).unwrap();
+        fails(&path, "ZIP directory");
+    }
+
+    #[test]
+    fn rejects_inconsistent_or_truncated_zip_metadata() {
+        let dir = TempDir::new().unwrap();
+        let path = archive(&dir, &["game.rom"]);
+        let bytes = fs::read(&path).unwrap();
+        let end = bytes.len() - 22;
+        let start = directory_start(&bytes);
+        for offset in [
+            end + 4,    // nonzero disk
+            end + 8,    // mismatched entry counts
+            end + 16,   // shifted directory
+            end + 20,   // missing archive comment
+            start + 28, // name extends past directory
+        ] {
+            let mut malformed = bytes.clone();
+            malformed[offset] += 1;
+            fs::write(&path, malformed).unwrap();
+            fails(&path, "ZIP directory");
+        }
+        fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+        fails(&path, "ZIP directory");
+    }
+
+    #[test]
+    fn does_not_fall_back_to_earlier_footer() {
+        let dir = TempDir::new().unwrap();
+        let path = archive(&dir, &["game.rom"]);
+        let mut bytes = fs::read(&path).unwrap();
+        let mut footer = bytes[bytes.len() - 22..].to_vec();
+        // A second, abutting directory with a missing first header. zip would
+        // skip this footer and open the earlier archive instead.
+        footer[16..20].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        let size = u32::from_le_bytes(footer[12..16].try_into().unwrap());
+        bytes.resize(bytes.len() + size as usize, 0);
+        bytes.extend_from_slice(&footer);
+        fs::write(&path, bytes).unwrap();
+        fails(&path, "ZIP directory");
+    }
+
+    #[test]
+    fn rejects_oversized_directory_and_member_before_decoding() {
+        let dir = TempDir::new().unwrap();
+        let path = archive(&dir, &["game.rom"]);
+        let mut bytes = fs::read(&path).unwrap();
+        let start = directory_start(&bytes);
+        bytes[start + 24..start + 28].copy_from_slice(&((MAX_BYTES + 1) as u32).to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        fails(&path, "bytes");
+
+        let mut footer = bytes.split_off(bytes.len() - 22);
+        let size = MAX_DIRECTORY_BYTES + 1;
+        footer[12..16].copy_from_slice(&size.to_le_bytes());
+        bytes.resize(start + size as usize, 0);
+        bytes.extend_from_slice(&footer);
+        fs::write(&path, bytes).unwrap();
+        fails(&path, "ZIP directory too large");
+    }
+
+    #[test]
+    fn rejects_bad_member_crc_in_memory_and_on_disk() {
+        let dir = TempDir::new().unwrap();
+        let path = archive(&dir, &["game.rom"]);
+        let mut bytes = fs::read(&path).unwrap();
+        let start = directory_start(&bytes);
+        bytes[start + 16] ^= 1;
+        fs::write(&path, bytes).unwrap();
+        for need_fullpath in [false, true] {
+            let info = SystemInfo {
+                need_fullpath,
+                ..core()
+            };
+            let Err(CoreError::Content(message)) = Content::prepare(&path, &info) else {
+                panic!("expected CRC failure");
+            };
+            assert!(message.contains("checksum"), "{message}");
+        }
     }
 
     #[test]

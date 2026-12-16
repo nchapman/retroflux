@@ -18,6 +18,7 @@ retroflux-window.workspace = true
 retroflux-pulse = { path = "../../cores/pulse" }
 retroflux-sdk.workspace = true
 retroflux-test-host.workspace = true
+zip.workspace = true
 
 # Only the explicit --core trust decision may invoke the unsafe loader.
 [lints.rust]

@@ -97,8 +97,17 @@ The debug library is `target/debug/libretroflux_pulse_libretro.dylib` on macOS,
 The frontend must make stateful calls synchronously on one thread, without
 reentry, and keep callbacks valid through `retro_deinit`. The exporter polls
 once per frame, forwards joypad controls, and prefers interleaved stereo batches
-with a single-sample fallback. Shutdown, a core error, an unwinding panic or a
-callback contract violation stops stepping and requests frontend shutdown.
+with a single-sample fallback when no batch callback is installed.
+
+- Present a complete frame on every step, even if the pixels are unchanged.
+  The exporter does not negotiate duplicate frames or replay missing video.
+- A frontend may consume fewer stereo frames than submitted. The exporter
+  forwards the count without buffering or retrying. `frame.write_audio` reports
+  a short write as an error; propagating it with `?` ends the session, even
+  when the frontend was only temporarily unable to accept audio.
+
+Shutdown, a core error, an unwinding core panic or a detected callback
+contract violation stops stepping and requests frontend shutdown.
 Unload and deinitialize before starting a fresh session. Only run trusted
 native code: panic containment cannot protect against invalid C pointers,
 foreign exceptions or aborts. Save states, memory access, cheats, special

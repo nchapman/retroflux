@@ -8,11 +8,11 @@ use std::process::Command;
 
 use retroflux_audio::AudioRecorder;
 use retroflux_core::{
-    AudioSink, AvInfo, Control, Device, Geometry, Host, PixelFormat, Session, Step, StereoSample,
-    VideoFrame, VideoSink,
+    AudioSink, AvInfo, AvSink, Control, Device, Geometry, Host, InputSource, PixelFormat, Session,
+    Step, StereoSample, VideoFrame, VideoSink,
 };
 use retroflux_input::ScriptedInput;
-use retroflux_libretro::{Directories, LibretroCore};
+use retroflux_libretro::{CoreError, Directories, LibretroCore};
 use retroflux_runtime::AvHistory;
 use retroflux_video::FrameRecorder;
 
@@ -44,13 +44,36 @@ fn c_smoke(library: &Path, dir: &Path) {
         fs::copy(library, dir.join(library.file_name().unwrap())).unwrap();
     }
     assert!(
-        Command::new(binary)
+        Command::new(&binary)
             .env("RETROFLUX_SCENARIO", "memory")
             .env_remove("RETROFLUX_TRACE")
             .status()
             .unwrap()
             .success()
     );
+    let trace = dir.join("limited.trace");
+    let result = Command::new(binary)
+        .arg("limited")
+        .env("RETROFLUX_SCENARIO", "observe-memory")
+        .env("RETROFLUX_TRACE", &trace)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let trace = fs::read_to_string(trace).unwrap();
+    for event in [
+        "directory role=system accepted=true value=null",
+        "directory role=save accepted=true value=0",
+        "option key=diagnostic_mode accepted=false value=none",
+        "controller port=0 device=1",
+        "restore size=4 accepted=true frame=1",
+        "input port=1 device=5 index=1 id=0 value=-123",
+        "audio submitted=2 consumed=1",
+        "pixel requested=rgb565 accepted=false",
+        "video format=0rgb1555 width=2 height=2 pitch=6 duplicate=false",
+    ] {
+        assert!(trace.lines().any(|line| line == event), "{event}: {trace}");
+    }
+    assert!(!trace.contains("role=save accepted=true value=1"));
 }
 
 #[test]
@@ -87,6 +110,11 @@ fn diagnostic() {
 
     const STEP: &str = "metadata init load av run unload deinit";
     for (scenario, expected) in [
+        ("off-thread-setter", ""),
+        ("off-thread-init", "metadata init deinit"),
+        ("off-thread-load", "metadata init load unload deinit"),
+        ("off-thread-unload", "metadata init load av unload deinit"),
+        ("off-thread-deinit", "metadata init load av unload deinit"),
         ("shutdown-setter", ""),
         ("requires-content", "metadata init deinit"),
         ("shutdown-init", "metadata init deinit"),
@@ -104,6 +132,9 @@ fn diagnostic() {
         ("off-thread", STEP),
         ("panic-video", STEP),
         ("panic-audio", STEP),
+        ("panic-input", STEP),
+        ("panic-av", STEP),
+        ("reject-geometry", STEP),
         (
             "play",
             "metadata init load av run reset av run run run unload deinit",
@@ -179,6 +210,21 @@ impl Capture {
 struct PanicSink {
     called: bool,
 }
+impl AvSink for PanicSink {
+    fn configure(&mut self, _: AvInfo) -> bool {
+        self.called = true;
+        panic!("intentional AV panic")
+    }
+}
+impl InputSource for PanicSink {
+    fn poll(&mut self) {
+        self.called = true;
+        panic!("intentional input panic")
+    }
+    fn state(&self, _: u32, _: Control) -> i16 {
+        unreachable!("no further host calls after a failed poll")
+    }
+}
 impl AudioSink for PanicSink {
     fn write_samples(&mut self, _: &[StereoSample]) -> usize {
         self.called = true;
@@ -224,6 +270,13 @@ fn run_child(scenario: &str, library: &Path, dir: &Path) {
     let start = core.start(&mut capture.host(), content, directories);
     if matches!(
         scenario,
+        "off-thread-setter" | "off-thread-init" | "off-thread-load"
+    ) {
+        assert!(matches!(start, Err(CoreError::Callback(reason)) if reason.contains("off-thread")));
+        return;
+    }
+    if matches!(
+        scenario,
         "shutdown-setter"
             | "shutdown-init"
             | "requires-content"
@@ -238,6 +291,17 @@ fn run_child(scenario: &str, library: &Path, dir: &Path) {
     assert_eq!(capture.av.changes(), &[INITIAL]);
     match scenario {
         "drop" => return,
+        "off-thread-unload" | "off-thread-deinit" => {
+            assert!(
+                matches!(session.close(&mut capture.host()), Err(CoreError::Callback(reason)) if reason.contains("off-thread"))
+            );
+            return;
+        }
+        "reject-geometry" => {
+            assert_eq!(session.step(&mut capture.host()).unwrap(), Step::Continue);
+            assert_eq!(capture.av.changes(), &[INITIAL]);
+            capture.check_pixels(PixelFormat::Xrgb1555);
+        }
         "bad-unload" => {
             assert!(session.close(&mut capture.host()).is_err());
             return;
@@ -333,12 +397,22 @@ fn run_child(scenario: &str, library: &Path, dir: &Path) {
             match scenario {
                 "panic-video" => host.video = &mut sink,
                 "panic-audio" => host.audio = &mut sink,
+                "panic-input" => host.input = &mut sink,
+                "panic-av" => host.av = &mut sink,
                 "short-pitch" | "zero-pitch" | "off-thread" => (),
                 _ => panic!("unknown scenario: {scenario}"),
             }
-            assert!(session.step(&mut host).is_err());
+            let Err(CoreError::Callback(reason)) = session.step(&mut host) else {
+                panic!("expected callback failure");
+            };
             assert_eq!(sink.called, scenario.starts_with("panic-"));
-            assert!(session.step(&mut capture.host()).is_err());
+            if sink.called {
+                assert!(reason.contains("panicked"), "{reason}");
+            }
+            assert!(matches!(
+                session.step(&mut capture.host()),
+                Err(CoreError::Ended)
+            ));
             assert_eq!(capture.video.presentations(), 0);
         }
     }

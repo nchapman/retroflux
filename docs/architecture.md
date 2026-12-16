@@ -69,6 +69,8 @@ are persisted. Directory and option strings remain valid through deinit.
 Software frames default to 0RGB1555; RGB565 and XRGB8888 are negotiated.
 Duplicate frames require explicit negotiation and a host with repeat support.
 Geometry and timing changes are applied synchronously to the current host.
+`SET_GEOMETRY` cannot increase the existing maximum dimensions. Retroflux
+returns false for invalid or rejected changes and retains the old settings.
 
 ## Content
 
@@ -77,11 +79,20 @@ owned bytes or a path according to `need_fullpath`. A ZIP is passed unchanged if
 the core advertises ZIP support or sets `block_extract`. Otherwise exactly one
 file must match a listed extension, ignoring case. Memory cores get the decoded
 bytes and a descriptive path. Path-only cores get a temporary file removed
-after teardown. Unsafe paths, symlinks and ambiguous matches are rejected.
+after teardown. The temporary name preserves the extension, not the basename.
+This is single-file loading: no companion files, disc sets or persistent files
+beside the extracted content. Unsafe paths, symlinks and ambiguous matches are
+rejected. Omitting content requires `SET_SUPPORT_NO_GAME`.
+
 Files read into memory, archives opened for extraction and decoded members
-are limited to 256 MiB each; archives may have up to 4,096 entries. Direct
-path-only files are not subject to the memory limit. Omitting content requires
-`SET_SUPPORT_NO_GAME`.
+are limited to 256 MiB each. Direct path-only files are not subject to the
+memory limit. Use trusted local files that remain unchanged during loading.
+Before the ZIP library builds its index, Retroflux checks the directory layout,
+counts physical entries (up to 4,096), and limits the encoded central directory
+to 8 MiB. These are input limits, not a process memory quota. Extraction requires
+a single-disk ZIP32 directory ending at its footer. Ordinary archive comments
+and ZIP64 member sizes within the limits work; ZIP64 directory footers, trailing
+garbage and ambiguous end signatures in comments are unsupported.
 
 ## One headless run
 

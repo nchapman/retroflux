@@ -272,6 +272,7 @@ dependencies = [
  "retroflux-test-host",
  "retroflux-video",
  "retroflux-window",
+ "zip",
 ]
 
 [[package]]

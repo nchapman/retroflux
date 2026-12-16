@@ -72,20 +72,6 @@ extern "C" fn retro_api_version() -> u32 {
     1
 }
 #[unsafe(no_mangle)]
-extern "C" fn retro_set_controller_port_device(_: u32, _: u32) {}
-#[unsafe(no_mangle)]
-extern "C" fn retro_serialize_size() -> usize {
-    0
-}
-#[unsafe(no_mangle)]
-extern "C" fn retro_serialize(_: *mut c_void, _: usize) -> bool {
-    false
-}
-#[unsafe(no_mangle)]
-extern "C" fn retro_unserialize(_: *const c_void, _: usize) -> bool {
-    false
-}
-#[unsafe(no_mangle)]
 extern "C" fn retro_cheat_reset() {}
 #[unsafe(no_mangle)]
 extern "C" fn retro_cheat_set(_: u32, _: bool, _: *const c_char) {}
