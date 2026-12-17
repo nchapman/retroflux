@@ -155,6 +155,9 @@ impl LibretroSession {
         self.configure(host)
     }
 
+    // Outside step(), signal a clean stop with CoreError::Shutdown while
+    // keeping final reads available. Check failed state transfers first:
+    // a rejected restore may have left the machine partially modified.
     fn check_shutdown(&mut self) -> Result<(), CoreError> {
         if self.env.shutdown {
             self.state = State::Shutdown;

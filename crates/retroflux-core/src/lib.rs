@@ -66,7 +66,7 @@ pub trait Session {
 
 /// Optional battery-backed memory. A zero size means no region is exposed.
 /// Transfers are exact, synchronous copies, never borrowed core memory.
-/// A final read is permitted after a successful shutdown step, before unload.
+/// A final read is permitted after clean shutdown, before unload.
 pub trait SaveRam: Session {
     fn save_ram_size(&mut self, host: &mut Host<'_>) -> Result<usize, Self::Error>;
     fn read_save_ram(&mut self, host: &mut Host<'_>, bytes: &mut [u8]) -> Result<(), Self::Error>;
@@ -88,7 +88,7 @@ pub const MAX_STATE_BYTES: usize = 64 * 1024 * 1024;
 /// at most [`MAX_STATE_BYTES`] long and may be incomplete for exact replay.
 /// The caller must match the core, version, content and platform before restore.
 pub trait SaveState: Session {
-    /// A final capture is permitted after a clean shutdown step, before unload.
+    /// A final capture is permitted after clean shutdown, before unload.
     fn capture_state(&mut self, host: &mut Host<'_>) -> Result<Vec<u8>, Self::Error>;
 
     /// Restore into an active session and refresh AV settings. Failure is terminal.

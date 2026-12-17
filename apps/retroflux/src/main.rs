@@ -219,8 +219,8 @@ impl AudioSink for AudioCount {
     }
 }
 
-// Both frontends restore before stepping and validate movie limits before
-// starting a window or device. Movie sessions have isolated persistence.
+// Headless and windowed playback restore and validate movie limits before
+// the first step or device startup. Movie sessions have isolated persistence.
 fn prepare_playback(
     session: &mut retroflux_libretro::LibretroSession,
     host: &mut Host<'_>,

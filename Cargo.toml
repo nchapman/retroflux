@@ -40,6 +40,7 @@ retroflux-core = { path = "crates/retroflux-core" }
 retroflux-libretro-sys = { path = "crates/retroflux-libretro-sys" }
 retroflux-libretro = { path = "crates/retroflux-libretro" }
 retroflux-runtime = { path = "crates/retroflux-runtime" }
+# Lab and test hosts only need software frames. The desktop opts into GPU presentation.
 retroflux-video = { path = "crates/retroflux-video", default-features = false }
 retroflux-audio = { path = "crates/retroflux-audio" }
 retroflux-input = { path = "crates/retroflux-input" }

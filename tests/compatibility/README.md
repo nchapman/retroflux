@@ -46,10 +46,11 @@ the comparison report are for review, not a raw trace equality test.
   and shutdown. These are callback observations, not a display or speaker test.
 - Only the reference `observe-memory` enables auto-save. Require at least one
   four-byte size query and a successful serialization of frame 3 before unload.
-  Retroflux does not yet persist states. Restore is checked by the C host,
-  not by the paired CLI runs.
+  These paired CLI runs don't request a Retroflux state slot. The C host
+  checks restore; [separate tests](../../apps/retroflux/tests/states.rs)
+  cover Retroflux's on-disk slots.
 
-## Reviewed run
+## Historical run (before Retroflux logging)
 
 This capture predates Retroflux logging support. All six pairs passed on
 macOS 27.0.1 (26A434), ARM64, Rust 1.99.0 debug,

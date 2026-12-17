@@ -100,7 +100,8 @@ impl<C> PlaybackLoop<C> {
 impl PlaybackLoop {
     /// Run immediately, then at absolute deadlines supplied by the caller (e.g.
     /// [`PlaybackClock::next_deadline`](crate::PlaybackClock::next_deadline)).
-    /// Return `Ok(None)` after the last step. Never wait on a display here.
+    /// The `step` callback returns `Ok(None)` to end the loop successfully.
+    /// Never wait on a display in the callback.
     pub fn run<E>(
         self,
         mut step: impl FnMut(Instant) -> Result<Option<Instant>, E>,

@@ -71,7 +71,16 @@ provides a repeatable starting point for input, battery and clock checks.
 The port owns the gameplay plans, player presets and private corpus. In
 `retroflux-gb`, see `suites/gameplay/README.md` and use `mise run suite:fast`
 for iteration or `mise run suite:full` for the [full comparison](suites.md#run-on-a-port).
-Neither needs a player or decision server.
+Neither needs a player or decision server. If your checkout still defaults to
+the old combined CLI, point **only the suite command** at the lab binary:
+
+```sh
+# From retroflux-gb, after building the sibling Retroflux workspace
+RETROFLUX_CLI=../retroflux/target/debug/retroflux-lab mise run suite:fast
+```
+
+Keep `retroflux` for `run` and `info`; scripts that mix playback and comparison
+need separate executable paths.
 
 1. [Compare the exported port with the pinned libretro build](diff.md#establish-port-parity)
    on the same content and [recorded inputs](movies.md). Record option values

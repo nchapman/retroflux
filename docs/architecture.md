@@ -1,35 +1,144 @@
 # Architecture
 
-Each application is a separate composition root. The runtime, libretro adapter
-and platform services share only `retroflux-core`. Its contracts contain no
-native handles, C pointers, graphics types or external dependencies.
+Retroflux has two independent applications. [Playback](../apps/retroflux/src/main.rs)
+composes a loaded core with runtime and device services. [Lab](../apps/retroflux-lab/src/main.rs)
+compares runs and analyzes traces. Neither application launches the other.
+The native SDK is a library path into the same session contract, not a second
+plugin ABI. See the [roadmap](../PLAN.md) for planned work.
 
-| Workspace path | Responsibility |
+## Workspace boundaries
+
+The [Cargo workspace](../Cargo.toml) uses Rust 2024, shared dependencies and
+lint policy, and a checked-in lockfile. The table lists the shared libraries;
+applications, SDK cores, fixtures and tools are described below.
+
+| Library | Responsibility |
 | --- | --- |
-| [core](../crates/retroflux-core/src/lib.rs) | Session, host, software frames, stereo samples, control queries and AV changes |
-| [runtime](../crates/retroflux-runtime/src/lib.rs) | Bounded stepping, AV history, monotonic clock and interruptible pacing |
-| [video](../crates/retroflux-video/src/lib.rs) | Capture, software conversion, latest-frame exchange and optional GPU presentation |
-| [audio](../crates/retroflux-audio/src/lib.rs) | Stereo capture, streaming resampling, bounded queue and device output |
-| [input](../crates/retroflux-input/src/lib.rs) | Physical gamepads, per-player bindings, polled snapshots and replay |
-| [window](../crates/retroflux-window/src/lib.rs) | Native desktop window, redraw notifications and window controls |
-| [libretro](../crates/retroflux-libretro/src/lib.rs) | Dynamic loading, environment, callback routing and session lifecycle |
-| [libretro-sys](../crates/retroflux-libretro-sys/src/lib.rs) | Pinned public header and generated ABI declarations |
-| [SDK](../crates/retroflux-sdk/src/lib.rs) | Safe core authoring API and native session adapter |
-| [Pulse](../cores/pulse/src/lib.rs) | Deterministic test machine depending only on the SDK |
-| [test host](../crates/retroflux-test-host/src/lib.rs) | Composition root for bounded SDK tests and examples |
-| [libretro-export](../crates/retroflux-libretro-export/src/lib.rs) | Exports SDK cores through the C ABI without the loader |
-| [movie](../crates/retroflux-movie/src/lib.rs) | Shared `.rfm` format, controller `Frame`, recording and replay |
-| [trace](../crates/retroflux-trace/src/lib.rs) | SM83 instruction and CPU bus traces, including movie-driven captures |
-| [retroflux](../apps/retroflux) | Frontend: `run`, `info`, `audio-devices` and headless or windowed playback |
-| [retroflux-lab](../apps/retroflux-lab) | Development tools: `diff`, `suite`, `playtest`, `trace`, `diff-trace` and `inspect-trace` |
+| [retroflux-core](../crates/retroflux-core/src/lib.rs) | Dependency-free session, host, AV, control and optional persistence contracts |
+| [retroflux-runtime](../crates/retroflux-runtime/src/lib.rs) | Bounded stepping, AV history, pacing, drift control, save files, slots and option storage |
+| [retroflux-libretro-sys](../crates/retroflux-libretro-sys/src/lib.rs) | Pinned public header and checked-in ABI declarations |
+| [retroflux-libretro](../crates/retroflux-libretro/src/lib.rs) | Dynamic loading, content preparation, environment, callback routing and `LibretroSession` |
+| [retroflux-sdk](../crates/retroflux-sdk/src/lib.rs) | Safe `Emulator` API and `NativeSession` |
+| [retroflux-libretro-export](../crates/retroflux-libretro-export/src/lib.rs) | SDK-to-C bridge and `export_core!` macro, independent of the loader |
+| [retroflux-test-host](../crates/retroflux-test-host/src/lib.rs) | Bounded native SDK harness with scripted input and capture |
+| [retroflux-video](../crates/retroflux-video/src/lib.rs) | Capture, software conversion, latest-frame exchange and optional GPU presentation |
+| [retroflux-audio](../crates/retroflux-audio/src/lib.rs) | Stereo capture, streaming resampling, bounded queue and device output |
+| [retroflux-input](../crates/retroflux-input/src/lib.rs) | Physical gamepads, bindings, polled snapshots and scripted input |
+| [retroflux-window](../crates/retroflux-window/src/lib.rs) | `winit` event loop, native window, redraw notifications and controls; no core dependency |
+| [retroflux-movie](../crates/retroflux-movie/src/lib.rs) | Shared [`.rfm` format](movies.md), controller `Frame`, recording and replay |
+| [retroflux-trace](../crates/retroflux-trace/src/lib.rs) | [SM83 instruction and CPU bus traces](traces.md), including Game Boy input mapping via `retroflux-movie` |
 
-Both applications use the [same movie format](movies.md). Neither launches
-or forwards commands to the other. The lab starts its own hidden workers for
-isolated core runs, including [benchmarks and profiling](suites.md#benchmark-a-frozen-route).
+`retroflux_core::Session` describes an **already initialized** machine. Its
+only operation is `step(&mut Host)`. Loading, reset and teardown are adapter
+operations. `SaveRam`, `Rtc` and `SaveState` are separate capabilities. A
+`Host` borrows four services for a synchronous call: video, audio, input and
+AV configuration. They don't expose C pointers, native handles or GPU types.
+The runtime can drive either session without knowing the adapter or devices.
 
-The SDK and libretro adapter both implement the runtime's session contract.
-The [SDK guide](../CORE_SDK.md) explains the native path and the thin
-[Pulse export wrapper](../cores/pulse-libretro).
+## Applications and workers
+
+- **`retroflux`** owns `info`, `audio-devices` and `run`, including headless
+  and windowed playback, profiles, persistence and movie recording/replay.
+  It loads the requested core in its own process. The [windowed worker](#windowed-playback)
+  is a thread, not a child process. Native Pulse and the SDK are test
+  dependencies, not built-in playback choices.
+- **`retroflux-lab`** owns [diff](diff.md), [suite](suites.md),
+  [playtest](playtest.md), `trace`, `diff-trace` and `inspect-trace`. It
+  uses the movie and trace libraries without the desktop runtime, window,
+  gamepad or audio stack. On Unix it also uses the loader, core contracts
+  and software video directly.
+
+For core comparisons, Lab starts **its own executable** as a hidden
+[`diff-worker`](../apps/retroflux-lab/src/diff/peer.rs) per core, even when
+both sides use the same library. Suite comparisons and playtest use this path
+as well. Playtest keeps preview checkpoints out of the live run and verifies
+recordings independently from power-on. [Benchmark and profiling trials](suites.md#benchmark-a-frozen-route)
+use a separate [`bench-worker`](../apps/retroflux-lab/src/diff/suite/bench/worker.rs)
+so timing can be measured inside the worker. Both protocols use Unix socket
+pairs. This isolates native globals and loader lifetimes, **not** permissions.
+
+`trace` instead runs a trusted external adapter executable. `diff-trace` and
+`inspect-trace` read files offline. Neither normal playback nor an exported
+core needs an instruction tracing hook.
+
+## Native Rust cores
+
+[Pulse](../cores/pulse/src/lib.rs) depends only on the SDK in production.
+The same `Emulator` implementation takes two paths:
+
+- **Native:** `NativeSession<E>` adapts the machine to `Session`. The
+  [test host](../crates/retroflux-test-host/src/lib.rs), a dev-dependency of
+  Pulse, wires it to the runtime and headless video, audio and input services.
+  `mise run demo` takes this path without loading a library.
+- **Export:** the [Pulse wrapper](../cores/pulse-libretro/src/lib.rs) is a
+  dedicated `cdylib`. One `export_core!(retroflux_pulse::Pulse, Rgb565)`
+  invocation supplies all 25 C symbols. The exporter uses the SDK, core
+  contracts and raw ABI, not the loader or runtime. Any compatible frontend
+  can load the result, including Retroflux through `retroflux-libretro`.
+
+The [SDK](../CORE_SDK.md) accepts bytes or explicitly supported no-content
+loads. It polls once per frame and lends the machine a `FrameContext` for
+input, software video, stereo audio and AV changes. Native and exported cores
+can opt into options, battery RAM, RTC, snapshots and system/video RAM views.
+Storage sizes are fixed for a load. The exporter exposes stable battery and
+RTC buffers until unload, but refreshes copies of the observation views on
+data queries. Those views are not saves. The host chooses persistence policy.
+
+## Feature selection and platforms
+
+- The [video crate](../crates/retroflux-video/Cargo.toml) defaults to `gpu`
+  (`wgpu` and `pollster`). The workspace dependency disables defaults;
+  [playback](../apps/retroflux/Cargo.toml) explicitly enables `gpu`.
+  [Lab](../apps/retroflux-lab/Cargo.toml) and the test host need only software
+  video. Build them separately to omit GPU dependencies: Cargo can unify
+  features across packages in a workspace build. `--headless` selects a run
+  mode, not a different frontend build. Headless tests don't open devices,
+  but audio and input still compile `cpal` and `gilrs` where linked. The
+  audio `simulation` feature is enabled for frontend tests.
+- The [Pulse wrapper's `oracle` feature](../cores/pulse-libretro/Cargo.toml)
+  forwards to the exporter to record ABI events for paired frontend tests.
+  It is off by default and unrelated to instruction tracing.
+- **Tested scope:** the [pinned real-core and RetroArch results](compatibility.md)
+  are for macOS ARM64. Linux and Windows are portability targets for the
+  shared layers, not equivalent verification claims. Libraries must match
+  the host ABI (`.dylib`, `.so` or `.dll`). See [build prerequisites](../README.md#quick-start).
+- **Unix only:** `diff`, `suite` (including benchmarks), `playtest` and both
+  hidden workers are compiled under `cfg(unix)`. The three trace commands
+  aren't Unix-gated; actual capture also needs an adapter for the host.
+  The documented [Gambatte adapter build](traces.md#capture-a-reference) is
+  for macOS. The pinned core fetches and RetroArch capture target macOS ARM64.
+
+## Fixtures and tools
+
+[Development tasks](../mise.toml) separate offline checks from optional
+hardware, third-party and provenance work:
+
+- `mise run check` runs offline documentation checks, formatting, Clippy
+  with warnings denied, locked
+  workspace build and tests, and the exporter test with `oracle` enabled.
+  No RetroArch, commercial content or live devices are required. `pulse:check`
+  compares native and loaded Pulse AV settings, pixels and ordered samples
+  under the same input, including reset. Equality checks the bridge, not
+  the correctness of a shared machine implementation.
+- The [diagnostic `cdylib`](../tests/test-core) uses handwritten ABI declarations,
+  **not** the SDK, exporter or generated bindings. A [C11 host](../tests/test-core/smoke.c)
+  checks it against the pinned header. [Local scenarios](compatibility.md#phase-2-local-checks)
+  cover registration, failure, callback safety and teardown in fresh processes.
+- [Binding tools](../tools/bindings.sh) regenerate declarations and check drift
+  and C layout (`bindings:generate`, `bindings:check`). Follow the [provenance log](clean-room.md);
+  routine builds need no bindgen or libclang. The loader still builds a C11 log shim.
+- [Oracle tools](../tools/oracle) run each fixture binary unchanged under both
+  Retroflux and pinned RetroArch (`oracle:capture`, `oracle:compare`). The
+  [versioned scenarios](../tests/compatibility/README.md) check each frontend
+  against required observations and ordering, allowing reviewed differences
+  such as absolute directory prefixes. An unmet assertion fails even if both
+  sides agree. Raw trace equality isn't the gate. Review unexplained differences
+  before updating baselines; test actual pixels and samples separately.
+- [Core fetches](../tools/fetch-core.sh) support opt-in `gambatte:check` and
+  `compatibility` probes. [Gambatte trace tools](../tools/gambatte-trace)
+  build a separate local adapter from pinned sibling source (`gambatte:trace`).
+  `video:check` and `audio:check` need real devices; `video:bench` and
+  `audio:bench` exercise software paths without them.
 
 ## Core inspection
 
@@ -46,8 +155,9 @@ static output slot per query and immediately copies the result. Only the owner
 thread can query it. The core must fill it synchronously without retaining the
 pointer, reentering inspection or unwinding across the C boundary.
 
-The handle stays on its opening thread. Once the OS loads a core, the loader
-retains the mapping until process exit, even if validation fails or the handle
+The handle stays on its opening thread. A process-wide slot rejects a second
+open. An OS load failure releases the slot. Once the OS loads a core, the
+loader retains the mapping until process exit, even if validation fails or the handle
 is dropped. Use a fresh process for the next core: native hooks may outlive
 the handle. Owned metadata can outlive the handle without borrowing core memory.
 Keep in-process loader tests in separate integration test binaries, as in the
@@ -56,8 +166,10 @@ Keep in-process loader tests in separate integration test binaries, as in the
 ## Playback
 
 [`LibretroCore::start`](../crates/retroflux-libretro/src/loader/session.rs)
-registers callbacks before querying metadata or initializing the core. It loads
-content, obtains the initial AV settings and configures the host. Only a
+installs routing before `retro_set_environment`, which can itself issue
+requests. Playback registers callbacks before querying metadata or initializing
+the core. It loads content, obtains the initial AV settings and configures
+the host. Only a
 successful load is paired with unload; every completed init is paired with
 deinit, including on failure. Explicit `close` routes callbacks to the host
 and reports teardown errors. Drop still services environment requests and
@@ -145,16 +257,18 @@ garbage and ambiguous end signatures in comments are unsupported.
 
 ## One headless run
 
-The application borrows four independent services into a `Host` and passes it
-and an initialized `Session` to `run_steps`. The session can poll input, query a
-port and control, change the AV configuration and submit video and audio.
-Execution returns on budget exhaustion, shutdown or the first error. Do not
-resume after shutdown or failure. This runner has no wall clock or pacing.
+The [frontend](../apps/retroflux/src/main.rs) steps `LibretroSession` directly.
+It counts video submissions and stereo frames, keeps AV history and supplies
+neutral scripted input or a movie frame for each step. Movie runs use isolated
+persistence. The [SDK test host](../crates/retroflux-test-host/src/lib.rs) uses
+`run_steps` with recorders instead of counters. Both paths run without pacing
+and stop at the budget, shutdown or first error. Never resume stepping after
+shutdown or failure.
 
 Frame data is borrowed only for the call. The recorder owns a copy, including
-row spacing. The libretro bridge copies only initialized pixel bytes, zeroing
-gaps between rows. Audio counts are stereo frames. The AV history accepts complete,
-valid configurations in order; a rejected configuration leaves history intact.
+row spacing (pitch is in bytes). The libretro bridge copies only initialized
+pixel bytes, zeroing gaps between rows. Audio counts are stereo frames. AV
+history accepts complete, valid configurations in order; rejection leaves it intact.
 Audio and AV history grow with the run and are intended for bounded tests,
 not real-time playback.
 
@@ -178,7 +292,8 @@ The CLI prints each path. A sibling `.srm.lock` or `.rtc.lock` file stays on dis
 is held only during the run. Use a trusted local directory and don't move or
 edit saves or lock files during play.
 
-Both CLI modes restore before stepping, capture before unloading and commit
+In ordinary playback, both frontend modes restore before stepping, capture
+before unloading and commit
 the final copies only after successful emulation and teardown. Once the worker completes a step,
 a presentation error alone does not discard its progress. The CLI still reports
 the display error and any save errors. Unchanged saves aren't rewritten.
@@ -359,10 +474,11 @@ queued audio on pause, counts but discards single-step audio and starts a
 new pacing deadline on resume. [Desktop bindings](../apps/retroflux/src/controls.rs) translate the
 [CLI names](cli.md#controls) before any core is loaded. Windowed playback
 sends complete keyboard/focus snapshots to the worker so a skipped update
-cannot leave a key held. The worker samples `gilrs` before each emulation
-step, never from inside an ABI callback.
-Gamepad setup failure leaves keyboard control available. Headless playback
-uses `ScriptedInput` and does not initialize the device backend.
+cannot leave a key held. For live play the worker samples `gilrs` before each emulation step, never
+from inside an ABI callback. Gamepad setup failure leaves keyboard control
+available. Headless playback and movie replay skip gamepad initialization.
+[Movie replay](movies.md) supplies one controller frame per emulation step
+rather than consuming a new input for every poll.
 
 [LiveInput](../crates/retroflux-input/src/live.rs) combines keyboard and pad
 buttons per player. Focus loss clears held keys and pad samples; after refocus,
@@ -381,4 +497,6 @@ This is joypad emulation, not raw keyboard, mouse or text input to a core.
 - Connect window events and display surfaces at the application boundary.
 - The workspace forbids unsafe code by default. Exceptions are limited to
   trusted loading, FFI adapters and symbols, and ABI tests and fixtures.
-  See the [callback safety plan](../PLAN.md#callback-safety).
+  Never hold an exclusive reference across a foreign call that could reenter
+  the same state. Validate sizes, scope borrowed buffers to the call and
+  contain unwinding panics before crossing C. See [callback safety](../PLAN.md#callback-safety).

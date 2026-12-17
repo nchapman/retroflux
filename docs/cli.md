@@ -45,7 +45,9 @@ Notifications appear over the picture, not in the core's video.
 
 Fast-forward runs silently, still counting all core steps and samples. The
 core can request a speed limit or take control of fast-forward. Losing focus
-releases L without changing the Space toggle. Pause suspends acceleration.
+releases L without changing the Space toggle. Pause suspends acceleration. While
+paused, Space leaves the toggle unchanged, but L still tracks presses and
+releases. Hold L as you resume to fast-forward.
 F9 cannot open a device disabled with `--mute`. Recording and replay disable
 reset, slot commands and speed changes to preserve the movie timeline.
 
@@ -98,12 +100,14 @@ capture, compare and search Game Boy CPU traces.
 
 ## Saves and states
 
-Outside [movie sessions](movies.md), Retroflux prints the paths for
-battery-backed RAM (`.srm`) and real-time clock data (`.rtc`) when exposed
-by the core, loads them before the first step and saves on clean exit. This
-includes headless runs. Use `--no-save-ram` for a fresh run that won't touch frontend
-saves. The file follows the core name and game bytes, even if you rename
-the game. [Save RAM](architecture.md#save-ram) is not a save state;
+For runs with content, including headless runs, Retroflux prints the paths for
+battery-backed RAM (`.srm`) and real-time clock data (`.rtc`) exposed by the
+core and loads them before the first step. It saves on clean exit only if at
+least one step ran. [Movie sessions](movies.md), `--frames 0` and
+`--no-save-ram` skip both loading and saving battery data.
+
+Save files follow the core name and game bytes, even if you rename the game.
+[Save RAM](architecture.md#save-ram) is not a save state;
 force-quitting loses changes since the last successful save. In a window,
 use [`--autosave-interval 60`](autosaves.md) to checkpoint RAM and RTC
 every minute during play.

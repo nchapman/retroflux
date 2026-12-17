@@ -69,7 +69,7 @@ layout and the current picture. Pause emulated time while it decides. Accept
 a short sequence of button combinations and durations, then return the new
 picture. A few evenly spaced frames can convey motion better than one image.
 
-For example, the player's whole response might be:
+**Proposed free-form protocol (not implemented).** A player might reply:
 
 ```json
 [
@@ -79,11 +79,14 @@ For example, the player's whole response might be:
 ]
 ```
 
-For this request, Retroflux validates the actions, advances up to 24 steps
-and records the actual controller snapshot for every step executed. A repeat
-frame still counts; multiple polls don't advance the recording. Neither model
-latency nor observation frequency should change the inputs. Stop on shutdown,
-error or a session budget for steps, decisions, elapsed time and cost.
+Retroflux would validate the actions, advance up to 24 steps and record the
+actual controller snapshot for each step. A repeat frame still counts;
+multiple polls don't advance the recording. Neither model latency nor
+observation frequency should change the inputs.
+
+**Proposed session budgets (not implemented).** Stop on shutdown, error or
+a limit on steps, decisions, elapsed time or cost. The [prototype](playtest.md)
+already limits decisions and checks a fixed ten-minute deadline.
 
 The player can be a person, script, vision model or decision model. Keep the
 interface independent of the provider. A local protocol or MCP adapter can

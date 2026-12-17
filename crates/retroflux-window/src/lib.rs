@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::PhysicalKey;
 use winit::window::{Fullscreen, WindowId};
@@ -34,6 +34,47 @@ pub trait Application {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum KeyAction {
+    Ignore,
+    Exit,
+    Forward(KeyCode, bool),
+}
+
+fn key_action(key: PhysicalKey, state: ElementState, synthetic: bool, repeat: bool) -> KeyAction {
+    // Don't resurrect keys held across a focus change or repeat hotkeys.
+    let pressed = state.is_pressed();
+    if pressed && (synthetic || repeat) {
+        return KeyAction::Ignore;
+    }
+    match key {
+        PhysicalKey::Code(KeyCode::Escape) if pressed => KeyAction::Exit,
+        PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Unidentified(_) => KeyAction::Ignore,
+        PhysicalKey::Code(code) => KeyAction::Forward(code, pressed),
+    }
+}
+
+fn redraw_policy(deadline: Option<Instant>, now: Instant) -> (ControlFlow, bool) {
+    match deadline {
+        Some(time) if time > now => (ControlFlow::WaitUntil(time), false),
+        Some(_) => (ControlFlow::Wait, true),
+        None => (ControlFlow::Wait, false),
+    }
+}
+
+#[derive(Default)]
+struct PendingFrame(AtomicBool);
+
+impl PendingFrame {
+    fn try_queue_notice(&self) -> bool {
+        !self.0.swap(true, Ordering::AcqRel)
+    }
+
+    fn notice_received(&self) {
+        self.0.swap(false, Ordering::AcqRel);
+    }
+}
+
 enum Notice {
     Frame,
     Finished,
@@ -43,14 +84,14 @@ enum Notice {
 /// Dropping this handle wakes even a hidden window for the final draw and exit.
 pub struct Wake {
     proxy: EventLoopProxy<Notice>,
-    pending: Arc<AtomicBool>,
+    pending: Arc<PendingFrame>,
 }
 
 impl Wake {
     /// Call after publishing a new frame. At most one redraw notice waits in
     /// the event queue, regardless of how long presentation takes.
     pub fn frame_ready(&self) {
-        if !self.pending.swap(true, Ordering::AcqRel) {
+        if self.pending.try_queue_notice() {
             let _ = self.proxy.send_event(Notice::Frame);
         }
     }
@@ -71,7 +112,7 @@ pub fn run<A: Application>(
     init: impl FnOnce(Arc<Window>, Wake) -> Result<A>,
 ) -> Result<()> {
     let events = EventLoop::<Notice>::with_user_event().build()?;
-    let pending = Arc::new(AtomicBool::new(false));
+    let pending = Arc::new(PendingFrame::default());
     let wake = Wake {
         proxy: events.create_proxy(),
         pending: pending.clone(),
@@ -91,7 +132,7 @@ struct Handler<F, A> {
     fullscreen: bool,
     init: Option<(F, Wake)>,
     active: Option<(A, Arc<Window>)>,
-    pending: Arc<AtomicBool>,
+    pending: Arc<PendingFrame>,
     result: Result<()>,
 }
 
@@ -127,7 +168,7 @@ where
         }
         match notice {
             Notice::Frame => {
-                self.pending.swap(false, Ordering::AcqRel);
+                self.pending.notice_received();
                 window.request_redraw();
             }
             Notice::Finished => {
@@ -142,14 +183,10 @@ where
         let Some((app, window)) = &self.active else {
             return;
         };
-        let flow = match app.redraw_deadline() {
-            Some(time) if time > Instant::now() => ControlFlow::WaitUntil(time),
-            Some(_) => {
-                window.request_redraw();
-                ControlFlow::Wait
-            }
-            None => ControlFlow::Wait,
-        };
+        let (flow, redraw) = redraw_policy(app.redraw_deadline(), Instant::now());
+        if redraw {
+            window.request_redraw();
+        }
         events.set_control_flow(flow);
     }
 
@@ -167,21 +204,11 @@ where
                 event,
                 is_synthetic,
                 ..
-            } => {
-                // Don't resurrect keys held across a focus change or repeat hotkeys.
-                let pressed = event.state.is_pressed();
-                if pressed && (is_synthetic || event.repeat) {
-                    return;
-                }
-                let PhysicalKey::Code(code) = event.physical_key else {
-                    return;
-                };
-                match code {
-                    KeyCode::Escape if pressed => events.exit(),
-                    KeyCode::Escape => {}
-                    _ => app.key(code, pressed),
-                }
-            }
+            } => match key_action(event.physical_key, event.state, is_synthetic, event.repeat) {
+                KeyAction::Exit => events.exit(),
+                KeyAction::Forward(code, pressed) => app.key(code, pressed),
+                KeyAction::Ignore => {}
+            },
             WindowEvent::Resized(_) | WindowEvent::Occluded(false) => window.request_redraw(),
             WindowEvent::RedrawRequested => {
                 if let Err(error) = app.draw(window) {
@@ -191,5 +218,66 @@ where
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ElementState::{Pressed, Released};
+    use std::time::Duration;
+
+    #[test]
+    fn synthetic_and_repeat_flags_filter_presses_but_not_releases() {
+        let key = PhysicalKey::Code(KeyCode::KeyZ);
+        assert_eq!(
+            key_action(key, Pressed, false, false),
+            KeyAction::Forward(KeyCode::KeyZ, true)
+        );
+        for (synthetic, repeat) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(
+                key_action(key, Pressed, synthetic, repeat),
+                KeyAction::Ignore
+            );
+            assert_eq!(
+                key_action(key, Released, synthetic, repeat),
+                KeyAction::Forward(KeyCode::KeyZ, false)
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_fresh_escape_press_exits() {
+        let escape = PhysicalKey::Code(KeyCode::Escape);
+        assert_eq!(key_action(escape, Pressed, false, false), KeyAction::Exit);
+        assert_eq!(key_action(escape, Pressed, true, false), KeyAction::Ignore);
+        assert_eq!(key_action(escape, Pressed, false, true), KeyAction::Ignore);
+        assert_eq!(
+            key_action(escape, Released, false, false),
+            KeyAction::Ignore
+        );
+    }
+
+    #[test]
+    fn frames_coalesce_until_the_notice_is_received() {
+        let pending = PendingFrame::default();
+        assert!(pending.try_queue_notice());
+        assert!(!pending.try_queue_notice());
+        assert!(!pending.try_queue_notice());
+        pending.notice_received();
+        assert!(pending.try_queue_notice());
+    }
+
+    #[test]
+    fn redraw_only_when_the_deadline_is_due() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        assert_eq!(redraw_policy(None, now), (ControlFlow::Wait, false));
+        assert_eq!(
+            redraw_policy(Some(later), now),
+            (ControlFlow::WaitUntil(later), false)
+        );
+        assert_eq!(redraw_policy(Some(now), now), (ControlFlow::Wait, true));
+        assert_eq!(redraw_policy(Some(now), later), (ControlFlow::Wait, true));
     }
 }

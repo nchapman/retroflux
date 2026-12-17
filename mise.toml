@@ -7,8 +7,16 @@ run = "cargo build --locked --workspace"
 [tasks.test]
 run = "cargo test --locked --workspace"
 
+[tasks."docs:check"]
+description = "Test the offline link checker and verify local Markdown links"
+run = [
+    "python3 -B tools/test_check_docs.py",
+    "python3 -B tools/check_docs.py",
+]
+
 [tasks.check]
 run = [
+    { task = "docs:check" },
     "cargo fmt --all --check",
     "cargo clippy --locked --workspace --all-targets -- -D warnings",
     { task = "build" },

@@ -79,14 +79,18 @@ It adds no hooks or dependencies to the SDK or the exported core.
 
 ## Lifecycle and boundaries
 
-`NativeSession<E>` implements the runtime's `Session`. It configures the host
+`NativeSession<E>` implements `retroflux_core::Session`. It configures the host
 before the first frame and again after reset. Reset must preserve the AV mode;
 a change ends the session immediately. A zero-frame budget does not configure the host.
 Use the same host services for the lifetime of the session. Each frame polls
 input once before calling the core. `FrameContext` borrows those services only
 for that call. The SDK treats rejected initial configuration, short audio writes
-propagated by the core, and core errors as terminal. `Step::Shutdown` also ends
-the session. Load a new machine rather than resuming an ended one.
+propagated by the core, and errors from the core's frame step as terminal.
+
+After `Step::Shutdown`, stop stepping. You can still read battery RAM and RTC
+and capture a final state before unloading. A failed session does **not**
+permit these final reads. Neither reset nor restore can restart an ended
+session; load a new machine instead.
 
 `TestHost<E>` wires the session to `run_steps`, scripted input, last-frame
 capture, accumulated stereo samples and AV history. Reset retains observations
@@ -111,6 +115,10 @@ in an emulator.
   snapshots. `frame.rtc()` works the same way. Native hosts can pair `SaveRam`
   and `Rtc` with `SaveFile::open` and `SaveFile::open_rtc`. The exporter exposes
   stable pointers for each nonempty region until unload.
+- **Memory observation.** Override `system_ram()` and `video_ram()` to expose
+  [comparison channels](docs/diff.md). Keep each region's length and byte order
+  fixed for the load. Native sessions borrow the bytes; the exporter copies
+  them on each data query. These views are not persistent storage.
 - **Machine snapshots.** Set `STATE_BYTES` or override `state_bytes()` (maximum
   64 MiB) and implement
   `serialize` and `unserialize` over exact-size byte slices. Use an explicit
@@ -120,6 +128,8 @@ in an emulator.
   applying option defaults, before frontend overrides, and remain fixed for
   that load. Restoring a snapshot doesn't roll back SDK-managed RAM or RTC.
   The SDK stores clock bytes but doesn't interpret or advance them.
+  The [loader](docs/architecture.md#save-states) can handle changing snapshot
+  sizes from third-party libretro cores; that doesn't change the SDK contract.
 - **Options.** The SDK supports configurable cores. For Retroflux's own
   emulators, [reserve settings for player needs](docs/design.md#make-the-engineering-decisions);
   don't expose competing audio algorithms or accuracy levels.
@@ -218,10 +228,11 @@ with a single-sample fallback when no batch callback is installed.
 
 Shutdown, a core error, an unwinding core panic or a detected callback
 contract violation stops stepping and requests frontend shutdown.
-Unload and deinitialize before starting a fresh session. Only run trusted
-native code: panic containment cannot protect against invalid C pointers,
+After clean shutdown, the exporter ignores reset and rejects unserialization
+but still allows final reads. Unload and deinitialize before starting a fresh
+session. Only run trusted native code: panic containment cannot protect against invalid C pointers,
 foreign exceptions or aborts. The exporter does not provide cheats, special
-loading, hardware rendering or memory regions other than save RAM and RTC.
+loading or hardware rendering.
 
 Keep [the independent diagnostic core](tests/test-core) separate from this SDK
 and exporter: otherwise a shared ABI error could hide a frontend bug. See the

@@ -117,8 +117,11 @@ Run `mise run run -- --help` for the frontend or `mise run lab -- --help`
 for the lab. See [gameplay suites](docs/suites.md) for repeatable comparisons
 and benchmarks.
 
-Run `mise run check` for formatting, Clippy, the locked build and tests. No
-external cores, ROMs or devices are required. When reporting a bug, include
+Run `mise run check` for local documentation links, formatting, Clippy, the
+locked build and tests. The link check (`mise run docs:check`) uses Git and
+Python 3.8+ with no third-party packages. It checks tracked Markdown files
+against the working tree, so stage new link targets first. No external cores,
+ROMs or devices are required. When reporting a bug, include
 the platform, core version, options and steps to reproduce. Keep game images,
 firmware, saves and raw captures private.
 

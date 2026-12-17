@@ -106,9 +106,10 @@ An animated menu can look busy; a dialogue box can be static. These are
 review hints, not automatic reasons to accept or discard a case.
 
 Save the inspection with `--json` as above. To watch each recording, build
-the frontend separately and use the same reference and `--set-option`
-overrides. Supply a fresh, empty system directory so optional firmware in
-your normal directory can't change the boot:
+the frontend separately and use the same reference core. This example uses
+**default core options**. For each entry in `reference_options`, add a matching
+`--set-option KEY=VALUE`. The empty system directory keeps optional firmware
+in your normal directory from changing the boot:
 
 ```sh
 mise exec -- cargo build --locked -p retroflux

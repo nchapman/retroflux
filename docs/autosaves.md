@@ -30,9 +30,14 @@ successful teardown.
 Retroflux keeps each [save lock](architecture.md#save-ram) throughout play.
 Unchanged bytes are not rewritten. Before replacing a file, Retroflux checks
 it against the last successful write, or the startup copy for the first
-write. Don't edit, move or delete saves or locks during play. A detected
-conflict, failed core read or storage error stops the session. After a storage
-error, Retroflux still attempts the normal exit saves, including any requested
-state. After a core read fails it skips further core reads. Each file is
-replaced atomically, **not the pair**: RAM may already be saved when RTC
-fails. A directory sync error can also occur after replacement.
+write. Don't edit, move or delete saves or locks during play.
+
+An autosave failure stops play. What happens next depends on the failure:
+
+- **Publish error** (including a file conflict): Retroflux still attempts the
+  normal exit saves, including any requested state.
+- **Core read error:** Retroflux skips further core reads, including exit
+  captures of RAM, RTC and any requested state.
+
+Each file is replaced atomically, **not the pair**: RAM may already be saved
+when RTC fails. A directory sync error can also occur after replacement.

@@ -33,7 +33,9 @@ Always supply `--core` yourself.
 
 ## What carries over
 
-Only explicit startup settings are stored, not changes made by hotkeys:
+Only explicit startup settings are stored, not changes made by hotkeys.
+The flags that cancel stored settings (`--windowed`, `--fit-scale`,
+`--gamepads` and `--unmute`) require `--load-profile`.
 
 | Saved settings | Command-line overrides |
 | --- | --- |

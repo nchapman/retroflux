@@ -31,7 +31,8 @@ to always take the first choice. Both stay offline.
 
 Set `DECISION_URL` in your shell to the **full** trusted HTTP endpoint, e.g.
 `http://localhost:8080/upstream/LANE/v1/decisions` with your lane name.
-Use loopback or a private encrypted link such as Tailscale. Plain HTTP does
+`--endpoint` accepts only `http://` URLs, not `https://`. Use loopback or
+a private encrypted link such as Tailscale. Plain HTTP does
 not authenticate the server or encrypt traffic itself.
 
 ```sh

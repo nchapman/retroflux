@@ -28,6 +28,7 @@ retroflux-core.workspace = true
 [target.'cfg(unix)'.dev-dependencies]
 zip.workspace = true
 
+# Only the explicit trusted core path may cross the unsafe loader boundary.
 [lints.rust]
 unsafe_code = "deny"
 
