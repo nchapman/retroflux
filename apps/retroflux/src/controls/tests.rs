@@ -46,11 +46,24 @@ fn playback_hotkeys_respect_resolved_game_bindings_across_players() {
     assert_eq!(shortcuts.get(&KeyP), Some(&Hotkey::Pause));
     assert_eq!(shortcuts.get(&KeyK), Some(&Hotkey::Advance));
     assert_eq!(shortcuts.get(&KeyF), Some(&Hotkey::Fullscreen));
-    assert_eq!(shortcuts.len(), 3);
+    assert_eq!(shortcuts.get(&KeyH), Some(&Hotkey::Reset));
+    assert_eq!(shortcuts.get(&Space), Some(&Hotkey::ToggleFast));
+    assert_eq!(shortcuts.get(&KeyL), Some(&Hotkey::HoldFast));
+    assert_eq!(shortcuts.get(&F9), Some(&Hotkey::Mute));
+    assert_eq!(shortcuts.get(&F2), Some(&Hotkey::Save));
+    assert_eq!(shortcuts.get(&F4), Some(&Hotkey::Load));
+    assert_eq!(shortcuts.get(&F6), Some(&Hotkey::Previous));
+    assert_eq!(shortcuts.get(&F7), Some(&Hotkey::Next));
 
     let input = configured(&[
         "--bind",
         "2:start=p",
+        "--bind",
+        "3:y=space",
+        "--bind",
+        "4:x=h",
+        "--bind",
+        "1:r2=l",
         "--bind",
         "1:r3=f",
         "--bind",
@@ -59,7 +72,9 @@ fn playback_hotkeys_respect_resolved_game_bindings_across_players() {
         "1:b=z",
     ]);
     let shortcuts = hotkeys(&input);
-    assert_eq!(shortcuts.len(), 1);
+    for key in [KeyP, KeyF, Space, KeyH, KeyL] {
+        assert!(!shortcuts.contains_key(&key));
+    }
     assert_eq!(shortcuts.get(&KeyK), Some(&Hotkey::Advance));
 }
 

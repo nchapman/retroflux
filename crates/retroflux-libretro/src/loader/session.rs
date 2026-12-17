@@ -82,6 +82,7 @@ impl LibretroCore {
     ) -> Result<LibretroSession, CoreError> {
         let mut env = Environment::new(directories, options)?;
         env.path = self.path.clone();
+        env.allow_override = self.realtime;
         env.report = self.observer.map(|_| Default::default());
         let mut session = LibretroSession {
             core: self,
@@ -195,6 +196,19 @@ impl LibretroSession {
         // A failed operation is terminal. Only commit a successful continuation.
         self.state = State::Failed;
         callbacks::check_thread()
+    }
+
+    /// Report the mode actually applied by the frontend before running the next frame.
+    pub fn set_fast_forwarding(&mut self, active: bool) {
+        self.env.fast_forwarding = active;
+        if active {
+            self.env.last_frame = None;
+        }
+    }
+
+    /// Latest core request, if any. Poll before choosing the next frame's pacing.
+    pub fn fast_forward_override(&self) -> Option<super::FastForwardOverride> {
+        self.env.fast_forward_override
     }
 
     /// Current button and axis labels, updated when the core re-registers.
@@ -368,6 +382,19 @@ impl LibretroSession {
         Ok(size)
     }
 
+    /// Check persistent serialization support before an interactive save/load.
+    /// A zero size or unsupported quirks need not end an otherwise healthy game.
+    pub fn supports_states(&mut self, host: &mut Host<'_>) -> Result<bool, CoreError> {
+        self.begin_operation()?;
+        let supported = match self.state_size(host, State::Active) {
+            Ok(_) => true,
+            Err(CoreError::SaveState(_)) => false,
+            Err(error) => return Err(error),
+        };
+        self.state = State::Active;
+        Ok(supported)
+    }
+
     /// Reset without unloading content, then refresh the host's AV configuration.
     pub fn reset(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
         self.begin_operation()?;
@@ -427,7 +454,7 @@ impl LibretroSession {
             && let Some(cb) = time.callback
         {
             let mut delta = time.reference;
-            if self.core.realtime {
+            if self.core.realtime && !self.env.fast_forwarding {
                 let now = std::time::Instant::now();
                 if let Some(previous) = self.env.last_frame.replace(now) {
                     delta = i64::try_from((now - previous).as_micros()).unwrap_or(i64::MAX);

@@ -230,6 +230,14 @@ pub(super) enum Hotkey {
     Pause,
     Advance,
     Fullscreen,
+    Reset,
+    ToggleFast,
+    HoldFast,
+    Mute,
+    Save,
+    Load,
+    Previous,
+    Next,
 }
 
 pub(super) fn hotkeys(input: &LiveInput<KeyCode>) -> BTreeMap<KeyCode, Hotkey> {
@@ -238,6 +246,14 @@ pub(super) fn hotkeys(input: &LiveInput<KeyCode>) -> BTreeMap<KeyCode, Hotkey> {
         (KeyP, Hotkey::Pause),
         (KeyK, Hotkey::Advance),
         (KeyF, Hotkey::Fullscreen),
+        (KeyH, Hotkey::Reset),
+        (Space, Hotkey::ToggleFast),
+        (KeyL, Hotkey::HoldFast),
+        (F9, Hotkey::Mute),
+        (F2, Hotkey::Save),
+        (F4, Hotkey::Load),
+        (F6, Hotkey::Previous),
+        (F7, Hotkey::Next),
     ]
     .into_iter()
     .filter(|(key, _)| !input.uses_key(key))

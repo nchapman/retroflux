@@ -17,13 +17,43 @@ Expect a moving green bar and a steady 480 Hz tone on stereo output. **Esc**
 or closing the window exits; **F** toggles fullscreen.
 **P** pauses or resumes. **K** advances one core step and stays paused,
 even when pressed during playback. Press again for each step; holding the key
-doesn't repeat. The title shows when playback is paused. The last picture
+doesn't repeat. A notification shows when playback is paused. The last picture
 stays available on redraw; a step need not produce a new picture. Manual
 steps are silent and count toward the frame budget. Pauses don't consume
 movie inputs or record idle frames. Use `--fullscreen` to start fullscreen or
 `--integer-scale` to scale source rows by a whole number when possible. Both
 modes preserve the core's display aspect. Add `--frames N` for a bounded run.
 `mise run video:check` checks GPU output and opens short-lived windows.
+
+### Windowed shortcuts
+
+| Key | Action |
+| --- | --- |
+| H twice within three seconds | Soft reset without unloading the game |
+| Space / hold L | Toggle / temporarily enable uncapped fast-forward |
+| F9 | Toggle mute on an open audio device |
+| F6 / F7 | Previous / next slot, wrapping from 0 to 9 and back |
+| F2 / F4 | Save immediately / load the selected trusted state |
+
+The selected slot starts at 0, independently of launch and exit flags. Saving
+replaces that slot. When paused, reset and load don't run extra steps: press
+K or P to update the picture. A missing or corrupt file leaves play running;
+if a core operation fails during reset, save or restore, the session ends
+without new exit snapshots because the machine may be partially modified.
+Earlier saves and checkpoints remain available.
+Notifications appear over the picture, not in the core's video.
+
+Fast-forward runs silently, still counting all core steps and samples. The
+core can request a speed limit or take control of fast-forward. Losing focus
+releases L without changing the Space toggle. Pause suspends acceleration.
+F9 cannot open a device disabled with `--mute`. Recording and replay disable
+reset, slot commands and speed changes to preserve the movie timeline.
+
+Save your bindings and playback settings with `--save-profile global` or
+`--save-profile game`. Load one explicitly with `--load-profile`; see
+[windowed profiles](profiles.md) for examples and overrides.
+
+### Headless execution
 
 For unpaced headless execution, use `--frames` or a bounded
 [input recording](movies.md) via `--replay-input`:
@@ -59,7 +89,9 @@ by the core, loads them before the first step and saves on clean exit. This
 includes headless runs. Use `--no-save-ram` for a fresh run that won't touch frontend
 saves. The file follows the core name and game bytes, even if you rename
 the game. [Save RAM](architecture.md#save-ram) is not a save state;
-force-quitting loses changes since launch.
+force-quitting loses changes since the last successful save. In a window,
+use [`--autosave-interval 60`](autosaves.md) to checkpoint RAM and RTC
+every minute during play.
 
 Use `--save-state 0` to capture a session on clean exit, then `--load-state 0`
 to resume it on the next launch. Slots 0–9 live under `--save-dir`. Both flags
@@ -138,7 +170,7 @@ US positions: letters, digits, directions, `enter`, `space`, `tab`, `backspace`,
 `lshift`, `rshift`, `comma`, `period`, `slash` or `semicolon`. `none` removes a
 binding. Moving a source within a player clears its previous action; the last
 assignment wins. Esc is reserved. If any player's final keyboard mapping uses
-P, K or F, that key controls the game **instead of** triggering the hotkey.
+P, K, F, H, L or Space, that key controls the game **instead of** triggering the hotkey.
 For example, to restore the previous extended button bindings, use
 `--bind 1:l2=e --bind 1:r2=r --bind 1:l3=d --bind 1:r3=f`; this disables
 the fullscreen shortcut. See [desktop compatibility notes](clean-room.md#desktop-playback-controls).

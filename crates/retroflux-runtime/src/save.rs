@@ -23,6 +23,14 @@ pub struct PendingSave {
     bytes: Vec<u8>,
 }
 
+/// A failed core read forbids further session operations. A storage error
+/// still permits independent regions and explicit exit states to be captured.
+#[derive(Debug)]
+pub enum AutosaveError<E> {
+    Capture(E),
+    Publish(io::Error),
+}
+
 impl SaveFile {
     /// The directory must already exist. Identify the selected content by
     /// bytes, not paths, so moves, renames and ZIP extraction preserve saves.
@@ -118,34 +126,52 @@ impl SaveFile {
         self,
         read: impl FnOnce(&mut [u8]) -> Result<(), E>,
     ) -> Result<PendingSave, E> {
-        let mut bytes = vec![0; self.size];
-        read(&mut bytes)?;
+        let bytes = self.snapshot(read)?;
         Ok(PendingSave { file: self, bytes })
     }
-}
 
-impl PendingSave {
-    /// Publish only after successful teardown. Never truncate an existing save.
-    pub fn commit(self) -> io::Result<()> {
-        let path = &self.file.path;
-        self.replace()
-            .map_err(|err| io::Error::new(err.kind(), format!("saving {}: {err}", path.display())))
+    fn snapshot<E>(&self, read: impl FnOnce(&mut [u8]) -> Result<(), E>) -> Result<Vec<u8>, E> {
+        let mut bytes = vec![0; self.size];
+        read(&mut bytes)?;
+        Ok(bytes)
     }
 
-    fn replace(&self) -> io::Result<()> {
-        let file = &self.file;
-        if file.original.as_ref() == Some(&self.bytes) {
+    /// Checkpoint one region between steps without releasing its lock. The
+    /// caller must stop on error: a core read may have failed, or publication
+    /// may have reached rename but failed to sync the directory.
+    pub fn autosave<E>(
+        &mut self,
+        read: impl FnOnce(&mut [u8]) -> Result<(), E>,
+    ) -> Result<(), AutosaveError<E>> {
+        let bytes = self.snapshot(read).map_err(AutosaveError::Capture)?;
+        self.publish(bytes).map_err(AutosaveError::Publish)
+    }
+
+    fn publish(&mut self, bytes: Vec<u8>) -> io::Result<()> {
+        if self.original.as_ref() == Some(&bytes) {
             return Ok(());
         }
-        storage::publish(&file.path, &[&self.bytes], || {
+        let path = &self.path;
+        storage::publish(path, &[&bytes], || {
             // Catch external changes made while playing, including deletion or import.
-            if read_existing(&file.path, file.size)? != file.original {
+            if read_existing(path, self.size)? != self.original {
                 return Err(io::Error::other(
                     "save changed during play; refusing to overwrite",
                 ));
             }
             Ok(())
         })
+        .map_err(|err| io::Error::new(err.kind(), format!("saving {}: {err}", path.display())))?;
+        // The next checkpoint or final commit must compare against our last write.
+        self.original = Some(bytes);
+        Ok(())
+    }
+}
+
+impl PendingSave {
+    /// Publish only after successful teardown. Never truncate an existing save.
+    pub fn commit(mut self) -> io::Result<()> {
+        self.file.publish(self.bytes)
     }
 }
 

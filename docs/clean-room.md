@@ -109,19 +109,20 @@ These were separate local probes, not additions to the automated oracle.
   loss without pausing and exits on one Esc. Do not infer full frontend
   parity from the matching shortcuts.
 
-**Next controls, not yet implemented.** Exported settings confirm H for
+**Additional windowed controls.** Exported settings confirm H for
 reset, Space/L for toggle/hold fast-forward, F2/F4 for save/load, F6/F7
-for slot selection and F9 for mute. Source observations to test before
-implementing these:
+for slot selection and F9 for mute. Source observations and [Retroflux choices](cli.md#windowed-shortcuts):
 
 - [Keyboard reset][reset] shares the quit confirmation setting. When
   paused, [reset and successful state load][refresh] request different
   refresh intervals before pausing again (eight frames and one respectively).
-  These are not generic guarantees about the number of core calls.
+  Retroflux requires a second H within three seconds, but never
+  advances automatically on reset or load while paused.
 - [Fast-forward][speed] distinguishes toggle and hold, lets the core inhibit
   switching and has separate audio policy. The release exported a zero
   ratio (unlimited), frame skipping enabled, and both audio muting and
-  speedup disabled. Do not assume fast-forward means mute.
+  speedup disabled. Retroflux deliberately discards audio during accelerated play
+  instead of trying to feed an unpaced stream to the device.
 
 [pad]: https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/config.def.keybinds.h#L1345-L1456
 [keys]: https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/config.def.keybinds.h#L1621-L1923

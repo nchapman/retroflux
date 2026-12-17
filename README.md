@@ -6,6 +6,9 @@ to find the first frame where they disagree.
 
 - **Play:** Bring a software-rendered libretro core. Run it in a window with
   keyboard or gamepad input, audio, battery saves and save states.
+  Use [windowed shortcuts](docs/cli.md#windowed-shortcuts) for pause, frame
+  advance, reset, fast-forward, mute and slots. [Profiles](docs/profiles.md)
+  and [battery autosaves](docs/autosaves.md) are opt-in.
 - **Build:** Write a [native Rust core](CORE_SDK.md), test it without a display,
   and export the same implementation as a libretro library.
 - **Debug:** Compare pixels, audio samples, timing settings and selected memory.

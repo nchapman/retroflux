@@ -10,8 +10,8 @@ mod state;
 mod storage;
 pub use clock::PlaybackClock;
 pub use drift::DriftControl;
-pub use pacing::{PlaybackEvent, PlaybackLoop, StopPlayback, playback_loop};
-pub use save::{PendingSave, SaveFile};
+pub use pacing::{PlaybackEvent, PlaybackLoop, StopPlayback, command_loop, playback_loop};
+pub use save::{AutosaveError, PendingSave, SaveFile};
 pub use state::StateSlots;
 
 use retroflux_core::{AvInfo, AvSink, Host, Session, Step};

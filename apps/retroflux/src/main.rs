@@ -4,6 +4,7 @@ mod diff;
 mod movie;
 mod options;
 mod persistence;
+mod profiles;
 mod sound;
 mod trace;
 mod windowed;
@@ -116,7 +117,8 @@ fn cli() -> Command {
         .mut_subcommand("run", persistence::arguments)
         .mut_subcommand("run", sound::arguments)
         .mut_subcommand("run", controls::arguments)
-        .mut_subcommand("run", movie::arguments);
+        .mut_subcommand("run", movie::arguments)
+        .mut_subcommand("run", profiles::arguments);
     #[cfg(unix)]
     let cli = diff::commands(cli);
     trace::commands(cli)
@@ -172,7 +174,7 @@ fn main() -> ExitCode {
     let path = args.get_one::<PathBuf>("core").expect("required by clap");
     let result = match command {
         "info" => open(path).and_then(inspect).map_err(Into::into),
-        "run" => run(path, args),
+        "run" => profiles::run(path, args),
         #[cfg(unix)]
         "diff-worker" => diff::worker(path, args),
         #[cfg(unix)]

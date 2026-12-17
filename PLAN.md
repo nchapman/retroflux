@@ -334,15 +334,16 @@ netplay, a graphical library and shaders out of Phase 7.
    Use the port to learn where the SDK helps or gets in the way. Let real
    emulator requirements guide the next SDK changes.
 2. **Close gaps from real cartridges.** Rumble needs device routing, strength,
-   disconnect and stop behavior. Fast-forward overrides need pacing, audio
-   and input policy. For firmware and auxiliary files, design a native host
+   disconnect and stop behavior. Windowed play now honors fast-forward
+   requests; verify timing on more real cores. For firmware and auxiliary files, design a native host
    service plus content overrides, extended game info and VFS lifetimes.
    Don't expose host paths by default or claim an unsupported callback.
    Preserve unknown IDs until the pinned public contract defines them.
-3. **Everyday controls.** Add pause/frame advance, reset, fast-forward,
-   in-session slots and safe autosaves. Flush stale AV and input after timeline
-   changes. Persist per-core and per-game mappings, controller choices and
-   overrides with explicit precedence. Add runtime option visibility updates.
+3. **Everyday controls.** [Windowed playback](docs/cli.md#windowed-shortcuts)
+   supports pause/frame advance, reset, fast-forward, mute, in-session slots,
+   [battery checkpoints](docs/autosaves.md) and explicit global or per-game
+   [profiles](docs/profiles.md). Follow up with per-core mappings and runtime
+   option visibility updates.
 4. **SDK and ABI follow-through.** Support port-type changes in native machines,
    richer logging and notifications, state sizes that change during play,
    memory maps, cheats, firmware, disk control, subsystems and multi-file

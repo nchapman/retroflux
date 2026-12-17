@@ -1,0 +1,38 @@
+# Battery autosaves
+
+By default, Retroflux saves battery RAM and real-time clock (RTC) data on
+clean exit. To also save during windowed play, pass a positive whole number
+of seconds:
+
+```sh
+retroflux run --core "$core" --autosave-interval 60 "$game"
+```
+
+This updates the usual `.srm` and `.rtc` files, not a backup or a save-state
+slot. Save in the game as usual: Retroflux can only copy data the core has
+already put in those regions. Loading an older state can roll back that data
+at the next autosave. To explore a state without updating battery files,
+omit the interval and use `--no-save-ram`.
+
+The flag conflicts with `--headless`, option or controller inspection, movie
+recording or replay, and `--no-save-ram`. Without content, with a zero frame
+budget, or if the core exposes neither region, no autosaves are scheduled.
+Copies and disk writes happen between steps and can briefly interrupt play
+on slow storage.
+
+## What survives an interruption?
+
+Completed autosaves remain on disk even if the session later crashes or
+teardown fails. Progress since the last successful save can be lost. Clean
+exit still captures the final data before unload and publishes it only after
+successful teardown.
+
+Retroflux keeps each [save lock](architecture.md#save-ram) throughout play.
+Unchanged bytes are not rewritten. Before replacing a file, Retroflux checks
+it against the last successful write, or the startup copy for the first
+write. Don't edit, move or delete saves or locks during play. A detected
+conflict, failed core read or storage error stops the session. After a storage
+error, Retroflux still attempts the normal exit saves, including any requested
+state. After a core read fails it skips further core reads. Each file is
+replaced atomically, **not the pair**: RAM may already be saved when RTC
+fails. A directory sync error can also occur after replacement.

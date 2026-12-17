@@ -19,6 +19,7 @@ mod options;
 mod report;
 mod session;
 
+pub use environment::FastForwardOverride;
 pub use input::{ControllerType, InputDescriptor};
 pub use options::{CoreOption, CoreOptionCategory};
 pub use report::CompatibilityReport;
@@ -111,6 +112,8 @@ impl LibretroCore {
 
     /// Use elapsed wall time for frame-time callbacks. By default, unpaced
     /// and single-step hosts deliver the core's reference interval.
+    /// Real-time hosts also accept fast-forward overrides and must check
+    /// [LibretroSession::fast_forward_override] when choosing frame pacing.
     pub fn set_realtime(&mut self, realtime: bool) {
         self.realtime = realtime;
     }

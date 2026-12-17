@@ -1,0 +1,167 @@
+//! Commands cross to the session owner in the same queue as pause and advance.
+
+use super::*;
+use retroflux_core::{Rtc, SaveRam, SaveState};
+use retroflux_libretro::{FastForwardOverride, LibretroSession};
+use retroflux_runtime::StateSlots;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Command {
+    Reset,
+    Save,
+    Load,
+    Slot(bool),
+    ToggleFast,
+    HoldFast(bool),
+    Mute,
+}
+
+pub(super) trait Interactive: SaveState + SaveRam + Rtc {
+    fn soft_reset(&mut self, host: &mut Host<'_>) -> AppResult<()>;
+    fn slots(&self, directory: &Path) -> AppResult<StateSlots>;
+    fn supports_slots(&mut self, host: &mut Host<'_>) -> AppResult<bool>;
+    fn speed_request(&self) -> Option<FastForwardOverride>;
+    fn apply_speed(&mut self, active: bool);
+}
+
+impl Interactive for LibretroSession {
+    fn soft_reset(&mut self, host: &mut Host<'_>) -> AppResult<()> {
+        Ok(self.reset(host)?)
+    }
+    fn slots(&self, directory: &Path) -> AppResult<StateSlots> {
+        Ok(StateSlots::new(
+            directory,
+            self.core_name(),
+            self.core_version(),
+            self.content_reader()?,
+        )?)
+    }
+    fn supports_slots(&mut self, host: &mut Host<'_>) -> AppResult<bool> {
+        Ok(self.supports_states(host)?)
+    }
+    fn speed_request(&self) -> Option<FastForwardOverride> {
+        self.fast_forward_override()
+    }
+    fn apply_speed(&mut self, active: bool) {
+        self.set_fast_forwarding(active);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Transport {
+    slot: u8,
+    slots: Option<StateSlots>,
+    toggled: bool,
+    held: bool,
+    pub muted: bool,
+    pub indicator: Option<&'static str>,
+}
+
+impl Transport {
+    pub fn speed(&mut self, request: Option<FastForwardOverride>, paused: bool) -> Option<f32> {
+        let user = self.toggled || self.held;
+        let active = !paused && request.map_or(user, |r| r.active(user));
+        let forced = request.filter(|r| r.fast_forward);
+        self.indicator = if paused {
+            Some("Paused")
+        } else if active && forced.is_none_or(|r| r.notification) {
+            Some("Fast forward")
+        } else if self.muted {
+            Some("Muted")
+        } else {
+            None
+        };
+        active.then(|| forced.map_or(0.0, |r| r.ratio.max(0.0)))
+    }
+
+    pub fn execute(
+        &mut self,
+        action: Command,
+        playback: &mut Playback,
+        session: &mut impl Interactive<Error: std::fmt::Display>,
+        directory: &Path,
+        audio: bool,
+        paused: bool,
+    ) -> AppResult<String> {
+        if !matches!(playback.movie, Movie::Off) && action != Command::Mute {
+            return Ok("Unavailable during movies".into());
+        }
+        match action {
+            Command::Reset => {
+                session.soft_reset(&mut playback.host())?;
+                Ok("Reset".into())
+            }
+            Command::Slot(next) => {
+                self.slot = (self.slot + if next { 1 } else { 9 }) % 10;
+                Ok(format!("State slot {}", self.slot))
+            }
+            Command::Save | Command::Load => {
+                self.state(action, session, &mut playback.host(), directory)
+            }
+            Command::Mute if !audio => Ok("Audio disabled".into()),
+            Command::Mute => {
+                self.muted = !self.muted;
+                Ok(if self.muted { "Muted" } else { "Unmuted" }.into())
+            }
+            Command::ToggleFast | Command::HoldFast(_) => {
+                if action == Command::HoldFast(false) {
+                    self.held = false;
+                } else if paused {
+                    return Ok("Paused".into());
+                } else if session.speed_request().is_some_and(|r| r.inhibit_toggle) {
+                    return Ok("Speed controlled by core".into());
+                } else if action == Command::ToggleFast {
+                    self.toggled = !self.toggled;
+                } else {
+                    self.held = true;
+                }
+                Ok(String::new())
+            }
+        }
+    }
+
+    fn state(
+        &mut self,
+        action: Command,
+        session: &mut impl Interactive<Error: std::fmt::Display>,
+        host: &mut Host<'_>,
+        directory: &Path,
+    ) -> AppResult<String> {
+        let slot = self.slot;
+        if !session.supports_slots(host)? {
+            return Ok("States unavailable".into());
+        }
+        let slots = match &self.slots {
+            Some(slots) => slots,
+            None => match session.slots(directory) {
+                Ok(slots) => self.slots.insert(slots),
+                Err(err) => {
+                    eprintln!("opening state slots: {err}");
+                    return Ok("States unavailable".into());
+                }
+            },
+        };
+        // Disk errors leave the session usable. A failed core call, particularly
+        // unserialization, can leave it partially mutated and is terminal.
+        if action == Command::Save {
+            let bytes = session.capture_state(host).map_err(|e| e.to_string())?;
+            if let Err(err) = slots.save(slot, &bytes) {
+                eprintln!("saving state {slot}: {err}");
+                return Ok(format!("Save failed slot {slot}"));
+            }
+            Ok(format!("Saved state {slot}"))
+        } else {
+            let bytes = match slots.load(slot) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    eprintln!("loading state {slot}: {err}");
+                    return Ok(format!("Load failed slot {slot}"));
+                }
+            };
+            session
+                .restore_state(host, &bytes)
+                .map_err(|e| e.to_string())?;
+            Ok(format!("Loaded state {slot}"))
+        }
+    }
+}

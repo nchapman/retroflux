@@ -7,7 +7,8 @@ use std::time::Instant;
 
 /// Interruptible playback decisions. A single advance leaves playback paused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlaybackEvent {
+pub enum PlaybackEvent<C = ()> {
+    Command(C),
     Pause,
     Resume,
     Advance,
@@ -15,19 +16,24 @@ pub enum PlaybackEvent {
 }
 
 /// Dropping this handle also asks the owner thread to stop.
-pub struct StopPlayback {
-    requests: Sender<PlaybackEvent>,
+pub struct StopPlayback<C = ()> {
+    requests: Sender<PlaybackEvent<C>>,
     stopped: Arc<AtomicBool>,
 }
 
-impl Drop for StopPlayback {
+impl<C> Drop for StopPlayback<C> {
     fn drop(&mut self) {
         // Disconnection alone would deliver queued frame advances on close.
         self.stopped.store(true, Ordering::Release);
     }
 }
 
-impl StopPlayback {
+impl<C> StopPlayback<C> {
+    /// Wake the owner even during pause, preserving order with frame advances.
+    pub fn command(&self, command: C) {
+        let _ = self.requests.send(PlaybackEvent::Command(command));
+    }
+
     /// Interrupt a deadline wait. An in-progress core step must return normally.
     pub fn stop(self) {
         drop(self);
@@ -48,12 +54,17 @@ impl StopPlayback {
 
 /// Drive on the thread that owns the session. The step function and the session
 /// need not be `Send`; only the stop handle has to cross the thread boundary.
-pub struct PlaybackLoop {
-    requests: Receiver<PlaybackEvent>,
+pub struct PlaybackLoop<C = ()> {
+    requests: Receiver<PlaybackEvent<C>>,
     stopped: Arc<AtomicBool>,
 }
 
 pub fn playback_loop() -> (StopPlayback, PlaybackLoop) {
+    command_loop()
+}
+
+/// Like playback_loop, with application-defined commands delivered by wait.
+pub fn command_loop<C>() -> (StopPlayback<C>, PlaybackLoop<C>) {
     let (tx, rx) = mpsc::channel();
     let stopped = Arc::new(AtomicBool::new(false));
     (
@@ -68,10 +79,10 @@ pub fn playback_loop() -> (StopPlayback, PlaybackLoop) {
     )
 }
 
-impl PlaybackLoop {
+impl<C> PlaybackLoop<C> {
     /// Wait for a command or a deadline. None as a deadline waits indefinitely
     /// while paused; a disconnected controller ends playback.
-    pub fn wait(&self, deadline: Option<Instant>) -> Option<PlaybackEvent> {
+    pub fn wait(&self, deadline: Option<Instant>) -> Option<PlaybackEvent<C>> {
         let event = if let Some(deadline) = deadline {
             let wait = deadline.saturating_duration_since(Instant::now());
             match self.requests.recv_timeout(wait) {
@@ -84,7 +95,9 @@ impl PlaybackLoop {
         };
         (!self.stopped.load(Ordering::Acquire)).then_some(event)
     }
+}
 
+impl PlaybackLoop {
     /// Run immediately, then at absolute deadlines supplied by the caller (e.g.
     /// [`PlaybackClock::next_deadline`](crate::PlaybackClock::next_deadline)).
     /// Return `Ok(None)` after the last step. Never wait on a display here.
@@ -94,6 +107,9 @@ impl PlaybackLoop {
     ) -> Result<(), E> {
         let mut deadline = Some(Instant::now());
         while let Some(event) = self.wait(deadline) {
+            if matches!(event, PlaybackEvent::Command(())) {
+                continue;
+            }
             if event == PlaybackEvent::Pause {
                 deadline = None;
                 continue;

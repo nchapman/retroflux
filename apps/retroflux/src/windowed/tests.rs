@@ -4,6 +4,22 @@ use retroflux_runtime::{SaveFile, StateSlots};
 use retroflux_sdk::{Content, NativeSession};
 
 use super::*;
+
+impl Interactive for NativeSession<Pulse> {
+    fn soft_reset(&mut self, _: &mut Host<'_>) -> AppResult<()> {
+        self.reset().map_err(|err| err.to_string().into())
+    }
+    fn slots(&self, directory: &Path) -> AppResult<StateSlots> {
+        Ok(slots(directory))
+    }
+    fn supports_slots(&mut self, _: &mut Host<'_>) -> AppResult<bool> {
+        Ok(true)
+    }
+    fn speed_request(&self) -> Option<retroflux_libretro::FastForwardOverride> {
+        None
+    }
+    fn apply_speed(&mut self, _: bool) {}
+}
 use crate::movie::{Recording, Replay};
 
 #[test]
@@ -114,6 +130,7 @@ fn capture(dir: &Path, steps: usize) -> (Report, std::path::PathBuf) {
     let ram = SaveFile::open(dir, "Pulse", &[7][..], 1).unwrap();
     let path = ram.path().to_owned();
     let saves = Persistence {
+        autosave_interval: None,
         ram: Some(ram),
         rtc: None,
         target: Some((slots(dir), 0)),
@@ -197,8 +214,16 @@ fn manual_steps_publish_and_record_exactly_one_input_each_then_resume_on_a_fresh
         .next_deadline(Instant::now() - Duration::from_secs(10));
     playback.movie = Movie::Record(Box::new(Recording::create(&path, [0; 32]).unwrap()));
 
-    let (control, pacing) = playback_loop();
+    let (control, pacing) = command_loop();
     control.set_paused(true);
+    for command in [
+        Command::Reset,
+        Command::Save,
+        Command::Load,
+        Command::ToggleFast,
+    ] {
+        control.command(command);
+    }
     let mut keyboard = Keyboard::default();
     let mut published = 0;
     // Send each next command only after the preceding step was published.
@@ -231,6 +256,212 @@ fn manual_steps_publish_and_record_exactly_one_input_each_then_resume_on_a_fresh
 }
 
 #[test]
+fn hold_release_preserves_toggle_and_pause_defers_speed() {
+    let args = crate::cli().get_matches_from(["retroflux", "run", "--core", "unused"]);
+    let (mut playback, _, _) = Playback::new(args.subcommand_matches("run").unwrap());
+    let mut core = NativeSession::<Pulse>::load(Content::None).unwrap();
+    let mut transport = Transport::default();
+    let mut send = |transport: &mut Transport, command| {
+        transport
+            .execute(
+                command,
+                &mut playback,
+                &mut core,
+                Path::new("."),
+                true,
+                false,
+            )
+            .unwrap()
+    };
+    send(&mut transport, Command::HoldFast(true));
+    assert_eq!(transport.speed(None, false), Some(0.0));
+    send(&mut transport, Command::HoldFast(false));
+    assert_eq!(transport.speed(None, false), None);
+    send(&mut transport, Command::ToggleFast);
+    send(&mut transport, Command::HoldFast(true));
+    send(&mut transport, Command::HoldFast(false));
+    assert_eq!(transport.speed(None, true), None);
+    assert_eq!(transport.speed(None, false), Some(0.0));
+    let mut request = retroflux_libretro::FastForwardOverride {
+        ratio: 3.0,
+        fast_forward: false,
+        notification: false,
+        inhibit_toggle: true,
+    };
+    assert_eq!(transport.speed(Some(request), false), None);
+    request.fast_forward = true;
+    assert_eq!(transport.speed(Some(request), false), Some(3.0));
+    assert_eq!(transport.indicator, None);
+    send(&mut transport, Command::ToggleFast);
+    send(&mut transport, Command::Mute);
+    assert!(transport.muted);
+    assert_eq!(transport.speed(None, false), None);
+    assert_eq!(transport.indicator, Some("Muted"));
+    send(&mut transport, Command::Mute);
+    assert!(!transport.muted);
+}
+
+#[test]
+fn rejected_state_ends_play_and_reports_failure_at_commit_without_recapturing() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = crate::cli().get_matches_from([
+        "retroflux",
+        "run",
+        "--core",
+        "unused",
+        "--mute",
+        "--no-gamepads",
+        "--save-dir",
+        dir.path().to_str().unwrap(),
+    ]);
+    let args = args.subcommand_matches("run").unwrap();
+    let (mut playback, _frames, _) = Playback::new(args);
+    let mut core = NativeSession::<Pulse>::load(Content::Bytes(&[7])).unwrap();
+    assert!(playback.clock.configure(core.av_info()));
+    // The container is valid but the column is outside Pulse's display.
+    slots(dir.path()).save(0, &[99]).unwrap();
+    playback.saves = Some(Persistence {
+        autosave_interval: None,
+        ram: None,
+        rtc: None,
+        target: Some((slots(dir.path()), 3)),
+    });
+    let (control, pacing) = command_loop();
+    control.advance();
+    control.command(Command::Load);
+    control.set_paused(false);
+    playback
+        .play(&mut core, args, Some(3), pacing, || {})
+        .unwrap();
+    assert_eq!(playback.report.steps, 1);
+    assert!(playback.saves.is_none());
+    let error = playback.report.pending.commit().unwrap_err();
+    assert!(
+        error.to_string().contains("invalid Pulse column"),
+        "{error}"
+    );
+    assert!(!slots(dir.path()).path(3).exists());
+}
+
+#[test]
+fn checkpoint_conflict_stops_play_but_preserves_independent_exit_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = crate::cli().get_matches_from([
+        "retroflux",
+        "run",
+        "--core",
+        "unused",
+        "--mute",
+        "--no-gamepads",
+    ]);
+    let args = args.subcommand_matches("run").unwrap();
+    let (mut playback, _frames, _) = Playback::new(args);
+    let mut core = NativeSession::<Pulse>::load(Content::Bytes(&[7])).unwrap();
+    assert!(playback.clock.configure(core.av_info()));
+    let ram = SaveFile::open(dir.path(), "Pulse", &[7][..], 1).unwrap();
+    let path = ram.path().to_owned();
+    std::fs::write(&path, [99]).unwrap();
+    playback.saves = Some(Persistence {
+        autosave_interval: Some(Duration::ZERO),
+        ram: Some(ram),
+        rtc: None,
+        target: Some((slots(dir.path()), 3)),
+    });
+    let (_control, pacing) = command_loop();
+    playback
+        .play(&mut core, args, Some(3), pacing, || {})
+        .unwrap();
+    assert_eq!(playback.report.steps, 1);
+    let err = playback.report.pending.commit().unwrap_err();
+    assert!(err.to_string().contains("autosaving RAM"));
+    assert_eq!(std::fs::read(path).unwrap(), [99]);
+    assert_eq!(slots(dir.path()).load(3).unwrap(), [8]);
+}
+
+#[test]
+fn active_play_checkpoints_battery_before_final_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = crate::cli().get_matches_from([
+        "retroflux",
+        "run",
+        "--core",
+        "unused",
+        "--mute",
+        "--no-gamepads",
+    ]);
+    let args = args.subcommand_matches("run").unwrap();
+    let (mut playback, _frames, _) = Playback::new(args);
+    let mut core = NativeSession::<Pulse>::load(Content::Bytes(&[7])).unwrap();
+    assert!(playback.clock.configure(core.av_info()));
+    let ram = SaveFile::open(dir.path(), "Pulse", &[7][..], 1).unwrap();
+    let path = ram.path().to_owned();
+    playback.saves = Some(Persistence {
+        // Every non-final step is due without a wall-clock dependency.
+        autosave_interval: Some(Duration::ZERO),
+        ram: Some(ram),
+        rtc: None,
+        target: None,
+    });
+    let (control, pacing) = command_loop();
+    control.command(Command::ToggleFast);
+    playback
+        .play(&mut core, args, Some(3), pacing, || {})
+        .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), [2]);
+    let steps = playback.report.steps;
+    let pending = playback
+        .saves
+        .take()
+        .unwrap()
+        .capture(&mut core, &mut playback.host(), steps);
+    pending.commit().unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), [3]);
+}
+
+#[test]
+fn paused_slot_commands_and_reset_do_not_spend_frame_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = crate::cli().get_matches_from([
+        "retroflux",
+        "run",
+        "--core",
+        "unused",
+        "--mute",
+        "--no-gamepads",
+        "--save-dir",
+        dir.path().to_str().unwrap(),
+    ]);
+    let args = args.subcommand_matches("run").unwrap();
+    let (mut playback, _frames, _) = Playback::new(args);
+    let mut core = NativeSession::<Pulse>::load(Content::Bytes(&[7])).unwrap();
+    assert!(playback.clock.configure(core.av_info()));
+    let (control, pacing) = command_loop();
+    control.advance(); // column 8
+    control.command(Command::Slot(false)); // wrap to 9
+    control.command(Command::Load); // missing slot is nonfatal
+    control.command(Command::Save);
+    control.advance(); // column 9
+    control.command(Command::Reset); // column 7
+    control.command(Command::Slot(true));
+    control.command(Command::Save);
+    control.command(Command::Slot(false));
+    control.command(Command::Load); // column 8
+    control.advance(); // column 9
+    control.command(Command::Slot(false));
+    control.command(Command::Save);
+    control.set_paused(false);
+    playback
+        .play(&mut core, args, Some(4), pacing, || {})
+        .unwrap();
+    let slots = slots(dir.path());
+    assert_eq!(slots.load(9).unwrap(), [8]);
+    assert_eq!(slots.load(0).unwrap(), [7]);
+    assert_eq!(slots.load(8).unwrap(), [9]);
+    assert_eq!(playback.report.steps, 4);
+    assert_eq!(playback.report.audio.0, 3200);
+}
+
+#[test]
 fn a_display_holding_the_first_upload_cannot_stop_core_audio_or_input() {
     let args = crate::cli().get_matches_from([
         "retroflux",
@@ -242,7 +473,7 @@ fn a_display_holding_the_first_upload_cannot_stop_core_audio_or_input() {
     ]);
     let args = args.subcommand_matches("run").unwrap();
     let (mut playback, mut frames, mut keys) = Playback::new(args);
-    let (_stop, pacing) = playback_loop();
+    let (_stop, pacing) = command_loop();
     let mut keyboard = Keyboard::default();
     keyboard.key(KeyCode::KeyZ, true);
     keys.write(keyboard.clone());

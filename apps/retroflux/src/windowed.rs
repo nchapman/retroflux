@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use retroflux_core::{AvInfo, Host, Session, Step};
 use retroflux_input::{Gamepads, Keyboard, LiveInput};
 use retroflux_libretro::Directories;
-use retroflux_runtime::{PlaybackClock, PlaybackEvent, PlaybackLoop, StopPlayback, playback_loop};
+use retroflux_runtime::{PlaybackClock, PlaybackEvent, PlaybackLoop, StopPlayback, command_loop};
 use retroflux_video::{FramePublisher, FrameReceiver, Presenter, Scale, frame_channel};
 use retroflux_window::{Application, KeyCode, Wake, Window};
 use triple_buffer::{Input, Output, TripleBuffer};
@@ -22,12 +22,22 @@ use super::persistence::{Pending, Persistence};
 use super::sound::Sound;
 use super::{AppResult, AudioCount, describe, finish, options, summary};
 
+mod transport;
+use transport::{Command, Interactive, Transport};
+
 #[cfg(test)]
 mod tests;
+
+#[derive(Clone, Default)]
+struct Status {
+    indicator: Option<&'static str>,
+    message: String,
+}
 
 /// Sent only after successful core initialization. Dropping `begin` cancels
 /// startup if the window or GPU cannot be created.
 struct DisplayPort {
+    status: Output<Status>,
     hotkeys: BTreeMap<KeyCode, Hotkey>,
     frames: FrameReceiver,
     keys: Input<Keyboard<KeyCode>>,
@@ -57,7 +67,7 @@ pub(super) fn run(
     } else {
         Scale::Fit
     };
-    let (stop, pacing) = playback_loop();
+    let (stop, pacing) = command_loop();
     let (ready, startup) = mpsc::channel();
     let mut draws = 0;
     thread::scope(|scope| -> AppResult<()> {
@@ -117,6 +127,8 @@ fn finish_window(
 }
 
 struct Playback {
+    saves: Option<Persistence>,
+    status: Option<Input<Status>>,
     video: FramePublisher,
     input: LiveInput<KeyCode>,
     movie: Movie,
@@ -139,6 +151,8 @@ impl Playback {
         let (video, frames) = frame_channel();
         let (keys, receiver) = TripleBuffer::default().split();
         let playback = Self {
+            saves: None,
+            status: None,
             video,
             input: super::controls::input(args),
             movie: Movie::Off,
@@ -155,13 +169,15 @@ impl Playback {
         directories: Directories,
         budget: Option<usize>,
         args: &clap::ArgMatches,
-        pacing: PlaybackLoop,
+        pacing: PlaybackLoop<Command>,
         ready: Sender<DisplayPort>,
     ) -> AppResult<Report> {
         let (mut playback, frames, keys) = Self::new(args);
         let (mut session, prefs) =
             options::start(path, &mut playback.host(), content, directories, args)?;
         let (begin, start) = mpsc::channel();
+        let (messages, status) = TripleBuffer::default().split();
+        playback.status = Some(messages);
         let result =
             Persistence::restore(&mut session, &mut playback.host(), args).and_then(|saves| {
                 playback.movie = Movie::start(args, &session)?;
@@ -169,6 +185,7 @@ impl Playback {
                 if budget != Some(0)
                     && ready
                         .send(DisplayPort {
+                            status,
                             hotkeys: hotkeys(&playback.input),
                             frames,
                             keys,
@@ -177,10 +194,13 @@ impl Playback {
                         .is_ok()
                     && let Ok(wake) = start.recv()
                 {
+                    playback.saves = Some(saves);
                     playback.play(&mut session, args, budget, pacing, || wake.frame_ready())?;
-                    let steps = playback.report.steps;
-                    playback.report.pending =
-                        saves.capture(&mut session, &mut playback.host(), steps);
+                    if let Some(saves) = playback.saves.take() {
+                        let steps = playback.report.steps;
+                        playback.report.pending =
+                            saves.capture(&mut session, &mut playback.host(), steps);
+                    }
                 }
                 if matches!(playback.movie, Movie::Off) {
                     playback.report.pending.options = Some(prefs.capture(&session));
@@ -196,10 +216,10 @@ impl Playback {
 
     fn play(
         &mut self,
-        session: &mut impl Session<Error: std::fmt::Display>,
+        session: &mut impl Interactive<Error: std::fmt::Display>,
         args: &clap::ArgMatches,
         budget: Option<usize>,
-        pacing: PlaybackLoop,
+        pacing: PlaybackLoop<Command>,
         mut notify: impl FnMut(),
     ) -> AppResult<()> {
         let mut pads = if args.get_flag("no-gamepads") || matches!(self.movie, Movie::Play(_)) {
@@ -213,20 +233,75 @@ impl Playback {
         };
         let mode = self.clock.current().ok_or("missing initial AV settings")?;
         let mut sound = Sound::open(args, mode)?;
+        let directory = args.get_one::<std::path::PathBuf>("save-dir").unwrap();
+        let mut transport = Transport::default();
+        let interval = self.saves.as_ref().and_then(Persistence::autosave_interval);
+        let mut last_save = Instant::now();
         let mut deadline = Some(Instant::now());
+        let mut speed = None;
         while let Some(event) = pacing.wait(deadline) {
-            if event != PlaybackEvent::Due {
-                self.clock.restart();
-            }
             let manual = event == PlaybackEvent::Advance;
-            if event == PlaybackEvent::Pause || manual {
+            let mut message = String::new();
+            let mut flush = false;
+            match event {
+                PlaybackEvent::Pause | PlaybackEvent::Advance => {
+                    deadline = None;
+                    flush = true;
+                }
+                PlaybackEvent::Resume => {
+                    self.clock.restart();
+                    deadline = Some(Instant::now());
+                }
+                PlaybackEvent::Command(action) => {
+                    flush = matches!(action, Command::Load | Command::Reset | Command::Mute);
+                    let result = transport.execute(
+                        action,
+                        self,
+                        session,
+                        directory,
+                        sound.is_some(),
+                        deadline.is_none(),
+                    );
+                    match result {
+                        Ok(text) => message = text,
+                        Err(error) => {
+                            // No further core reads are safe. Still let the caller
+                            // capture frontend preferences and close the session.
+                            self.saves = None;
+                            self.report.pending =
+                                Pending::failed_command(format!("{action:?}: {error}"));
+                            break;
+                        }
+                    }
+                }
+                PlaybackEvent::Due => {}
+            }
+            let previous = transport.indicator;
+            let next_speed = transport.speed(session.speed_request(), deadline.is_none());
+            if speed != next_speed {
+                speed = next_speed;
+                self.clock.set_speed(speed);
+                session.apply_speed(speed.is_some());
+                flush = true;
+            }
+            if flush {
+                self.clock.restart();
                 if let Some(active) = &mut sound {
                     active.pause();
                 }
-                if !manual {
-                    deadline = None;
-                    continue;
-                }
+                deadline = deadline.map(|_| Instant::now());
+            }
+            if (previous != transport.indicator || !message.is_empty())
+                && let Some(status) = &mut self.status
+            {
+                status.write(Status {
+                    indicator: transport.indicator,
+                    message,
+                });
+                notify();
+            }
+            if matches!(event, PlaybackEvent::Command(_) | PlaybackEvent::Pause) {
+                continue;
             }
             let now = Instant::now();
             if !matches!(self.movie, Movie::Play(_)) {
@@ -237,7 +312,7 @@ impl Playback {
             }
             // A manual step still produces and counts all core samples, but
             // must neither play a fragment nor queue it for resume.
-            let (next, published) = if manual {
+            let (next, published) = if manual || transport.muted || speed.is_some() {
                 self.advance(session, &mut None, budget, now)?
             } else {
                 self.advance(session, &mut sound, budget, now)?
@@ -247,6 +322,25 @@ impl Playback {
             }
             let Some(next) = next else { break };
             deadline = (!manual).then_some(next);
+            if interval.is_some_and(|limit| last_save.elapsed() >= limit)
+                && let Some(mut saves) = self.saves.take()
+            {
+                if let Err(failure) = saves.autosave(session, &mut self.host()) {
+                    let steps = self.report.steps;
+                    self.report.pending =
+                        saves.after_failure(session, &mut self.host(), steps, failure);
+                    break;
+                }
+                self.saves = Some(saves);
+                last_save = Instant::now();
+                if let Some(status) = &mut self.status {
+                    status.write(Status {
+                        indicator: transport.indicator,
+                        message: "Autosaved".into(),
+                    });
+                    notify();
+                }
+            }
         }
         if let Some(sound) = sound {
             sound.report();
@@ -298,7 +392,7 @@ fn show(
     scale: Scale,
     fullscreen: bool,
     draws: &mut usize,
-    control: &StopPlayback,
+    control: &StopPlayback<Command>,
 ) -> AppResult<()> {
     retroflux_window::run(fullscreen, move |window, wake| {
         let mut display = Display {
@@ -306,6 +400,12 @@ fn show(
             window: window.clone(),
             control,
             paused: false,
+            status: port.status,
+            indicator: None,
+            label: None,
+            notice: None,
+            reset: None,
+            holding: false,
             hotkeys: port.hotkeys,
             frames: port.frames,
             keyboard: Keyboard::default(),
@@ -322,7 +422,13 @@ fn show(
 
 struct Display<'a> {
     window: Arc<Window>,
-    control: &'a StopPlayback,
+    control: &'a StopPlayback<Command>,
+    status: Output<Status>,
+    indicator: Option<&'static str>,
+    label: Option<String>,
+    notice: Option<(Instant, String)>,
+    reset: Option<Instant>,
+    holding: bool,
     paused: bool,
     hotkeys: BTreeMap<KeyCode, Hotkey>,
     presenter: Presenter,
@@ -339,6 +445,13 @@ impl Application for Display<'_> {
             self.keys.write(self.keyboard.clone());
             return;
         };
+        if *hotkey == Hotkey::HoldFast {
+            if self.holding != pressed {
+                self.holding = pressed;
+                self.control.command(Command::HoldFast(pressed));
+            }
+            return;
+        }
         if !pressed {
             return;
         }
@@ -351,21 +464,68 @@ impl Application for Display<'_> {
                 self.paused = true;
                 self.control.advance();
             }
-            Hotkey::Fullscreen => return retroflux_window::toggle_fullscreen(&self.window),
+            Hotkey::Fullscreen => retroflux_window::toggle_fullscreen(&self.window),
+            Hotkey::Reset => {
+                let now = Instant::now();
+                if self.reset.take().is_some_and(|end| now < end) {
+                    self.control.command(Command::Reset);
+                } else {
+                    let end = now + Duration::from_secs(3);
+                    self.reset = Some(end);
+                    self.notice = Some((end, "Press H again to reset".into()));
+                    self.window.request_redraw();
+                }
+            }
+            Hotkey::ToggleFast => self.control.command(Command::ToggleFast),
+            Hotkey::Mute => self.control.command(Command::Mute),
+            Hotkey::Previous => self.control.command(Command::Slot(false)),
+            Hotkey::Next => self.control.command(Command::Slot(true)),
+            Hotkey::Load => self.control.command(Command::Load),
+            Hotkey::Save => self.control.command(Command::Save),
+            Hotkey::HoldFast => unreachable!(),
         }
-        self.window.set_title(if self.paused {
-            "Retroflux — Paused"
-        } else {
-            "Retroflux"
-        });
     }
 
     fn focus(&mut self, focused: bool) {
+        if !focused {
+            self.reset = None;
+            if self.holding {
+                self.holding = false;
+                self.control.command(Command::HoldFast(false));
+            }
+        }
         self.keyboard.focus(focused);
         self.keys.write(self.keyboard.clone());
     }
 
+    fn redraw_deadline(&self) -> Option<Instant> {
+        self.notice.as_ref().map(|(end, _)| *end)
+    }
+
     fn draw(&mut self, window: &Window) -> AppResult<()> {
+        let now = Instant::now();
+        if self.status.update() {
+            let status = std::mem::take(self.status.output_buffer_mut());
+            self.indicator = status.indicator;
+            self.notice = (!status.message.is_empty())
+                .then(|| (now + Duration::from_secs(2), status.message));
+        }
+        if self.redraw_deadline().is_some_and(|end| end <= now) {
+            self.notice = None;
+        }
+        let label = self
+            .notice
+            .as_ref()
+            .map(|(_, text)| text.as_str())
+            .or(self.indicator);
+        if self.label.as_deref() != label {
+            self.presenter.set_notification(label);
+            self.label = label.map(str::to_owned);
+            window.set_title(&label.map_or_else(
+                || "Retroflux".to_owned(),
+                |text| format!("Retroflux — {text}"),
+            ));
+        }
         let Some((video, geometry)) = self.frames.latest() else {
             return Ok(());
         };

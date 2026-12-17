@@ -3,11 +3,12 @@
 use std::error::Error;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::PhysicalKey;
 use winit::window::{Fullscreen, WindowId};
 
@@ -26,6 +27,11 @@ pub trait Application {
     fn draw(&mut self, window: &Window) -> Result<()>;
     fn key(&mut self, code: KeyCode, pressed: bool);
     fn focus(&mut self, focused: bool);
+
+    /// Request a redraw when a transient UI element expires, even during pause.
+    fn redraw_deadline(&self) -> Option<Instant> {
+        None
+    }
 }
 
 enum Notice {
@@ -130,6 +136,21 @@ where
                 events.exit();
             }
         }
+    }
+
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        let Some((app, window)) = &self.active else {
+            return;
+        };
+        let flow = match app.redraw_deadline() {
+            Some(time) if time > Instant::now() => ControlFlow::WaitUntil(time),
+            Some(_) => {
+                window.request_redraw();
+                ControlFlow::Wait
+            }
+            None => ControlFlow::Wait,
+        };
+        events.set_control_flow(flow);
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {

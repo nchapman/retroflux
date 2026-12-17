@@ -172,7 +172,7 @@ is held only during the run. Use a trusted local directory and don't move or
 edit saves or lock files during play.
 
 Both CLI modes restore before stepping, capture before unloading and commit
-only after successful emulation and teardown. Once the worker completes a step,
+the final copies only after successful emulation and teardown. Once the worker completes a step,
 a presentation error alone does not discard its progress. The CLI still reports
 the display error and any save errors. Unchanged saves aren't rewritten.
 For updates, sync a temporary file in the same directory, recheck the old bytes
@@ -180,7 +180,8 @@ for external changes, then atomically replace the destination. A missing save
 leaves initialization to the core. A mismatched length stops startup rather
 than truncating or padding. Raw saves have no checksum: same-size corruption
 cannot be detected. Each file is atomic, not the pair. Cores own RTC format
-and clock behavior. There are no mid-run checkpoints. No-content and zero-step
+and clock behavior. Optional [autosaves](autosaves.md) update the conflict baseline
+between steps while retaining the locks. No-content and zero-step
 runs skip both regions. `--no-save-ram` skips
 frontend management, not writes a core makes itself using the save directory.
 
@@ -190,8 +191,10 @@ The [CLI](../apps/retroflux/src/persistence.rs) restores a trusted slot **after*
 save RAM and RTC and **before** the first step, window, playback deadline or audio
 stream. This starts a fresh timeline: no previous upload, samples or drift
 correction survive. The adapter refreshes AV configuration after a successful
-restore. A failed restore ends the run without stepping or saving. These are
-launch and exit operations, not in-play hotkeys. State operations require a
+restore. A failed restore ends the run without stepping or saving. Windowed [slot commands](cli.md#windowed-shortcuts) use the same files.
+The owner thread handles them between steps, even during pause. A successful
+load flushes audio and resets pacing; the next core frame replaces the image.
+State operations require a
 nonzero frame budget or an unbounded run. Closing a ready window before the
 first step still captures an explicitly requested slot, but not battery RAM.
 
@@ -199,7 +202,8 @@ On exit, copy RAM, RTC and then state before unloading. Commit only after succes
 teardown. Unsupported state capture reports an error but doesn't discard an
 already captured battery save. A failed RAM or RTC read blocks further core reads,
 including snapshot capture. Neither capture failure discards valid frontend
-preferences. A failed step or teardown prevents all publication. Cores may embed
+preferences. A failed step or teardown prevents exit publication, not
+earlier explicit saves or checkpoints. Cores may embed
 battery data in their state. Loading an older slot can roll back the battery
 save; use `--no-save-ram` to keep the two timelines separate.
 
@@ -341,8 +345,8 @@ scripted input can also supply explicit values for other device classes.
 `winit` sends physical key codes, press/release events and focus changes to the
 application. It reserves Esc and ignores auto-repeat and synthetic key
 presses. After applying game bindings for all players, the application uses
-unclaimed P (pause/resume), K (advance and stay paused) and F (fullscreen)
-as frontend hotkeys. Commands interrupt deadline waits; paused
+unclaimed [frontend hotkeys](cli.md#windowed-shortcuts), including P
+(pause/resume), K (advance and stay paused) and F (fullscreen). Commands interrupt deadline waits; paused
 playback blocks on the command channel without polling. The worker flushes
 queued audio on pause, counts but discards single-step audio and starts a
 new pacing deadline on resume. [Desktop bindings](../apps/retroflux/src/controls.rs) translate the

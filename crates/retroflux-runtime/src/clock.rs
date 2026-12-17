@@ -8,6 +8,7 @@ use retroflux_core::{AvInfo, AvSink};
 pub struct PlaybackClock {
     current: Option<AvInfo>,
     period: Duration,
+    speed: Option<f32>,
     deadline: Option<Instant>,
 }
 
@@ -19,6 +20,14 @@ impl PlaybackClock {
     /// Discard the previous timeline without changing the negotiated AV mode.
     pub fn restart(&mut self) {
         self.deadline = None;
+    }
+
+    /// None is normal playback; values below one mean unthrottled.
+    pub fn set_speed(&mut self, speed: Option<f32>) {
+        if self.speed != speed {
+            self.speed = speed;
+            self.restart();
+        }
     }
 
     pub fn lateness(&self, now: Instant) -> Duration {
@@ -35,7 +44,12 @@ impl PlaybackClock {
         self.current?;
         let previous = self.deadline.unwrap_or(now);
         let base = if self.stalled(now) { now } else { previous };
-        self.deadline = base.checked_add(self.period);
+        let period = match self.speed {
+            None => self.period,
+            Some(ratio) if ratio >= 1.0 => self.period.div_f64(ratio.into()),
+            Some(_) => return Some(now),
+        };
+        self.deadline = base.checked_add(period);
         self.deadline
     }
 }
@@ -71,6 +85,20 @@ mod tests {
         frames_per_second: 59.94,
         sample_rate_hz: 48000.0,
     };
+
+    #[test]
+    fn speed_changes_rebase_without_catch_up() {
+        let mut clock = PlaybackClock::default();
+        assert!(clock.configure(MODE));
+        let start = Instant::now();
+        clock.set_speed(Some(0.0));
+        assert_eq!(clock.next_deadline(start), Some(start));
+        clock.set_speed(Some(2.0));
+        let period = Duration::from_secs_f64(1.0 / 59.94);
+        assert_eq!(clock.next_deadline(start), Some(start + period / 2));
+        clock.set_speed(None);
+        assert_eq!(clock.next_deadline(start), Some(start + period));
+    }
 
     #[test]
     fn jitter_and_geometry_changes_do_not_shift_the_clock() {

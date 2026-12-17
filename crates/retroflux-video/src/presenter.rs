@@ -5,6 +5,8 @@ use wgpu::CurrentSurfaceTexture;
 
 use crate::{Scale, SoftwareVideo, Upload, Viewport};
 
+mod notification;
+
 #[cfg(test)]
 mod tests;
 
@@ -39,6 +41,13 @@ impl Presenter {
             renderer,
             scale,
         })
+    }
+
+    /// Show the first 80 characters as a single line of uppercase ASCII on
+    /// subsequent draws. Unsupported characters appear as `?`. Pass `None`
+    /// or an empty string to clear it. The caller handles redraws and expiry.
+    pub fn set_notification(&mut self, message: Option<&str>) {
+        self.renderer.set_notification(message);
     }
 
     /// Redraw the last image even if no new core frame arrived. Leave the
@@ -95,6 +104,8 @@ struct Renderer {
     pipeline: wgpu::RenderPipeline,
     source_format: wgpu::TextureFormat,
     image: Option<Image>,
+    notification: Option<Image>,
+    pending_notification: Option<String>,
 }
 
 impl Renderer {
@@ -139,6 +150,8 @@ impl Renderer {
             pipeline,
             source_format,
             image: None,
+            notification: None,
+            pending_notification: None,
         })
     }
 
@@ -150,59 +163,69 @@ impl Renderer {
         Ok(())
     }
 
-    fn upload(&mut self, (width, height, pixels): Upload<'_>) -> Result<()> {
+    fn set_notification(&mut self, message: Option<&str>) {
+        // As with video, only enqueue a GPU write once we have a drawable.
+        self.notification = None;
+        self.pending_notification = message
+            .filter(|text| !text.is_empty())
+            .map(|text| text.chars().take(80).collect());
+    }
+
+    fn create_image(&self, width: u32, height: u32, label: &str) -> Image {
         let size = wgpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         };
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.source_format,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&Default::default());
+        let binding = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
+        });
+        Image { texture, binding }
+    }
+
+    fn upload(&mut self, (width, height, pixels): Upload<'_>) -> Result<()> {
         if self
             .image
             .as_ref()
-            .is_none_or(|image| image.texture.size() != size)
+            .is_none_or(|image| image.size() != (width, height))
         {
             self.check_size((width, height))?;
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Core pixels"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.source_format,
-                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
-            let view = texture.create_view(&Default::default());
-            let binding = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.pipeline.get_bind_group_layout(0),
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                }],
-            });
-            self.image = Some(Image { texture, binding });
+            self.image = Some(self.create_image(width, height, "Core pixels"));
         }
-        self.queue.write_texture(
-            self.image.as_ref().unwrap().texture.as_image_copy(),
-            pixels,
-            wgpu::TexelCopyBufferLayout {
-                bytes_per_row: Some(width * 4),
-                ..Default::default()
-            },
-            size,
-        );
+        self.image.as_ref().unwrap().write(&self.queue, pixels);
         Ok(())
     }
 
     fn render(
-        &self,
+        &mut self,
         target: &wgpu::TextureView,
         size: (u32, u32),
         geometry: Geometry,
         scale: Scale,
     ) -> Result<()> {
+        if let Some(message) = self.pending_notification.take() {
+            let (width, height, pixels) = notification::rasterize(&message);
+            let image = self.create_image(width, height, "Notification");
+            image.write(&self.queue, pixels.as_flattened());
+            self.notification = Some(image);
+        }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -217,25 +240,50 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
+            pass.set_pipeline(&self.pipeline);
             if let Some(image) = &self.image {
-                let frame = (image.texture.width(), image.texture.height());
-                let rect = Viewport::fit(size, frame, geometry, scale).ok_or("invalid viewport")?;
-                pass.set_viewport(
-                    rect.x as f32,
-                    rect.y as f32,
-                    rect.width as f32,
-                    rect.height as f32,
-                    0.0,
-                    1.0,
-                );
-                pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &image.binding, &[]);
-                pass.draw(0..3, 0..1);
+                let rect =
+                    Viewport::fit(size, image.size(), geometry, scale).ok_or("invalid viewport")?;
+                image.draw(&mut pass, rect);
+            }
+            if let Some(image) = &self.notification {
+                image.draw(&mut pass, notification::viewport(size, image.size()));
             }
         }
         self.queue
             .submit([encoder.finish()])
             .ok_or("GPU submission failed")?;
         Ok(())
+    }
+}
+
+impl Image {
+    fn size(&self) -> (u32, u32) {
+        (self.texture.width(), self.texture.height())
+    }
+
+    fn write(&self, queue: &wgpu::Queue, pixels: &[u8]) {
+        queue.write_texture(
+            self.texture.as_image_copy(),
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                bytes_per_row: Some(self.texture.width() * 4),
+                ..Default::default()
+            },
+            self.texture.size(),
+        );
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, rect: Viewport) {
+        pass.set_viewport(
+            rect.x as f32,
+            rect.y as f32,
+            rect.width as f32,
+            rect.height as f32,
+            0.0,
+            1.0,
+        );
+        pass.set_bind_group(0, &self.binding, &[]);
+        pass.draw(0..3, 0..1);
     }
 }

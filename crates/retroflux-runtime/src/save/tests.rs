@@ -6,7 +6,7 @@ use super::*;
 fn identities_are_unambiguous_and_locks_survive_replacement() {
     let dir = tempfile::tempdir().unwrap();
     let open = |name: &str, content: &[u8]| SaveFile::open(dir.path(), name, content, 4);
-    let file = open("ab", b"c").unwrap();
+    let mut file = open("ab", b"c").unwrap();
     let path = file.path().to_owned();
     assert_ne!(path, open("a", b"bc").unwrap().path());
     assert_ne!(path, open("ab", b"d").unwrap().path());
@@ -16,13 +16,9 @@ fn identities_are_unambiguous_and_locks_survive_replacement() {
         Some(dir.path().canonicalize().unwrap().as_path())
     );
     assert!(open("ab", b"c").is_err());
-    let pending = PendingSave {
-        file,
-        bytes: b"data".to_vec(),
-    };
-    pending.replace().unwrap();
+    file.autosave(copy(b"data")).unwrap();
     assert!(open("ab", b"c").is_err());
-    drop(pending);
+    drop(file);
     assert_eq!(open("ab", b"c").unwrap().original.unwrap(), b"data");
 }
 
@@ -83,4 +79,68 @@ fn rtc_shares_ram_identity_but_not_its_lock_or_payload() {
     assert!(!ram.path().exists());
     assert!(open(3).is_err());
     assert_eq!(open(2).unwrap().original.unwrap(), [12, 34]);
+}
+
+fn copy(data: &[u8]) -> impl FnOnce(&mut [u8]) -> io::Result<()> {
+    |bytes| {
+        bytes.copy_from_slice(data);
+        Ok(())
+    }
+}
+
+#[test]
+fn checkpoints_advance_the_baseline_for_each_other_and_final_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = SaveFile::open_rtc(dir.path(), "core", &b"rom"[..], 2).unwrap();
+    let path = file.path().to_owned();
+    for data in [b"01", b"02", b"01"] {
+        file.autosave(copy(data)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), data);
+    }
+    let pending = file.capture_with(copy(b"03")).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"01");
+    pending.commit().unwrap();
+    assert_eq!(fs::read(path).unwrap(), b"03");
+}
+
+#[test]
+fn a_partial_read_cannot_replace_the_last_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = SaveFile::open(dir.path(), "core", &b"rom"[..], 4).unwrap();
+    file.autosave(copy(b"safe")).unwrap();
+    let err = file
+        .autosave(|bytes| {
+            bytes[0] = 0;
+            Err("size changed")
+        })
+        .unwrap_err();
+    assert!(matches!(err, AutosaveError::Capture("size changed")));
+    assert_eq!(fs::read(file.path()).unwrap(), b"safe");
+    assert_eq!(file.original.unwrap(), b"safe");
+}
+
+#[test]
+fn edits_after_a_checkpoint_survive_unchanged_saves_and_conflicting_writes() {
+    for final_save in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = SaveFile::open(dir.path(), "core", &b"rom"[..], 4).unwrap();
+        let path = file.path().to_owned();
+        file.autosave(copy(b"safe")).unwrap();
+        fs::write(&path, b"edit").unwrap();
+        file.autosave(copy(b"safe")).unwrap();
+        let error = if final_save {
+            file.capture_with(copy(b"next"))
+                .unwrap()
+                .commit()
+                .unwrap_err()
+        } else {
+            let AutosaveError::Publish(err) = file.autosave(copy(b"next")).unwrap_err() else {
+                panic!("unexpected capture failure")
+            };
+            assert_eq!(file.original.unwrap(), b"safe");
+            err
+        };
+        assert!(error.to_string().contains("save changed"));
+        assert_eq!(fs::read(path).unwrap(), b"edit");
+    }
 }

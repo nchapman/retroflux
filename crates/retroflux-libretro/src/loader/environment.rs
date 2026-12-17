@@ -10,6 +10,27 @@ use super::{CompatibilityReport, Directories, diagnostics, input::InputInfo};
 use crate::CoreError;
 use std::time::Instant;
 
+/// Latest core request, matching `struct retro_fastforwarding_override` in libretro.h.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FastForwardOverride {
+    /// While `fast_forward` is set: negative selects the frontend default,
+    /// [0, 1) is unlimited, and >= 1 is a multiple of normal speed.
+    pub ratio: f32,
+    pub fast_forward: bool,
+    /// Whether to show an indicator for core-requested fast-forwarding.
+    pub notification: bool,
+    /// When set, only the core may control fast-forwarding.
+    pub inhibit_toggle: bool,
+}
+
+impl FastForwardOverride {
+    /// Combine a held frontend hotkey with the core's persistent request.
+    pub fn active(self, user_requested: bool) -> bool {
+        self.fast_forward || (user_requested && !self.inhibit_toggle)
+    }
+}
+
 /// All storage handed to the core lives through retro_deinit. Moving a CString
 /// (including by rehashing the table) does not move its character buffer.
 pub(super) struct Environment {
@@ -23,6 +44,9 @@ pub(super) struct Environment {
     save: CString,
     pub(super) options: Options,
     pub(super) quirks: SerializationQuirks,
+    pub(super) allow_override: bool,
+    pub(super) fast_forwarding: bool,
+    pub(super) fast_forward_override: Option<FastForwardOverride>,
     pub(super) no_game: bool,
     pub(super) shutdown: bool,
     pub(super) can_dupe: bool,
@@ -56,6 +80,9 @@ impl Environment {
             save: directory(dirs.save)?,
             options: Options::new(options),
             quirks: SerializationQuirks::default(),
+            allow_override: false,
+            fast_forwarding: false,
+            fast_forward_override: None,
             no_game: false,
             shutdown: false,
             can_dupe: false,
@@ -124,6 +151,15 @@ impl Environment {
                 | RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION
                 | RETRO_ENVIRONMENT_SET_MESSAGE
                 | RETRO_ENVIRONMENT_SET_MESSAGE_EXT => return diagnostics::command(cmd, data),
+                RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE if self.allow_override => {
+                    if let Some(request) = data.cast::<FastForwardOverride>().as_ref() {
+                        if !request.ratio.is_finite() {
+                            return false;
+                        }
+                        self.fast_forward_override = Some(*request);
+                    }
+                    return true;
+                }
                 RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK => {
                     self.buffer_status = data
                         .cast::<retro_audio_buffer_status_callback>()
@@ -166,8 +202,9 @@ impl Environment {
                 RETRO_ENVIRONMENT_GET_LANGUAGE => {
                     data.cast::<retro_language>().write(RETRO_LANGUAGE_ENGLISH)
                 }
-                RETRO_ENVIRONMENT_GET_OVERSCAN | RETRO_ENVIRONMENT_GET_FASTFORWARDING => {
-                    data.cast::<bool>().write(false)
+                RETRO_ENVIRONMENT_GET_OVERSCAN => data.cast::<bool>().write(false),
+                RETRO_ENVIRONMENT_GET_FASTFORWARDING => {
+                    data.cast::<bool>().write(self.fast_forwarding)
                 }
                 RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY => data
                     .cast::<*const std::ffi::c_char>()
@@ -264,20 +301,85 @@ impl SerializationQuirks {
 mod tests {
     use super::*;
 
+    fn environment() -> Environment {
+        Environment::new(
+            Directories {
+                system: ".".into(),
+                save: ".".into(),
+            },
+            BTreeMap::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn fast_forwarding_reports_applied_state_without_changing_overscan() {
+        let mut env = environment();
+        assert!(!env.fast_forwarding);
+        for active in [false, true, false] {
+            env.fast_forwarding = active;
+            for (cmd, expected) in [
+                (RETRO_ENVIRONMENT_GET_FASTFORWARDING, active),
+                (RETRO_ENVIRONMENT_GET_OVERSCAN, false),
+            ] {
+                let mut output = !expected;
+                // SAFETY: Both commands take a writable bool.
+                assert!(unsafe { env.command(None, true, cmd, (&raw mut output).cast()) });
+                assert_eq!(output, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn fast_forward_override_is_copied_and_probes_preserve_it() {
+        let mut env = environment();
+        let cmd = RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE;
+        assert_eq!(env.fast_forward_override, None);
+        // SAFETY: a null probe does not dereference any data.
+        assert!(!unsafe {
+            env.command(
+                None,
+                false,
+                RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE,
+                std::ptr::null_mut(),
+            )
+        });
+        env.allow_override = true;
+        let mut request = FastForwardOverride {
+            ratio: 3.5,
+            fast_forward: true,
+            notification: true,
+            inhibit_toggle: true,
+        };
+        // SAFETY: SET takes a readable override or a null support probe.
+        unsafe {
+            assert!(env.command(None, false, cmd, (&raw mut request).cast()));
+            let saved = request;
+            request.ratio = f32::NAN;
+            assert!(!env.command(None, true, cmd, (&raw mut request).cast()));
+            assert!(env.command(None, true, cmd, std::ptr::null_mut()));
+            assert_eq!(env.fast_forward_override, Some(saved));
+            assert!(!env.fast_forwarding); // The frontend has not applied it yet.
+            assert!(saved.active(false));
+
+            request.fast_forward = false;
+            request.ratio = -1.0;
+            assert!(env.command(None, true, cmd, (&raw mut request).cast()));
+            assert!(!env.fast_forward_override.unwrap().active(true));
+            request.inhibit_toggle = false;
+            assert!(env.command(None, true, cmd, (&raw mut request).cast()));
+            assert!(env.fast_forward_override.unwrap().active(true));
+            assert!(!env.fast_forward_override.unwrap().active(false));
+        }
+    }
+
     #[test]
     fn both_commands_negotiate_initialization_without_disabling_persistence() {
         for cmd in [
             RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS,
             RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS_2,
         ] {
-            let mut env = Environment::new(
-                Directories {
-                    system: ".".into(),
-                    save: ".".into(),
-                },
-                BTreeMap::new(),
-            )
-            .unwrap();
+            let mut env = environment();
             let mut flags = u64::from(RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE);
             // SAFETY: Both commands take a live, writable uint64_t.
             assert!(unsafe { env.command(None, false, cmd, (&raw mut flags).cast()) });
