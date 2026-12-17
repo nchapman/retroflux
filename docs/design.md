@@ -58,8 +58,9 @@ failure can point to a way to improve on upstream **after parity**. Where
 independent evidence is scarce, the oracle may be our only correctness
 reference. Preserve its behavior rather than guessing at a fix.
 
-See [From gameplay to an emulator acceptance suite](port-verification.md)
-for a proposed workflow and definition of done for new ports.
+For an existing port, keep demonstrated hardware improvements and document
+the strict mismatch instead of reintroducing an upstream bug. See the
+[port workflow and handoff template](port-verification.md).
 
 ## Decide what fidelity is worth
 

@@ -85,6 +85,7 @@ or run it directly with `mise run lab -- <command>`, for example:
 
 ```sh
 mise run lab -- diff --help
+mise run lab -- suite generate --help
 mise run lab -- suite bench --help
 ```
 
@@ -93,8 +94,8 @@ same scripted or recorded input and reports the first difference in video, audio
 settings or selected memory blocks.
 The Unix [`retroflux-lab playtest` prototype](playtest.md) tries several inputs
 on one core and records a verified movie using an offline selector or a local
-decision model. Use [`retroflux-lab suite`](suites.md) to review and freeze a set
-of movies, then compare a port against the same reference offline.
+decision model. For port work, [generate recordings from a plan](suites.md#record-a-new-route)
+with `retroflux-lab suite generate`, inspect and freeze them, then compare offline.
 Use [`trace`, `diff-trace` and `inspect-trace`](traces.md) in the lab to
 capture, compare and search Game Boy CPU traces.
 

@@ -1,231 +1,204 @@
-# From gameplay to an emulator acceptance suite
+# Start an emulator port
 
-**Proposal.** Before starting a port, use the original emulator to build a
-repeatable answer to “How will we know when we're done?” Start with the games
-people want to play. A console with no public hardware tests should still have
-an acceptance suite.
+**Before writing the emulator, record and freeze gameplay on the upstream
+core.** The first deliverable is a command another developer can run from
+power-on to reproduce a named event. They shouldn't need your player, saves,
+network connection or knowledge of the game.
 
-**The player plays. Retroflux records.** Ask a player to start a new game and
-win the first battle. Don't ask it to manage files, recognize emulator bugs or
-write tests. Once Retroflux has a verified sequence of controller inputs, we
-can exercise that battle on every build without another model call.
+## First session
 
-We have [input movies](movies.md) and [Game Boy CPU traces](traces.md).
-On Unix we also have [two-core comparisons](diff.md) and a
-[playtester prototype](playtest.md) that ranks short, fixed-duration inputs.
-[Gameplay suites](suites.md) support batch generation, review, freezing and
-offline comparison. Free-form action sequences and automatic capability
-discovery remain proposals.
+1. From the Retroflux checkout, [install the prerequisites](../README.md#quick-start)
+   and [run the Pulse suite](suites.md#try-the-whole-loop-without-a-rom) on Unix.
+   Get two matches, then deliberately change the stride and see the first bad
+   pixel at frame 2. That tests the comparison before you depend on it.
+2. In the port repository, read its plan, suite instructions and `mise tasks`.
+   If a suite exists, use its presets, pinned build and tasks. For example,
+   [GB Color requires the decision player](gambatte.md#record-new-gameplay).
+   **New recordings** means use the generator, not handwritten inputs.
+3. For a new system, [pin one configuration](#pin-the-experiment), then
+   [copy the starter plan and record one route](suites.md#record-a-new-route).
+   Watch it. Freeze a useful route and compare the reference to itself.
+   Expand to each materially different mode before implementation.
+4. Give the implementer the [handoff](#handoff-template), a fast selection and
+   the full lock. Keep the cases identical between fast and full runs.
 
-## The pipeline for each port
+| Task | Use |
+| --- | --- |
+| Record new acceptance cases | Port's `suite:generate` task if available, otherwise [Lab `suite generate`](suites.md#record-a-new-route) |
+| Explore one goal or extend a verified prefix | [Lab `playtest`](playtest.md#continue-from-a-verified-movie) |
+| Capture a human reproducing a bug | [Player `run --record-input`](movies.md); not required for automated suites |
+| Adopt existing `.rfm` files | Skip generation; [inspect, watch and freeze](suites.md#review-then-freeze) |
+| Recheck a port | [Lab `suite run`](suites.md#run-on-a-port) on the approved lock, never regenerate |
 
-```text
-Prepare once, before implementation
-  Pin oracle and scope → select games and goals → play on the oracle
-       → replay from power-on → review coverage → freeze acceptance cases
+### Brief for a new port agent
 
-Repeat during implementation (no player required)
-  Same inputs → oracle and port → first difference → reproduce, fix, replay
+Copy this into the new port's first task. Replace the bracketed fields.
 
-At handoff
-  Run full suite → independent completeness review → preserve matching revision
-       → evaluate deliberate improvements separately
-```
+> Prepare [system/mode] against [trusted reference revision] in [port repo].
+> Start with Retroflux's `docs/port-verification.md` and `docs/suites.md`.
+> Before implementing devices, propose scope and exclusions, verify the
+> reference and generate one route using [approved player] on [goal].
+> Use existing port tasks or Lab, not manual input. Stop and report missing
+> prerequisites. Show what the replay actually reached before expanding the
+> suite. Keep assets private. Provide repeatable generate, inspect, freeze,
+> fast, full and single-case commands, the lock digest and the handoff below.
+> Demonstrate a passing self-comparison and detection of a known mismatch
+> (Pulse is fine). Don't change another port's fixtures or the shared SDK.
 
-### 1. Choose what to reproduce
+## Pin the experiment
 
-Pin the upstream revision, binary digest, build settings, model, firmware
-identity and effective options. [Match one configuration exactly](design.md#match-the-oracle-first),
-not every combination upstream supports. For example, choose one audio filter
-and match its samples. The port needn't expose a filter menu.
+The reference here is the **upstream emulator**, not the RetroArch frontend.
+Choose a trusted software libretro build. Record its revision, binary digest,
+platform, build flags, license and file notices. Label instrumented builds
+separately. Check the port's licensing obligations before translating code;
+the [frontend research policy](clean-room.md) is a separate matter.
 
-Have a preparation agent review the upstream project and draft a short
-inventory of required behavior: hardware variants, timing, graphics, sound,
-mappers, input, persistence and peripherals. Record explicit exclusions.
-Describe behavior, not a checklist of upstream classes. The owner approves the
-scope and any changes to it. Follow the upstream license for port work and the
-[compatibility research rules](clean-room.md) for frontend work.
+Agree on one [target configuration](design.md#match-the-oracle-first). Record
+model, firmware or boot state, clocks, effective options, controller mapping and
+initial storage. Inventory timing, graphics, sound, memory mapping, input,
+persistence and peripherals. Name exclusions and who approves changes. Lab
+workers use empty system and save directories. If boot requires external
+firmware or the input device isn't supported, report that blocker rather than
+quietly testing a different configuration.
 
-### 2. Pick games and objectives
+Keep one private workspace per port, mode and trial. Put portable presets,
+synthetic fixtures and repeatable commands in the port repo. Ignore private
+content, movies, locks, saves, reports and captures. Pin the approved lock's
+digest and arrange access to its exact assets. Regenerating a similar movie
+doesn't recover a missing acceptance input.
 
-Start with popular games across genres from a local, lawfully available
-collection. Use cartridge metadata to spot missing models and mappers. Give
-each session a concrete objective that takes it beyond the title screen:
+### Choose routes by the events they reach
 
-| Example | Ask the player | Why keep the route? |
-| --- | --- | --- |
-| Pokémon Red | Choose a starter and finish the first battle | Dialogue, menus, transitions, battle audio |
-| Tetris | Start a game and clear a line | Input timing, piece movement, line animation |
-| Super Mario Land | Get as far as you can in the first level | Scrolling, collisions, death and restart |
+Pick popular games across genres, then look for missing models and mappers.
+Ask for a scroll across a seam, a lost life and restart, or a dialogue that
+leads to battle. Record **what actually happened and at which step**. The GB
+team kept a Mario Golf route as character creation, not a tee shot. They
+excluded a perfectly repeatable Top Gear Pocket 2 route that stayed in menus.
+Novelty can reward opening and closing the same menu. Watch the replay.
 
-A failed jump followed by a respawn can be a better test than a flawless run.
-Keep it under an accurate description. A recording that loops on the title
-screen for ten minutes isn't ten minutes of gameplay coverage.
+`inspect` replays twice on fresh reference instances. Investigate unstable
+clocks, settings or initialization before judging a candidate. `freeze`
+checks the reviewed observations with two more replays. Neither verifies
+that a label is true. Have another developer challenge missing coverage.
+Supplement gameplay with small test programs, independent conformance tests
+and persistence checks. Record the completion signal, failures and timeouts
+on **both** machines. Don't weaken channels or replace expected results with
+candidate output when a test fails.
 
-### 3. Let the player play
+## Build one end-to-end test
 
-Run a persistent headless session. Give the player a goal, the controller
-layout and the current picture. Pause emulated time while it decides. Accept
-a short sequence of button combinations and durations, then return the new
-picture. A few evenly spaced frames can convey motion better than one image.
+Start with the [native SDK](../CORE_SDK.md) and a thin libretro export of the
+same machine. Use a tiny generated cartridge or equivalent fixture that reads
+a button, writes a recognizable RAM value and emits pixels and stereo samples.
+Check both paths, then unload and start fresh. Test cross-restore between the
+native and exported forms of **your own** core. See the [Pulse parity tests](../apps/retroflux/tests/pulse.rs).
 
-**Proposed free-form protocol (not implemented).** A player might reply:
+Before adding a second device, draw one instruction crossing a presentation
+deadline. Mark the input sample, bus accesses, interrupt decision, video
+submission and audio drain. Agree on the time unit, who advances it, what ends
+a host step, how overshoot carries forward and when output may repeat. If two
+developers draw different boundaries, write that test next.
 
-```json
-[
-  { "buttons": ["right"], "steps": 12 },
-  { "buttons": ["right", "a"], "steps": 8 },
-  { "buttons": [], "steps": 4 }
-]
-```
+## Work backward from the first difference
 
-Retroflux would validate the actions, advance up to 24 steps and record the
-actual controller snapshot for each step. A repeat frame still counts;
-multiple polls don't advance the recording. Neither model latency nor
-observation frequency should change the inputs.
-
-**Proposed session budgets (not implemented).** Stop on shutdown, error or
-a limit on steps, decisions, elapsed time or cost. The [prototype](playtest.md)
-already limits decisions and checks a fixed ten-minute deadline.
-
-The player can be a person, script, vision model or decision model. Keep the
-interface independent of the provider. A local protocol or MCP adapter can
-expose the same loop without putting model dependencies in the SDK or cores.
-Keep observations local unless the owner approves sending them to a provider.
-
-**Give decision models useful choices.** A visual agent can try a new game
-without a custom memory map. A model that only ranks structured choices needs
-someone to produce them. For a difficult jump, the harness could try several
-short action sequences from a checkpoint, summarize where each landed, and
-ask the model to choose among outcomes. Compare it against a simple scripted
-selector before paying for inference. Add game-specific, read-only state
-decoders only where the extra progress justifies maintaining them.
-
-**Keep only real input timelines.** When exploring branches, restore the
-recording cursor with the machine and retain only the chosen branch's inputs.
-If snapshots omit persistent data or don't restore reliably, replay the prefix
-from a fresh start. Never splice together actions that require a memory edit or
-an unrecorded restore. The final movie must work without checkpoints.
-
-### 4. Turn play into a trusted case
-
-Retroflux closes the recording. Before accepting it, check two distinct things:
-
-1. **Did something useful happen?** Review a short filmstrip or check an
-   independently measured milestone. Don't trust the model's success report.
-   Label the actual event and note the step where it occurred.
-2. **Does the route reproduce?** Replay the movie from power-on on fresh
-   oracle instances, without the player, save states or user preferences.
-   Compare the runs with each other and against observations from the selected
-   route. Confirm the milestone, expected end step and shutdown behavior.
-   Quarantine unstable cases and diagnose clocks, initialization or settings
-   before using them to judge a port.
-
-The suite manifest should identify each case by a stable name, objective,
-content and movie digests, oracle configuration, input budget, expected
-milestones, comparison channels and associated capabilities. Movies contain
-inputs, **not** core settings or firmware. Keep those identities separately.
-Pin expected observations or digests so an oracle update can't silently change
-the test. Keep ROMs, firmware, saves, private recordings and raw captures out
-of Git. Missing local assets must be reported, not counted as passes.
-
-### 5. Check what gameplay missed and freeze the suite
-
-Map the selected cases back to the capability inventory. A popular game
-collection might never exercise a clock latch or serial interrupt. Add focused
-synthetic programs, persistence round trips and public conformance tests where
-available. Record how each test signals completion, including explicit failures
-and timeouts. Run the same tests on the oracle before setting expectations.
-
-If gaps remain, instrument the upstream emulator where permitted. Measure
-which upstream branches each game or input sequence adds. Try seeded input
-variations, retain useful routes and select a small subset for fast feedback.
-Coverage helps find omissions; it cannot establish correct timing or substitute
-for an observed result. Recheck selected routes on the normal pinned build.
-
-An independent reviewer should challenge missing capabilities and weak
-workloads. Resolve gaps or agree on explicit exclusions before freezing a
-versioned suite. The implementation agent can add tests, but changing the
-oracle, shrinking budgets, dropping channels or weakening expectations requires
-review. Don't regenerate expected results from the candidate.
-
-### 6. Port against the suite
-
-Give the implementation agent one fast subset for iteration and one full
-acceptance run. Both should use the same case definitions. A failure should
-name the case, builds, first differing step and channel, expected and actual
-observations, and a command to reproduce just that case.
-
-For a [frozen suite](suites.md), repeat the original candidate options:
+Run each build against itself from fresh storage, then run the strict combined
+comparison. For a locked case, set `LOCK`, `ORACLE`, `PORT` and `ID` as in
+[the suite guide](suites.md#run-on-a-port). Repeat any candidate overrides.
 
 ```sh
-target/debug/retroflux-lab suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" --case "$ID"
+lab=target/debug/retroflux-lab
+"$lab" suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" --case "$ID"
 ```
 
-For a standalone movie with matching default settings:
+Use [`diff --first-per-channel`](diff.md#find-each-channels-first-difference)
+with the same movie, content, channels and **both sides' settings** to find
+which symptom came first. Replay the prefix from power-on; start collecting
+events just before the failure. Keep the last matching events too. Use the
+[GB trace adapter](traces.md#trace-a-gameplay-recording) only for supported GB
+configurations; other ports need their own machine-level instrumentation.
 
-```sh
-target/debug/retroflux-lab diff --reference "$ORACLE" --candidate "$PORT" \
-  --replay-input "$MOVIE" "$GAME"
-```
+| Observation from GB | Test before changing the obvious component |
+| --- | --- |
+| RAM differed before the first instruction | Compare boot state, fill patterns and physical bank order. A CPU address sweep can include mirrors or locked bytes. |
+| Same write to `$CFFB`, same tick, different host steps | Check the presentation cutoff, interrupt entry and overshoot before changing address mapping. |
+| Super Mario Land audio diverged at frame 87 | Compare sample counts, timed register writes and the pre-filter mix. Timer interrupt entry was four CPU ticks late at frame 83. |
+| Catrap showed a stale pixel after a scroll write | Identify what the fetcher already latched. Apply the write to future fetches, not the whole line. |
 
-For nondefault settings, include the appropriate side-specific overrides.
-Fix the first unexplained difference and replay. For Game Boy, [trace the same
-route](traces.md#trace-a-gameplay-recording) shortly before the mismatch when
-the adapter matches the configuration. Narrowing a comparison is useful for
-diagnosis; restore the full checks for acceptance.
+Reduce the first unexplained difference to a failing synthetic test. Fix one
+cause, replay the original route, then restore all checks. Record the next
+difference if the first masked another. A trace adapter can omit events; check
+what it observes before deleting a real bus access to make traces agree.
+
+## Test time, state and persistence
+
+- **Batch only until the next observer.** An early synchronization is safe;
+  a late one can miss an interrupt, DMA access or register poll. Preserve
+  fractional phases, even for silent channels. Settle work at the old rate
+  before switching clocks.
+- **Compare a simple path with the optimized path.** Give one a long budget
+  and the other short slices ending at the same instruction boundary. Check
+  pending interrupts *before* forced synchronization, then compare deterministic
+  state within one format. Resume both and compare subsequent outputs. A GB
+  renderer drew the right pixels but left the wrong FIFO and partial fetch
+  state. Document each cache's source, invalidating writes and restore path.
+- **Separate reset, rewind and persistence.** Run [transition probes](suites.md#check-lifecycle-transitions).
+  Check the prefix before blaming reset. `--full-context` also restores RAM
+  and RTC before state; a pass there never cancels a state-only failure.
+  Independently test disk persistence across launches, newer battery data
+  after restoring an old state, and rejection of corrupt or wrong-game states
+  before mutation. Never compare unrelated emulators' opaque state bytes.
+
+## Measure representative work
+
+[Benchmark frozen routes](suites.md#benchmark-a-frozen-route) in release mode
+without tracing. Alternate core order. Rank costs by **frames × excess time
+per frame**, then inspect slow windows separately. Count work outside timed
+runs and profile each core alone. On GB, reducing one game's mix spans from
+about 18,262 to 643 per frame moved the six-route mean only from 176.4 to
+172.9 µs/frame. That was a reason to profile other devices, not tune the mixer
+again.
+
+Keep each fast path beside its fallback. Explain why no observer intervenes,
+what state survives and where detailed execution resumes. Recheck strict
+output and rerun release trials after refactoring. A faster mismatch is still
+a mismatch. Test pacing on representative target devices too.
 
 ## Definition of done
 
-The first milestone is **parity on the agreed scope**, not a claim of perfect
-hardware accuracy. The full report should keep these results separate:
+Report four results separately, with counts, scope and blocked observations:
 
-| Check | Required evidence |
+| Question | Evidence |
 | --- | --- |
-| Completeness | Every required capability has an implementation and evidence. Independent review finds no material omissions or test-specific shortcuts. |
-| Oracle parity | All frozen cases run to their expected endpoints and match exactly on the agreed observations. No unexplained differences. |
-| Hardware behavior | Record independent test verdicts for both builds. A shared hardware failure can match the oracle but remains a hardware failure. |
-| Integration | Native and exported runs agree. Reset, battery data, clocks and state restoration work where in scope. Compare behavior across emulators, not opaque state bytes. |
-| Engineering | Project checks pass. Measure sustained play against agreed device budgets in release builds without tracing, including representative low-end hardware. |
+| Does the wrapper preserve the machine? | Native vs export on identical inputs, memory views, output and cross-restore. Both paths can share a bug. |
+| Does it match upstream? | Self-replays, then exact full-suite comparison from load through expected endpoints, on all agreed channels. A fast subset isn't acceptance. |
+| Does it match hardware? | Independent verdicts for both builds. A shared failure is still a failure. Unknown isn't a pass. |
+| Can it sustain playback? | Same-input release trials, weighted costs, worst windows and target-device pacing. Timing doesn't certify output. |
 
-Report **pass** only when every required check is satisfied. Report **fail**
-for a known defect or unmet requirement and **blocked** for missing evidence,
-unstable references or decisions the agent can't make. Include the smallest
-reproduction and the next action. Bound the review and investigation budget;
-don't turn a blocker into an endless search or a silent waiver.
+Require passing project checks and independent review of the agreed capability
+inventory, lifecycle tests and exclusions. Report **fail** for an unmet
+requirement and **blocked** for missing evidence, unavailable observations or
+unstable references. Record the smallest reproduction and next test.
 
-Preserve the matching revision. Only then evaluate improvements one at a time,
-using hardware evidence and keeping exact checks for unaffected behavior.
-Where no independent tests exist, the oracle may be the only correctness
-reference. For [Retroflux GB](gambatte.md), apply this retrospectively: record
-known improvements and remaining parity gaps rather than undoing verified work.
+Preserve the matching revision before intentional changes. For an existing
+hardware improvement, keep the evidence, regression test and affected channels.
+If there was never a match, say so. **Don't reintroduce a known upstream bug
+to turn the report green.** Keep reporting the strict difference.
 
-## What to build first
+## Handoff template
 
-1. **Prove the loop with Pulse.** The [prototype](playtest.md) now records
-   selected inputs, verifies the movie from power-on and has a regression
-   test for the first difference after a known stride change.
-2. **Pilot a visual player on Gambatte.** Try the three games above with short
-   budgets and no game-specific adapters. Compare against simple scripted
-   inputs. Measure useful events reached, repeatability, model calls, elapsed
-   time and cost per accepted route. Don't optimize for completing games.
-3. **Make the results reusable.** [Freeze a small suite](suites.md)
-   from accepted routes. Run a fast subset and a full suite against the same
-   oracle, a known mismatch and the GB port. Verify that a missing movie or an
-   early stop cannot produce a passing report.
-4. **Improve the weakest step.** If players stall, try filmstrips, checkpoint
-   search and decision models. If routes are redundant, try coverage-guided
-   selection. If capabilities are missing, generate focused tests. Validate
-   the process on a second console before generalizing it further.
+Copy into each port's `PLAN.md`. Use `unknown` or `blocked` rather than blanks;
+keep sensitive values and machine-local paths out of committed instructions.
 
-The goal for the next port is to hand a fresh agent a pinned oracle, an
-approved scope and a runnable suite **before it writes the emulator**.
-
-## Related experiments
-
-- [VideoGameBench Lite](https://arxiv.org/abs/2505.18134) pauses games during
-  model inference and explores the limits of screen-only play.
-- [Jev Plays Pokémon Red](https://github.com/christianmat/jev-pokemon) shows
-  what a decision model can do with game-specific observations and actions.
-- [Jev Mario](https://github.com/4esv/jev-mario) compares direct control with
-  ranking simulated outcomes and includes deterministic controls.
+```text
+Scope: models / capabilities / exclusions / reviewer
+Reference: source revision / binary digest / platform / flags / license and notices
+Start: model / firmware / options / storage / clocks / input mapping
+Step: time unit / owner / stop event / overshoot / repeats / audio phase
+Suite: version / lock digest / content and input hashes / reached events and steps
+Commands: prerequisites / generate / inspect / freeze / fast / full / one case
+Results: self-replay / native-export / upstream channels / hardware verdicts
+Gap: last match / first differing step, tick and value / blocked observations
+Lifecycle: reset / restore / battery transfer / disk / rejected states
+Performance: host / build / trials / weighting / slow window / output parity
+Next test: smallest reproducer / expected result / source of expectation
+```

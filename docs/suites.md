@@ -10,6 +10,13 @@ A **lock** is a reviewed snapshot of that plan and its reference observations.
 Run the lock, not the latest plan. Passing means parity on those observations,
 not a win in the game or proof of [hardware correctness](port-verification.md).
 
+**Asked to make new recordings?** Check the port's suite tasks first
+([GB and Color example](gambatte.md#record-new-gameplay)). Otherwise
+[start a pilot](#record-a-new-route) below. Use [playtest](playtest.md)
+for a single experiment or to extend a movie. Use [manual capture](movies.md)
+only for a human playthrough, not as a substitute for a requested player.
+Already have a lock? [Run it](#run-on-a-port); don't generate replacements.
+
 ## Try the whole loop without a ROM
 
 From the repository root on macOS (use `.so` on Linux):
@@ -39,6 +46,63 @@ only the candidate's speed:
 
 Expect exit 1 and a video difference at frame 2, pixel (1, 0). Use `--case ID`
 with the same libraries and options to reproduce a failure from a longer run.
+
+## Record a new route
+
+No candidate needed. From the Retroflux root on Unix, follow the
+[build prerequisites](../README.md#quick-start), then set `ORACLE` to the
+absolute path of a trusted upstream libretro core. Set `GAME` to a local
+game ZIP you're allowed to use. Keep the same shell for the steps below.
+
+```sh
+mise run build
+lab="$PWD/target/debug/retroflux-lab"
+d=$(mktemp -d target/port-pilot.XXXXXX)
+mkdir "$d/games" "$d/movies"
+cp examples/suite/starter.json "$d/plan.json"
+cp "$GAME" "$d/games/game.zip"
+printf 'Edit %s/plan.json before generating\n' "$d"
+```
+
+Edit the [starter](../examples/suite/starter.json) **in the new directory**.
+For raw content, keep the original extension and change `content` to match.
+Choose controls, goal and reference options for the machine. The example
+allows 64 decisions × 15 steps = 960 steps, including boot. Include a release
+(`idle`) so the player can press Start twice. Start with one case.
+
+Choose **one** generator. Without a specified player, try offline novelty:
+
+```sh
+"$lab" suite generate "$d/plan.json" --reference "$ORACLE" --case first-play
+```
+
+For a requested model run, first confirm permission to send the goal, recent
+actions and screen previews to the [trusted endpoint](playtest.md#ask-a-local-decision-model).
+With `DECISION_URL` set, run this **instead**:
+
+```sh
+"$lab" suite generate "$d/plan.json" --reference "$ORACLE" --case first-play \
+  --player model --endpoint "${DECISION_URL:?Set the approved decision endpoint}"
+```
+
+If the required player, assets or permissions are missing, report the blocker.
+Don't silently switch players, script button presses or write movie bytes.
+After successful generation:
+
+```sh
+"$lab" suite inspect "$d/plan.json" --reference "$ORACLE" --json > "$d/review.json"
+MOVIE="$d/movies/first-play.rfm"
+GAME="$d/games/game.zip"  # adjust if you changed content
+```
+
+[Watch, label and freeze](#review-then-freeze) the pilot before scaling up
+in a new directory. A verified
+movie may never leave the menu. If it stalls, change the goal, choices or
+budget in a **fresh** trial. For a batch, give every case its own ID and
+movie path. Omit `--case` for an all-new batch; otherwise generate remaining
+IDs individually. Inspection covers the entire plan, so remove unrecorded
+entries from a pilot copy before inspecting. Keep reviewed assets together in
+durable private storage; `target/` is disposable.
 
 ## Prepare a private plan
 
@@ -82,7 +146,7 @@ For example, after reviewing a movie you already have:
   you require across the whole suite in `required_tags`. These are **reviewer
   labels**, not measurements of branches, hardware features or player success.
 
-### Generate new recordings (optional)
+### Generation fields
 
 Skip generation for existing movies. Otherwise supply `decisions` (1–128),
 `hold` (1–60 steps per decision) and `choices` (2–8 distinct P1 chords, e.g.
@@ -117,8 +181,14 @@ target/debug/retroflux run --core "$ORACLE" --system-dir "$(mktemp -d)" \
   --replay-input "$MOVIE" "$GAME"
 ```
 
-Keep routes that exercise useful behavior. Record nonempty `milestones` with a
-one-based frame and label per case. Describe **what you saw**, not the goal.
+Keep routes that exercise useful behavior. Add a nonempty `milestones` array
+inside each case with one-based frame numbers. Describe **what you saw**, not
+the goal. For example, if the restart happened at step 504:
+
+```json
+{"milestones": [{"frame": 504, "label": "Restarted with one fewer life"}]}
+```
+
 Retroflux checks frame bounds and replay identity, not the meaning of labels.
 
 Pass the approved inspection report to `freeze --review`. You can remove cases
@@ -133,6 +203,19 @@ movie checksum, frame count, shutdown and a BLAKE3 digest of the ordered
 channel hashes and shutdown flag at every boundary. Record source revision,
 build settings and scope alongside the lock for handoff. Keep the old lock
 and assets when reviewing an update; don't regenerate from the candidate.
+
+For the pilot above, after editing the plan and approving the observations:
+
+```sh
+LOCK="$d/lock.json"
+"$lab" suite freeze "$d/plan.json" --reference "$ORACLE" \
+  --review "$d/review.json" --output "$LOCK"
+"$lab" suite run "$LOCK" --reference "$ORACLE" --candidate "$ORACLE"
+```
+
+That last command checks the harness, **not the port**. If the plan sets
+reference options, repeat each as `--candidate-option KEY=VALUE` for this
+self-comparison. For a real port choose its own equivalent settings.
 
 ## Run on a port
 

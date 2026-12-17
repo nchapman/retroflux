@@ -4,6 +4,10 @@ An **input movie** records the virtual controllers for every emulation step.
 It isn't a video or a save state. One session can become a repeatable way to
 reach a bug without playing through the game again.
 
+**Making recordings for a port?** Use the port's suite tasks or
+[Lab `suite generate`](suites.md#record-a-new-route) to create verified movies
+automatically. The steps below capture a human session.
+
 ## Record, watch, compare
 
 After `mise run build`, set `CORE` and `GAME` to a trusted libretro library

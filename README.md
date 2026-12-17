@@ -11,6 +11,9 @@ to find the first frame where they disagree.
   and [battery autosaves](docs/autosaves.md) are opt-in.
 - **Build:** Write a [native Rust core](CORE_SDK.md), test it without a display,
   and export the same implementation as a libretro library.
+- **Port:** [Start a new emulator port](docs/port-verification.md). Before writing
+  the machine, [generate gameplay on the reference](docs/suites.md#record-a-new-route)
+  and freeze the inputs for offline tests.
 - **Debug:** Compare pixels, audio samples, timing settings and selected memory.
   For Game Boy ports, follow a mismatch down to an [instruction or bus access](docs/traces.md).
 
@@ -87,7 +90,7 @@ game=/path/to/game.gb
 "$rf" run --core "$core" "$game"
 ```
 
-To reproduce a bug, record a fresh session, play until it happens and press
+For a human bug report, record a fresh session, play until it happens and press
 **Esc**. Replay it without a window:
 
 ```sh

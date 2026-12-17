@@ -9,22 +9,26 @@ See [architecture](docs/architecture.md) for current workspace boundaries,
 [compatibility](docs/compatibility.md) for tested builds and [milestone history](#milestone-history)
 for the original phases. Phase numbers are not the order of remaining work.
 
+**Starting another port?** Follow the [port checklist](docs/port-verification.md)
+and [generate a pilot](docs/suites.md#record-a-new-route) before implementing
+the machine. Each port owns its presets, approved inputs and results.
+
 ## Console-first roadmap
 
 ### 1. Verify the first handheld port
 
 Use the [Gambatte handoff](docs/gambatte.md) and the sibling port's `PLAN.md`
-for machine-specific coverage. Keep three results separate: agreement between
-native and exported Rust, parity with pinned Gambatte, and hardware accuracy.
+for machine-specific coverage. Keep four results separate: native/export agreement,
+parity with pinned Gambatte, hardware accuracy and sustained performance.
 
 1. **Pin the target.** Record the upstream revision and binary, model, options,
    content hashes, inputs and observations [before comparing builds](docs/diff.md#establish-port-parity).
    Boot a generated cartridge on both Rust paths. Check controls, pixels,
    ordered stereo samples, reset, RTC, battery RAM and snapshot cross-restore.
-2. **Extend gameplay coverage.** Start with the port's reviewed GB/GBC routes.
-   Replay from power-on and [freeze reviewed cases](docs/suites.md) into fast
-   and full suites. Work on the [visual playtester](docs/playtest.md) is paused;
-   neither suite needs a model or decision server. Run both
+2. **Extend gameplay coverage.** Replay the port's frozen DMG and CGB suites
+   offline. [Generate new routes](docs/gambatte.md#record-new-gameplay) separately.
+   Development of the [visual playtester](docs/playtest.md) is paused;
+   replay needs no model or decision server. Run both suites
    against the reference, a known mismatch and the port. A missing movie or
    premature stop must never pass.
 3. **Explain differences.** Find the first divergent frame, then narrow it with

@@ -1,5 +1,8 @@
 # Writing a native Rust core
 
+Porting an existing emulator? [Record reference gameplay first](docs/port-verification.md).
+You don't need a working Rust core to prepare acceptance tests.
+
 [Pulse](cores/pulse/src/lib.rs) is the smallest working example. It is an original
 test machine, not an emulator for existing hardware. Run it without a ROM, display,
 audio device or libretro installation:

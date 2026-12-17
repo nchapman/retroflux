@@ -6,6 +6,10 @@ result is a normal [input movie](movies.md). Neither replay nor [diff](diff.md)
 needs a model, a network connection or a save state. Use [gameplay suites](suites.md)
 to batch these runs or promote existing recordings to offline acceptance tests.
 
+For new port recordings, start with [the suite generator](suites.md#record-a-new-route).
+It runs this player from a plan and keeps the reference settings together.
+Use the commands below to experiment with one case.
+
 ## Try Pulse offline
 
 From the repository root on macOS (use `.so` on Linux):

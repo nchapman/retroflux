@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "reference_options": [],
+  "cases": [
+    {
+      "id": "first-play",
+      "content": "games/game.zip",
+      "movie": "movies/first-play.rfm",
+      "goal": "Start a game with Start. Move right and jump with A. Reach the first obstacle.",
+      "choices": ["idle", "start", "right", "a", "right+a"],
+      "decisions": 64,
+      "hold": 15,
+      "compare": "video,audio,av",
+      "fast": true
+    }
+  ]
+}
