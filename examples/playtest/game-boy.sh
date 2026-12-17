@@ -25,21 +25,22 @@ play() {
         --record-input "$movie" -- "$rom"
 }
 
+hazards='Watch for obstacles and enemies that could block your progress. Choose an outcome that gets you past them safely.'
 case $1 in
     tetris)
         play 24 'A rotates. Left/right slide. Down drops faster. Complete a horizontal line. Release buttons between presses.' \
             --choice left --choice right --choice down --choice a --choice idle --choice start
         ;;
     super-mario-land)
-        play 18 'Arrows move. A jumps. Release A between jumps. Explore the level, avoid enemies and collect coins.' \
+        play 18 "Arrows move. A jumps. Release A between jumps. Explore the level, avoid enemies and collect coins. $hazards" \
             --choice left --choice right --choice a --choice right+a --choice idle --choice start
         ;;
     pac-man)
-        play 16 'Steer through the maze with the arrows. Eat dots and avoid ghosts.' \
+        play 16 "Steer through the maze with the arrows. Eat dots and avoid ghosts. $hazards" \
             --choice left --choice right --choice up --choice down --choice start
         ;;
     kirbys-dream-land)
-        play 22 'Arrows move. A jumps, Up flies, B inhales or spits. Explore the stage and get past enemies and obstacles.' \
+        play 22 "Arrows move. A jumps, Up flies, B inhales or spits. Explore the stage and get past enemies and obstacles. $hazards" \
             --choice left --choice right --choice up --choice a --choice b --choice right+a --choice right+b --choice start
         ;;
     pokemon-red)

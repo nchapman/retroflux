@@ -70,8 +70,14 @@ Every turn starts with the same objective:
 > goal. Progress means getting further in the game, not simply moving,
 > changing the screen, or repeating an action that isn't working.
 
-The game’s controls and rules follow, then a warning against pressing Start
-during gameplay. Start remains a choice for setup and resuming a paused game.
+The game’s controls and rules follow. Super Mario Land, Pac-Man and Kirby’s
+Dream Land also ask the model to consider what might block its goal:
+
+> Watch for obstacles and enemies that could block your progress. Choose
+> an outcome that gets you past them safely.
+
+All presets warn against pressing Start during gameplay. Start remains a
+choice for setup and resuming a paused game.
 
 Judge progress from `Now`, not just how different a preview looks. If the
 board is active and only the Start preview says “HIT START TO CONTINUE”,
