@@ -134,7 +134,8 @@ in an emulator.
   a zero size means unsupported. All three storage sizes are sampled once after
   resolving startup choices and constructing the machine, and remain fixed for
   that load. Restoring a snapshot doesn't roll back SDK-managed RAM or RTC.
-  The SDK stores clock bytes but doesn't interpret or advance them.
+  The SDK stores clock bytes but doesn't interpret or advance them. See
+  [RTC verification](docs/rtc-verification.md) for time-dependent routes.
   The [loader](docs/architecture.md#save-states) can handle changing snapshot
   sizes from third-party libretro cores; that doesn't change the SDK contract.
 - **Options.** The SDK supports configurable cores. For Retroflux's own

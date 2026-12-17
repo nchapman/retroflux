@@ -127,7 +127,7 @@ there is no match summary on error.
 
 For reproducible investigations, first compare each build against itself.
 Record the builds, settings, input script and content identity. The runner
-controls input and stepping, not host clock reads, uninitialized power-on
+controls input and stepping, not [host clock reads](rtc-verification.md), uninitialized power-on
 values or core-specific scheduling. The first observable difference need not
 be the causal instruction. For Game Boy ports, [instruction
 and bus traces](traces.md) can narrow a difference to a CPU fetch or memory
