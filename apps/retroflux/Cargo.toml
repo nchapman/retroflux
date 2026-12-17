@@ -20,6 +20,7 @@ retroflux-video = { workspace = true, features = ["gpu"] }
 retroflux-window.workspace = true
 
 [dev-dependencies]
+retroflux-runtime = { workspace = true, features = ["storage-simulation"] }
 retroflux-audio = { workspace = true, features = ["simulation"] }
 retroflux-pulse = { path = "../../cores/pulse" }
 retroflux-sdk.workspace = true

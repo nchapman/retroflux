@@ -98,6 +98,13 @@ run = 'cargo test --locked --release -p retroflux-audio benchmark_stereo_pipelin
 description = "Run Pulse with a real window and audio stream at zero volume"
 run = 'cargo test --locked -p retroflux --test audio -- --ignored'
 
+[tasks."saves:check"]
+description = "Verify battery and snapshot resume, autosaves and interrupted writes without devices"
+run = [
+    "cargo test --locked -p retroflux --test saves",
+    "cargo test --locked -p retroflux --bin retroflux save_workflow",
+]
+
 [tasks."pulse:check"]
 description = "Compare native Pulse with its exported libretro cdylib frame by frame"
 run = "cargo test --locked -p retroflux --test pulse"

@@ -13,6 +13,8 @@ pub use drift::DriftControl;
 pub use pacing::{PlaybackEvent, PlaybackLoop, StopPlayback, command_loop, playback_loop};
 pub use save::{AutosaveError, PendingSave, SaveFile};
 pub use state::StateSlots;
+#[cfg(all(debug_assertions, feature = "storage-simulation"))]
+pub use storage::{PUBLISH_PROBE, PublishStage};
 
 use retroflux_core::{AvInfo, AvSink, Host, Session, Step};
 

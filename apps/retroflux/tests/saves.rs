@@ -218,17 +218,20 @@ fn rtc_round_trips_independently_with_or_without_ram() {
     let events = game.run("save-rtc-only", 2, HEADLESS, 0);
     assert!(events.contains("rtc=[42, 254]"), "{events}");
     assert!(game.files().is_empty());
+    let events = game.run("save-rtc-only", 1, HEADLESS, 0);
+    assert!(events.contains("rtc=[44, 0]"), "RTC-only restart");
+    assert!(game.files().is_empty());
     let events = game.run("save-rtc-shutdown", 10, HEADLESS, 0);
-    assert!(events.contains("rtc=[44, 0]"), "{events}");
+    assert!(events.contains("rtc=[45, 1]"), "{events}");
     assert!(events.contains("initial=[0, 10, 20, 255]"), "{events}");
     let [ram]: [_; 1] = game.files().try_into().unwrap();
     let rtc = ram.with_extension("rtc");
     assert_eq!(fs::read(&ram).unwrap(), [1, 11, 21, 0]);
-    assert_eq!(fs::read(&rtc).unwrap(), [45, 1]);
+    assert_eq!(fs::read(&rtc).unwrap(), [46, 2]);
     let events = game.run("save-rtc", 1, HEADLESS, 0);
-    assert!(events.contains("rtc=[45, 1]"), "{events}");
+    assert!(events.contains("rtc=[46, 2]"), "{events}");
     assert!(events.contains("initial=[1, 11, 21, 0]"), "{events}");
-    assert_eq!(fs::read(rtc).unwrap(), [46, 2]);
+    assert_eq!(fs::read(rtc).unwrap(), [47, 3]);
 }
 
 #[test]
@@ -258,4 +261,36 @@ fn failed_rtc_capture_preserves_old_clock_and_publishes_completed_ram() {
     assert!(events.contains("rtc=[7, 8]"), "{events}");
     assert_eq!(fs::read(rtc).unwrap(), [7, 8]);
     assert_eq!(fs::read(ram).unwrap(), [3, 13, 23, 2]);
+}
+
+#[path = "fixtures/battery.rs"]
+mod battery;
+
+#[test]
+fn older_sdk_snapshot_restores_machine_but_resumes_newer_ram_and_rtc() {
+    let game = Game::new();
+    let guest =
+        battery::build_guest(&PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("save-guest"));
+    let run = |phase, flags: &[&str], expected| {
+        let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
+            .current_dir(&game.dir.0)
+            .args(["run", "--core"])
+            .arg(&guest)
+            .args([
+                game.content,
+                "--save-dir",
+                "saves",
+                "--headless",
+                "--frames",
+                "1",
+            ])
+            .args(flags)
+            .output()
+            .unwrap();
+        battery::check(phase, output, 0, expected);
+    };
+    run("snapshot", &["--save-state", "1"], "0 0 0");
+    run("advance battery", &[], "0 2 3");
+    run("restore older machine", &["--load-state", "1"], "1 4 6");
+    run("restart after restore", &[], "0 6 9");
 }

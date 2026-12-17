@@ -41,3 +41,37 @@ An autosave failure stops play. What happens next depends on the failure:
 
 Each file is replaced atomically, **not the pair**: RAM may already be saved
 when RTC fails. A directory sync error can also occur after replacement.
+
+## Verify saves without a game or display
+
+From the checkout, run:
+
+```sh
+mise run saves:check
+```
+
+This is separate from the [Lab battery probe](suites.md). The tests create
+fresh temporary working and save directories and launch new processes with
+local diagnostic cores. The CLI checks RAM alone, RTC alone and both together.
+The SDK guest reports its machine counter and both battery counters **before**
+each step. After saving a slot, advancing the battery and loading the older
+slot, only the machine counter should rewind. Another cold launch verifies
+that the newer battery data survived. The RTC counter measures persisted
+bytes, not elapsed time or clock accuracy. Other cores may include battery
+data in their own snapshots.
+
+The autosave test runs the frontend's windowed playback loop in a test
+process with no display, sound or gamepads. It makes the first checkpoint
+due immediately, then checks what the next process sees:
+
+- **lost-exit:** the completed checkpoint survives, not the final unsaved step.
+- **reject-ram:** both attempts to replace RAM fail; the exit RTC save succeeds.
+- **interrupt-ram / interrupt-rtc:** the process exits after syncing the staged
+  file but before replacing it. The interrupted file stays old; when RTC is
+  interrupted, RAM is already new.
+- **after-rtc:** a simulated directory sync failure reports an error **after**
+  replacement. The new file is visible; this does not prove power-loss durability.
+
+The publication probe is enabled for debug tests only. Failure labels identify
+seed, fault or resume; report the failed test and phase, not save files or
+storage contents. The separate native-window test is skipped by this command.

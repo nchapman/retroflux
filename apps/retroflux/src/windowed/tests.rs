@@ -5,6 +5,9 @@ use retroflux_sdk::{Content, NativeSession};
 
 use super::*;
 
+#[cfg(debug_assertions)]
+mod save_workflow;
+
 impl Interactive for NativeSession<Pulse> {
     fn command_error(error: Self::Error) -> Box<dyn std::error::Error> {
         error

@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+storage-simulation = []
+
 [dependencies]
 blake3.workspace = true
 retroflux-core.workspace = true

@@ -9,6 +9,10 @@ publish.workspace = true
 name = "ram_views"
 crate-type = ["cdylib"]
 
+[[example]]
+name = "save_guest"
+crate-type = ["cdylib"]
+
 [features]
 oracle = []
 
