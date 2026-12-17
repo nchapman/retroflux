@@ -600,13 +600,15 @@ impl SaveState for LibretroSession {
             // and is exclusively writable for this synchronous call.
             unsafe { (self.core.exports.retro_serialize)(bytes.as_mut_ptr().cast(), size) }
         })?;
+        // A shutdown request must not turn a rejected save into a clean
+        // exit: report the failed command and preserve the existing slot.
+        if !saved {
+            return Err(self.env.quirks.unavailable("retro_serialize failed"));
+        }
         if state == State::Active {
             self.check_shutdown()?;
         }
         self.env.quirks.check_persistent()?;
-        if !saved {
-            return Err(self.env.quirks.unavailable("retro_serialize failed"));
-        }
         self.state = state;
         Ok(bytes)
     }
@@ -628,11 +630,13 @@ impl SaveState for LibretroSession {
             // not the current capture size. The core validates the saved format.
             unsafe { (self.core.exports.retro_unserialize)(bytes.as_ptr().cast(), bytes.len()) }
         })?;
-        self.check_shutdown()?;
-        self.env.quirks.check_persistent()?;
+        // A rejected restore can leave partially mutated RAM even when
+        // the core also requests shutdown. Never publish that state.
         if !restored {
             return Err(self.env.quirks.unavailable("retro_unserialize failed"));
         }
+        self.check_shutdown()?;
+        self.env.quirks.check_persistent()?;
         self.configure(host)?;
         self.state = State::Active;
         Ok(())

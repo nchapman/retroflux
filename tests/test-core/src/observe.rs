@@ -267,6 +267,12 @@ type State = [u8; 4];
 #[unsafe(no_mangle)]
 extern "C" fn retro_serialize_size() -> usize {
     with_core(|core| {
+        if matches!(
+            core.scenario.as_str(),
+            "reject-shutdown" | "capture-reject-shutdown"
+        ) {
+            return 4;
+        }
         if !core.observing() {
             return 0;
         }
@@ -289,6 +295,10 @@ extern "C" fn retro_serialize_size() -> usize {
 #[unsafe(no_mangle)]
 extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
     with_core(|core| {
+        if core.scenario == "capture-reject-shutdown" {
+            core.shutdown();
+            return false;
+        }
         if !core.observing() {
             return false;
         }
@@ -311,6 +321,10 @@ extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
     with_core(|core| {
+        if core.scenario == "reject-shutdown" {
+            core.shutdown();
+            return false;
+        }
         if !core.observing() {
             return false;
         }

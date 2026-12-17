@@ -17,6 +17,7 @@ pub(super) enum Command {
 }
 
 pub(super) trait Interactive: SaveState + SaveRam + Rtc {
+    fn command_error(error: Self::Error) -> Box<dyn std::error::Error>;
     fn soft_reset(&mut self, host: &mut Host<'_>) -> AppResult<()>;
     fn slots(&self, directory: &Path) -> AppResult<StateSlots>;
     fn supports_slots(&mut self, host: &mut Host<'_>) -> AppResult<bool>;
@@ -25,6 +26,9 @@ pub(super) trait Interactive: SaveState + SaveRam + Rtc {
 }
 
 impl Interactive for LibretroSession {
+    fn command_error(error: Self::Error) -> Box<dyn std::error::Error> {
+        Box::new(error)
+    }
     fn soft_reset(&mut self, host: &mut Host<'_>) -> AppResult<()> {
         Ok(self.reset(host)?)
     }
@@ -78,7 +82,7 @@ impl Transport {
         &mut self,
         action: Command,
         playback: &mut Playback,
-        session: &mut impl Interactive<Error: std::fmt::Display>,
+        session: &mut impl Interactive,
         directory: &Path,
         audio: bool,
         paused: bool,
@@ -126,10 +130,10 @@ impl Transport {
         }
     }
 
-    fn state(
+    fn state<S: Interactive>(
         &mut self,
         action: Command,
-        session: &mut impl Interactive<Error: std::fmt::Display>,
+        session: &mut S,
         host: &mut Host<'_>,
         directory: &Path,
     ) -> AppResult<String> {
@@ -150,7 +154,7 @@ impl Transport {
         // Disk errors leave the session usable. A failed core call, particularly
         // unserialization, can leave it partially mutated and is terminal.
         if action == Command::Save {
-            let bytes = session.capture_state(host).map_err(|e| e.to_string())?;
+            let bytes = session.capture_state(host).map_err(S::command_error)?;
             if let Err(err) = slots.save(slot, &bytes) {
                 eprintln!("saving state {slot}: {err}");
                 return Ok(format!("Save failed slot {slot}"));
@@ -166,7 +170,7 @@ impl Transport {
             };
             session
                 .restore_state(host, &bytes)
-                .map_err(|e| e.to_string())?;
+                .map_err(S::command_error)?;
             Ok(format!("Loaded state {slot}"))
         }
     }

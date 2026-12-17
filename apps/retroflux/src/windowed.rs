@@ -180,35 +180,35 @@ impl Playback {
         let (begin, start) = mpsc::channel();
         let (messages, status) = TripleBuffer::default().split();
         playback.status = Some(messages);
-        let result =
-            Persistence::restore(&mut session, &mut playback.host(), args).and_then(|saves| {
-                playback.movie = Movie::start(args, &session)?;
-                let budget = playback.movie.budget(budget)?;
-                if budget != Some(0)
-                    && ready
-                        .send(DisplayPort {
-                            status,
-                            hotkeys: hotkeys(&playback.input),
-                            frames,
-                            keys,
-                            begin,
-                        })
-                        .is_ok()
-                    && let Ok(wake) = start.recv()
-                {
-                    playback.saves = Some(saves);
-                    playback.play(&mut session, args, budget, pacing, || wake.frame_ready())?;
-                    if let Some(saves) = playback.saves.take() {
-                        let steps = playback.report.steps;
-                        playback.report.pending =
-                            saves.capture(&mut session, &mut playback.host(), steps);
-                    }
+        let result = (|| -> AppResult<()> {
+            let (saves, movie, budget) =
+                super::prepare_playback(&mut session, &mut playback.host(), args, budget)?;
+            playback.movie = movie;
+            if budget != Some(0)
+                && ready
+                    .send(DisplayPort {
+                        status,
+                        hotkeys: hotkeys(&playback.input),
+                        frames,
+                        keys,
+                        begin,
+                    })
+                    .is_ok()
+                && let Ok(wake) = start.recv()
+            {
+                playback.saves = Some(saves);
+                playback.play(&mut session, args, budget, pacing, || wake.frame_ready())?;
+                if let Some(saves) = playback.saves.take() {
+                    let steps = playback.report.steps;
+                    playback.report.pending =
+                        saves.capture(&mut session, &mut playback.host(), steps);
                 }
-                if matches!(playback.movie, Movie::Off) {
-                    playback.report.pending.options = Some(prefs.capture(&session));
-                }
-                Ok(())
-            });
+            }
+            if matches!(playback.movie, Movie::Off) {
+                playback.report.pending.options = Some(prefs.capture(&session));
+            }
+            Ok(())
+        })();
         finish(result, session.close(&mut playback.host()))?;
         playback.movie.finish(playback.report.steps)?;
         playback.report.presentations = playback.video.presentations();
@@ -241,22 +241,21 @@ impl Playback {
         let mut last_save = Instant::now();
         let mut last_pads: Option<Instant> = None;
         let mut paused = false;
-        let mut deadline = Some(Instant::now());
+        let mut deadline = Instant::now();
         let mut speed = None;
-        while let Some(event) = pacing.wait(deadline) {
+        while let Some(event) = pacing.wait((!paused).then_some(deadline)) {
             let manual = event == PlaybackEvent::Advance;
             let mut message = String::new();
             let mut flush = false;
             match event {
                 PlaybackEvent::Pause | PlaybackEvent::Advance => {
                     paused = true;
-                    deadline = None;
                     flush = true;
                 }
                 PlaybackEvent::Resume => {
                     paused = false;
                     self.clock.restart();
-                    deadline = Some(Instant::now());
+                    deadline = Instant::now();
                 }
                 PlaybackEvent::Command(action) => {
                     flush = matches!(action, Command::Load | Command::Reset | Command::Mute);
@@ -271,11 +270,7 @@ impl Playback {
                     match result {
                         Ok(text) => message = text,
                         Err(error) => {
-                            // No further core reads are safe. Still let the caller
-                            // capture frontend preferences and close the session.
-                            self.saves = None;
-                            self.report.pending =
-                                Pending::failed_command(format!("{action:?}: {error}"));
+                            self.end_command(action, error);
                             break;
                         }
                     }
@@ -295,7 +290,7 @@ impl Playback {
                 if let Some(active) = &mut sound {
                     active.pause();
                 }
-                deadline = deadline.map(|_| Instant::now());
+                deadline = Instant::now();
             }
             if (previous != transport.indicator || !message.is_empty())
                 && let Some(status) = &mut self.status
@@ -335,8 +330,7 @@ impl Playback {
                 notify();
             }
             let Some(next) = next else { break };
-            paused = manual;
-            deadline = (!paused).then_some(next);
+            deadline = next;
             if interval.is_some_and(|limit| last_save.elapsed() >= limit)
                 && let Some(mut saves) = self.saves.take()
             {
@@ -361,6 +355,18 @@ impl Playback {
             sound.report();
         }
         Ok(())
+    }
+
+    fn end_command(&mut self, action: Command, error: Box<dyn std::error::Error>) {
+        if matches!(
+            error.downcast_ref::<retroflux_libretro::CoreError>(),
+            Some(retroflux_libretro::CoreError::Shutdown)
+        ) {
+            // Keep the normal exit capture path, just like Step::Shutdown.
+            return;
+        }
+        self.saves = None;
+        self.report.pending = Pending::failed_command(format!("{action:?}: {error}"));
     }
 
     fn sample_keys(&mut self) {

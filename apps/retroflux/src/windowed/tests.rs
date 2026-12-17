@@ -6,6 +6,9 @@ use retroflux_sdk::{Content, NativeSession};
 use super::*;
 
 impl Interactive for NativeSession<Pulse> {
+    fn command_error(error: Self::Error) -> Box<dyn std::error::Error> {
+        error
+    }
     fn soft_reset(&mut self, _: &mut Host<'_>) -> AppResult<()> {
         self.reset().map_err(|err| err.to_string().into())
     }
@@ -347,6 +350,34 @@ fn reset_confirmation_prompt_survives_worker_notices_until_expiry() {
     assert_eq!(overlay.deadline(), Some(start + Duration::from_secs(3)));
     // Once the 3s reset window expires, the underlying indicator returns.
     assert_eq!(overlay.label(start + Duration::from_secs(3)), Some("Muted"));
+}
+
+#[test]
+fn clean_reset_shutdown_keeps_final_battery_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = crate::cli().get_matches_from(["retroflux", "run", "--core", "unused"]);
+    let (mut playback, _, _) = Playback::new(args.subcommand_matches("run").unwrap());
+    let mut core = NativeSession::<Pulse>::load(Content::Bytes(&[7])).unwrap();
+    assert!(playback.clock.configure(core.av_info()));
+    core.step(&mut playback.host()).unwrap();
+    let ram = SaveFile::open(dir.path(), "Pulse", &[7][..], 1).unwrap();
+    let path = ram.path().to_owned();
+    playback.saves = Some(Persistence {
+        autosave_interval: None,
+        ram: Some(ram),
+        rtc: None,
+        target: None,
+    });
+    playback.end_command(
+        Command::Reset,
+        retroflux_libretro::CoreError::Shutdown.into(),
+    );
+    let saves = playback.saves.take().expect("final reads allowed");
+    saves
+        .capture(&mut core, &mut playback.host(), 1)
+        .commit()
+        .unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), [1]);
 }
 
 #[test]

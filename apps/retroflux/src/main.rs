@@ -250,6 +250,20 @@ impl AudioSink for AudioCount {
     }
 }
 
+// Both frontends restore before stepping and validate movie limits before
+// starting a window or device. Movie sessions have isolated persistence.
+fn prepare_playback(
+    session: &mut retroflux_libretro::LibretroSession,
+    host: &mut Host<'_>,
+    args: &ArgMatches,
+    budget: Option<usize>,
+) -> AppResult<(persistence::Persistence, movie::Movie, Option<usize>)> {
+    let saves = persistence::Persistence::restore(session, host, args)?;
+    let movie = movie::Movie::start(args, session)?;
+    let budget = movie.budget(budget)?;
+    Ok((saves, movie, budget))
+}
+
 fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
     let budget = args.get_one::<usize>("frames").copied();
     if budget == Some(0) && (args.contains_id("save-state") || args.contains_id("load-state")) {
@@ -295,10 +309,8 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
         return Ok(session.close(&mut host)?);
     }
     let result = (|| -> AppResult<_> {
-        let mut movie = movie::Movie::start(args, &session)?;
-        let budget = movie.budget(budget)?.unwrap_or(0);
-        let saves = persistence::Persistence::restore(&mut session, &mut host, args)?;
-        let frames = count_frames(budget, || -> AppResult<Step> {
+        let (saves, mut movie, budget) = prepare_playback(&mut session, &mut host, args, budget)?;
+        let frames = count_frames(budget.unwrap_or(0), || -> AppResult<Step> {
             if let Some(mut frame) = movie.advance(host.input)? {
                 Ok(session.step(&mut Host {
                     input: &mut frame,
@@ -311,7 +323,7 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
             }
         })?;
         let mut pending = saves.capture(&mut session, &mut host, frames);
-        if isolated.is_none() {
+        if matches!(movie, movie::Movie::Off) {
             pending.options = Some(prefs.capture(&session));
         }
         Ok((frames, pending, movie))

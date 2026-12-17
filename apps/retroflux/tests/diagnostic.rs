@@ -121,6 +121,11 @@ fn diagnostic() {
         ("reject-load", "metadata init load deinit"),
         ("shutdown-load", "metadata init load unload deinit"),
         ("invalid-av", "metadata init load av unload deinit"),
+        (
+            "capture-reject-shutdown",
+            "metadata init load av unload deinit",
+        ),
+        ("reject-shutdown", "metadata init load av unload deinit"),
         ("drop", "metadata init load av unload deinit"),
         ("bad-unload", "metadata init load av unload deinit"),
         ("path", STEP),
@@ -298,6 +303,19 @@ fn run_child(scenario: &str, library: &Path, dir: &Path) {
     assert_eq!(capture.av.changes(), &[INITIAL]);
     match scenario {
         "drop" => return,
+        "reject-shutdown" | "capture-reject-shutdown" => {
+            use retroflux_core::{SaveRam, SaveState};
+            let result = if scenario == "reject-shutdown" {
+                session.restore_state(&mut capture.host(), &[0; 4])
+            } else {
+                session.capture_state(&mut capture.host()).map(drop)
+            };
+            assert!(matches!(result, Err(CoreError::SaveState(_))));
+            assert!(matches!(
+                session.save_ram_size(&mut capture.host()),
+                Err(CoreError::Ended)
+            ));
+        }
         "reset-shutdown" => {
             use retroflux_core::SaveRam;
             assert!(matches!(
