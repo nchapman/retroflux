@@ -112,6 +112,7 @@ pub(super) fn commands(cli: Command) -> Command {
         library("candidate"),
         option("candidate-option"),
     ))
+    .subcommand(suite::bench_worker::command())
     .subcommand(playtest::command(library("core"), content.clone()))
     .subcommand(
         Command::new("diff")

@@ -160,6 +160,78 @@ the expected lock checksum and exit 0. Reports identify the selection, selected
 count and total. Missing tags in a subset are informational. Setup errors such
 as an invalid lock can exit before a report; check the exit code and stderr.
 
+## Benchmark a frozen route
+
+Use `suite run` to establish parity first. **`suite bench` measures speed, not
+correctness.** It doesn't compare output or change the lock's channels. Use a
+release build of the host and the exact pinned reference library. Keep the
+machine otherwise quiet and compare runs on the same hardware.
+
+```sh
+# Compare all cases; redirect stdout for a machine-readable report.
+"$rf" suite bench "$LOCK" --reference "$ORACLE" --candidate "$PORT" --trials 5
+"$rf" suite bench "$LOCK" --reference "$ORACLE" --candidate "$PORT" \
+  --fast --json > bench.json
+
+# Time just one core. Frames 1–4499 run untimed, 4500–5499 are measured.
+"$rf" suite bench "$LOCK" --candidate "$PORT" --case "$CASE" \
+  --from-frame 4500 --frames 1000 --trials 10 --json --per-frame > segment.json
+```
+
+Supply either core or both. `--reference` always checks the pinned build and
+uses the lock's reference options. `--candidate` uses the candidate defaults
+plus any `--candidate-option KEY=VALUE` overrides. Each trial checks the
+movie and loaded content against the lock, starts from power-on in a new
+process with empty directories, and uses the original inputs. Cores never
+run concurrently. Each case starts reference first, then alternates order
+on successive paired trials. The default is five trials per core per case.
+
+Choose `--case ID`, `--fast` or all cases. `--from-frame` starts at 1 by
+default, `--frames` defaults to the remainder. An explicit interval must fit
+every selected movie; the command never silently shortens it.
+
+### Find a segment to profile
+
+For intervals longer than 60 frames, each case reports the slowest contiguous
+60-frame window per core. It ranks windows by the median across trials of
+the sum of individual frame times, choosing the earliest tie. This helps
+separate sustained costs from a single scheduling hiccup. Copy the reported
+`--case`, `--from-frame` and `--frames` flags, or widen the window for more
+samples. To attach an external sampling profiler:
+
+```sh
+"$rf" suite bench "$LOCK" --candidate "$PORT" --case "$CASE" \
+  --from-frame 4500 --frames 1000 --wait-for-profiler
+```
+
+The worker prints its PID on stderr after pre-roll. Attach to **that PID**,
+then press Enter in the original terminal. This mode runs one trial of one
+case on one core. Substitute `--reference "$ORACLE"` to profile the reference
+alone. Profiler overhead affects timings; use a separate run for comparisons.
+
+### What the numbers mean
+
+- Individual samples surround the unpaced session step, including the
+  libretro host and callbacks. Video is discarded with repeat support, audio
+  is accepted without playback, and no renderer or audio device is opened.
+- Elapsed time covers the entire measured loop, including clock reads,
+  iteration and storing samples. Loading, pre-roll, input decoding, option
+  checks, hashing, IPC, teardown and statistics are outside this interval.
+- Mean and fps use total loop time and actual frame count. Case and suite
+  summaries pool all measured trials, not averages of rates. Median, p95
+  and p99 use nearest rank on pooled step samples (lower middle for even
+  counts). Text shows microseconds; JSON times are nanoseconds.
+- JSON identifies the lock, core hashes, intervals and effective options.
+  `cases[].trials[]` is in execution order; `--per-frame` adds `samples`
+  with one-based `frame` and `ns`. `slowest_window` is keyed by side.
+  `aggregate` includes repeated frames from all selected cases.
+- Exit 0 means timing completed, even for cores with different output. A
+  short replay reports actual counts. A failed case stops its remaining
+  trials, suppresses the suite aggregate and exits 2 after the other cases.
+  A silent worker times out after five minutes plus one second per ten
+  replayed steps (including pre-roll). The wait for Enter is not timed.
+  Invalid arguments or lock errors can exit 2 before a report is written.
+
 ## Check lifecycle transitions
 
 Use the same lock, core paths, candidate options and selection flags. No new

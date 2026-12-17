@@ -1,5 +1,7 @@
 //! Batch preparation and offline acceptance for local gameplay movies.
+mod bench;
 mod evaluate;
+pub(crate) use bench::worker as bench_worker;
 mod manifest;
 mod transitions;
 
@@ -23,14 +25,14 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
             .arg(
                 Arg::new("manifest")
                     .required(true)
-                    .value_name(if matches!(name, "run" | "transitions") {
+                    .value_name(if matches!(name, "run" | "transitions" | "bench") {
                         "LOCK"
                     } else {
                         "PLAN"
                     })
                     .value_parser(value_parser!(PathBuf)),
             )
-            .arg(reference.clone())
+            .arg(reference.clone().required(name != "bench"))
             .arg(
                 Arg::new("json")
                     .long("json")
@@ -44,7 +46,7 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
         .help("Select one case by ID");
     let replay = |name, about| {
         action(name, about)
-            .arg(candidate.clone())
+            .arg(candidate.clone().required(name != "bench"))
             .arg(candidate_option.clone())
             .arg(single.clone())
             .arg(
@@ -103,6 +105,10 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
                     .help("New lock file in the plan directory"),
             ),
         )
+        .subcommand(bench::command(replay(
+            "bench",
+            "Time frozen gameplay without checking parity (use suite run for correctness)",
+        )))
         .subcommand(replay(
             "run",
             "Compare a candidate against a frozen suite without a player",
@@ -327,6 +333,9 @@ impl Batch<'_> {
 }
 
 fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
+    if action == "bench" {
+        return bench::run(args);
+    }
     let path = args.get_one::<PathBuf>("manifest").unwrap();
     let root = parent(path);
     let reference = args.get_one::<PathBuf>("reference").unwrap();

@@ -135,6 +135,16 @@ fn main() -> ExitCode {
         };
     };
     #[cfg(unix)]
+    if command == "bench-worker" {
+        return match diff::suite::bench_worker::run(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("benchmark worker: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(unix)]
     if command == "suite" {
         return diff::suite::run(args);
     }

@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+#[path = "suite/bench.rs"]
+mod bench;
 mod support;
 
 use std::fs;
