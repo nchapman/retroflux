@@ -120,6 +120,18 @@ hardware, third-party and provenance work:
   compares native and loaded Pulse AV settings, pixels and ordered samples
   under the same input, including reset. Equality checks the bridge, not
   the correctness of a shared machine implementation.
+- For optional Rust line coverage, install `llvm-tools-preview` for the pinned
+  toolchain (`rustup component add llvm-tools-preview`) and `cargo-llvm-cov`
+  (tested with 0.9.1). Run `mise run coverage` for routine tests or
+  `mise run coverage:devices` to run them and then add GPU, window and audio
+  checks. Don't run the tasks concurrently: each clears workspace coverage
+  artifacts first. Neither runs external cores, benchmarks or RetroArch.
+  [The runner](../tools/coverage.py) writes `html/index.html` and `coverage.lcov`
+  under `target/coverage/routine/` and, with devices, `target/coverage/combined/`.
+  The terminal summary counts instrumented Rust lines under package `src/`
+  directories, excluding generated bindings, fixtures and conventional inline
+  test modules. Raw LLVM reports can include inline tests. Line hits don't
+  measure branch coverage or prove correctness.
 - The [diagnostic `cdylib`](../tests/test-core) uses handwritten ABI declarations,
   **not** the SDK, exporter or generated bindings. A [C11 host](../tests/test-core/smoke.c)
   checks it against the pinned header. [Local scenarios](compatibility.md#phase-2-local-checks)

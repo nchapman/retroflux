@@ -84,6 +84,24 @@ fn frozen() -> TestDir {
     dir
 }
 
+fn fixture(mut plan: Value, core: &Path, scenario: &str) -> TestDir {
+    plan["cases"].as_array_mut().unwrap().truncate(1);
+    let dir = setup(&plan);
+    fs::write(dir.0.join("routes/game.diag"), b"test\0data").unwrap();
+    for action in ["generate", "inspect", "freeze"] {
+        let out = check(
+            suite(&dir.0, action, core)
+                .env("RETROFLUX_SCENARIO", scenario)
+                .arg("--json"),
+            0,
+        );
+        if action == "inspect" {
+            fs::write(dir.0.join("routes/review.json"), out).unwrap();
+        }
+    }
+    dir
+}
+
 fn report(dir: &Path, args: &[&str], code: i32) -> Value {
     let out = check(suite(dir, "run", pulse()).arg("--json").args(args), code);
     serde_json::from_str(&out).unwrap()
@@ -225,18 +243,7 @@ fn restored_audio_drift_fails_even_when_reset_matches_and_battery_is_absent() {
     plan["cases"].as_array_mut().unwrap().truncate(1);
     plan["cases"][0]["decisions"] = json!(2);
     plan["cases"][0]["hold"] = json!(1);
-    let dir = setup(&plan);
-    for action in ["generate", "inspect", "freeze"] {
-        let out = check(
-            suite(&dir.0, action, &core)
-                .env("RETROFLUX_SCENARIO", "state-single")
-                .arg("--json"),
-            0,
-        );
-        if action == "inspect" {
-            fs::write(dir.0.join("routes/review.json"), out).unwrap();
-        }
-    }
+    let dir = fixture(plan, &core, "state-single");
     let unsupported = probes(&dir.0, &core, "state-single", &[], 0);
     probe(&unsupported, "state", "skip");
     let drift = probes(&dir.0, &core, "state-audio-drift", &[], 1);
@@ -383,19 +390,7 @@ fn frozen_final_shutdown_allows_battery_transfer_but_not_live_operations() {
     plan["cases"][0]["decisions"] = json!(1);
     plan["cases"][0]["hold"] = json!(1);
     plan["cases"][0]["milestones"][0]["frame"] = json!(1);
-    let dir = setup(&plan);
-    fs::write(dir.0.join("routes/game.diag"), b"test\0data").unwrap();
-    for action in ["generate", "inspect", "freeze"] {
-        let out = check(
-            suite(&dir.0, action, &core)
-                .env("RETROFLUX_SCENARIO", "save-shutdown")
-                .arg("--json"),
-            0,
-        );
-        if action == "inspect" {
-            fs::write(dir.0.join("routes/review.json"), out).unwrap();
-        }
-    }
+    let dir = fixture(plan, &core, "save-shutdown");
     let report = probes(&dir.0, &core, "save-shutdown", &[], 0);
     probe(&report, "reset", "skip");
     probe(&report, "state", "skip");
@@ -442,5 +437,55 @@ fn matching_shutdown_after_the_only_milestone_cannot_pass_a_longer_movie() {
             blocked["details"][0].as_str().unwrap().contains("frame 1"),
             "{row}"
         );
+    }
+}
+
+#[test]
+fn unexpected_early_shutdown_blocks_live_probes_and_battery_transfer() {
+    let core = support::build_core("retroflux-test-core");
+    let mut plan = plan();
+    plan["cases"][0]["content"] = json!("game.diag");
+    let dir = fixture(plan, &core, "save-normal");
+    let result = probes(&dir.0, &core, "save-shutdown", &[], 2);
+    case(&result, "pulse", "blocked");
+    assert_eq!(
+        probe(&result, "reset", "blocked")["detail"],
+        "reference diverged from frozen baseline at frame 1"
+    );
+    for name in ["state", "battery"] {
+        assert_eq!(
+            probe(&result, name, "blocked")["detail"],
+            "shutdown at frame 1"
+        );
+    }
+}
+
+#[test]
+fn resized_save_ram_blocks_battery_before_cold_restore() {
+    let core = support::build_core("retroflux-test-core");
+    let mut plan = plan();
+    plan["cases"][0]["content"] = json!("game.diag");
+    let dir = fixture(plan, &core, "save-resize");
+    let result = probes(&dir.0, &core, "save-resize", &[], 2);
+    case(&result, "pulse", "blocked");
+    probe(&result, "reset", "pass");
+    let battery = probe(&result, "battery", "blocked");
+    assert_eq!(battery["detail"], "save RAM size changed during replay");
+    assert!(battery["timings_ns"].get("restore").is_none());
+}
+
+#[test]
+fn changed_content_blocks_each_transition_before_measurement() {
+    let core = support::build_core("retroflux-test-core");
+    let mut plan = plan();
+    plan["cases"][0]["content"] = json!("game.diag");
+    let dir = fixture(plan, &core, "save-normal");
+    fs::write(dir.0.join("routes/game.diag"), b"different").unwrap();
+    let result = probes(&dir.0, &core, "save-normal", &[], 2);
+    case(&result, "pulse", "blocked");
+    for name in ["reset", "state", "battery"] {
+        let row = probe(&result, name, "blocked");
+        assert_eq!(row["detail"], "content differs from frozen recording");
+        assert_eq!(row["timings_ns"], json!({}));
     }
 }

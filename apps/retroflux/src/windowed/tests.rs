@@ -13,7 +13,7 @@ impl Interactive for NativeSession<Pulse> {
         self.reset().map_err(|err| err.to_string().into())
     }
     fn slots(&self, directory: &Path) -> AppResult<StateSlots> {
-        Ok(slots(directory))
+        Ok(pulse_slots(directory)?)
     }
     fn supports_slots(&mut self, _: &mut Host<'_>) -> AppResult<bool> {
         Ok(true)
@@ -115,8 +115,12 @@ fn movie_replays_mapped_controls_even_when_live_keys_and_poll_counts_change() {
     assert_eq!(target.values, probe.values);
 }
 
+fn pulse_slots(dir: &Path) -> std::io::Result<StateSlots> {
+    StateSlots::new(dir, "Pulse", "test", Some(&[7][..]))
+}
+
 fn slots(dir: &Path) -> StateSlots {
-    StateSlots::new(dir, "Pulse", "test", Some(&[7][..])).unwrap()
+    pulse_slots(dir).unwrap()
 }
 
 fn capture(dir: &Path, steps: usize) -> (Report, std::path::PathBuf) {
@@ -259,6 +263,77 @@ fn manual_steps_publish_and_record_exactly_one_input_each_then_resume_on_a_fresh
 }
 
 #[test]
+fn disabled_audio_and_paused_speed_toggle_leave_no_indicator_on_resume() {
+    let args = crate::cli().get_matches_from([
+        "retroflux",
+        "run",
+        "--core",
+        "unused",
+        "--mute",
+        "--no-gamepads",
+    ]);
+    let args = args.subcommand_matches("run").unwrap();
+    let (mut playback, _frames, _) = Playback::new(args);
+    let mut core = NativeSession::<Pulse>::load(Content::None).unwrap();
+    assert!(playback.clock.configure(core.av_info()));
+    let (messages, mut status) = TripleBuffer::default().split();
+    playback.status = Some(messages);
+    let (control, pacing) = command_loop();
+    control.command(Command::Mute);
+    control.set_paused(true);
+    control.command(Command::ToggleFast);
+    control.set_paused(false);
+
+    let mut notices = Vec::new();
+    playback
+        .play(&mut core, args, Some(1), pacing, || {
+            if status.update() {
+                let notice = std::mem::take(status.output_buffer_mut());
+                notices.push((notice.indicator, notice.message));
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        notices,
+        [
+            (None, "Audio disabled".into()),
+            (Some("Paused"), String::new()),
+            (Some("Paused"), "Paused".into()),
+            (None, String::new()),
+        ]
+    );
+    assert_eq!((playback.report.steps, playback.report.audio.0), (1, 800));
+}
+
+#[test]
+fn slot_open_and_disk_failures_allow_retry_in_the_same_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let directory = dir.path().join("states");
+    let args = crate::cli().get_matches_from(["retroflux", "run", "--core", "unused"]);
+    let (mut playback, _, _) = Playback::new(args.subcommand_matches("run").unwrap());
+    let mut core = NativeSession::<Pulse>::load(Content::Bytes(&[7])).unwrap();
+    let mut transport = Transport::default();
+    let mut send = |command| {
+        transport
+            .execute(command, &mut playback, &mut core, &directory, false, true)
+            .unwrap()
+    };
+    assert_eq!(send(Command::Slot(false)), "State slot 9");
+    assert_eq!(send(Command::Save), "States unavailable");
+    std::fs::create_dir(&directory).unwrap();
+    let slots = slots(&directory);
+    // A directory at the slot path blocks writes even with elevated permissions.
+    std::fs::create_dir(slots.path(9)).unwrap();
+    assert_eq!(send(Command::Save), "Save failed slot 9");
+    std::fs::remove_dir(slots.path(9)).unwrap();
+    std::fs::write(slots.path(9), b"truncated").unwrap();
+    assert_eq!(send(Command::Load), "Load failed slot 9");
+    assert_eq!(send(Command::Save), "Saved state 9");
+    assert_eq!(slots.load(9).unwrap(), [7]);
+    assert_eq!(send(Command::Load), "Loaded state 9");
+}
+
+#[test]
 fn hold_release_preserves_toggle_and_pause_defers_speed() {
     let args = crate::cli().get_matches_from(["retroflux", "run", "--core", "unused"]);
     let (mut playback, _, _) = Playback::new(args.subcommand_matches("run").unwrap());
@@ -296,6 +371,12 @@ fn hold_release_preserves_toggle_and_pause_defers_speed() {
     assert_eq!(transport.speed(Some(request), false), Some(3.0));
     assert_eq!(transport.indicator, None);
     send(&mut transport, Command::ToggleFast);
+    assert_eq!(transport.speed(None, false), None);
+    request.notification = true;
+    assert_eq!(transport.speed(Some(request), true), None);
+    assert_eq!(transport.indicator, Some("Paused"));
+    assert_eq!(transport.speed(Some(request), false), Some(3.0));
+    assert_eq!(transport.indicator, Some("Fast forward"));
     send(&mut transport, Command::Mute);
     assert!(transport.muted);
     assert_eq!(transport.speed(None, false), None);

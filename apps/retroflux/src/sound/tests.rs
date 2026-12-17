@@ -79,6 +79,57 @@ impl Session for Tone {
 }
 
 #[test]
+fn core_sees_device_frames_until_device_loss_then_no_buffer() {
+    #[derive(Default)]
+    struct Probe(Option<retroflux_core::AudioBuffer>);
+
+    impl Session for Probe {
+        type Error = ();
+
+        fn step(&mut self, host: &mut Host<'_>) -> Result<Step, ()> {
+            self.0 = host.audio.buffer();
+            Ok(Step::Continue)
+        }
+    }
+
+    let (mut output, mut callback) = Output::simulated(MODE.sample_rate_hz, 8000, 32).unwrap();
+    output
+        .write(
+            MODE.sample_rate_hz,
+            &[StereoSample { left: 1, right: 1 }; 1024],
+        )
+        .unwrap();
+    callback(&mut [0.0; 128]);
+    let stats = output.stats();
+    assert!(stats.running && stats.queued > 0);
+    let mut sound = Some(Sound::new(output, MODE));
+    let mut probe = Probe::default();
+    let mut observe = || {
+        Sound::step(
+            &mut sound,
+            &mut probe,
+            Host {
+                video: &mut FrameRecorder::default(),
+                audio: &mut AudioCount::default(),
+                input: &mut ScriptedInput::default(),
+                av: &mut PlaybackClock::default(),
+            },
+            MODE,
+            false,
+        )
+        .unwrap();
+        probe.0.take()
+    };
+    let buffer = observe().unwrap();
+    assert_eq!(buffer.rate_hz, 8000);
+    assert_eq!(buffer.queued, stats.queued);
+    assert_eq!(buffer.capacity, stats.capacity);
+    assert!(buffer.running);
+    drop(callback);
+    assert!(observe().is_none());
+}
+
+#[test]
 fn pausing_discards_buffered_sound_before_the_next_callback() {
     let (output, mut callback) = Output::simulated(MODE.sample_rate_hz, 8000, 32).unwrap();
     let mut sound = Some(Sound::new(output, MODE));

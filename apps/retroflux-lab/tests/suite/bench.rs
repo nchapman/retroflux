@@ -3,33 +3,21 @@ use std::process::Stdio;
 
 use super::*;
 
-fn bench(dir: &Path) -> Command {
+fn bench_text(dir: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"));
     cmd.current_dir(dir)
-        .args(["suite", "bench", "routes/lock.json", "--json"]);
+        .args(["suite", "bench", "routes/lock.json"]);
+    cmd
+}
+
+fn bench(dir: &Path) -> Command {
+    let mut cmd = bench_text(dir);
+    cmd.arg("--json");
     cmd
 }
 
 fn read(cmd: &mut Command, code: i32) -> Value {
     serde_json::from_str(&check(cmd, code)).unwrap()
-}
-
-fn fixture(mut plan: Value, core: &Path, scenario: &str) -> TestDir {
-    plan["cases"].as_array_mut().unwrap().truncate(1);
-    let dir = setup(&plan);
-    fs::write(dir.0.join("routes/game.diag"), b"test\0data").unwrap();
-    for action in ["generate", "inspect", "freeze"] {
-        let out = check(
-            suite(&dir.0, action, core)
-                .env("RETROFLUX_SCENARIO", scenario)
-                .arg("--json"),
-            0,
-        );
-        if action == "inspect" {
-            fs::write(dir.0.join("routes/review.json"), out).unwrap();
-        }
-    }
-    dir
 }
 
 #[test]
@@ -219,4 +207,80 @@ fn invalid_selections_and_profiler_combinations_do_not_start_trials() {
     ] {
         assert!(check(bench(&dir.0).arg("--reference").arg(pulse()).args(args), 2).is_empty());
     }
+}
+
+#[test]
+fn paired_text_report_distinguishes_trial_counts_from_frame_weighted_totals() {
+    let dir = frozen();
+    let text = check(
+        bench_text(&dir.0)
+            .arg("--reference")
+            .arg(pulse())
+            .arg("--candidate")
+            .arg(pulse())
+            .args(["--trials", "2", "--from-frame", "4", "--frames", "3"]),
+        0,
+    );
+    assert!(
+        text.contains("Timing only — use suite run for correctness."),
+        "{text}"
+    );
+    let (cases, totals) = text
+        .split_once("All selected cases (frame-weighted)")
+        .unwrap();
+    for id in ["pulse", "reverse"] {
+        assert!(cases.contains(&format!("{id} · frames 4–6")), "{text}");
+    }
+    for side in ["reference", "candidate"] {
+        for trial in ["#1", "#2"] {
+            let matching = cases
+                .lines()
+                .filter(|line| line.split_whitespace().take(3).eq([trial, side, "3"]));
+            assert_eq!(matching.count(), 2, "{text}");
+        }
+        assert!(
+            totals
+                .lines()
+                .any(|line| line.split_whitespace().take(2).eq([side, "12"])),
+            "{text}"
+        );
+    }
+    assert!(
+        totals.contains("Candidate time per frame:") && totals.contains("× reference"),
+        "{text}"
+    );
+    assert!(
+        totals.contains("median µs") && totals.contains("p99 µs"),
+        "{text}"
+    );
+}
+
+#[test]
+fn blocked_text_report_keeps_the_other_case_but_omits_totals() {
+    let dir = frozen();
+    fs::copy(
+        dir.0.join("routes/reverse.rfm"),
+        dir.0.join("routes/pulse.rfm"),
+    )
+    .unwrap();
+    let text = check(
+        bench_text(&dir.0)
+            .arg("--candidate")
+            .arg(pulse())
+            .args(["--trials", "1"]),
+        2,
+    );
+    let (blocked, passing) = text.split_once("reverse · frames 1–9").unwrap();
+    assert!(
+        blocked.contains("BLOCKED: candidate trial 1: movie differs"),
+        "{text}"
+    );
+    assert!(
+        passing
+            .lines()
+            .any(|line| line.split_whitespace().take(3).eq(["#1", "candidate", "9"])),
+        "{text}"
+    );
+    assert!(!text.contains("All selected cases"), "{text}");
+    assert!(!text.contains("Candidate time per frame"), "{text}");
 }

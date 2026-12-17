@@ -348,6 +348,44 @@ mod tests {
         assert!(config(Path::new("/bad\npath"), Scenario::Path).is_err());
     }
 
+    #[test]
+    fn latest_requires_a_numeric_capture_id_before_reading_any_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(
+            latest(root.path())
+                .unwrap_err()
+                .to_string()
+                .contains("oracle:capture")
+        );
+        for id in ["", "../123", "123/456", "42\n", "-1"] {
+            fs::write(root.path().join("latest"), id).unwrap();
+            assert_eq!(
+                latest(root.path()).unwrap_err().to_string(),
+                "invalid capture ID"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn isolated_child_uses_private_directories_and_records_both_streams() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("test home");
+        let mut child = isolated(Path::new("/bin/sh"), &home).unwrap();
+        child.args([
+            "-c",
+            r#"
+            test . -ef "$HOME" && test "$HOME" = "$CFFIXED_USER_HOME" &&
+            test config -ef "$XDG_CONFIG_HOME" && test tmp -ef "$TMPDIR" &&
+            test -d save && test -d states && test -d system || exit 1
+            printf output; printf diagnostic >&2; exit 7
+        "#,
+        ]);
+        assert_eq!(execute(&mut child, TIMEOUT).unwrap(), 7);
+        assert_eq!(fs::read(home.join("stdout")).unwrap(), b"output");
+        assert_eq!(fs::read(home.join("stderr")).unwrap(), b"diagnostic");
+    }
+
     #[cfg(unix)]
     #[test]
     fn watchdog_reaps_a_blocked_frontend() {

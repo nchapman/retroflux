@@ -2016,6 +2016,9 @@ dependencies = [
 [[package]]
 name = "retroflux-oracle"
 version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
 
 [[package]]
 name = "retroflux-pulse"

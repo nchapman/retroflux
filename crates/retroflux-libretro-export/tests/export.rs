@@ -2,7 +2,7 @@
 #![allow(unsafe_code)]
 
 use std::cell::RefCell;
-use std::ffi::c_void;
+use std::ffi::{CStr, c_void};
 use std::ptr;
 use std::sync::Mutex;
 
@@ -72,6 +72,10 @@ export_core!(Probe, Xrgb8888);
 
 // SAFETY: these link to the above macro expansion, checked against sys::Exports.
 unsafe extern "C" {
+    fn retro_api_version() -> u32;
+    fn retro_get_system_info(out: *mut sys::retro_system_info);
+    fn retro_get_system_av_info(out: *mut sys::retro_system_av_info);
+    fn retro_load_game_special(kind: u32, info: *const sys::retro_game_info, count: usize) -> bool;
     fn retro_set_environment(cb: sys::retro_environment_t);
     fn retro_set_input_poll(cb: sys::retro_input_poll_t);
     fn retro_set_input_state(cb: sys::retro_input_state_t);
@@ -175,6 +179,79 @@ fn load(bytes: &[u8]) -> bool {
     };
     // SAFETY: the struct and byte slice outlive the call.
     unsafe { retro_load_game(&game) }
+}
+
+#[test]
+fn metadata_is_available_before_init_but_av_tracks_loaded_content() {
+    let _guard = SERIAL.lock().unwrap();
+    // SAFETY: the exporter accepts null outputs or aligned writable structs.
+    // Its metadata strings are static, NUL-terminated and checked for null below.
+    unsafe {
+        assert_eq!(retro_api_version(), sys::RETRO_API_VERSION);
+        retro_get_system_info(ptr::null_mut());
+        let mut info = std::mem::zeroed::<sys::retro_system_info>();
+        info.need_fullpath = true;
+        info.block_extract = true;
+        retro_get_system_info(&mut info);
+        for (value, expected) in [
+            (info.library_name, c"Probe"),
+            (info.library_version, c"1"),
+            (info.valid_extensions, c"a|b"),
+        ] {
+            assert!(!value.is_null());
+            assert_eq!(CStr::from_ptr(value), expected);
+        }
+        assert!(!info.need_fullpath && !info.block_extract);
+
+        start(false);
+        assert!(load(&[1]));
+        retro_get_system_av_info(ptr::null_mut());
+        let mut av = std::mem::zeroed::<sys::retro_system_av_info>();
+        retro_get_system_av_info(&mut av);
+        let g = av.geometry;
+        assert_eq!(
+            (g.base_width, g.base_height, g.max_width, g.max_height),
+            (1, 1, 1, 1)
+        );
+        assert_eq!(g.aspect_ratio, 1.5);
+        assert_eq!((av.timing.fps, av.timing.sample_rate), (50., 44100.));
+
+        retro_unload_game();
+        // Reuse the populated output to catch any stale fields after unload.
+        retro_get_system_av_info(&mut av);
+        let g = av.geometry;
+        assert_eq!(
+            (g.base_width, g.base_height, g.max_width, g.max_height),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(g.aspect_ratio, 0.);
+        assert_eq!((av.timing.fps, av.timing.sample_rate), (0., 0.));
+        retro_deinit();
+    }
+}
+
+#[test]
+fn unsupported_and_duplicate_loads_do_not_replace_content() {
+    let _guard = SERIAL.lock().unwrap();
+    let empty = sys::retro_game_info {
+        path: ptr::null(),
+        data: ptr::null(),
+        size: 0,
+        meta: ptr::null(),
+    };
+    // SAFETY: the descriptor is live and declares no bytes to dereference.
+    unsafe {
+        assert!(!retro_load_game(&empty));
+        start(false);
+        assert!(!retro_load_game_special(u32::MAX, &empty, 1));
+        assert!(retro_load_game(&empty));
+        assert!(!load(&[42]));
+        retro_run();
+        retro_unload_game();
+        retro_deinit();
+    }
+    // Empty content is mode 1, distinct from no content (mode 0).
+    assert_eq!(LOG.take().pixels, [1]);
 }
 
 #[test]

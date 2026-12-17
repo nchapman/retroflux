@@ -7,6 +7,14 @@ run = "cargo build --locked --workspace"
 [tasks.test]
 run = "cargo test --locked --workspace"
 
+[tasks.coverage]
+description = "Measure Rust line coverage without external cores or devices"
+run = "python3 tools/coverage.py"
+
+[tasks."coverage:devices"]
+description = "Measure routine coverage, then add GPU, window and audio tests"
+run = "python3 tools/coverage.py --devices"
+
 [tasks."docs:check"]
 description = "Test the offline link checker and verify local Markdown links"
 run = [
@@ -17,6 +25,7 @@ run = [
 [tasks.check]
 run = [
     { task = "docs:check" },
+    "python3 -B tools/test_coverage.py",
     "cargo fmt --all --check",
     "cargo clippy --locked --workspace --all-targets -- -D warnings",
     { task = "build" },
