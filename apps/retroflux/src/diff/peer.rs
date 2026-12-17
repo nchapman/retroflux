@@ -385,6 +385,7 @@ fn serve(
     // Two cores can select different ZIP members from the same path.
     socket.write_all(&movie::content_id(session)?)?;
     let mut step = Step::Continue;
+    let mut summary = Vec::with_capacity(2 + channels.len() * 32);
     let mut checkpoint = Checkpoint::default();
     loop {
         let (snapshot, unavailable, screen) = match capture.snapshot(session, channels)? {
@@ -413,9 +414,11 @@ fn serve(
                 return Ok(());
             }
         };
-        let mut summary = vec![u8::from(step == Step::Shutdown), unavailable];
+        summary.clear();
+        summary.push(u8::from(step == Step::Shutdown));
+        summary.push(unavailable);
         for bytes in &snapshot {
-            summary.extend(blake3::hash(bytes).as_bytes());
+            summary.extend_from_slice(blake3::hash(bytes).as_bytes());
         }
         socket.write_all(&summary)?;
         let command = loop {

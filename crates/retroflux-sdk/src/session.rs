@@ -167,7 +167,7 @@ impl<E: Emulator> NativeSession<E> {
     }
 
     fn configure(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
-        if !crate::frame::valid_mode(self.mode) || !host.av.configure(self.mode) {
+        if !self.mode.is_valid() || !host.av.configure(self.mode) {
             self.state = State::Failed;
             return Err("host rejected the emulator AV configuration".into());
         }

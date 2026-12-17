@@ -186,7 +186,7 @@ impl AvSink for &Bridge<'_> {
         let Some(env) = self.cb.environment else {
             return false;
         };
-        if !super::valid_av(info) {
+        if !info.is_valid() {
             return false;
         }
         let mut mode = super::system_av_info(info);
@@ -372,7 +372,7 @@ impl AudioSink for &Bridge<'_> {
             // StereoSample has Rust layout. Interleave explicitly, counting frames.
             let data: Vec<_> = samples.iter().flat_map(|s| [s.left, s.right]).collect();
             // SAFETY: data holds two contiguous i16s per frame until return.
-            let consumed = unsafe { batch(data.as_ptr(), samples.len()) };
+            let consumed = unsafe { batch(data.as_ptr(), samples.len()) }.min(samples.len());
             trace!("audio submitted={} consumed={consumed}", samples.len());
             return consumed;
         }

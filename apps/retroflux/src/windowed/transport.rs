@@ -103,18 +103,24 @@ impl Transport {
                 self.muted = !self.muted;
                 Ok(if self.muted { "Muted" } else { "Unmuted" }.into())
             }
-            Command::ToggleFast | Command::HoldFast(_) => {
-                if action == Command::HoldFast(false) {
-                    self.held = false;
-                } else if paused {
+            Command::HoldFast(active) => {
+                self.held = active;
+                if active && paused {
                     return Ok("Paused".into());
-                } else if session.speed_request().is_some_and(|r| r.inhibit_toggle) {
-                    return Ok("Speed controlled by core".into());
-                } else if action == Command::ToggleFast {
-                    self.toggled = !self.toggled;
-                } else {
-                    self.held = true;
                 }
+                if active && session.speed_request().is_some_and(|r| r.inhibit_toggle) {
+                    return Ok("Speed controlled by core".into());
+                }
+                Ok(String::new())
+            }
+            Command::ToggleFast => {
+                if paused {
+                    return Ok("Paused".into());
+                }
+                if session.speed_request().is_some_and(|r| r.inhibit_toggle) {
+                    return Ok("Speed controlled by core".into());
+                }
+                self.toggled = !self.toggled;
                 Ok(String::new())
             }
         }

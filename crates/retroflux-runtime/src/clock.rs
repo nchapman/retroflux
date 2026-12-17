@@ -59,7 +59,7 @@ impl AvSink for PlaybackClock {
         let Ok(period) = Duration::try_from_secs_f64(info.frames_per_second.recip()) else {
             return false;
         };
-        if !super::valid(info) || period.is_zero() {
+        if !info.is_valid() || period.is_zero() {
             return false;
         }
         if period != self.period {

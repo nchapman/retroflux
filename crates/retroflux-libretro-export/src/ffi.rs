@@ -34,16 +34,6 @@ pub enum Callback {
     Input(sys::retro_input_state_t),
 }
 
-fn valid_av(av: AvInfo) -> bool {
-    let g = av.geometry;
-    g.width != 0
-        && g.height != 0
-        && g.aspect_ratio.is_none_or(|v| v.is_finite() && v > 0.0)
-        && [av.frames_per_second, av.sample_rate_hz]
-            .iter()
-            .all(|v| v.is_finite() && *v > 0.0)
-}
-
 fn system_av_info(av: AvInfo) -> sys::retro_system_av_info {
     let g = av.geometry;
     sys::retro_system_av_info {
@@ -101,7 +91,7 @@ impl<E: Emulator> Machine<E> {
         let mut session = NativeSession::<E>::load(content).ok()?;
         callbacks.read_options(&mut session).ok()?;
         let av = session.av_info();
-        if !valid_av(av) {
+        if !av.is_valid() {
             return None;
         }
         Some(Self {

@@ -299,6 +299,54 @@ fn hold_release_preserves_toggle_and_pause_defers_speed() {
     assert_eq!(transport.indicator, Some("Muted"));
     send(&mut transport, Command::Mute);
     assert!(!transport.muted);
+    drop(send);
+    // Holding fast-forward while paused latches the key state so resume engages it.
+    let notice = transport
+        .execute(
+            Command::HoldFast(true),
+            &mut playback,
+            &mut core,
+            Path::new("."),
+            true,
+            true,
+        )
+        .unwrap();
+    assert_eq!(notice, "Paused");
+    assert_eq!(transport.speed(None, true), None);
+    assert_eq!(transport.speed(None, false), Some(0.0));
+    transport
+        .execute(
+            Command::HoldFast(false),
+            &mut playback,
+            &mut core,
+            Path::new("."),
+            true,
+            false,
+        )
+        .unwrap();
+    assert_eq!(transport.speed(None, false), None);
+}
+
+#[test]
+fn reset_confirmation_prompt_survives_worker_notices_until_expiry() {
+    let start = std::time::Instant::now();
+    let mut overlay = Overlay::default();
+    assert!(!overlay.press_reset(start));
+    assert_eq!(overlay.label(start), Some("Press H again to reset"));
+    overlay.apply_status(
+        Status {
+            indicator: Some("Muted"),
+            message: "Autosaved".into(),
+        },
+        start + Duration::from_secs(1),
+    );
+    assert_eq!(
+        overlay.label(start + Duration::from_secs(1)),
+        Some("Press H again to reset")
+    );
+    assert_eq!(overlay.deadline(), Some(start + Duration::from_secs(3)));
+    // Once the 3s reset window expires, the underlying indicator returns.
+    assert_eq!(overlay.label(start + Duration::from_secs(3)), Some("Muted"));
 }
 
 #[test]

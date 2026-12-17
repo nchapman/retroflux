@@ -11,18 +11,6 @@ pub enum Pixels<'a, const W: usize, const H: usize> {
     Xrgb8888(&'a [[u32; W]; H]),
 }
 
-pub(crate) fn valid_mode(info: AvInfo) -> bool {
-    let positive = |value: f64| value.is_finite() && value > 0.;
-    info.geometry.width > 0
-        && info.geometry.height > 0
-        && info
-            .geometry
-            .aspect_ratio
-            .is_none_or(|ratio| positive(ratio.into()))
-        && positive(info.frames_per_second)
-        && positive(info.sample_rate_hz)
-}
-
 /// Frame-scoped services. Input is already polled and stays stable for this call.
 pub struct FrameContext<'a> {
     pub(crate) mode: &'a mut AvInfo,
@@ -48,7 +36,7 @@ impl FrameContext<'_> {
     /// Apply a complete mode now. Update the machine's AV info only on success.
     #[must_use]
     pub fn configure(&mut self, info: AvInfo) -> bool {
-        if !valid_mode(info) || !self.av.configure(info) {
+        if !info.is_valid() || !self.av.configure(info) {
             return false;
         }
         *self.mode = info;

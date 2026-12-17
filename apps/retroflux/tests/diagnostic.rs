@@ -139,6 +139,10 @@ fn diagnostic() {
             "play",
             "metadata init load av run reset av run run run unload deinit",
         ),
+        (
+            "reset-shutdown",
+            "metadata init load av reset unload deinit",
+        ),
     ] {
         let dir = root.join(scenario);
         fs::create_dir(&dir).unwrap();
@@ -294,6 +298,19 @@ fn run_child(scenario: &str, library: &Path, dir: &Path) {
     assert_eq!(capture.av.changes(), &[INITIAL]);
     match scenario {
         "drop" => return,
+        "reset-shutdown" => {
+            use retroflux_core::SaveRam;
+            assert!(matches!(
+                session.reset(&mut capture.host()),
+                Err(CoreError::Shutdown)
+            ));
+            // Clean shutdown must still allow final reads, without reviving the session.
+            assert_eq!(session.save_ram_size(&mut capture.host()).unwrap(), 0);
+            assert!(matches!(
+                session.step(&mut capture.host()),
+                Err(CoreError::Ended)
+            ));
+        }
         "off-thread-unload" | "off-thread-deinit" => {
             assert!(
                 matches!(session.close(&mut capture.host()), Err(CoreError::Callback(reason)) if reason.contains("off-thread"))

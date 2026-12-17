@@ -14,11 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
-use retroflux_core::{AudioSink, AvInfo, Host, Session, Step, StereoSample};
+use retroflux_core::{AudioSink, AvInfo, Host, Session, Step, StereoSample, VideoFrame, VideoSink};
 use retroflux_input::ScriptedInput;
 use retroflux_libretro::{CoreError, Directories, LibretroCore};
 use retroflux_runtime::AvHistory;
-use retroflux_video::FrameRecorder;
 
 type AppResult<T> = Result<T, Box<dyn Error>>;
 
@@ -218,6 +217,28 @@ fn inspect(core: LibretroCore) -> Result<(), CoreError> {
     Ok(())
 }
 
+// Headless runs only report presentation counts; avoid copying pixels.
+#[derive(Default)]
+struct VideoCount(usize);
+
+impl VideoSink for VideoCount {
+    fn submit_frame(&mut self, _frame: VideoFrame<'_>) {
+        self.0 += 1;
+    }
+
+    fn supports_repeat(&self) -> bool {
+        true
+    }
+
+    fn repeat_frame(&mut self) -> bool {
+        if self.0 == 0 {
+            return false;
+        }
+        self.0 += 1;
+        true
+    }
+}
+
 // Count source frames independently of device-rate output.
 #[derive(Default)]
 struct AudioCount(u64);
@@ -251,7 +272,7 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
     if !args.get_flag("headless") && !args.contains_id("inspection") {
         return windowed::run(path, content, directories, budget, args);
     }
-    let mut video = FrameRecorder::default();
+    let mut video = VideoCount::default();
     let mut audio = AudioCount::default();
     let mut av = AvHistory::default();
     let mut host = Host {
@@ -298,12 +319,7 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
     let (frames, pending, movie) = finish(result, session.close(&mut host))?;
     movie.finish(frames)?;
     pending.commit()?;
-    summary(
-        frames,
-        video.presentations(),
-        audio,
-        av.changes().last().copied(),
-    );
+    summary(frames, video.0, audio, av.changes().last().copied());
     Ok(())
 }
 
@@ -350,10 +366,26 @@ fn shutdown_counts_the_final_step_even_without_video() {
     }
 
     let mut host = Host {
-        video: &mut FrameRecorder::default(),
+        video: &mut VideoCount::default(),
         audio: &mut AudioCount::default(),
         input: &mut ScriptedInput::default(),
         av: &mut AvHistory::default(),
     };
     assert_eq!(count_frames(10, || Quit.step(&mut host)), Ok(1));
+}
+
+#[test]
+fn headless_video_count_supports_repeats_only_after_first_frame() {
+    let mut video = VideoCount::default();
+    assert!(video.supports_repeat());
+    assert!(!video.repeat_frame());
+    video.submit_frame(VideoFrame {
+        data: &[0; 2],
+        width: 1,
+        height: 1,
+        pitch: 2,
+        format: retroflux_core::PixelFormat::Rgb565,
+    });
+    assert!(video.repeat_frame());
+    assert_eq!(video.0, 2);
 }

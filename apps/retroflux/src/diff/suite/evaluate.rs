@@ -31,6 +31,7 @@ struct Observations {
     video: Option<usize>,
     previous: Option<[u8; 32]>,
     last_change: u64,
+    empty_hash: [u8; 32],
     seen: HashSet<[u8; 32]>,
 }
 
@@ -48,6 +49,7 @@ impl Observations {
             video: channels.iter().position(|c| *c == Channel::Video),
             previous: None,
             last_change: 0,
+            empty_hash: *blake3::hash(&[]).as_bytes(),
             seen: HashSet::new(),
         }
     }
@@ -69,7 +71,7 @@ impl Observations {
             let image = summary.hashes[index];
             // No presentation leaves the previous image visible. Count exact
             // observations only: even an animated clock may change a hash.
-            if image != *blake3::hash(&[]).as_bytes() && Some(image) != self.previous {
+            if image != self.empty_hash && Some(image) != self.previous {
                 self.seen.insert(image);
                 self.previous = Some(image);
                 self.last_change = frame;

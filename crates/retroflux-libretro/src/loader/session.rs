@@ -105,15 +105,15 @@ impl LibretroCore {
 
 impl LibretroSession {
     fn initialize(&mut self, host: &mut Host<'_>, path: Option<&Path>) -> Result<(), CoreError> {
-        let exports = &self.core.exports;
         // The environment setter can make requests immediately. Check for failure
         // and shutdown between exports, not just at the end of initialization.
         macro_rules! register {
             ($setter:ident, $callback:ident) => {{
+                let setter = self.core.exports.$setter;
                 invoke(&mut self.env, Some(host), false, || {
                     // SAFETY: The typed callback has static code lifetime, and invoke
                     // installs routing before the validated export can call it.
-                    unsafe { (exports.$setter)(Some(callbacks::$callback)) }
+                    unsafe { setter(Some(callbacks::$callback)) }
                 })?;
                 self.check_shutdown()?;
             }};
@@ -129,7 +129,7 @@ impl LibretroSession {
         self.check_shutdown()?;
         invoke(&mut self.env, Some(host), false, || {
             // SAFETY: All callbacks are installed, and the core has not been initialized.
-            unsafe { (exports.retro_init)() };
+            unsafe { (self.core.exports.retro_init)() };
             // Set before invoke reports callback failures so cleanup is balanced.
             self.initialized = true;
         })?;
@@ -146,7 +146,7 @@ impl LibretroSession {
             let pointer = game.as_ref().map_or(ptr::null(), ptr::from_ref);
             // SAFETY: The descriptor lives through this call and the session owns
             // the backing storage through teardown. Null is negotiated above.
-            self.loaded = unsafe { (exports.retro_load_game)(pointer) };
+            self.loaded = unsafe { (self.core.exports.retro_load_game)(pointer) };
         })?;
         self.check_shutdown()?;
         if !self.loaded {
@@ -155,8 +155,9 @@ impl LibretroSession {
         self.configure(host)
     }
 
-    fn check_shutdown(&self) -> Result<(), CoreError> {
+    fn check_shutdown(&mut self) -> Result<(), CoreError> {
         if self.env.shutdown {
+            self.state = State::Shutdown;
             Err(CoreError::Shutdown)
         } else {
             Ok(())
@@ -327,10 +328,9 @@ impl LibretroSession {
         }
         let state = self.begin_read()?;
         let id = region as u32;
-        let exports = &self.core.exports;
         let size = invoke(&mut self.env, Some(host), false, || {
             // SAFETY: The content is loaded, even after a shutdown step.
-            unsafe { (exports.retro_get_memory_size)(id) }
+            unsafe { (self.core.exports.retro_get_memory_size)(id) }
         })?;
         if state == State::Active {
             self.check_shutdown()?;
@@ -346,7 +346,7 @@ impl LibretroSession {
         if size != 0 {
             let data = invoke(&mut self.env, Some(host), false, || {
                 // SAFETY: Query the same region on the owner thread.
-                unsafe { (exports.retro_get_memory_data)(id) }
+                unsafe { (self.core.exports.retro_get_memory_data)(id) }
             })?;
             if state == State::Active {
                 self.check_shutdown()?;

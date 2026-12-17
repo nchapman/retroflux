@@ -52,6 +52,7 @@ pub(super) struct Environment {
     pub(super) can_dupe: bool,
     pub(super) format: PixelFormat,
     pub(super) av: Option<retro_system_av_info>,
+    pub(super) video_scratch: Vec<u8>,
 }
 
 fn directory(path: PathBuf) -> Result<CString, CoreError> {
@@ -88,21 +89,14 @@ impl Environment {
             can_dupe: false,
             format: PixelFormat::Xrgb1555,
             av: None,
+            video_scratch: Vec::new(),
         })
     }
 
     pub(super) fn configure(&mut self, sink: &mut dyn AvSink, av: retro_system_av_info) -> bool {
         let g = av.geometry;
         let t = av.timing;
-        if g.base_width == 0
-            || g.base_height == 0
-            || g.base_width > g.max_width
-            || g.base_height > g.max_height
-            || !g.aspect_ratio.is_finite()
-            || !t.fps.is_finite()
-            || t.fps <= 0.0
-            || !t.sample_rate.is_finite()
-            || t.sample_rate <= 0.0
+        if g.base_width > g.max_width || g.base_height > g.max_height || !g.aspect_ratio.is_finite()
         {
             return false;
         }
@@ -115,6 +109,9 @@ impl Environment {
             frames_per_second: t.fps,
             sample_rate_hz: t.sample_rate,
         };
+        if !info.is_valid() {
+            return false;
+        }
         let accepted = sink.configure(info);
         if accepted {
             if let Some(report) = &mut self.report {

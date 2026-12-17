@@ -154,7 +154,9 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             .and_then(|n| n.checked_add(row))
             .filter(|&n| pitch >= row && n <= 256 * 1024 * 1024)
             .ok_or("invalid or oversized video buffer")?;
-        let mut padded;
+        if let Some(report) = &mut r.env.report {
+            report.video += 1;
+        }
         let pixels = if row == pitch {
             // SAFETY: For packed video the validated rows are contiguous and readable
             // under the core contract for the duration of this callback.
@@ -162,10 +164,13 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
         } else {
             // Padding may be uninitialized. Preserve pitch without reading the gaps
             // or assuming there is any trailing padding after the final pixel.
-            padded = vec![0; len];
-            for (i, dest) in padded.chunks_mut(pitch).enumerate() {
+            let scratch = &mut r.env.video_scratch;
+            if scratch.len() < len {
+                scratch.resize(len, 0);
+            }
+            for (i, dest) in scratch[..len].chunks_mut(pitch).enumerate() {
                 // SAFETY: Each visible row is readable by contract; offsets and row
-                // length were checked above. The new buffer cannot alias the source.
+                // length were checked above. The scratch buffer cannot alias the source.
                 unsafe {
                     ptr::copy_nonoverlapping(
                         data.cast::<u8>().add(i * pitch),
@@ -174,11 +179,8 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
                     )
                 };
             }
-            &padded
+            &scratch[..len]
         };
-        if let Some(report) = &mut r.env.report {
-            report.video += 1;
-        }
         host.video.submit_frame(VideoFrame {
             data: pixels,
             width,

@@ -83,7 +83,9 @@ pub(super) fn run(
             Err(_) => Ok(()),
         };
         stop.stop();
-        let result = worker.join().map_err(|_| "emulation thread panicked")?;
+        let result = worker
+            .join()
+            .unwrap_or_else(|_| Err("emulation thread panicked".into()));
         finish_window(display, result, draws)
     })
 }
@@ -237,6 +239,8 @@ impl Playback {
         let mut transport = Transport::default();
         let interval = self.saves.as_ref().and_then(Persistence::autosave_interval);
         let mut last_save = Instant::now();
+        let mut last_pads: Option<Instant> = None;
+        let mut paused = false;
         let mut deadline = Some(Instant::now());
         let mut speed = None;
         while let Some(event) = pacing.wait(deadline) {
@@ -245,10 +249,12 @@ impl Playback {
             let mut flush = false;
             match event {
                 PlaybackEvent::Pause | PlaybackEvent::Advance => {
+                    paused = true;
                     deadline = None;
                     flush = true;
                 }
                 PlaybackEvent::Resume => {
+                    paused = false;
                     self.clock.restart();
                     deadline = Some(Instant::now());
                 }
@@ -260,7 +266,7 @@ impl Playback {
                         session,
                         directory,
                         sound.is_some(),
-                        deadline.is_none(),
+                        paused,
                     );
                     match result {
                         Ok(text) => message = text,
@@ -277,7 +283,7 @@ impl Playback {
                 PlaybackEvent::Due => {}
             }
             let previous = transport.indicator;
-            let next_speed = transport.speed(session.speed_request(), deadline.is_none());
+            let next_speed = transport.speed(session.speed_request(), paused);
             if speed != next_speed {
                 speed = next_speed;
                 self.clock.set_speed(speed);
@@ -307,8 +313,16 @@ impl Playback {
             if !matches!(self.movie, Movie::Play(_)) {
                 self.sample_keys();
             }
-            if let Some(pads) = &mut pads {
+            // Throttle gamepad polling during fast-forward so gilrs enumeration
+            // does not run thousands of times per second.
+            if let Some(pads) = &mut pads
+                && (speed.is_none()
+                    || last_pads.is_none_or(|t| {
+                        now.saturating_duration_since(t) >= Duration::from_millis(4)
+                    }))
+            {
                 self.input.set_pads(pads.sample());
+                last_pads = Some(now);
             }
             // A manual step still produces and counts all core samples, but
             // must neither play a fragment nor queue it for resume.
@@ -321,7 +335,8 @@ impl Playback {
                 notify();
             }
             let Some(next) = next else { break };
-            deadline = (!manual).then_some(next);
+            paused = manual;
+            deadline = (!paused).then_some(next);
             if interval.is_some_and(|limit| last_save.elapsed() >= limit)
                 && let Some(mut saves) = self.saves.take()
             {
@@ -401,10 +416,8 @@ fn show(
             control,
             paused: false,
             status: port.status,
-            indicator: None,
+            overlay: Overlay::default(),
             label: None,
-            notice: None,
-            reset: None,
             holding: false,
             hotkeys: port.hotkeys,
             frames: port.frames,
@@ -420,14 +433,59 @@ fn show(
     })
 }
 
+#[derive(Default)]
+struct Overlay {
+    indicator: Option<&'static str>,
+    notice: Option<(Instant, String)>,
+    reset: Option<Instant>,
+}
+
+impl Overlay {
+    fn press_reset(&mut self, now: Instant) -> bool {
+        if self.reset.take().is_some_and(|end| now < end) {
+            return true;
+        }
+        self.reset = Some(now + Duration::from_secs(3));
+        false
+    }
+
+    fn apply_status(&mut self, status: Status, now: Instant) {
+        self.indicator = status.indicator;
+        self.notice =
+            (!status.message.is_empty()).then(|| (now + Duration::from_secs(2), status.message));
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        match (self.reset, self.notice.as_ref().map(|(end, _)| *end)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn label(&mut self, now: Instant) -> Option<&str> {
+        if self.reset.is_some_and(|end| end <= now) {
+            self.reset = None;
+        }
+        if self.notice.as_ref().is_some_and(|(end, _)| *end <= now) {
+            self.notice = None;
+        }
+        if self.reset.is_some() {
+            Some("Press H again to reset")
+        } else {
+            self.notice
+                .as_ref()
+                .map(|(_, text)| text.as_str())
+                .or(self.indicator)
+        }
+    }
+}
+
 struct Display<'a> {
     window: Arc<Window>,
     control: &'a StopPlayback<Command>,
     status: Output<Status>,
-    indicator: Option<&'static str>,
+    overlay: Overlay,
     label: Option<String>,
-    notice: Option<(Instant, String)>,
-    reset: Option<Instant>,
     holding: bool,
     paused: bool,
     hotkeys: BTreeMap<KeyCode, Hotkey>,
@@ -466,13 +524,9 @@ impl Application for Display<'_> {
             }
             Hotkey::Fullscreen => retroflux_window::toggle_fullscreen(&self.window),
             Hotkey::Reset => {
-                let now = Instant::now();
-                if self.reset.take().is_some_and(|end| now < end) {
+                if self.overlay.press_reset(Instant::now()) {
                     self.control.command(Command::Reset);
                 } else {
-                    let end = now + Duration::from_secs(3);
-                    self.reset = Some(end);
-                    self.notice = Some((end, "Press H again to reset".into()));
                     self.window.request_redraw();
                 }
             }
@@ -488,7 +542,9 @@ impl Application for Display<'_> {
 
     fn focus(&mut self, focused: bool) {
         if !focused {
-            self.reset = None;
+            if self.overlay.reset.take().is_some() {
+                self.window.request_redraw();
+            }
             if self.holding {
                 self.holding = false;
                 self.control.command(Command::HoldFast(false));
@@ -499,25 +555,16 @@ impl Application for Display<'_> {
     }
 
     fn redraw_deadline(&self) -> Option<Instant> {
-        self.notice.as_ref().map(|(end, _)| *end)
+        self.overlay.deadline()
     }
 
     fn draw(&mut self, window: &Window) -> AppResult<()> {
         let now = Instant::now();
         if self.status.update() {
             let status = std::mem::take(self.status.output_buffer_mut());
-            self.indicator = status.indicator;
-            self.notice = (!status.message.is_empty())
-                .then(|| (now + Duration::from_secs(2), status.message));
+            self.overlay.apply_status(status, now);
         }
-        if self.redraw_deadline().is_some_and(|end| end <= now) {
-            self.notice = None;
-        }
-        let label = self
-            .notice
-            .as_ref()
-            .map(|(_, text)| text.as_str())
-            .or(self.indicator);
+        let label = self.overlay.label(now);
         if self.label.as_deref() != label {
             self.presenter.set_notification(label);
             self.label = label.map(str::to_owned);

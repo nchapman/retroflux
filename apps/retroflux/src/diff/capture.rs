@@ -44,20 +44,22 @@ impl AudioSink for Audio {
             self.overflow = true;
             return 0;
         }
+        self.bytes.reserve(samples.len() * 4);
         for sample in samples {
-            self.bytes.extend(sample.left.to_le_bytes());
-            self.bytes.extend(sample.right.to_le_bytes());
+            let [l0, l1] = sample.left.to_le_bytes();
+            let [r0, r1] = sample.right.to_le_bytes();
+            self.bytes.extend_from_slice(&[l0, l1, r0, r1]);
         }
         samples.len()
     }
 }
 
 #[derive(Clone, Default)]
-struct Mode(Option<AvInfo>);
+struct Mode(Option<Vec<u8>>);
 
 impl AvSink for Mode {
     fn configure(&mut self, info: AvInfo) -> bool {
-        self.0 = Some(info);
+        self.0 = Some(format!("{info:?}").into_bytes());
         true
     }
 }
@@ -122,7 +124,7 @@ impl Capture {
         channels: &[Channel],
     ) -> AppResult<Snapshot<'a>> {
         use std::borrow::Cow;
-        let mut data = Vec::new();
+        let mut data = Vec::with_capacity(channels.len());
         let mut unavailable = 0;
         for (index, &channel) in channels.iter().enumerate() {
             if let Channel::Memory(region) = channel {
@@ -168,9 +170,7 @@ impl Capture {
             *value = match channel {
                 Channel::Video if count > 0 => Cow::Borrowed(&self.image),
                 Channel::Audio => Cow::Borrowed(&self.audio.bytes),
-                Channel::Av => {
-                    Cow::Owned(format!("{:?}", self.av.0.ok_or("missing AV mode")?).into_bytes())
-                }
+                Channel::Av => Cow::Borrowed(self.av.0.as_deref().ok_or("missing AV mode")?),
                 _ => continue,
             };
         }

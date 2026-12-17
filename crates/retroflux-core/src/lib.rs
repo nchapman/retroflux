@@ -16,6 +16,21 @@ pub struct AvInfo {
     pub sample_rate_hz: f64,
 }
 
+impl AvInfo {
+    /// Positive dimensions, finite positive rates, and an optional finite positive aspect ratio.
+    pub fn is_valid(self) -> bool {
+        let positive = |value: f64| value.is_finite() && value > 0.0;
+        self.geometry.width > 0
+            && self.geometry.height > 0
+            && self
+                .geometry
+                .aspect_ratio
+                .is_none_or(|ratio| positive(ratio.into()))
+            && positive(self.frames_per_second)
+            && positive(self.sample_rate_hz)
+    }
+}
+
 pub trait AvSink {
     /// Apply the whole configuration in submission order. On rejection, keep the old one.
     #[must_use]
