@@ -40,6 +40,36 @@ not authenticate the server or encrypt traffic itself.
 "$rf" diff --reference "$pulse" --candidate "$pulse" --replay-input target/red.rfm
 ```
 
+### Game Boy examples
+
+The [Game Boy presets](../examples/playtest/game-boy.sh) run the same model
+player from power-on with a short goal, fixed choices and 64 decisions.
+Set `DECISION_URL` as above, `core` to a trusted Game Boy libretro library
+and `rom` to your own dump of the selected game. Use a new output path for
+each run. The script uses `target/release/retroflux` unless you set
+`RETROFLUX` to another binary.
+
+```sh
+mise exec -- cargo build --locked --release -p retroflux
+CORE="$core" DECISION_URL="$DECISION_URL" sh examples/playtest/game-boy.sh \
+  tetris "$rom" target/tetris-01.rfm
+target/release/retroflux run --core "$core" --replay-input target/tetris-01.rfm "$rom"
+```
+
+| Preset | Frames per choice | Look for during replay |
+| --- | ---: | --- |
+| `tetris` | 24 | A piece locks, another spawns, or a line clears |
+| `super-mario-land` | 18 | World 1-1 scrolls, a jump lands, or a life is lost and play restarts |
+| `pac-man` | 16 | Dots disappear, the score rises, or a ghost catches the player |
+| `kirbys-dream-land` | 22 | The stage scrolls, an enemy is inhaled, or Kirby flies |
+| `pokemon-red` | 60 | Dialogue advances, names are chosen or the starting room appears |
+
+The hold varies with the pace of play, so compare runs of the same preset,
+not raw scores or frame counts across games. Record the core and game
+versions, model, first gameplay frame and furthest visible event. Note a
+menu loop or pause as such, even if the movie verifies. The review targets
+are not automatic checks or instructions to the model.
+
 ### Keep the prompt short
 
 The model gets the trimmed `--goal` on every turn. Start with the controls
