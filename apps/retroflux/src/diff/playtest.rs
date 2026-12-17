@@ -44,8 +44,8 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
             Arg::new("decisions")
                 .long("decisions")
                 .required(true)
-                .value_parser(value_parser!(u32).range(1..=64))
-                .help("Maximum decisions (1–64)"),
+                .value_parser(value_parser!(u32).range(1..=128))
+                .help("Maximum decisions (1–128)"),
         )
         .arg(
             Arg::new("hold")

@@ -43,7 +43,7 @@ not authenticate the server or encrypt traffic itself.
 ### Game Boy examples
 
 The [Game Boy presets](../examples/playtest/game-boy.sh) run the same model
-player from power-on with a short goal, fixed choices and 64 decisions.
+player from power-on with a short goal, fixed choices and 128 decisions.
 Set `DECISION_URL` as above, `core` to a trusted Game Boy libretro library
 and `rom` to your own dump of the selected game. Use a new output path for
 each run. The script uses `target/release/retroflux` unless you set
@@ -63,6 +63,13 @@ target/release/retroflux run --core "$core" --replay-input target/tetris-01.rfm 
 | `pac-man` | 16 | Dots disappear, the score rises, or a ghost catches the player |
 | `kirbys-dream-land` | 22 | The stage scrolls, an enemy is inhaled, or Kirby flies |
 | `pokemon-red` | 60 | Dialogue advances, names are chosen or the starting room appears |
+
+Each preset asks the model to play actively and warns it on every turn:
+“NEVER press Start during gameplay: it pauses or opens a menu.” Start
+remains a choice for setup and resuming a paused game. Check
+`Now` before interpreting a preview: if the board is active now and only the
+Start preview says “HIT START TO CONTINUE”, choosing it **pauses** the game.
+The warning is advice, not an input filter.
 
 The hold varies with the pace of play, so compare runs of the same preset,
 not raw scores or frame counts across games. Record the core and game
@@ -165,7 +172,7 @@ An invalid reply or request failure aborts the run; there's no fallback move.
 ## What a verified movie means
 
 - Supply 2–8 distinct P1 choices (`idle` releases everything; `right+a` holds
-  both), 1–64 decisions and 1–60 steps per hold (default 3). The core can
+  both), 1–128 decisions and 1–60 steps per hold (default 3). The core can
   stop early. Pass content as a positional path and repeat
   `--set-option KEY=VALUE` as needed. Keep core, options and content fixed for replay.
 - The live core pauses during scoring. By default (`--preview auto`), a

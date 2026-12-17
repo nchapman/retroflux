@@ -39,6 +39,26 @@ fn masks(dir: &Path) -> Vec<u16> {
 }
 
 #[test]
+fn maximum_decision_budget_records_every_turn() {
+    let dir = support::TestDir::new("max-decisions");
+    let out = play(&dir.0, pulse())
+        .args([
+            "--choice",
+            "b",
+            "--decisions",
+            "128",
+            "--hold",
+            "1",
+            "--player",
+            "first",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(masks(&dir.0), [0; 128]);
+}
+
+#[test]
 fn checkpoint_previews_match_power_on_previews() {
     let dir = support::TestDir::new("checkpoint");
     let mut cmd = play(&dir.0, pulse());
@@ -652,7 +672,7 @@ fn reject_invalid_controls_and_budgets_before_loading_the_oracle() {
         ["--choice", "b+B", "--decisions", "1"],
         ["--choice", "bad", "--decisions", "1"],
         ["--choice", "idle", "--decisions", "1"],
-        ["--choice", "b", "--decisions", "65"],
+        ["--choice", "b", "--decisions", "129"],
         ["--choice", "b", "--decisions", "0"],
     ] {
         let out = play(&dir.0, Path::new("missing"))
