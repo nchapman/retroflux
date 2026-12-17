@@ -40,6 +40,8 @@ pub(super) fn enabled(scenario: &str) -> bool {
             | "state-skip-video"
             | "state-video-drift"
             | "state-audio-drift"
+            | "state-context"
+            | "state-context-resize"
             | "state-variable"
             | "state-shrink"
             | "state-single"
@@ -190,6 +192,17 @@ impl Core {
             return;
         }
         let mut samples = [input(1, 5, 1, 0), input(0, 1, 0, 8), -7, self.frame as i16];
+        // Both counters survive unserialize; each drives a different sample.
+        if self.scenario.starts_with("state-context") {
+            super::SAVE_RAM.with(|ram| {
+                samples[0] = i16::from(ram[0].get());
+                ram[0].set(ram[0].get().wrapping_add(1));
+            });
+            super::RTC.with(|rtc| {
+                samples[1] = i16::from(rtc[0].get());
+                rtc[0].set(rtc[0].get().wrapping_add(1));
+            });
+        }
         if self.scenario == "state-audio-drift" && self.observation.restored {
             samples[2] += 1;
         }

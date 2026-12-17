@@ -79,15 +79,15 @@ fn paired_trials_alternate_and_time_different_outputs_without_claiming_parity() 
 
 #[test]
 fn profiler_wait_reports_worker_pid_and_replays_original_inputs_before_interval() {
-    let core = support::build_core("retroflux-test-core");
+    let core = diagnostic();
     let mut plan = plan();
     plan["cases"][0]["choices"] = json!(["idle", "a"]);
     plan["cases"][0]["decisions"] = json!(2);
     plan["cases"][0]["hold"] = json!(1);
-    let dir = fixture(plan, &core, "state-single");
+    let dir = fixture(plan, core, "state-single");
     let mut child = bench(&dir.0)
         .arg("--reference")
-        .arg(&core)
+        .arg(core)
         .args([
             "--case",
             "pulse",
@@ -125,16 +125,16 @@ fn profiler_wait_reports_worker_pid_and_replays_original_inputs_before_interval(
 
 #[test]
 fn candidate_only_detects_short_trials_including_during_pre_roll_and_changed_content() {
-    let core = support::build_core("retroflux-test-core");
+    let core = diagnostic();
     let mut plan = plan();
     plan["cases"][0]["content"] = json!("game.diag");
     plan["cases"][0]["decisions"] = json!(1);
-    let dir = fixture(plan, &core, "save-normal");
+    let dir = fixture(plan, core, "save-normal");
     for (start, measured) in [("1", 1), ("3", 0)] {
         let report = read(
             bench(&dir.0)
                 .arg("--candidate")
-                .arg(&core)
+                .arg(core)
                 .args(["--from-frame", start])
                 .env("RETROFLUX_SCENARIO", "save-shutdown"),
             2,
@@ -152,7 +152,7 @@ fn candidate_only_detects_short_trials_including_during_pre_roll_and_changed_con
     let report = read(
         bench(&dir.0)
             .arg("--candidate")
-            .arg(&core)
+            .arg(core)
             .env("RETROFLUX_SCENARIO", "save-normal"),
         2,
     );

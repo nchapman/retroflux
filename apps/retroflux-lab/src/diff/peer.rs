@@ -9,8 +9,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use clap::ArgMatches;
-use retroflux_core::{SaveRam, SaveState, Session, Step};
-use retroflux_libretro::{CoreError, Directories, LibretroSession};
+use retroflux_core::{Rtc, SaveRam, SaveState, Session, Step};
+use retroflux_libretro::{CoreError, Directories, LibretroSession, MemoryRegion};
 
 use super::super::{finish, open};
 use super::{
@@ -196,13 +196,15 @@ impl Peer {
         Ok(u64::from_le_bytes(bytes))
     }
 
-    pub fn measured_checkpoint(&mut self) -> AppResult<Option<(u64, u64)>> {
-        self.socket.write_all(&[CHECKPOINT, 1, 0])?;
+    pub fn measured_checkpoint(&mut self, full_context: bool) -> AppResult<Option<(u64, u64)>> {
+        self.socket
+            .write_all(&[CHECKPOINT, 1, u8::from(full_context)])?;
         let mut status = [0];
         self.socket.read_exact(&mut status)?;
         match status {
             [1] => Ok(Some((self.read_ns()?, self.read_ns()?))),
             [2] => Ok(None),
+            [3] => Err("save RAM or RTC capture failed".into()),
             _ => Err("state capture failed".into()),
         }
     }
@@ -211,10 +213,11 @@ impl Peer {
         self.socket.write_all(&[RESTORE, 1, 0])?;
         let mut status = [0];
         self.socket.read_exact(&mut status)?;
-        if status != [1] {
-            return Err("state restore failed".into());
+        match status {
+            [1] => self.read_ns(),
+            [3] => Err("save RAM or RTC restore failed".into()),
+            _ => Err("state restore failed".into()),
         }
-        self.read_ns()
     }
 
     pub fn reset(&mut self) -> AppResult<u64> {
@@ -317,31 +320,65 @@ pub(crate) fn worker(path: &Path, args: &ArgMatches) -> AppResult<()> {
 // State bytes stay in this worker. Keep the frontend's history alongside
 // them: a core can skip video or repeat the previous picture after restore.
 #[derive(Default)]
-struct Checkpoint(Option<(Vec<u8>, Capture)>);
+struct Checkpoint(Option<Saved>);
+
+struct Saved {
+    state: Vec<u8>,
+    capture: Capture,
+    persistence: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+impl Saved {
+    fn size(&self) -> u64 {
+        let persistent = self
+            .persistence
+            .as_ref()
+            .map_or(0, |(ram, rtc)| ram.len() + rtc.len());
+        (self.state.len() + persistent) as u64
+    }
+}
 
 impl Checkpoint {
     fn apply(
         &mut self,
         command: u8,
+        full_context: bool,
         session: &mut LibretroSession,
         capture: &mut Capture,
     ) -> Result<u64, CoreError> {
         let elapsed = match command {
             CHECKPOINT => {
                 let start = Instant::now();
-                let bytes = session.capture_state(&mut capture.host())?;
+                let state = session.capture_state(&mut capture.host())?;
+                let persistence = if full_context {
+                    Some((
+                        session.read_memory(&mut capture.host(), MemoryRegion::SaveRam)?,
+                        session.read_memory(&mut capture.host(), MemoryRegion::Rtc)?,
+                    ))
+                } else {
+                    None
+                };
                 let elapsed = start.elapsed();
-                self.0 = Some((bytes, capture.clone()));
+                self.0 = Some(Saved {
+                    state,
+                    capture: capture.clone(),
+                    persistence,
+                });
                 elapsed
             }
             RESTORE => {
-                let (bytes, saved) = self
+                let saved = self
                     .0
                     .as_ref()
                     .ok_or(CoreError::SaveState("missing checkpoint"))?;
-                *capture = saved.clone();
+                *capture = saved.capture.clone();
                 let start = Instant::now();
-                session.restore_state(&mut capture.host(), bytes)?;
+                // Match startup order. Even empty regions must still have the same size.
+                if let Some((ram, rtc)) = &saved.persistence {
+                    session.restore_save_ram(&mut capture.host(), ram)?;
+                    session.restore_rtc(&mut capture.host(), rtc)?;
+                }
+                session.restore_state(&mut capture.host(), &saved.state)?;
                 start.elapsed()
             }
             _ => unreachable!("only checkpoint commands"),
@@ -448,6 +485,7 @@ fn serve(
                     _,
                     0,
                 ] => break request,
+                [CHECKPOINT, 1, 1] => break request,
                 [SCREEN, 0, 0] => screen,
                 [INSPECT, index, _] => snapshot
                     .get(index as usize)
@@ -458,7 +496,7 @@ fn serve(
             socket.write_all(bytes)?;
         };
         drop(snapshot);
-        let [op, measured, _] = command;
+        let [op, measured, full_context] = command;
         if op != STEP {
             // Operations invalidate the previous snapshot. Only a step or
             // teardown can follow, never inspection of the stale observation.
@@ -474,7 +512,7 @@ fn serve(
                     true
                 }
                 _ => {
-                    let result = checkpoint.apply(op, session, capture);
+                    let result = checkpoint.apply(op, full_context == 1, session, capture);
                     let status = match result {
                         Ok(_) => 1,
                         Err(CoreError::SaveState(
@@ -482,6 +520,7 @@ fn serve(
                             | "single-session states cannot be persisted",
                         )) if measured == 1 => 2,
                         Err(CoreError::SaveState(_)) => 0,
+                        Err(CoreError::Memory(..) | CoreError::SaveRam(_)) => 3,
                         Err(error) => return Err(error.into()),
                     };
                     socket.write_all(&[status])?;
@@ -490,7 +529,7 @@ fn serve(
                     {
                         socket.write_all(&ns.to_le_bytes())?;
                         if op == CHECKPOINT {
-                            let size = checkpoint.0.as_ref().unwrap().0.len() as u64;
+                            let size = checkpoint.0.as_ref().unwrap().size();
                             socket.write_all(&size.to_le_bytes())?;
                         }
                     }

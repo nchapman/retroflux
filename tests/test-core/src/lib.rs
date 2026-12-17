@@ -89,11 +89,14 @@ setter!(retro_set_input_state, INPUT, Input, "input");
 
 impl Core {
     fn has_rtc(&self) -> bool {
-        self.scenario.starts_with("save-rtc") || self.scenario == "save-resize"
+        self.scenario.starts_with("save-rtc")
+            || self.scenario == "save-resize"
+            || self.scenario.starts_with("state-context")
     }
 
     fn has_ram(&self) -> bool {
-        self.scenario.starts_with("save-") && self.scenario != "save-rtc-only"
+        (self.scenario.starts_with("save-") && self.scenario != "save-rtc-only")
+            || self.scenario.starts_with("state-context")
     }
 
     fn request<T>(&self, command: u32, data: &mut T) -> bool {
@@ -349,7 +352,9 @@ extern "C" fn retro_get_memory_size(id: u32) -> usize {
         }
         RETRO_MEMORY_RTC if core.has_rtc() => {
             trace("rtc-size");
-            if core.scenario == "save-rtc-resize" && core.frame > 0 {
+            if (core.scenario == "save-rtc-resize" && core.frame > 0)
+                || (core.scenario == "state-context-resize" && core.frame > 1)
+            {
                 return 1;
             }
             RTC.with(|rtc| rtc.len())

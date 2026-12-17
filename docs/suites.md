@@ -247,12 +247,12 @@ recording, player, save directory or manifest fields are needed.
 
 ```sh
 "$lab" suite transitions "$LOCK" --reference "$ORACLE" --candidate "$PORT" --fast
-"$lab" suite transitions "$LOCK" --reference "$ORACLE" --candidate "$PORT" --json
+"$lab" suite transitions "$LOCK" --reference "$ORACLE" --candidate "$PORT" --full-context --json
 ```
 
 Each probe starts in fresh workers. If the lock records shutdown on the last
 step, reset and state use only the preceding live steps and skip if too short.
-Battery can still read the final RAM. The three checks run independently:
+Battery can still read the final RAM. The three default checks run independently:
 
 - **Reset** compares the first 60 steps (or the whole movie if shorter) on
   the case's channels, checking the reference against the lock. It then resets
@@ -268,6 +268,21 @@ Battery can still read the final RAM. The three checks run independently:
   copied to a new candidate worker and read back before its first step. Absent
   or unchanged RAM is skipped. This checks memory transfer, not disk I/O, RTC
   behavior or whether a game can resume from its menu.
+
+**`--full-context` adds a fourth probe, `full-context`.** A fresh candidate
+worker repeats the state experiment with the same midpoint, inputs and exact
+per-step video, audio and AV comparisons. At the checkpoint it captures state,
+save RAM and RTC without stepping between them. It restores **save RAM, then
+RTC, then state**, so the core sees the checkpoint's persistent data during
+state load. Absent regions count as zero bytes. The same short-movie and
+unsupported-state skips apply; invalid regions, size changes at restore and
+rejected operations block the probe.
+
+A `state` failure with a `full-context` pass suggests a dependence on persistent
+data. **The failure still counts.** This test doesn't rewind the wall clock,
+files or other external inputs. Lab keeps the extra checkpoint in worker memory;
+no payload goes into the report, lock or save files. `bytes` is the combined
+state, RAM and RTC size; capture and restore timings include all three.
 
 Inspect `cases[].transitions[]` for `pass`, `skip`, `fail` or `blocked` and
 an explanation. Skips do not fail the case. A mismatch exits 1; blocked checks

@@ -14,6 +14,12 @@ use retroflux_movie::Replay;
 use serde_json::{Value, json};
 use support::TestDir;
 
+// Build each library once so parallel tests never republish a worker's live path.
+fn diagnostic() -> &'static Path {
+    static CORE: OnceLock<PathBuf> = OnceLock::new();
+    CORE.get_or_init(|| support::build_core("retroflux-test-core"))
+}
+
 fn pulse() -> &'static Path {
     static CORE: OnceLock<PathBuf> = OnceLock::new();
     CORE.get_or_init(|| support::build_core("retroflux-pulse-libretro"))
@@ -203,6 +209,10 @@ fn transition_sweep_uses_the_lock_and_private_workers() {
     let dir = frozen();
     let result = probes(&dir.0, pulse(), "", &["--fast"], 0);
     assert_eq!(result["selected"], 1);
+    assert_eq!(
+        result["cases"][0]["transitions"].as_array().unwrap().len(),
+        3
+    );
     assert!(probe(&result, "reset", "pass")["timings_ns"]["reset"].is_u64());
     for name in ["state", "battery"] {
         let row = probe(&result, name, "pass");
@@ -237,16 +247,45 @@ fn transition_sweep_uses_the_lock_and_private_workers() {
 }
 
 #[test]
+fn full_context_rewinds_ram_and_rtc_without_masking_state_failure() {
+    let core = diagnostic();
+    let mut plan = plan();
+    plan["cases"][0]["decisions"] = json!(2);
+    plan["cases"][0]["hold"] = json!(1);
+    let dir = fixture(plan, core, "state-context");
+    let result = probes(&dir.0, core, "state-context", &["--full-context"], 1);
+    case(&result, "pulse", "fail");
+    probe(&result, "reset", "pass");
+    probe(&result, "battery", "pass");
+    assert_eq!(
+        probe(&result, "state", "fail")["detail"],
+        "after restore: audio differs at frame 2"
+    );
+    let context = probe(&result, "full-context", "pass");
+    assert_eq!(context["bytes"], 4 + 4 + 2);
+    assert!(context["timings_ns"]["restore"].is_u64());
+
+    let resized = probes(&dir.0, core, "state-context-resize", &["--full-context"], 2);
+    probe(&resized, "state", "fail");
+    // Loading state first would rewind the frame counter and hide the size change.
+    assert_eq!(
+        probe(&resized, "full-context", "blocked")["detail"],
+        "save RAM or RTC restore failed"
+    );
+}
+
+#[test]
 fn restored_audio_drift_fails_even_when_reset_matches_and_battery_is_absent() {
-    let core = support::build_core("retroflux-test-core");
+    let core = diagnostic();
     let mut plan = plan();
     plan["cases"].as_array_mut().unwrap().truncate(1);
     plan["cases"][0]["decisions"] = json!(2);
     plan["cases"][0]["hold"] = json!(1);
-    let dir = fixture(plan, &core, "state-single");
-    let unsupported = probes(&dir.0, &core, "state-single", &[], 0);
+    let dir = fixture(plan, core, "state-single");
+    let unsupported = probes(&dir.0, core, "state-single", &["--full-context"], 0);
     probe(&unsupported, "state", "skip");
-    let drift = probes(&dir.0, &core, "state-audio-drift", &[], 1);
+    probe(&unsupported, "full-context", "skip");
+    let drift = probes(&dir.0, core, "state-audio-drift", &["--full-context"], 1);
     probe(&drift, "reset", "pass");
     probe(&drift, "battery", "skip");
     assert!(
@@ -255,8 +294,13 @@ fn restored_audio_drift_fails_even_when_reset_matches_and_battery_is_absent() {
             .unwrap()
             .contains("audio differs at frame 2")
     );
-    let rejected = probes(&dir.0, &core, "state-reject", &[], 2);
+    assert_eq!(
+        probe(&drift, "full-context", "fail")["detail"],
+        "after restore: audio differs at frame 2"
+    );
+    let rejected = probes(&dir.0, core, "state-reject", &["--full-context"], 2);
     probe(&rejected, "state", "blocked");
+    probe(&rejected, "full-context", "blocked");
 }
 
 #[test]
@@ -383,15 +427,15 @@ fn frozen_settings_apply_only_to_the_reference_and_edits_invalidate_the_lock() {
 
 #[test]
 fn frozen_final_shutdown_allows_battery_transfer_but_not_live_operations() {
-    let core = support::build_core("retroflux-test-core");
+    let core = diagnostic();
     let mut plan = plan();
     plan["cases"].as_array_mut().unwrap().truncate(1);
     plan["cases"][0]["content"] = json!("game.diag");
     plan["cases"][0]["decisions"] = json!(1);
     plan["cases"][0]["hold"] = json!(1);
     plan["cases"][0]["milestones"][0]["frame"] = json!(1);
-    let dir = fixture(plan, &core, "save-shutdown");
-    let report = probes(&dir.0, &core, "save-shutdown", &[], 0);
+    let dir = fixture(plan, core, "save-shutdown");
+    let report = probes(&dir.0, core, "save-shutdown", &[], 0);
     probe(&report, "reset", "skip");
     probe(&report, "state", "skip");
     probe(&report, "battery", "pass");
@@ -399,7 +443,7 @@ fn frozen_final_shutdown_allows_battery_transfer_but_not_live_operations() {
 
 #[test]
 fn matching_shutdown_after_the_only_milestone_cannot_pass_a_longer_movie() {
-    let core = support::build_core("retroflux-test-core");
+    let core = diagnostic();
     let mut plan = plan();
     plan["cases"].as_array_mut().unwrap().truncate(1);
     plan["cases"][0]["content"] = json!("game.diag");
@@ -409,7 +453,7 @@ fn matching_shutdown_after_the_only_milestone_cannot_pass_a_longer_movie() {
     fs::write(dir.0.join("routes/game.diag"), b"test\0data").unwrap();
     for action in ["generate", "inspect", "freeze", "run"] {
         let out = check(
-            suite(&dir.0, action, &core)
+            suite(&dir.0, action, core)
                 .env("RETROFLUX_SCENARIO", "save-normal")
                 .arg("--json"),
             0,
@@ -417,7 +461,7 @@ fn matching_shutdown_after_the_only_milestone_cannot_pass_a_longer_movie() {
         if action == "inspect" {
             fs::write(dir.0.join("routes/review.json"), &out).unwrap();
             let changed = check(
-                suite(&dir.0, "freeze", &core).env("RETROFLUX_SCENARIO", "memory"),
+                suite(&dir.0, "freeze", core).env("RETROFLUX_SCENARIO", "memory"),
                 2,
             );
             assert!(changed.contains("changed since inspection"), "{changed}");
@@ -426,7 +470,7 @@ fn matching_shutdown_after_the_only_milestone_cannot_pass_a_longer_movie() {
     }
     for scenario in ["save-shutdown", "memory"] {
         let out = check(
-            suite(&dir.0, "run", &core)
+            suite(&dir.0, "run", core)
                 .env("RETROFLUX_SCENARIO", scenario)
                 .arg("--json"),
             2,
@@ -442,11 +486,11 @@ fn matching_shutdown_after_the_only_milestone_cannot_pass_a_longer_movie() {
 
 #[test]
 fn unexpected_early_shutdown_blocks_live_probes_and_battery_transfer() {
-    let core = support::build_core("retroflux-test-core");
+    let core = diagnostic();
     let mut plan = plan();
     plan["cases"][0]["content"] = json!("game.diag");
-    let dir = fixture(plan, &core, "save-normal");
-    let result = probes(&dir.0, &core, "save-shutdown", &[], 2);
+    let dir = fixture(plan, core, "save-normal");
+    let result = probes(&dir.0, core, "save-shutdown", &[], 2);
     case(&result, "pulse", "blocked");
     assert_eq!(
         probe(&result, "reset", "blocked")["detail"],
@@ -462,11 +506,11 @@ fn unexpected_early_shutdown_blocks_live_probes_and_battery_transfer() {
 
 #[test]
 fn resized_save_ram_blocks_battery_before_cold_restore() {
-    let core = support::build_core("retroflux-test-core");
+    let core = diagnostic();
     let mut plan = plan();
     plan["cases"][0]["content"] = json!("game.diag");
-    let dir = fixture(plan, &core, "save-resize");
-    let result = probes(&dir.0, &core, "save-resize", &[], 2);
+    let dir = fixture(plan, core, "save-resize");
+    let result = probes(&dir.0, core, "save-resize", &[], 2);
     case(&result, "pulse", "blocked");
     probe(&result, "reset", "pass");
     let battery = probe(&result, "battery", "blocked");
@@ -476,12 +520,12 @@ fn resized_save_ram_blocks_battery_before_cold_restore() {
 
 #[test]
 fn changed_content_blocks_each_transition_before_measurement() {
-    let core = support::build_core("retroflux-test-core");
+    let core = diagnostic();
     let mut plan = plan();
     plan["cases"][0]["content"] = json!("game.diag");
-    let dir = fixture(plan, &core, "save-normal");
+    let dir = fixture(plan, core, "save-normal");
     fs::write(dir.0.join("routes/game.diag"), b"different").unwrap();
-    let result = probes(&dir.0, &core, "save-normal", &[], 2);
+    let result = probes(&dir.0, core, "save-normal", &[], 2);
     case(&result, "pulse", "blocked");
     for name in ["reset", "state", "battery"] {
         let row = probe(&result, name, "blocked");

@@ -113,10 +113,18 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
             "run",
             "Compare a candidate against a frozen suite without a player",
         ))
-        .subcommand(replay(
-            "transitions",
-            "Probe reset, state replay and battery RAM on frozen inputs",
-        ))
+        .subcommand(
+            replay(
+                "transitions",
+                "Probe reset, state replay and battery RAM on frozen inputs",
+            )
+            .arg(
+                Arg::new("full-context")
+                    .long("full-context")
+                    .action(ArgAction::SetTrue)
+                    .help("Also replay with save RAM and RTC restored before state"),
+            ),
+        )
 }
 
 pub(crate) fn run(args: &ArgMatches) -> ExitCode {

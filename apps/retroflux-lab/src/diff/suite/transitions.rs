@@ -190,19 +190,18 @@ impl Route<'_> {
         b.close()
     }
 
-    fn state(&self, probe: &mut Probe) -> AppResult<()> {
+    fn state(&self, probe: &mut Probe, full_context: bool) -> AppResult<()> {
         let mut movie = self.open()?;
         let at = self.live_frames() / 2;
         if at == 0 {
             probe.skip("need at least two live frames");
             return Ok(());
         }
-        // Battery data may intentionally survive a state load. Test the
-        // observable continuation, not a rollback of persistent storage.
+        // Both variants compare the observable continuation, not storage bytes.
         let channels = [Channel::Video, Channel::Audio, Channel::Av];
         let (mut peer, _) = self.start(self.candidate, "candidate", &channels)?;
         advance(&mut movie, &mut peer, at)?;
-        let Some((ns, size)) = peer.measured_checkpoint()? else {
+        let Some((ns, size)) = peer.measured_checkpoint(full_context)? else {
             probe.skip("state capture unsupported");
             return peer.close();
         };
@@ -287,9 +286,13 @@ pub(super) fn run(batch: &Batch<'_>, case: &Case, row: &mut Row<'_>) -> AppResul
     };
     row.transitions = vec![
         Probe::check("reset", |p| route.reset(&batch.reference, p)),
-        Probe::check("state", |p| route.state(p)),
+        Probe::check("state", |p| route.state(p, false)),
         Probe::check("battery", |p| route.battery(p)),
     ];
+    if batch.args.get_flag("full-context") {
+        row.transitions
+            .push(Probe::check("full-context", |p| route.state(p, true)));
+    }
     for status in ["blocked", "fail"] {
         if row.transitions.iter().any(|p| p.status == status) {
             row.status = status;
