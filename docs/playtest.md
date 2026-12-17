@@ -64,12 +64,15 @@ target/release/retroflux run --core "$core" --replay-input target/tetris-01.rfm 
 | `kirbys-dream-land` | 22 | The stage scrolls, an enemy is inhaled, or Kirby flies |
 | `pokemon-red` | 60 | Dialogue advances, names are chosen or the starting room appears |
 
-Each preset asks the model to play actively and warns it on every turn:
-“NEVER press Start during gameplay: it pauses or opens a menu.” Start
-remains a choice for setup and resuming a paused game. Check
-`Now` before interpreting a preview: if the board is active now and only the
-Start preview says “HIT START TO CONTINUE”, choosing it **pauses** the game.
-The warning is advice, not an input filter.
+Every turn starts with the same objective: “Always choose the option that
+moves the action or story FORWARD.” The game’s controls and rules follow,
+then a warning against pressing Start during gameplay. Start remains a
+choice for setup and resuming a paused game.
+
+Judge progress from `Now`, not just how different a preview looks. If the
+board is active and only the Start preview says “HIT START TO CONTINUE”,
+choosing it **pauses** the game. If that message is on the current screen,
+resuming play moves the action forward.
 
 The hold varies with the pace of play, so compare runs of the same preset,
 not raw scores or frame counts across games. Record the core and game

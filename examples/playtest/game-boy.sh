@@ -14,8 +14,9 @@ movie=$3
 
 play() {
     hold=$1
-    warning='Play actively rather than waiting. NEVER press Start during gameplay: it pauses or opens a menu. Use Start only for setup or to resume an existing pause.'
-    goal="$2 $warning"
+    objective='Always choose the option that moves the action or story FORWARD.'
+    warning='NEVER press Start during gameplay: it pauses or opens a menu. Use Start only for setup or to resume an existing pause.'
+    goal="$objective $2 $warning"
     shift 2
     exec "${RETROFLUX:-target/release/retroflux}" playtest \
         --core "${CORE:?Set CORE to a trusted Game Boy libretro core}" \
