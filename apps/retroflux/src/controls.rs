@@ -65,23 +65,23 @@ const KEYS: &[(&str, KeyCode)] = &[
 ];
 
 // Virtual target, pad source (by physical position), and player one's key.
-const DEFAULTS: [(&str, &str, KeyCode); 16] = [
-    ("b", "south", KeyZ),
-    ("y", "west", KeyA),
-    ("select", "select", ShiftRight),
-    ("start", "start", Enter),
-    ("up", "up", ArrowUp),
-    ("down", "down", ArrowDown),
-    ("left", "left", ArrowLeft),
-    ("right", "right", ArrowRight),
-    ("a", "east", KeyX),
-    ("x", "north", KeyS),
-    ("l", "l", KeyQ),
-    ("r", "r", KeyW),
-    ("l2", "l2", KeyE),
-    ("r2", "r2", KeyR),
-    ("l3", "l3", KeyD),
-    ("r3", "r3", KeyF),
+const DEFAULTS: [(&str, &str, Option<KeyCode>); 16] = [
+    ("b", "south", Some(KeyZ)),
+    ("y", "west", Some(KeyA)),
+    ("select", "select", Some(ShiftRight)),
+    ("start", "start", Some(Enter)),
+    ("up", "up", Some(ArrowUp)),
+    ("down", "down", Some(ArrowDown)),
+    ("left", "left", Some(ArrowLeft)),
+    ("right", "right", Some(ArrowRight)),
+    ("a", "east", Some(KeyX)),
+    ("x", "north", Some(KeyS)),
+    ("l", "l", Some(KeyQ)),
+    ("r", "r", Some(KeyW)),
+    ("l2", "l2", None),
+    ("r2", "r2", None),
+    ("l3", "l3", None),
+    ("r3", "r3", None),
 ];
 
 #[derive(Clone, Debug)]
@@ -225,10 +225,29 @@ pub fn arguments(run: Command) -> Command {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Hotkey {
+    Pause,
+    Advance,
+    Fullscreen,
+}
+
+pub(super) fn hotkeys(input: &LiveInput<KeyCode>) -> BTreeMap<KeyCode, Hotkey> {
+    // Resolve after all --bind overrides, including moves and explicit unbinds.
+    [
+        (KeyP, Hotkey::Pause),
+        (KeyK, Hotkey::Advance),
+        (KeyF, Hotkey::Fullscreen),
+    ]
+    .into_iter()
+    .filter(|(key, _)| !input.uses_key(key))
+    .collect()
+}
+
 pub fn input(args: &ArgMatches) -> LiveInput<KeyCode> {
     let mut players: [Bindings<_>; PLAYERS] = std::array::from_fn(|_| Bindings::default());
     for button in Button::ALL {
-        players[0].bind_key(button, Some(DEFAULTS[button as usize].2));
+        players[0].bind_key(button, DEFAULTS[button as usize].2);
     }
     for binding in args
         .get_many::<Binding<KeyCode>>("bind")

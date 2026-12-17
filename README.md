@@ -105,7 +105,7 @@ For a new port, [match a pinned upstream configuration](docs/diff.md#establish-p
 before making deliberate changes.
 
 - [Architecture](docs/architecture.md) · [Core SDK](CORE_SDK.md) · [Roadmap](PLAN.md)
-- [Clean-room policy](docs/clean-room.md) · [Compatibility checks](docs/compatibility.md)
+- [Compatibility research policy](docs/clean-room.md) · [Compatibility checks](docs/compatibility.md)
 
 Run `mise run check` for formatting, Clippy, the locked build and tests. No
 external cores, ROMs or devices are required. When reporting a bug, include

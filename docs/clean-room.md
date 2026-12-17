@@ -1,11 +1,24 @@
-# Clean-room policy and provenance
+# Frontend compatibility research and provenance
 
 Use the [public libretro documentation](https://docs.libretro.com/development/cores/developing-cores/)
 and the standalone public `include/libretro.h` from
 [libretro-common](https://github.com/libretro/libretro-common) as the API contract.
-Do not read, copy or translate RetroArch implementation code, or infer its internal
-design from reverse engineering. Observe released binaries only through public
-interfaces, using our own diagnostic core.
+Retroflux is independently implemented. Earlier frontend work used a strict
+black-box policy. For new frontend work, targeted inspection of published
+RetroArch source is permitted to resolve specific questions about observable
+behavior, such as input defaults, callback ordering and playback transitions.
+This is not a claim of strict clean-room development.
+
+- Start with the public contract. Pin the relevant release and source commit;
+  record the question, source permalinks and conclusions in our own words.
+- Treat source as evidence of a version-specific choice, not a libretro
+  requirement. Check behavior against a released binary through public
+  interfaces and our diagnostic core where practical. Label unverified
+  findings and configuration or platform dependencies.
+- Design and implement independently. Do not copy, translate or port code,
+  reproduce internal architecture, vendor source or reverse engineer binaries.
+  Keep external checkouts outside the repository. This permission does not
+  change the ABI generation rules, project license or emulator port policies.
 
 ## Evidence required for changes
 
@@ -55,3 +68,65 @@ release, public CLI and settings, and calls observed at our fixtures' ABI.
 answers those transient requests separately; Retroflux is not required to
 issue them. See the [C reproduction](../tests/test-core/smoke.c). Only authored
 assertions and provenance are tracked, not external binaries or raw traces.
+
+### Desktop playback controls
+
+Question: which keys and playback transitions should a desktop user expect?
+These are frontend choices, not libretro ABI requirements. Research below
+uses RetroArch v1.22.2, commit `69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576`.
+The [input guide](https://docs.libretro.com/guides/input-and-controls/) lists
+P twice; the [frame advance example](https://docs.libretro.com/guides/runahead/)
+uses K. We checked the versioned defaults and the release rather than guessing.
+
+**Release observations (macOS ARM64).** The pinned Metal executable had
+SHA-256 `ed90b54434a2899de0ddbfed59f335255fb462c8691bd970a1a761ebb5656d65`;
+the oracle Pulse export had SHA-256
+`cb2891906b621d6ce59cfb5261b884b0d0594f5f6c035a237b72ac289759588c`.
+These were separate local probes, not additions to the automated oracle.
+
+- In an isolated home using [the fixture settings](../tests/compatibility/retroarch.cfg)
+  with config saving enabled, run contentless Pulse for three frames. The
+  resulting settings confirm P for pause, K for frame advance, F for
+  fullscreen, right Shift for Select and no player-one keyboard defaults
+  for L2/R2/L3/R3. F5, F6 and F11 belong to desktop menu, slot decrement
+  and mouse grab respectively. See the pinned [pad defaults][pad] and
+  [hotkeys][keys]. [Binding tests](../apps/retroflux/src/controls/tests.rs)
+  also cover the Retroflux policy that an explicit game binding takes
+  precedence over a conflicting shortcut.
+- With the same fixture settings, config saving off, stdin commands enabled,
+  `pause_nonactive = false`, Pulse memory content and `--max-frames 20`,
+  send FRAMEADVANCE three times then PAUSE_TOGGLE during playback. Use
+  VERSION replies between commands to observe the fixture's run count.
+  Playback stopped at 8 runs, stepped to 9 then 10, and continued after
+  resume. Pulse still polled input and submitted audio on manual steps.
+  The process exited successfully. This checks command behavior, not
+  physical key events, audio-device buffers or equivalence of frame limits.
+  See [pause and step][step] and [paused audio output][audio].
+  Retroflux [tests](../apps/retroflux/src/windowed/tests.rs) count one
+  movie input per actual step and [flush queued sound](../apps/retroflux/src/sound/tests.rs).
+- Known differences: the release defaults to pausing when inactive and
+  confirming keyboard exit. Retroflux currently clears game input on focus
+  loss without pausing and exits on one Esc. Do not infer full frontend
+  parity from the matching shortcuts.
+
+**Next controls, not yet implemented.** Exported settings confirm H for
+reset, Space/L for toggle/hold fast-forward, F2/F4 for save/load, F6/F7
+for slot selection and F9 for mute. Source observations to test before
+implementing these:
+
+- [Keyboard reset][reset] shares the quit confirmation setting. When
+  paused, [reset and successful state load][refresh] request different
+  refresh intervals before pausing again (eight frames and one respectively).
+  These are not generic guarantees about the number of core calls.
+- [Fast-forward][speed] distinguishes toggle and hold, lets the core inhibit
+  switching and has separate audio policy. The release exported a zero
+  ratio (unlimited), frame skipping enabled, and both audio muting and
+  speedup disabled. Do not assume fast-forward means mute.
+
+[pad]: https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/config.def.keybinds.h#L1345-L1456
+[keys]: https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/config.def.keybinds.h#L1621-L1923
+[step]: https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L6540-L6636
+[audio]: https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/audio/audio_driver.c#L887-L916
+[reset]: https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L5805-L5840
+[refresh]: https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/retroarch.c#L3377-L3460
+[speed]: https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L6707-L6771

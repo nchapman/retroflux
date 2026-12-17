@@ -107,6 +107,13 @@ impl<K: Eq + Hash> LiveInput<K> {
         }
     }
 
+    /// Whether any player currently binds this key to a controller button.
+    pub fn uses_key(&self, key: &K) -> bool {
+        self.bindings
+            .iter()
+            .any(|player| player.keys.iter().flatten().any(|k| k == key))
+    }
+
     pub fn key(&mut self, key: K, pressed: bool) {
         self.keyboard.key(key, pressed);
     }

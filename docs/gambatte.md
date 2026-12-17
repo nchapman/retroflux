@@ -7,7 +7,7 @@ sibling repository already has a DMG/CGB machine in `src/` and a thin
 frontend devices and reference executables. If the [SDK](../CORE_SDK.md) gets
 in the way, bring back a small example and a suggested interface change.
 
-The [clean-room policy](clean-room.md) governs the frontend. Retroflux GB is
+The [compatibility research policy](clean-room.md) governs the frontend. Retroflux GB is
 an attributed `GPL-2.0-only` port of [Gambatte at c29be25](https://github.com/libretro/gambatte-libretro/tree/c29be25df4e65241cb91830f138e2ef93a4cbdbd).
 Follow the port's license and attribution rules. Translate behavior into safe,
 idiomatic Rust, not the C++ class structure. Don't commit ROMs, firmware,

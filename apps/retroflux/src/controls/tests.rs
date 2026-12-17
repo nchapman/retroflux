@@ -15,11 +15,11 @@ fn configured(flags: &[&str]) -> LiveInput<KeyCode> {
 }
 
 #[test]
-fn default_keys_match_all_sixteen_player_one_buttons() {
+fn desktop_defaults_match_the_pinned_retroarch_keyboard() {
     let mut input = configured(&[]);
     for (id, key) in [
         KeyZ, KeyA, ShiftRight, Enter, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, KeyX, KeyS, KeyQ,
-        KeyW, KeyE, KeyR, KeyD, KeyF,
+        KeyW,
     ]
     .into_iter()
     .enumerate()
@@ -37,6 +37,45 @@ fn default_keys_match_all_sixteen_player_one_buttons() {
         input.poll();
         assert!(input.snapshot().is_empty());
     }
+}
+
+#[test]
+fn playback_hotkeys_respect_resolved_game_bindings_across_players() {
+    let input = configured(&[]);
+    let shortcuts = hotkeys(&input);
+    assert_eq!(shortcuts.get(&KeyP), Some(&Hotkey::Pause));
+    assert_eq!(shortcuts.get(&KeyK), Some(&Hotkey::Advance));
+    assert_eq!(shortcuts.get(&KeyF), Some(&Hotkey::Fullscreen));
+    assert_eq!(shortcuts.len(), 3);
+
+    let input = configured(&[
+        "--bind",
+        "2:start=p",
+        "--bind",
+        "1:r3=f",
+        "--bind",
+        "1:b=k",
+        "--bind",
+        "1:b=z",
+    ]);
+    let shortcuts = hotkeys(&input);
+    assert_eq!(shortcuts.len(), 1);
+    assert_eq!(shortcuts.get(&KeyK), Some(&Hotkey::Advance));
+}
+
+#[test]
+fn extended_buttons_are_unbound_on_keyboard_but_available_on_pads() {
+    let mut input = configured(&[]);
+    for key in [KeyE, KeyR, KeyD, KeyF, KeyP, KeyK] {
+        input.key(key, true);
+    }
+    input.poll();
+    assert!(input.snapshot().is_empty());
+    let mut pads = [Pad::default(); PLAYERS];
+    pads[0].buttons[12..].fill(true);
+    input.set_pads(pads);
+    input.poll();
+    assert_eq!(input.joypad(0).0, 0xf000);
 }
 
 #[test]

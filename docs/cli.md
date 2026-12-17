@@ -14,8 +14,8 @@ target/debug/retroflux run --core target/debug/libretroflux_pulse_libretro.dylib
 ```
 
 Expect a moving green bar and a steady 480 Hz tone on stereo output. **Esc**
-or closing the window exits; **F11** toggles fullscreen.
-**F5** pauses or resumes. **F6** advances one core step and stays paused,
+or closing the window exits; **F** toggles fullscreen.
+**P** pauses or resumes. **K** advances one core step and stays paused,
 even when pressed during playback. Press again for each step; holding the key
 doesn't repeat. The title shows when playback is paused. The last picture
 stays available on redraw; a step need not produce a new picture. Manual
@@ -116,8 +116,8 @@ moves left. Release it to resume moving right. These are the default bindings:
 | Y / X | A / S | West / north |
 | Select / Start | Right Shift / Enter | Select / Start |
 | L / R | Q / W | Shoulders |
-| L2 / R2 | E / R | Triggers |
-| L3 / R3 | D / F | Stick clicks |
+| L2 / R2 | Unbound | Triggers |
+| L3 / R3 | Unbound | Stick clicks |
 
 Up to four pads get the first available player slots. Player 1 can use the
 keyboard and first pad together. Both sticks report analog axes; use the D-pad
@@ -137,7 +137,11 @@ except face buttons use `south`, `east`, `west` or `north`. Keys are physical
 US positions: letters, digits, directions, `enter`, `space`, `tab`, `backspace`,
 `lshift`, `rshift`, `comma`, `period`, `slash` or `semicolon`. `none` removes a
 binding. Moving a source within a player clears its previous action; the last
-assignment wins. Esc, F5, F6 and F11 are reserved for the frontend.
+assignment wins. Esc is reserved. If any player's final keyboard mapping uses
+P, K or F, that key controls the game **instead of** triggering the hotkey.
+For example, to restore the previous extended button bindings, use
+`--bind 1:l2=e --bind 1:r2=r --bind 1:l3=d --bind 1:r3=f`; this disables
+the fullscreen shortcut. See [desktop compatibility notes](clean-room.md#desktop-playback-controls).
 
 ## Inspect a core
 

@@ -34,7 +34,7 @@ rf=target/debug/retroflux
   Holds and releases are recorded even when a core skips a poll or doesn't
   submit video. A second poll never advances the movie. `--headless` recording
   supplies neutral input. Windowed replay ignores physical game controls;
-  Esc, F5 (pause/resume), F6 (single step) and F11 still work.
+  Esc, P (pause/resume), K (single step) and F (fullscreen) still work.
 - **Bounded playback.** Replay stops at the last recorded step, core shutdown
   or an earlier `--frames` cap. There's no implicit neutral tail. `diff` accepts
   a movie *instead of* `--press` and gives both workers the same snapshots.

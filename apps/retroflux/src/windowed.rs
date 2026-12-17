@@ -1,6 +1,7 @@
 //! The owner thread creates, steps and closes the native session. The main
 //! thread owns the window and GPU; neither ever borrows the other's services.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
@@ -15,6 +16,7 @@ use retroflux_video::{FramePublisher, FrameReceiver, Presenter, Scale, frame_cha
 use retroflux_window::{Application, KeyCode, Wake, Window};
 use triple_buffer::{Input, Output, TripleBuffer};
 
+use super::controls::{Hotkey, hotkeys};
 use super::movie::Movie;
 use super::persistence::{Pending, Persistence};
 use super::sound::Sound;
@@ -26,6 +28,7 @@ mod tests;
 /// Sent only after successful core initialization. Dropping `begin` cancels
 /// startup if the window or GPU cannot be created.
 struct DisplayPort {
+    hotkeys: BTreeMap<KeyCode, Hotkey>,
     frames: FrameReceiver,
     keys: Input<Keyboard<KeyCode>>,
     begin: Sender<Wake>,
@@ -166,6 +169,7 @@ impl Playback {
                 if budget != Some(0)
                     && ready
                         .send(DisplayPort {
+                            hotkeys: hotkeys(&playback.input),
                             frames,
                             keys,
                             begin,
@@ -302,6 +306,7 @@ fn show(
             window: window.clone(),
             control,
             paused: false,
+            hotkeys: port.hotkeys,
             frames: port.frames,
             keyboard: Keyboard::default(),
             keys: port.keys,
@@ -319,6 +324,7 @@ struct Display<'a> {
     window: Arc<Window>,
     control: &'a StopPlayback,
     paused: bool,
+    hotkeys: BTreeMap<KeyCode, Hotkey>,
     presenter: Presenter,
     frames: FrameReceiver,
     keyboard: Keyboard<KeyCode>,
@@ -328,25 +334,30 @@ struct Display<'a> {
 
 impl Application for Display<'_> {
     fn key(&mut self, code: KeyCode, pressed: bool) {
-        if matches!(code, KeyCode::F5 | KeyCode::F6) {
-            if pressed {
-                if code == KeyCode::F5 {
-                    self.paused = !self.paused;
-                    self.control.set_paused(self.paused);
-                } else {
-                    self.paused = true;
-                    self.control.advance();
-                }
-                self.window.set_title(if self.paused {
-                    "Retroflux — Paused (F5 resume · F6 step)"
-                } else {
-                    "Retroflux"
-                });
-            }
+        let Some(hotkey) = self.hotkeys.get(&code) else {
+            self.keyboard.key(code, pressed);
+            self.keys.write(self.keyboard.clone());
+            return;
+        };
+        if !pressed {
             return;
         }
-        self.keyboard.key(code, pressed);
-        self.keys.write(self.keyboard.clone());
+        match hotkey {
+            Hotkey::Pause => {
+                self.paused = !self.paused;
+                self.control.set_paused(self.paused);
+            }
+            Hotkey::Advance => {
+                self.paused = true;
+                self.control.advance();
+            }
+            Hotkey::Fullscreen => return retroflux_window::toggle_fullscreen(&self.window),
+        }
+        self.window.set_title(if self.paused {
+            "Retroflux — Paused"
+        } else {
+            "Retroflux"
+        });
     }
 
     fn focus(&mut self, focused: bool) {

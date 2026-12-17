@@ -30,7 +30,7 @@ fn cli() -> Command {
         .help("Trusted libretro library (executes native code in this process)");
     let cli = Command::new("retroflux")
         .version(env!("CARGO_PKG_VERSION"))
-        .about("A clean-room libretro frontend")
+        .about("An independent libretro frontend")
         .subcommand(
             Command::new("info")
                 .about("Inspect a trusted core without initializing it or loading content")
@@ -38,7 +38,7 @@ fn cli() -> Command {
         )
         .subcommand(
             Command::new("run")
-                .about("Run a trusted core in a window (Esc exits, F11 toggles fullscreen) or headlessly")
+                .about("Run a trusted core in a window (P pauses, K steps, F toggles fullscreen, Esc exits) or headlessly")
                 .arg(core)
                 .group(
                     ArgGroup::new("inspection")

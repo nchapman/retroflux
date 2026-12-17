@@ -44,7 +44,7 @@ inventory of required behavior: hardware variants, timing, graphics, sound,
 mappers, input, persistence and peripherals. Record explicit exclusions.
 Describe behavior, not a checklist of upstream classes. The owner approves the
 scope and any changes to it. Follow the upstream license for port work and the
-[clean-room rules](clean-room.md) for frontend work.
+[compatibility research rules](clean-room.md) for frontend work.
 
 ### 2. Pick games and objectives
 

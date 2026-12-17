@@ -339,9 +339,10 @@ across the signed ABI. Live sessions advertise joypads and analog axes;
 scripted input can also supply explicit values for other device classes.
 
 `winit` sends physical key codes, press/release events and focus changes to the
-application. It reserves Esc and F11 and ignores auto-repeat and synthetic key
-presses. The application handles F5 (pause/resume) and F6 (advance and
-stay paused) before game input. Commands interrupt deadline waits; paused
+application. It reserves Esc and ignores auto-repeat and synthetic key
+presses. After applying game bindings for all players, the application uses
+unclaimed P (pause/resume), K (advance and stay paused) and F (fullscreen)
+as frontend hotkeys. Commands interrupt deadline waits; paused
 playback blocks on the command channel without polling. The worker flushes
 queued audio on pause, counts but discards single-step audio and starts a
 new pacing deadline on resume. [Desktop bindings](../apps/retroflux/src/controls.rs) translate the

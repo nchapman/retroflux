@@ -2,7 +2,7 @@
 
 **Status: Phases 0–8 complete.** The [console-first roadmap](#console-first-roadmap) prioritizes the first native handheld port. [Save RAM](docs/architecture.md#save-ram) and [save states](docs/architecture.md#save-states) are supported. [Core options](docs/architecture.md#core-options) are configurable. Native and [exported SDK cores](CORE_SDK.md) can opt into these capabilities. [Compatibility checks](docs/compatibility.md#phase-7e-nestopia-and-snes9x) cover pinned Gambatte, Nestopia and Snes9x builds. See the [README](README.md) for current functionality.
 
-Retroflux is a clean-room Rust frontend for unmodified, dynamically loaded libretro cores. RetroArch is a black-box behavioral oracle, not an implementation or architecture reference. The first playable target is a software-rendered core on macOS ARM64. Keep the portable layers usable on Linux and Windows from day one.
+Retroflux is an independently implemented Rust frontend for unmodified, dynamically loaded libretro cores. RetroArch is a behavioral reference, not a design template. The first playable target is a software-rendered core on macOS ARM64. Keep the portable layers usable on Linux and Windows from day one.
 
 ## 1. Design principles
 
@@ -16,11 +16,11 @@ Follow the [product design principles](docs/design.md) when deciding what to bui
 - **Small interfaces.** Add abstractions at meaningful boundaries, not around every implementation detail.
 - **Reproducible development.** Use mise for toolchains and development tools, Cargo for Rust dependencies, and commit `Cargo.lock`.
 
-## 2. Clean-room policy
+## 2. Compatibility research policy
 
 Use the [public libretro documentation](https://docs.libretro.com/development/cores/developing-cores/) and the standalone public `include/libretro.h` from [libretro-common](https://github.com/libretro/libretro-common) as the interface contract. Keep the commit permalink, file hash, license and generation procedure in the [provenance log](docs/clean-room.md). Never generate against a moving branch. Preserve applicable notices.
 
-Use a released RetroArch binary to observe externally visible behavior through our own diagnostic core. Record the binary version, platform, configuration, inputs, and observations. Do not read or port RetroArch implementation code, copy internal designs, or reverse-engineer implementation internals. Keep a provenance record for compatibility decisions.
+Use a released RetroArch binary to observe externally visible behavior through our own diagnostic core. Record the binary version, platform, configuration, inputs, and observations. Targeted source inspection may clarify observable frontend behavior under the [research policy](docs/clean-room.md). Record pinned sources separately from binary observations. Keep design and code independent; never copy or translate RetroArch code.
 
 Distinguish API requirements, optional capabilities, and observed quirks. If the oracle differs from the documented contract, record the discrepancy and justify any compatibility accommodation with a reproducible test. Do not blindly reproduce bugs.
 
@@ -363,7 +363,7 @@ Scaffold checklist:
 - [x] Establish provisional shared contracts including input query identity and AV change notifications, minimal headless implementations and behavioral tests.
 - [x] Create diagnostic core and oracle tooling skeletons, without external core or RetroArch dependencies.
 - [x] Add a minimal CLI with working help and version output.
-- [x] Document architecture, clean-room provenance and compatibility tracking.
+- [x] Document architecture, research provenance and compatibility tracking.
 - [x] Run checks, review changes, re-verify any fixes and commit the verified baseline.
 
 Do not implement the production loader, renderer, audio backend or other later milestones as part of scaffolding.

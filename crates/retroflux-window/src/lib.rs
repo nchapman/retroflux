@@ -16,6 +16,12 @@ pub use winit::window::Window;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+/// Switch the live window between windowed and borderless fullscreen.
+pub fn toggle_fullscreen(window: &Window) {
+    let fullscreen = window.fullscreen().is_none();
+    window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
+}
+
 pub trait Application {
     fn draw(&mut self, window: &Window) -> Result<()>;
     fn key(&mut self, code: KeyCode, pressed: bool);
@@ -151,11 +157,7 @@ where
                 };
                 match code {
                     KeyCode::Escape if pressed => events.exit(),
-                    KeyCode::F11 if pressed => {
-                        let fullscreen = window.fullscreen().is_none();
-                        window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
-                    }
-                    KeyCode::Escape | KeyCode::F11 => {}
+                    KeyCode::Escape => {}
                     _ => app.key(code, pressed),
                 }
             }
