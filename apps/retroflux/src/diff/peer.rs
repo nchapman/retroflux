@@ -25,6 +25,7 @@ const CLOSE: u8 = 3;
 const SCREEN: u8 = 4;
 const CHECKPOINT: u8 = 5;
 const RESTORE: u8 = 6;
+const OPTIONS: u8 = 7;
 // Reply header: status, unavailable mask. Instead of hashes, an invalid
 // block ends the run with a channel index and length-prefixed loader reason.
 const INVALID_MEMORY: u8 = 2;
@@ -53,10 +54,12 @@ pub(super) struct Summary {
 impl Peer {
     pub fn spawn(args: &ArgMatches, side: &'static str) -> AppResult<Self> {
         Self::launch(
-            args,
             side,
-            side,
-            &format!("{side}-option"),
+            args.get_one::<PathBuf>(side).unwrap(),
+            args.get_many::<String>(&format!("{side}-option"))
+                .into_iter()
+                .flatten(),
+            args.get_one::<PathBuf>("content"),
             args.get_one::<Vec<Channel>>("compare").unwrap(),
             args.contains_id("replay-input"),
         )
@@ -65,20 +68,20 @@ impl Peer {
     pub fn oracle(args: &ArgMatches, label: &'static str) -> AppResult<Self> {
         // Video first: playtest uses observation 0 for novelty.
         Self::launch(
-            args,
             label,
-            "core",
-            "set-option",
+            args.get_one::<PathBuf>("core").unwrap(),
+            args.get_many::<String>("set-option").into_iter().flatten(),
+            args.get_one::<PathBuf>("content"),
             &[Channel::Video, Channel::Audio, Channel::Av],
             true,
         )
     }
 
-    fn launch(
-        args: &ArgMatches,
+    pub(super) fn launch<'a>(
         side: &'static str,
-        core: &str,
-        options: &str,
+        core: &Path,
+        options: impl Iterator<Item = &'a String>,
+        content: Option<&PathBuf>,
         channels: &[Channel],
         movie: bool,
     ) -> AppResult<Self> {
@@ -90,7 +93,7 @@ impl Peer {
         command
             .arg("diff-worker")
             .arg("--core")
-            .arg(args.get_one::<PathBuf>(core).unwrap())
+            .arg(core)
             .arg("--work")
             .arg(directory.path())
             .arg("--compare")
@@ -106,10 +109,10 @@ impl Peer {
         if movie {
             command.arg("--movie");
         }
-        for value in args.get_many::<String>(options).into_iter().flatten() {
+        for value in options {
             command.arg("--set-option").arg(value);
         }
-        if let Some(path) = args.get_one::<PathBuf>("content") {
+        if let Some(path) = content {
             command.arg("--").arg(path);
         }
         let child = command
@@ -185,6 +188,12 @@ impl Peer {
 
     pub fn inspect(&mut self, index: usize) -> AppResult<Vec<u8>> {
         self.request_bytes([INSPECT, index as u8, 0])
+    }
+
+    pub fn options(&mut self) -> AppResult<std::collections::BTreeMap<String, String>> {
+        Ok(serde_json::from_slice(
+            &self.request_bytes([OPTIONS, 0, 0])?,
+        )?)
     }
 
     pub fn screen(&mut self) -> AppResult<Vec<u8>> {
@@ -322,7 +331,17 @@ fn serve(
         let command = loop {
             let mut request = [0; 3];
             socket.read_exact(&mut request)?;
+            let options;
             let bytes: &[u8] = match request {
+                [OPTIONS, 0, 0] => {
+                    let values: std::collections::BTreeMap<_, _> = session
+                        .options()
+                        .iter()
+                        .map(|o| (&o.key, &o.value))
+                        .collect();
+                    options = serde_json::to_vec(&values)?;
+                    &options
+                }
                 [CLOSE, _, _] => return Ok(()),
                 [op @ (STEP | CHECKPOINT | RESTORE), 0, 0] => break op,
                 [SCREEN, 0, 0] => screen,

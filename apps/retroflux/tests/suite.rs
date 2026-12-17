@@ -1,0 +1,323 @@
+#![cfg(unix)]
+
+mod support;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+use retroflux_trace::movie::Replay;
+use serde_json::{Value, json};
+use support::TestDir;
+
+fn pulse() -> &'static Path {
+    static CORE: OnceLock<PathBuf> = OnceLock::new();
+    CORE.get_or_init(|| support::build_core("retroflux-pulse-libretro"))
+}
+
+fn plan() -> Value {
+    let fast = json!({
+        "id": "pulse", "movie": "pulse.rfm", "goal": "See both colors",
+        "choices": ["idle", "b"], "decisions": 3, "hold": 3,
+        "fast": true, "tags": ["video"],
+        "milestones": [{"frame": 2, "label": "bar"}]
+    });
+    let mut slow = fast.clone();
+    slow["id"] = json!("reverse");
+    slow["movie"] = json!("reverse.rfm");
+    slow["choices"] = json!(["b", "right+b"]);
+    slow["fast"] = json!(false);
+    json!({"version": 1, "cases": [fast, slow]})
+}
+
+fn setup(plan: &Value) -> TestDir {
+    let dir = TestDir::new("suite");
+    fs::create_dir(dir.0.join("routes")).unwrap();
+    write_plan(&dir.0, plan);
+    dir
+}
+
+fn write_plan(dir: &Path, plan: &Value) {
+    fs::write(dir.join("routes/plan.json"), plan.to_string()).unwrap();
+}
+
+fn suite(dir: &Path, action: &str, core: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux"));
+    cmd.current_dir(dir).args(["suite", action]);
+    match action {
+        "generate" | "inspect" => cmd.arg("routes/plan.json"),
+        "freeze" => cmd.args([
+            "routes/plan.json",
+            "--review",
+            "routes/review.json",
+            "--output",
+            "routes/lock.json",
+        ]),
+        "run" => cmd.args(["routes/lock.json", "--candidate"]).arg(core),
+        _ => unreachable!(),
+    };
+    cmd.arg("--reference").arg(core);
+    cmd
+}
+
+fn check(cmd: &mut Command, code: i32) -> String {
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(code), "{cmd:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn inspect(dir: &Path) -> Value {
+    let out = check(suite(dir, "inspect", pulse()).arg("--json"), 0);
+    fs::write(dir.join("routes/review.json"), &out).unwrap();
+    serde_json::from_str(&out).unwrap()
+}
+
+fn frozen() -> TestDir {
+    let dir = setup(&plan());
+    check(&mut suite(&dir.0, "generate", pulse()), 0);
+    inspect(&dir.0);
+    check(&mut suite(&dir.0, "freeze", pulse()), 0);
+    dir
+}
+
+fn report(dir: &Path, args: &[&str], code: i32) -> Value {
+    let out = check(suite(dir, "run", pulse()).arg("--json").args(args), code);
+    serde_json::from_str(&out).unwrap()
+}
+
+fn case<'a>(report: &'a Value, id: &str, status: &str) -> &'a Value {
+    let row = report["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap_or_else(|| panic!("missing {id}: {report}"));
+    assert_eq!(row["status"], status, "{report}");
+    row
+}
+
+#[test]
+fn generated_movies_and_lock_are_relative_to_the_plan_and_replay_without_it() {
+    let dir = frozen();
+    let mut movie = Replay::open(&dir.0.join("routes/pulse.rfm")).unwrap();
+    let masks: Vec<_> = (0..movie.frames)
+        .map(|_| movie.read_frame().unwrap()[0])
+        .collect();
+    assert_eq!(masks, [0, 0, 0, 1, 1, 1, 1, 1, 1]);
+    fs::remove_file(dir.0.join("routes/plan.json")).unwrap();
+    let all = report(&dir.0, &[], 0);
+    assert_eq!(all["cases"].as_array().unwrap().len(), 2);
+    for id in ["pulse", "reverse"] {
+        assert_eq!(case(&all, id, "pass")["frame"], 9);
+    }
+    for (args, id) in [
+        (&["--fast"][..], "pulse"),
+        (&["--case", "reverse"], "reverse"),
+    ] {
+        let selected = report(&dir.0, args, 0);
+        assert_eq!(selected["cases"].as_array().unwrap().len(), 1);
+        case(&selected, id, "pass");
+        if args[0] == "--case" {
+            assert_eq!(selected["case_id"], id);
+            assert_eq!(selected["selection"], "case");
+        }
+    }
+}
+
+#[test]
+fn passing_fast_report_is_explicitly_partial_when_other_movie_is_missing() {
+    let dir = frozen();
+    fs::remove_file(dir.0.join("routes/reverse.rfm")).unwrap();
+    let fast = report(&dir.0, &["--fast"], 0);
+    assert_eq!(fast["selection"], "fast");
+    assert_eq!(fast["full_suite"], false);
+    assert_eq!(fast["selected"], 1);
+    assert_eq!(fast["total"], 2);
+    let text = check(suite(&dir.0, "run", pulse()).arg("--fast"), 0);
+    assert!(text.contains("Subset: 1 of 2"), "{text}");
+    let all = report(&dir.0, &["--candidate-option", "pulse_stride=2"], 2);
+    assert_eq!(all["full_suite"], true);
+    case(&all, "pulse", "fail");
+    case(&all, "reverse", "blocked");
+}
+
+#[test]
+fn freeze_cannot_substitute_another_movie_after_inspection() {
+    let dir = setup(&plan());
+    check(&mut suite(&dir.0, "generate", pulse()), 0);
+    inspect(&dir.0);
+    fs::copy(
+        dir.0.join("routes/reverse.rfm"),
+        dir.0.join("routes/pulse.rfm"),
+    )
+    .unwrap();
+    let out = check(&mut suite(&dir.0, "freeze", pulse()), 2);
+    assert!(out.contains("changed since inspection"), "{out}");
+    assert!(!dir.0.join("routes/lock.json").exists());
+}
+
+#[test]
+fn stride_change_reports_the_first_difference() {
+    let dir = frozen();
+    let args = ["--candidate-option", "pulse_stride=2"];
+    let changed = report(&dir.0, &args, 1);
+    for id in ["pulse", "reverse"] {
+        assert_eq!(case(&changed, id, "fail")["frame"], 2);
+    }
+    let text = check(suite(&dir.0, "run", pulse()).args(args), 1);
+    assert!(text.contains("FAIL") && text.contains("pulse"), "{text}");
+}
+
+#[test]
+fn missing_movie_blocks_only_its_case() {
+    let dir = frozen();
+    fs::remove_file(dir.0.join("routes/pulse.rfm")).unwrap();
+    let result = report(&dir.0, &[], 2);
+    case(&result, "pulse", "blocked");
+    case(&result, "reverse", "pass");
+    let text = check(&mut suite(&dir.0, "run", pulse()), 2);
+    for (status, id) in [("BLOCKED", "pulse"), ("PASS", "reverse")] {
+        assert!(
+            text.lines()
+                .any(|line| line.contains(status) && line.contains(id)),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn lock_rejects_a_different_valid_movie_of_the_same_length_and_corrupt_bytes() {
+    let dir = frozen();
+    let path = dir.0.join("routes/pulse.rfm");
+    let mut original = fs::read(&path).unwrap();
+    fs::copy(dir.0.join("routes/reverse.rfm"), &path).unwrap();
+    case(&report(&dir.0, &[], 2), "pulse", "blocked");
+    *original.last_mut().unwrap() ^= 1;
+    fs::write(path, original).unwrap();
+    case(&report(&dir.0, &[], 2), "pulse", "blocked");
+}
+
+#[test]
+fn invalid_plans_cannot_generate_movies() {
+    let mut version = plan();
+    version["version"] = json!(99);
+    let mut duplicate = plan();
+    duplicate["cases"][1]["id"] = json!("pulse");
+    for invalid in [version, json!({"version": 1, "cases": []}), duplicate] {
+        let dir = setup(&invalid);
+        check(&mut suite(&dir.0, "generate", pulse()), 2);
+        assert!(!dir.0.join("routes/pulse.rfm").exists());
+    }
+}
+
+#[test]
+fn freeze_requires_reachable_milestones_for_every_case() {
+    let mut plan = plan();
+    let dir = setup(&plan);
+    check(&mut suite(&dir.0, "generate", pulse()), 0);
+    inspect(&dir.0);
+    for milestones in [json!([]), json!([{"frame": 10, "label": "late"}])] {
+        plan["cases"][1]["milestones"] = milestones;
+        write_plan(&dir.0, &plan);
+        check(&mut suite(&dir.0, "freeze", pulse()), 2);
+        assert!(!dir.0.join("routes/lock.json").exists());
+    }
+}
+
+#[test]
+fn generate_and_freeze_never_overwrite_existing_files() {
+    let dir = frozen();
+    for (action, name) in [("freeze", "lock.json"), ("generate", "pulse.rfm")] {
+        let path = dir.0.join("routes").join(name);
+        fs::write(&path, b"keep me").unwrap();
+        check(&mut suite(&dir.0, action, pulse()), 2);
+        assert_eq!(fs::read(path).unwrap(), b"keep me");
+    }
+}
+
+#[test]
+fn inspection_flags_duplicates_and_freeze_blocks_gaps() {
+    let mut plan = plan();
+    plan["required_tags"] = json!(["video", "missing"]);
+    let dir = setup(&plan);
+    check(&mut suite(&dir.0, "generate", pulse()), 0);
+    fs::copy(
+        dir.0.join("routes/pulse.rfm"),
+        dir.0.join("routes/reverse.rfm"),
+    )
+    .unwrap();
+    let report = inspect(&dir.0);
+    assert_eq!(report["missing_tags"], json!(["missing"]));
+    assert_eq!(case(&report, "reverse", "pass")["duplicate_of"], "pulse");
+    check(&mut suite(&dir.0, "freeze", pulse()), 2);
+    assert!(!dir.0.join("routes/lock.json").exists());
+}
+
+#[test]
+fn frozen_settings_apply_only_to_the_reference_and_edits_invalidate_the_lock() {
+    let mut plan = plan();
+    plan["reference_options"] = json!(["pulse_stride=2"]);
+    plan["cases"][0]["milestones"] = json!([]);
+    let dir = setup(&plan);
+    check(suite(&dir.0, "generate", pulse()).arg("--json"), 0);
+    inspect(&dir.0);
+    plan["cases"][0]["milestones"] = json!([{"frame": 2, "label": "bar moved two columns"}]);
+    write_plan(&dir.0, &plan);
+    check(&mut suite(&dir.0, "freeze", pulse()), 0);
+    case(&report(&dir.0, &[], 1), "pulse", "fail");
+    case(
+        &report(&dir.0, &["--candidate-option", "pulse_stride=2"], 0),
+        "pulse",
+        "pass",
+    );
+    let path = dir.0.join("routes/lock.json");
+    let mut lock: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(lock["expected"]["pulse"]["options"]["pulse_stride"], "2");
+    lock["plan"]["cases"][0]["compare"] = json!("audio");
+    fs::write(&path, lock.to_string()).unwrap();
+    check(&mut suite(&dir.0, "run", pulse()), 2);
+}
+
+#[test]
+fn matching_shutdown_after_the_only_milestone_cannot_pass_a_longer_movie() {
+    let core = support::build_core("retroflux-test-core");
+    let mut plan = plan();
+    plan["cases"].as_array_mut().unwrap().truncate(1);
+    plan["cases"][0]["content"] = json!("game.diag");
+    plan["cases"][0]["decisions"] = json!(1);
+    plan["cases"][0]["milestones"][0]["frame"] = json!(1);
+    let dir = setup(&plan);
+    fs::write(dir.0.join("routes/game.diag"), b"test\0data").unwrap();
+    for action in ["generate", "inspect", "freeze", "run"] {
+        let out = check(
+            suite(&dir.0, action, &core)
+                .env("RETROFLUX_SCENARIO", "save-normal")
+                .arg("--json"),
+            0,
+        );
+        if action == "inspect" {
+            fs::write(dir.0.join("routes/review.json"), &out).unwrap();
+            let changed = check(
+                suite(&dir.0, "freeze", &core).env("RETROFLUX_SCENARIO", "memory"),
+                2,
+            );
+            assert!(changed.contains("changed since inspection"), "{changed}");
+            assert!(!dir.0.join("routes/lock.json").exists());
+        }
+    }
+    for scenario in ["save-shutdown", "memory"] {
+        let out = check(
+            suite(&dir.0, "run", &core)
+                .env("RETROFLUX_SCENARIO", scenario)
+                .arg("--json"),
+            2,
+        );
+        let row = serde_json::from_str(&out).unwrap();
+        let blocked = case(&row, "pulse", "blocked");
+        assert!(
+            blocked["details"][0].as_str().unwrap().contains("frame 1"),
+            "{row}"
+        );
+    }
+}

@@ -4,6 +4,7 @@
 mod capture;
 mod peer;
 mod playtest;
+pub(super) mod suite;
 pub(super) use playtest::run as play;
 
 use std::path::PathBuf;
@@ -106,7 +107,12 @@ pub(super) fn commands(cli: Command) -> Command {
     let content = Arg::new("content")
         .value_name("CONTENT")
         .value_parser(value_parser!(PathBuf));
-    cli.subcommand(playtest::command(library("core"), content.clone()))
+    cli.subcommand(suite::command(
+        library("reference"),
+        library("candidate"),
+        option("candidate-option"),
+    ))
+    .subcommand(playtest::command(library("core"), content.clone()))
     .subcommand(
         Command::new("diff")
             .about("Compare two trusted software cores headlessly until their first difference")
@@ -204,9 +210,16 @@ fn memory_error(
     Some(errors.join("; "))
 }
 
+struct Comparison {
+    frame: u64,
+    shutdown: bool,
+    mask: u16,
+    differences: Vec<String>,
+}
+
 fn compare(args: &ArgMatches) -> AppResult<bool> {
     let channels = args.get_one::<Vec<Channel>>("compare").unwrap();
-    let mut replay = args
+    let replay = args
         .get_one::<PathBuf>("replay-input")
         .map(|path| Replay::open(path))
         .transpose()?;
@@ -223,8 +236,52 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
     if presses.iter().any(|p| p.last > limit) {
         return Err("--press extends beyond --frames".into());
     }
-    let mut a = Peer::spawn(args, "reference")?;
-    let mut b = Peer::spawn(args, "candidate")?;
+    let Comparison {
+        frame,
+        mask,
+        differences,
+        ..
+    } = compare_frames(
+        Peer::spawn(args, "reference")?,
+        Peer::spawn(args, "candidate")?,
+        channels,
+        limit,
+        replay,
+        &presses,
+        |_, _, _, _| Ok(()),
+    )?;
+    if differences.is_empty() {
+        println!(
+            "Matched {frame} frames ({})",
+            args.get_raw("compare")
+                .unwrap()
+                .next()
+                .unwrap()
+                .to_string_lossy()
+        );
+        if frame < limit {
+            println!("Both cores requested shutdown");
+        }
+    } else {
+        println!("First difference at frame {frame} (reference vs candidate; joypad {mask:#06x})");
+        for detail in &differences {
+            println!("  {detail}");
+        }
+    }
+    Ok(differences.is_empty())
+}
+
+// The CLI and acceptance suites use exactly the same worker checks. Suites
+// additionally fingerprint the reference stream without parsing CLI output.
+fn compare_frames(
+    mut a: Peer,
+    mut b: Peer,
+    channels: &[Channel],
+    limit: u64,
+    mut replay: Option<Replay>,
+    presses: &[&Press],
+    mut observe: impl FnMut(u64, &peer::Summary, &mut Peer, &mut Peer) -> AppResult<()>,
+) -> AppResult<Comparison> {
     let mut frame = 0;
     let mut input = Frame::default();
     let mut differences = Vec::new();
@@ -249,6 +306,11 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
             b.close()?;
             return Err(error.into());
         }
+        if let Err(error) = observe(frame, &left, &mut a, &mut b) {
+            a.close()?;
+            b.close()?;
+            return Err(error);
+        }
         if left.shutdown != right.shutdown {
             differences.push(format!("shutdown: {} vs {}", left.shutdown, right.shutdown));
         }
@@ -259,7 +321,14 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
             }
         }
         if !differences.is_empty() || frame == limit || left.shutdown {
-            break;
+            a.close()?;
+            b.close()?;
+            return Ok(Comparison {
+                frame,
+                shutdown: left.shutdown,
+                mask: input.joypad(0).0,
+                differences,
+            });
         }
         frame += 1;
         if let Some(movie) = &mut replay {
@@ -274,26 +343,4 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
         a.step(input)?;
         b.step(input)?;
     }
-    a.close()?;
-    b.close()?;
-    if differences.is_empty() {
-        println!(
-            "Matched {frame} frames ({})",
-            args.get_raw("compare")
-                .unwrap()
-                .next()
-                .unwrap()
-                .to_string_lossy()
-        );
-        if frame < limit {
-            println!("Both cores requested shutdown");
-        }
-    } else {
-        let mask = input.joypad(0).0;
-        println!("First difference at frame {frame} (reference vs candidate; joypad {mask:#06x})");
-        for detail in &differences {
-            println!("  {detail}");
-        }
-    }
-    Ok(differences.is_empty())
 }

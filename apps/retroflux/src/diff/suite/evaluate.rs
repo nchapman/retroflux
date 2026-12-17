@@ -1,0 +1,174 @@
+//! Replay one reviewed route. Fingerprint the complete ordered stream, not
+//! just the last screen: two builds can diverge and later converge again.
+use std::collections::HashSet;
+use std::path::Path;
+
+use serde::Serialize;
+
+use super::super::{AppResult, Channel, Peer, Replay, channels, compare_frames, peer::Summary};
+use super::manifest::{Case, Pin};
+
+pub(super) struct Core<'a> {
+    pub path: &'a Path,
+    pub options: &'a [String],
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct Views {
+    pub distinct: usize,
+    pub unchanged_tail: u64,
+}
+
+struct Observations {
+    pin: Pin,
+    video: Option<usize>,
+    previous: Option<[u8; 32]>,
+    last_change: u64,
+    seen: HashSet<[u8; 32]>,
+}
+
+impl Observations {
+    fn new(channels: &[Channel], movie_checksum: String, frames: u64) -> Self {
+        Self {
+            pin: Pin {
+                movie_checksum,
+                frames,
+                content: String::new(),
+                shutdown: false,
+                options: Default::default(),
+                observations: Vec::new(),
+            },
+            video: channels.iter().position(|c| *c == Channel::Video),
+            previous: None,
+            last_change: 0,
+            seen: HashSet::new(),
+        }
+    }
+
+    fn record(&mut self, frame: u64, summary: &Summary, expected: Option<&Pin>) -> AppResult<()> {
+        // Check the reference before blaming the candidate, even when the
+        // comparison stops at a mismatch well before the end of the movie.
+        let mut hash = blake3::Hasher::new();
+        hash.update(&[u8::from(summary.shutdown)]);
+        hash.update(summary.hashes.as_flattened());
+        let digest = hash.finalize().to_string();
+        if let Some(pin) = expected {
+            if pin.observations.get(usize::try_from(frame)?) != Some(&digest) {
+                return Err(
+                    format!("reference diverged from frozen baseline at frame {frame}").into(),
+                );
+            }
+        } else {
+            self.pin.observations.push(digest);
+        }
+        if let Some(index) = self.video {
+            let image = summary.hashes[index];
+            // No presentation leaves the previous image visible. Count exact
+            // observations only: even an animated clock may change a hash.
+            if image != *blake3::hash(&[]).as_bytes() && Some(image) != self.previous {
+                self.seen.insert(image);
+                self.previous = Some(image);
+                self.last_change = frame;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Outcome {
+    pub frame: u64,
+    pub differences: Vec<String>,
+    pub views: Option<Views>,
+    pub pin: Pin,
+}
+
+pub(super) fn evaluate(
+    root: &Path,
+    case: &Case,
+    reference: &Core<'_>,
+    candidate: &Core<'_>,
+    expected: Option<&Pin>,
+) -> AppResult<Outcome> {
+    let movie = Replay::open(&root.join(&case.movie))?;
+    let frames = movie.frames;
+    let movie_checksum = blake3::Hash::from(movie.checksum).to_string();
+    if let Some(pin) = expected
+        && (frames != pin.frames || movie_checksum != pin.movie_checksum)
+    {
+        return Err("movie differs from frozen recording".into());
+    }
+    if let Some((decisions, hold)) = case.decisions.zip(case.hold)
+        && u64::from(decisions * hold) != frames
+    {
+        return Err(
+            format!("movie length {frames} does not match {decisions} × {hold} frames").into(),
+        );
+    }
+    if let Some(m) = case.milestones.iter().find(|m| m.frame > frames) {
+        return Err(format!(
+            "milestone {:?} at {} exceeds {frames} frames",
+            m.label, m.frame
+        )
+        .into());
+    }
+    let content = case.content.as_ref().map(|file| root.join(file));
+    if let Some(path) = &content
+        && !path.is_file()
+    {
+        return Err(format!("missing content: {}", path.display()).into());
+    }
+    let channels = channels(&case.compare)?;
+    let launch = |side, core: &Core<'_>| {
+        Peer::launch(
+            side,
+            core.path,
+            core.options.iter(),
+            content.as_ref(),
+            &channels,
+            true,
+        )
+    };
+    let mut observations = Observations::new(&channels, movie_checksum, frames);
+    let result = compare_frames(
+        launch("reference", reference)?,
+        launch("candidate", candidate)?,
+        &channels,
+        frames,
+        Some(movie),
+        &[],
+        |frame, summary, left, right| {
+            if frame == 0 {
+                let pin = &mut observations.pin;
+                pin.content =
+                    blake3::Hash::from(summary.content.ok_or("missing content identity")?)
+                        .to_string();
+                pin.options = left.options()?;
+                if let Some(expected) = expected {
+                    if expected.content != pin.content || expected.options != pin.options {
+                        return Err("reference content or options changed since freeze".into());
+                    }
+                } else if pin.options != right.options()? {
+                    return Err("unstable reference options".into());
+                }
+            }
+            observations.record(frame, summary, expected)
+        },
+    )?;
+    if result.differences.is_empty() && result.frame != frames {
+        return Err(format!(
+            "both cores shut down at frame {} before movie end {frames}",
+            result.frame
+        )
+        .into());
+    }
+    observations.pin.shutdown = result.shutdown;
+    Ok(Outcome {
+        frame: result.frame,
+        differences: result.differences,
+        views: observations.video.map(|_| Views {
+            distinct: observations.seen.len(),
+            unchanged_tail: result.frame - observations.last_change,
+        }),
+        pin: observations.pin,
+    })
+}

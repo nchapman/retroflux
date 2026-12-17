@@ -135,6 +135,10 @@ fn main() -> ExitCode {
         };
     };
     #[cfg(unix)]
+    if command == "suite" {
+        return diff::suite::run(args);
+    }
+    #[cfg(unix)]
     if command == "diff" {
         return diff::run(args);
     }

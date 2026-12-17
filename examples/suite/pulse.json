@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "required_tags": ["movement", "reverse"],
+  "cases": [
+    {
+      "id": "pulse-motion",
+      "movie": "motion.rfm",
+      "goal": "Move the bar and change direction with B.",
+      "choices": ["idle", "b"],
+      "decisions": 3,
+      "hold": 3,
+      "fast": true,
+      "tags": ["movement"],
+      "milestones": [{"frame": 2, "label": "Green bar has moved right"}]
+    },
+    {
+      "id": "pulse-reverse",
+      "movie": "reverse.rfm",
+      "goal": "Start with B held to reverse the bar and invert the tone.",
+      "choices": ["b", "idle"],
+      "decisions": 12,
+      "hold": 3,
+      "compare": "video,audio,av,save",
+      "tags": ["reverse"],
+      "milestones": [{"frame": 2, "label": "Red bar has moved left"}]
+    }
+  ]
+}

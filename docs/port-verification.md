@@ -13,8 +13,9 @@ can exercise that battle on every build without another model call.
 We have [input movies](movies.md) and [Game Boy CPU traces](traces.md).
 On Unix we also have [two-core comparisons](diff.md) and a
 [playtester prototype](playtest.md) that ranks short, fixed-duration inputs.
-Free-form action sequences, automated suite preparation and the batch
-acceptance runner below are proposals.
+[Gameplay suites](suites.md) support batch generation, review, freezing and
+offline comparison. Free-form action sequences and automatic capability
+discovery remain proposals.
 
 ## The pipeline for each port
 
@@ -152,7 +153,13 @@ acceptance run. Both should use the same case definitions. A failure should
 name the case, builds, first differing step and channel, expected and actual
 observations, and a command to reproduce just that case.
 
-Today, for a movie with matching default settings, that command can be:
+For a [frozen suite](suites.md), repeat the original candidate options:
+
+```sh
+target/debug/retroflux suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" --case "$ID"
+```
+
+For a standalone movie with matching default settings:
 
 ```sh
 target/debug/retroflux diff --reference "$ORACLE" --candidate "$PORT" \
@@ -199,7 +206,7 @@ known improvements and remaining parity gaps rather than undoing verified work.
    budgets and no game-specific adapters. Compare against simple scripted
    inputs. Measure useful events reached, repeatability, model calls, elapsed
    time and cost per accepted route. Don't optimize for completing games.
-3. **Make the results reusable.** Generate a small manifest and batch report
+3. **Make the results reusable.** [Freeze a small suite](suites.md)
    from accepted routes. Run a fast subset and a full suite against the same
    oracle, a known mismatch and the GB port. Verify that a missing movie or an
    early stop cannot produce a passing report.

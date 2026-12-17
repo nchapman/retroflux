@@ -22,6 +22,7 @@ retroflux-window.workspace = true
 [target.'cfg(unix)'.dependencies]
 base64.workspace = true
 png.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
 

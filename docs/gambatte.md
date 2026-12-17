@@ -68,6 +68,10 @@ repository, `mise run compatibility` checks **external binaries**, not the port.
 The [generated MBC3 probe](compatibility.md#phase-8-gambatte-cartridge-probe)
 provides a repeatable starting point for input, battery and clock checks.
 
+For a reviewed set of games, [run a frozen suite](suites.md#run-on-a-port).
+Use the fast subset for iteration and the same lock without filters for a
+full parity report. The port does not need the player or a decision server.
+
 1. [Compare the exported port with the pinned libretro build](diff.md#establish-port-parity)
    on the same content and [recorded inputs](movies.md). Record option values
    separately; the movie doesn't store them.

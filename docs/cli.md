@@ -35,7 +35,8 @@ same scripted or recorded input and reports the first difference in video, audio
 settings or selected memory blocks.
 The Unix [`retroflux playtest` prototype](playtest.md) tries several inputs
 on one core and records a verified movie using an offline selector or a local
-decision model.
+decision model. Use [`retroflux suite`](suites.md) to review and freeze a set
+of movies, then compare a port against the same reference offline.
 
 Add `--compatibility-report` to `run` to see the environment requests and responses,
 AV mode, controller activity and observed memory sizes on stderr. A false

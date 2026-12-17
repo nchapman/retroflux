@@ -3,7 +3,8 @@
 `retroflux playtest` simulates each controller choice on one trusted core,
 asks a player to pick an outcome and records only the chosen inputs. The
 result is a normal [input movie](movies.md). Neither replay nor [diff](diff.md)
-needs a model, a network connection or a save state.
+needs a model, a network connection or a save state. Use [gameplay suites](suites.md)
+to batch these runs or promote existing recordings to offline acceptance tests.
 
 ## Try Pulse offline
 

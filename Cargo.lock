@@ -1933,6 +1933,7 @@ dependencies = [
  "retroflux-trace",
  "retroflux-video",
  "retroflux-window",
+ "serde",
  "serde_json",
  "tempfile",
  "triple_buffer",
