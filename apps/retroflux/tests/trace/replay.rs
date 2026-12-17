@@ -250,3 +250,35 @@ pub(super) fn check_joypad(adapter: &Path, model: &str) {
         Record::Instruction(i) if *step == 2 && i.pc == 0x106 && i.a == 0xdd && i.ticks > 0)));
     capture("--instructions", "3", "100000");
 }
+
+#[test]
+fn inspect_filters_by_recorded_step_and_validates_past_the_window() {
+    use super::inspect;
+    let dir = tempfile::tempdir().unwrap();
+    recording(dir.path(), &rom(), &[0; 3]);
+    let movie = movie::Movie::open(&dir.path().join("route.rfm"), &rom(), 1).unwrap();
+    let mut writer = movie::Writer::new(Vec::new(), &movie, Format::Bus, Model::Dmg, 13).unwrap();
+    for (index, event) in events().into_iter().enumerate() {
+        let step = match index {
+            0..=5 => 1,
+            6..=9 => 2,
+            _ => 3,
+        };
+        writer.push(step, Record::Bus(event)).unwrap();
+    }
+    let mut bytes = writer.finish().unwrap();
+    let query = |frames| ["--address", "0xc000", "--kind", "write", "--frames", frames];
+    assert_eq!(
+        inspect(&bytes, &query("1-2"), 0),
+        "#6 frame=1 t=20 Write address=C000 data=0F\n#10 frame=2 t=36 Write address=C000 data=F0\n"
+    );
+    assert_eq!(
+        inspect(&bytes, &query("2-2"), 0),
+        "#10 frame=2 t=36 Write address=C000 data=F0\n"
+    );
+    for invalid in ["0-2", "2-1", "1-", "1-2-3", "a-b"] {
+        assert!(inspect(&bytes, &query(invalid), 2).contains("--frames"));
+    }
+    *bytes.last_mut().unwrap() = 1;
+    assert!(inspect(&bytes, &query("1-2"), 2).contains("#13: reserved bus byte"));
+}

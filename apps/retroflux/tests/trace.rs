@@ -446,3 +446,54 @@ fn gambatte() {
         assert!(diff(&actual, &expected, &[], 0).contains("Matched 13 bus events"));
     }
 }
+
+fn inspect(bytes: &[u8], args: &[&str], status: i32) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bus.rft");
+    fs::write(&path, bytes).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
+        .arg("inspect-trace")
+        .arg(path)
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(status), "{output:?}");
+    String::from_utf8(if status == 2 {
+        output.stderr
+    } else {
+        output.stdout
+    })
+    .unwrap()
+}
+
+#[test]
+fn inspect_neutral_bus_preserves_event_numbers_without_inventing_steps() {
+    let bytes = bus_trace(Model::Dmg, &events());
+    assert_eq!(
+        inspect(&bytes, &["--address", "0xc000"], 0),
+        "#6 t=20 Write address=C000 data=0F\n#9 t=32 Read address=C000 data=0F\n#10 t=36 Write address=C000 data=F0\n"
+    );
+    assert_eq!(
+        inspect(&bytes, &["--address", "49152", "--kind", "read"], 0),
+        "#9 t=32 Read address=C000 data=0F\n"
+    );
+    assert_eq!(
+        inspect(&bytes, &["--address", "0x100", "--kind", "fetch"], 0),
+        "#1 t=0 Fetch address=0100 data=21\n"
+    );
+    assert_eq!(inspect(&bytes, &["--address", "0xe000"], 0), "");
+}
+
+#[test]
+fn inspect_rejects_invalid_queries_and_incompatible_traces() {
+    let bytes = bus_trace(Model::Dmg, &events());
+    for address in ["0x10000", "0x", "xyz", "65536"] {
+        assert!(inspect(&bytes, &["--address", address], 2).contains("--address"));
+    }
+    assert!(inspect(&bytes, &[], 2).contains("--address"));
+    assert!(inspect(&bytes, &["--address", "0", "--kind", "dma"], 2).contains("--kind"));
+    assert!(inspect(&bytes, &["--address", "0", "--frames", "1-2"], 2).contains("movie"));
+    let instructions = trace(Model::Dmg, &rom(), &expected(Model::Dmg));
+    assert!(inspect(&instructions, &["--address", "0"], 2).contains("bus trace"));
+    assert!(inspect(&bytes[0..bytes.len() - 1], &["--address", "0"], 2).contains("length"));
+}

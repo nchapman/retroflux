@@ -159,6 +159,33 @@ Construct
 `writer.push(step, Record::Bus(event))`, then `finish()`. Use the one-based
 step and original T-cycle timeline. The writer does not run the emulator.
 
+## Inspect one CPU address
+
+To check which movie step contains a write, query each bus trace separately.
+No core, ROM or input movie is needed:
+
+```sh
+target/debug/retroflux inspect-trace target/route-bus.rft \
+  --address 0xcffb --kind write --frames 1-2
+```
+
+```text
+#42 frame=2 t=65956 Write address=CFFB data=6A
+```
+
+`#42` is the one-based record number in the original trace, not the match
+count. `frame` is the recorded movie step, not inferred from T-cycles (`t`).
+Neutral traces omit `frame` and reject `--frames`. The optional range is
+inclusive and one-based (use `2-2` for step 2). Omit `--kind` to include
+fetches, reads and writes, or select `fetch`, `read` or `write`.
+
+Supply a 16-bit CPU address in decimal or `0x`-prefixed hex. Map physical
+memory offsets yourself. Inspection doesn't resolve banks, match echo
+addresses or reconstruct DMA transfers. It streams matches in trace order
+and validates even records outside the query. Exit status 0 includes no
+matches (empty output); on status 2 discard any partial output. Matching
+accesses don't imply equivalent traces. Use `diff-trace` for strict comparison.
+
 ## Compare
 
 ```sh

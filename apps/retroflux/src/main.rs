@@ -152,7 +152,7 @@ fn main() -> ExitCode {
     if command == "diff" {
         return diff::run(args);
     }
-    if matches!(command, "trace" | "diff-trace") {
+    if matches!(command, "trace" | "diff-trace" | "inspect-trace") {
         return trace::run(command, args);
     }
     if command == "audio-devices" {

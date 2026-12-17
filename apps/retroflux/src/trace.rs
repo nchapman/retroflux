@@ -1,4 +1,6 @@
-//! Offline CPU lockstep. No core code runs during comparison.
+//! CPU trace capture, offline inspection and lockstep comparison.
+
+mod inspect;
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -62,6 +64,7 @@ pub(super) fn commands(cli: Command) -> Command {
                     .value_parser(value_parser!(PathBuf)),
             ),
     )
+    .subcommand(inspect::command())
     .subcommand(
         Command::new("diff-trace")
             .about("Locate the first divergent SM83 record in two .rft traces")
@@ -87,7 +90,9 @@ pub(super) fn commands(cli: Command) -> Command {
 pub(super) fn run(command: &str, args: &ArgMatches) -> ExitCode {
     let result = match command {
         "trace" => capture(args).map(|()| true),
-        _ => compare(args),
+        "inspect-trace" => inspect::run(args).map(|()| true),
+        "diff-trace" => compare(args),
+        _ => unreachable!("not a trace command"),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
