@@ -14,7 +14,7 @@ movie=$3
 
 play() {
     hold=$1
-    objective='Always choose the option that moves the action or story FORWARD.'
+    objective="Always choose the outcome that advances the action or story toward your goal. Progress means getting further in the game, not simply moving, changing the screen, or repeating an action that isn't working."
     warning='NEVER press Start during gameplay: it pauses or opens a menu. Use Start only for setup or to resume an existing pause.'
     goal="$objective $2 $warning"
     shift 2

@@ -64,10 +64,14 @@ target/release/retroflux run --core "$core" --replay-input target/tetris-01.rfm 
 | `kirbys-dream-land` | 22 | The stage scrolls, an enemy is inhaled, or Kirby flies |
 | `pokemon-red` | 60 | Dialogue advances, names are chosen or the starting room appears |
 
-Every turn starts with the same objective: “Always choose the option that
-moves the action or story FORWARD.” The game’s controls and rules follow,
-then a warning against pressing Start during gameplay. Start remains a
-choice for setup and resuming a paused game.
+Every turn starts with the same objective:
+
+> Always choose the outcome that advances the action or story toward your
+> goal. Progress means getting further in the game, not simply moving,
+> changing the screen, or repeating an action that isn't working.
+
+The game’s controls and rules follow, then a warning against pressing Start
+during gameplay. Start remains a choice for setup and resuming a paused game.
 
 Judge progress from `Now`, not just how different a preview looks. If the
 board is active and only the Start preview says “HIT START TO CONTINUE”,
