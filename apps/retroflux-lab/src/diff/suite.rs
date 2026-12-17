@@ -72,12 +72,7 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
                     .default_value("novelty")
                     .value_parser(["first", "novelty", "model"]),
             )
-            .arg(
-                Arg::new("endpoint")
-                    .long("endpoint")
-                    .required_if_eq("player", "model")
-                    .help("Trusted HTTP decision endpoint (model only)"),
-            ),
+            .args(playtest::endpoint_args()),
         )
         .subcommand(action(
             "inspect",
@@ -148,7 +143,13 @@ fn digest(path: &Path) -> AppResult<String> {
 
 // Parse with the ordinary playtest command so choices, limits and trust
 // checks cannot drift. No shell, plugin path or endpoint supplied by JSON.
-fn generate(root: &Path, case: &Case, core: &Core<'_>, args: &ArgMatches) -> AppResult<()> {
+fn generate(
+    root: &Path,
+    case: &Case,
+    core: &Core<'_>,
+    args: &ArgMatches,
+    endpoint: Option<&str>,
+) -> AppResult<()> {
     let (decisions, hold) = case
         .decisions
         .zip(case.hold)
@@ -164,9 +165,9 @@ fn generate(root: &Path, case: &Case, core: &Core<'_>, args: &ArgMatches) -> App
         format!("--hold={hold}").into(),
         format!("--player={player}").into(),
     ];
-    if player == "model" {
+    if let Some(endpoint) = endpoint {
         argv.push(format!("--goal={}", case.goal).into());
-        argv.push(format!("--endpoint={}", args.get_one::<String>("endpoint").unwrap()).into());
+        argv.push(format!("--endpoint={endpoint}").into());
     }
     for choice in &case.choices {
         argv.push(format!("--choice={choice}").into());
@@ -265,6 +266,7 @@ struct Batch<'a> {
     candidate: Option<Core<'a>>,
     expected: &'a BTreeMap<String, Pin>,
     review: Option<Inspection>,
+    endpoint: Option<String>,
 }
 
 impl Batch<'_> {
@@ -273,7 +275,13 @@ impl Batch<'_> {
             return transitions::run(self, case, row);
         }
         let checksum = if self.action == "generate" {
-            generate(self.root, case, &self.reference, self.args)?;
+            generate(
+                self.root,
+                case,
+                &self.reference,
+                self.args,
+                self.endpoint.as_deref(),
+            )?;
             let movie = Replay::open(&self.root.join(&case.movie))?;
             row.frame = Some(movie.frames);
             if Some(movie.frames) != row.expected_frames {
@@ -364,12 +372,12 @@ fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
     {
         return Err("expected a new lock file in the plan directory".into());
     }
-    if action == "generate"
-        && args.contains_id("endpoint")
-        && args.get_one::<String>("player").unwrap() != "model"
-    {
-        return Err("--endpoint requires --player model".into());
-    }
+    // Resolve once so every case uses the same trusted destination.
+    let endpoint = if action == "generate" {
+        playtest::decision_url(args)?
+    } else {
+        None
+    };
     let options: Vec<_> = if replay {
         args.get_many::<String>("candidate-option")
             .into_iter()
@@ -385,6 +393,7 @@ fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
     });
     let candidate_hash = candidate.as_ref().map(|c| digest(c.path)).transpose()?;
     let batch = Batch {
+        endpoint,
         action,
         args,
         root,

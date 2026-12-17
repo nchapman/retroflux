@@ -43,7 +43,7 @@ pub(super) enum Player<'a> {
     First,
     Novelty,
     Model {
-        endpoint: &'a str,
+        endpoint: String,
         goal: &'a str,
         prefer_new_views: bool,
     },
@@ -52,23 +52,21 @@ pub(super) enum Player<'a> {
 impl<'a> Player<'a> {
     pub fn new(args: &'a ArgMatches) -> AppResult<Self> {
         let name = args.get_one::<String>("player").unwrap().as_str();
+        let endpoint = super::decision_url(args)?;
         let prefer_new_views = args.get_flag("prefer-new-views");
-        if name != "model"
-            && (args.contains_id("goal") || args.contains_id("endpoint") || prefer_new_views)
-        {
-            return Err("--endpoint, --goal and --prefer-new-views require --player model".into());
+        if name != "model" && (args.contains_id("goal") || prefer_new_views) {
+            return Err("--goal and --prefer-new-views require --player model".into());
         }
         match name {
             "first" => Ok(Self::First),
             "novelty" => Ok(Self::Novelty),
             "model" => {
-                let endpoint = args.get_one::<String>("endpoint").unwrap();
                 let goal = args.get_one::<String>("goal").unwrap().trim();
-                if !endpoint.starts_with("http://") || goal.is_empty() {
-                    return Err("expected a trusted http:// endpoint and nonempty goal".into());
+                if goal.is_empty() {
+                    return Err("expected a nonempty goal".into());
                 }
                 Ok(Self::Model {
-                    endpoint,
+                    endpoint: endpoint.expect("model endpoint validated"),
                     goal,
                     prefer_new_views,
                 })
@@ -124,7 +122,7 @@ impl<'a> Player<'a> {
                     .build();
                 let started = Instant::now();
                 let mut response = ureq::Agent::new_with_config(config)
-                    .post(*endpoint)
+                    .post(endpoint.as_str())
                     .header("Content-Type", "application/json")
                     .send(body.as_slice())?;
                 if response.status() != 200 {

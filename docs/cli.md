@@ -96,6 +96,10 @@ The Unix [`retroflux-lab playtest` prototype](playtest.md) tries several inputs
 on one core and records a verified movie using an offline selector or a local
 decision model. For port work, [generate recordings from a plan](suites.md#record-a-new-route)
 with `retroflux-lab suite generate`, inspect and freeze them, then compare offline.
+For model runs, set `RETROFLUX_DECISION_URL` in a private
+[`.env` file](playtest.md#ask-a-local-decision-model) and pass
+`--player model --env-file .env`. No configuration is needed for offline runs.
+
 Use [`trace`, `diff-trace` and `inspect-trace`](traces.md) in the lab to
 capture, compare and search Game Boy CPU traces.
 

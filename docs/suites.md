@@ -73,12 +73,13 @@ allows 64 decisions × 15 steps = 960 steps, including boot. Include a release
 **Recommended for gameplay:** pass `--player model` explicitly. The CLI
 defaults to offline novelty, which rewards visual change, not progress.
 First confirm permission to send the goal, recent actions and screen previews
-to the [trusted endpoint](playtest.md#ask-a-local-decision-model). Set
-`DECISION_URL` privately, then run:
+to the [trusted endpoint](playtest.md#ask-a-local-decision-model). Copy
+[`.env.example`](../.env.example) to `.env` if absent, set
+`RETROFLUX_DECISION_URL` there, then run:
 
 ```sh
 "$lab" suite generate "$d/plan.json" --reference "$ORACLE" --case first-play \
-  --player model --endpoint "${DECISION_URL:?Set the approved decision endpoint}"
+  --player model --env-file .env
 ```
 
 If the required player, assets or permissions are missing, report the blocker.
@@ -160,7 +161,7 @@ length exactly. For a manual recording, omit all three generation fields.
 
 `generate` uses the [playtester](playtest.md), verifies the selected inputs
 from power-on and never replaces a file. Default `novelty` and `--player first`
-are offline. Only `generate --player model --endpoint "$DECISION_URL"` sends
+are offline. Only `generate --player model` sends
 instructions and screen previews to a trusted decision server. Include game
 controls and rules in `goal` for that mode. Each case gets its own playtest
 budget. Successful files survive other cases failing. To retry one case use

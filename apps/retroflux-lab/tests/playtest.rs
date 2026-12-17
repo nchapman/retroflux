@@ -21,7 +21,9 @@ fn pulse() -> &'static Path {
 
 fn play(dir: &Path, core: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"));
-    cmd.current_dir(dir)
+    cmd.env_remove("RETROFLUX_DECISION_URL")
+        .env_remove("DECISION_URL")
+        .current_dir(dir)
         .args(["playtest", "--core"])
         .arg(core)
         .args(["--record-input", "route.rfm", "--choice", "idle"]);
@@ -139,6 +141,7 @@ fn restored_audio_drift_does_not_replace_uninterrupted_audio() {
 fn novelty_movie_replays_without_a_player_and_exposes_a_stride_change() {
     let dir = support::TestDir::new("novelty");
     let output = play(&dir.0, pulse())
+        .env("RETROFLUX_DECISION_URL", "invalid")
         .args(["--choice", "b", "--decisions", "3"])
         .output()
         .unwrap();
@@ -172,19 +175,30 @@ fn serve_model(
     mut command: Command,
     status: &str,
     replies: &[&str],
+    observe: impl FnMut(Value) + Send,
+) -> Output {
+    command.args(["--player", "model", "--goal", "Keep the bar red"]);
+    with_server(command, status, replies, observe, |cmd, url| {
+        cmd.env("RETROFLUX_DECISION_URL", "invalid")
+            .arg("--endpoint")
+            .arg(url);
+    })
+}
+
+fn with_server(
+    mut command: Command,
+    status: &str,
+    replies: &[&str],
     mut observe: impl FnMut(Value) + Send,
+    configure: impl FnOnce(&mut Command, &str),
 ) -> Output {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
+    configure(
+        &mut command,
+        &format!("http://{address}/upstream/test/v1/decisions"),
+    );
     command
-        .args([
-            "--player",
-            "model",
-            "--goal",
-            "Keep the bar red",
-            "--endpoint",
-        ])
-        .arg(format!("http://{address}/upstream/test/v1/decisions"))
         .env("HTTP_PROXY", "http://127.0.0.1:1")
         .env("NO_PROXY", "");
     std::thread::scope(|scope| {
@@ -642,6 +656,108 @@ fn existing_movie_is_never_overwritten() {
         .unwrap();
     assert!(!out.status.success());
     assert_eq!(fs::read(path).unwrap(), b"keep");
+}
+
+#[test]
+fn model_reads_exported_decision_urls_only_after_opt_in() {
+    for key in ["RETROFLUX_DECISION_URL", "DECISION_URL"] {
+        let dir = support::TestDir::new("model-env");
+        let mut cmd = play(&dir.0, pulse());
+        cmd.args([
+            "--choice",
+            "b",
+            "--decisions",
+            "1",
+            "--player",
+            "model",
+            "--goal",
+            "red",
+        ]);
+        let out = with_server(
+            cmd,
+            "200 OK",
+            &[B],
+            |_| {},
+            |cmd, url| {
+                cmd.env("DECISION_URL", "invalid").env(key, url);
+            },
+        );
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(masks(&dir.0), [1; 3]);
+    }
+}
+
+#[test]
+fn suite_uses_the_selected_dotenv_instead_of_ambient_settings() {
+    let dir = support::TestDir::new("suite-env");
+    fs::write(
+        dir.0.join("plan.json"),
+        serde_json::json!({
+            "version": 1, "cases": [{"id":"pilot", "goal":"red", "movie":"route.rfm",
+            "choices":["idle", "b"], "decisions":1, "hold":3}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"));
+    cmd.current_dir(&dir.0)
+        .env("RETROFLUX_DECISION_URL", "invalid")
+        .args(["suite", "generate", "plan.json", "--reference"])
+        .arg(pulse())
+        .args(["--player", "model", "--env-file", ".env"]);
+    let out = with_server(
+        cmd,
+        "200 OK",
+        &[B],
+        |_| {},
+        |_, url| {
+            fs::write(
+                dir.0.join(".env"),
+                format!("# trusted\nDECISION_URL=invalid\nRETROFLUX_DECISION_URL='{url}'\n"),
+            )
+            .unwrap();
+        },
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(masks(&dir.0), [1; 3]);
+}
+
+#[test]
+fn dotenv_is_explicit_and_invalid_files_do_not_echo_values_or_fall_back() {
+    let dir = support::TestDir::new("env-errors");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "b",
+        "--decisions",
+        "1",
+        "--player",
+        "model",
+        "--goal",
+        "red",
+    ]);
+    fs::write(dir.0.join(".env"), "RETROFLUX_DECISION_URL=invalid").unwrap();
+    let out = cmd.output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--player model needs"));
+    cmd.args(["--env-file", ".env"])
+        .env("DECISION_URL", "invalid");
+    for (contents, reason) in [
+        ("OTHER=private-value", "missing RETROFLUX"),
+        (
+            "DECISION_URL=private-value\nDECISION_URL=again",
+            "duplicate",
+        ),
+        ("OTHER='private-value", "invalid dotenv"),
+        ("RETROFLUX_DECISION_URL=\"${DECISION_URL}\"", "literal"),
+    ] {
+        fs::write(dir.0.join(".env"), contents).unwrap();
+        let out = cmd.output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(reason) && !err.contains("private-value"),
+            "{out:?}"
+        );
+    }
 }
 
 #[test]

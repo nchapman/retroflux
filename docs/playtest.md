@@ -33,14 +33,31 @@ to always take the first choice. Both stay offline.
 
 ## Ask a local decision model
 
-Set `DECISION_URL` in your shell to the **full** trusted HTTP endpoint, e.g.
-`http://localhost:8080/upstream/LANE/v1/decisions` with your lane name.
-`--endpoint` accepts only `http://` URLs, not `https://`. Use loopback or
-a private encrypted link such as Tailscale. Plain HTTP does
-not authenticate the server or encrypt traffic itself.
+For `playtest` and `suite generate`, copy [`.env.example`](../.env.example)
+to `.env` **if you don't already have one**. Set `RETROFLUX_DECISION_URL` to
+the full approved HTTP decision URL, including the lane and `/v1/decisions`.
+Use a literal URL. Lab rejects files containing `$` to prevent variable
+expansion from silently changing the destination. If your general `.env`
+uses substitutions, use a dedicated `.env.lab` with `--env-file .env.lab`.
+Keep credentials out of the URL. Lab supports HTTP only; use loopback or a
+private encrypted link. HTTP alone doesn't authenticate or encrypt traffic.
+
+Pass **both** `--player model` and `--env-file .env`. This sends the goal,
+recent actions and screen previews to the selected service. Get approval
+first. Only use a trusted file. Lab reads the exact path relative to the
+working directory, never searches for files and doesn't export file entries
+to workers. No file or variable activates a model on its own.
+
+- Use `--endpoint URL` **instead of** `--env-file PATH` for a one-off override.
+- With neither flag, model runs read exported shell variables. In either
+  source, `RETROFLUX_DECISION_URL` wins over the older `DECISION_URL`.
+  An explicitly selected file must supply the URL; there is no fallback to
+  a shell setting. Keep just one definition of each key.
+- The local `.env` is ignored by this repository. Don't commit or print it.
+  No endpoint is needed for offline players, inspection or frozen replay.
 
 ```sh
-"$lab" playtest --core "$pulse" --player model --endpoint "$DECISION_URL" \
+"$lab" playtest --core "$pulse" --player model --env-file .env \
   --goal 'Choose the preview with a red vertical bar.' \
   --choice b --choice idle --decisions 4 --hold 3 --record-input target/red.rfm
 "$lab" diff --reference "$pulse" --candidate "$pulse" --replay-input target/red.rfm
@@ -58,7 +75,7 @@ presets and review targets with the emulator's [suite plans](suites.md).
 To extend the Pulse recording above by four decisions:
 
 ```sh
-"$lab" playtest --core "$pulse" --player model --endpoint "$DECISION_URL" \
+"$lab" playtest --core "$pulse" --player model --env-file .env \
   --prefix-input target/red.rfm --record-input target/red-extended.rfm \
   --goal 'Choose the preview with a red vertical bar.' \
   --choice b --choice idle --hold 3 --decisions 4

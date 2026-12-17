@@ -71,7 +71,9 @@ and fetch the pinned core with
 `(cd ../retroflux && mise run build && mise run gambatte:fetch)`.
 Set `RETROFLUX_GB_ROMS` to the parent of the system collections. For Color,
 confirm permission and set [the trusted decision endpoint](playtest.md#ask-a-local-decision-model)
-in `DECISION_URL`. If unavailable, report that blocker; don't switch players.
+in the exported `DECISION_URL` variable. The GB wrapper reads this name before
+launching Lab; Lab's `--env-file` doesn't configure the wrapper. If unavailable,
+report that blocker; don't switch players.
 
 ```sh
 # Use a fresh cgb- name for each trial. Never target v1 or cgb-v1.

@@ -1,6 +1,8 @@
 //! Keep checkpoints in a separate preview worker. The live core and the
 //! independent power-on verifier never load or capture state.
+mod endpoint;
 mod player;
+pub(super) use endpoint::decision_url;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -11,6 +13,21 @@ use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use super::peer::{Peer, Summary};
 use super::{AppResult, Frame, Replay, movie::Recording};
 use player::{Choice, Decision, Filmstrip, Player, Screen};
+
+pub(super) fn endpoint_args() -> [Arg; 2] {
+    [
+        Arg::new("endpoint")
+            .long("endpoint")
+            .value_name("URL")
+            .help("Trusted HTTP decision endpoint (model only; defaults to RETROFLUX_DECISION_URL or DECISION_URL)"),
+        Arg::new("env-file")
+            .long("env-file")
+            .value_name("PATH")
+            .value_parser(value_parser!(PathBuf))
+            .conflicts_with("endpoint")
+            .help("Read the decision URL from this trusted .env instead of the environment (model only)"),
+    ]
+}
 
 pub(super) fn command(core: Arg, content: Arg) -> Command {
     Command::new("playtest")
@@ -68,15 +85,7 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .value_parser(["novelty", "first", "model"])
                 .help("Explore unseen images, always take choice zero, or use a decision endpoint"),
         )
-        .arg(
-            Arg::new("endpoint")
-                .long("endpoint")
-                .value_name("URL")
-                .required_if_eq("player", "model")
-                .help(
-                    "Send preview images to this trusted HTTP /v1/decisions endpoint (model only)",
-                ),
-        )
+        .args(endpoint_args())
         .arg(
             Arg::new("prefer-new-views")
                 .long("prefer-new-views")
