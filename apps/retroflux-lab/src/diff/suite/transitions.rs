@@ -63,20 +63,30 @@ impl Probe {
         probe
     }
 
-    pub fn print(&self) {
+    pub fn print(&self, verbose: bool) {
         print!("  {} {}", self.status.to_uppercase(), self.name);
         if let Some(at) = self.checkpoint {
             print!(" checkpoint {at}");
             if let Some(end) = self.window_end {
-                print!(" (frames {}–{end})", at + 1);
+                if end == at + 1 {
+                    print!(" (frame {end})");
+                } else {
+                    print!(" (frames {}–{end})", at + 1);
+                }
             }
         }
-        print!(": {}", self.detail);
-        if let Some(size) = self.bytes {
-            print!("; {size} bytes");
+        if verbose || self.status != "pass" || self.checkpoint.is_none() {
+            print!(": {}", self.detail);
         }
-        for (op, ns) in &self.timings_ns {
-            print!("; {op} {ns} ns");
+        if verbose && (self.bytes.is_some() || !self.timings_ns.is_empty()) {
+            print!("\n    ");
+            if let Some(size) = self.bytes {
+                let unit = if size == 1 { "byte" } else { "bytes" };
+                print!("{size} {unit}");
+            }
+            for (op, ns) in &self.timings_ns {
+                print!("  {op} {ns} ns");
+            }
         }
         println!();
     }
@@ -279,7 +289,11 @@ impl Route<'_> {
             probe.detail = error;
             return peer.close();
         }
-        probe.detail = format!("replayed {} steps from frame {at}", segment.len());
+        probe.detail = format!(
+            "replayed {} {} from frame {at}",
+            segment.len(),
+            if segment.len() == 1 { "step" } else { "steps" }
+        );
         for (frame, input, before) in segment {
             let after = step(&mut peer, frame, input)?;
             super::replay_memory::validate(&after, &channels, frame)?;

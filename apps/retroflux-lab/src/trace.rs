@@ -69,8 +69,13 @@ pub(super) fn commands(cli: Command) -> Command {
     .subcommand(
         Command::new("diff-trace")
             .about("Locate the first divergent SM83 record in two .rft traces")
-            .arg(path("reference"))
-            .arg(path("candidate"))
+            .after_help(
+                "Bus examples: --kind fetch  |  --kind read --address 0xff41
+Filters compare selected events in order, not the entire trace.
+Exit: 0 match, 1 difference, 2 invalid input or empty selection.",
+            )
+            .arg(path("reference").help("Expected instruction or bus trace (.rft)"))
+            .arg(path("candidate").help("Trace to check against the reference"))
             .arg(filtered::kind_arg())
             .arg(filtered::address_arg())
             .arg(
@@ -78,7 +83,7 @@ pub(super) fn commands(cli: Command) -> Command {
                     .long("history")
                     .default_value("8")
                     .value_name("N")
-                    .help("Preceding matching records to show")
+                    .help("Preceding matches to show (0–256)")
                     .value_parser(value_parser!(u32).range(0..=256)),
             )
             .arg(
@@ -245,7 +250,7 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
     }
     let filter = filtered::Filter::from_args(args);
     if !filter.active() && header.count != candidate.header().count {
-        return Err(format!("different {unit} budgets").into());
+        return Err(format!("different {unit} budgets: reference {}, candidate {}; capture both with the same budget", header.count, candidate.header().count).into());
     }
     let history = *args.get_one::<u32>("history").unwrap() as usize;
     let timing = !args.get_flag("ignore-timing");

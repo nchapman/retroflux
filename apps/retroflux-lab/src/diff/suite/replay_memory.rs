@@ -15,7 +15,8 @@ pub(super) fn parse(args: &ArgMatches) -> AppResult<Vec<Channel>> {
     let Some(names) = args.get_one::<String>("replay-memory") else {
         return Ok(vec![]);
     };
-    let selected = channels(names)?;
+    let selected = channels(names)
+        .map_err(|error| format!("--replay-memory: {error}; choose from system,vram,save,rtc"))?;
     if selected.iter().any(|c| !matches!(c, Channel::Memory(_))) {
         return Err("--replay-memory accepts only system,vram,save,rtc".into());
     }
@@ -23,7 +24,9 @@ pub(super) fn parse(args: &ArgMatches) -> AppResult<Vec<Channel>> {
         && !args.get_flag("full-context")
         && !args.get_flag("host-owned-saves")
     {
-        return Err("save and rtc replay need --full-context or --host-owned-saves".into());
+        return Err(
+            "--replay-memory: save and rtc need --full-context or --host-owned-saves".into(),
+        );
     }
     Ok(selected)
 }

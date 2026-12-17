@@ -39,14 +39,23 @@ impl Coverage {
             let (name, count) = requirement
                 .split_once('=')
                 .ok_or("expected --min-exercised PROBE=CASES")?;
-            let totals = probes
-                .get_mut(name)
-                .ok_or_else(|| format!("unknown or unrequested transition probe {name:?}"))?;
+            let totals = probes.get_mut(name).ok_or_else(|| {
+                let hint = match name {
+                    "save-ownership" => "enable it with --host-owned-saves",
+                    "full-context" => "add --full-context or --host-owned-saves",
+                    "state" => "--host-owned-saves replaces state with save-ownership",
+                    _ => "choose a probe in this run",
+                };
+                let available = transitions::requested(args).join(", ");
+                format!(
+                    "--min-exercised: invalid probe {name:?}; {hint}. Active probes: {available}"
+                )
+            })?;
             let count = count
                 .parse::<usize>()
                 .ok()
                 .filter(|n| *n > 0)
-                .ok_or("minimum exercised cases must be a positive integer")?;
+                .ok_or("--min-exercised: expected PROBE=CASES with a positive case count")?;
             if totals.minimum_cases.replace(count).is_some() {
                 return Err(format!("duplicate --min-exercised for {name}").into());
             }
@@ -96,21 +105,30 @@ impl Coverage {
         !self.unmet.is_empty()
     }
 
+    pub(super) fn has_skips(&self) -> bool {
+        self.probes.values().any(|t| t.skip > 0)
+    }
+
     pub(super) fn print(&self) {
-        println!("Transition coverage (outcomes per probe; exercised cases count once):");
+        println!("\nTransition coverage (outcomes by probe; exercised cases count once)");
+        println!(
+            "{:<15} {:>5}  {:>5}  {:>7}  {:>5}  {:>11}  {:>11}",
+            "Probe", "Pass", "Fail", "Blocked", "Skip", "Exercised", "Not started"
+        );
         for (name, t) in &self.probes {
             println!(
-                "  {name}: {} pass, {} fail, {} blocked, {} skip; {}/{} cases exercised, {} not started",
+                "{name:<15} {:>5}  {:>5}  {:>7}  {:>5}  {:>11}  {:>11}",
                 t.pass,
                 t.fail,
                 t.blocked,
                 t.skip,
-                t.exercised_cases,
-                self.selected_cases,
+                format!("{}/{}", t.exercised_cases, self.selected_cases),
                 t.not_started_cases
             );
+        }
+        for (name, t) in &self.probes {
             for (reason, count) in &t.skip_reasons {
-                println!("    skipped {count}: {reason}");
+                println!("  {name}: skipped {count} — {reason}");
             }
         }
         for detail in &self.unmet {

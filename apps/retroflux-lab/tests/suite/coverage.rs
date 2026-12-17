@@ -24,7 +24,46 @@ fn repeated_checkpoints_cannot_inflate_exercised_case_counts() {
     assert_eq!(coverage["unmet"].as_array().unwrap().len(), 1);
     let text = check(suite(&dir.0, "transitions", pulse()).args(args), 2);
     assert!(
+        text.contains("BLOCKED  Cases: 1 passed, 0 failed, 0 blocked"),
+        "{text}"
+    );
+    assert!(
         text.contains("BLOCKED coverage: state: exercised 1 of 1 selected cases; need at least 2")
+    );
+}
+
+#[test]
+fn transition_report_keeps_timings_optional_and_explains_probe_names() {
+    let dir = frozen();
+    let run = |flags: &[&str]| {
+        check(
+            suite(&dir.0, "transitions", pulse())
+                .args(["--fast", "--checkpoint", "0", "--replay-length", "1"])
+                .args(flags),
+            0,
+        )
+    };
+    let text = run(&[]);
+    assert!(text.contains("PASS state checkpoint 0 (frame 1)"), "{text}");
+    assert!(!text.contains(" ns"), "{text}");
+    assert!(
+        text.contains("Exercised") && text.contains("PASS  Cases:"),
+        "{text}"
+    );
+    let verbose = run(&["-v"]);
+    assert!(
+        verbose.contains("capture") && verbose.contains(" ns"),
+        "{verbose}"
+    );
+    let out = suite(&dir.0, "transitions", pulse())
+        .args(["--min-exercised", "save-ownership=1"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        error.contains("--host-owned-saves") && error.contains("--min-exercised"),
+        "{error}"
     );
 }
 

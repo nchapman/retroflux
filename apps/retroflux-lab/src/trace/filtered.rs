@@ -13,15 +13,17 @@ use super::AppResult;
 pub(super) fn address_arg() -> Arg {
     Arg::new("address")
         .long("address")
+        .value_name("ADDR")
         .value_parser(parse_address)
-        .help("Select bus events at a 16-bit CPU address in decimal or 0x-prefixed hexadecimal")
+        .help("16-bit CPU address (decimal or hex, e.g. 0xff41)")
 }
 
 pub(super) fn kind_arg() -> Arg {
     Arg::new("kind")
         .long("kind")
+        .value_name("KIND")
         .value_parser(["fetch", "read", "write"])
-        .help("Select only this bus access kind (default: all)")
+        .help("Bus access to select")
 }
 
 fn parse_address(value: &str) -> Result<u16, &'static str> {
@@ -137,7 +139,7 @@ pub(super) fn compare(
                 break (left, right);
             }
             if matched == 0 {
-                return Err("filtered comparison: no selected bus events in either trace".into());
+                return Err("filtered comparison: no selected bus events in either trace; broaden the filter or capture more events".into());
             }
             let plural = if matched == 1 { "" } else { "s" };
             println!("Matched {matched} filtered bus event{plural}");
@@ -160,10 +162,14 @@ pub(super) fn compare(
     };
 
     // A malformed tail must not masquerade as a difference in selected lengths.
-    for result in reference.chain(candidate) {
-        result?;
-    }
+    let count = |n: u32, event: AppResult<Observation>| event.map(|_| n + 1);
+    let reference_count = reference.try_fold(matched + u32::from(left.is_some()), count)?;
+    let candidate_count = candidate.try_fold(matched + u32::from(right.is_some()), count)?;
+    println!("Selected events: reference {reference_count}, candidate {candidate_count}");
     println!("First difference at filtered bus event #{}", matched + 1);
+    if !previous.is_empty() {
+        println!("Previous matches (reference):");
+    }
     for observation in previous {
         println!("  {observation}");
     }
@@ -175,6 +181,8 @@ pub(super) fn compare(
     }
     if let (Some(a), Some(b)) = (left, right) {
         super::differences(Record::Bus(a.event), Record::Bus(b.event), timing);
+    } else {
+        println!("Check the capture boundaries: one trace ran out of selected events.");
     }
     Ok(false)
 }

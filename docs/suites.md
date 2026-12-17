@@ -350,6 +350,11 @@ Run this **in addition to** the normal sweep: discovery can skip games with
 no persistent changes. To check actual files across frontend launches, use
 [`mise run saves:check`](autosaves.md#verify-saves-without-a-game-or-display).
 
+Read the last line for the **run verdict**. The case counts alone don't tell
+you whether a coverage minimum was met. Skipped probes are listed by reason
+and flagged on a passing run. Add `-v` (`--verbose`) for full build and suite
+hashes, sizes and operation timings. `--json` always includes those details.
+
 ### What the probes measure
 
 Each probe starts in fresh workers. If the lock records shutdown on the last

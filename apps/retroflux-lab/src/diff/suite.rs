@@ -27,6 +27,11 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
             .arg(
                 Arg::new("manifest")
                     .required(true)
+                    .help(if matches!(name, "run" | "transitions" | "bench") {
+                        "Frozen suite from 'suite freeze'"
+                    } else {
+                        "Local suite plan (JSON)"
+                    })
                     .value_name(if matches!(name, "run" | "transitions" | "bench") {
                         "LOCK"
                     } else {
@@ -113,56 +118,75 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
         .subcommand(
             replay(
                 "transitions",
-                "Probe reset, state replay and battery RAM on frozen inputs",
+                "Check reset, state replay and battery persistence on frozen movies",
+            )
+            .after_help("Examples (append to the required arguments):
+  --case intro --checkpoint 0 --checkpoint 120 --replay-length 30
+  --host-owned-saves --discover-save-change --min-exercised save-ownership=1
+
+Exit: 0 passed (may include skips), 1 mismatch, 2 blocked or coverage unmet.")
+            .arg(
+                Arg::new("verbose")
+                    .short('v')
+                    .long("verbose")
+                    .action(ArgAction::SetTrue)
+                    .help("Show full hashes, sizes and timings (always in JSON)"),
             )
             .arg(
                 Arg::new("min-exercised")
                     .long("min-exercised")
+                    .help_heading("Coverage")
                     .value_name("PROBE=CASES")
                     .action(ArgAction::Append)
-                    .help("Require this many distinct cases exercising a requested probe (repeatable)"),
+                    .help("Require distinct cases per probe (repeatable)\nDefault probes: reset, state, battery"),
             )
             .arg(
                 Arg::new("replay-memory")
                     .long("replay-memory")
+                    .help_heading("Restore checks")
                     .value_name("CHANNELS")
-                    .help("Also check candidate system,vram on replay; save,rtc only in full context"),
+                    .help("Check memory on restore and every step\nComma-separated: system,vram,save,rtc\nSave and RTC require full-context replay"),
             )
             .arg(
                 Arg::new("checkpoint")
                     .long("checkpoint")
+                    .help_heading("Replay window")
                     .action(ArgAction::Append)
                     .value_name("STEP")
                     .value_parser(value_parser!(u64))
-                    .help("Capture after STEP live steps (0 = after load, before last live step; repeat up to 16; default halfway)"),
+                    .help("Capture after STEP steps (0 = load)\nDefault: halfway. Repeat up to 16 times"),
             )
             .arg(
                 Arg::new("discover-save-change")
                     .long("discover-save-change")
+                    .help_heading("Replay window")
                     .action(ArgAction::SetTrue)
                     .conflicts_with("checkpoint")
-                    .help("End replay on the first live candidate step changing save RAM or RTC"),
+                    .help("End at the first save RAM or RTC change\nUse instead of --checkpoint"),
             )
             .arg(
                 Arg::new("replay-length")
                     .long("replay-length")
+                    .help_heading("Replay window")
                     .value_name("STEPS")
                     .value_parser(value_parser!(u64).range(1..=3600))
                     .default_value("60")
-                    .help("Replay up to this many steps per checkpoint (1–3600), excluding terminal shutdown"),
+                    .help("Maximum live steps per window (1–3600)"),
             )
             .arg(
                 Arg::new("full-context")
                     .long("full-context")
+                    .help_heading("Restore checks")
                     .action(ArgAction::SetTrue)
-                    .help("Also replay with save RAM and RTC restored before state"),
+                    .help("Add full-context: restore save RAM and RTC before state"),
             )
             .arg(
                 Arg::new("host-owned-saves")
                     .long("host-owned-saves")
+                    .help_heading("Restore checks")
                     .conflicts_with("full-context")
                     .action(ArgAction::SetTrue)
-                    .help("Check that state load preserves current save RAM and RTC; replay with full context"),
+                    .help("Replace state with save-ownership and full-context\nCheck that state load preserves live saves"),
             ),
         )
 }
@@ -265,7 +289,7 @@ impl<'a> Row<'a> {
         }
     }
 
-    fn print(&self) {
+    fn print(&self, verbose: bool) {
         print!("{} {}", self.status.to_uppercase(), self.id);
         if let Some(frame) = self.frame {
             print!(" at frame {frame}");
@@ -287,7 +311,7 @@ impl<'a> Row<'a> {
         }
         println!();
         for probe in &self.transitions {
-            probe.print();
+            probe.print(verbose);
         }
         for detail in &self.details {
             println!("  {detail}");
@@ -548,7 +572,16 @@ fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
         }
         println!("{report}");
     } else {
-        if let Some(lock) = lock {
+        let verbose = coverage.is_some() && args.get_flag("verbose");
+        let compact = coverage.is_some() && !verbose;
+        if compact {
+            println!(
+                "Suite {}  Reference {}  Candidate {}",
+                &lock.as_ref().unwrap()[..12],
+                &reference_hash[..12],
+                &candidate_hash.as_ref().unwrap()[..12]
+            );
+        } else if let Some(lock) = lock {
             println!("Suite {lock}");
         }
         if selection != "all" {
@@ -558,20 +591,40 @@ fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
                 plan.cases.len()
             );
         }
-        println!("Reference {reference_hash}");
-        if let Some(hash) = candidate_hash {
-            println!("Candidate {hash}");
+        if !compact {
+            println!("Reference {reference_hash}");
+            if let Some(hash) = candidate_hash {
+                println!("Candidate {hash}");
+            }
+        }
+        if coverage.is_some() {
+            if let Some(memory) = args.get_one::<String>("replay-memory") {
+                println!("Replay memory: {memory} (save and RTC only on full-context replay)");
+            }
+            println!();
         }
         for row in &rows {
-            row.print();
+            row.print(verbose);
         }
-        println!("{passed} passed, {failed} failed, {blocked} blocked");
         if let Some(summary) = coverage {
-            if let Some(memory) = args.get_one::<String>("replay-memory") {
-                println!("Candidate replay memory: {memory} (save/rtc only for full-context)");
-            }
             summary.print();
+            let verdict = match code {
+                0 => "PASS",
+                1 => "FAIL",
+                _ => "BLOCKED",
+            };
+            let note = if summary.insufficient() {
+                " (coverage minimum unmet)"
+            } else if code == 0 && summary.has_skips() {
+                " (with skipped probes)"
+            } else {
+                ""
+            };
+            println!(
+                "\n{verdict}  Cases: {passed} passed, {failed} failed, {blocked} blocked{note}"
+            );
         } else {
+            println!("{passed} passed, {failed} failed, {blocked} blocked");
             println!("Covered tags: {:?}", results.covered);
         }
         if action != "transitions" && !missing.is_empty() {

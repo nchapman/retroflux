@@ -243,7 +243,8 @@ the other side, then the second with the second, without resynchronizing.
 Movie identity, starting step and selected events' steps still have to match.
 `--ignore-timing` skips only the comparison of original T-cycle timestamps.
 
-The report numbers differences within the selection. Each side's `#` is its
+On mismatch the report shows how many events matched the filter on each
+side and numbers differences within the selection. Each side's `#` is its
 original one-based bus event index; history shows preceding selected reference
 events. Both files are validated through the end, including skipped events.
 Raw budgets may differ because one machine can emit more unrelated accesses.

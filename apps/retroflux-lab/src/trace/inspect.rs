@@ -15,6 +15,7 @@ pub(super) fn command() -> Command {
             Arg::new("trace")
                 .required(true)
                 .value_name("PATH")
+                .help("Bus trace to inspect (.rft)")
                 .value_parser(value_parser!(PathBuf)),
         )
         .arg(filtered::address_arg().required(true))

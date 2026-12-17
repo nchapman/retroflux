@@ -513,6 +513,10 @@ fn filtered_fetches_skip_unrelated_reads_but_keep_original_positions() {
     rows[6].data = 0x43;
     let text = diff(&bus_trace(Model::Dmg, &rows), &candidate, &args, 1);
     assert!(text.contains("filtered bus event #3"), "{text}");
+    assert!(
+        text.contains("Selected events: reference 6, candidate 6"),
+        "{text}"
+    );
     assert!(text.contains("#3 t=12 Fetch"));
     assert!(!text.contains("t=0 Fetch"));
     assert!(text.contains("reference: #6 t=24 Fetch address=0105 data=42"));
