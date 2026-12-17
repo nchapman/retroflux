@@ -29,6 +29,9 @@ impl Core {
         matches!(
             self.scenario.as_str(),
             "diff"
+                | "diff-channels"
+                | "diff-null"
+                | "diff-missing"
                 | "options-legacy"
                 | "options-v1"
                 | "options-v2"

@@ -138,6 +138,12 @@ pub(super) fn commands(cli: Command) -> Command {
                     .value_parser(press)
                     .help("Player 1, one-based inclusive frame numbers; repeat to combine buttons"),
             )
+            .arg(
+                Arg::new("first-per-channel")
+                    .long("first-per-channel")
+                    .action(ArgAction::SetTrue)
+                    .help("Continue until each selected channel differs or the window ends"),
+            )
             .arg(compare.clone())
             .arg(content.clone()),
     )
@@ -215,7 +221,15 @@ struct Comparison {
     frame: u64,
     shutdown: bool,
     mask: u16,
+    remaining: Vec<Channel>,
     differences: Vec<String>,
+}
+
+fn print_differences(frame: u64, mask: u16, differences: &[String]) {
+    println!("First difference at frame {frame} (reference vs candidate; joypad {mask:#06x})");
+    for detail in differences {
+        println!("  {detail}");
+    }
 }
 
 fn compare(args: &ArgMatches) -> AppResult<bool> {
@@ -237,36 +251,48 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
     if presses.iter().any(|p| p.last > limit) {
         return Err("--press extends beyond --frames".into());
     }
+    let first_per_channel = args.get_flag("first-per-channel");
     let Comparison {
         frame,
+        shutdown,
         mask,
+        remaining,
         differences,
-        ..
     } = compare_frames(
-        Peer::spawn(args, "reference")?,
-        Peer::spawn(args, "candidate")?,
+        (
+            Peer::spawn(args, "reference")?,
+            Peer::spawn(args, "candidate")?,
+        ),
         channels,
         limit,
         replay,
         &presses,
+        first_per_channel.then_some(print_differences),
         |_, _, _, _| Ok(()),
     )?;
-    if differences.is_empty() {
-        println!(
-            "Matched {frame} frames ({})",
-            args.get_raw("compare")
-                .unwrap()
-                .next()
-                .unwrap()
-                .to_string_lossy()
-        );
-        if frame < limit {
-            println!("Both cores requested shutdown");
+    if !differences.is_empty() {
+        if !first_per_channel {
+            print_differences(frame, mask, &differences);
+            return Ok(false);
         }
-    } else {
-        println!("First difference at frame {frame} (reference vs candidate; joypad {mask:#06x})");
-        for detail in &differences {
-            println!("  {detail}");
+        println!("Later differences are observations, not independent root causes.");
+    }
+    if !remaining.is_empty() {
+        let names = remaining
+            .iter()
+            .map(|c| c.name())
+            .collect::<Vec<_>>()
+            .join(",");
+        if first_per_channel && frame < limit {
+            println!("Incomplete after frame {frame} of {limit} ({names})");
+            if shutdown {
+                return Err(format!("both cores requested shutdown before frame {limit}").into());
+            }
+        } else {
+            println!("Matched {frame} frames ({names})");
+            if frame < limit {
+                println!("Both cores requested shutdown");
+            }
         }
     }
     Ok(differences.is_empty())
@@ -275,17 +301,20 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
 // The CLI and acceptance suites use exactly the same worker checks. Suites
 // additionally fingerprint the reference stream without parsing CLI output.
 fn compare_frames(
-    mut a: Peer,
-    mut b: Peer,
+    (mut a, mut b): (Peer, Peer),
     channels: &[Channel],
     limit: u64,
     mut replay: Option<Replay>,
     presses: &[&Press],
+    first_per_channel: Option<fn(u64, u16, &[String])>,
     mut observe: impl FnMut(u64, &peer::Summary, &mut Peer, &mut Peer) -> AppResult<()>,
 ) -> AppResult<Comparison> {
     let mut frame = 0;
     let mut input = Frame::default();
     let mut differences = Vec::new();
+    // Keep the worker channel indices fixed and validate every requested block,
+    // even after we stop fetching details for a channel.
+    let mut remaining = channels.to_vec();
     // The first observation is power-on state, before either retro_run.
     loop {
         let left = a.receive(frame)?;
@@ -312,22 +341,36 @@ fn compare_frames(
             b.close()?;
             return Err(error);
         }
+        let previous = differences.len();
         if left.shutdown != right.shutdown {
             differences.push(format!("shutdown: {} vs {}", left.shutdown, right.shutdown));
         }
         for (index, &channel) in channels.iter().enumerate() {
-            if left.hashes[index] != right.hashes[index] {
+            if left.hashes[index] != right.hashes[index] && remaining.contains(&channel) {
                 let detail = difference(channel, &a.inspect(index)?, &b.inspect(index)?);
+                remaining.retain(|&c| c != channel);
                 differences.push(format!("{}: {detail}", channel.name()));
             }
         }
-        if !differences.is_empty() || frame == limit || left.shutdown {
+        // Report completed boundaries even if a later step or teardown fails.
+        if let Some(report) = first_per_channel
+            && differences.len() > previous
+        {
+            report(frame, input.joypad(0).0, &differences[previous..]);
+        }
+        if frame == limit
+            || left.shutdown
+            || right.shutdown
+            || remaining.is_empty()
+            || (first_per_channel.is_none() && !differences.is_empty())
+        {
             a.close()?;
             b.close()?;
             return Ok(Comparison {
                 frame,
-                shutdown: left.shutdown,
+                shutdown: left.shutdown && right.shutdown,
                 mask: input.joypad(0).0,
+                remaining,
                 differences,
             });
         }

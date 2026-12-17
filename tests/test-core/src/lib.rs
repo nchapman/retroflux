@@ -239,6 +239,9 @@ extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
         }
         assert!(core.request(SET_PERFORMANCE_LEVEL, &mut 2u32));
         match core.scenario.as_str() {
+            "diff-channels" | "diff-null" | "diff-missing" => {
+                SAVE_RAM.with(|ram| ram[0].set(u8::from(!core.check_option(None))))
+            }
             "capabilities" => core.register_capabilities(),
             "path" | "memory" | "save-path" => {
                 assert!(!game.is_null());
@@ -318,7 +321,7 @@ extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
         RETRO_MEMORY_SYSTEM_RAM if core.scenario == "diff-null" && core.frame == 2 => {
             ptr::null_mut()
         }
-        RETRO_MEMORY_SYSTEM_RAM if matches!(core.scenario.as_str(), "diff" | "diff-null") => {
+        RETRO_MEMORY_SYSTEM_RAM if core.scenario.starts_with("diff") => {
             SAVE_RAM.with(|ram| ram.as_ptr().cast_mut().cast())
         }
         RETRO_MEMORY_VIDEO_RAM if core.scenario == "diff" => VIDEO_RAM.as_ptr().cast_mut().cast(),
@@ -335,9 +338,8 @@ extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
 #[unsafe(no_mangle)]
 extern "C" fn retro_get_memory_size(id: u32) -> usize {
     with_core(|core| match id {
-        RETRO_MEMORY_SYSTEM_RAM if matches!(core.scenario.as_str(), "diff" | "diff-null") => {
-            SAVE_RAM.with(Vec::len)
-        }
+        RETRO_MEMORY_SYSTEM_RAM if core.scenario == "diff-missing" && core.frame == 2 => 0,
+        RETRO_MEMORY_SYSTEM_RAM if core.scenario.starts_with("diff") => SAVE_RAM.with(Vec::len),
         RETRO_MEMORY_VIDEO_RAM if core.scenario == "diff" => VIDEO_RAM.len(),
         RETRO_MEMORY_SAVE_RAM if core.has_ram() => {
             if core.scenario == "save-resize" && core.frame > 0 {
@@ -394,8 +396,8 @@ extern "C" fn retro_run() {
             core.step_options();
         }
         POLL.get().unwrap()();
-        if core.scenario == "diff" {
-            // A controlled mismatch only when A is pressed. The second core polls twice.
+        if matches!(core.scenario.as_str(), "diff" | "diff-channels") {
+            // The second core polls twice. A changes video and RAM; audio can follow B instead.
             let second = !core.check_option(None);
             if second {
                 POLL.get().unwrap()();
@@ -406,7 +408,12 @@ extern "C" fn retro_run() {
                 0
             };
             SAVE_RAM.with(|ram| ram[2].set(value as u8));
-            SAMPLE.get().unwrap()(0, -value);
+            let audio = if second && core.scenario == "diff-channels" {
+                INPUT.get().unwrap()(0, 1, 0, 0)
+            } else {
+                value
+            };
+            SAMPLE.get().unwrap()(0, -audio);
             let pixels = [0u16, 0, 99, 0, value as u16, 99];
             VIDEO.get().unwrap()(pixels.as_ptr().cast(), 2, 2, 6);
             return;

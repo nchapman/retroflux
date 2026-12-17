@@ -134,12 +134,15 @@ pub(super) fn evaluate(
     };
     let mut observations = Observations::new(&channels, movie_checksum, frames);
     let result = compare_frames(
-        launch("reference", reference)?,
-        launch("candidate", candidate)?,
+        (
+            launch("reference", reference)?,
+            launch("candidate", candidate)?,
+        ),
         &channels,
         frames,
         Some(movie),
         &[],
+        None,
         |frame, summary, left, right| {
             if frame == 0 {
                 let pin = &mut observations.pin;

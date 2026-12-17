@@ -296,3 +296,166 @@ fn invalid_selections_are_rejected_before_opening_a_core() {
         assert!(!out.contains("worker"), "{out}");
     }
 }
+
+fn staggered() -> Command {
+    let mut cmd = diff(diagnostic(), diagnostic());
+    cmd.env("RETROFLUX_SCENARIO", "diff-channels").args([
+        "--candidate-option",
+        "diagnostic_mode=second",
+        "--press",
+        "2-8:b",
+        "--press",
+        "4-7:a",
+    ]);
+    cmd
+}
+
+#[test]
+fn first_per_channel_remembers_each_input_and_steps_one_pair_to_the_limit() {
+    let dir = support::TestDir::new("diff-channels");
+    let trace = dir.0.join("trace");
+    let out = check(
+        staggered().env("RETROFLUX_TRACE", &trace).args([
+            "--first-per-channel",
+            "--compare",
+            "video,audio,av,system",
+        ]),
+        1,
+    );
+    assert_eq!(out.matches("First difference at frame").count(), 3, "{out}");
+    for expected in [
+        "frame 0 (reference vs candidate; joypad 0x0000)\n  system: offset 0x0000: 0x00 vs 0x01",
+        "frame 2 (reference vs candidate; joypad 0x0001)\n  audio: sample 0 right: 0 vs -1",
+        "frame 4 (reference vs candidate; joypad 0x0101)\n  video: pixel (1, 1): #000000 vs #000008",
+        "Matched 10 frames (av)",
+        "not independent root causes",
+    ] {
+        assert!(out.contains(expected), "{out}");
+    }
+    let events = fs::read_to_string(trace).unwrap();
+    assert_eq!(events.matches("unload").count(), 2);
+    assert_eq!(events.matches("run").count(), 20);
+}
+
+#[test]
+fn first_per_channel_stops_when_all_differ_but_default_stops_at_load() {
+    let dir = support::TestDir::new("diff-stop");
+    for (flag, steps) in [(false, 0), (true, 4)] {
+        let trace = dir.0.join(flag.to_string());
+        let mut cmd = staggered();
+        cmd.env("RETROFLUX_TRACE", &trace)
+            .args(["--compare", "system,video,audio"]);
+        if flag {
+            cmd.arg("--first-per-channel");
+        }
+        let out = check(&mut cmd, 1);
+        assert!(out.contains("First difference at frame 0"), "{out}");
+        assert_eq!(out.contains("video:"), flag, "{out}");
+        assert!(!out.contains("Matched"), "{out}");
+        let events = fs::read_to_string(trace).unwrap();
+        assert_eq!(events.matches("run").count(), 2 * steps);
+    }
+}
+
+#[test]
+fn first_per_channel_requires_a_complete_match_and_propagates_late_errors() {
+    let out = check(diff(pulse(), pulse()).arg("--first-per-channel"), 0);
+    assert_eq!(out.trim(), "Matched 10 frames (video,audio,av)");
+
+    for (scenario, channels, error) in [
+        ("bad-unload", "av", "teardown"),
+        ("short-pitch", "av,video", "worker at frame 1"),
+    ] {
+        let output = diff(pulse(), diagnostic())
+            .env("RETROFLUX_SCENARIO", scenario)
+            .args(["--first-per-channel", "--compare", channels])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(error),
+            "{output:?}"
+        );
+        let out = String::from_utf8(output.stdout).unwrap();
+        assert!(out.contains("First difference at frame 0"), "{out}");
+        assert!(!out.contains("Matched"), "{out}");
+    }
+}
+
+#[test]
+fn first_per_channel_still_checks_memory_after_it_differs() {
+    for (scenario, error) in [
+        (
+            "diff-null",
+            "invalid system memory on reference and candidate at frame 2",
+        ),
+        (
+            "diff-missing",
+            "system unavailable on reference and candidate at frame 2",
+        ),
+    ] {
+        let out = check(
+            diff(diagnostic(), diagnostic())
+                .env("RETROFLUX_SCENARIO", scenario)
+                .args([
+                    "--first-per-channel",
+                    "--candidate-option",
+                    "diagnostic_mode=second",
+                    "--compare",
+                    "system,av",
+                ]),
+            2,
+        );
+        assert!(out.contains(error), "{out}");
+    }
+}
+
+#[test]
+fn first_per_channel_does_not_claim_a_match_on_early_shutdown() {
+    let output = diff(diagnostic(), diagnostic())
+        .env("RETROFLUX_SCENARIO", "observe")
+        .arg("--first-per-channel")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let out = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        out.contains("Incomplete after frame 3 of 10 (video,audio,av)"),
+        "{out}"
+    );
+    assert!(!out.contains("Matched"), "{out}");
+}
+
+#[test]
+fn first_per_channel_replays_through_the_movie_end_and_groups_simultaneous_differences() {
+    let dir = support::TestDir::new("diff-movie");
+    let movie = dir.0.join("inputs.rfm");
+    let mut data = b"RFXINPT\x01".to_vec();
+    data.extend(blake3::hash(&[]).as_bytes());
+    let mut frames = [[0u8; 40]; 3];
+    frames[1][..2].copy_from_slice(&0x101u16.to_le_bytes());
+    data.extend(frames.as_flattened());
+    data.extend(blake3::hash(&data).as_bytes());
+    fs::write(&movie, data).unwrap();
+    let out = check(
+        diff(diagnostic(), diagnostic())
+            .env("RETROFLUX_SCENARIO", "diff-channels")
+            .args([
+                "--first-per-channel",
+                "--candidate-option",
+                "diagnostic_mode=second",
+                "--compare",
+                "system,video,audio,av",
+                "--replay-input",
+            ])
+            .arg(movie),
+        1,
+    );
+    assert_eq!(out.matches("First difference at frame").count(), 2, "{out}");
+    assert!(
+        out.contains("frame 2 (reference vs candidate; joypad 0x0101)\n  video:"),
+        "{out}"
+    );
+    assert!(out.contains("audio: sample 0 right: 0 vs -1"), "{out}");
+    assert!(out.contains("Matched 3 frames (av)"), "{out}");
+}

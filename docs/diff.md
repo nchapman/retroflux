@@ -70,11 +70,38 @@ the step limit unless `--frames` requests a shorter prefix. For a Game Boy
 difference at frame N, [trace the same movie](traces.md#trace-a-gameplay-recording)
 starting a few steps before N to look for an earlier cause.
 
+## Find each channel’s first difference
+
+By default, `diff` stops at the first divergent boundary and reports all
+channels that differ there. To see when other channels first diverge, use:
+
+```sh
+target/debug/retroflux diff --reference "$OLD" --candidate "$NEW" "$GAME" \
+  --replay-input route.rfm --compare video,audio,av,system --first-per-channel
+```
+
+The same two workers keep stepping with the same inputs until every selected
+channel has differed or the requested window ends. Each difference appears
+once with its frame, player-one joypad mask and detail. For example, system
+RAM might differ at frame 0, then pixels and samples at frame 1. If AV settings
+agree through a 300-step movie, the report ends with `Matched 300 frames (av)`.
+The exit status is still **1**. Later differences are observations of machines
+that have already diverged, not independent root causes.
+
+In this mode, **0** requires a match through the full requested window. If
+only one core shuts down, that's a difference (**1**). If both shut down
+early with channels still to check, the run is incomplete (**2**). Neither
+case counts an unfinished channel as matched. Worker and memory errors still
+return **2** even after a difference, including if a previously divergent
+memory block becomes unavailable. Earlier observations remain visible, but
+there is no match summary on error.
+
 ## Reading the result
 
-- **0**: matched through the requested budget or both shut down on the same
-  step. **1**: divergence. **2**: invalid setup, unavailable requested memory,
-  worker failure or other error. Do not interpret an error as a core mismatch.
+- **0**: matched through the requested budget or (by default) both shut down on
+  the same step. **1**: divergence. **2**: invalid setup, unavailable requested
+  memory, worker failure or other error. Do not interpret an error as a core
+  mismatch.
   For example, `vram unavailable on reference and candidate at frame 0`
   means neither core exposed video RAM at load. The run stops there.
   A nonzero size with a null pointer or a block over 16 MiB is **invalid**,
@@ -82,7 +109,7 @@ starting a few steps before N to look for an earlier cause.
   A worker stops reading after its first invalid block. For an SDK export,
   check that reset and state restore preserve the length reported at load.
 - The parent compares BLAKE3 digests at each boundary, requesting the actual
-  observations only for differing channels on the first divergent step. It
+  observations only for each channel’s first reported difference. It
   compares shutdown independently of channel selection. Pixel coordinates,
   sample indices within a step and byte offsets are zero-based.
 - Default `--compare video,audio,av`: `video` checks presentation count and
