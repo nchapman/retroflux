@@ -55,14 +55,14 @@ For example, after reviewing a movie you already have:
   "reference_options": [],
   "required_tags": ["respawn"],
   "cases": [{
-    "id": "mario-restart",
-    "content": "games/mario.zip",
+    "id": "platformer-restart",
+    "content": "games/platformer.zip",
     "movie": "movies/restart.rfm",
-    "goal": "Super Mario Land, World Rev 1: advance through World 1-1",
+    "goal": "Advance through the first level",
     "compare": "video,audio,av,system",
     "fast": true,
     "tags": ["jump", "collision", "respawn"],
-    "milestones": [{"frame": 504, "label": "World 1-1 restarted with one fewer life"}]
+    "milestones": [{"frame": 504, "label": "Restarted with one fewer life"}]
   }]
 }
 ```
@@ -132,12 +132,13 @@ and assets when reviewing an update; don't regenerate from the candidate.
 
 ## Run on a port
 
-For [Retroflux GB](gambatte.md), set `LOCK`, `GAMBATTE` and `RETROFLUX_GB`
-to the local lock, pinned reference and exported candidate library paths:
+Keep platform-specific plans, presets and acceptance tasks in the port's
+repository. Set `LOCK`, `ORACLE` and `PORT` to its local lock, pinned reference
+and exported candidate library paths:
 
 ```sh
-"$rf" suite run "$LOCK" --reference "$GAMBATTE" --candidate "$RETROFLUX_GB" --fast
-"$rf" suite run "$LOCK" --reference "$GAMBATTE" --candidate "$RETROFLUX_GB" --json
+"$rf" suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" --fast
+"$rf" suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" --json
 ```
 
 Both cores receive the same inputs from power-on. The reference must match

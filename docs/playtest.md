@@ -41,91 +41,22 @@ not authenticate the server or encrypt traffic itself.
 "$rf" diff --reference "$pulse" --candidate "$pulse" --replay-input target/red.rfm
 ```
 
-### Game Boy examples
-
-The [Game Boy presets](../examples/playtest/game-boy.sh) run the same model
-player from power-on with a short goal, fixed choices and 128 decisions.
-Set `DECISION_URL` as above, `core` to a trusted Game Boy libretro library
-and `rom` to your own dump of the selected game. Use a new output path for
-each run. The script uses `target/release/retroflux` unless you set
-`RETROFLUX` to another binary.
-
-```sh
-mise exec -- cargo build --locked --release -p retroflux
-CORE="$core" DECISION_URL="$DECISION_URL" sh examples/playtest/game-boy.sh \
-  tetris "$rom" target/tetris-01.rfm
-target/release/retroflux run --core "$core" --replay-input target/tetris-01.rfm "$rom"
-```
-
-| Preset | Frames per choice | Look for during replay |
-| --- | ---: | --- |
-| `tetris` | 24 | A piece locks, another spawns, or a line clears |
-| `super-mario-land` | 18 | World 1-1 scrolls, a jump lands, or a life is lost and play restarts |
-| `pac-man` | 16 | Dots disappear, the score rises, or a ghost catches the player |
-| `kirbys-dream-land` | 22 | The stage scrolls, an enemy is inhaled, or Kirby flies |
-| `pokemon-red` | 60 | Dialogue advances, names are chosen or the starting room appears |
-
-Every turn starts with the same objective:
-
-> Always choose the outcome that advances the action or story toward your
-> goal. Progress means getting further in the game, not simply moving,
-> changing the screen, or repeating an action that isn't working.
-
-The game’s controls and rules follow. Super Mario Land, Pac-Man and Kirby’s
-Dream Land also ask the model to consider what might block its goal:
-
-> Watch for obstacles and enemies that could block your progress. Choose
-> an outcome that gets you past them safely.
-
-All presets warn against pressing Start during gameplay. Start remains a
-choice for setup and resuming a paused game.
-
-Judge progress from `Now`, not just how different a preview looks. If the
-board is active and only the Start preview says “HIT START TO CONTINUE”,
-choosing it **pauses** the game. If that message is on the current screen,
-resuming play moves the action forward.
-
-The hold varies with the pace of play, so compare runs of the same preset,
-not raw scores or frame counts across games. Record the core and game
-versions, model, first gameplay frame and furthest visible event. Note a
-menu loop or pause as such, even if the movie verifies. The review targets
-are not automatic checks or instructions to the model.
-
 ### Keep the prompt short
 
 The model gets the trimmed `--goal` on every turn. Start with the controls
-and a few game rules, not a route through a level. For a Catrap baseline
-from power-on, set `core` to a compatible core and `rom` to your own dump.
-Keep the same six choices available in menus and during play:
-
-```sh
-controls='Start: title only. A: confirm PLAY or undo. Arrows move. Up climbs ladders.'
-game='Explore as the black cat. Walk into enemies to defeat them. Push rocks into holes.'
-"$rf" playtest --core "$core" --player model --endpoint "$DECISION_URL" \
-  --goal "$controls $game" --choice left --choice right --choice up \
-  --choice down --choice start --choice a \
-  --hold 40 --decisions 64 --record-input target/catrap.rfm "$rom"
-```
-
-This gives the model 64 decisions (up to 2,560 frames) with individual
-screenshots, recent inputs and simulated previews. The controls are advice,
-not restrictions: the model can still choose Start during play. A repeated
-chord keeps its buttons down. To press a button again, release it first.
-
-For Alleyway, try left, right, Start and A with shorter holds (`--hold 22`)
-and a different goal: `Start: title only. A serves. Arrows move. Catch the
-ball with the paddle.` These are examples, not built-in mappings.
+and a few game rules, not a route through a level. A repeated chord keeps its
+buttons down. To press a button again, release it first. Keep system-specific
+presets and review targets with the emulator's [suite plans](suites.md).
 
 ### Continue from a verified movie
 
-To see what happens just beyond the decision limit, run this after the
-Catrap example with the same goal and choices:
+To extend the Pulse recording above by four decisions:
 
 ```sh
-"$rf" playtest --core "$core" --player model --endpoint "$DECISION_URL" \
-  --prefix-input target/catrap.rfm --record-input target/catrap-extended.rfm \
-  --goal "$controls $game" --choice left --choice right --choice up \
-  --choice down --choice start --choice a --hold 40 --decisions 4 "$rom"
+"$rf" playtest --core "$pulse" --player model --endpoint "$DECISION_URL" \
+  --prefix-input target/red.rfm --record-input target/red-extended.rfm \
+  --goal 'Choose the preview with a red vertical bar.' \
+  --choice b --choice idle --hold 3 --decisions 4
 ```
 
 `--prefix-input` works with any player. It replays a complete movie of up to
