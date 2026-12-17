@@ -372,6 +372,17 @@ files or other external inputs. Lab keeps the extra checkpoint in worker memory;
 no payload goes into the report, lock or save files. `bytes` is the combined
 state, RAM and RTC size; capture and restore timings include all three.
 
+**`--host-owned-saves` selects a different restore contract.** Use it only
+for cores whose snapshots must leave persistent memory alone. Instead of
+`state`, the `save-ownership` probe runs the same segment, then compares
+live save RAM and RTC byte for byte immediately before and after loading
+machine state. It fails on any change during load. Otherwise it skips if
+both regions are absent or still match the checkpoint: without newer bytes
+the segment cannot demonstrate protection against rollback. A separate `full-context` probe always runs in
+this mode to test exact playback from identical inputs and storage.
+Reset and cold battery transfer are unchanged. Don't combine this flag with
+`--full-context`, which retains the original state-only playback requirement.
+
 Inspect `cases[].transitions[]` for `pass`, `skip`, `fail` or `blocked` and
 an explanation. Skips do not fail the case. A mismatch exits 1; blocked checks
 exit 2 and take precedence. These probes don't earn gameplay tag coverage

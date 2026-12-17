@@ -167,6 +167,8 @@ what it observes before deleting a real bus access to make traces agree.
 - **Separate reset, rewind and persistence.** Run [transition probes](suites.md#check-lifecycle-transitions).
   Check the prefix before blaming reset. `--full-context` also restores RAM
   and RTC before state; a pass there never cancels a state-only failure.
+  If the SDK requires preserving current save RAM and RTC, use
+  `--host-owned-saves` to check that invariant and replay the full checkpoint.
   Independently test disk persistence across launches, newer battery data
   after restoring an old state, and rejection of corrupt or wrong-game states
   before mutation. Never compare unrelated emulators' opaque state bytes.

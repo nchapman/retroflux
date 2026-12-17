@@ -5,11 +5,20 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
-use super::super::{Channel, Frame, Peer, channels, memory_error, peer::Summary};
+use super::super::{
+    Channel, Frame, Peer, channels, memory_error,
+    peer::{SaveCheck, Summary},
+};
 use super::evaluate::{Core, fingerprint};
 use super::{AppResult, Batch, Case, Pin, Replay, Row};
 
 const WINDOW: u64 = 60;
+
+enum StateProbe {
+    StateOnly,
+    SaveOwnership,
+    FullContext,
+}
 
 #[derive(Serialize)]
 pub(super) struct Probe {
@@ -190,18 +199,18 @@ impl Route<'_> {
         b.close()
     }
 
-    fn state(&self, probe: &mut Probe, full_context: bool) -> AppResult<()> {
+    fn state(&self, probe: &mut Probe, check: StateProbe) -> AppResult<()> {
         let mut movie = self.open()?;
         let at = self.live_frames() / 2;
         if at == 0 {
             probe.skip("need at least two live frames");
             return Ok(());
         }
-        // Both variants compare the observable continuation, not storage bytes.
         let channels = [Channel::Video, Channel::Audio, Channel::Av];
         let (mut peer, _) = self.start(self.candidate, "candidate", &channels)?;
         advance(&mut movie, &mut peer, at)?;
-        let Some((ns, size)) = peer.measured_checkpoint(full_context)? else {
+        let Some((ns, size)) = peer.measured_checkpoint(!matches!(check, StateProbe::StateOnly))?
+        else {
             probe.skip("state capture unsupported");
             return peer.close();
         };
@@ -215,6 +224,20 @@ impl Route<'_> {
                 return Err(format!("shutdown before restore at frame {frame}").into());
             }
             segment.push((frame, input, before));
+        }
+        if matches!(check, StateProbe::SaveOwnership) {
+            match peer.check_saves()? {
+                SaveCheck::Absent => probe.skip("no save RAM or RTC"),
+                SaveCheck::Unchanged => probe.skip("segment left save RAM and RTC unchanged"),
+                SaveCheck::Preserved => {
+                    probe.detail = "state-only restore preserved current save RAM and RTC".into();
+                }
+                SaveCheck::Changed => {
+                    probe.status = "fail";
+                    probe.detail = "state-only restore changed save RAM or RTC".into();
+                }
+            }
+            return Ok(());
         }
         probe.timings_ns.insert("restore", peer.measured_restore()?);
         probe.detail = format!("replayed {} steps from frame {at}", segment.len());
@@ -284,14 +307,22 @@ pub(super) fn run(batch: &Batch<'_>, case: &Case, row: &mut Row<'_>) -> AppResul
         candidate: batch.candidate.as_ref().unwrap(),
         channels: channels(&case.compare)?,
     };
+    let host_owned = batch.args.get_flag("host-owned-saves");
     row.transitions = vec![
         Probe::check("reset", |p| route.reset(&batch.reference, p)),
-        Probe::check("state", |p| route.state(p, false)),
+        if host_owned {
+            Probe::check("save-ownership", |p| {
+                route.state(p, StateProbe::SaveOwnership)
+            })
+        } else {
+            Probe::check("state", |p| route.state(p, StateProbe::StateOnly))
+        },
         Probe::check("battery", |p| route.battery(p)),
     ];
-    if batch.args.get_flag("full-context") {
-        row.transitions
-            .push(Probe::check("full-context", |p| route.state(p, true)));
+    if host_owned || batch.args.get_flag("full-context") {
+        row.transitions.push(Probe::check("full-context", |p| {
+            route.state(p, StateProbe::FullContext)
+        }));
     }
     for status in ["blocked", "fail"] {
         if row.transitions.iter().any(|p| p.status == status) {

@@ -29,6 +29,14 @@ const OPTIONS: u8 = 7;
 const RESET: u8 = 8;
 const READ_RAM: u8 = 9;
 const RESTORE_RAM: u8 = 10;
+const CHECK_SAVES: u8 = 11;
+
+pub(super) enum SaveCheck {
+    Absent,
+    Preserved,
+    Changed,
+    Unchanged,
+}
 // Reply header: status, unavailable mask. Instead of hashes, an invalid
 // block ends the run with a channel index and length-prefixed loader reason.
 const INVALID_MEMORY: u8 = 2;
@@ -220,6 +228,22 @@ impl Peer {
         }
     }
 
+    pub(super) fn check_saves(mut self) -> AppResult<SaveCheck> {
+        self.socket.write_all(&[CHECK_SAVES, 0, 0])?;
+        let mut status = [0];
+        self.socket.read_exact(&mut status)?;
+        self.close()?;
+        match status {
+            [0] => Ok(SaveCheck::Absent),
+            [1] => Ok(SaveCheck::Preserved),
+            [2] => Ok(SaveCheck::Changed),
+            [3] => Ok(SaveCheck::Unchanged),
+            [4] => Err("state restore failed".into()),
+            [5] => Err("save RAM or RTC read failed".into()),
+            _ => Err("invalid save ownership response".into()),
+        }
+    }
+
     pub fn reset(&mut self) -> AppResult<u64> {
         self.socket.write_all(&[RESET, 0, 0])?;
         self.read_ns()
@@ -338,7 +362,43 @@ impl Saved {
     }
 }
 
+fn persistence(
+    session: &mut LibretroSession,
+    capture: &mut Capture,
+) -> Result<(Vec<u8>, Vec<u8>), CoreError> {
+    Ok((
+        session.read_memory(&mut capture.host(), MemoryRegion::SaveRam)?,
+        session.read_memory(&mut capture.host(), MemoryRegion::Rtc)?,
+    ))
+}
+
 impl Checkpoint {
+    fn check_saves(
+        &mut self,
+        session: &mut LibretroSession,
+        capture: &mut Capture,
+    ) -> Result<SaveCheck, CoreError> {
+        // Keep checkpoint storage for comparison only. The restore must
+        // not supply it to the core or overwrite the newer live bytes.
+        let original = self
+            .0
+            .as_mut()
+            .and_then(|saved| saved.persistence.take())
+            .ok_or(CoreError::SaveState("missing persistent checkpoint"))?;
+        let before = persistence(session, capture)?;
+        self.apply(RESTORE, false, session, capture)?;
+        let after = persistence(session, capture)?;
+        Ok(if before != after {
+            SaveCheck::Changed
+        } else if before != original {
+            SaveCheck::Preserved
+        } else if before.0.is_empty() && before.1.is_empty() {
+            SaveCheck::Absent
+        } else {
+            SaveCheck::Unchanged
+        })
+    }
+
     fn apply(
         &mut self,
         command: u8,
@@ -351,10 +411,7 @@ impl Checkpoint {
                 let start = Instant::now();
                 let state = session.capture_state(&mut capture.host())?;
                 let persistence = if full_context {
-                    Some((
-                        session.read_memory(&mut capture.host(), MemoryRegion::SaveRam)?,
-                        session.read_memory(&mut capture.host(), MemoryRegion::Rtc)?,
-                    ))
+                    Some(persistence(session, capture)?)
                 } else {
                     None
                 };
@@ -485,7 +542,7 @@ fn serve(
                     _,
                     0,
                 ] => break request,
-                [CHECKPOINT, 1, 1] => break request,
+                [CHECKPOINT, 1, 1] | [CHECK_SAVES, 0, 0] => break request,
                 [SCREEN, 0, 0] => screen,
                 [INSPECT, index, _] => snapshot
                     .get(index as usize)
@@ -506,6 +563,19 @@ fn serve(
                     session.reset(&mut capture.host())?;
                     socket.write_all(&(start.elapsed().as_nanos() as u64).to_le_bytes())?;
                     true
+                }
+                CHECK_SAVES => {
+                    let status = match checkpoint.check_saves(session, capture) {
+                        Ok(SaveCheck::Absent) => 0,
+                        Ok(SaveCheck::Preserved) => 1,
+                        Ok(SaveCheck::Changed) => 2,
+                        Ok(SaveCheck::Unchanged) => 3,
+                        Err(CoreError::SaveState(_)) => 4,
+                        Err(CoreError::Memory(..) | CoreError::SaveRam(_)) => 5,
+                        Err(error) => return Err(error.into()),
+                    };
+                    socket.write_all(&[status])?;
+                    false
                 }
                 READ_RAM | RESTORE_RAM => {
                     battery(socket, session, capture, op == RESTORE_RAM)?;

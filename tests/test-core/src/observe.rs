@@ -42,10 +42,14 @@ pub(super) fn enabled(scenario: &str) -> bool {
             | "state-audio-drift"
             | "state-context"
             | "state-context-resize"
+            | "state-context-static"
+            | "state-context-rollback"
+            | "state-context-rtc-rollback"
             | "state-variable"
             | "state-shrink"
             | "state-single"
             | "state-reject"
+            | "state-reject-restore"
             | "state-large"
     )
 }
@@ -193,7 +197,7 @@ impl Core {
         }
         let mut samples = [input(1, 5, 1, 0), input(0, 1, 0, 8), -7, self.frame as i16];
         // Both counters survive unserialize; each drives a different sample.
-        if self.scenario.starts_with("state-context") {
+        if self.scenario.starts_with("state-context") && self.scenario != "state-context-static" {
             super::SAVE_RAM.with(|ram| {
                 samples[0] = i16::from(ram[0].get());
                 ram[0].set(ram[0].get().wrapping_add(1));
@@ -347,8 +351,10 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
         } else {
             size_of::<State>()
         };
-        if core.scenario != "state-reject"
-            && core.observation.loaded
+        if !matches!(
+            core.scenario.as_str(),
+            "state-reject" | "state-reject-restore"
+        ) && core.observation.loaded
             && !data.is_null()
             && size == expected
         {
@@ -356,6 +362,13 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
             let frame = u32::from_le_bytes(unsafe { data.cast::<State>().read() });
             if frame <= 3 {
                 core.frame = frame;
+                match core.scenario.as_str() {
+                    "state-context-rollback" => super::SAVE_RAM.with(|ram| ram[0].set(frame as u8)),
+                    "state-context-rtc-rollback" => {
+                        super::RTC.with(|rtc| rtc[0].set(42 + frame as u8))
+                    }
+                    _ => {}
+                }
                 core.observation.restored = true;
                 core.observation.previous_frame = false;
                 accepted = true;

@@ -118,6 +118,13 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
                     .long("full-context")
                     .action(ArgAction::SetTrue)
                     .help("Also replay with save RAM and RTC restored before state"),
+            )
+            .arg(
+                Arg::new("host-owned-saves")
+                    .long("host-owned-saves")
+                    .conflicts_with("full-context")
+                    .action(ArgAction::SetTrue)
+                    .help("Check that state load preserves current save RAM and RTC; replay with full context"),
             ),
         )
 }

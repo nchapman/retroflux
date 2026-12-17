@@ -247,6 +247,62 @@ fn transition_sweep_uses_the_lock_and_private_workers() {
 }
 
 #[test]
+fn host_owned_saves_require_preservation_and_exact_context_replay() {
+    let core = diagnostic();
+    let mut plan = plan();
+    plan["cases"][0]["decisions"] = json!(2);
+    plan["cases"][0]["hold"] = json!(1);
+    let dir = fixture(plan.clone(), core, "state-context");
+    let args = ["--host-owned-saves"];
+    let result = probes(&dir.0, core, "state-context", &args, 0);
+    case(&result, "pulse", "pass");
+    probe(&result, "save-ownership", "pass");
+    probe(&result, "full-context", "pass");
+    probe(&result, "reset", "pass");
+    probe(&result, "battery", "pass");
+
+    let unchanged = fixture(plan, core, "state-context-static");
+    let result = probes(&unchanged.0, core, "state-context-static", &args, 0);
+    probe(&result, "save-ownership", "skip");
+    probe(&result, "full-context", "pass");
+
+    for scenario in ["state-context-rollback", "state-context-rtc-rollback"] {
+        let result = probes(&dir.0, core, scenario, &args, 1);
+        probe(&result, "save-ownership", "fail");
+        probe(&result, "full-context", "pass");
+    }
+}
+
+#[test]
+fn host_owned_saves_do_not_excuse_replay_drift() {
+    let core = diagnostic();
+    let mut plan = plan();
+    plan["cases"][0]["decisions"] = json!(2);
+    plan["cases"][0]["hold"] = json!(1);
+    let dir = fixture(plan, core, "state-audio-drift");
+    let result = probes(
+        &dir.0,
+        core,
+        "state-audio-drift",
+        &["--host-owned-saves"],
+        1,
+    );
+    probe(&result, "full-context", "fail");
+    probe(&result, "save-ownership", "skip");
+    let rejected = probes(
+        &dir.0,
+        core,
+        "state-reject-restore",
+        &["--host-owned-saves"],
+        2,
+    );
+    assert_eq!(
+        probe(&rejected, "save-ownership", "blocked")["detail"],
+        "state restore failed"
+    );
+}
+
+#[test]
 fn full_context_rewinds_ram_and_rtc_without_masking_state_failure() {
     let core = diagnostic();
     let mut plan = plan();
