@@ -1,28 +1,90 @@
 //! An interruptible deadline loop, independent of a window or graphics backend.
 
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Instant;
 
+/// Interruptible playback decisions. A single advance leaves playback paused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackEvent {
+    Pause,
+    Resume,
+    Advance,
+    Due,
+}
+
 /// Dropping this handle also asks the owner thread to stop.
-pub struct StopPlayback(Sender<()>);
+pub struct StopPlayback {
+    requests: Sender<PlaybackEvent>,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Drop for StopPlayback {
+    fn drop(&mut self) {
+        // Disconnection alone would deliver queued frame advances on close.
+        self.stopped.store(true, Ordering::Release);
+    }
+}
 
 impl StopPlayback {
     /// Interrupt a deadline wait. An in-progress core step must return normally.
     pub fn stop(self) {
-        let _ = self.0.send(());
+        drop(self);
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        let _ = self.requests.send(if paused {
+            PlaybackEvent::Pause
+        } else {
+            PlaybackEvent::Resume
+        });
+    }
+
+    pub fn advance(&self) {
+        let _ = self.requests.send(PlaybackEvent::Advance);
     }
 }
 
 /// Drive on the thread that owns the session. The step function and the session
 /// need not be `Send`; only the stop handle has to cross the thread boundary.
-pub struct PlaybackLoop(Receiver<()>);
+pub struct PlaybackLoop {
+    requests: Receiver<PlaybackEvent>,
+    stopped: Arc<AtomicBool>,
+}
 
 pub fn playback_loop() -> (StopPlayback, PlaybackLoop) {
-    let (stop, requests) = mpsc::channel();
-    (StopPlayback(stop), PlaybackLoop(requests))
+    let (tx, rx) = mpsc::channel();
+    let stopped = Arc::new(AtomicBool::new(false));
+    (
+        StopPlayback {
+            requests: tx,
+            stopped: stopped.clone(),
+        },
+        PlaybackLoop {
+            requests: rx,
+            stopped,
+        },
+    )
 }
 
 impl PlaybackLoop {
+    /// Wait for a command or a deadline. None as a deadline waits indefinitely
+    /// while paused; a disconnected controller ends playback.
+    pub fn wait(&self, deadline: Option<Instant>) -> Option<PlaybackEvent> {
+        let event = if let Some(deadline) = deadline {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            match self.requests.recv_timeout(wait) {
+                Ok(command) => command,
+                Err(RecvTimeoutError::Timeout) => PlaybackEvent::Due,
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        } else {
+            self.requests.recv().ok()?
+        };
+        (!self.stopped.load(Ordering::Acquire)).then_some(event)
+    }
+
     /// Run immediately, then at absolute deadlines supplied by the caller (e.g.
     /// [`PlaybackClock::next_deadline`](crate::PlaybackClock::next_deadline)).
     /// Return `Ok(None)` after the last step. Never wait on a display here.
@@ -30,17 +92,16 @@ impl PlaybackLoop {
         self,
         mut step: impl FnMut(Instant) -> Result<Option<Instant>, E>,
     ) -> Result<(), E> {
-        while matches!(self.0.try_recv(), Err(TryRecvError::Empty)) {
+        let mut deadline = Some(Instant::now());
+        while let Some(event) = self.wait(deadline) {
+            if event == PlaybackEvent::Pause {
+                deadline = None;
+                continue;
+            }
             let Some(next) = step(Instant::now())? else {
                 break;
             };
-            // A late step can catch up, but check for cancellation between steps
-            // even when several deadlines in a row are already in the past.
-            if let Some(wait) = next.checked_duration_since(Instant::now())
-                && !matches!(self.0.recv_timeout(wait), Err(RecvTimeoutError::Timeout))
-            {
-                break;
-            }
+            deadline = (event != PlaybackEvent::Advance).then_some(next);
         }
         Ok(())
     }
@@ -54,6 +115,7 @@ mod tests {
     #[test]
     fn closed_before_start_or_during_catch_up_never_steps_again() {
         let (stop, pacing) = playback_loop();
+        stop.advance();
         drop(stop);
         pacing.run::<()>(|_| panic!("stepped after close")).unwrap();
 
@@ -66,6 +128,27 @@ mod tests {
             })
             .unwrap();
         assert!(stop.is_none());
+    }
+
+    #[test]
+    fn manual_advances_remain_paused_until_explicit_resume() {
+        let (control, pacing) = playback_loop();
+        let mut frames = 0;
+        control.advance();
+        control.advance();
+        control.set_paused(false);
+        control.set_paused(true);
+        let mut control = Some(control);
+        pacing
+            .run::<()>(|now| {
+                frames += 1;
+                if frames == 3 {
+                    control.take().unwrap().stop();
+                }
+                Ok(Some(now + Duration::from_secs(600)))
+            })
+            .unwrap();
+        assert_eq!(frames, 3);
     }
 
     #[test]

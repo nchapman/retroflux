@@ -79,6 +79,38 @@ impl Session for Tone {
 }
 
 #[test]
+fn pausing_discards_buffered_sound_before_the_next_callback() {
+    let (output, mut callback) = Output::simulated(MODE.sample_rate_hz, 8000, 32).unwrap();
+    let mut sound = Some(Sound::new(output, MODE));
+    let mut core = Tone { step: 0 };
+    for _ in 0..3 {
+        Sound::step(
+            &mut sound,
+            &mut core,
+            Host {
+                video: &mut FrameRecorder::default(),
+                audio: &mut AudioCount::default(),
+                input: &mut ScriptedInput::default(),
+                av: &mut PlaybackClock::default(),
+            },
+            MODE,
+            false,
+        )
+        .unwrap();
+    }
+    let active = sound.as_mut().unwrap();
+    let mut block = [0.0f32; 128];
+    callback(&mut block);
+    assert!(block.iter().any(|&s| s != 0.0));
+    assert!(active.output.stats().queued > 0);
+    active.pause();
+    callback(&mut block);
+    assert_eq!(block, [0.0; 128]);
+    assert_eq!(active.output.stats().queued, 0);
+    assert_eq!(active.output.stats().underruns, 0);
+}
+
+#[test]
 fn closed_loop_recovers_from_starvation_and_keeps_native_time_through_device_loss() {
     let mut clock = PlaybackClock::default();
     assert!(clock.configure(MODE));

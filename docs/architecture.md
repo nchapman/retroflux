@@ -340,7 +340,11 @@ scripted input can also supply explicit values for other device classes.
 
 `winit` sends physical key codes, press/release events and focus changes to the
 application. It reserves Esc and F11 and ignores auto-repeat and synthetic key
-presses. [Desktop bindings](../apps/retroflux/src/controls.rs) translate the
+presses. The application handles F5 (pause/resume) and F6 (advance and
+stay paused) before game input. Commands interrupt deadline waits; paused
+playback blocks on the command channel without polling. The worker flushes
+queued audio on pause, counts but discards single-step audio and starts a
+new pacing deadline on resume. [Desktop bindings](../apps/retroflux/src/controls.rs) translate the
 [CLI names](cli.md#controls) before any core is loaded. Windowed playback
 sends complete keyboard/focus snapshots to the worker so a skipped update
 cannot leave a key held. The worker samples `gilrs` before each emulation

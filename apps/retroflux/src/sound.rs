@@ -83,6 +83,13 @@ impl Sound {
         }
     }
 
+    pub(super) fn pause(&mut self) {
+        self.output.reset();
+        self.drift = DriftControl::default();
+        self.correction = 0.0;
+        self.previous = self.output.stats();
+    }
+
     fn prepare(&mut self, mode: AvInfo, stalled: bool) -> AppResult<()> {
         let stats = self.output.stats();
         if stalled {

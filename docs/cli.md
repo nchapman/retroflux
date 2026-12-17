@@ -14,7 +14,13 @@ target/debug/retroflux run --core target/debug/libretroflux_pulse_libretro.dylib
 ```
 
 Expect a moving green bar and a steady 480 Hz tone on stereo output. **Esc**
-or closing the window exits; **F11** toggles fullscreen. Use `--fullscreen` to start fullscreen or
+or closing the window exits; **F11** toggles fullscreen.
+**F5** pauses or resumes. **F6** advances one core step and stays paused,
+even when pressed during playback. Press again for each step; holding the key
+doesn't repeat. The title shows when playback is paused. The last picture
+stays available on redraw; a step need not produce a new picture. Manual
+steps are silent and count toward the frame budget. Pauses don't consume
+movie inputs or record idle frames. Use `--fullscreen` to start fullscreen or
 `--integer-scale` to scale source rows by a whole number when possible. Both
 modes preserve the core's display aspect. Add `--frames N` for a bounded run.
 `mise run video:check` checks GPU output and opens short-lived windows.
@@ -131,7 +137,7 @@ except face buttons use `south`, `east`, `west` or `north`. Keys are physical
 US positions: letters, digits, directions, `enter`, `space`, `tab`, `backspace`,
 `lshift`, `rshift`, `comma`, `period`, `slash` or `semicolon`. `none` removes a
 binding. Moving a source within a player clears its previous action; the last
-assignment wins. Esc and F11 are reserved for the window.
+assignment wins. Esc, F5, F6 and F11 are reserved for the frontend.
 
 ## Inspect a core
 

@@ -177,6 +177,60 @@ fn close_before_first_step_saves_the_requested_snapshot_but_not_battery_ram() {
 }
 
 #[test]
+fn manual_steps_publish_and_record_exactly_one_input_each_then_resume_on_a_fresh_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steps.rfm");
+    let args = crate::cli().get_matches_from([
+        "retroflux",
+        "run",
+        "--core",
+        "unused",
+        "--mute",
+        "--no-gamepads",
+    ]);
+    let args = args.subcommand_matches("run").unwrap();
+    let (mut playback, _frames, mut keys) = Playback::new(args);
+    let mut core = NativeSession::<Pulse>::load(Content::None).unwrap();
+    assert!(playback.clock.configure(core.av_info()));
+    playback
+        .clock
+        .next_deadline(Instant::now() - Duration::from_secs(10));
+    playback.movie = Movie::Record(Box::new(Recording::create(&path, [0; 32]).unwrap()));
+
+    let (control, pacing) = playback_loop();
+    control.set_paused(true);
+    let mut keyboard = Keyboard::default();
+    let mut published = 0;
+    // Send each next command only after the preceding step was published.
+    control.advance();
+    playback
+        .play(&mut core, args, Some(3), pacing, || {
+            published += 1;
+            keyboard.key(KeyCode::KeyZ, published == 1);
+            keys.write(keyboard.clone());
+            match published {
+                1 => control.advance(),
+                2 => control.set_paused(false),
+                _ => (),
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        (published, playback.report.steps, playback.report.audio.0),
+        (3, 3, 2400)
+    );
+    assert_eq!(playback.report.worst_late, Duration::ZERO);
+    assert_eq!(playback.report.stalls, 0);
+    playback.movie.finish(playback.report.steps).unwrap();
+    let mut movie = Replay::open(&path).unwrap();
+    assert_eq!(movie.frames, 3);
+    assert_eq!(
+        [0, 1, 0],
+        std::array::from_fn(|_| movie.read_frame().unwrap()[0])
+    );
+}
+
+#[test]
 fn a_display_holding_the_first_upload_cannot_stop_core_audio_or_input() {
     let args = crate::cli().get_matches_from([
         "retroflux",

@@ -2,6 +2,7 @@
 //! thread owns the window and GPU; neither ever borrows the other's services.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -9,7 +10,7 @@ use std::time::{Duration, Instant};
 use retroflux_core::{AvInfo, Host, Session, Step};
 use retroflux_input::{Gamepads, Keyboard, LiveInput};
 use retroflux_libretro::Directories;
-use retroflux_runtime::{PlaybackClock, PlaybackLoop, playback_loop};
+use retroflux_runtime::{PlaybackClock, PlaybackEvent, PlaybackLoop, StopPlayback, playback_loop};
 use retroflux_video::{FramePublisher, FrameReceiver, Presenter, Scale, frame_channel};
 use retroflux_window::{Application, KeyCode, Wake, Window};
 use triple_buffer::{Input, Output, TripleBuffer};
@@ -65,7 +66,7 @@ pub(super) fn run(
             })?;
         // Failed loads and zero-step runs never need a window or audio device.
         let display = match startup.recv() {
-            Ok(port) => show(port, scale, args.get_flag("fullscreen"), &mut draws),
+            Ok(port) => show(port, scale, args.get_flag("fullscreen"), &mut draws, &stop),
             Err(_) => Ok(()),
         };
         stop.stop();
@@ -208,19 +209,41 @@ impl Playback {
         };
         let mode = self.clock.current().ok_or("missing initial AV settings")?;
         let mut sound = Sound::open(args, mode)?;
-        pacing.run(|now| -> AppResult<_> {
+        let mut deadline = Some(Instant::now());
+        while let Some(event) = pacing.wait(deadline) {
+            if event != PlaybackEvent::Due {
+                self.clock.restart();
+            }
+            let manual = event == PlaybackEvent::Advance;
+            if event == PlaybackEvent::Pause || manual {
+                if let Some(active) = &mut sound {
+                    active.pause();
+                }
+                if !manual {
+                    deadline = None;
+                    continue;
+                }
+            }
+            let now = Instant::now();
             if !matches!(self.movie, Movie::Play(_)) {
                 self.sample_keys();
             }
             if let Some(pads) = &mut pads {
                 self.input.set_pads(pads.sample());
             }
-            let (next, published) = self.advance(session, &mut sound, budget, now)?;
+            // A manual step still produces and counts all core samples, but
+            // must neither play a fragment nor queue it for resume.
+            let (next, published) = if manual {
+                self.advance(session, &mut None, budget, now)?
+            } else {
+                self.advance(session, &mut sound, budget, now)?
+            };
             if published {
                 notify();
             }
-            Ok(next)
-        })?;
+            let Some(next) = next else { break };
+            deadline = (!manual).then_some(next);
+        }
         if let Some(sound) = sound {
             sound.report();
         }
@@ -266,10 +289,19 @@ impl Playback {
     }
 }
 
-fn show(port: DisplayPort, scale: Scale, fullscreen: bool, draws: &mut usize) -> AppResult<()> {
+fn show(
+    port: DisplayPort,
+    scale: Scale,
+    fullscreen: bool,
+    draws: &mut usize,
+    control: &StopPlayback,
+) -> AppResult<()> {
     retroflux_window::run(fullscreen, move |window, wake| {
         let mut display = Display {
             presenter: Presenter::new(window.clone(), scale)?,
+            window: window.clone(),
+            control,
+            paused: false,
             frames: port.frames,
             keyboard: Keyboard::default(),
             keys: port.keys,
@@ -284,6 +316,9 @@ fn show(port: DisplayPort, scale: Scale, fullscreen: bool, draws: &mut usize) ->
 }
 
 struct Display<'a> {
+    window: Arc<Window>,
+    control: &'a StopPlayback,
+    paused: bool,
     presenter: Presenter,
     frames: FrameReceiver,
     keyboard: Keyboard<KeyCode>,
@@ -293,6 +328,23 @@ struct Display<'a> {
 
 impl Application for Display<'_> {
     fn key(&mut self, code: KeyCode, pressed: bool) {
+        if matches!(code, KeyCode::F5 | KeyCode::F6) {
+            if pressed {
+                if code == KeyCode::F5 {
+                    self.paused = !self.paused;
+                    self.control.set_paused(self.paused);
+                } else {
+                    self.paused = true;
+                    self.control.advance();
+                }
+                self.window.set_title(if self.paused {
+                    "Retroflux — Paused (F5 resume · F6 step)"
+                } else {
+                    "Retroflux"
+                });
+            }
+            return;
+        }
         self.keyboard.key(code, pressed);
         self.keys.write(self.keyboard.clone());
     }

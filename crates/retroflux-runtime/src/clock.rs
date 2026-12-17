@@ -16,6 +16,11 @@ impl PlaybackClock {
         self.current
     }
 
+    /// Discard the previous timeline without changing the negotiated AV mode.
+    pub fn restart(&mut self) {
+        self.deadline = None;
+    }
+
     pub fn lateness(&self, now: Instant) -> Duration {
         now.saturating_duration_since(self.deadline.unwrap_or(now))
     }
