@@ -5,6 +5,15 @@ core.** The first deliverable is a command another developer can run from
 power-on to reproduce a named event. They shouldn't need your player, saves,
 network connection or knowledge of the game.
 
+## Recommended path
+
+Use the port's presets and **an approved decision player** for new gameplay.
+Generate one route on the pinned reference, watch it, then freeze it. Run
+the frozen inputs offline from then on. Follow an existing port's explicit
+player policy; otherwise reserve offline novelty for testing the tools.
+If approval or the endpoint is missing, report the blocker. Don't improvise
+a replacement recording.
+
 ## First session
 
 1. From the Retroflux checkout, [install the prerequisites](../README.md#quick-start)
@@ -17,18 +26,15 @@ network connection or knowledge of the game.
    **New recordings** means use the generator, not handwritten inputs.
 3. For a new system, [pin one configuration](#pin-the-experiment), then
    [copy the starter plan and record one route](suites.md#record-a-new-route).
-   Watch it. Freeze a useful route and compare the reference to itself.
-   Expand to each materially different mode before implementation.
-4. Give the implementer the [handoff](#handoff-template), a fast selection and
-   the full lock. Keep the cases identical between fast and full runs.
-
-| Task | Use |
-| --- | --- |
-| Record new acceptance cases | Port's `suite:generate` task if available, otherwise [Lab `suite generate`](suites.md#record-a-new-route) |
-| Explore one goal or extend a verified prefix | [Lab `playtest`](playtest.md#continue-from-a-verified-movie) |
-| Capture a human reproducing a bug | [Player `run --record-input`](movies.md); not required for automated suites |
-| Adopt existing `.rfm` files | Skip generation; [inspect, watch and freeze](suites.md#review-then-freeze) |
-| Recheck a port | [Lab `suite run`](suites.md#run-on-a-port) on the approved lock, never regenerate |
+   **Stop for review after one replay.** Name the event and its step. If the
+   goal was gameplay and the route stayed in menus, revise the preset and
+   try again in a fresh directory. Don't generate a batch from that preset.
+4. Freeze the reviewed pilot and compare the reference to itself. Expand to
+   each in-scope mode. Hand off a versioned lock with a fast subset for
+   iteration and a full run for acceptance, not two sets of expectations.
+5. Before implementing devices, have a second developer reproduce the case
+   from the [handoff](#handoff-template) without a player. Then build
+   [one end-to-end test](#build-one-end-to-end-test).
 
 ### Brief for a new port agent
 
@@ -37,13 +43,24 @@ Copy this into the new port's first task. Replace the bracketed fields.
 > Prepare [system/mode] against [trusted reference revision] in [port repo].
 > Start with Retroflux's `docs/port-verification.md` and `docs/suites.md`.
 > Before implementing devices, propose scope and exclusions, verify the
-> reference and generate one route using [approved player] on [goal].
+> reference and generate one route for [goal] with the approved decision
+> player unless the port specifies another policy.
 > Use existing port tasks or Lab, not manual input. Stop and report missing
 > prerequisites. Show what the replay actually reached before expanding the
 > suite. Keep assets private. Provide repeatable generate, inspect, freeze,
 > fast, full and single-case commands, the lock digest and the handoff below.
 > Demonstrate a passing self-comparison and detection of a known mismatch
 > (Pulse is fine). Don't change another port's fixtures or the shared SDK.
+
+### When to use other tools
+
+| Task | Use |
+| --- | --- |
+| Record new acceptance cases | Port's `suite:generate` task if available, otherwise [Lab `suite generate`](suites.md#record-a-new-route) |
+| Explore one goal or extend a verified prefix | [Lab `playtest`](playtest.md#continue-from-a-verified-movie) |
+| Capture a human reproducing a bug | [Player `run --record-input`](movies.md); not required for automated suites |
+| Adopt existing `.rfm` files | Skip generation; [inspect, watch and freeze](suites.md#review-then-freeze) |
+| Recheck a port | [Lab `suite run`](suites.md#run-on-a-port) on the approved lock, never regenerate |
 
 ## Pin the experiment
 

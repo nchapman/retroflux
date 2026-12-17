@@ -12,9 +12,9 @@ not a win in the game or proof of [hardware correctness](port-verification.md).
 
 **Asked to make new recordings?** Check the port's suite tasks first
 ([GB and Color example](gambatte.md#record-new-gameplay)). Otherwise
-[start a pilot](#record-a-new-route) below. Use [playtest](playtest.md)
-for a single experiment or to extend a movie. Use [manual capture](movies.md)
-only for a human playthrough, not as a substitute for a requested player.
+[record one pilot with the approved decision player](#record-a-new-route).
+Watch it and confirm the event before generating a batch. The offline Pulse
+example below tests the tools, not the player's ability to reach a goal.
 Already have a lock? [Run it](#run-on-a-port); don't generate replacements.
 
 ## Try the whole loop without a ROM
@@ -70,15 +70,11 @@ Choose controls, goal and reference options for the machine. The example
 allows 64 decisions × 15 steps = 960 steps, including boot. Include a release
 (`idle`) so the player can press Start twice. Start with one case.
 
-Choose **one** generator. Without a specified player, try offline novelty:
-
-```sh
-"$lab" suite generate "$d/plan.json" --reference "$ORACLE" --case first-play
-```
-
-For a requested model run, first confirm permission to send the goal, recent
-actions and screen previews to the [trusted endpoint](playtest.md#ask-a-local-decision-model).
-With `DECISION_URL` set, run this **instead**:
+**Recommended for gameplay:** pass `--player model` explicitly. The CLI
+defaults to offline novelty, which rewards visual change, not progress.
+First confirm permission to send the goal, recent actions and screen previews
+to the [trusted endpoint](playtest.md#ask-a-local-decision-model). Set
+`DECISION_URL` privately, then run:
 
 ```sh
 "$lab" suite generate "$d/plan.json" --reference "$ORACLE" --case first-play \
@@ -145,6 +141,14 @@ For example, after reviewing a movie you already have:
 - `fast` defaults to false. `tags` describe observed coverage. List the tags
   you require across the whole suite in `required_tags`. These are **reviewer
   labels**, not measurements of branches, hardware features or player success.
+
+### Other recording tasks
+
+- **Offline smoke test:** use [Pulse](#try-the-whole-loop-without-a-rom).
+  For a port that explicitly uses offline novelty, replace the model and
+  endpoint arguments with `--player novelty`.
+- **Explore or extend a single movie:** use [playtest](playtest.md).
+- **Capture a human bug report:** use [manual recording](movies.md).
 
 ### Generation fields
 

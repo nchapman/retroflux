@@ -7,7 +7,7 @@ needs a model, a network connection or a save state. Use [gameplay suites](suite
 to batch these runs or promote existing recordings to offline acceptance tests.
 
 For new port recordings, start with [the suite generator](suites.md#record-a-new-route).
-It runs this player from a plan and keeps the reference settings together.
+Use the approved decision player for gameplay and offline Pulse for a smoke test.
 Use the commands below to experiment with one case.
 
 ## Try Pulse offline
