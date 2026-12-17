@@ -497,3 +497,91 @@ fn inspect_rejects_invalid_queries_and_incompatible_traces() {
     assert!(inspect(&instructions, &["--address", "0"], 2).contains("bus trace"));
     assert!(inspect(&bytes[0..bytes.len() - 1], &["--address", "0"], 2).contains("length"));
 }
+
+#[test]
+fn filtered_fetches_skip_unrelated_reads_but_keep_original_positions() {
+    let mut rows = events().to_vec();
+    let candidate = bus_trace(Model::Dmg, &rows);
+    rows.remove(1);
+    let reference = bus_trace(Model::Dmg, &rows);
+    let args = ["--kind", "fetch", "--history", "1"];
+    let text = diff(&reference, &candidate, &args, 0);
+    assert!(text.contains("Matched 6 filtered bus events"), "{text}");
+    assert!(text.contains("reference 12, candidate 13"));
+    assert!(diff(&reference, &candidate, &[], 2).contains("different bus event budgets"));
+    rows[5].data = 0x42;
+    rows[6].data = 0x43;
+    let text = diff(&bus_trace(Model::Dmg, &rows), &candidate, &args, 1);
+    assert!(text.contains("filtered bus event #3"), "{text}");
+    assert!(text.contains("#3 t=12 Fetch"));
+    assert!(!text.contains("t=0 Fetch"));
+    assert!(text.contains("reference: #6 t=24 Fetch address=0105 data=42"));
+    assert!(text.contains("candidate: #7 t=24 Fetch address=0105 data=CB"));
+    assert!(text.contains("data: 0x42 vs 0xCB"));
+    assert!(!text.contains("data=43"));
+}
+
+#[test]
+fn filtered_read_checks_time_and_data_and_intersects_both_filters() {
+    let mut rows = events();
+    let reference = bus_trace(Model::Dmg, &rows);
+    rows[1].data = 1;
+    rows[5].data = 1;
+    rows[8].ticks = 33;
+    let candidate = bus_trace(Model::Dmg, &rows);
+    assert!(diff(&reference, &candidate, &[], 1).contains("at bus event #2"));
+    assert!(diff(&reference, &candidate, &["--address", "49152"], 1).contains("reference: #6"));
+    let args = ["--address", "0xc000", "--kind", "read", "--ignore-timing"];
+    assert!(diff(&reference, &candidate, &args[..4], 1).contains("T-cycles: 32 vs 33"));
+    assert!(diff(&reference, &candidate, &args, 0).contains("Matched 1 filtered bus event"));
+    rows[8].data = 2;
+    assert!(
+        diff(&reference, &bus_trace(Model::Dmg, &rows), &args, 1).contains("data: 0x0F vs 0x02")
+    );
+}
+
+#[test]
+fn filtered_diff_distinguishes_extra_events_on_either_side_from_no_evidence() {
+    let full = bus_trace(Model::Dmg, &events());
+    let args = ["--kind", "write"];
+    for end in [5, 9] {
+        let prefix = bus_trace(Model::Dmg, &events()[..end]);
+        for (a, b, side) in [(&full, &prefix, "reference"), (&prefix, &full, "candidate")] {
+            let text = diff(a, b, &args, 1);
+            assert!(text.contains(&format!("{side}: #{} ", end + 1)), "{text}");
+            assert!(text.contains("no more selected events"));
+        }
+    }
+    let mut rows = events();
+    rows[9].kind = Kind::Read;
+    let text = diff(&full, &bus_trace(Model::Dmg, &rows), &args, 1);
+    assert!(text.contains("reference: #10 t=36 Write"));
+    assert!(text.contains("candidate: no more selected events"));
+    assert!(diff(&full, &full, &["--address", "0xff41"], 2).contains("no selected bus events"));
+}
+
+#[test]
+fn filtered_diff_rejects_invalid_filters_incompatible_traces_and_corrupt_tails() {
+    let bytes = bus_trace(Model::Dmg, &events());
+    for args in [
+        ["--kind", "dma"],
+        ["--address", "0x10000"],
+        ["--address", "xyz"],
+    ] {
+        assert!(diff(&bytes, &bytes, &args, 2).contains(args[0]));
+    }
+    let args = ["--kind", "write"];
+    let instructions = trace(Model::Dmg, &rom(), &expected(Model::Dmg));
+    assert!(diff(&instructions, &instructions, &args, 2).contains("bus trace"));
+    assert!(diff(&bytes, &instructions, &args, 2).contains("instruction and bus traces"));
+    let other_model = bus_trace(Model::Cgb, &events());
+    assert!(diff(&bytes, &other_model, &args, 2).contains("different hardware models"));
+    let mut other_rom = bytes.clone();
+    other_rom[13] ^= 1;
+    assert!(diff(&bytes, &other_rom, &args, 2).contains("different ROMs"));
+    let mut bad = bytes.clone();
+    *bad.last_mut().unwrap() = 1;
+    assert!(diff(&bytes, &bad, &args, 2).contains("candidate #13"));
+    let prefix = bus_trace(Model::Dmg, &events()[..5]);
+    assert!(diff(&bad, &prefix, &args, 2).contains("reference #13"));
+}

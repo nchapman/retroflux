@@ -105,12 +105,17 @@ fn compares_step_alignment_even_when_cpu_timing_is_ignored() {
         text.contains("Movie frame: reference 2, candidate 3"),
         "{text}"
     );
+    let args = ["--kind", "read", "--ignore-timing"];
+    let text = diff(&reference, &make(1, 3, 1), &args, 1);
+    assert!(text.contains("reference: #2 frame=2 t=4 Read"));
+    assert!(text.contains("candidate: #2 frame=3 t=4 Read"));
     for different in [
         make(1, 2, 2),
         make(2, 2, 1),
         super::bus_trace(Model::Dmg, &events()[..2]),
     ] {
         assert!(diff(&reference, &different, &[], 2).contains("different input recordings"));
+        assert!(diff(&reference, &different, &args, 2).contains("different input recordings"));
     }
     for step in [0u32, 4] {
         let mut invalid = reference.clone();

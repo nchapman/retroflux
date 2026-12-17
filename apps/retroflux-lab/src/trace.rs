@@ -1,5 +1,6 @@
 //! CPU trace capture, offline inspection and lockstep comparison.
 
+mod filtered;
 mod inspect;
 
 use std::collections::VecDeque;
@@ -70,6 +71,8 @@ pub(super) fn commands(cli: Command) -> Command {
             .about("Locate the first divergent SM83 record in two .rft traces")
             .arg(path("reference"))
             .arg(path("candidate"))
+            .arg(filtered::kind_arg())
+            .arg(filtered::address_arg())
             .arg(
                 Arg::new("history")
                     .long("history")
@@ -240,15 +243,19 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
     if header.model != candidate.header().model {
         return Err("different hardware models".into());
     }
-    if header.count != candidate.header().count {
+    let filter = filtered::Filter::from_args(args);
+    if !filter.active() && header.count != candidate.header().count {
         return Err(format!("different {unit} budgets").into());
     }
     let history = *args.get_one::<u32>("history").unwrap() as usize;
-    let mut previous = VecDeque::with_capacity(history);
     let timing = !args.get_flag("ignore-timing");
     if !timing {
         println!("Ignoring T-cycle differences; history shows reference times");
     }
+    if filter.active() {
+        return filtered::compare(reference, candidate, filter, history, timing);
+    }
+    let mut previous = VecDeque::with_capacity(history);
     for index in 1..=header.count {
         let left = reference
             .read()

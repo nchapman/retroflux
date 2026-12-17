@@ -197,7 +197,8 @@ target/debug/retroflux-lab diff-trace --reference target/reference-bus.rft \
 ```
 
 `diff-trace` detects the format from the file magic and rejects mixed formats.
-The ROM hash, model and record count must match. `--history` keeps 0–256
+The ROM hash and model must match. By default, record counts must also
+match and every record is compared in order. `--history` keeps 0–256
 preceding matching records. A difference **before #4** often originates in
 instruction #3 or an intervening event. For example, a faulty `SWAP A` might
 leave `A=10` and `F=20` instead of `A=01` and `F=00`. The report lists the
@@ -220,6 +221,37 @@ HALT checks. The pinned implementation skips some reads, such as operands
 of untaken conditional branches and STOP padding. Its placement of internal
 cycles around PUSH and RST may differ from another implementation. Match the
 observable behavior of the pinned build, not a hypothetical hardware trace.
+
+### Compare selected bus events
+
+If an extra operand read hides a later opcode difference, compare only fetches.
+To check STAT polling, compare reads of CPU address `0xff41`:
+
+```sh
+target/debug/retroflux-lab diff-trace --reference target/reference-bus.rft \
+  --candidate candidate-bus.rft --kind fetch
+
+target/debug/retroflux-lab diff-trace --reference target/reference-bus.rft \
+  --candidate candidate-bus.rft --kind read --address 0xff41
+```
+
+Either filter enables **filtered comparison** and requires two bus traces.
+`--kind` accepts `fetch`, `read` or `write`; `--address` accepts a 16-bit
+CPU address in decimal or `0x`-prefixed hex. With both, an event must match
+both. The first selected event on each side is compared with the first on
+the other side, then the second with the second, without resynchronizing.
+Movie identity, starting step and selected events' steps still have to match.
+`--ignore-timing` skips only the comparison of original T-cycle timestamps.
+
+The report numbers differences within the selection. Each side's `#` is its
+original one-based bus event index; history shows preceding selected reference
+events. Both files are validated through the end, including skipped events.
+Raw budgets may differ because one machine can emit more unrelated accesses.
+Check the reported budgets: even equal budgets can end at different points
+in execution. An extra selected event on either side is a difference (exit 1),
+which can reflect the capture boundary. If neither trace has a selected event,
+there is no evidence to compare (exit 2). Exit 0 means only that the nonempty
+selected streams agree, **not** that the whole traces match.
 
 ## Adapter and file contract
 
