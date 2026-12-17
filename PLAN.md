@@ -18,8 +18,8 @@ the machine. Each port owns its presets, approved inputs and results.
 ### 1. Verify the first handheld port
 
 Use the [Gambatte handoff](docs/gambatte.md) and the sibling port's `PLAN.md`
-for machine-specific coverage. Keep four results separate: native/export agreement,
-parity with pinned Gambatte, hardware accuracy and sustained performance.
+for machine-specific coverage. Measure emulator correctness against pinned
+Gambatte alone. Report native/export integration and performance separately.
 
 1. **Pin the target.** Record the upstream revision and binary, model, options,
    content hashes, inputs and observations [before comparing builds](docs/diff.md#establish-port-parity).
@@ -33,9 +33,8 @@ parity with pinned Gambatte, hardware accuracy and sustained performance.
    premature stop must never pass.
 3. **Explain differences.** Find the first divergent frame, then narrow it with
    [instruction or bus traces](docs/traces.md) where useful. Preserve the last
-   matching revision per workload, or record a parity gap. Don't undo a verified
-   hardware fix to manufacture a baseline. Record independent hardware test
-   verdicts for both builds.
+   matching revision per workload, or record a parity gap. Reduce failures to
+   focused tests with expected values from the same Gambatte build.
 
 **Exit criteria:** meet the [port acceptance criteria](docs/port-verification.md#definition-of-done)
 for the agreed scope. Require exact matches through the expected endpoints,

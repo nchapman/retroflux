@@ -211,17 +211,15 @@ Both streams must still have valid increasing timestamps. Exit codes: 0 match, 1
 
 Instruction snapshots are pre-execution observations: request one more fetch
 to see the last instruction's register effects. Bus events show memory accesses
-but not register state. Neither captures IME, video or audio or proves which
-implementation is correct. Use hardware-based tests such as Mooneye for
-that judgment.
+but not register state. Neither captures IME, video or audio. Use traces to
+explain a mismatch, then verify the fix on the original frozen route.
 
 The reference reports **Gambatte's accesses**, not a reconstructed hardware
 bus. That includes the interrupt-entry stack pushes but excludes internal
 HALT checks. The pinned implementation skips some reads, such as operands
 of untaken conditional branches and STOP padding. Its placement of internal
-cycles around PUSH and RST may differ from another implementation. For the
-initial port, match Gambatte's behavior. Use independent hardware evidence
-to justify any later correction.
+cycles around PUSH and RST may differ from another implementation. Match the
+observable behavior of the pinned build, not a hypothetical hardware trace.
 
 ## Adapter and file contract
 

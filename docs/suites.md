@@ -7,8 +7,8 @@ prompt, a network connection or a save state.
 
 A **plan** is editable: what to play, which movies to keep and what you saw.
 A **lock** is a reviewed snapshot of that plan and its reference observations.
-Run the lock, not the latest plan. Passing means parity on those observations,
-not a win in the game or proof of [hardware correctness](port-verification.md).
+Run the lock, not the latest plan. [Port acceptance](port-verification.md#definition-of-done)
+requires matching the pinned emulator on the full set of agreed observations.
 
 **Asked to make new recordings?** Check the port's suite tasks first
 ([GB and Color example](gambatte.md#record-new-gameplay)). Otherwise
@@ -237,8 +237,8 @@ lab=target/debug/retroflux-lab
 Both cores receive the same inputs from power-on. The reference must match
 the lock through the first difference. A case stops at the first mismatch,
 but the batch continues. Follow a discrepancy with [a trace](traces.md#trace-a-gameplay-recording)
-when the adapter matches the configuration. Document intentional differences
-separately; don't drop channels to get a green report.
+when the adapter matches the configuration. Known differences still count;
+don't drop channels to get a green report.
 
 | Exit | Meaning |
 | --- | --- |

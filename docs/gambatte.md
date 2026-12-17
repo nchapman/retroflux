@@ -15,27 +15,18 @@ binaries or raw captures.
 
 ## What to match
 
-Keep four questions separate:
+**Match pinned Gambatte.** Use its [selected build, model and options](design.md#match-the-oracle-first)
+to set expected behavior for each route. Record the first differing step and
+channel even for known differences. External hardware suites are out of scope.
+
+Keep two other checks separate:
 
 - **Does the export preserve native behavior?** In `retroflux-gb`,
   `tests/headless.rs` exercises the SDK and persistence. `libretro/tests/parity.rs`
   compares native and exported frames, audio and state, including cross-restore.
   Both paths can share an emulation bug.
-- **Does the port match Gambatte?** [Pin the upstream build, model and selected
-  options](design.md#match-the-oracle-first) and establish exact behavioral
-  parity before introducing changes. The port needn't implement the whole
-  option menu. Record what matched and where coverage or differences remain.
-- **Does it match hardware?** Compare both machines against independent tests
-  such as Mooneye and Blargg. Passing every case Gambatte passes is a useful
-  regression check, not proof of identical execution or audio samples.
 - **Can it sustain playback?** [Benchmark the frozen routes](suites.md#benchmark-a-frozen-route)
   separately from correctness. Report output differences alongside timing.
-
-The GB plan already reports additional Mooneye passes and a HuC3 handshake
-absent from Gambatte. Track these differences explicitly with their evidence
-and tests. Identify the last matching revision for each affected workload if
-one exists. Otherwise record the parity gap rather than claiming a baseline
-or reverting a hardware-backed fix just to make the comparison pass.
 
 ## Gambatte memory layout
 
@@ -99,9 +90,9 @@ matching one mode doesn't establish parity in another.
 
 ## Compare a run
 
-In `retroflux-gb`, `mise run check` is ROM-free. See its plan for the opt-in
-`mise run verify` prerequisites, including the local game sample. In this
-repository, `mise run compatibility` checks **external binaries**, not the port.
+In `retroflux-gb`, `mise run check` is ROM-free. Use the frozen gameplay
+suites below for oracle parity. In this repository, `mise run compatibility`
+checks **external binaries**, not the port.
 The [generated MBC3 probe](compatibility.md#phase-8-gambatte-cartridge-probe)
 provides a repeatable starting point for input, battery and clock checks.
 

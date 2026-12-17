@@ -110,8 +110,8 @@ saves and [core options](docs/cli.md#core-options), or run `"$rf" run --help`.
 
 Our [design principles](docs/design.md) favor one well-tested implementation
 for each job in our own emulators. Third-party cores keep their own options.
-For a new port, [match a pinned upstream configuration](docs/diff.md#establish-port-parity)
-before making deliberate changes.
+For emulator ports, [one pinned upstream configuration](docs/diff.md#establish-port-parity)
+is the sole correctness reference.
 
 - [Architecture](docs/architecture.md) · [Core SDK](CORE_SDK.md) · [Roadmap](PLAN.md)
 - [Compatibility research policy](docs/clean-room.md) · [Compatibility checks](docs/compatibility.md)

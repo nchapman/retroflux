@@ -7,6 +7,11 @@ network connection or knowledge of the game.
 
 ## Recommended path
 
+**One correctness target: reproduce the pinned upstream emulator.** Match
+its observable behavior, including quirks, for the agreed configuration and
+inputs. Defer external hardware and conformance suites. A pass means oracle
+parity on the tested routes, not a claim about physical hardware.
+
 Use the port's presets and **an approved decision player** for new gameplay.
 Generate one route on the pinned reference, watch it, then freeze it. Run
 the frozen inputs offline from then on. Follow an existing port's explicit
@@ -42,6 +47,8 @@ Copy this into the new port's first task. Replace the bracketed fields.
 
 > Prepare [system/mode] against [trusted reference revision] in [port repo].
 > Start with Retroflux's `docs/port-verification.md` and `docs/suites.md`.
+> Use only the pinned emulator to set expected behavior. Don't add external
+> correctness suites or chase conflicting verdicts.
 > Before implementing devices, propose scope and exclusions, verify the
 > reference and generate one route for [goal] with the approved decision
 > player unless the port specifies another policy.
@@ -97,10 +104,9 @@ Novelty can reward opening and closing the same menu. Watch the replay.
 clocks, settings or initialization before judging a candidate. `freeze`
 checks the reviewed observations with two more replays. Neither verifies
 that a label is true. Have another developer challenge missing coverage.
-Supplement gameplay with small test programs, independent conformance tests
-and persistence checks. Record the completion signal, failures and timeouts
-on **both** machines. Don't weaken channels or replace expected results with
-candidate output when a test fails.
+For gaps, run a small focused program on the same oracle and capture the
+missing observation. If the reference is unstable or the channel is unavailable,
+report it as blocked. Don't weaken checks or derive expectations from the port.
 
 ## Build one end-to-end test
 
@@ -182,24 +188,19 @@ a mismatch. Test pacing on representative target devices too.
 
 ## Definition of done
 
-Report four results separately, with counts, scope and blocked observations:
+Run the [full frozen suite](suites.md#run-on-a-port) after checking that each
+build reproduces its own output. Report matched, differing and blocked counts.
 
-| Question | Evidence |
-| --- | --- |
-| Does the wrapper preserve the machine? | Native vs export on identical inputs, memory views, output and cross-restore. Both paths can share a bug. |
-| Does it match upstream? | Self-replays, then exact full-suite comparison from load through expected endpoints, on all agreed channels. A fast subset isn't acceptance. |
-| Does it match hardware? | Independent verdicts for both builds. A shared failure is still a failure. Unknown isn't a pass. |
-| Can it sustain playback? | Same-input release trials, weighted costs, worst windows and target-device pacing. Timing doesn't certify output. |
+- **Pass:** every case matches the pinned oracle on every agreed channel from
+  load through the expected endpoint. Record the revision and lock digest.
+- **Fail:** any observed difference, even a known or intentional one. Record
+  the last match, first differing step and values, and one-case replay command.
+- **Blocked:** missing inputs, unstable reference, unavailable observations
+  or incomplete coverage. Report any observed differences too.
 
-Require passing project checks and independent review of the agreed capability
-inventory, lifecycle tests and exclusions. Report **fail** for an unmet
-requirement and **blocked** for missing evidence, unavailable observations or
-unstable references. Record the smallest reproduction and next test.
-
-Preserve the matching revision before intentional changes. For an existing
-hardware improvement, keep the evidence, regression test and affected channels.
-If there was never a match, say so. **Don't reintroduce a known upstream bug
-to turn the report green.** Keep reporting the strict difference.
+A fast subset is for iteration only. Keep project checks, native/export parity
+and lifecycle tests as integration checks. Report sustained performance
+separately. Neither integration nor speed establishes emulator correctness.
 
 ## Handoff template
 
@@ -213,9 +214,10 @@ Start: model / firmware / options / storage / clocks / input mapping
 Step: time unit / owner / stop event / overshoot / repeats / audio phase
 Suite: version / lock digest / content and input hashes / reached events and steps
 Commands: prerequisites / generate / inspect / freeze / fast / full / one case
-Results: self-replay / native-export / upstream channels / hardware verdicts
+Oracle: self-replay / channels / full-suite matched, differing and blocked counts
+Integration: project checks / native-export parity / cross-restore
 Gap: last match / first differing step, tick and value / blocked observations
 Lifecycle: reset / restore / battery transfer / disk / rejected states
 Performance: host / build / trials / weighting / slow window / output parity
-Next test: smallest reproducer / expected result / source of expectation
+Next test: smallest reproducer / pinned oracle observation
 ```

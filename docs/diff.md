@@ -25,7 +25,7 @@ tests a different question: how two frontends host the same core.
    a failure, but dropping a failing channel doesn't establish parity.
 3. Record the matching port revision, scenarios, observations checked and
    any gaps in coverage. A match is evidence only for what was exercised.
-   Keep that baseline reproducible before changing behavior intentionally.
+   Keep that baseline reproducible across fixes and optimizations.
 
 ## Try a known divergence
 
@@ -129,16 +129,14 @@ For reproducible investigations, first compare each build against itself.
 Record the builds, settings, input script and content identity. The runner
 controls input and stepping, not host clock reads, uninitialized power-on
 values or core-specific scheduling. The first observable difference need not
-be the causal instruction, and agreement does not prove accuracy. Check
-hardware-based test outcomes separately. For Game Boy ports, [instruction
+be the causal instruction. For Game Boy ports, [instruction
 and bus traces](traces.md) can narrow a difference to a CPU fetch or memory
 access using instrumented builds; ordinary libretro cores do not provide
 those records.
 
-After parity, [document deliberate changes](design.md#decide-what-fidelity-is-worth).
-For example, if a new filter changes samples, retain exact audio regression
-checks against the approved new output and keep comparing video, timing and
-unaffected memory against upstream.
+Keep the [pinned oracle](design.md#match-the-oracle-first) as the source of
+expected values. If a new filter changes samples, that is an audio mismatch,
+not a reason to replace the reference output.
 
 ## Expose RAM from an SDK port
 

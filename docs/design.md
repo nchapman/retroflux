@@ -36,10 +36,9 @@ Keep useful reference implementations in tests and diagnostics.
 
 ## Match the oracle first
 
-When porting an emulator, **make an exact behavioral port first. Only then
-choose where to diverge.** The oracle is a pinned upstream build **in a
-specific configuration**. Choose and record that configuration up front.
-It needn't be the upstream default.
+For emulator ports, **the pinned upstream emulator is the sole correctness
+reference**. Choose and record one specific configuration up front. It needn't
+be the upstream default.
 
 For example, if upstream offers three audio filters, we can select one and
 port only that filter. Match its output sample for sample, quirks included.
@@ -52,14 +51,9 @@ first sample, long before a timing bug affects gameplay. Establish a
 reproducible, matching baseline before making even seemingly harmless changes
 to behavior.
 
-Matching upstream and matching hardware are two different claims. Run public
-hardware test suites against both implementations where available. A shared
-failure can point to a way to improve on upstream **after parity**. Where
-independent evidence is scarce, the oracle may be our only correctness
-reference. Preserve its behavior rather than guessing at a fix.
-
-For an existing port, keep demonstrated hardware improvements and document
-the strict mismatch instead of reintroducing an upstream bug. See the
+If an external test disagrees, use the oracle's observed result for the port.
+Defer hardware accuracy work to a separate future effort. Don't alternate
+between expectations or introduce a compatibility toggle. See the
 [port workflow and handoff template](port-verification.md).
 
 ## Decide what fidelity is worth
@@ -75,10 +69,8 @@ listen for artifacts and measure the cost on a budget handheld. If a more
 expensive filter makes no audible improvement in representative tests but
 causes audio dropouts, ship the cheaper filter, not a quality selector.
 
-For a port, make these trade-offs from the matching baseline. Introduce
-one deliberate difference at a time, record its impact and supporting
-evidence, and test the new behavior. Keep checking unaffected behavior
-against the oracle.
+For ports, make these choices when selecting the reference configuration.
+Once pinned, optimize without changing the agreed output.
 
 ## Measure on the machines people use
 
