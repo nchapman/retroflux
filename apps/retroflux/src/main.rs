@@ -1,12 +1,9 @@
 mod controls;
-#[cfg(unix)]
-mod diff;
 mod movie;
 mod options;
 mod persistence;
 mod profiles;
 mod sound;
-mod trace;
 mod windowed;
 
 use std::error::Error;
@@ -28,7 +25,7 @@ fn cli() -> Command {
         .value_name("PATH")
         .value_parser(value_parser!(PathBuf))
         .help("Trusted libretro library (executes native code in this process)");
-    let cli = Command::new("retroflux")
+    Command::new("retroflux")
         .version(env!("CARGO_PKG_VERSION"))
         .about("An independent libretro frontend")
         .subcommand(
@@ -117,10 +114,7 @@ fn cli() -> Command {
         .mut_subcommand("run", sound::arguments)
         .mut_subcommand("run", controls::arguments)
         .mut_subcommand("run", movie::arguments)
-        .mut_subcommand("run", profiles::arguments);
-    #[cfg(unix)]
-    let cli = diff::commands(cli);
-    trace::commands(cli)
+        .mut_subcommand("run", profiles::arguments)
 }
 
 fn main() -> ExitCode {
@@ -135,27 +129,6 @@ fn main() -> ExitCode {
             }
         };
     };
-    #[cfg(unix)]
-    if command == "bench-worker" {
-        return match diff::suite::bench_worker::run(args) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("benchmark worker: {error}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    #[cfg(unix)]
-    if command == "suite" {
-        return diff::suite::run(args);
-    }
-    #[cfg(unix)]
-    if command == "diff" {
-        return diff::run(args);
-    }
-    if matches!(command, "trace" | "diff-trace" | "inspect-trace") {
-        return trace::run(command, args);
-    }
     if command == "audio-devices" {
         return match retroflux_audio::output_devices() {
             Ok(devices) => {
@@ -174,10 +147,6 @@ fn main() -> ExitCode {
     let result = match command {
         "info" => open(path).and_then(inspect).map_err(Into::into),
         "run" => profiles::run(path, args),
-        #[cfg(unix)]
-        "diff-worker" => diff::worker(path, args),
-        #[cfg(unix)]
-        "playtest" => diff::play(args),
         _ => unreachable!("unknown subcommand rejected by clap"),
     };
     if let Err(error) = result {

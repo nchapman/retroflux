@@ -12,7 +12,7 @@ use clap::ArgMatches;
 use retroflux_core::{SaveRam, SaveState, Session, Step};
 use retroflux_libretro::{CoreError, Directories, LibretroSession};
 
-use super::super::{finish, open, options};
+use super::super::{finish, open};
 use super::{
     AppResult, Channel, Frame,
     capture::{Capture, Snapshot},
@@ -296,11 +296,18 @@ pub(crate) fn worker(path: &Path, args: &ArgMatches) -> AppResult<()> {
     };
     let content = args.get_one::<PathBuf>("content").map(PathBuf::as_path);
     let channels = args.get_one::<Vec<Channel>>("compare").unwrap();
-    let requested = options::overrides(args)?;
+    let requested = retroflux_libretro::parse_option_overrides(
+        args.get_many::<String>("set-option")
+            .into_iter()
+            .flatten()
+            .map(String::as_str),
+    )?;
     let mut capture = Capture::new(args.get_flag("movie"));
     let mut session =
         open(path)?.start_with_options(&mut capture.host(), content, dirs, requested.clone())?;
-    let result = options::validate(&session, requested)
+    let result = session
+        .validate_options(&requested)
+        .map_err(Into::into)
         .and_then(|()| serve(&mut socket, &mut session, &mut capture, channels));
     finish(result, session.close(&mut capture.host()))?;
     socket.write_all(&[CLOSE])?;

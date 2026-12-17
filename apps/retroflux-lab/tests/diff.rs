@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+#[path = "../../../tests/support/movie.rs"]
+mod movie;
+#[path = "../../../tests/support/mod.rs"]
 mod support;
 
 use std::fs;
@@ -18,7 +21,7 @@ fn diagnostic() -> &'static Path {
 }
 
 fn diff(reference: &Path, candidate: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"));
     cmd.args(["diff", "--reference"])
         .arg(reference)
         .arg("--candidate")
@@ -36,6 +39,49 @@ fn check(cmd: &mut Command, code: i32) -> String {
         output.stdout
     })
     .unwrap()
+}
+
+#[test]
+fn diff_replays_the_same_step_even_when_only_the_candidate_polls_twice() {
+    let dir = support::TestDir::new("movie-diff");
+    fs::write(dir.0.join("test.rfm"), movie::fixture()).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"));
+    cmd.current_dir(&dir.0)
+        .env("RETROFLUX_SCENARIO", "diff")
+        .args(["diff", "--reference"])
+        .arg(diagnostic())
+        .arg("--candidate")
+        .arg(diagnostic())
+        .args(["--replay-input", "test.rfm"]);
+    assert!(check(&mut cmd, 0).contains("Matched 3 frames"));
+    let out = cmd
+        .args(["--candidate-option", "diagnostic_mode=second"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("First difference at frame 2"), "{text}");
+    assert!(text.contains("joypad 0x0100"), "{text}");
+    assert!(check(cmd.args(["--frames", "1"]), 0).contains("Matched 1 frames"));
+    assert!(check(cmd.args(["--press", "1:a"]), 2).contains("--press"));
+}
+
+#[test]
+fn diff_rejects_a_recording_for_different_content() {
+    let dir = support::TestDir::new("diff-content");
+    fs::write(dir.0.join("a.pulse"), [3]).unwrap();
+    fs::write(
+        dir.0.join("test.rfm"),
+        movie::recording(Some(&[4]), &[[0; 40]; 4]),
+    )
+    .unwrap();
+    let out = check(
+        diff(pulse(), pulse())
+            .current_dir(&dir.0)
+            .args(["--replay-input", "test.rfm", "a.pulse"]),
+        2,
+    );
+    assert!(out.contains("different content"), "{out}");
 }
 
 #[test]
@@ -430,13 +476,9 @@ fn first_per_channel_does_not_claim_a_match_on_early_shutdown() {
 fn first_per_channel_replays_through_the_movie_end_and_groups_simultaneous_differences() {
     let dir = support::TestDir::new("diff-movie");
     let movie = dir.0.join("inputs.rfm");
-    let mut data = b"RFXINPT\x01".to_vec();
-    data.extend(blake3::hash(&[]).as_bytes());
     let mut frames = [[0u8; 40]; 3];
     frames[1][..2].copy_from_slice(&0x101u16.to_le_bytes());
-    data.extend(frames.as_flattened());
-    data.extend(blake3::hash(&data).as_bytes());
-    fs::write(&movie, data).unwrap();
+    fs::write(&movie, movie::recording(None, &frames)).unwrap();
     let out = check(
         diff(diagnostic(), diagnostic())
             .env("RETROFLUX_SCENARIO", "diff-channels")

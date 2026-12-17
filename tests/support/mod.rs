@@ -27,7 +27,7 @@ impl Drop for TestDir {
     }
 }
 
-/// Build the actual cdylib even for a clean `cargo test -p retroflux`.
+/// Build the actual cdylib even when testing just one application.
 /// Use a separate target directory rather than guessing the outer Cargo profile.
 pub fn build_core(package: &str) -> PathBuf {
     build_cdylib(package, None)

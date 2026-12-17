@@ -59,6 +59,22 @@ impl Button {
         Self::R3,
     ];
 }
+
+impl std::str::FromStr for Button {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        const NAMES: [&str; Button::ALL.len()] = [
+            "b", "y", "select", "start", "up", "down", "left", "right", "a", "x", "l", "r", "l2",
+            "r2", "l3", "r3",
+        ];
+        Self::ALL
+            .into_iter()
+            .find(|&b| NAMES[b as usize].eq_ignore_ascii_case(name))
+            .ok_or_else(|| format!("unknown virtual button '{name}'"))
+    }
+}
+
 impl Button {
     pub const fn control(self) -> Control {
         Control {

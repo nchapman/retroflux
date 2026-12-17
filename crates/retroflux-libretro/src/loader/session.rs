@@ -251,6 +251,24 @@ impl LibretroSession {
         Ok(())
     }
 
+    /// Check explicit choices against the definitions registered for this content.
+    pub fn validate_options(&self, requested: &BTreeMap<String, String>) -> Result<(), String> {
+        for (key, value) in requested {
+            let option = self.options().iter().find(|o| o.key == *key);
+            if !option.is_some_and(|o| o.values.contains(value)) {
+                let reason = match option {
+                    None => format!("unknown core option {key:?}"),
+                    Some(o) => format!(
+                        "invalid value {value:?} for {key:?}; expected one of {:?}",
+                        o.values
+                    ),
+                };
+                return Err(reason);
+            }
+        }
+        Ok(())
+    }
+
     /// Current options in registration order, including hidden options.
     pub fn options(&self) -> &[CoreOption] {
         self.env.options.entries()

@@ -156,13 +156,13 @@ observations, and a command to reproduce just that case.
 For a [frozen suite](suites.md), repeat the original candidate options:
 
 ```sh
-target/debug/retroflux suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" --case "$ID"
+target/debug/retroflux-lab suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" --case "$ID"
 ```
 
 For a standalone movie with matching default settings:
 
 ```sh
-target/debug/retroflux diff --reference "$ORACLE" --candidate "$PORT" \
+target/debug/retroflux-lab diff --reference "$ORACLE" --candidate "$PORT" \
   --replay-input "$MOVIE" "$GAME"
 ```
 

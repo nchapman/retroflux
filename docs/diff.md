@@ -1,6 +1,6 @@
 # Find the first frame that differs
 
-`retroflux diff` runs two **trusted software libretro cores** in separate
+`retroflux-lab diff` runs two **trusted software libretro cores** in separate
 headless processes on Unix (tested on macOS ARM64). Use an exported Rust core
 on either side. A worker is not a sandbox. Each gets fresh temporary save and
 system directories, no frontend restore or persistence, default core options
@@ -33,7 +33,7 @@ After `mise run build` on macOS (use `.so` on Linux):
 
 ```sh
 pulse=target/debug/libretroflux_pulse_libretro.dylib
-target/debug/retroflux diff --reference "$pulse" --candidate "$pulse" \
+target/debug/retroflux-lab diff --reference "$pulse" --candidate "$pulse" \
   --frames 60 --press 2-4:b --candidate-option pulse_stride=2
 ```
 
@@ -50,7 +50,7 @@ settings. Choices are validated after load and never written to preferences.
 For a cartridge port, compare only the blocks whose layouts agree, e.g.:
 
 ```sh
-target/debug/retroflux diff --reference "$OLD" --candidate "$NEW" "$GAME" \
+target/debug/retroflux-lab diff --reference "$OLD" --candidate "$NEW" "$GAME" \
   --frames 600 --press 30-32:start --press 60-90:right --press 72:a \
   --compare system,save
 ```
@@ -76,7 +76,7 @@ By default, `diff` stops at the first divergent boundary and reports all
 channels that differ there. To see when other channels first diverge, use:
 
 ```sh
-target/debug/retroflux diff --reference "$OLD" --candidate "$NEW" "$GAME" \
+target/debug/retroflux-lab diff --reference "$OLD" --candidate "$NEW" "$GAME" \
   --replay-input route.rfm --compare video,audio,av,system --first-per-channel
 ```
 
@@ -159,7 +159,8 @@ Unload discards both snapshots. This adds no per-frame copy during ordinary
 play and changes neither battery/RTC persistence nor serialization: the port
 still saves and restores machine RAM as needed.
 
-`mise exec -- cargo test --locked -p retroflux --test diff` exercises controlled
-mismatches and failure handling. `mise run compatibility` additionally compares
-two pinned Gambatte instances on the generated MBC3 cartridge, excluding RTC
+Run `mise exec -- cargo test --locked -p retroflux-lab --test diff` for
+[controlled mismatches and failure handling](../apps/retroflux-lab/tests/diff.rs).
+The [Gambatte compatibility probe](compatibility.md#phase-8-gambatte-cartridge-probe)
+compared two pinned instances on the generated MBC3 cartridge, excluding RTC
 and cartridge save bytes derived from the clock.

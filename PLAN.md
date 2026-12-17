@@ -43,10 +43,14 @@ retroflux/
 │   ├── retroflux-audio/
 │   ├── retroflux-input/
 │   ├── retroflux-window/
+│   ├── retroflux-movie/
+│   ├── retroflux-trace/
 │   ├── retroflux-sdk/
 │   ├── retroflux-test-host/
 │   └── retroflux-libretro-export/
-├── apps/retroflux/
+├── apps/
+│   ├── retroflux/
+│   └── retroflux-lab/
 ├── cores/pulse/
 ├── tests/
 │   ├── test-core/
@@ -59,16 +63,21 @@ retroflux/
     └── compatibility.md
 ```
 
-Four layers: application composition, session runtime, independent core integration and platform services, and shared contracts. Arrows below mean **depends on**, not data flow.
+Four layers: application composition, session runtime, independent core integration and platform services, and shared contracts. Selected dependencies (arrows mean **depends on**, not data flow):
 
 ```text
-retroflux (application) ──► retroflux-runtime ──► retroflux-core
+retroflux (frontend)   ───► retroflux-runtime ──► retroflux-core
                        ├──► retroflux-libretro ─► retroflux-core
                        │                       └► retroflux-libretro-sys
                        ├──► retroflux-video ────► retroflux-core
                        ├──► retroflux-audio ────► retroflux-core
                        ├──► retroflux-input ────► retroflux-core
-                       └──► retroflux-window ───► retroflux-core
+                       ├──► retroflux-window ───► retroflux-core
+                       └──► retroflux-movie ────► retroflux-core
+
+retroflux-lab (tools)  ───► retroflux-libretro
+                       ├──► retroflux-movie
+                       └──► retroflux-trace ────► retroflux-movie
 ```
 
 | Crate | Owns |
@@ -81,9 +90,12 @@ retroflux (application) ──► retroflux-runtime ──► retroflux-core
 | `retroflux-audio` | Buffering, resampling, device output and timing feedback. |
 | `retroflux-input` | Physical device state, mappings and virtual controllers. |
 | `retroflux-window` | Native window lifetime, event loop, display management and normalized events. |
-| `retroflux` | CLI, configuration and composition of concrete adapters, runtime and event loop. |
+| `retroflux-movie` | Shared [input movie](docs/movies.md) format, controller `Frame`, recording and replay. |
+| `retroflux-trace` | [SM83 instruction and bus traces](docs/traces.md), including Game Boy movie input mapping. |
+| `retroflux` | Frontend: `run` (including movie recording and replay), `info` and `audio-devices`. |
+| `retroflux-lab` | Independent CLI for `diff`, `suite` (including benchmarking and profiling), `playtest`, `trace`, `diff-trace`, `inspect-trace` and their hidden workers. |
 
-The application supplies the runtime with a session implementing the shared contract and the selected host services. Window and renderer integration belongs at composition time. Do not let `retroflux-core` become a general utilities crate or a mirror of the C header.
+The frontend supplies the runtime with a session implementing the shared contract and the selected host services. Window and renderer integration belongs at composition time. Do not let `retroflux-core` become a general utilities crate or a mirror of the C header.
 
 ### Native Rust cores
 
@@ -276,8 +288,8 @@ mise run build
 mise run check
 mise run test
 mise run demo
-mise run bench
-mise run run
+mise run run -- --help
+mise run lab -- --help
 mise run test-core
 mise run pulse:check
 mise run gambatte:fetch  # opt-in, macOS ARM64
@@ -291,9 +303,11 @@ mise run bindings:check
 
 `check` covers formatting, Clippy with warnings denied, workspace compilation and tests. Regular checks must not depend on a graphical session, audio device, controller, external emulator, or ROM. Benchmark performance-sensitive paths as they arrive.
 
-Target CLI:
+`mise run build` builds both executables. Neither forwards commands to the other.
+With `target/debug` on `PATH`:
 
 ```sh
+retroflux-lab suite bench --help
 retroflux info --core target/compatibility/gambatte/gambatte_libretro.dylib
 retroflux run --core snes9x_libretro.dylib game.sfc
 retroflux run --core snes9x_libretro.dylib --headless --frames 600 game.sfc

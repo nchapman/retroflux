@@ -1,3 +1,4 @@
+#[path = "../../../tests/support/mod.rs"]
 mod support;
 
 use std::fs;
@@ -34,6 +35,27 @@ fn unknown_options_are_errors() {
     let output = run(&["--unknown"]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("--unknown"));
+}
+
+#[test]
+fn frontend_only_handles_playback_and_inspection() {
+    for command in ["run", "info", "audio-devices"] {
+        let output = run(&[command, "--help"]);
+        assert!(output.status.success(), "{command}: {output:?}");
+    }
+    for command in [
+        "diff",
+        "suite",
+        "playtest",
+        "trace",
+        "diff-trace",
+        "inspect-trace",
+        "diff-worker",
+        "bench-worker",
+    ] {
+        let output = run(&[command, "--help"]);
+        assert_eq!(output.status.code(), Some(2), "{command}: {output:?}");
+    }
 }
 
 #[test]

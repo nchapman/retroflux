@@ -19,6 +19,9 @@ run = [
 [tasks.run]
 run = "cargo run --locked -p retroflux --"
 
+[tasks.lab]
+run = "cargo run --locked -p retroflux-lab --"
+
 [tasks.demo]
 description = "Run Pulse through the native SDK and headless host"
 run = "cargo run --locked -p retroflux-pulse --example headless"
@@ -38,7 +41,7 @@ description = "Build and verify the local instruction and CPU bus adapter from p
 run = [
     "sh tools/gambatte-trace/build.sh",
     "sh tools/gambatte-trace/test.sh",
-    'RETROFLUX_TRACE_ADAPTER="$PWD/target/gambatte-trace" cargo test --locked -p retroflux --test trace -- --ignored --exact gambatte',
+    'RETROFLUX_TRACE_ADAPTER="$PWD/target/gambatte-trace" cargo test --locked -p retroflux-lab --test trace -- --ignored --exact gambatte',
 ]
 
 [tasks."gambatte:fetch"]

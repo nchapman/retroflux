@@ -1,7 +1,7 @@
 # Compare Game Boy instruction and CPU bus traces
 
-Use [`retroflux diff`](diff.md) for unmodified libretro cores. Use
-`retroflux diff-trace` to find the first **instruction snapshot** or **CPU bus
+Use [`retroflux-lab diff`](diff.md) for unmodified libretro cores. Use
+`retroflux-lab diff-trace` to find the first **instruction snapshot** or **CPU bus
 access** at which two instrumented machines disagree. Capture once, then
 compare offline. The comparison runs no core code and keeps only a bounded
 history in memory. There is no per-record IPC or tracing overhead in the SDK
@@ -17,10 +17,10 @@ checkout or clean worktree is required. From `retroflux`:
 mise run build
 mise run gambatte:trace
 
-target/debug/retroflux trace --adapter target/gambatte-trace \
+target/debug/retroflux-lab trace --adapter target/gambatte-trace \
   --model dmg --instructions 100000 --output target/reference.rft "$ROM"
 
-target/debug/retroflux trace --adapter target/gambatte-trace \
+target/debug/retroflux-lab trace --adapter target/gambatte-trace \
   --model dmg --bus-events 250000 --output target/reference-bus.rft "$ROM"
 ```
 
@@ -46,11 +46,11 @@ If [frame comparison](diff.md) finds a difference at step 603, replay the
 [same input movie](movies.md) and start tracing a few steps earlier:
 
 ```sh
-target/debug/retroflux trace --adapter target/gambatte-trace \
+target/debug/retroflux-lab trace --adapter target/gambatte-trace \
   --replay-input target/route.rfm --from-frame 600 --model dmg \
   --instructions 30000 --output target/route-reference.rft "$ROM"
 
-target/debug/retroflux diff-trace --reference target/route-reference.rft \
+target/debug/retroflux-lab diff-trace --reference target/route-reference.rft \
   --candidate target/route-candidate.rft --history 16
 ```
 
@@ -165,7 +165,7 @@ To check which movie step contains a write, query each bus trace separately.
 No core, ROM or input movie is needed:
 
 ```sh
-target/debug/retroflux inspect-trace target/route-bus.rft \
+target/debug/retroflux-lab inspect-trace target/route-bus.rft \
   --address 0xcffb --kind write --frames 1-2
 ```
 
@@ -189,10 +189,10 @@ accesses don't imply equivalent traces. Use `diff-trace` for strict comparison.
 ## Compare
 
 ```sh
-target/debug/retroflux diff-trace --reference target/reference.rft \
+target/debug/retroflux-lab diff-trace --reference target/reference.rft \
   --candidate candidate.rft --history 8
 
-target/debug/retroflux diff-trace --reference target/reference-bus.rft \
+target/debug/retroflux-lab diff-trace --reference target/reference-bus.rft \
   --candidate candidate-bus.rft --history 8
 ```
 

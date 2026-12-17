@@ -15,16 +15,9 @@ retroflux-audio.workspace = true
 retroflux-input.workspace = true
 retroflux-libretro.workspace = true
 retroflux-runtime.workspace = true
-retroflux-trace.workspace = true
-retroflux-video.workspace = true
+retroflux-movie.workspace = true
+retroflux-video = { workspace = true, features = ["gpu"] }
 retroflux-window.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-base64.workspace = true
-png.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-ureq.workspace = true
 
 [dev-dependencies]
 retroflux-audio = { workspace = true, features = ["simulation"] }

@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use super::{Format, Model, Record, TraceHeader, TraceWriter, invalid};
-use crate::movie::Replay;
+use retroflux_movie::{Replay, content_id};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Window {
@@ -49,8 +49,7 @@ impl Movie {
         mut mapper: impl FnMut(u16) -> u8,
     ) -> io::Result<Self> {
         let mut replay = Replay::open(path)?;
-        let id = blake3::Hasher::new().update(&[1]).update(rom).finalize();
-        replay.check_content(*id.as_bytes())?;
+        replay.check_content(content_id(Some(rom))?)?;
         if replay.frames > 10_000_000 {
             return Err(invalid("trace input exceeds 10 million frames"));
         }

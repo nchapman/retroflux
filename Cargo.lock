@@ -1918,26 +1918,21 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 name = "retroflux"
 version = "0.1.0"
 dependencies = [
- "base64",
  "blake3",
  "clap",
- "png",
  "retroflux-audio",
  "retroflux-core",
  "retroflux-input",
  "retroflux-libretro",
+ "retroflux-movie",
  "retroflux-pulse",
  "retroflux-runtime",
  "retroflux-sdk",
  "retroflux-test-host",
- "retroflux-trace",
  "retroflux-video",
  "retroflux-window",
- "serde",
- "serde_json",
  "tempfile",
  "triple_buffer",
- "ureq",
  "zip",
 ]
 
@@ -1965,6 +1960,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "retroflux-lab"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "blake3",
+ "clap",
+ "png",
+ "retroflux-core",
+ "retroflux-libretro",
+ "retroflux-movie",
+ "retroflux-trace",
+ "retroflux-video",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
+ "zip",
+]
+
+[[package]]
 name = "retroflux-libretro"
 version = "0.1.0"
 dependencies = [
@@ -1988,6 +2003,15 @@ dependencies = [
 [[package]]
 name = "retroflux-libretro-sys"
 version = "0.1.0"
+
+[[package]]
+name = "retroflux-movie"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "retroflux-core",
+ "tempfile",
+]
 
 [[package]]
 name = "retroflux-oracle"
@@ -2048,6 +2072,7 @@ name = "retroflux-trace"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "retroflux-movie",
 ]
 
 [[package]]

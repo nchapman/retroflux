@@ -15,7 +15,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use retroflux_core::InputSource;
 use retroflux_libretro::MemoryRegion;
 
-use super::{AppResult, controls};
+use super::AppResult;
 use capture::difference;
 use peer::Peer;
 pub(super) use peer::worker;
@@ -78,7 +78,7 @@ fn press(text: &str) -> Result<Press, String> {
     Ok(Press {
         first,
         last,
-        mask: 1 << controls::button(name)? as usize,
+        mask: 1 << name.parse::<retroflux_core::Button>()? as usize,
     })
 }
 

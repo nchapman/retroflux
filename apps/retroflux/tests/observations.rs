@@ -1,4 +1,5 @@
 //! Exercise the diagnostic observation protocol locally, without a reference frontend.
+#[path = "../../../tests/support/mod.rs"]
 mod support;
 
 use std::fs;

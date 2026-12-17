@@ -1,8 +1,8 @@
 # Architecture
 
-The application is the composition root. The only common dependency of the runtime,
-libretro adapter and platform services is `retroflux-core`. Its contracts contain
-no native handles, C pointers, graphics types or external dependencies.
+Each application is a separate composition root. The runtime, libretro adapter
+and platform services share only `retroflux-core`. Its contracts contain no
+native handles, C pointers, graphics types or external dependencies.
 
 | Workspace path | Responsibility |
 | --- | --- |
@@ -18,7 +18,14 @@ no native handles, C pointers, graphics types or external dependencies.
 | [Pulse](../cores/pulse/src/lib.rs) | Deterministic test machine depending only on the SDK |
 | [test host](../crates/retroflux-test-host/src/lib.rs) | Composition root for bounded SDK tests and examples |
 | [libretro-export](../crates/retroflux-libretro-export/src/lib.rs) | Exports SDK cores through the C ABI without the loader |
-| [app](../apps/retroflux) | CLI, session lifetime and composition of headless or windowed services |
+| [movie](../crates/retroflux-movie/src/lib.rs) | Shared `.rfm` format, controller `Frame`, recording and replay |
+| [trace](../crates/retroflux-trace/src/lib.rs) | SM83 instruction and CPU bus traces, including movie-driven captures |
+| [retroflux](../apps/retroflux) | Frontend: `run`, `info`, `audio-devices` and headless or windowed playback |
+| [retroflux-lab](../apps/retroflux-lab) | Development tools: `diff`, `suite`, `playtest`, `trace`, `diff-trace` and `inspect-trace` |
+
+Both applications use the [same movie format](movies.md). Neither launches
+or forwards commands to the other. The lab starts its own hidden workers for
+isolated core runs, including [benchmarks and profiling](suites.md#benchmark-a-frozen-route).
 
 The SDK and libretro adapter both implement the runtime's session contract.
 The [SDK guide](../CORE_SDK.md) explains the native path and the thin

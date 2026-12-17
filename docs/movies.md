@@ -11,6 +11,7 @@ and a game you can use. Omit `"$GAME"` for a no-content core like Pulse.
 
 ```sh
 rf=target/debug/retroflux
+lab=target/debug/retroflux-lab
 
 # Play normally. Press Esc to finish recording.
 "$rf" run --core "$CORE" --record-input target/route.rfm "$GAME"
@@ -20,7 +21,7 @@ rf=target/debug/retroflux
 "$rf" run --core "$CORE" --replay-input target/route.rfm --headless --frames 900 "$GAME"
 
 # Feed the full movie to two builds (Unix).
-"$rf" diff --reference "$CORE" --candidate "$OTHER_CORE" \
+"$lab" diff --reference "$CORE" --candidate "$OTHER_CORE" \
   --replay-input target/route.rfm "$GAME"
 ```
 
@@ -57,6 +58,10 @@ advances the real emulated machine from power-on; the movie does not contain
 sub-frame timing or checkpoints.
 
 ## `.rfm` v1
+
+Both executables use [`retroflux-movie`](../crates/retroflux-movie) to record
+and replay the same controller `Frame` format. Game Boy button mapping for
+[SM83 traces](traces.md) lives in `retroflux-trace`.
 
 All integers are little-endian. The file streams in constant memory and takes
 about 8.6 MB per hour at 60 steps/s.

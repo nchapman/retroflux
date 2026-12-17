@@ -2,6 +2,23 @@
 
 use thiserror::Error;
 
+/// Parse explicit KEY=VALUE overrides, rejecting duplicates before loading a core.
+pub fn parse_option_overrides<'a>(
+    entries: impl IntoIterator<Item = &'a str>,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut values = std::collections::BTreeMap::new();
+    for arg in entries {
+        let (key, value) = arg
+            .split_once('=')
+            .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+            .ok_or("core option requires a nonempty KEY=VALUE")?;
+        if values.insert(key.to_owned(), value.to_owned()).is_some() {
+            return Err(format!("duplicate core option key {key:?}"));
+        }
+    }
+    Ok(values)
+}
+
 mod content;
 
 #[allow(unsafe_code)]

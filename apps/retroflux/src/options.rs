@@ -37,20 +37,6 @@ pub(super) fn arguments(run: Command) -> Command {
 
 pub(super) struct Preferences(OptionFile);
 
-pub(super) fn overrides(args: &ArgMatches) -> AppResult<Choices> {
-    let mut values = Choices::new();
-    for arg in args.get_many::<String>("set-option").into_iter().flatten() {
-        let (key, value) = arg
-            .split_once('=')
-            .filter(|(k, v)| !k.is_empty() && !v.is_empty())
-            .ok_or("--set-option requires a nonempty KEY=VALUE")?;
-        if values.insert(key.to_owned(), value.to_owned()).is_some() {
-            return Err(format!("duplicate --set-option key {key:?}").into());
-        }
-    }
-    Ok(values)
-}
-
 pub(super) fn start(
     path: &Path,
     host: &mut Host<'_>,
@@ -58,7 +44,12 @@ pub(super) fn start(
     directories: Directories,
     args: &ArgMatches,
 ) -> AppResult<(LibretroSession, Preferences)> {
-    let requested = overrides(args)?;
+    let requested = retroflux_libretro::parse_option_overrides(
+        args.get_many::<String>("set-option")
+            .into_iter()
+            .flatten()
+            .map(String::as_str),
+    )?;
     let controllers = controls::controllers(args)?;
     let mut core = open(path)?;
     core.set_realtime(
@@ -75,8 +66,8 @@ pub(super) fn start(
     };
     choices.extend(requested.clone());
     let mut session = core.start_with_options(host, content, directories, choices)?;
-    if let Err(error) = validate(&session, requested) {
-        return finish(Err(error), session.close(host));
+    if let Err(error) = session.validate_options(&requested) {
+        return finish(Err(error.into()), session.close(host));
     }
     for (port, device) in controllers {
         if let Err(error) = session.set_controller(host, port, device) {
@@ -88,23 +79,6 @@ pub(super) fn start(
         }
     }
     Ok((session, Preferences(file)))
-}
-
-pub(super) fn validate(session: &LibretroSession, requested: Choices) -> AppResult<()> {
-    for (key, value) in requested {
-        let option = session.options().iter().find(|o| o.key == key);
-        if !option.is_some_and(|o| o.values.contains(&value)) {
-            let reason = match option {
-                None => format!("unknown core option {key:?}; use --list-options"),
-                Some(o) => format!(
-                    "invalid value {value:?} for {key:?}; expected one of {:?}",
-                    o.values
-                ),
-            };
-            return Err(reason.into());
-        }
-    }
-    Ok(())
 }
 
 impl Preferences {

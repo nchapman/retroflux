@@ -2,6 +2,7 @@
 #[path = "compatibility/ram.rs"]
 mod ram;
 #[allow(dead_code)]
+#[path = "../../../tests/support/mod.rs"]
 mod support;
 
 use std::fs;
@@ -267,7 +268,16 @@ fn gambatte() {
     // and save RAM here: this cartridge mirrors the host-derived day into RAM.
     #[cfg(unix)]
     {
-        let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
+        // Cargo only exposes binaries from this package. Build the lab in an
+        // isolated target directory only for this opt-in compatibility test.
+        let target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("lab");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "--locked", "-p", "retroflux-lab", "--target-dir"])
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(status.success(), "could not build retroflux-lab");
+        let output = Command::new(target.join("debug/retroflux-lab"))
             .current_dir(&dir.0)
             .args(["diff", "--reference"])
             .arg(&core)

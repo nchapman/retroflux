@@ -86,7 +86,7 @@ fn diff(a: &[u8], b: &[u8], args: &[&str], status: i32) -> String {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("ref.rft"), a).unwrap();
     fs::write(dir.path().join("test.rft"), b).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
+    let output = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"))
         .current_dir(dir.path())
         .args([
             "diff-trace",
@@ -211,7 +211,7 @@ fn rejects_wrong_inputs_and_truncated_or_malformed_records() {
 
 fn capture_command(dir: &Path, adapter: &Path, model: &str, guest: &[u8]) -> Command {
     fs::write(dir.join("guest.gb"), guest).unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"));
     cmd.current_dir(dir)
         .args(["trace", "--adapter"])
         .arg(adapter)
@@ -451,7 +451,7 @@ fn inspect(bytes: &[u8], args: &[&str], status: i32) -> String {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bus.rft");
     fs::write(&path, bytes).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
+    let output = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"))
         .arg("inspect-trace")
         .arg(path)
         .args(args)

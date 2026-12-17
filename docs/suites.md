@@ -1,6 +1,6 @@
 # Gameplay acceptance suites (Unix)
 
-Use `retroflux suite` to turn a set of [input movies](movies.md) into a
+Use `retroflux-lab suite` to turn a set of [input movies](movies.md) into a
 repeatable comparison. **Generate occasionally, replay offline on every build.**
 The port supplies a trusted libretro library. It doesn't need a model, a
 prompt, a network connection or a save state.
@@ -15,17 +15,17 @@ not a win in the game or proof of [hardware correctness](port-verification.md).
 From the repository root on macOS (use `.so` on Linux):
 
 ```sh
-mise exec -- cargo build --locked -p retroflux -p retroflux-pulse-libretro
-rf=target/debug/retroflux
+mise exec -- cargo build --locked -p retroflux-lab -p retroflux-pulse-libretro
+lab=target/debug/retroflux-lab
 pulse=target/debug/libretroflux_pulse_libretro.dylib
 d=$(mktemp -d target/pulse-suite.XXXXXX)
 cp examples/suite/pulse.json "$d/plan.json"
-"$rf" suite generate "$d/plan.json" --reference "$pulse"
-"$rf" suite inspect "$d/plan.json" --reference "$pulse" --json > "$d/review.json"
-"$rf" suite freeze "$d/plan.json" --reference "$pulse" \
+"$lab" suite generate "$d/plan.json" --reference "$pulse"
+"$lab" suite inspect "$d/plan.json" --reference "$pulse" --json > "$d/review.json"
+"$lab" suite freeze "$d/plan.json" --reference "$pulse" \
   --review "$d/review.json" --output "$d/lock.json"
-"$rf" suite run "$d/lock.json" --reference "$pulse" --candidate "$pulse" --fast
-"$rf" suite run "$d/lock.json" --reference "$pulse" --candidate "$pulse" --json
+"$lab" suite run "$d/lock.json" --reference "$pulse" --candidate "$pulse" --fast
+"$lab" suite run "$d/lock.json" --reference "$pulse" --candidate "$pulse" --json
 ```
 
 The [example](../examples/suite/pulse.json) includes observations for the
@@ -33,7 +33,7 @@ default offline player. Expect one fast case and two full matches. Now change
 only the candidate's speed:
 
 ```sh
-"$rf" suite run "$d/lock.json" --reference "$pulse" --candidate "$pulse" \
+"$lab" suite run "$d/lock.json" --reference "$pulse" --candidate "$pulse" \
   --case pulse-motion --candidate-option pulse_stride=2
 ```
 
@@ -105,12 +105,15 @@ duplicate movies, few distinct video observations and long unchanged endings.
 An animated menu can look busy; a dialogue box can be static. These are
 review hints, not automatic reasons to accept or discard a case.
 
-Save the inspection with `--json` as above. Watch each recording using the
-same reference and `--set-option` overrides. Supply a fresh, empty system
-directory so optional firmware in your normal directory can't change the boot:
+Save the inspection with `--json` as above. To watch each recording, build
+the frontend separately and use the same reference and `--set-option`
+overrides. Supply a fresh, empty system directory so optional firmware in
+your normal directory can't change the boot:
 
 ```sh
-"$rf" run --core "$ORACLE" --system-dir "$(mktemp -d)" --replay-input "$MOVIE" "$GAME"
+mise exec -- cargo build --locked -p retroflux
+target/debug/retroflux run --core "$ORACLE" --system-dir "$(mktemp -d)" \
+  --replay-input "$MOVIE" "$GAME"
 ```
 
 Keep routes that exercise useful behavior. Record nonempty `milestones` with a
@@ -134,11 +137,12 @@ and assets when reviewing an update; don't regenerate from the candidate.
 
 Keep platform-specific plans, presets and acceptance tasks in the port's
 repository. Set `LOCK`, `ORACLE` and `PORT` to its local lock, pinned reference
-and exported candidate library paths:
+and exported candidate library paths. After `mise run build`:
 
 ```sh
-"$rf" suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" --fast
-"$rf" suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" --json
+lab=target/debug/retroflux-lab
+"$lab" suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" --fast
+"$lab" suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" --json
 ```
 
 Both cores receive the same inputs from power-on. The reference must match
@@ -168,13 +172,16 @@ release build of the host and the exact pinned reference library. Keep the
 machine otherwise quiet and compare runs on the same hardware.
 
 ```sh
+mise exec -- cargo build --locked --release -p retroflux-lab
+lab=target/release/retroflux-lab
+
 # Compare all cases; redirect stdout for a machine-readable report.
-"$rf" suite bench "$LOCK" --reference "$ORACLE" --candidate "$PORT" --trials 5
-"$rf" suite bench "$LOCK" --reference "$ORACLE" --candidate "$PORT" \
+"$lab" suite bench "$LOCK" --reference "$ORACLE" --candidate "$PORT" --trials 5
+"$lab" suite bench "$LOCK" --reference "$ORACLE" --candidate "$PORT" \
   --fast --json > bench.json
 
 # Time just one core. Frames 1–4499 run untimed, 4500–5499 are measured.
-"$rf" suite bench "$LOCK" --candidate "$PORT" --case "$CASE" \
+"$lab" suite bench "$LOCK" --candidate "$PORT" --case "$CASE" \
   --from-frame 4500 --frames 1000 --trials 10 --json --per-frame > segment.json
 ```
 
@@ -200,7 +207,7 @@ separate sustained costs from a single scheduling hiccup. Copy the reported
 samples. To attach an external sampling profiler:
 
 ```sh
-"$rf" suite bench "$LOCK" --candidate "$PORT" --case "$CASE" \
+"$lab" suite bench "$LOCK" --candidate "$PORT" --case "$CASE" \
   --from-frame 4500 --frames 1000 --wait-for-profiler
 ```
 
@@ -238,8 +245,8 @@ Use the same lock, core paths, candidate options and selection flags. No new
 recording, player, save directory or manifest fields are needed.
 
 ```sh
-"$rf" suite transitions "$LOCK" --reference "$ORACLE" --candidate "$PORT" --fast
-"$rf" suite transitions "$LOCK" --reference "$ORACLE" --candidate "$PORT" --json
+"$lab" suite transitions "$LOCK" --reference "$ORACLE" --candidate "$PORT" --fast
+"$lab" suite transitions "$LOCK" --reference "$ORACLE" --candidate "$PORT" --json
 ```
 
 Each probe starts in fresh workers. If the lock records shutdown on the last

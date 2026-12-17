@@ -45,6 +45,7 @@ on Linux, change `.dylib` to `.so`.
 ```sh
 mise run build
 rf=target/debug/retroflux
+lab=target/debug/retroflux-lab
 pulse=target/debug/libretroflux_pulse_libretro.dylib
 "$rf" run --core "$pulse"
 ```
@@ -54,11 +55,13 @@ Without a display, append `--headless --frames 60` instead.
 
 ## Find the first difference
 
-On Unix, try comparing Pulse against itself with one change: make the second
-copy move two columns per frame instead of one.
+`mise run build` builds two independent executables. Use `retroflux` to play
+and `retroflux-lab` to compare cores. On Unix, try comparing Pulse against
+itself with one change: make the second copy move two columns per frame
+instead of one.
 
 ```sh
-"$rf" diff --reference "$pulse" --candidate "$pulse" \
+"$lab" diff --reference "$pulse" --candidate "$pulse" \
   --frames 60 --candidate-option pulse_stride=2
 ```
 
@@ -95,7 +98,7 @@ To reproduce a bug, record a fresh session, play until it happens and press
 An [input movie](docs/movies.md) stores controller inputs, not video. Recording
 and replay start from power-on without your usual saves or saved options. Use
 a new filename for each recording. Pass the same movie to [both builds](docs/diff.md)
-with `diff --replay-input` to compare a real playthrough.
+with `retroflux-lab diff --replay-input` to compare a real playthrough.
 
 See the [CLI guide](docs/cli.md) for [controls](docs/cli.md#controls), audio,
 saves and [core options](docs/cli.md#core-options), or run `"$rf" run --help`.
@@ -109,6 +112,10 @@ before making deliberate changes.
 
 - [Architecture](docs/architecture.md) · [Core SDK](CORE_SDK.md) · [Roadmap](PLAN.md)
 - [Compatibility research policy](docs/clean-room.md) · [Compatibility checks](docs/compatibility.md)
+
+Run `mise run run -- --help` for the frontend or `mise run lab -- --help`
+for the lab. See [gameplay suites](docs/suites.md) for repeatable comparisons
+and benchmarks.
 
 Run `mise run check` for formatting, Clippy, the locked build and tests. No
 external cores, ROMs or devices are required. When reporting a bug, include

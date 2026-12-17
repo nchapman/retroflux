@@ -1,6 +1,6 @@
 # Decision playtester (Unix prototype)
 
-`retroflux playtest` simulates each controller choice on one trusted core,
+`retroflux-lab playtest` simulates each controller choice on one trusted core,
 asks a player to pick an outcome and records only the chosen inputs. The
 result is a normal [input movie](movies.md). Neither replay nor [diff](diff.md)
 needs a model, a network connection or a save state. Use [gameplay suites](suites.md)
@@ -11,13 +11,13 @@ to batch these runs or promote existing recordings to offline acceptance tests.
 From the repository root on macOS (use `.so` on Linux):
 
 ```sh
-mise exec -- cargo build --locked -p retroflux -p retroflux-pulse-libretro
-rf=target/debug/retroflux
+mise exec -- cargo build --locked -p retroflux-lab -p retroflux-pulse-libretro
+lab=target/debug/retroflux-lab
 pulse=target/debug/libretroflux_pulse_libretro.dylib
-"$rf" playtest --core "$pulse" --choice idle --choice b \
+"$lab" playtest --core "$pulse" --choice idle --choice b \
   --decisions 12 --hold 3 --record-input target/route.rfm
-"$rf" diff --reference "$pulse" --candidate "$pulse" --replay-input target/route.rfm
-"$rf" diff --reference "$pulse" --candidate "$pulse" --replay-input target/route.rfm \
+"$lab" diff --reference "$pulse" --candidate "$pulse" --replay-input target/route.rfm
+"$lab" diff --reference "$pulse" --candidate "$pulse" --replay-input target/route.rfm \
   --candidate-option pulse_stride=2
 ```
 
@@ -35,10 +35,10 @@ Use loopback or a private encrypted link such as Tailscale. Plain HTTP does
 not authenticate the server or encrypt traffic itself.
 
 ```sh
-"$rf" playtest --core "$pulse" --player model --endpoint "$DECISION_URL" \
+"$lab" playtest --core "$pulse" --player model --endpoint "$DECISION_URL" \
   --goal 'Choose the preview with a red vertical bar.' \
   --choice b --choice idle --decisions 4 --hold 3 --record-input target/red.rfm
-"$rf" diff --reference "$pulse" --candidate "$pulse" --replay-input target/red.rfm
+"$lab" diff --reference "$pulse" --candidate "$pulse" --replay-input target/red.rfm
 ```
 
 ### Keep the prompt short
@@ -53,7 +53,7 @@ presets and review targets with the emulator's [suite plans](suites.md).
 To extend the Pulse recording above by four decisions:
 
 ```sh
-"$rf" playtest --core "$pulse" --player model --endpoint "$DECISION_URL" \
+"$lab" playtest --core "$pulse" --player model --endpoint "$DECISION_URL" \
   --prefix-input target/red.rfm --record-input target/red-extended.rfm \
   --goal 'Choose the preview with a red vertical bar.' \
   --choice b --choice idle --hold 3 --decisions 4

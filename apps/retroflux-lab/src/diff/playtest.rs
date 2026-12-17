@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 
 use super::peer::{Peer, Summary};
-use super::{AppResult, Frame, Replay, controls, movie::Recording};
+use super::{AppResult, Frame, Replay, movie::Recording};
 use player::{Choice, Decision, Filmstrip, Player, Screen};
 
 pub(super) fn command(core: Arg, content: Arg) -> Command {
@@ -104,7 +104,7 @@ fn actions(args: &ArgMatches) -> AppResult<Vec<(&str, Frame)>> {
         let mut mask = 0u16;
         if name != "idle" {
             for button in name.split('+') {
-                let bit = 1 << controls::button(button)? as usize;
+                let bit = 1 << button.parse::<retroflux_core::Button>()? as usize;
                 if mask & bit != 0 {
                     return Err(format!("duplicate button in {name}").into());
                 }

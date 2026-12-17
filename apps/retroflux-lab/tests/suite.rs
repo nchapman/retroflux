@@ -2,6 +2,7 @@
 
 #[path = "suite/bench.rs"]
 mod bench;
+#[path = "../../../tests/support/mod.rs"]
 mod support;
 
 use std::fs;
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-use retroflux_trace::movie::Replay;
+use retroflux_movie::Replay;
 use serde_json::{Value, json};
 use support::TestDir;
 
@@ -45,7 +46,7 @@ fn write_plan(dir: &Path, plan: &Value) {
 }
 
 fn suite(dir: &Path, action: &str, core: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"));
     cmd.current_dir(dir).args(["suite", action]);
     match action {
         "generate" | "inspect" => cmd.arg("routes/plan.json"),

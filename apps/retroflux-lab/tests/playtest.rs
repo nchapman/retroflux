@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+#[path = "../../../tests/support/mod.rs"]
 mod support;
 
 use std::fs;
@@ -10,7 +11,7 @@ use std::process::{Command, Output};
 use std::sync::OnceLock;
 
 use base64::prelude::{BASE64_STANDARD, Engine};
-use retroflux_trace::movie::Replay;
+use retroflux_movie::Replay;
 use serde_json::Value;
 
 fn pulse() -> &'static Path {
@@ -19,7 +20,7 @@ fn pulse() -> &'static Path {
 }
 
 fn play(dir: &Path, core: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"));
     cmd.current_dir(dir)
         .args(["playtest", "--core"])
         .arg(core)
@@ -144,7 +145,7 @@ fn novelty_movie_replays_without_a_player_and_exposes_a_stride_change() {
     assert!(output.status.success(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("Verified 9 frames from power-on"));
     assert_eq!(masks(&dir.0), [0, 0, 0, 1, 1, 1, 1, 1, 1]);
-    let mut diff = Command::new(env!("CARGO_BIN_EXE_retroflux"));
+    let mut diff = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"));
     diff.current_dir(&dir.0)
         .args(["diff", "--reference"])
         .arg(pulse())

@@ -66,13 +66,6 @@ mise run pulse:check
 The first command reports 60 video presentations and 48,000 stereo frames.
 The second compares pixels, audio and AV settings against native Pulse.
 The frame limit counts emulation steps, not window redraws.
-On Unix, [`retroflux diff`](diff.md) steps two trusted cores with the
-same scripted or recorded input and reports the first difference in video, audio, AV
-settings or selected memory blocks.
-The Unix [`retroflux playtest` prototype](playtest.md) tries several inputs
-on one core and records a verified movie using an offline selector or a local
-decision model. Use [`retroflux suite`](suites.md) to review and freeze a set
-of movies, then compare a port against the same reference offline.
 
 Add `--compatibility-report` to `run` to see the environment requests and responses,
 AV mode, controller activity and observed memory sizes on stderr. A false
@@ -80,6 +73,28 @@ response can be a rejected value or probe, not necessarily a missing feature.
 See the [Gambatte probe](compatibility.md#phase-8-gambatte-cartridge-probe).
 Use `--system-dir` and `--save-dir` to override the default `.retroflux/system`
 and `.retroflux/saves` directories in the working directory.
+
+## Development tools
+
+`retroflux` provides `run` (including [movie recording and replay](movies.md)),
+`info` and `audio-devices`. It doesn't forward commands to `retroflux-lab`.
+Build the lab alone with `mise exec -- cargo build --locked -p retroflux-lab`
+or run it directly with `mise run lab -- <command>`, for example:
+
+```sh
+mise run lab -- diff --help
+mise run lab -- suite bench --help
+```
+
+On Unix, [`retroflux-lab diff`](diff.md) steps two trusted cores with the
+same scripted or recorded input and reports the first difference in video, audio, AV
+settings or selected memory blocks.
+The Unix [`retroflux-lab playtest` prototype](playtest.md) tries several inputs
+on one core and records a verified movie using an offline selector or a local
+decision model. Use [`retroflux-lab suite`](suites.md) to review and freeze a set
+of movies, then compare a port against the same reference offline.
+Use [`trace`, `diff-trace` and `inspect-trace`](traces.md) in the lab to
+capture, compare and search Game Boy CPU traces.
 
 ## Saves and states
 

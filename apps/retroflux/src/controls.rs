@@ -65,23 +65,23 @@ const KEYS: &[(&str, KeyCode)] = &[
 ];
 
 // Virtual target, pad source (by physical position), and player one's key.
-const DEFAULTS: [(&str, &str, Option<KeyCode>); 16] = [
-    ("b", "south", Some(KeyZ)),
-    ("y", "west", Some(KeyA)),
-    ("select", "select", Some(ShiftRight)),
-    ("start", "start", Some(Enter)),
-    ("up", "up", Some(ArrowUp)),
-    ("down", "down", Some(ArrowDown)),
-    ("left", "left", Some(ArrowLeft)),
-    ("right", "right", Some(ArrowRight)),
-    ("a", "east", Some(KeyX)),
-    ("x", "north", Some(KeyS)),
-    ("l", "l", Some(KeyQ)),
-    ("r", "r", Some(KeyW)),
-    ("l2", "l2", None),
-    ("r2", "r2", None),
-    ("l3", "l3", None),
-    ("r3", "r3", None),
+const DEFAULTS: [(&str, Option<KeyCode>); 16] = [
+    ("south", Some(KeyZ)),
+    ("west", Some(KeyA)),
+    ("select", Some(ShiftRight)),
+    ("start", Some(Enter)),
+    ("up", Some(ArrowUp)),
+    ("down", Some(ArrowDown)),
+    ("left", Some(ArrowLeft)),
+    ("right", Some(ArrowRight)),
+    ("east", Some(KeyX)),
+    ("north", Some(KeyS)),
+    ("l", Some(KeyQ)),
+    ("r", Some(KeyW)),
+    ("l2", None),
+    ("r2", None),
+    ("l3", None),
+    ("r3", None),
 ];
 
 #[derive(Clone, Debug)]
@@ -146,19 +146,12 @@ pub(super) fn list(session: &LibretroSession) {
     }
 }
 
-pub(super) fn button(name: &str) -> Result<Button, String> {
-    Button::ALL
-        .into_iter()
-        .find(|&b| DEFAULTS[b as usize].0.eq_ignore_ascii_case(name))
-        .ok_or_else(|| format!("unknown virtual button '{name}'"))
-}
-
 fn parse<T>(text: &str, lookup: impl FnOnce(&str) -> Option<T>) -> Result<Binding<T>, String> {
     let syntax = "expected PLAYER:BUTTON=SOURCE";
     let (target, source) = text.split_once('=').ok_or(syntax)?;
     let (player, name) = target.split_once(':').ok_or(syntax)?;
     let player = parse_player(player)?;
-    let button = button(name)?;
+    let button = name.parse::<Button>()?;
     let source = if source.eq_ignore_ascii_case("none") {
         None
     } else {
@@ -211,7 +204,7 @@ pub fn arguments(run: Command) -> Command {
                 parse(text, |source| {
                     Button::ALL
                         .into_iter()
-                        .find(|&b| DEFAULTS[b as usize].1.eq_ignore_ascii_case(source))
+                        .find(|&b| DEFAULTS[b as usize].0.eq_ignore_ascii_case(source))
                 })
             })
             .help("Rebind a gamepad control, e.g. 1:a=south or 1:a=none (repeatable)"),
@@ -263,7 +256,7 @@ pub(super) fn hotkeys(input: &LiveInput<KeyCode>) -> BTreeMap<KeyCode, Hotkey> {
 pub fn input(args: &ArgMatches) -> LiveInput<KeyCode> {
     let mut players: [Bindings<_>; PLAYERS] = std::array::from_fn(|_| Bindings::default());
     for button in Button::ALL {
-        players[0].bind_key(button, DEFAULTS[button as usize].2);
+        players[0].bind_key(button, DEFAULTS[button as usize].1);
     }
     for binding in args
         .get_many::<Binding<KeyCode>>("bind")

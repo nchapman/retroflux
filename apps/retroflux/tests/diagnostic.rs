@@ -1,4 +1,5 @@
 //! One core slot per process, including after failed startup and teardown.
+#[path = "../../../tests/support/mod.rs"]
 mod support;
 
 use std::env;

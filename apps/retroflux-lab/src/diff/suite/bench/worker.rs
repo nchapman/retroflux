@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AppResult, describe, finish,
     movie::{self, Frame, Replay},
-    open, options,
+    open,
 };
 
 pub(super) struct Request {
@@ -248,12 +248,17 @@ fn replay(
         audio: &mut Discard,
         av: &mut Discard,
     };
-    let requested = options::overrides(args)?;
+    let requested = retroflux_libretro::parse_option_overrides(
+        args.get_many::<String>("set-option")
+            .into_iter()
+            .flatten()
+            .map(String::as_str),
+    )?;
     let content = args.get_one::<PathBuf>("content").map(PathBuf::as_path);
     let mut session =
         open(path("core"))?.start_with_options(&mut host, content, dirs, requested.clone())?;
     let result = (|| -> AppResult<_> {
-        options::validate(&session, requested)?;
+        session.validate_options(&requested)?;
         let id = movie::content_id(&session)?;
         movie.check_content(id)?;
         if blake3::Hash::from(id).to_string() != interval.content_id {

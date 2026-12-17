@@ -4,7 +4,7 @@ use std::process::Stdio;
 use super::*;
 
 fn bench(dir: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"));
     cmd.current_dir(dir)
         .args(["suite", "bench", "routes/lock.json", "--json"]);
     cmd

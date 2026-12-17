@@ -1,3 +1,4 @@
+#[path = "../../../tests/support/mod.rs"]
 mod support;
 
 use std::fs;
