@@ -14,7 +14,7 @@ tests a different question: how two frontends host the same core.
 
 1. Pin the upstream revision, build and chosen configuration. Record the
    model and effective option values, including relevant defaults. An
-   [input movie](movies.md) doesn't store them. Use `--reference-option` for
+   [input recording](recordings.md) doesn't store them. Use `--reference-option` for
    upstream overrides; a port that implements the selected behavior directly
    needs no corresponding `--candidate-option`. Record content hashes, inputs
    and step budgets. Compare each build against itself to detect clock or
@@ -64,10 +64,10 @@ combine, release automatically, and stay fixed across any number of input
 polls in a step. Unspecified inputs are neutral.
 
 To replay a real session instead of scripting presses, [record an input
-movie](movies.md) and pass `--replay-input route.rfm` instead of `--press`.
-This supplies all four players and both sticks to each core. The movie sets
+recording](recordings.md) and pass `--replay-input route.rfr` instead of `--press`.
+This supplies all four players and both sticks to each core. The recording sets
 the step limit unless `--frames` requests a shorter prefix. For a Game Boy
-difference at frame N, [trace the same movie](traces.md#trace-a-gameplay-recording)
+difference at frame N, [trace the same recording](traces.md#trace-a-gameplay-recording)
 starting a few steps before N to look for an earlier cause.
 
 ## Find each channel’s first difference
@@ -77,14 +77,14 @@ channels that differ there. To see when other channels first diverge, use:
 
 ```sh
 target/debug/retroflux-lab diff --reference "$OLD" --candidate "$NEW" "$GAME" \
-  --replay-input route.rfm --compare video,audio,av,system --first-per-channel
+  --replay-input route.rfr --compare video,audio,av,system --first-per-channel
 ```
 
 The same two workers keep stepping with the same inputs until every selected
 channel has differed or the requested window ends. Each difference appears
 once with its frame, player-one joypad mask and detail. For example, system
 RAM might differ at frame 0, then pixels and samples at frame 1. If AV settings
-agree through a 300-step movie, the report ends with `Matched 300 frames (av)`.
+agree through a 300-step recording, the report ends with `Matched 300 frames (av)`.
 The exit status is still **1**. Later differences are observations of machines
 that have already diverged, not independent root causes.
 

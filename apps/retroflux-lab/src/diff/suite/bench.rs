@@ -38,13 +38,13 @@ pub(super) fn command(cmd: Command) -> Command {
             .default_value("1")
             .help("First measured frame, one-based; replay earlier inputs untimed"),
     )
-    .arg(count("frames").help("Exact number of measured frames per movie (default: to end)"))
+    .arg(count("frames").help("Exact number of measured frames per recording (default: to end)"))
     .arg(
         Arg::new("per-frame")
             .long("per-frame")
             .requires("json")
             .action(ArgAction::SetTrue)
-            .help("Include individual movie frame numbers and timings in JSON"),
+            .help("Include individual recording frame numbers and timings in JSON"),
     )
     .arg(
         Arg::new("wait-for-profiler")
@@ -167,9 +167,9 @@ impl Bench<'_> {
                     core: core.path.to_owned(),
                     options: core.options.to_vec(),
                     content: case.content.as_ref().map(|p| self.root.join(p)),
-                    movie: self.root.join(&case.movie),
-                    movie_checksum: pin.movie_checksum.clone(),
-                    movie_frames: pin.frames,
+                    recording: self.root.join(&case.recording),
+                    recording_checksum: pin.recording_checksum.clone(),
+                    recording_frames: pin.frames,
                     content_id: pin.content.clone(),
                     expected_options: if side == "reference" {
                         Some(pin.options.clone())
@@ -364,7 +364,7 @@ pub(super) fn run(args: &ArgMatches) -> AppResult<u8> {
         let frames = args.get_one::<u64>("frames").copied().unwrap_or(available);
         if frames == 0 || frames > available {
             return Err(format!(
-                "{}: interval outside movie ({} frames)",
+                "{}: interval outside recording ({} frames)",
                 case.id, pin.frames
             )
             .into());

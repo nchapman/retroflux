@@ -1,14 +1,14 @@
-//! Movie-driven traces. Input is sampled once per frontend step, not per fetch.
+//! Recording-driven traces. Input is sampled once per frontend step, not per fetch.
 
 use std::io::{self, Write};
 use std::path::Path;
 
 use super::{Format, Model, Record, TraceHeader, TraceWriter, invalid};
-use retroflux_movie::{Replay, content_id};
+use retroflux_recording::{Replay, content_id};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Window {
-    /// Checksum from the verified .rfm footer (all players and steps).
+    /// Verified logical input checksum across all players and steps.
     pub checksum: [u8; 32],
     /// One-based first step to trace. Earlier steps still run.
     pub first: u32,
@@ -25,20 +25,20 @@ impl Window {
 }
 
 /// Player one's Game Boy inputs and the verified recording's trace identity.
-pub struct Movie {
+pub struct Recording {
     window: Window,
     rom_hash: [u8; 32],
     buttons: Vec<u8>,
 }
 
-impl Movie {
+impl Recording {
     /// Map inputs with the pinned Gambatte defaults.
     pub fn open(path: &Path, rom: &[u8], first: u32) -> io::Result<Self> {
         let mut turbo = [0; 2];
         Self::open_with_mapper(path, rom, first, |mask| map_buttons(mask, &mut turbo))
     }
 
-    /// Verify the movie, ROM and one-based start, then map player one's raw
+    /// Verify the recording, ROM and one-based start, then map player one's raw
     /// virtual joypad mask once per step in order, including all pre-roll.
     /// Return the Game Boy bits described by [`Self::buttons`]. The trace
     /// identifies the original recording, not the mapped bytes.
@@ -82,7 +82,7 @@ impl Movie {
             model,
             count,
             rom_hash: self.rom_hash,
-            movie: Some(self.window),
+            recording: Some(self.window),
         }
     }
 }
@@ -113,19 +113,19 @@ fn map_buttons(mask: u16, turbo: &mut [u8; 2]) -> u8 {
     buttons
 }
 
-/// Native writer for either movie trace kind. Supply the original step number
+/// Native writer for both recording-driven trace kinds. Supply the original step number
 /// and CPU time since power-on's first fetch, even when omitting a prefix.
 pub struct Writer<W>(TraceWriter<W>);
 
 impl<W: Write> Writer<W> {
     pub fn new(
         out: W,
-        movie: &Movie,
+        recording: &Recording,
         format: Format,
         model: Model,
         count: u32,
     ) -> io::Result<Self> {
-        TraceWriter::new(out, movie.header(format, model, count)).map(Self)
+        TraceWriter::new(out, recording.header(format, model, count)).map(Self)
     }
 
     pub fn push(&mut self, frame: u32, record: Record) -> io::Result<()> {

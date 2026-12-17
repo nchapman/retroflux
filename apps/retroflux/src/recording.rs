@@ -1,4 +1,4 @@
-//! A movie records one virtual controller frame per emulation step, never
+//! A recording stores one virtual controller frame per emulation step, never
 //! keyboard events, presentation times or a core's input polling schedule.
 
 use std::path::PathBuf;
@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use clap::{Arg, ArgGroup, ArgMatches, Command, value_parser};
 use retroflux_core::InputSource;
 use retroflux_libretro::LibretroSession;
-pub(super) use retroflux_movie::{Frame, Recording, Replay};
+pub(super) use retroflux_recording::{Frame, Recording, Replay};
 
 use super::AppResult;
 
@@ -24,11 +24,11 @@ pub(super) fn arguments(run: Command) -> Command {
             .long("record-input")
             .value_name("PATH")
             .value_parser(value_parser!(PathBuf))
-            .help("Record controls to a new file from power-on (no user saves or preferences)"),
+            .help("Record controls from power-on to a new .rfr file (.rfm for legacy; no user saves or preferences)"),
     )
     .arg(replay_arg().conflicts_with_all(["bind", "bind-pad"]))
     .group(
-        ArgGroup::new("movie")
+        ArgGroup::new("recording")
             .args(["record-input", "replay-input"])
             .conflicts_with_all([
                 "inspection",
@@ -48,18 +48,18 @@ pub(super) fn arguments(run: Command) -> Command {
 
 /// Hash the selected archive member, distinguishing no content from an empty file.
 pub(super) fn content_id(session: &LibretroSession) -> AppResult<[u8; 32]> {
-    Ok(retroflux_movie::content_id(session.content_reader()?)?)
+    Ok(retroflux_recording::content_id(session.content_reader()?)?)
 }
 
 #[derive(Default)]
-pub(super) enum Movie {
+pub(super) enum RecordingMode {
     #[default]
     Off,
     Record(Box<Recording>),
-    Play(Replay),
+    Play(Box<Replay>),
 }
 
-impl Movie {
+impl RecordingMode {
     pub fn start(args: &ArgMatches, session: &LibretroSession) -> AppResult<Self> {
         if let Some(path) = args.get_one::<PathBuf>("record-input") {
             Ok(Self::Record(Box::new(Recording::create(
@@ -69,7 +69,7 @@ impl Movie {
         } else if let Some(path) = args.get_one::<PathBuf>("replay-input") {
             let replay = Replay::open(path)?;
             replay.check_content(content_id(session)?)?;
-            Ok(Self::Play(replay))
+            Ok(Self::Play(Box::new(replay)))
         } else {
             Ok(Self::Off)
         }

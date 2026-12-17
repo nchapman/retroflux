@@ -87,8 +87,8 @@ impl Transport {
         audio: bool,
         paused: bool,
     ) -> AppResult<String> {
-        if !matches!(playback.movie, Movie::Off) && action != Command::Mute {
-            return Ok("Unavailable during movies".into());
+        if !matches!(playback.recording, RecordingMode::Off) && action != Command::Mute {
+            return Ok("Unavailable during recording or replay".into());
         }
         match action {
             Command::Reset => {

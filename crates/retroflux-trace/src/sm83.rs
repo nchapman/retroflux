@@ -1,11 +1,11 @@
 //! Game Boy instruction and CPU bus traces. All integers are little-endian on disk.
-//! V1 uses neutral controls. V2 records the frontend step for movie-driven captures.
+//! V1 uses neutral controls. V2 records the frontend step for recording-driven captures.
 
 use std::fmt;
 use std::io::{self, Read, Write};
 
 pub mod bus;
-pub mod movie;
+pub mod recording;
 
 const BUS_MAGIC: &[u8; 8] = b"RFXSBUS\x01";
 const INSTRUCTION_MAGIC: &[u8; 8] = b"RFXSM83\x01";
@@ -139,7 +139,7 @@ impl Header {
             format: Format::Instructions,
             model: self.model,
             count: self.instructions,
-            movie: None,
+            recording: None,
             rom_hash: self.rom_hash,
         }
     }
@@ -159,7 +159,7 @@ pub struct Reader<R>(TraceReader<R>);
 impl<R: Read> Reader<R> {
     pub fn new(input: R, file_size: u64) -> io::Result<Self> {
         let reader = TraceReader::new(input, file_size)?;
-        if reader.header.format != Format::Instructions || reader.header.movie.is_some() {
+        if reader.header.format != Format::Instructions || reader.header.recording.is_some() {
             return Err(invalid("not an SM83 v1 instruction trace"));
         }
         Ok(Self(reader))
@@ -192,7 +192,7 @@ pub enum Format {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TraceHeader {
     pub format: Format,
-    pub movie: Option<movie::Window>,
+    pub recording: Option<recording::Window>,
     pub model: Model,
     pub count: u32,
     pub rom_hash: [u8; 32],
@@ -204,7 +204,7 @@ impl TraceHeader {
             format,
             model,
             count,
-            movie: None,
+            recording: None,
             rom_hash: *blake3::hash(rom).as_bytes(),
         }
     }
@@ -215,7 +215,7 @@ impl TraceHeader {
             Format::Bus => bus::RECORD_BYTES,
         };
         let base = HEADER_BYTES + u64::from(self.count) * size as u64;
-        if self.movie.is_some() {
+        if self.recording.is_some() {
             base + 40 + 4 * u64::from(self.count)
         } else {
             base
@@ -230,7 +230,7 @@ impl TraceHeader {
             Format::Instructions => *INSTRUCTION_MAGIC,
             Format::Bus => *BUS_MAGIC,
         };
-        if let Some(window) = self.movie {
+        if let Some(window) = self.recording {
             window.validate()?;
             magic[7] = 2;
         }
@@ -241,7 +241,7 @@ impl TraceHeader {
         }])?;
         out.write_all(&self.count.to_le_bytes())?;
         out.write_all(&self.rom_hash)?;
-        if let Some(window) = self.movie {
+        if let Some(window) = self.recording {
             out.write_all(&window.checksum)?;
             out.write_all(&window.first.to_le_bytes())?;
             out.write_all(&window.frames.to_le_bytes())?;
@@ -319,18 +319,18 @@ impl Position {
         ) {
             return Err(invalid("record does not match trace format"));
         }
-        if let Some(window) = header.movie {
-            let step = frame.ok_or_else(|| invalid("missing movie frame"))?;
+        if let Some(window) = header.recording {
+            let step = frame.ok_or_else(|| invalid("missing recording frame"))?;
             if self.frame.is_none() && window.first == 1 && step != 1 {
-                return Err(invalid("power-on trace must start at movie frame 1"));
+                return Err(invalid("power-on trace must start at recording frame 1"));
             }
             if step < self.frame.unwrap_or(window.first) || step > window.frames {
-                return Err(invalid("movie frame out of order or outside recording"));
+                return Err(invalid("frame out of order or outside the input recording"));
             }
         }
         record.validate(
             self.ticks,
-            header.movie.is_some_and(|window| window.first > 1),
+            header.recording.is_some_and(|window| window.first > 1),
         )?;
         self.ticks = Some(record.ticks());
         self.frame = frame;
@@ -418,14 +418,14 @@ impl<R: Read> TraceReader<R> {
         input.read_exact(&mut count)?;
         let count = u32::from_le_bytes(count);
         input.read_exact(&mut rom_hash)?;
-        let movie = if replay {
+        let recording = if replay {
             let mut checksum = [0; 32];
             let mut first = [0; 4];
             let mut frames = [0; 4];
             input.read_exact(&mut checksum)?;
             input.read_exact(&mut first)?;
             input.read_exact(&mut frames)?;
-            let window = movie::Window {
+            let window = recording::Window {
                 checksum,
                 first: u32::from_le_bytes(first),
                 frames: u32::from_le_bytes(frames),
@@ -436,7 +436,7 @@ impl<R: Read> TraceReader<R> {
             None
         };
         let header = TraceHeader {
-            movie,
+            recording,
             format,
             model,
             count,
@@ -457,7 +457,7 @@ impl<R: Read> TraceReader<R> {
         self.header
     }
 
-    /// The last successfully read record's one-based movie frame, if applicable.
+    /// The last successfully read record's one-based recording frame, if applicable.
     pub fn frame(&self) -> Option<u32> {
         self.position.frame
     }
@@ -466,7 +466,7 @@ impl<R: Read> TraceReader<R> {
         if self.remaining == 0 {
             return Ok(None);
         }
-        let frame = if self.header.movie.is_some() {
+        let frame = if self.header.recording.is_some() {
             let mut bytes = [0; 4];
             self.input.read_exact(&mut bytes)?;
             Some(u32::from_le_bytes(bytes))

@@ -32,8 +32,9 @@ triple_buffer = "9.0.1"
 ureq = { version = "3.6", default-features = false }
 wgpu = "31"
 winit = "0.30"
+zstd = { version = "0.13", default-features = false }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-retroflux-movie = { path = "crates/retroflux-movie" }
+retroflux-recording = { path = "crates/retroflux-recording" }
 retroflux-trace = { path = "crates/retroflux-trace" }
 retroflux-sdk = { path = "crates/retroflux-sdk" }
 retroflux-test-host = { path = "crates/retroflux-test-host" }

@@ -29,7 +29,7 @@ both DMG and CGB against generated programs with independent expectations
 for addition, flags, a CB-prefixed swap, RAM accesses and a branch. `trace`
 executes the adapter as trusted native code. Use an uncompressed 32 KiB–8 MiB
 cartridge. Use `--model cgb` for forced Color mode. No BIOS or saves; controls
-are neutral unless you supply an input movie. Pick a reproducible program;
+are neutral unless you supply an input recording. Pick a reproducible program;
 a core reading a wall clock may diverge from itself.
 
 Choose exactly one budget: `--instructions N` for register snapshots or
@@ -43,11 +43,11 @@ A short run is an error, not a successful match. The CLI never overwrites an exi
 ## Trace a gameplay recording
 
 If [frame comparison](diff.md) finds a difference at step 603, replay the
-[same input movie](movies.md) and start tracing a few steps earlier:
+[same input recording](recordings.md) and start tracing a few steps earlier:
 
 ```sh
 target/debug/retroflux-lab trace --adapter target/gambatte-trace \
-  --replay-input target/route.rfm --from-frame 600 --model dmg \
+  --replay-input target/route.rfr --from-frame 600 --model dmg \
   --instructions 30000 --output target/route-reference.rft "$ROM"
 
 target/debug/retroflux-lab diff-trace --reference target/route-reference.rft \
@@ -58,8 +58,8 @@ Use `--bus-events N` instead of `--instructions N` to inspect memory accesses.
 `--from-frame` is one-based (default 1). Both machines still execute the
 entire prefix from power-on. Only the output is trimmed. A late trace can
 miss the original cause: move the start earlier if the first record already
-differs. Choose a budget that fits before the movie ends. There is no neutral
-tail or partial output. Movies for CPU tracing are limited to 10 million steps.
+differs. Choose a budget that fits before the recording ends. There is no neutral
+tail or partial output. Recordings for CPU tracing are limited to 10 million steps.
 
 The reference reproduces the pinned single-player Gambatte defaults, not
 arbitrary core options. Only player one's Game Boy controls affect execution.
@@ -70,8 +70,8 @@ samples per frame. A duplicate consumes an input step but emits no CPU events.
 Do not approximate steps by dividing a CPU timestamp by 70,224. Other cores
 or settings may schedule input differently.
 
-Movie traces include the movie checksum, starting step and each record's
-frontend step. `diff-trace` refuses mismatched movies or starting steps and
+Recording traces include the recording checksum, starting step and each record's
+frontend step. `diff-trace` refuses mismatched recordings or starting steps and
 reports step misalignment even with `--ignore-timing`. CPU timestamps stay
 relative to the first power-on fetch, including all skipped steps.
 
@@ -140,29 +140,29 @@ stack accesses, but not DMA transfers, PPU accesses or diagnostic reads.
 Idle cycles produce timestamp gaps, not events. As for instructions, use CPU
 T-cycles, not video dots, and strictly increasing times after the first fetch.
 
-For a native movie capture, use `retroflux_trace::sm83::movie::Movie::open(path,
-rom, first)`. Iterate `movie.buttons()` from the **beginning** (one byte per
+For a native recording capture, use `retroflux_trace::sm83::recording::Recording::open(path,
+rom, first)`. Iterate `recording.buttons()` from the **beginning** (one byte per
 frontend step; bits 0–7 are A, B, Select, Start, Right, Left, Up, Down).
 Supply each byte to the port before stepping it.
 
-`Movie::open` uses Gambatte's mapping. If your export maps controls differently,
-use `Movie::open_with_mapper(path, rom, first, |mask| port_buttons(mask))`
+`Recording::open` uses Gambatte's mapping. If your export maps controls differently,
+use `Recording::open_with_mapper(path, rom, first, |mask| port_buttons(mask))`
 with the same conversion your export uses. The closure receives player one's
 raw `u16` joypad mask once per step in order, **including pre-roll**, and
 returns the Game Boy byte above. It can keep state across calls. For example,
 a port that ignores X should not inject Gambatte's turbo A presses. The
-checksum still identifies the original movie, not either mapping.
+checksum still identifies the original recording, not either mapping.
 
 Construct
-`movie::Writer::new(out, &movie, format, model, count)` and, starting at
+`recording::Writer::new(out, &recording, format, model, count)` and, starting at
 `first`, call `writer.push(step, Record::Instruction(snapshot))` or
 `writer.push(step, Record::Bus(event))`, then `finish()`. Use the one-based
 step and original T-cycle timeline. The writer does not run the emulator.
 
 ## Inspect one CPU address
 
-To check which movie step contains a write, query each bus trace separately.
-No core, ROM or input movie is needed:
+To check which recording step contains a write, query each bus trace separately.
+No core, ROM or input recording is needed:
 
 ```sh
 target/debug/retroflux-lab inspect-trace target/route-bus.rft \
@@ -174,7 +174,7 @@ target/debug/retroflux-lab inspect-trace target/route-bus.rft \
 ```
 
 `#42` is the one-based record number in the original trace, not the match
-count. `frame` is the recorded movie step, not inferred from T-cycles (`t`).
+count. `frame` is the recorded recording step, not inferred from T-cycles (`t`).
 Neutral traces omit `frame` and reject `--frames`. The optional range is
 inclusive and one-based (use `2-2` for step 2). Omit `--kind` to include
 fetches, reads and writes, or select `fetch`, `read` or `write`.
@@ -240,7 +240,7 @@ Either filter enables **filtered comparison** and requires two bus traces.
 CPU address in decimal or `0x`-prefixed hex. With both, an event must match
 both. The first selected event on each side is compared with the first on
 the other side, then the second with the second, without resynchronizing.
-Movie identity, starting step and selected events' steps still have to match.
+Recording identity, starting step and selected events' steps still have to match.
 `--ignore-timing` skips only the comparison of original T-cycle timestamps.
 
 On mismatch the report shows how many events matched the filter on each
@@ -271,17 +271,17 @@ auto-detects either file format. All integers are unsigned little-endian:
 - Bus event (13 bytes): u64 ticks; u16 address; u8 data; u8 kind (`0` fetch,
   `1` read, `2` write); u8 reserved (must be zero).
 
-For a movie (v2), append three arguments: `movie ROM_BYTES FIRST_STEP`
+For a recording (v2), append three arguments: `movie ROM_BYTES FIRST_STEP`
 (decimal sizes). Stdin is exactly ROM_BYTES cartridge bytes followed by the
 mapped button bytes above, including the prefix, through EOF. Do not read
 a path from a recording. Replay from step 1 and emit exactly N records from
 FIRST_STEP onward. Prefix each raw record on stdout with its u32 step.
 The file header uses version byte 2 and extends the 45 bytes above with
-the 32-byte movie checksum, u32 FIRST_STEP and u32 total movie steps.
+the 32-byte recording checksum, u32 FIRST_STEP and u32 total recording steps.
 All other fields keep their v1 encodings.
 
 Keep captures private and local. One million instructions take about 22 MB;
-one million bus events take about 13 MB. Movie records add 4 MB per million.
+one million bus events take about 13 MB. Recording records add 4 MB per million.
 Don't commit ROMs, traces or executables.
 
 ## Reference provenance

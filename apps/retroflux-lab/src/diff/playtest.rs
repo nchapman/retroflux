@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 
 use super::peer::{Peer, Summary};
-use super::{AppResult, Frame, Replay, movie::Recording};
+use super::{AppResult, Frame, Replay, recording::Recording};
 use player::{Choice, Decision, Filmstrip, Player, Screen};
 
 pub(super) fn endpoint_args() -> [Arg; 2] {
@@ -31,7 +31,7 @@ pub(super) fn endpoint_args() -> [Arg; 2] {
 
 pub(super) fn command(core: Arg, content: Arg) -> Command {
     Command::new("playtest")
-        .about("Prototype: choose among simulated inputs and verify a new movie from power-on")
+        .about("Prototype: choose among simulated inputs and verify a new recording from power-on")
         .arg(core)
         .arg(content)
         .arg(
@@ -40,14 +40,16 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .required(true)
                 .value_name("PATH")
                 .value_parser(value_parser!(PathBuf))
-                .help("New movie; published only after successful replay"),
+                .help("New recording; published only after successful replay"),
         )
         .arg(
             Arg::new("prefix-input")
                 .long("prefix-input")
                 .value_name("PATH")
                 .value_parser(value_parser!(PathBuf))
-                .help("Replay a movie before choosing, including its inputs in the new movie"),
+                .help(
+                    "Replay a recording before choosing, including its inputs in the new recording",
+                ),
         )
         .arg(
             Arg::new("choice")
@@ -148,11 +150,11 @@ impl Route {
         core.receive(frame as u64)
     }
 
-    fn extend_from_movie(
+    fn extend_from_recording(
         &mut self,
         live: &mut Peer,
         path: &Path,
-        movie: &mut Recording,
+        recording: &mut Recording,
         seen: &mut HashSet<[u8; 32]>,
     ) -> AppResult<()> {
         let mut prefix = Replay::open(path)?;
@@ -167,7 +169,7 @@ impl Route {
             if actual.shutdown {
                 return Err(format!("core shut down during prefix at frame {frame}").into());
             }
-            movie.push(input)?;
+            recording.push(input)?;
             seen.insert(actual.hashes[0]);
             self.steps.push((input, actual));
         }
@@ -176,12 +178,16 @@ impl Route {
     }
 
     // Verify every prefix, not just the point where the next decision starts.
-    fn replay(&self, args: &ArgMatches, mut movie: Option<Replay>) -> AppResult<Peer> {
-        let label = if movie.is_some() { "replay" } else { "preview" };
+    fn replay(&self, args: &ArgMatches, mut recording: Option<Replay>) -> AppResult<Peer> {
+        let label = if recording.is_some() {
+            "replay"
+        } else {
+            "preview"
+        };
         let mut core = Peer::oracle(args, label)?;
         check(label, 0, &self.start, &core.receive(0)?)?;
         for (i, &(input, ref expected)) in self.steps.iter().enumerate() {
-            if let Some(file) = &mut movie
+            if let Some(file) = &mut recording
                 && Frame(file.read_frame()?) != input
             {
                 return Err(format!("recorded input differs at frame {}", i + 1).into());
@@ -193,12 +199,12 @@ impl Route {
     }
 
     fn verify(&self, args: &ArgMatches, path: &Path) -> AppResult<()> {
-        let movie = Replay::open(path)?;
-        movie.check_content(self.start.content.unwrap())?;
-        if movie.frames != self.steps.len() as u64 {
-            return Err("recorded movie length differs from route".into());
+        let recording = Replay::open(path)?;
+        recording.check_content(self.start.content.unwrap())?;
+        if recording.frames != self.steps.len() as u64 {
+            return Err("recording length differs from route".into());
         }
-        self.replay(args, Some(movie))?.close()
+        self.replay(args, Some(recording))?.close()
     }
 }
 
@@ -309,10 +315,10 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
         steps: Vec::new(),
         deadline: started + Duration::from_secs(600),
     };
-    let mut movie = Recording::create(path, route.start.content.unwrap())?;
+    let mut recording = Recording::create(path, route.start.content.unwrap())?;
     let mut seen = HashSet::new();
     if let Some(prefix) = args.get_one::<PathBuf>("prefix-input") {
-        route.extend_from_movie(&mut live, prefix, &mut movie, &mut seen)?;
+        route.extend_from_recording(&mut live, prefix, &mut recording, &mut seen)?;
     }
     let mut filmstrip = Filmstrip::new(player.screen(&mut live)?);
     let mut counts = vec![0; actions.len()];
@@ -367,7 +373,7 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
             } else {
                 check("selected preview", frame, expected, &actual)?;
             }
-            movie.push(input)?;
+            recording.push(input)?;
             seen.insert(actual.hashes[0]);
             route.steps.push((input, actual));
         }
@@ -391,7 +397,7 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
     live.close()?;
     seen.remove(blake3::hash(&[]).as_bytes());
     let steps = route.steps.len();
-    movie.publish(steps, |path| route.verify(args, path))?;
+    recording.publish(steps, |path| route.verify(args, path))?;
     eprintln!(
         "Verified {steps} frames from power-on (video,audio,av,shutdown); {} distinct video observations in {:.2}s: {}",
         seen.len(),

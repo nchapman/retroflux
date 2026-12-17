@@ -14,7 +14,7 @@ retroflux run --core "$core" "$game" --load-profile game
 
 Each command runs the game. To configure without opening a window, add
 `--frames 0` (the trusted core and content still load). Profiles aren't allowed
-with `--headless`, movie recording or replay, or option/controller inspection.
+with `--headless`, input recording or replay, or option/controller inspection.
 Always supply `--core` yourself.
 
 - `--load-profile global|game` loads **one** profile. Missing or invalid files
@@ -48,5 +48,5 @@ The flags that cancel stored settings (`--windowed`, `--fit-scale`,
 See [CLI controls](cli.md) for mapping syntax. The versioned UTF-8 files are
 limited to 64 KiB. Unknown settings and invalid values are rejected. Profiles
 never supply paths, core options, device output IDs, save or state operations,
-movies, or frame limits. Core option preferences and battery saves follow their
+recordings, or frame limits. Core option preferences and battery saves follow their
 own rules independently of profiles.

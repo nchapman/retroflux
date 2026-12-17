@@ -32,7 +32,7 @@ pub(super) fn arguments(mut run: Command) -> Command {
             Arg::new(name)
                 .long(name)
                 .value_parser(["global", "game"])
-                .conflicts_with_all(["headless", "movie", "inspection"])
+                .conflicts_with_all(["headless", "recording", "inspection"])
                 .help(help),
         );
     }

@@ -1,4 +1,4 @@
-// An independent movie fixture: neutral, P1 A + P2 right stick left, release.
+// An independent legacy recording fixture: neutral, P1 A + P2 right stick left, release.
 pub fn fixture() -> Vec<u8> {
     let mut frames = [[0u8; 40]; 3];
     frames[1][..2].copy_from_slice(&0x100u16.to_le_bytes());

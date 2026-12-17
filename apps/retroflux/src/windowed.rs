@@ -17,8 +17,8 @@ use retroflux_window::{Application, KeyCode, Wake, Window};
 use triple_buffer::{Input, Output, TripleBuffer};
 
 use super::controls::{Hotkey, hotkeys};
-use super::movie::Movie;
 use super::persistence::{Pending, Persistence};
+use super::recording::RecordingMode;
 use super::sound::Sound;
 use super::{AppResult, AudioCount, describe, finish, options, summary};
 
@@ -133,7 +133,7 @@ struct Playback {
     status: Option<Input<Status>>,
     video: FramePublisher,
     input: LiveInput<KeyCode>,
-    movie: Movie,
+    recording: RecordingMode,
     keys: Output<Keyboard<KeyCode>>,
     clock: PlaybackClock,
     report: Report,
@@ -157,7 +157,7 @@ impl Playback {
             status: None,
             video,
             input: super::controls::input(args),
-            movie: Movie::Off,
+            recording: RecordingMode::Off,
             keys: receiver,
             clock: PlaybackClock::default(),
             report: Report::default(),
@@ -181,9 +181,9 @@ impl Playback {
         let (messages, status) = TripleBuffer::default().split();
         playback.status = Some(messages);
         let result = (|| -> AppResult<()> {
-            let (saves, movie, budget) =
+            let (saves, recording, budget) =
                 super::prepare_playback(&mut session, &mut playback.host(), args, budget)?;
-            playback.movie = movie;
+            playback.recording = recording;
             if budget != Some(0)
                 && ready
                     .send(DisplayPort {
@@ -204,13 +204,13 @@ impl Playback {
                         saves.capture(&mut session, &mut playback.host(), steps);
                 }
             }
-            if matches!(playback.movie, Movie::Off) {
+            if matches!(playback.recording, RecordingMode::Off) {
                 playback.report.pending.options = Some(prefs.capture(&session));
             }
             Ok(())
         })();
         finish(result, session.close(&mut playback.host()))?;
-        playback.movie.finish(playback.report.steps)?;
+        playback.recording.finish(playback.report.steps)?;
         playback.report.presentations = playback.video.presentations();
         playback.report.mode = playback.clock.current();
         Ok(playback.report)
@@ -224,15 +224,16 @@ impl Playback {
         pacing: PlaybackLoop<Command>,
         mut notify: impl FnMut(),
     ) -> AppResult<()> {
-        let mut pads = if args.get_flag("no-gamepads") || matches!(self.movie, Movie::Play(_)) {
-            None
-        } else {
-            Gamepads::new()
-                .inspect_err(|error| {
-                    eprintln!("warning: gamepads unavailable, using keyboard only: {error}")
-                })
-                .ok()
-        };
+        let mut pads =
+            if args.get_flag("no-gamepads") || matches!(self.recording, RecordingMode::Play(_)) {
+                None
+            } else {
+                Gamepads::new()
+                    .inspect_err(|error| {
+                        eprintln!("warning: gamepads unavailable, using keyboard only: {error}")
+                    })
+                    .ok()
+            };
         let mode = self.clock.current().ok_or("missing initial AV settings")?;
         let mut sound = Sound::open(args, mode)?;
         let directory = args.get_one::<std::path::PathBuf>("save-dir").unwrap();
@@ -305,7 +306,7 @@ impl Playback {
                 continue;
             }
             let now = Instant::now();
-            if !matches!(self.movie, Movie::Play(_)) {
+            if !matches!(self.recording, RecordingMode::Play(_)) {
                 self.sample_keys();
             }
             // Throttle gamepad polling during fast-forward so gilrs enumeration
@@ -387,7 +388,7 @@ impl Playback {
         self.report.stalls += usize::from(stalled);
         self.report.worst_late = self.report.worst_late.max(self.clock.lateness(now));
         let mode = self.clock.current().ok_or("missing initial AV settings")?;
-        let mut frame = self.movie.advance(&mut self.input)?;
+        let mut frame = self.recording.advance(&mut self.input)?;
         let mut host = self.host();
         if let Some(frame) = &mut frame {
             host.input = frame;

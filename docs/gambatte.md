@@ -104,9 +104,9 @@ DMG or use `GB_SUITE=cgb-v1 mise run suite:full` for reviewed Color. Override
 the Lab executable with `RETROFLUX_LAB` if needed. Use `retroflux` for playback.
 
 1. [Compare the exported port with the pinned libretro build](diff.md#establish-port-parity)
-   on the same content and [recorded inputs](movies.md). Record option values
-   separately; the movie doesn't store them.
-2. For a mismatch, [trace the same movie](traces.md#trace-a-gameplay-recording)
+   on the same content and [recorded inputs](recordings.md). Record option values
+   separately; the recording doesn't store them.
+2. For a mismatch, [trace the same recording](traces.md#trace-a-gameplay-recording)
    when the adapter reproduces the selected configuration. It doesn't inherit
    `diff` options. The GB `examples/trace.rs` prints text; `diff-trace` needs
    matching binary records from the [native trace writer](traces.md#emit-a-native-rust-trace).

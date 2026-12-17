@@ -4,7 +4,7 @@
   "cases": [
     {
       "id": "pulse-motion",
-      "movie": "motion.rfm",
+      "recording": "motion.rfr",
       "goal": "Move the bar and change direction with B.",
       "choices": ["idle", "b"],
       "decisions": 3,
@@ -15,7 +15,7 @@
     },
     {
       "id": "pulse-reverse",
-      "movie": "reverse.rfm",
+      "recording": "reverse.rfr",
       "goal": "Start with B held to reverse the bar and invert the tone.",
       "choices": ["b", "idle"],
       "decisions": 12,

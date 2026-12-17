@@ -10,7 +10,7 @@ pub(super) use playtest::run as play;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::movie::{self, Frame, Replay};
+use crate::recording::{self, Frame, Replay};
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use retroflux_core::InputSource;
 use retroflux_libretro::MemoryRegion;
@@ -121,7 +121,7 @@ pub(super) fn commands(cli: Command) -> Command {
             .arg(library("candidate"))
             .arg(option("reference-option"))
             .arg(option("candidate-option"))
-            .arg(movie::replay_arg().conflicts_with("press"))
+            .arg(recording::replay_arg().conflicts_with("press"))
             .arg(
                 Arg::new("frames")
                     .long("frames")
@@ -151,7 +151,11 @@ pub(super) fn commands(cli: Command) -> Command {
         Command::new("diff-worker")
             .hide(true)
             .arg(library("core"))
-            .arg(Arg::new("movie").long("movie").action(ArgAction::SetTrue))
+            .arg(
+                Arg::new("recording")
+                    .long("recording")
+                    .action(ArgAction::SetTrue),
+            )
             .arg(option("set-option"))
             .arg(compare)
             .arg(content)
@@ -242,7 +246,11 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
         .get_one::<u64>("frames")
         .copied()
         .unwrap_or(u64::MAX)
-        .min(replay.as_ref().map_or(u64::MAX, |movie| movie.frames));
+        .min(
+            replay
+                .as_ref()
+                .map_or(u64::MAX, |recording| recording.frames),
+        );
     let presses: Vec<_> = args
         .get_many::<Press>("press")
         .into_iter()
@@ -324,8 +332,8 @@ fn compare_frames(
             b.close()?;
             return Err("cores selected different content; pass the same uncompressed file".into());
         }
-        if let (Some(movie), Some(id)) = (&replay, left.content)
-            && let Err(error) = movie.check_content(id)
+        if let (Some(recording), Some(id)) = (&replay, left.content)
+            && let Err(error) = recording.check_content(id)
         {
             a.close()?;
             b.close()?;
@@ -375,8 +383,8 @@ fn compare_frames(
             });
         }
         frame += 1;
-        if let Some(movie) = &mut replay {
-            input = Frame(movie.read_frame()?);
+        if let Some(recording) = &mut replay {
+            input = Frame(recording.read_frame()?);
         } else {
             let mask = presses
                 .iter()

@@ -64,9 +64,9 @@ Copy this into the new port's first task. Replace the bracketed fields.
 | Task | Use |
 | --- | --- |
 | Record new acceptance cases | Port's `suite:generate` task if available, otherwise [Lab `suite generate`](suites.md#record-a-new-route) |
-| Explore one goal or extend a verified prefix | [Lab `playtest`](playtest.md#continue-from-a-verified-movie) |
-| Capture a human reproducing a bug | [Player `run --record-input`](movies.md); not required for automated suites |
-| Adopt existing `.rfm` files | Skip generation; [inspect, watch and freeze](suites.md#review-then-freeze) |
+| Explore one goal or extend a verified prefix | [Lab `playtest`](playtest.md#continue-from-a-verified-recording) |
+| Capture a human reproducing a bug | [Player `run --record-input`](recordings.md); not required for automated suites |
+| Adopt existing `.rfr` files | Skip generation; [inspect, watch and freeze](suites.md#review-then-freeze) |
 | Recheck a port | [Lab `suite run`](suites.md#run-on-a-port) on the approved lock, never regenerate |
 
 ## Pin the experiment
@@ -86,9 +86,10 @@ firmware or the input device isn't supported, report that blocker rather than
 quietly testing a different configuration.
 
 Keep one private workspace per port, mode and trial. Put portable presets,
-synthetic fixtures and repeatable commands in the port repo. Ignore private
-content, movies, locks, saves, reports and captures. Pin the approved lock's
-digest and arrange access to its exact assets. Regenerating a similar movie
+synthetic fixtures, [approved recordings](recordings.md#version-a-recording)
+and repeatable commands in the port repo. Ignore private content, trial
+recordings, locks, saves, reports and captures. Pin the approved lock's
+digest and arrange access to its exact assets. Regenerating a similar recording
 doesn't recover a missing acceptance input.
 
 ### Choose routes by the events they reach
@@ -134,7 +135,7 @@ lab=target/debug/retroflux-lab
 ```
 
 Use [`diff --first-per-channel`](diff.md#find-each-channels-first-difference)
-with the same movie, content, channels and **both sides' settings** to find
+with the same recording, content, channels and **both sides' settings** to find
 which symptom came first. Replay the prefix from power-on; start collecting
 events just before the failure. Keep the last matching events too. Use the
 [GB trace adapter](traces.md#trace-a-gameplay-recording) only for supported GB

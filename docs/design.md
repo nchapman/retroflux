@@ -79,7 +79,7 @@ system, check sustained full-speed play with headroom on representative devices.
 Look for uneven frame pacing, input lag, audio gaps and battery drain. Peak
 frames per second on a development Mac can't answer those questions.
 
-Use [gameplay recordings](movies.md) to repeat workloads. Measure release builds
+Use [gameplay recordings](recordings.md) to repeat workloads. Measure release builds
 without tracing, and check real playback as well as the core in isolation.
 Profile the whole path: converting, copying and scaling a frame for the display
 can cost more than producing it. A fix in the frontend can help every core.

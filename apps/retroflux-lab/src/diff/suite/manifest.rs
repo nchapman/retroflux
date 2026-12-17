@@ -24,7 +24,8 @@ pub(super) struct Plan {
 #[serde(deny_unknown_fields)]
 pub(super) struct Case {
     pub id: String,
-    pub movie: PathBuf,
+    #[serde(alias = "movie")]
+    pub recording: PathBuf,
     pub content: Option<PathBuf>,
     pub goal: String,
     #[serde(default)]
@@ -55,7 +56,8 @@ pub(super) struct Milestone {
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Pin {
-    pub movie_checksum: String,
+    #[serde(alias = "movie_checksum")]
+    pub recording_checksum: String,
     pub content: String,
     pub frames: u64,
     pub shutdown: bool,
@@ -99,8 +101,8 @@ impl Plan {
             {
                 return Err(format!("invalid or duplicate case id {id:?}").into());
             }
-            if case.movie.as_os_str().is_empty() || case.goal.trim().is_empty() {
-                return Err(format!("{id}: expected movie path and nonempty goal").into());
+            if case.recording.as_os_str().is_empty() || case.goal.trim().is_empty() {
+                return Err(format!("{id}: expected recording path and nonempty goal").into());
             }
             channels(&case.compare).map_err(|e| format!("{id}: {e}"))?;
             match (case.decisions, case.hold) {
@@ -151,25 +153,103 @@ impl Inspection {
     }
 }
 
+// V1 checksums cover compact JSON, including field names and declaration order.
+// Reproduce that layout only for hashing, never rewriting user-provided map keys.
+#[derive(Serialize)]
+struct LegacyPin<'a> {
+    movie_checksum: &'a str,
+    content: &'a str,
+    frames: u64,
+    shutdown: bool,
+    options: &'a BTreeMap<String, String>,
+    observations: &'a [String],
+}
+
 impl Pin {
+    fn legacy(&self) -> LegacyPin<'_> {
+        LegacyPin {
+            movie_checksum: &self.recording_checksum,
+            content: &self.content,
+            frames: self.frames,
+            shutdown: self.shutdown,
+            options: &self.options,
+            observations: &self.observations,
+        }
+    }
+
     pub fn review_id(&self, case: &Case) -> AppResult<String> {
-        let bytes = serde_json::to_vec(&(&case.id, &case.compare, self))?;
+        // Keep inspection evidence valid across the field rename.
+        let bytes = serde_json::to_vec(&(&case.id, &case.compare, self.legacy()))?;
         Ok(blake3::hash(&bytes).to_string())
     }
 }
 
 impl Frozen {
     // Detect accidental edits, including removing cases or changing options.
-    // Like the movie checksum, this is not a signature or a trust boundary.
+    // Like the recording checksum, this is not a signature or a trust boundary.
     fn checksum(&self) -> AppResult<String> {
         let bytes = serde_json::to_vec(&(&self.plan, &self.reference_blake3, &self.expected))?;
+        Ok(blake3::hash(&bytes).to_string())
+    }
+
+    fn legacy_checksum(&self) -> AppResult<String> {
+        #[derive(Serialize)]
+        struct LegacyPlan<'a> {
+            version: u32,
+            reference_options: &'a [String],
+            required_tags: &'a BTreeSet<String>,
+            cases: Vec<LegacyCase<'a>>,
+        }
+        #[derive(Serialize)]
+        struct LegacyCase<'a> {
+            id: &'a str,
+            movie: &'a Path,
+            content: &'a Option<PathBuf>,
+            goal: &'a str,
+            choices: &'a [String],
+            decisions: Option<u32>,
+            hold: Option<u32>,
+            compare: &'a str,
+            fast: bool,
+            tags: &'a BTreeSet<String>,
+            milestones: &'a [Milestone],
+        }
+        let plan = LegacyPlan {
+            version: self.plan.version,
+            reference_options: &self.plan.reference_options,
+            required_tags: &self.plan.required_tags,
+            cases: self
+                .plan
+                .cases
+                .iter()
+                .map(|case| LegacyCase {
+                    id: &case.id,
+                    movie: &case.recording,
+                    content: &case.content,
+                    goal: &case.goal,
+                    choices: &case.choices,
+                    decisions: case.decisions,
+                    hold: case.hold,
+                    compare: &case.compare,
+                    fast: case.fast,
+                    tags: &case.tags,
+                    milestones: &case.milestones,
+                })
+                .collect(),
+        };
+        let expected: BTreeMap<_, _> = self
+            .expected
+            .iter()
+            .map(|(id, pin)| (id, pin.legacy()))
+            .collect();
+        let bytes = serde_json::to_vec(&(plan, &self.reference_blake3, expected))?;
         Ok(blake3::hash(&bytes).to_string())
     }
 
     pub fn load(path: &Path) -> AppResult<Self> {
         let frozen: Self = read(path)?;
         frozen.plan.validate()?;
-        if frozen.checksum != frozen.checksum()?
+        if (frozen.checksum != frozen.checksum()? && frozen.checksum != frozen.legacy_checksum()?)
             || frozen.expected.len() != frozen.plan.cases.len()
             || frozen
                 .plan
@@ -208,4 +288,38 @@ pub(super) fn parent(path: &Path) -> &Path {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_lock_verifies_original_bytes_and_round_trips_with_canonical_keys() {
+        // Compact v1 checksum input, including the original struct field order.
+        // User-defined ids and options that resemble field names must stay intact.
+        let plan = r#"{"version":1,"reference_options":[],"required_tags":[],"cases":[{"id":"recording","movie":"demo.rfm","content":null,"goal":"test","choices":[],"decisions":null,"hold":null,"compare":"video","fast":false,"tags":[],"milestones":[]}]}"#;
+        let pin = r#"{"movie_checksum":"abc","content":"id","frames":1,"shutdown":false,"options":{"recording_checksum":"x"},"observations":[]}"#;
+        let expected = format!(r#"{{"recording":{pin}}}"#);
+        let bytes = format!(r#"[{plan},"build",{expected}]"#);
+        let checksum = blake3::hash(bytes.as_bytes());
+        let file = NamedTempFile::new().unwrap();
+        let lock = format!(
+            r#"{{"plan":{plan},"reference_blake3":"build","expected":{expected},"checksum":"{checksum}"}}"#
+        );
+        std::fs::write(file.path(), lock).unwrap();
+        let frozen = Frozen::load(file.path()).unwrap();
+        assert_eq!(frozen.checksum, checksum.to_string());
+        let mut canonical = serde_json::to_value(frozen).unwrap();
+        assert_eq!(canonical["plan"]["cases"][0]["recording"], "demo.rfm");
+        assert_eq!(
+            canonical["expected"]["recording"]["recording_checksum"],
+            "abc"
+        );
+        std::fs::write(file.path(), canonical.to_string()).unwrap();
+        Frozen::load(file.path()).unwrap();
+        canonical["expected"]["recording"]["recording_checksum"] = "xyz".into();
+        std::fs::write(file.path(), canonical.to_string()).unwrap();
+        assert!(Frozen::load(file.path()).is_err());
+    }
 }

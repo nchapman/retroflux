@@ -17,18 +17,17 @@ use retroflux_libretro::Directories;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AppResult, describe, finish,
-    movie::{self, Frame, Replay},
-    open,
+    AppResult, describe, finish, open,
+    recording::{self, Frame, Replay},
 };
 
 pub(super) struct Request {
     pub core: PathBuf,
     pub options: Vec<String>,
     pub content: Option<PathBuf>,
-    pub movie: PathBuf,
-    pub movie_checksum: String,
-    pub movie_frames: u64,
+    pub recording: PathBuf,
+    pub recording_checksum: String,
+    pub recording_frames: u64,
     pub content_id: String,
     pub expected_options: Option<BTreeMap<String, String>>,
     pub from_frame: u64,
@@ -49,8 +48,8 @@ pub(super) struct Measurement {
 // frozen metadata and interval travel together as one JSON line.
 #[derive(Deserialize, Serialize)]
 struct Interval {
-    movie_checksum: String,
-    movie_frames: u64,
+    recording_checksum: String,
+    recording_frames: u64,
     content_id: String,
     expected_options: Option<BTreeMap<String, String>>,
     from_frame: u64,
@@ -67,7 +66,7 @@ pub(crate) fn command() -> Command {
         .hide(true)
         .arg(path("core").required(true))
         .arg(path("work").required(true))
-        .arg(path("movie").required(true))
+        .arg(path("recording").required(true))
         .arg(path("content"))
         .arg(
             Arg::new("set-option")
@@ -108,8 +107,8 @@ pub(super) fn measure(request: &Request, wait: bool) -> AppResult<Measurement> {
         .arg(&request.core)
         .arg("--work")
         .arg(directory.path())
-        .arg("--movie")
-        .arg(&request.movie)
+        .arg("--recording")
+        .arg(&request.recording)
         .stdin(OwnedFd::from(remote))
         .stdout(Stdio::null());
     if let Some(path) = &request.content {
@@ -125,8 +124,8 @@ pub(super) fn measure(request: &Request, wait: bool) -> AppResult<Measurement> {
     drop(command);
     let exchange = || -> AppResult<String> {
         let interval = Interval {
-            movie_checksum: request.movie_checksum.clone(),
-            movie_frames: request.movie_frames,
+            recording_checksum: request.recording_checksum.clone(),
+            recording_frames: request.recording_frames,
             content_id: request.content_id.clone(),
             expected_options: request.expected_options.clone(),
             from_frame: request.from_frame,
@@ -221,11 +220,11 @@ fn replay(
     socket: &mut UnixStream,
 ) -> AppResult<Measurement> {
     let path = |name| args.get_one::<PathBuf>(name).unwrap();
-    let mut movie = Replay::open(path("movie"))?;
-    if movie.frames != interval.movie_frames
-        || blake3::Hash::from(movie.checksum).to_string() != interval.movie_checksum
+    let mut recording = Replay::open(path("recording"))?;
+    if recording.frames != interval.recording_frames
+        || blake3::Hash::from(recording.checksum).to_string() != interval.recording_checksum
     {
-        return Err("movie differs from frozen recording".into());
+        return Err("recording differs from frozen lock".into());
     }
     let pre_roll = interval
         .from_frame
@@ -234,9 +233,9 @@ fn replay(
     if interval.frames == 0
         || pre_roll
             .checked_add(interval.frames)
-            .is_none_or(|end| end > movie.frames)
+            .is_none_or(|end| end > recording.frames)
     {
-        return Err("invalid benchmark interval for movie".into());
+        return Err("invalid benchmark interval for recording".into());
     }
     let dirs = Directories {
         system: path("work").join("system"),
@@ -259,8 +258,8 @@ fn replay(
         open(path("core"))?.start_with_options(&mut host, content, dirs, requested.clone())?;
     let result = (|| -> AppResult<_> {
         session.validate_options(&requested)?;
-        let id = movie::content_id(&session)?;
-        movie.check_content(id)?;
+        let id = recording::content_id(&session)?;
+        recording.check_content(id)?;
         if blake3::Hash::from(id).to_string() != interval.content_id {
             return Err("content changed since freeze".into());
         }
@@ -292,7 +291,7 @@ fn replay(
             })
         };
         for _ in 0..pre_roll {
-            let status = step(&mut Frame(movie.read_frame()?))?;
+            let status = step(&mut Frame(recording.read_frame()?))?;
             measurement.pre_roll += 1;
             if status == Step::Shutdown {
                 measurement.shutdown = true;
@@ -302,7 +301,7 @@ fn replay(
         let count = usize::try_from(interval.frames)?;
         let mut inputs = Vec::with_capacity(count);
         for _ in 0..count {
-            inputs.push(Frame(movie.read_frame()?));
+            inputs.push(Frame(recording.read_frame()?));
         }
         measurement.frame_ns.reserve_exact(count);
         if args.get_flag("wait") {

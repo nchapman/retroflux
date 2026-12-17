@@ -1,9 +1,9 @@
 use super::{capture_command, diff, events, rom};
-use retroflux_trace::sm83::{Format, Model, Record, TraceReader, bus::Kind, movie};
+use retroflux_trace::sm83::{Format, Model, Record, TraceReader, bus::Kind, recording};
 use std::fs;
 use std::path::Path;
 
-fn recording(dir: &Path, guest: &[u8], masks: &[u16]) {
+fn legacy_recording(dir: &Path, guest: &[u8], masks: &[u16]) {
     let mut bytes = b"RFXINPT\x01".to_vec();
     bytes.extend(
         blake3::Hasher::new()
@@ -30,10 +30,10 @@ fn candidate_mapping_includes_pre_roll_without_changing_trace_identity() {
         0x80, // Up, Down, Left, Right individually
         0x01, 0x04, 0x08, // B, Select, Start
     ];
-    recording(dir.path(), &rom(), &masks);
-    let reference = movie::Movie::open(&path, &rom(), 3).unwrap();
+    legacy_recording(dir.path(), &rom(), &masks);
+    let reference = recording::Recording::open(&path, &rom(), 3).unwrap();
     let mut seen = Vec::new();
-    let candidate = movie::Movie::open_with_mapper(&path, &rom(), 3, |mask| {
+    let candidate = recording::Recording::open_with_mapper(&path, &rom(), 3, |mask| {
         seen.push(mask);
         // Game Boy bit order, without turbo or direction cancellation.
         use retroflux_core::Button::{A, B, Down, Left, Right, Select, Start, Up};
@@ -49,23 +49,25 @@ fn candidate_mapping_includes_pre_roll_without_changing_trace_identity() {
     assert_eq!(seen, masks);
     assert_eq!(&reference.buttons()[..6], [3, 3, 0, 0, 0, 1]);
     assert_eq!(&candidate.buttons()[..6], [0xf0, 0xf0, 0xf0, 0xf0, 0, 1]);
-    for movie in [&reference, &candidate] {
-        assert_eq!(&movie.buttons()[6..], [0x40, 0x80, 0x20, 0x10, 2, 4, 8]);
+    for recording in [&reference, &candidate] {
+        assert_eq!(&recording.buttons()[6..], [0x40, 0x80, 0x20, 0x10, 2, 4, 8]);
     }
-    let header = |input: &movie::Movie| input.header(Format::Instructions, Model::Dmg, 1);
+    let header = |input: &recording::Recording| input.header(Format::Instructions, Model::Dmg, 1);
     assert_eq!(header(&candidate), header(&reference));
-    assert_eq!(header(&candidate).movie.unwrap().first, 3);
+    assert_eq!(header(&candidate).recording.unwrap().first, 3);
 }
 
 #[test]
-fn invalid_movies_are_rejected_before_candidate_mapping() {
+fn invalid_recordings_are_rejected_before_candidate_mapping() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("route.rfm");
-    recording(dir.path(), &rom(), &[0]);
+    legacy_recording(dir.path(), &rom(), &[0]);
     let rejected = |rom: &[u8], first| {
         assert!(
-            movie::Movie::open_with_mapper(&path, rom, first, |_| panic!("unexpected input"))
-                .is_err()
+            recording::Recording::open_with_mapper(&path, rom, first, |_| panic!(
+                "unexpected input"
+            ))
+            .is_err()
         );
     };
     rejected(&[1], 1);
@@ -81,11 +83,12 @@ fn invalid_movies_are_rejected_before_candidate_mapping() {
 fn compares_step_alignment_even_when_cpu_timing_is_ignored() {
     let dir = tempfile::tempdir().unwrap();
     let make = |first, second, buttons| {
-        recording(dir.path(), &super::bus_rom(), &[0, buttons, 0]);
+        legacy_recording(dir.path(), &super::bus_rom(), &[0, buttons, 0]);
         let input =
-            movie::Movie::open(&dir.path().join("route.rfm"), &super::bus_rom(), first).unwrap();
+            recording::Recording::open(&dir.path().join("route.rfm"), &super::bus_rom(), first)
+                .unwrap();
         let mut writer =
-            movie::Writer::new(Vec::new(), &input, Format::Bus, Model::Dmg, 2).unwrap();
+            recording::Writer::new(Vec::new(), &input, Format::Bus, Model::Dmg, 2).unwrap();
         let mut rows = events();
         if first > 1 {
             rows[0].ticks += 100;
@@ -102,7 +105,7 @@ fn compares_step_alignment_even_when_cpu_timing_is_ignored() {
     let text = diff(&reference, &make(1, 3, 1), &["--ignore-timing"], 1);
     assert!(text.contains("#1 frame=1"), "{text}");
     assert!(
-        text.contains("Movie frame: reference 2, candidate 3"),
+        text.contains("Recording frame: reference 2, candidate 3"),
         "{text}"
     );
     let args = ["--kind", "read", "--ignore-timing"];
@@ -126,14 +129,25 @@ fn compares_step_alignment_even_when_cpu_timing_is_ignored() {
 
 #[cfg(unix)]
 #[test]
-fn movie_adapter_gets_the_full_button_prefix_and_matches_a_native_trace() {
+fn recording_adapter_gets_the_full_button_prefix_and_matches_a_native_trace() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
-    recording(path, &rom(), &[0x100, 0x81, 0]);
-    let movie = movie::Movie::open(&path.join("route.rfm"), &rom(), 2).unwrap();
+    // Capture the current format and compare against a native trace from legacy input.
+    let masks = [0x100, 0x81, 0];
+    legacy_recording(path, &rom(), &masks);
+    let id = retroflux_recording::content_id(Some(rom().as_slice())).unwrap();
+    let mut input = retroflux_recording::Recording::create(&path.join("route.rfr"), id).unwrap();
+    for mask in masks {
+        let mut frame = retroflux_recording::Frame::default();
+        frame.0[..2].copy_from_slice(&mask.to_le_bytes());
+        input.push(frame).unwrap();
+    }
+    input.publish(masks.len(), |_| Ok(())).unwrap();
+    let recording = recording::Recording::open(&path.join("route.rfm"), &rom(), 2).unwrap();
     let mut native =
-        movie::Writer::new(Vec::new(), &movie, Format::Instructions, Model::Dmg, 1).unwrap();
+        recording::Writer::new(Vec::new(), &recording, Format::Instructions, Model::Dmg, 1)
+            .unwrap();
     let mut row = super::expected(Model::Dmg)[4];
     row.ticks = 65732;
     native.push(2, Record::Instruction(row)).unwrap();
@@ -162,7 +176,7 @@ cat record
             "--instructions",
             "1",
             "--replay-input",
-            "route.rfm",
+            "route.rfr",
             "--from-frame",
             "2",
         ])
@@ -190,11 +204,11 @@ fn invalid_replay_setup_fails_before_executing_an_adapter() {
             .output()
             .unwrap()
     };
-    recording(path, &rom(), &[0]);
+    legacy_recording(path, &rom(), &[0]);
     let out = capture("2");
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("outside the input recording"));
-    recording(path, &[1; 32768], &[0]);
+    legacy_recording(path, &[1; 32768], &[0]);
     let out = capture("1");
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("different content"));
@@ -208,7 +222,7 @@ pub(super) fn check_joypad(adapter: &Path, model: &str) {
     guest[0x100..0x108].copy_from_slice(&[0x3e, 0x10, 0xe0, 0, 0xf0, 0, 0x18, 0xfc]);
     let capture = |kind: &str, first: &str, count: &str| {
         let dir = tempfile::tempdir().unwrap();
-        recording(dir.path(), &guest, &[0x100, 1, 0]);
+        legacy_recording(dir.path(), &guest, &[0x100, 1, 0]);
         let output = capture_command(dir.path(), adapter, model, &guest)
             .args([
                 kind,
@@ -223,7 +237,7 @@ pub(super) fn check_joypad(adapter: &Path, model: &str) {
         let path = dir.path().join("out.rft");
         if count == "100000" {
             assert_eq!(output.status.code(), Some(2));
-            assert!(String::from_utf8_lossy(&output.stderr).contains("movie ended"));
+            assert!(String::from_utf8_lossy(&output.stderr).contains("recording ended"));
             assert!(!path.exists());
             return Vec::new();
         }
@@ -260,9 +274,10 @@ pub(super) fn check_joypad(adapter: &Path, model: &str) {
 fn inspect_filters_by_recorded_step_and_validates_past_the_window() {
     use super::inspect;
     let dir = tempfile::tempdir().unwrap();
-    recording(dir.path(), &rom(), &[0; 3]);
-    let movie = movie::Movie::open(&dir.path().join("route.rfm"), &rom(), 1).unwrap();
-    let mut writer = movie::Writer::new(Vec::new(), &movie, Format::Bus, Model::Dmg, 13).unwrap();
+    legacy_recording(dir.path(), &rom(), &[0; 3]);
+    let recording = recording::Recording::open(&dir.path().join("route.rfm"), &rom(), 1).unwrap();
+    let mut writer =
+        recording::Writer::new(Vec::new(), &recording, Format::Bus, Model::Dmg, 13).unwrap();
     for (index, event) in events().into_iter().enumerate() {
         let step = match index {
             0..=5 => 1,

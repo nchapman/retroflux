@@ -15,7 +15,7 @@ retroflux-audio.workspace = true
 retroflux-input.workspace = true
 retroflux-libretro.workspace = true
 retroflux-runtime.workspace = true
-retroflux-movie.workspace = true
+retroflux-recording.workspace = true
 retroflux-video = { workspace = true, features = ["gpu"] }
 retroflux-window.workspace = true
 

@@ -81,7 +81,7 @@ pub(super) enum Snapshot<'a> {
 #[derive(Clone, Default)]
 pub(super) struct Capture {
     input: Pad,
-    movie: Option<Frame>,
+    recording: Option<Frame>,
     audio: Audio,
     av: Mode,
     video: SoftwareVideo,
@@ -90,16 +90,16 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    pub fn new(movie: bool) -> Self {
+    pub fn new(recording: bool) -> Self {
         Self {
-            movie: movie.then(Frame::default),
+            recording: recording.then(Frame::default),
             ..Self::default()
         }
     }
 
     pub fn host(&mut self) -> Host<'_> {
         Host {
-            input: match &mut self.movie {
+            input: match &mut self.recording {
                 Some(frame) => frame,
                 None => &mut self.input,
             },
@@ -110,7 +110,7 @@ impl Capture {
     }
 
     pub fn begin(&mut self, input: Frame) {
-        if let Some(frame) = &mut self.movie {
+        if let Some(frame) = &mut self.recording {
             *frame = input;
         } else {
             self.input.0 = input.joypad(0).0;

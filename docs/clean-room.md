@@ -103,7 +103,7 @@ These were separate local probes, not additions to the automated oracle.
   physical key events, audio-device buffers or equivalence of frame limits.
   See [pause and step][step] and [paused audio output][audio].
   Retroflux [tests](../apps/retroflux/src/windowed/tests.rs) count one
-  movie input per actual step and [flush queued sound](../apps/retroflux/src/sound/tests.rs).
+  recording input per actual step and [flush queued sound](../apps/retroflux/src/sound/tests.rs).
 - Known differences: the release defaults to pausing when inactive and
   confirming keyboard exit. Retroflux currently clears game input on focus
   loss without pausing and exits on one Esc. Do not infer full frontend

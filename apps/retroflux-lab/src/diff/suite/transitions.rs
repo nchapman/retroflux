@@ -130,7 +130,7 @@ impl Probe {
 }
 
 struct Route<'a> {
-    movie: PathBuf,
+    recording: PathBuf,
     content: Option<PathBuf>,
     expected: &'a Pin,
     candidate: &'a Core<'a>,
@@ -148,13 +148,14 @@ impl Route<'_> {
     }
 
     fn open(&self) -> AppResult<Replay> {
-        let movie = Replay::open(&self.movie)?;
-        if movie.frames != self.expected.frames
-            || blake3::Hash::from(movie.checksum).to_string() != self.expected.movie_checksum
+        let recording = Replay::open(&self.recording)?;
+        if recording.frames != self.expected.frames
+            || blake3::Hash::from(recording.checksum).to_string()
+                != self.expected.recording_checksum
         {
-            return Err("movie differs from frozen recording".into());
+            return Err("recording differs from frozen lock".into());
         }
-        Ok(movie)
+        Ok(recording)
     }
 
     fn start(
@@ -181,9 +182,9 @@ impl Route<'_> {
     }
 
     // A reset isn't necessarily a cold boot. Compare the two live cores only
-    // after demonstrating a matching lead-in on the original movie.
+    // after demonstrating a matching lead-in on the original recording.
     fn reset(&self, reference: &Core<'_>, probe: &mut Probe) -> AppResult<()> {
-        let mut movie = self.open()?;
+        let mut recording = self.open()?;
         let count = WINDOW.min(self.live_frames());
         let channels = &self.channels;
         let (mut a, mut left) = self.start(reference, "reference", channels)?;
@@ -194,7 +195,7 @@ impl Route<'_> {
         let mut inputs = Vec::new();
         for frame in 0..=count {
             if frame > 0 {
-                let input = Frame(movie.read_frame()?);
+                let input = Frame(recording.read_frame()?);
                 inputs.push(input);
                 left = step(&mut a, frame, input)?;
                 right = step(&mut b, frame, input)?;
@@ -235,7 +236,7 @@ impl Route<'_> {
             return Err(format!("checkpoint {at} must precede the last live step ({end})").into());
         }
         probe.window_end = Some(end);
-        let mut movie = self.open()?;
+        let mut recording = self.open()?;
         let mut channels = vec![Channel::Video, Channel::Audio, Channel::Av];
         if !matches!(check, StateProbe::SaveOwnership) {
             channels.extend(super::replay_memory::selected(
@@ -244,7 +245,7 @@ impl Route<'_> {
             ));
         }
         let (mut peer, initial) = self.start(self.candidate, "candidate", &channels)?;
-        let initial_memory = advance(&mut movie, &mut peer, at, &channels, initial)?;
+        let initial_memory = advance(&mut recording, &mut peer, at, &channels, initial)?;
         let Some((ns, size)) = peer.measured_checkpoint(!matches!(check, StateProbe::StateOnly))?
         else {
             probe.skip("state capture unsupported");
@@ -254,7 +255,7 @@ impl Route<'_> {
         probe.bytes = Some(size);
         let mut segment = Vec::new();
         for frame in at + 1..=end {
-            let input = Frame(movie.read_frame()?);
+            let input = Frame(recording.read_frame()?);
             let before = step(&mut peer, frame, input)?;
             super::replay_memory::validate(&before, &channels, frame)?;
             if before.shutdown {
@@ -305,22 +306,22 @@ impl Route<'_> {
     }
 
     fn battery(&self, probe: &mut Probe) -> AppResult<()> {
-        let mut movie = self.open()?;
+        let mut recording = self.open()?;
         let (mut writer, loaded) = self.start(self.candidate, "candidate", &[Channel::Av])?;
         let (_, initial) = writer.battery(None)?;
         if initial.is_empty() {
             probe.skip("no save RAM");
             return writer.close();
         }
-        let frames = movie.frames;
-        advance(&mut movie, &mut writer, frames, &[Channel::Av], loaded)?;
+        let frames = recording.frames;
+        advance(&mut recording, &mut writer, frames, &[Channel::Av], loaded)?;
         let (ns, bytes) = writer.battery(None)?;
         writer.close()?;
         if initial.len() != bytes.len() {
             return Err("save RAM size changed during replay".into());
         }
         if initial == bytes {
-            probe.skip("movie left save RAM unchanged");
+            probe.skip("recording left save RAM unchanged");
             return Ok(());
         }
         probe.bytes = Some(bytes.len() as u64);
@@ -346,7 +347,7 @@ fn step(peer: &mut Peer, frame: u64, input: Frame) -> AppResult<Summary> {
 }
 
 fn advance(
-    movie: &mut Replay,
+    recording: &mut Replay,
     peer: &mut Peer,
     frames: u64,
     channels: &[Channel],
@@ -354,9 +355,9 @@ fn advance(
 ) -> AppResult<Summary> {
     super::replay_memory::validate(&summary, channels, 0)?;
     for frame in 1..=frames {
-        summary = step(peer, frame, Frame(movie.read_frame()?))?;
+        summary = step(peer, frame, Frame(recording.read_frame()?))?;
         super::replay_memory::validate(&summary, channels, frame)?;
-        if summary.shutdown && frame < movie.frames {
+        if summary.shutdown && frame < recording.frames {
             return Err(format!("shutdown at frame {frame}").into());
         }
     }
@@ -382,7 +383,7 @@ pub(super) fn requested(args: &ArgMatches) -> Vec<&'static str> {
 
 pub(super) fn run(batch: &Batch<'_>, case: &Case, row: &mut Row<'_>) -> AppResult<()> {
     let route = Route {
-        movie: batch.root.join(&case.movie),
+        recording: batch.root.join(&case.recording),
         content: case.content.as_ref().map(|path| batch.root.join(path)),
         expected: &batch.expected[&case.id],
         candidate: batch.candidate.as_ref().unwrap(),

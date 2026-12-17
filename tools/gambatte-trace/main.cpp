@@ -22,7 +22,7 @@ static unsigned frame, first;
 static unsigned long long offset;
 
 // The CPU periodically subtracts elapsed cycles from its internal clocks.
-// Preserve the original timeline even for traces starting late in a movie.
+// Preserve the original timeline even for traces starting late in a recording.
 void trace_rebase(unsigned long before, unsigned long after) {
     offset += before - after;
 }
@@ -143,7 +143,7 @@ int main(int argc, char **argv) {
         }
     }
     if (remaining) {
-        if (first) std::fprintf(stderr, "Gambatte: movie ended before trace was complete\n");
+        if (first) std::fprintf(stderr, "Gambatte: recording ended before trace was complete\n");
         std::fprintf(stderr, "Gambatte: %s budget exhausted (%u records missing)\n",
                      bus ? "bus" : "fetch", remaining);
         return 5;

@@ -104,7 +104,7 @@ mod tests {
     }
 
     #[test]
-    fn window_uses_movie_offsets_and_rejects_a_single_outlier_trial() {
+    fn window_uses_recording_offsets_and_rejects_a_single_outlier_trial() {
         let mut normal = [1; 120];
         normal[60..].fill(2);
         let mut noisy = normal;

@@ -25,8 +25,8 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-audio](../crates/retroflux-audio/src/lib.rs) | Stereo capture, streaming resampling, bounded queue and device output |
 | [retroflux-input](../crates/retroflux-input/src/lib.rs) | Physical gamepads, bindings, polled snapshots and scripted input |
 | [retroflux-window](../crates/retroflux-window/src/lib.rs) | `winit` event loop, native window, redraw notifications and controls; no core dependency |
-| [retroflux-movie](../crates/retroflux-movie/src/lib.rs) | Shared [`.rfm` format](movies.md), controller `Frame`, recording and replay |
-| [retroflux-trace](../crates/retroflux-trace/src/lib.rs) | [SM83 instruction and CPU bus traces](traces.md), including Game Boy input mapping via `retroflux-movie` |
+| [retroflux-recording](../crates/retroflux-recording/src/lib.rs) | Shared [`.rfr` format](recordings.md), controller `Frame`, recording and replay |
+| [retroflux-trace](../crates/retroflux-trace/src/lib.rs) | [SM83 instruction and CPU bus traces](traces.md), including Game Boy input mapping via `retroflux-recording` |
 
 `retroflux_core::Session` describes an **already initialized** machine. Its
 only operation is `step(&mut Host)`. Loading, reset and teardown are adapter
@@ -38,13 +38,13 @@ The runtime can drive either session without knowing the adapter or devices.
 ## Applications and workers
 
 - **`retroflux`** owns `info`, `audio-devices` and `run`, including headless
-  and windowed playback, profiles, persistence and movie recording/replay.
+  and windowed playback, profiles, persistence and input recording/replay.
   It loads the requested core in its own process. The [windowed worker](#windowed-playback)
   is a thread, not a child process. Native Pulse and the SDK are test
   dependencies, not built-in playback choices.
 - **`retroflux-lab`** owns [diff](diff.md), [suite](suites.md),
   [playtest](playtest.md), `trace`, `diff-trace` and `inspect-trace`. It
-  uses the movie and trace libraries without the desktop runtime, window,
+  uses the recording and trace libraries without the desktop runtime, window,
   gamepad or audio stack. On Unix it also uses the loader, core contracts
   and software video directly.
 
@@ -271,7 +271,7 @@ garbage and ambiguous end signatures in comments are unsupported.
 
 The [frontend](../apps/retroflux/src/main.rs) steps `LibretroSession` directly.
 It counts video submissions and stereo frames, keeps AV history and supplies
-neutral scripted input or a movie frame for each step. Movie runs use isolated
+neutral scripted input or a recording frame for each step. Recording runs use isolated
 persistence. The [SDK test host](../crates/retroflux-test-host/src/lib.rs) uses
 `run_steps` with recorders instead of counters. Both paths run without pacing
 and stop at the budget, shutdown or first error. Never resume stepping after
@@ -488,8 +488,8 @@ new pacing deadline on resume. [Desktop bindings](../apps/retroflux/src/controls
 sends complete keyboard/focus snapshots to the worker so a skipped update
 cannot leave a key held. For live play the worker samples `gilrs` before each emulation step, never
 from inside an ABI callback. Gamepad setup failure leaves keyboard control
-available. Headless playback and movie replay skip gamepad initialization.
-[Movie replay](movies.md) supplies one controller frame per emulation step
+available. Headless playback and recording replay skip gamepad initialization.
+[Recording replay](recordings.md) supplies one controller frame per emulation step
 rather than consuming a new input for every poll.
 
 [LiveInput](../crates/retroflux-input/src/live.rs) combines keyboard and pad

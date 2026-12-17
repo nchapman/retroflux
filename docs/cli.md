@@ -20,7 +20,7 @@ even when pressed during playback. Press again for each step; holding the key
 doesn't repeat. A notification shows when playback is paused. The last picture
 stays available on redraw; a step need not produce a new picture. Manual
 steps are silent and count toward the frame budget. Pauses don't consume
-movie inputs or record idle frames. Use `--fullscreen` to start fullscreen or
+recording inputs or record idle frames. Use `--fullscreen` to start fullscreen or
 `--integer-scale` to scale source rows by a whole number when possible. Both
 modes preserve the core's display aspect. Add `--frames N` for a bounded run.
 `mise run video:check` checks GPU output and opens short-lived windows.
@@ -49,7 +49,7 @@ releases L without changing the Space toggle. Pause suspends acceleration. While
 paused, Space leaves the toggle unchanged, but L still tracks presses and
 releases. Hold L as you resume to fast-forward.
 F9 cannot open a device disabled with `--mute`. Recording and replay disable
-reset, slot commands and speed changes to preserve the movie timeline.
+reset, slot commands and speed changes to preserve the recording timeline.
 
 Save your bindings and playback settings with `--save-profile global` or
 `--save-profile game`. Load one explicitly with `--load-profile`; see
@@ -58,7 +58,7 @@ Save your bindings and playback settings with `--save-profile global` or
 ### Headless execution
 
 For unpaced headless execution, use `--frames` or a bounded
-[input recording](movies.md) via `--replay-input`:
+[input recording](recordings.md) via `--replay-input`:
 
 ```sh
 mise run run -- run --core target/debug/libretroflux_pulse_libretro.dylib --headless --frames 60
@@ -78,22 +78,25 @@ and `.retroflux/saves` directories in the working directory.
 
 ## Development tools
 
-`retroflux` provides `run` (including [movie recording and replay](movies.md)),
+`retroflux` provides `run` (including [input recording and replay](recordings.md)),
 `info` and `audio-devices`. It doesn't forward commands to `retroflux-lab`.
 Build the lab alone with `mise exec -- cargo build --locked -p retroflux-lab`
 or run it directly with `mise run lab -- <command>`, for example:
 
 ```sh
+mise run lab -- recording --help
 mise run lab -- diff --help
 mise run lab -- suite generate --help
 mise run lab -- suite bench --help
 ```
 
+`retroflux-lab recording` can [verify, inspect and convert recordings](recordings.md#inspect-without-a-game-or-emulator) offline, without loading a game or core.
+
 On Unix, [`retroflux-lab diff`](diff.md) steps two trusted cores with the
 same scripted or recorded input and reports the first difference in video, audio, AV
 settings or selected memory blocks.
 The Unix [`retroflux-lab playtest` prototype](playtest.md) tries several inputs
-on one core and records a verified movie using an offline selector or a local
+on one core and produces a verified recording using an offline selector or a local
 decision model. For port work, [generate recordings from a plan](suites.md#record-a-new-route)
 with `retroflux-lab suite generate`, inspect and freeze them, then compare offline.
 For model runs, set `RETROFLUX_DECISION_URL` in a private
@@ -108,7 +111,7 @@ capture, compare and search Game Boy CPU traces.
 For runs with content, including headless runs, Retroflux prints the paths for
 battery-backed RAM (`.srm`) and real-time clock data (`.rtc`) exposed by the
 core and loads them before the first step. It saves on clean exit only if at
-least one step ran. [Movie sessions](movies.md), `--frames 0` and
+least one step ran. [Recording sessions](recordings.md), `--frames 0` and
 `--no-save-ram` skip both loading and saving battery data.
 
 Save files follow the core name and game bytes, even if you rename the game.
@@ -135,7 +138,7 @@ target/debug/retroflux run --core "$CORE" "$GAME" --list-options
 
 Use `--set-option KEY=VALUE` once per choice. For example, Gambatte accepts
 `--set-option gambatte_audio_resampler=cc`. Choices apply during startup
-and persist on clean exit outside [movie sessions](movies.md).
+and persist on clean exit outside [recording sessions](recordings.md).
 Use `--reset-options` to start from defaults.
 [Preferences](architecture.md#core-options) are scoped to the resolved
 core library path within `--save-dir`, not to an individual game.

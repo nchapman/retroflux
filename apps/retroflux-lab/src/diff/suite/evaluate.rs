@@ -36,10 +36,10 @@ struct Observations {
 }
 
 impl Observations {
-    fn new(channels: &[Channel], movie_checksum: String, frames: u64) -> Self {
+    fn new(channels: &[Channel], recording_checksum: String, frames: u64) -> Self {
         Self {
             pin: Pin {
-                movie_checksum,
+                recording_checksum,
                 frames,
                 content: String::new(),
                 shutdown: false,
@@ -56,7 +56,7 @@ impl Observations {
 
     fn record(&mut self, frame: u64, summary: &Summary, expected: Option<&Pin>) -> AppResult<()> {
         // Check the reference before blaming the candidate, even when the
-        // comparison stops at a mismatch well before the end of the movie.
+        // comparison stops at a mismatch well before the end of the recording.
         let digest = fingerprint(summary);
         if let Some(pin) = expected {
             if pin.observations.get(usize::try_from(frame)?) != Some(&digest) {
@@ -95,20 +95,21 @@ pub(super) fn evaluate(
     candidate: &Core<'_>,
     expected: Option<&Pin>,
 ) -> AppResult<Outcome> {
-    let movie = Replay::open(&root.join(&case.movie))?;
-    let frames = movie.frames;
-    let movie_checksum = blake3::Hash::from(movie.checksum).to_string();
+    let recording = Replay::open(&root.join(&case.recording))?;
+    let frames = recording.frames;
+    let recording_checksum = blake3::Hash::from(recording.checksum).to_string();
     if let Some(pin) = expected
-        && (frames != pin.frames || movie_checksum != pin.movie_checksum)
+        && (frames != pin.frames || recording_checksum != pin.recording_checksum)
     {
-        return Err("movie differs from frozen recording".into());
+        return Err("recording differs from frozen lock".into());
     }
     if let Some((decisions, hold)) = case.decisions.zip(case.hold)
         && u64::from(decisions * hold) != frames
     {
-        return Err(
-            format!("movie length {frames} does not match {decisions} × {hold} frames").into(),
-        );
+        return Err(format!(
+            "recording length {frames} does not match {decisions} × {hold} frames"
+        )
+        .into());
     }
     if let Some(m) = case.milestones.iter().find(|m| m.frame > frames) {
         return Err(format!(
@@ -134,7 +135,7 @@ pub(super) fn evaluate(
             true,
         )
     };
-    let mut observations = Observations::new(&channels, movie_checksum, frames);
+    let mut observations = Observations::new(&channels, recording_checksum, frames);
     let result = compare_frames(
         (
             launch("reference", reference)?,
@@ -142,7 +143,7 @@ pub(super) fn evaluate(
         ),
         &channels,
         frames,
-        Some(movie),
+        Some(recording),
         &[],
         None,
         |frame, summary, left, right| {
@@ -165,7 +166,7 @@ pub(super) fn evaluate(
     )?;
     if result.differences.is_empty() && result.frame != frames {
         return Err(format!(
-            "both cores shut down at frame {} before movie end {frames}",
+            "both cores shut down at frame {} before recording end {frames}",
             result.frame
         )
         .into());

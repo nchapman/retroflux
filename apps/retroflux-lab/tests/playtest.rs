@@ -11,7 +11,7 @@ use std::process::{Command, Output};
 use std::sync::OnceLock;
 
 use base64::prelude::{BASE64_STANDARD, Engine};
-use retroflux_movie::Replay;
+use retroflux_recording::Replay;
 use serde_json::Value;
 
 fn pulse() -> &'static Path {
@@ -26,15 +26,15 @@ fn play(dir: &Path, core: &Path) -> Command {
         .current_dir(dir)
         .args(["playtest", "--core"])
         .arg(core)
-        .args(["--record-input", "route.rfm", "--choice", "idle"]);
+        .args(["--record-input", "route.rfr", "--choice", "idle"]);
     cmd
 }
 
 fn masks(dir: &Path) -> Vec<u16> {
-    let mut movie = Replay::open(&dir.join("route.rfm")).unwrap();
-    (0..movie.frames)
+    let mut recording = Replay::open(&dir.join("route.rfr")).unwrap();
+    (0..recording.frames)
         .map(|_| {
-            let bytes = movie.read_frame().unwrap();
+            let bytes = recording.read_frame().unwrap();
             assert!(bytes[2..].iter().all(|&b| b == 0));
             u16::from_le_bytes([bytes[0], bytes[1]])
         })
@@ -71,7 +71,7 @@ fn checkpoint_previews_match_power_on_previews() {
     let log = String::from_utf8_lossy(&out.stderr);
     assert!(log.contains("Using checkpoint previews"), "{out:?}");
     assert!(!log.contains("using replay previews"), "{out:?}");
-    let path = dir.0.join("route.rfm");
+    let path = dir.0.join("route.rfr");
     let fast = fs::read(&path).unwrap();
     fs::remove_file(&path).unwrap();
     let out = cmd.args(["--preview", "replay"]).output().unwrap();
@@ -121,7 +121,7 @@ fn restored_video_drift_blocks_publication_but_replay_mode_works() {
         String::from_utf8_lossy(&out.stderr).contains("checkpoint preview diverged at frame 1"),
         "{out:?}"
     );
-    assert!(!dir.0.join("route.rfm").exists());
+    assert!(!dir.0.join("route.rfr").exists());
 
     let out = cmd.args(["--preview", "replay"]).output().unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -138,7 +138,7 @@ fn restored_audio_drift_does_not_replace_uninterrupted_audio() {
 }
 
 #[test]
-fn novelty_movie_replays_without_a_player_and_exposes_a_stride_change() {
+fn novelty_recording_replays_without_a_player_and_exposes_a_stride_change() {
     let dir = support::TestDir::new("novelty");
     let output = play(&dir.0, pulse())
         .env("RETROFLUX_DECISION_URL", "invalid")
@@ -154,7 +154,7 @@ fn novelty_movie_replays_without_a_player_and_exposes_a_stride_change() {
         .arg(pulse())
         .arg("--candidate")
         .arg(pulse())
-        .args(["--replay-input", "route.rfm"]);
+        .args(["--replay-input", "route.rfr"]);
     let matched = diff.output().unwrap();
     assert!(matched.status.success(), "{matched:?}");
     assert!(String::from_utf8_lossy(&matched.stdout).contains("Matched 9 frames"));
@@ -278,7 +278,7 @@ fn decisions_see_simulated_outcomes_but_only_chosen_chords_reach_the_next_turn()
     ]);
     let mut requests = Vec::new();
     let out = model(cmd, &[B, A], |request| {
-        assert!(!dir.0.join("route.rfm").exists());
+        assert!(!dir.0.join("route.rfr").exists());
         requests.push(request);
     });
     assert!(out.status.success(), "{out:?}");
@@ -421,15 +421,15 @@ fn previews_retain_the_visible_screen_across_steps_without_video() {
 }
 
 #[test]
-fn prefix_starts_decisions_at_the_last_screen_and_stays_in_the_new_movie() {
+fn prefix_starts_decisions_at_the_last_screen_and_stays_in_the_new_recording() {
     let dir = support::TestDir::new("prefix");
     let mut setup = play(&dir.0, pulse());
     setup.args(["--choice", "b", "--decisions", "1", "--hold", "2"]);
     let mut screen = Value::Null;
     let out = model(setup, &[B], |request| screen = request["images"][1].clone());
     assert!(out.status.success(), "{out:?}");
-    let prefix = dir.0.join("prefix.rfm");
-    fs::rename(dir.0.join("route.rfm"), &prefix).unwrap();
+    let prefix = dir.0.join("prefix.rfr");
+    fs::rename(dir.0.join("route.rfr"), &prefix).unwrap();
     let original = fs::read(&prefix).unwrap();
 
     let mut cmd = play(&dir.0, pulse());
@@ -439,7 +439,7 @@ fn prefix_starts_decisions_at_the_last_screen_and_stays_in_the_new_movie() {
         "--decisions",
         "1",
         "--prefix-input",
-        "prefix.rfm",
+        "prefix.rfr",
     ]);
     let out = model(cmd, &[A], |request| {
         assert_eq!(request["images"][0], screen);
@@ -459,15 +459,15 @@ fn prefix_for_other_content_is_rejected_without_publishing() {
     let mut cmd = play(&dir.0, pulse());
     cmd.args(["--choice", "b", "--decisions", "1"]);
     assert!(cmd.output().unwrap().status.success());
-    fs::rename(dir.0.join("route.rfm"), dir.0.join("prefix.rfm")).unwrap();
+    fs::rename(dir.0.join("route.rfr"), dir.0.join("prefix.rfr")).unwrap();
     fs::write(dir.0.join("other.pulse"), [3]).unwrap();
     let out = cmd
-        .args(["--prefix-input", "prefix.rfm", "other.pulse"])
+        .args(["--prefix-input", "prefix.rfr", "other.pulse"])
         .output()
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("different content"));
-    assert!(!dir.0.join("route.rfm").exists());
+    assert!(!dir.0.join("route.rfr").exists());
 }
 
 #[test]
@@ -543,7 +543,7 @@ fn shutdown_mid_hold_keeps_only_executed_steps() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("Core requested shutdown"));
     assert_eq!(masks(&dir.0), [0, 0, 0]);
 
-    fs::rename(dir.0.join("route.rfm"), dir.0.join("end.rfm")).unwrap();
+    fs::rename(dir.0.join("route.rfr"), dir.0.join("end.rfr")).unwrap();
     let out = play(&dir.0, &core)
         .env("RETROFLUX_SCENARIO", "observe")
         .args([
@@ -552,13 +552,13 @@ fn shutdown_mid_hold_keeps_only_executed_steps() {
             "--decisions",
             "1",
             "--prefix-input",
-            "end.rfm",
+            "end.rfr",
         ])
         .output()
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("shut down during prefix at frame 3"));
-    assert!(!dir.0.join("route.rfm").exists());
+    assert!(!dir.0.join("route.rfr").exists());
 }
 
 #[test]
@@ -601,11 +601,11 @@ fn changed_content_at_final_replay_blocks_publication() {
         "{out:?}"
     );
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
-    assert!(!dir.0.join("route.rfm").exists());
+    assert!(!dir.0.join("route.rfr").exists());
 }
 
 #[test]
-fn invalid_model_reply_does_not_publish_partial_movies() {
+fn invalid_model_reply_does_not_publish_partial_recordings() {
     let dir = support::TestDir::new("bad-player");
     for reply in [
         r#"{"decisions":[{"id":"move","type":"choice","choice":"C"}]}"#,
@@ -646,9 +646,9 @@ fn model_does_not_forward_screens_to_redirects_or_accept_oversized_replies() {
 }
 
 #[test]
-fn existing_movie_is_never_overwritten() {
+fn existing_recording_is_never_overwritten() {
     let dir = support::TestDir::new("existing");
-    let path = dir.0.join("route.rfm");
+    let path = dir.0.join("route.rfr");
     fs::write(&path, "keep").unwrap();
     let out = play(&dir.0, pulse())
         .args(["--choice", "b", "--decisions", "1"])
@@ -693,7 +693,7 @@ fn suite_uses_the_selected_dotenv_instead_of_ambient_settings() {
     fs::write(
         dir.0.join("plan.json"),
         serde_json::json!({
-            "version": 1, "cases": [{"id":"pilot", "goal":"red", "movie":"route.rfm",
+            "version": 1, "cases": [{"id":"pilot", "goal":"red", "recording":"route.rfr",
             "choices":["idle", "b"], "decisions":1, "hold":3}]
         })
         .to_string(),

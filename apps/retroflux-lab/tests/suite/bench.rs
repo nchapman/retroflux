@@ -160,11 +160,11 @@ fn candidate_only_detects_short_trials_including_during_pre_roll_and_changed_con
 }
 
 #[test]
-fn valid_but_substituted_movie_blocks_only_its_case_and_suppresses_aggregate() {
+fn valid_but_substituted_recording_blocks_only_its_case_and_suppresses_aggregate() {
     let dir = frozen();
     fs::copy(
-        dir.0.join("routes/reverse.rfm"),
-        dir.0.join("routes/pulse.rfm"),
+        dir.0.join("routes/reverse.rfr"),
+        dir.0.join("routes/pulse.rfr"),
     )
     .unwrap();
     let report = read(
@@ -181,7 +181,7 @@ fn valid_but_substituted_movie_blocks_only_its_case_and_suppresses_aggregate() {
         report["cases"][0]["error"]
             .as_str()
             .unwrap()
-            .contains("movie differs")
+            .contains("recording differs")
     );
     assert_eq!(
         report["cases"][1]["trials"][0]["effective_options"]["pulse_stride"],
@@ -259,8 +259,8 @@ fn paired_text_report_distinguishes_trial_counts_from_frame_weighted_totals() {
 fn blocked_text_report_keeps_the_other_case_but_omits_totals() {
     let dir = frozen();
     fs::copy(
-        dir.0.join("routes/reverse.rfm"),
-        dir.0.join("routes/pulse.rfm"),
+        dir.0.join("routes/reverse.rfr"),
+        dir.0.join("routes/pulse.rfr"),
     )
     .unwrap();
     let text = check(
@@ -272,7 +272,7 @@ fn blocked_text_report_keeps_the_other_case_but_omits_totals() {
     );
     let (blocked, passing) = text.split_once("reverse · frames 1–9").unwrap();
     assert!(
-        blocked.contains("BLOCKED: candidate trial 1: movie differs"),
+        blocked.contains("BLOCKED: candidate trial 1: recording differs"),
         "{text}"
     );
     assert!(

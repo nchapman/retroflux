@@ -50,11 +50,11 @@ an instrumented reference is not the pinned production binary.
   the current time and persistent data instead. Report which was tested.
 
 If this becomes shared tooling, version the clock policy in the **experiment**
-metadata, not the controller movie. Pin the epoch, units, advancement rule,
+metadata, not the controller recording. Pin the epoch, units, advancement rule,
 jumps, reset and restore semantics, and required capability per side. Report
 requested and effective sources separately, including `uncontrolled` and
 `unknown`. Reject unsupported requirements before claiming parity. Existing
-movies and locks retain their original meaning: no implied clock control.
+recordings and locks retain their original meaning: no implied clock control.
 
 ## Test plan before adopting an API
 

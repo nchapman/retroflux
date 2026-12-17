@@ -1,11 +1,11 @@
 # Gameplay acceptance suites (Unix)
 
-Use `retroflux-lab suite` to turn a set of [input movies](movies.md) into a
+Use `retroflux-lab suite` to turn a set of [input recordings](recordings.md) into a
 repeatable comparison. **Generate occasionally, replay offline on every build.**
 The port supplies a trusted libretro library. It doesn't need a model, a
 prompt, a network connection or a save state.
 
-A **plan** is editable: what to play, which movies to keep and what you saw.
+A **plan** is editable: what to play, which recordings to keep and what you saw.
 A **lock** is a reviewed snapshot of that plan and its reference observations.
 Run the lock, not the latest plan. [Port acceptance](port-verification.md#definition-of-done)
 requires matching the pinned emulator on the full set of agreed observations.
@@ -58,7 +58,7 @@ game ZIP you're allowed to use. Keep the same shell for the steps below.
 mise run build
 lab="$PWD/target/debug/retroflux-lab"
 d=$(mktemp -d target/port-pilot.XXXXXX)
-mkdir "$d/games" "$d/movies"
+mkdir "$d/games" "$d/recordings"
 cp examples/suite/starter.json "$d/plan.json"
 cp "$GAME" "$d/games/game.zip"
 printf 'Edit %s/plan.json before generating\n' "$d"
@@ -83,20 +83,20 @@ to the [trusted endpoint](playtest.md#ask-a-local-decision-model). Copy
 ```
 
 If the required player, assets or permissions are missing, report the blocker.
-Don't silently switch players, script button presses or write movie bytes.
+Don't silently switch players, script button presses or write recording bytes.
 After successful generation:
 
 ```sh
 "$lab" suite inspect "$d/plan.json" --reference "$ORACLE" --json > "$d/review.json"
-MOVIE="$d/movies/first-play.rfm"
+RECORDING="$d/recordings/first-play.rfr"
 GAME="$d/games/game.zip"  # adjust if you changed content
 ```
 
 [Watch, label and freeze](#review-then-freeze) the pilot before scaling up
 in a new directory. A verified
-movie may never leave the menu. If it stalls, change the goal, choices or
+recording may never leave the menu. If it stalls, change the goal, choices or
 budget in a **fresh** trial. For a batch, give every case its own ID and
-movie path. Omit `--case` for an all-new batch; otherwise generate remaining
+recording path. Omit `--case` for an all-new batch; otherwise generate remaining
 IDs individually. Inspection covers the entire plan, so remove unrecorded
 entries from a pilot copy before inspecting. Keep reviewed assets together in
 durable private storage; `target/` is disposable.
@@ -104,11 +104,14 @@ durable private storage; `target/` is disposable.
 ## Prepare a private plan
 
 Use a fresh directory under `.retroflux/suites/` or outside the repository.
-Keep games, recordings, locks, reports and screenshots out of Git. Use only
+Keep games, raw trials, locks, reports and screenshots out of Git. Only
+[reviewed recordings](recordings.md#version-a-recording) and portable plans
+belong in a port's repository. Older plans with `movie` instead of
+`recording` and existing frozen locks remain readable. Use only
 trusted plans and libraries: a plan can name local files, and a core executes
 native code. A checksum catches accidental edits; it is not a signature.
 
-For example, after reviewing a movie you already have:
+For example, after reviewing a recording you already have:
 
 ```json
 {
@@ -118,7 +121,7 @@ For example, after reviewing a movie you already have:
   "cases": [{
     "id": "platformer-restart",
     "content": "games/platformer.zip",
-    "movie": "movies/restart.rfm",
+    "recording": "recordings/restart.rfr",
     "goal": "Advance through the first level",
     "compare": "video,audio,av,system",
     "fast": true,
@@ -129,7 +132,7 @@ For example, after reviewing a movie you already have:
 ```
 
 - Use a nonempty `cases` array. Each case needs a unique `id` (ASCII letters,
-  digits, dot, hyphen or underscore), `movie` and `goal`. Omit `content` for
+  digits, dot, hyphen or underscore), `recording` and `goal`. Omit `content` for
   a no-game core. Relative asset paths resolve beside the plan and lock.
 - `reference_options` is a list of `KEY=VALUE` overrides, applied to every
   reference session. The candidate uses **its own defaults** unless given
@@ -148,15 +151,15 @@ For example, after reviewing a movie you already have:
 - **Offline smoke test:** use [Pulse](#try-the-whole-loop-without-a-rom).
   For a port that explicitly uses offline novelty, replace the model and
   endpoint arguments with `--player novelty`.
-- **Explore or extend a single movie:** use [playtest](playtest.md).
-- **Capture a human bug report:** use [manual recording](movies.md).
+- **Explore or extend a single recording:** use [playtest](playtest.md).
+- **Capture a human bug report:** use [manual recording](recordings.md).
 
 ### Generation fields
 
-Skip generation for existing movies. Otherwise supply `decisions` (1–128),
+Skip generation for existing recordings. Otherwise supply `decisions` (1–128),
 `hold` (1–60 steps per decision) and `choices` (2–8 distinct P1 chords, e.g.
 `["idle", "start", "right", "right+a"]`). Create the parent directories.
-Leave milestones out until review. A declared budget must match the movie
+Leave milestones out until review. A declared budget must match the recording
 length exactly. For a manual recording, omit all three generation fields.
 
 `generate` uses the [playtester](playtest.md), verifies the selected inputs
@@ -169,8 +172,8 @@ budget. Successful files survive other cases failing. To retry one case use
 
 ### Review, then freeze
 
-`inspect` runs each movie twice on fresh reference instances. Check for
-duplicate movies, few distinct video observations and long unchanged endings.
+`inspect` runs each recording twice on fresh reference instances. Check for
+duplicate recordings, few distinct video observations and long unchanged endings.
 An animated menu can look busy; a dialogue box can be static. These are
 review hints, not automatic reasons to accept or discard a case.
 
@@ -183,7 +186,7 @@ in your normal directory from changing the boot:
 ```sh
 mise exec -- cargo build --locked -p retroflux
 target/debug/retroflux run --core "$ORACLE" --system-dir "$(mktemp -d)" \
-  --replay-input "$MOVIE" "$GAME"
+  --replay-input "$RECORDING" "$GAME"
 ```
 
 Keep routes that exercise useful behavior. Add a nonempty `milestones` array
@@ -199,12 +202,12 @@ Retroflux checks frame bounds and replay identity, not the meaning of labels.
 Pass the approved inspection report to `freeze --review`. You can remove cases
 and edit goals, milestones, fast membership and tags after inspection. Freeze
 repeats the double replay and checks the original build and each retained
-case's ID, movie, content, effective settings, channels and observations against
+case's ID, recording, content, effective settings, channels and observations against
 the report. Reinspect and review if these change. Freeze requires at least one
 milestone per case and all required tags. It publishes a new file beside the
 plan only on success. It pins the plan,
 reference binary BLAKE3, effective startup options, selected content identity,
-movie checksum, frame count, shutdown and a BLAKE3 digest of the ordered
+recording checksum, frame count, shutdown and a BLAKE3 digest of the ordered
 channel hashes and shutdown flag at every boundary. Record source revision,
 build settings and scope alongside the lock for handoff. Keep the old lock
 and assets when reviewing an update; don't regenerate from the candidate.
@@ -277,14 +280,14 @@ lab=target/release/retroflux-lab
 Supply either core or both. `--reference` always checks the pinned build and
 uses the lock's reference options. `--candidate` uses the candidate defaults
 plus any `--candidate-option KEY=VALUE` overrides. Each trial checks the
-movie and loaded content against the lock, starts from power-on in a new
+recording and loaded content against the lock, starts from power-on in a new
 process with empty directories, and uses the original inputs. Cores never
 run concurrently. Each case starts reference first, then alternates order
 on successive paired trials. The default is five trials per core per case.
 
 Choose `--case ID`, `--fast` or all cases. `--from-frame` starts at 1 by
 default, `--frames` defaults to the remainder. An explicit interval must fit
-every selected movie; the command never silently shortens it.
+every selected recording; the command never silently shortens it.
 
 ### Find a segment to profile
 
@@ -361,16 +364,16 @@ Each probe starts in fresh workers. If the lock records shutdown on the last
 step, reset and state use only the preceding live steps and skip if too short.
 Battery can still read the final RAM. The three default checks run independently:
 
-- **Reset** compares the first 60 steps (or the whole movie if shorter) on
+- **Reset** compares the first 60 steps (or the whole recording if shorter) on
   the case's channels, checking the reference against the lock. It then resets
   both live cores and repeats the same inputs against each other. A difference
   before reset prevents the reset comparison. Reset need not equal power-on.
-- **State** captures the candidate halfway through the movie, runs up to 60
+- **State** captures the candidate halfway through the recording, runs up to 60
   more steps, restores and repeats them. Video, audio and AV settings must
   match at each step. No cross-core state exchange or battery rollback is
-  assumed. Short movies without a midpoint and unsupported states are skipped;
+  assumed. Short recordings without a midpoint and unsupported states are skipped;
   rejected capture or restore blocks the check.
-- **Battery** compares candidate save RAM before and after the whole movie.
+- **Battery** compares candidate save RAM before and after the whole recording.
   If it changed, the worker must close successfully before those bytes are
   copied to a new candidate worker and read back before its first step. Absent
   or unchanged RAM is skipped. This checks memory transfer, not disk I/O, RTC
@@ -381,7 +384,7 @@ worker repeats the state experiment with the same checkpoint, inputs and exact
 per-step video, audio and AV comparisons. At the checkpoint it captures state,
 save RAM and RTC without stepping between them. It restores **save RAM, then
 RTC, then state**, so the core sees the checkpoint's persistent data during
-state load. Absent regions count as zero bytes. The same short-movie and
+state load. Absent regions count as zero bytes. The same short-recording and
 unsupported-state skips apply; invalid regions, size changes at restore and
 rejected operations block the probe.
 

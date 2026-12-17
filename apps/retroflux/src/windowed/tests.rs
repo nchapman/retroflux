@@ -26,10 +26,10 @@ impl Interactive for NativeSession<Pulse> {
     }
     fn apply_speed(&mut self, _: bool) {}
 }
-use crate::movie::{Recording, Replay};
+use crate::recording::{Recording, Replay};
 
 #[test]
-fn movie_replays_mapped_controls_even_when_live_keys_and_poll_counts_change() {
+fn recording_replays_mapped_controls_even_when_live_keys_and_poll_counts_change() {
     use retroflux_core::{Button, Control, Device};
     use retroflux_input::Pad;
 
@@ -65,7 +65,7 @@ fn movie_replays_mapped_controls_even_when_live_keys_and_poll_counts_change() {
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("record.rfm");
+    let path = dir.path().join("record.rfr");
     let args = crate::cli().get_matches_from([
         "retroflux",
         "run",
@@ -81,7 +81,7 @@ fn movie_replays_mapped_controls_even_when_live_keys_and_poll_counts_change() {
         .unwrap()
         .av_info();
     assert!(live.clock.configure(mode));
-    live.movie = Movie::Record(Box::new(Recording::create(&path, [0; 32]).unwrap()));
+    live.recording = RecordingMode::Record(Box::new(Recording::create(&path, [0; 32]).unwrap()));
     let mut pads = [Pad::default(); 4];
     pads[3].buttons[Button::R3 as usize] = true;
     pads[1].sticks[1][0] = i16::MIN;
@@ -99,17 +99,17 @@ fn movie_replays_mapped_controls_even_when_live_keys_and_poll_counts_change() {
         [(256, 32767, -32768), (256, 32767, -32768), (0, 0, 0)]
     );
     assert!(!path.exists());
-    live.movie.finish(live.report.steps).unwrap();
+    live.recording.finish(live.report.steps).unwrap();
 
     let (mut replay, _frames, _) = Playback::new(args);
     assert!(replay.clock.configure(mode));
-    replay.movie = Movie::Play(Replay::open(&path).unwrap());
+    replay.recording = RecordingMode::Play(Box::new(Replay::open(&path).unwrap()));
     replay.input.key(KeyCode::KeyZ, true);
     let mut target = Probe {
         extra_poll: true,
         ..Probe::default()
     };
-    let budget = replay.movie.budget(None).unwrap();
+    let budget = replay.recording.budget(None).unwrap();
     for _ in 0..budget.unwrap() {
         replay
             .advance(&mut target, &mut None, budget, Instant::now())
@@ -206,7 +206,7 @@ fn close_before_first_step_saves_the_requested_snapshot_but_not_battery_ram() {
 #[test]
 fn manual_steps_publish_and_record_exactly_one_input_each_then_resume_on_a_fresh_clock() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("steps.rfm");
+    let path = dir.path().join("steps.rfr");
     let args = crate::cli().get_matches_from([
         "retroflux",
         "run",
@@ -222,7 +222,8 @@ fn manual_steps_publish_and_record_exactly_one_input_each_then_resume_on_a_fresh
     playback
         .clock
         .next_deadline(Instant::now() - Duration::from_secs(10));
-    playback.movie = Movie::Record(Box::new(Recording::create(&path, [0; 32]).unwrap()));
+    playback.recording =
+        RecordingMode::Record(Box::new(Recording::create(&path, [0; 32]).unwrap()));
 
     let (control, pacing) = command_loop();
     control.set_paused(true);
@@ -256,12 +257,12 @@ fn manual_steps_publish_and_record_exactly_one_input_each_then_resume_on_a_fresh
     );
     assert_eq!(playback.report.worst_late, Duration::ZERO);
     assert_eq!(playback.report.stalls, 0);
-    playback.movie.finish(playback.report.steps).unwrap();
-    let mut movie = Replay::open(&path).unwrap();
-    assert_eq!(movie.frames, 3);
+    playback.recording.finish(playback.report.steps).unwrap();
+    let mut recording = Replay::open(&path).unwrap();
+    assert_eq!(recording.frames, 3);
     assert_eq!(
         [0, 1, 0],
-        std::array::from_fn(|_| movie.read_frame().unwrap()[0])
+        std::array::from_fn(|_| recording.read_frame().unwrap()[0])
     );
 }
 

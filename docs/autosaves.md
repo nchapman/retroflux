@@ -14,7 +14,7 @@ already put in those regions. Loading an older state can roll back that data
 at the next autosave. To explore a state without updating battery files,
 omit the interval and use `--no-save-ram`.
 
-The flag conflicts with `--headless`, option or controller inspection, movie
+The flag conflicts with `--headless`, option or controller inspection, input
 recording or replay, and `--no-save-ram`. Without content, with a zero frame
 budget, or if the core exposes neither region, no autosaves are scheduled.
 Copies and disk writes happen between steps and can briefly interrupt play

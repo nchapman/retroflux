@@ -39,7 +39,7 @@ impl Route<'_> {
     // Only hashes cross the socket. Ending on the first change avoids
     // losing evidence if a later step changes the bytes back again.
     fn discover(&self, length: u64) -> AppResult<Option<Window>> {
-        let mut movie = self.open()?;
+        let mut recording = self.open()?;
         let channels = [
             Channel::Memory(MemoryRegion::SaveRam),
             Channel::Memory(MemoryRegion::Rtc),
@@ -66,7 +66,7 @@ impl Route<'_> {
         validate(&initial, 0)?;
         let mut window = None;
         for frame in 1..=self.live_frames() {
-            let observation = step(&mut peer, frame, Frame(movie.read_frame()?))?;
+            let observation = step(&mut peer, frame, Frame(recording.read_frame()?))?;
             validate(&observation, frame)?;
             if observation.hashes != initial.hashes {
                 window = Some(Window {

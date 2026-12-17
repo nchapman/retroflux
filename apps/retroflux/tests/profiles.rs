@@ -71,8 +71,8 @@ fn incompatible_modes_reject_profiles_before_opening_a_core() {
     for action in ["--load-profile", "--save-profile"] {
         for flags in [
             &["--headless", "--frames", "1"][..],
-            &["--record-input", "movie.rfm"],
-            &["--replay-input", "movie.rfm"],
+            &["--record-input", "recording.rfr"],
+            &["--replay-input", "recording.rfr"],
             &["--list-options"],
             &["--list-controllers"],
         ] {

@@ -111,7 +111,7 @@ fn coverage_includes_failed_and_blocked_observations_without_waiving_failures() 
     // Divergence during the required prefix prevents both actual resets.
     assert_eq!(reset["exercised_cases"], 0);
     assert_eq!(result["failed"], 2);
-    fs::remove_file(dir.0.join("routes/pulse.rfm")).unwrap();
+    fs::remove_file(dir.0.join("routes/pulse.rfr")).unwrap();
     let result = probes(&dir.0, pulse(), "", &[], 2);
     let state = &result["transition_coverage"]["probes"]["state"];
     assert_eq!(state["blocked"], 1);

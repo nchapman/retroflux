@@ -29,7 +29,7 @@ Gambatte alone. Report native/export integration and performance separately.
    offline. [Generate new routes](docs/gambatte.md#record-new-gameplay) separately.
    Development of the [visual playtester](docs/playtest.md) is paused;
    replay needs no model or decision server. Run both suites
-   against the reference, a known mismatch and the port. A missing movie or
+   against the reference, a known mismatch and the port. A missing recording or
    premature stop must never pass.
 3. **Explain differences.** Find the first divergent frame, then narrow it with
    [instruction or bus traces](docs/traces.md) where useful. Preserve the last

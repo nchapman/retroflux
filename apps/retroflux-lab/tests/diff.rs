@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
-#[path = "../../../tests/support/movie.rs"]
-mod movie;
+#[path = "../../../tests/support/legacy_recording.rs"]
+mod legacy;
 #[path = "../../../tests/support/mod.rs"]
 mod support;
 
@@ -43,8 +43,8 @@ fn check(cmd: &mut Command, code: i32) -> String {
 
 #[test]
 fn diff_replays_the_same_step_even_when_only_the_candidate_polls_twice() {
-    let dir = support::TestDir::new("movie-diff");
-    fs::write(dir.0.join("test.rfm"), movie::fixture()).unwrap();
+    let dir = support::TestDir::new("recording-diff");
+    fs::write(dir.0.join("test.rfm"), legacy::fixture()).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"));
     cmd.current_dir(&dir.0)
         .env("RETROFLUX_SCENARIO", "diff")
@@ -72,7 +72,7 @@ fn diff_rejects_a_recording_for_different_content() {
     fs::write(dir.0.join("a.pulse"), [3]).unwrap();
     fs::write(
         dir.0.join("test.rfm"),
-        movie::recording(Some(&[4]), &[[0; 40]; 4]),
+        legacy::recording(Some(&[4]), &[[0; 40]; 4]),
     )
     .unwrap();
     let out = check(
@@ -473,12 +473,12 @@ fn first_per_channel_does_not_claim_a_match_on_early_shutdown() {
 }
 
 #[test]
-fn first_per_channel_replays_through_the_movie_end_and_groups_simultaneous_differences() {
-    let dir = support::TestDir::new("diff-movie");
-    let movie = dir.0.join("inputs.rfm");
+fn first_per_channel_replays_through_the_recording_end_and_groups_simultaneous_differences() {
+    let dir = support::TestDir::new("diff-recording");
+    let recording = dir.0.join("inputs.rfm");
     let mut frames = [[0u8; 40]; 3];
     frames[1][..2].copy_from_slice(&0x101u16.to_le_bytes());
-    fs::write(&movie, movie::recording(None, &frames)).unwrap();
+    fs::write(&recording, legacy::recording(None, &frames)).unwrap();
     let out = check(
         diff(diagnostic(), diagnostic())
             .env("RETROFLUX_SCENARIO", "diff-channels")
@@ -490,7 +490,7 @@ fn first_per_channel_replays_through_the_movie_end_and_groups_simultaneous_diffe
                 "system,video,audio,av",
                 "--replay-input",
             ])
-            .arg(movie),
+            .arg(recording),
         1,
     );
     assert_eq!(out.matches("First difference at frame").count(), 2, "{out}");

@@ -492,7 +492,7 @@ fn inspect_rejects_invalid_queries_and_incompatible_traces() {
     }
     assert!(inspect(&bytes, &[], 2).contains("--address"));
     assert!(inspect(&bytes, &["--address", "0", "--kind", "dma"], 2).contains("--kind"));
-    assert!(inspect(&bytes, &["--address", "0", "--frames", "1-2"], 2).contains("movie"));
+    assert!(inspect(&bytes, &["--address", "0", "--frames", "1-2"], 2).contains("recording"));
     let instructions = trace(Model::Dmg, &rom(), &expected(Model::Dmg));
     assert!(inspect(&instructions, &["--address", "0"], 2).contains("bus trace"));
     assert!(inspect(&bytes[0..bytes.len() - 1], &["--address", "0"], 2).contains("length"));

@@ -25,7 +25,7 @@ pub(super) fn command() -> Command {
                 .long("frames")
                 .value_name("FIRST-LAST")
                 .value_parser(parse_frames)
-                .help("Inclusive one-based step range (movie traces only)"),
+                .help("Inclusive one-based step range (traces with recorded input only)"),
         )
 }
 
@@ -51,8 +51,8 @@ pub(super) fn run(args: &ArgMatches) -> AppResult<()> {
     if header.format != Format::Bus {
         return Err("inspect-trace requires a bus trace".into());
     }
-    if frames.is_some() && header.movie.is_none() {
-        return Err("--frames requires a movie trace".into());
+    if frames.is_some() && header.recording.is_none() {
+        return Err("--frames requires a trace captured with an input recording".into());
     }
 
     let mut out = io::stdout().lock();

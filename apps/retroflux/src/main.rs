@@ -1,8 +1,8 @@
 mod controls;
-mod movie;
 mod options;
 mod persistence;
 mod profiles;
+mod recording;
 mod sound;
 mod windowed;
 
@@ -113,7 +113,7 @@ fn cli() -> Command {
         .mut_subcommand("run", persistence::arguments)
         .mut_subcommand("run", sound::arguments)
         .mut_subcommand("run", controls::arguments)
-        .mut_subcommand("run", movie::arguments)
+        .mut_subcommand("run", recording::arguments)
         .mut_subcommand("run", profiles::arguments)
 }
 
@@ -219,18 +219,22 @@ impl AudioSink for AudioCount {
     }
 }
 
-// Headless and windowed playback restore and validate movie limits before
-// the first step or device startup. Movie sessions have isolated persistence.
+// Headless and windowed playback restore and validate recording limits before
+// the first step or device startup. Recording and replay sessions have isolated persistence.
 fn prepare_playback(
     session: &mut retroflux_libretro::LibretroSession,
     host: &mut Host<'_>,
     args: &ArgMatches,
     budget: Option<usize>,
-) -> AppResult<(persistence::Persistence, movie::Movie, Option<usize>)> {
+) -> AppResult<(
+    persistence::Persistence,
+    recording::RecordingMode,
+    Option<usize>,
+)> {
     let saves = persistence::Persistence::restore(session, host, args)?;
-    let movie = movie::Movie::start(args, session)?;
-    let budget = movie.budget(budget)?;
-    Ok((saves, movie, budget))
+    let recording = recording::RecordingMode::start(args, session)?;
+    let budget = recording.budget(budget)?;
+    Ok((saves, recording, budget))
 }
 
 fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
@@ -239,10 +243,10 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
         return Err("state slots require a nonzero frame budget".into());
     }
     let content = args.get_one::<PathBuf>("content").map(PathBuf::as_path);
-    // Movie sessions must never load yesterday's SRAM or change tomorrow's.
+    // Recording and replay sessions must never load yesterday's SRAM or change tomorrow's.
     // Keep the temporary directory alive through worker shutdown.
     let isolated = args
-        .contains_id("movie")
+        .contains_id("recording")
         .then(tempfile::tempdir)
         .transpose()?;
     let directories = Directories {
@@ -262,7 +266,7 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
         video: &mut video,
         audio: &mut audio,
         input: if isolated.is_some() {
-            &mut movie::Frame::default()
+            &mut recording::Frame::default()
         } else {
             &mut ScriptedInput::default()
         },
@@ -278,9 +282,10 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
         return Ok(session.close(&mut host)?);
     }
     let result = (|| -> AppResult<_> {
-        let (saves, mut movie, budget) = prepare_playback(&mut session, &mut host, args, budget)?;
+        let (saves, mut recording, budget) =
+            prepare_playback(&mut session, &mut host, args, budget)?;
         let frames = count_frames(budget.unwrap_or(0), || -> AppResult<Step> {
-            if let Some(mut frame) = movie.advance(host.input)? {
+            if let Some(mut frame) = recording.advance(host.input)? {
                 Ok(session.step(&mut Host {
                     input: &mut frame,
                     audio: host.audio,
@@ -292,13 +297,13 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
             }
         })?;
         let mut pending = saves.capture(&mut session, &mut host, frames);
-        if matches!(movie, movie::Movie::Off) {
+        if matches!(recording, recording::RecordingMode::Off) {
             pending.options = Some(prefs.capture(&session));
         }
-        Ok((frames, pending, movie))
+        Ok((frames, pending, recording))
     })();
-    let (frames, pending, movie) = finish(result, session.close(&mut host))?;
-    movie.finish(frames)?;
+    let (frames, pending, recording) = finish(result, session.close(&mut host))?;
+    recording.finish(frames)?;
     pending.commit()?;
     summary(frames, video.0, audio, av.changes().last().copied());
     Ok(())

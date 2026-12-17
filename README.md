@@ -94,13 +94,13 @@ For a human bug report, record a fresh session, play until it happens and press
 **Esc**. Replay it without a window:
 
 ```sh
-"$rf" run --core "$core" --record-input target/route.rfm "$game"
-"$rf" run --core "$core" --replay-input target/route.rfm --headless "$game"
+"$rf" run --core "$core" --record-input target/route.rfr "$game"
+"$rf" run --core "$core" --replay-input target/route.rfr --headless "$game"
 ```
 
-An [input movie](docs/movies.md) stores controller inputs, not video. Recording
+An [input recording](docs/recordings.md) stores controller inputs, not video. Recording
 and replay start from power-on without your usual saves or saved options. Use
-a new filename for each recording. Pass the same movie to [both builds](docs/diff.md)
+a new filename for each recording. Pass the same recording to [both builds](docs/diff.md)
 with `retroflux-lab diff --replay-input` to compare a real playthrough.
 
 See the [CLI guide](docs/cli.md) for [controls](docs/cli.md#controls), audio,

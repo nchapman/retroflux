@@ -2,7 +2,7 @@
 
 `retroflux-lab playtest` simulates each controller choice on one trusted core,
 asks a player to pick an outcome and records only the chosen inputs. The
-result is a normal [input movie](movies.md). Neither replay nor [diff](diff.md)
+result is a normal [input recording](recordings.md). Neither replay nor [diff](diff.md)
 needs a model, a network connection or a save state. Use [gameplay suites](suites.md)
 to batch these runs or promote existing recordings to offline acceptance tests.
 
@@ -19,9 +19,9 @@ mise exec -- cargo build --locked -p retroflux-lab -p retroflux-pulse-libretro
 lab=target/debug/retroflux-lab
 pulse=target/debug/libretroflux_pulse_libretro.dylib
 "$lab" playtest --core "$pulse" --choice idle --choice b \
-  --decisions 12 --hold 3 --record-input target/route.rfm
-"$lab" diff --reference "$pulse" --candidate "$pulse" --replay-input target/route.rfm
-"$lab" diff --reference "$pulse" --candidate "$pulse" --replay-input target/route.rfm \
+  --decisions 12 --hold 3 --record-input target/route.rfr
+"$lab" diff --reference "$pulse" --candidate "$pulse" --replay-input target/route.rfr
+"$lab" diff --reference "$pulse" --candidate "$pulse" --replay-input target/route.rfr \
   --candidate-option pulse_stride=2
 ```
 
@@ -59,8 +59,8 @@ to workers. No file or variable activates a model on its own.
 ```sh
 "$lab" playtest --core "$pulse" --player model --env-file .env \
   --goal 'Choose the preview with a red vertical bar.' \
-  --choice b --choice idle --decisions 4 --hold 3 --record-input target/red.rfm
-"$lab" diff --reference "$pulse" --candidate "$pulse" --replay-input target/red.rfm
+  --choice b --choice idle --decisions 4 --hold 3 --record-input target/red.rfr
+"$lab" diff --reference "$pulse" --candidate "$pulse" --replay-input target/red.rfr
 ```
 
 ### Keep the prompt short
@@ -70,20 +70,20 @@ and a few game rules, not a route through a level. A repeated chord keeps its
 buttons down. To press a button again, release it first. Keep system-specific
 presets and review targets with the emulator's [suite plans](suites.md).
 
-### Continue from a verified movie
+### Continue from a verified recording
 
 To extend the Pulse recording above by four decisions:
 
 ```sh
 "$lab" playtest --core "$pulse" --player model --env-file .env \
-  --prefix-input target/red.rfm --record-input target/red-extended.rfm \
+  --prefix-input target/red.rfr --record-input target/red-extended.rfr \
   --goal 'Choose the preview with a red vertical bar.' \
   --choice b --choice idle --hold 3 --decisions 4
 ```
 
-`--prefix-input` works with any player. It replays a complete movie of up to
+`--prefix-input` works with any player. It replays a complete recording of up to
 10,000 frames before the first decision, checks the checksum and content,
-and rejects shutdown during setup. The new movie includes the prefix, so
+and rejects shutdown during setup. The new recording includes the prefix, so
 replay still starts at power-on. The decision budget counts only new moves.
 The filmstrip starts at the last prefix screen; a matching final input still
 counts as held. The offline novelty player counts prefix video observations
@@ -136,7 +136,7 @@ and goals can still be sensitive. The client disables environment proxies and
 redirects, limits replies to 64 KiB and allows at most 60 seconds per request.
 An invalid reply or request failure aborts the run; there's no fallback move.
 
-## What a verified movie means
+## What a verified recording means
 
 - Supply 2–8 distinct P1 choices (`idle` releases everything; `right+a` holds
   both), 1–128 decisions and 1–60 steps per hold (default 3). The core can
@@ -156,7 +156,7 @@ An invalid reply or request failure aborts the run; there's no fallback move.
   the run; retry with `--preview replay`. Restored audio can drift, so a second
   uninterrupted core checks **all** live channels, including audio. In replay
   mode the selected power-on preview itself provides that exact check.
-- Before publishing without overwrite, Retroflux reads the staged movie and
+- Before publishing without overwrite, Retroflux reads the staged recording and
   verifies the complete route from power-on in a fresh process. Checks cover
   content, input, video, audio, AV settings and shutdown, not internal machine
   state or the accuracy of unselected previews.

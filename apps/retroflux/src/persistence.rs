@@ -31,7 +31,7 @@ pub(super) fn arguments(run: Command) -> Command {
             .long("autosave-interval")
             .value_name("SECONDS")
             .value_parser(value_parser!(u32).range(1..))
-            .conflicts_with_all(["headless", "inspection", "movie", "no-save-ram"])
+            .conflicts_with_all(["headless", "inspection", "recording", "no-save-ram"])
             .help(
                 "Periodically save battery RAM and RTC during windowed play (default: exit only)",
             ),
@@ -54,7 +54,7 @@ impl Persistence {
         args: &ArgMatches,
     ) -> AppResult<Self> {
         let directory = args.get_one::<PathBuf>("save-dir").unwrap();
-        let battery = !args.contains_id("movie")
+        let battery = !args.contains_id("recording")
             && !args.get_flag("no-save-ram")
             && args.contains_id("content")
             && args.get_one::<usize>("frames") != Some(&0);
@@ -300,8 +300,8 @@ mod tests {
         }
         for mode in [
             &["--headless", "--frames", "10"][..],
-            &["--record-input", "movie"],
-            &["--replay-input", "movie"],
+            &["--record-input", "recording"],
+            &["--replay-input", "recording"],
             &["--list-options"],
             &["--list-controllers"],
             &["--no-save-ram"],

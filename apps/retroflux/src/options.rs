@@ -53,7 +53,9 @@ pub(super) fn start(
     let controllers = controls::controllers(args)?;
     let mut core = open(path)?;
     core.set_realtime(
-        !args.get_flag("headless") && !args.contains_id("inspection") && !args.contains_id("movie"),
+        !args.get_flag("headless")
+            && !args.contains_id("inspection")
+            && !args.contains_id("recording"),
     );
     if args.get_flag("compatibility-report") {
         core.on_compatibility_report(|report| eprint!("{report}"));

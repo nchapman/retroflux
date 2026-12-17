@@ -1,4 +1,4 @@
-//! Batch preparation and offline acceptance for local gameplay movies.
+//! Batch preparation and offline acceptance for local gameplay recordings.
 mod bench;
 mod coverage;
 mod evaluate;
@@ -70,7 +70,7 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
         .subcommand(
             action(
                 "generate",
-                "Record new verified movies at the paths in a trusted plan",
+                "Create verified recordings at the paths in a trusted plan",
             )
             .arg(single.clone())
             .arg(
@@ -118,7 +118,7 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
         .subcommand(
             replay(
                 "transitions",
-                "Check reset, state replay and battery persistence on frozen movies",
+                "Check reset, state replay and battery persistence on frozen recordings",
             )
             .after_help("Examples (append to the required arguments):
   --case intro --checkpoint 0 --checkpoint 120 --replay-length 30
@@ -229,7 +229,7 @@ fn generate(
         "--core".into(),
         core.path.as_os_str().to_owned(),
         "--record-input".into(),
-        root.join(&case.movie).into_os_string(),
+        root.join(&case.recording).into_os_string(),
         format!("--decisions={decisions}").into(),
         format!("--hold={hold}").into(),
         format!("--player={player}").into(),
@@ -307,7 +307,7 @@ impl<'a> Row<'a> {
             );
         }
         if let Some(other) = &self.duplicate_of {
-            print!("; same movie as {other}");
+            print!("; same recording as {other}");
         }
         println!();
         for probe in &self.transitions {
@@ -323,7 +323,7 @@ impl<'a> Row<'a> {
 struct Results {
     pins: BTreeMap<String, Pin>,
     reviewed: BTreeMap<String, String>,
-    movies: BTreeMap<String, String>,
+    recordings: BTreeMap<String, String>,
     covered: BTreeSet<String>,
 }
 
@@ -352,14 +352,14 @@ impl Batch<'_> {
                 self.args,
                 self.endpoint.as_deref(),
             )?;
-            let movie = Replay::open(&self.root.join(&case.movie))?;
-            row.frame = Some(movie.frames);
-            if Some(movie.frames) != row.expected_frames {
+            let recording = Replay::open(&self.root.join(&case.recording))?;
+            row.frame = Some(recording.frames);
+            if Some(recording.frames) != row.expected_frames {
                 return Err(
-                    "core stopped before the generation budget; review the short movie".into(),
+                    "core stopped before the generation budget; review the short recording".into(),
                 );
             }
-            blake3::Hash::from(movie.checksum).to_string()
+            blake3::Hash::from(recording.checksum).to_string()
         } else {
             if self.action == "freeze" && case.milestones.is_empty() {
                 return Err("review the recording and supply at least one milestone".into());
@@ -389,7 +389,7 @@ impl Batch<'_> {
                 }
                 return Ok(());
             }
-            let checksum = outcome.pin.movie_checksum.clone();
+            let checksum = outcome.pin.recording_checksum.clone();
             if let Some(report) = &self.review {
                 let approved = report
                     .reviewed
@@ -408,10 +408,10 @@ impl Batch<'_> {
             }
             checksum
         };
-        if let Some(previous) = results.movies.get(&checksum) {
+        if let Some(previous) = results.recordings.get(&checksum) {
             row.duplicate_of = Some(previous.clone());
         } else {
-            results.movies.insert(checksum, case.id.clone());
+            results.recordings.insert(checksum, case.id.clone());
         }
         results.covered.extend(case.tags.iter().cloned());
         Ok(())

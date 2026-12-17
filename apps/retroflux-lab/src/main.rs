@@ -1,7 +1,7 @@
 //! Developer tools. Native cores run in isolated worker processes.
 #[cfg(unix)]
 mod diff;
-mod movie;
+mod recording;
 mod trace;
 
 use std::error::Error;
@@ -21,7 +21,7 @@ fn cli() -> Command {
         .about("Compare, benchmark and inspect emulator behavior");
     #[cfg(unix)]
     let cli = diff::commands(cli);
-    trace::commands(cli)
+    recording::commands(trace::commands(cli))
 }
 
 fn main() -> ExitCode {
@@ -37,6 +37,7 @@ fn main() -> ExitCode {
         };
     };
     match command {
+        "recording" => recording::run(args),
         "trace" | "diff-trace" | "inspect-trace" => trace::run(command, args),
         #[cfg(unix)]
         "suite" => diff::suite::run(args),

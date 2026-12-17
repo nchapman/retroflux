@@ -16,7 +16,7 @@ use super::super::{finish, open};
 use super::{
     AppResult, Channel, Frame,
     capture::{Capture, Snapshot},
-    movie,
+    recording,
 };
 
 const STEP: u8 = 1;
@@ -95,7 +95,7 @@ impl Peer {
         options: impl Iterator<Item = &'a String>,
         content: Option<&PathBuf>,
         channels: &[Channel],
-        movie: bool,
+        recording: bool,
     ) -> AppResult<Self> {
         let (socket, remote) = UnixStream::pair()?;
         socket.set_read_timeout(Some(TIMEOUT))?;
@@ -118,8 +118,8 @@ impl Peer {
             )
             .stdin(OwnedFd::from(remote))
             .stdout(Stdio::null());
-        if movie {
-            command.arg("--movie");
+        if recording {
+            command.arg("--recording");
         }
         for value in options {
             command.arg("--set-option").arg(value);
@@ -340,7 +340,7 @@ pub(crate) fn worker(path: &Path, args: &ArgMatches) -> AppResult<()> {
             .flatten()
             .map(String::as_str),
     )?;
-    let mut capture = Capture::new(args.get_flag("movie"));
+    let mut capture = Capture::new(args.get_flag("recording"));
     let mut session =
         open(path)?.start_with_options(&mut capture.host(), content, dirs, requested.clone())?;
     let result = session
@@ -495,7 +495,7 @@ fn serve(
     channels: &[Channel],
 ) -> AppResult<()> {
     // Two cores can select different ZIP members from the same path.
-    socket.write_all(&movie::content_id(session)?)?;
+    socket.write_all(&recording::content_id(session)?)?;
     let mut step = Step::Continue;
     let mut summary = Vec::with_capacity(2 + channels.len() * 32);
     let mut checkpoint = Checkpoint::default();

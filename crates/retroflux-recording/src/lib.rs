@@ -1,4 +1,4 @@
-//! Streaming recording and verified replay of virtual controller input (docs/movies.md).
+//! Streaming recording and verified replay of virtual controller input (docs/recordings.md).
 
 use std::error::Error;
 use std::fs::File;
@@ -8,11 +8,32 @@ use std::path::{Path, PathBuf};
 use retroflux_core::{Control, Device, InputSource, Joypad};
 use tempfile::NamedTempFile;
 
+mod blocks;
+
+const RFR_MAGIC: &[u8; 8] = b"RFXRECD\x01";
+const ZSTD: u8 = 1;
+const RFR_HEADER: u64 = HEADER + 1;
+const RFR_FOOTER: u64 = FOOTER + 8;
+
+/// Legacy wire prefix, also the domain separator for logical input identity.
 pub const MAGIC: &[u8; 8] = b"RFXINPT\x01";
+/// Maximum length of new recordings. Older raw inputs remain readable.
+pub const MAX_STEPS: u64 = 1 << 24;
 const PLAYERS: usize = 4;
 pub const FRAME_BYTES: usize = 10 * PLAYERS;
 const HEADER: u64 = 8 + 32;
 const FOOTER: u64 = 32;
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn identity(content: &[u8; 32]) -> blake3::Hasher {
+    let mut hash = blake3::Hasher::new();
+    hash.update(MAGIC);
+    hash.update(content);
+    hash
+}
 
 /// Hash the loaded bytes, distinguishing no content from an empty file.
 pub fn content_id(content: Option<impl Read>) -> io::Result<[u8; 32]> {
@@ -93,6 +114,8 @@ impl InputSource for Frame {
 
 pub struct Replay {
     input: BufReader<File>,
+    decoder: Option<blocks::Decoder>,
+    remaining: u64,
     content: [u8; 32],
     pub checksum: [u8; 32],
     pub frames: u64,
@@ -103,41 +126,81 @@ impl Replay {
         let mut file = File::open(path)
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
         let size = file.metadata()?.len();
-        if size <= HEADER + FOOTER || !(size - HEADER - FOOTER).is_multiple_of(FRAME_BYTES as u64) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "empty or invalid input recording length",
-            ));
+        if size <= HEADER + FOOTER {
+            return Err(invalid("empty or invalid input recording length"));
         }
         let mut magic = [0; 8];
         file.read_exact(&mut magic)?;
-        if magic != *MAGIC {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "not a Retroflux input recording v1",
-            ));
-        }
         let mut content = [0; 32];
         file.read_exact(&mut content)?;
-        // Verify the entire stream even when playing only a short prefix.
-        file.rewind()?;
-        let mut hash = blake3::Hasher::new();
-        hash.update_reader((&mut file).take(size - FOOTER))?;
+        let mut hash = identity(&content);
+        // Verify the entire logical input even when replaying only a prefix.
+        let (frames, start, decoder) = if magic == *MAGIC {
+            let bytes = size - HEADER - FOOTER;
+            if !bytes.is_multiple_of(FRAME_BYTES as u64) {
+                return Err(invalid("empty or invalid input recording length"));
+            }
+            hash.update_reader((&mut file).take(bytes))?;
+            (bytes / FRAME_BYTES as u64, HEADER, None)
+        } else if magic == *RFR_MAGIC {
+            let mut encoding = [0];
+            file.read_exact(&mut encoding)?;
+            if encoding != [ZSTD] {
+                return Err(invalid("unsupported recording encoding"));
+            }
+            if size <= RFR_HEADER + RFR_FOOTER {
+                return Err(invalid("invalid recording length"));
+            }
+            file.seek(SeekFrom::Start(size - RFR_FOOTER))?;
+            let mut count = [0; 8];
+            file.read_exact(&mut count)?;
+            let frames = u64::from_le_bytes(count);
+            if !(1..=MAX_STEPS).contains(&frames) {
+                return Err(invalid("invalid recording step count"));
+            }
+            file.seek(SeekFrom::Start(RFR_HEADER))?;
+            let mut payload = (&mut file).take(size - RFR_HEADER - RFR_FOOTER);
+            let mut decoder = blocks::Decoder::new()?;
+            let mut remaining = frames;
+            while remaining > 0 {
+                let raw = decoder.block(&mut payload, remaining)?;
+                hash.update(raw);
+                remaining -= (raw.len() / FRAME_BYTES) as u64;
+            }
+            if payload.limit() != 0 {
+                return Err(invalid("trailing recording data"));
+            }
+            file.seek(SeekFrom::Start(size - FOOTER))?;
+            (frames, RFR_HEADER, Some(blocks::Decoder::new()?))
+        } else {
+            return Err(invalid("not a supported Retroflux input recording"));
+        };
         let mut checksum = [0; 32];
         file.read_exact(&mut checksum)?;
         if hash.finalize().as_bytes() != &checksum {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "input recording checksum mismatch",
-            ));
+            return Err(invalid("input recording checksum mismatch"));
         }
-        file.seek(SeekFrom::Start(HEADER))?;
+        file.seek(SeekFrom::Start(start))?;
         Ok(Self {
             input: BufReader::new(file),
             content,
             checksum,
-            frames: (size - HEADER - FOOTER) / FRAME_BYTES as u64,
+            frames,
+            decoder,
+            remaining: frames,
         })
+    }
+
+    pub fn content(&self) -> [u8; 32] {
+        self.content
+    }
+
+    pub fn encoding(&self) -> &'static str {
+        if self.decoder.is_some() {
+            "zstd"
+        } else {
+            "raw"
+        }
     }
 
     pub fn check_content(&self, actual: [u8; 32]) -> io::Result<()> {
@@ -151,8 +214,20 @@ impl Replay {
     }
 
     pub fn read_frame(&mut self) -> io::Result<[u8; FRAME_BYTES]> {
-        let mut frame = [0; FRAME_BYTES];
-        self.input.read_exact(&mut frame)?;
+        if self.remaining == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "end of recording",
+            ));
+        }
+        let frame = if let Some(decoder) = &mut self.decoder {
+            decoder.read(&mut self.input, self.remaining)?
+        } else {
+            let mut frame = [0; FRAME_BYTES];
+            self.input.read_exact(&mut frame)?;
+            frame
+        };
+        self.remaining -= 1;
         Ok(frame)
     }
 }
@@ -163,6 +238,8 @@ pub struct Recording {
     file: BufWriter<NamedTempFile>,
     path: PathBuf,
     checksum: blake3::Hasher,
+    encoder: Option<blocks::Encoder>,
+    steps: u64,
 }
 
 impl Recording {
@@ -173,13 +250,22 @@ impl Recording {
         let mut file = BufWriter::new(NamedTempFile::new_in(
             path.parent().ok_or("expected a recording filename")?,
         )?);
-        let mut checksum = blake3::Hasher::new();
-        for bytes in [MAGIC.as_slice(), &content] {
-            file.write_all(bytes)?;
-            checksum.update(bytes);
-        }
+        let legacy = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rfm"));
+        file.write_all(if legacy { MAGIC } else { RFR_MAGIC })?;
+        file.write_all(&content)?;
+        let encoder = if legacy {
+            None
+        } else {
+            file.write_all(&[ZSTD])?;
+            Some(blocks::Encoder::new()?)
+        };
+        let checksum = identity(&content);
         Ok(Self {
             file,
+            encoder,
+            steps: 0,
             path: path.to_owned(),
             checksum,
         })
@@ -191,12 +277,20 @@ impl Recording {
     }
 
     pub fn push(&mut self, frame: Frame) -> RecordingResult<()> {
-        self.file.write_all(&frame.0)?;
+        if self.steps == MAX_STEPS {
+            return Err(format!("recording exceeds {MAX_STEPS} steps").into());
+        }
+        if let Some(encoder) = &mut self.encoder {
+            encoder.push(&mut self.file, &frame.0)?;
+        } else {
+            self.file.write_all(&frame.0)?;
+        }
+        self.steps += 1;
         self.checksum.update(&frame.0);
         Ok(())
     }
 
-    /// Verify the finalized temporary movie before making it visible at its destination.
+    /// Verify the finalized temporary recording before making it visible at its destination.
     pub fn publish(
         mut self,
         steps: usize,
@@ -204,6 +298,13 @@ impl Recording {
     ) -> RecordingResult<()> {
         if steps == 0 {
             return Err("no input recorded: no frames ran".into());
+        }
+        if self.steps != steps as u64 {
+            return Err("recording step count mismatch".into());
+        }
+        if let Some(encoder) = &mut self.encoder {
+            encoder.flush(&mut self.file)?;
+            self.file.write_all(&self.steps.to_le_bytes())?;
         }
         self.file.write_all(self.checksum.finalize().as_bytes())?;
         let file = self.file.into_inner()?;
@@ -227,7 +328,7 @@ mod tests {
     #[test]
     fn records_and_replays_four_players_in_v1_wire_order() -> RecordingResult<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("movie.rfm");
+        let path = dir.path().join("legacy.rfm");
         let id = content_id(Some(&b"rom"[..]))?;
         let mut recording = Recording::create(&path, id)?;
         let mut frame = Frame::default();
@@ -251,9 +352,18 @@ mod tests {
     }
 
     #[test]
+    fn new_legacy_output_must_also_fit_in_rfr() -> RecordingResult<()> {
+        let dir = tempfile::tempdir()?;
+        let mut writer = Recording::create(&dir.path().join("new.rfm"), [0; 32])?;
+        writer.steps = MAX_STEPS;
+        assert!(writer.push(Frame::default()).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn failed_verification_does_not_publish() -> RecordingResult<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("movie.rfm");
+        let path = dir.path().join("legacy.rfm");
         let mut recording = Recording::create(&path, [0; 32])?;
         recording.push(Frame::default())?;
         let result = recording.publish(1, |_| Err("verification failed".into()));

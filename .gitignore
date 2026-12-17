@@ -1,6 +1,8 @@
 /target/
 *.rft
 *.rfm
+*.rfr
+!/recordings/**/*.rfr
 .retroflux/
 /.pi/
 .DS_Store

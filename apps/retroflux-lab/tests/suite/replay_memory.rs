@@ -1,6 +1,6 @@
 use super::*;
 
-fn short_movie(scenario: &str) -> TestDir {
+fn short_recording(scenario: &str) -> TestDir {
     let mut plan = plan();
     plan["cases"][0]["decisions"] = json!(2);
     plan["cases"][0]["hold"] = json!(1);
@@ -9,7 +9,7 @@ fn short_movie(scenario: &str) -> TestDir {
 
 #[test]
 fn replay_catches_transient_and_late_ram_corruption_without_av_drift() {
-    let dir = short_movie("state-memory");
+    let dir = short_recording("state-memory");
     let args = ["--replay-memory", "system,vram"];
     let ok = probes(&dir.0, diagnostic(), "state-memory", &args, 0);
     assert_eq!(ok["replay_memory"], json!(["system", "vram"]));
@@ -33,7 +33,7 @@ fn replay_catches_transient_and_late_ram_corruption_without_av_drift() {
 
 #[test]
 fn unavailable_or_invalid_replay_memory_blocks_instead_of_matching() {
-    let dir = short_movie("state-memory");
+    let dir = short_recording("state-memory");
     for (scenario, reason) in [
         ("state-memory-invalid", "invalid"),
         ("state-context-static", "unavailable"),
@@ -57,7 +57,7 @@ fn unavailable_or_invalid_replay_memory_blocks_instead_of_matching() {
 
 #[test]
 fn persistent_memory_is_only_compared_with_full_context() {
-    let dir = short_movie("state-context");
+    let dir = short_recording("state-context");
     let core = diagnostic();
     for invalid in ["save", "rtc", "audio", "system,system", "typo"] {
         check(
