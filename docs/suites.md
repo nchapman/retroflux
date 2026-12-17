@@ -159,3 +159,40 @@ selected cases. For full acceptance check `action == "run"`, `full_suite == true
 the expected lock checksum and exit 0. Reports identify the selection, selected
 count and total. Missing tags in a subset are informational. Setup errors such
 as an invalid lock can exit before a report; check the exit code and stderr.
+
+## Check lifecycle transitions
+
+Use the same lock, core paths, candidate options and selection flags. No new
+recording, player, save directory or manifest fields are needed.
+
+```sh
+"$rf" suite transitions "$LOCK" --reference "$ORACLE" --candidate "$PORT" --fast
+"$rf" suite transitions "$LOCK" --reference "$ORACLE" --candidate "$PORT" --json
+```
+
+Each probe starts in fresh workers. If the lock records shutdown on the last
+step, reset and state use only the preceding live steps and skip if too short.
+Battery can still read the final RAM. The three checks run independently:
+
+- **Reset** compares the first 60 steps (or the whole movie if shorter) on
+  the case's channels, checking the reference against the lock. It then resets
+  both live cores and repeats the same inputs against each other. A difference
+  before reset prevents the reset comparison. Reset need not equal power-on.
+- **State** captures the candidate halfway through the movie, runs up to 60
+  more steps, restores and repeats them. Video, audio and AV settings must
+  match at each step. No cross-core state exchange or battery rollback is
+  assumed. Short movies without a midpoint and unsupported states are skipped;
+  rejected capture or restore blocks the check.
+- **Battery** compares candidate save RAM before and after the whole movie.
+  If it changed, the worker must close successfully before those bytes are
+  copied to a new candidate worker and read back before its first step. Absent
+  or unchanged RAM is skipped. This checks memory transfer, not disk I/O, RTC
+  behavior or whether a game can resume from its menu.
+
+Inspect `cases[].transitions[]` for `pass`, `skip`, `fail` or `blocked` and
+an explanation. Skips do not fail the case. A mismatch exits 1; blocked checks
+exit 2 and take precedence. These probes don't earn gameplay tag coverage
+or replace `suite run`. Candidate `timings_ns` are single elapsed samples
+around session operations inside the worker, excluding socket traffic and
+observation hashing. Compare repeated release runs on the same machine;
+there are no timing thresholds.

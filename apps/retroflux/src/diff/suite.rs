@@ -1,6 +1,7 @@
 //! Batch preparation and offline acceptance for local gameplay movies.
 mod evaluate;
 mod manifest;
+mod transitions;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -22,7 +23,11 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
             .arg(
                 Arg::new("manifest")
                     .required(true)
-                    .value_name(if name == "run" { "LOCK" } else { "PLAN" })
+                    .value_name(if matches!(name, "run" | "transitions") {
+                        "LOCK"
+                    } else {
+                        "PLAN"
+                    })
                     .value_parser(value_parser!(PathBuf)),
             )
             .arg(reference.clone())
@@ -37,6 +42,19 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
         .long("case")
         .value_name("ID")
         .help("Select one case by ID");
+    let replay = |name, about| {
+        action(name, about)
+            .arg(candidate.clone())
+            .arg(candidate_option.clone())
+            .arg(single.clone())
+            .arg(
+                Arg::new("fast")
+                    .long("fast")
+                    .action(ArgAction::SetTrue)
+                    .conflicts_with("case")
+                    .help("Run only cases marked fast"),
+            )
+    };
     Command::new("suite")
         .about("Generate, review, freeze and compare local gameplay suites")
         .subcommand_required(true)
@@ -85,22 +103,14 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
                     .help("New lock file in the plan directory"),
             ),
         )
-        .subcommand(
-            action(
-                "run",
-                "Compare a candidate against a frozen suite without a player",
-            )
-            .arg(candidate)
-            .arg(candidate_option)
-            .arg(single)
-            .arg(
-                Arg::new("fast")
-                    .long("fast")
-                    .action(ArgAction::SetTrue)
-                    .conflicts_with("case")
-                    .help("Run only cases marked fast"),
-            ),
-        )
+        .subcommand(replay(
+            "run",
+            "Compare a candidate against a frozen suite without a player",
+        ))
+        .subcommand(replay(
+            "transitions",
+            "Probe reset, state replay and battery RAM on frozen inputs",
+        ))
 }
 
 pub(crate) fn run(args: &ArgMatches) -> ExitCode {
@@ -174,6 +184,8 @@ struct Row<'a> {
     milestones: &'a [manifest::Milestone],
     video: Option<Views>,
     duplicate_of: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    transitions: Vec<transitions::Probe>,
 }
 
 impl<'a> Row<'a> {
@@ -189,6 +201,7 @@ impl<'a> Row<'a> {
             milestones: &case.milestones,
             video: None,
             duplicate_of: None,
+            transitions: Vec::new(),
         }
     }
 
@@ -213,6 +226,9 @@ impl<'a> Row<'a> {
             print!("; same movie as {other}");
         }
         println!();
+        for probe in &self.transitions {
+            probe.print();
+        }
         for detail in &self.details {
             println!("  {detail}");
         }
@@ -239,6 +255,9 @@ struct Batch<'a> {
 
 impl Batch<'_> {
     fn visit(&self, case: &Case, row: &mut Row<'_>, results: &mut Results) -> AppResult<()> {
+        if self.action == "transitions" {
+            return transitions::run(self, case, row);
+        }
         let checksum = if self.action == "generate" {
             generate(self.root, case, &self.reference, self.args)?;
             let movie = Replay::open(&self.root.join(&case.movie))?;
@@ -312,7 +331,8 @@ fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
     let root = parent(path);
     let reference = args.get_one::<PathBuf>("reference").unwrap();
     let reference_hash = digest(reference)?;
-    let (plan, expected, mut lock) = if action == "run" {
+    let replay = matches!(action, "run" | "transitions");
+    let (plan, expected, mut lock) = if replay {
         let frozen = Frozen::load(path)?;
         if frozen.reference_blake3 != reference_hash {
             return Err("reference library differs from frozen build".into());
@@ -333,7 +353,7 @@ fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
     {
         return Err("--endpoint requires --player model".into());
     }
-    let options: Vec<_> = if action == "run" {
+    let options: Vec<_> = if replay {
         args.get_many::<String>("candidate-option")
             .into_iter()
             .flatten()
@@ -342,7 +362,7 @@ fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
     } else {
         vec![]
     };
-    let candidate = (action == "run").then(|| Core {
+    let candidate = replay.then(|| Core {
         path: args.get_one::<PathBuf>("candidate").unwrap(),
         options: &options,
     });
@@ -366,8 +386,8 @@ fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
             None
         },
     };
-    let fast = action == "run" && args.get_flag("fast");
-    let single = if matches!(action, "run" | "generate") {
+    let fast = replay && args.get_flag("fast");
+    let single = if replay || action == "generate" {
         args.get_one::<String>("case")
     } else {
         None
@@ -448,8 +468,10 @@ fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
             row.print();
         }
         println!("{passed} passed, {failed} failed, {blocked} blocked");
-        println!("Covered tags: {:?}", results.covered);
-        if !missing.is_empty() {
+        if action != "transitions" {
+            println!("Covered tags: {:?}", results.covered);
+        }
+        if action != "transitions" && !missing.is_empty() {
             println!("Missing tags: {missing:?}");
         }
     }

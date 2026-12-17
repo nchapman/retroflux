@@ -19,6 +19,13 @@ pub(super) struct Views {
     pub unchanged_tail: u64,
 }
 
+pub(super) fn fingerprint(summary: &Summary) -> String {
+    let mut hash = blake3::Hasher::new();
+    hash.update(&[u8::from(summary.shutdown)]);
+    hash.update(summary.hashes.as_flattened());
+    hash.finalize().to_string()
+}
+
 struct Observations {
     pin: Pin,
     video: Option<usize>,
@@ -48,10 +55,7 @@ impl Observations {
     fn record(&mut self, frame: u64, summary: &Summary, expected: Option<&Pin>) -> AppResult<()> {
         // Check the reference before blaming the candidate, even when the
         // comparison stops at a mismatch well before the end of the movie.
-        let mut hash = blake3::Hasher::new();
-        hash.update(&[u8::from(summary.shutdown)]);
-        hash.update(summary.hashes.as_flattened());
-        let digest = hash.finalize().to_string();
+        let digest = fingerprint(summary);
         if let Some(pin) = expected {
             if pin.observations.get(usize::try_from(frame)?) != Some(&digest) {
                 return Err(

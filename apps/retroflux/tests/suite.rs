@@ -54,7 +54,7 @@ fn suite(dir: &Path, action: &str, core: &Path) -> Command {
             "--output",
             "routes/lock.json",
         ]),
-        "run" => cmd.args(["routes/lock.json", "--candidate"]).arg(core),
+        "run" | "transitions" => cmd.args(["routes/lock.json", "--candidate"]).arg(core),
         _ => unreachable!(),
     };
     cmd.arg("--reference").arg(core);
@@ -155,6 +155,98 @@ fn freeze_cannot_substitute_another_movie_after_inspection() {
     let out = check(&mut suite(&dir.0, "freeze", pulse()), 2);
     assert!(out.contains("changed since inspection"), "{out}");
     assert!(!dir.0.join("routes/lock.json").exists());
+}
+
+fn probes(dir: &Path, core: &Path, scenario: &str, args: &[&str], code: i32) -> Value {
+    let out = check(
+        suite(dir, "transitions", core)
+            .env("RETROFLUX_SCENARIO", scenario)
+            .arg("--json")
+            .args(args),
+        code,
+    );
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["action"], "transitions");
+    report
+}
+
+fn probe<'a>(report: &'a Value, name: &str, status: &str) -> &'a Value {
+    let checks = report["cases"][0]["transitions"].as_array().unwrap();
+    let result = checks.iter().find(|r| r["name"] == name).unwrap();
+    assert_eq!(result["status"], status, "{report}");
+    result
+}
+
+#[test]
+fn transition_sweep_uses_the_lock_and_private_workers() {
+    let dir = frozen();
+    let result = probes(&dir.0, pulse(), "", &["--fast"], 0);
+    assert_eq!(result["selected"], 1);
+    assert!(probe(&result, "reset", "pass")["timings_ns"]["reset"].is_u64());
+    for name in ["state", "battery"] {
+        let row = probe(&result, name, "pass");
+        assert!(row["bytes"].as_u64().unwrap() > 0);
+        assert!(row["timings_ns"]["capture"].is_u64());
+        assert!(row["timings_ns"]["restore"].is_u64());
+    }
+    let mismatch = probes(
+        &dir.0,
+        pulse(),
+        "",
+        &["--case", "reverse", "--candidate-option", "pulse_stride=2"],
+        1,
+    );
+    assert!(
+        probe(&mismatch, "reset", "fail")["detail"]
+            .as_str()
+            .unwrap()
+            .contains("before reset")
+    );
+    probe(&mismatch, "state", "pass");
+    probe(&mismatch, "battery", "pass");
+    assert!(!dir.0.join(".retroflux").exists());
+    fs::copy(
+        dir.0.join("routes/reverse.rfm"),
+        dir.0.join("routes/pulse.rfm"),
+    )
+    .unwrap();
+    let invalid = probes(&dir.0, pulse(), "", &[], 2);
+    case(&invalid, "pulse", "blocked");
+    case(&invalid, "reverse", "pass");
+}
+
+#[test]
+fn restored_audio_drift_fails_even_when_reset_matches_and_battery_is_absent() {
+    let core = support::build_core("retroflux-test-core");
+    let mut plan = plan();
+    plan["cases"].as_array_mut().unwrap().truncate(1);
+    plan["cases"][0]["decisions"] = json!(2);
+    plan["cases"][0]["hold"] = json!(1);
+    let dir = setup(&plan);
+    for action in ["generate", "inspect", "freeze"] {
+        let out = check(
+            suite(&dir.0, action, &core)
+                .env("RETROFLUX_SCENARIO", "state-single")
+                .arg("--json"),
+            0,
+        );
+        if action == "inspect" {
+            fs::write(dir.0.join("routes/review.json"), out).unwrap();
+        }
+    }
+    let unsupported = probes(&dir.0, &core, "state-single", &[], 0);
+    probe(&unsupported, "state", "skip");
+    let drift = probes(&dir.0, &core, "state-audio-drift", &[], 1);
+    probe(&drift, "reset", "pass");
+    probe(&drift, "battery", "skip");
+    assert!(
+        probe(&drift, "state", "fail")["detail"]
+            .as_str()
+            .unwrap()
+            .contains("audio differs at frame 2")
+    );
+    let rejected = probes(&dir.0, &core, "state-reject", &[], 2);
+    probe(&rejected, "state", "blocked");
 }
 
 #[test]
@@ -277,6 +369,34 @@ fn frozen_settings_apply_only_to_the_reference_and_edits_invalidate_the_lock() {
     lock["plan"]["cases"][0]["compare"] = json!("audio");
     fs::write(&path, lock.to_string()).unwrap();
     check(&mut suite(&dir.0, "run", pulse()), 2);
+}
+
+#[test]
+fn frozen_final_shutdown_allows_battery_transfer_but_not_live_operations() {
+    let core = support::build_core("retroflux-test-core");
+    let mut plan = plan();
+    plan["cases"].as_array_mut().unwrap().truncate(1);
+    plan["cases"][0]["content"] = json!("game.diag");
+    plan["cases"][0]["decisions"] = json!(1);
+    plan["cases"][0]["hold"] = json!(1);
+    plan["cases"][0]["milestones"][0]["frame"] = json!(1);
+    let dir = setup(&plan);
+    fs::write(dir.0.join("routes/game.diag"), b"test\0data").unwrap();
+    for action in ["generate", "inspect", "freeze"] {
+        let out = check(
+            suite(&dir.0, action, &core)
+                .env("RETROFLUX_SCENARIO", "save-shutdown")
+                .arg("--json"),
+            0,
+        );
+        if action == "inspect" {
+            fs::write(dir.0.join("routes/review.json"), out).unwrap();
+        }
+    }
+    let report = probes(&dir.0, &core, "save-shutdown", &[], 0);
+    probe(&report, "reset", "skip");
+    probe(&report, "state", "skip");
+    probe(&report, "battery", "pass");
 }
 
 #[test]
