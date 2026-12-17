@@ -12,6 +12,8 @@ use retroflux_sdk::{
     Pixels, Step, StereoSample,
 };
 
+static PAIRS: [[i16; 2]; 3] = [[i16::MIN, i16::MAX], [5, -7], [-8, 0]];
+
 struct Probe(u8);
 
 impl Emulator for Probe {
@@ -53,6 +55,11 @@ impl Emulator for Probe {
             3 => return Ok(Step::Shutdown),
             4 => return Err("frame error".into()),
             5 => frame.present(Pixels::Rgb565(&[[42]])),
+            8 => {
+                frame.write_audio_pairs(&[])?;
+                frame.write_audio_pairs(&PAIRS)?;
+                return Ok(Step::Continue);
+            }
             _ => frame.present(Pixels::Xrgb8888(&[[self.0.into()]])),
         }
         let left = frame.input(
@@ -103,6 +110,7 @@ struct Log {
     pixels: Vec<u32>,
     samples: Vec<(i16, i16)>,
     batch: Option<[i16; 2]>,
+    borrowed_batches: Vec<(bool, usize)>,
 }
 
 unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
@@ -325,6 +333,32 @@ fn panic_shutdown_error_wrong_format_and_invalid_calls_stop_once() {
         assert_eq!(log.polls, usize::from(mode != 7));
         assert!(log.pixels.is_empty() && log.samples.is_empty());
     }
+}
+
+#[test]
+fn borrowed_audio_reaches_the_batch_callback_in_place_and_counts_stereo_frames() {
+    extern "C" fn accept(data: *const i16, frames: usize) -> usize {
+        let borrowed = data == PAIRS.as_flattened().as_ptr();
+        LOG.with_borrow_mut(|log| log.borrowed_batches.push((borrowed, frames)));
+        frames
+    }
+
+    let _guard = SERIAL.lock().unwrap();
+    start(false);
+    assert!(load(&[8]));
+    // SAFETY: the static callback only compares addresses during the call.
+    unsafe {
+        retro_set_audio_sample_batch(Some(accept));
+        retro_run();
+        retro_set_audio_sample_batch(None);
+        retro_run();
+        retro_unload_game();
+        retro_deinit();
+    }
+    let log = LOG.take();
+    assert_eq!(log.borrowed_batches, [(true, PAIRS.len())]);
+    assert_eq!(log.samples, PAIRS.map(|[left, right]| (left, right)));
+    assert!(!log.commands.contains(&sys::RETRO_ENVIRONMENT_SHUTDOWN));
 }
 
 unsafe extern "C" fn short_batch(data: *const i16, frames: usize) -> usize {

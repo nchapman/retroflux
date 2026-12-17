@@ -3,7 +3,7 @@ use retroflux_sdk::{
     AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, NativeSession, Pixels,
     Step, StereoSample,
 };
-use retroflux_test_host::TestHost;
+use retroflux_test_host::{TestHost, VideoCount, VideoFrame, VideoSink};
 
 /// A content-required, single-frame core for exercising session boundaries.
 struct OneShot {
@@ -84,21 +84,17 @@ fn short_audio_write_propagates_and_ends_the_session() {
         }
     }
 
-    let mut session = NativeSession::<OneShot>::load(Content::Bytes(&[1])).unwrap();
-    let mut host = Host {
-        audio: &mut Full,
-        input: &mut retroflux_input::ScriptedInput::default(),
-        video: &mut retroflux_video::FrameRecorder::default(),
-        av: &mut retroflux_runtime::AvHistory::default(),
-    };
+    let mut host =
+        TestHost::<OneShot>::load_streaming(Content::Bytes(&[1]), VideoCount::default(), Full)
+            .unwrap();
     assert!(
-        session
-            .step(&mut host)
+        host.run_frames(1)
             .unwrap_err()
             .to_string()
             .contains("0 of 1")
     );
-    assert!(session.reset().is_err());
+    assert!(host.reset().is_err());
+    assert_eq!(host.video.presentations(), 0);
 }
 
 struct Switching {
@@ -154,6 +150,16 @@ impl Emulator for Switching {
                 assert!(frame.present_xrgb8888(&[0; 4], 2, 2, 3).is_err());
                 assert!(frame.present_xrgb8888(&[0], 1, 1, usize::MAX).is_err());
                 assert!(frame.present_rgb565(&[], 1, 4, usize::MAX / 2).is_err());
+            }
+            7 => {
+                next.geometry.width = 3 - self.mode.geometry.width;
+                assert!(frame.configure(next));
+                self.mode = next;
+                frame.present(Pixels::Rgb565(&[[123]]));
+                assert!(frame.repeat_frame());
+                let sample = StereoSample { left: 1, right: -1 };
+                frame.write_audio(&[sample; 2])?;
+                frame.write_audio(&[sample])?;
             }
             _ => {
                 assert!(!frame.configure(AvInfo {
@@ -253,4 +259,53 @@ fn rejected_changes_preserve_the_mode_and_optional_services_follow_sink_support(
     assert_eq!(session.av_info(), initial);
     assert_eq!(av.0.len(), 2);
     assert_eq!(av.0[1].frames_per_second, 50.);
+}
+
+#[test]
+fn counting_keeps_totals_and_only_the_latest_mode_across_budgets() -> Result<(), CoreError> {
+    let mut host = TestHost::<Switching>::load_counting(Content::Bytes(&[7]))?;
+    host.run_frames(0)?;
+    assert_eq!(host.av.current(), None);
+    assert!(!host.video.repeat_frame());
+    host.run_frames(100_000)?;
+    assert_eq!(host.video.presentations(), 200_000);
+    assert_eq!(host.audio.samples(), 300_000);
+    assert_eq!(host.av.current().unwrap().geometry.width, 1);
+    host.reset()?;
+    host.run_frames(1)?;
+    assert_eq!(host.video.presentations(), 200_002);
+    assert_eq!(host.audio.samples(), 300_003);
+    assert_eq!(host.av.current().unwrap().geometry.width, 2);
+    Ok(())
+}
+
+#[test]
+fn custom_sinks_observe_borrowed_output_in_order_through_shutdown() -> Result<(), CoreError> {
+    use std::cell::Cell;
+
+    struct Video<'a>(&'a Cell<u32>);
+    impl VideoSink for Video<'_> {
+        fn submit_frame(&mut self, frame: VideoFrame<'_>) {
+            assert_eq!(self.0.get(), 1);
+            assert_eq!(frame.format, PixelFormat::Xrgb8888);
+            self.0
+                .set(u32::from_ne_bytes(frame.data.try_into().unwrap()));
+        }
+    }
+    struct Audio<'a>(&'a Cell<u32>);
+    impl AudioSink for Audio<'_> {
+        fn write_samples(&mut self, samples: &[StereoSample]) -> usize {
+            assert_eq!(samples, &[StereoSample { left: 0, right: 1 }]);
+            self.0.set(samples[0].right as u32);
+            samples.len()
+        }
+    }
+
+    let value = Cell::new(0);
+    let mut host =
+        TestHost::<OneShot>::load_streaming(Content::Bytes(&[1]), Video(&value), Audio(&value))?;
+    assert_eq!(host.run_frames(10)?, Step::Shutdown);
+    assert_eq!(value.get(), 0x00123456);
+    assert!(host.run_frames(1).is_err());
+    Ok(())
 }

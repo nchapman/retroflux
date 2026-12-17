@@ -11,6 +11,7 @@ pub struct NativeSession<E> {
     rtc: Box<[Cell<u8>]>,
     state_bytes: usize,
     mode: AvInfo,
+    can_repeat: bool,
     state: State,
 }
 
@@ -24,18 +25,22 @@ enum State {
 
 impl<E: Emulator> NativeSession<E> {
     pub fn load(content: Content<'_>) -> Result<Self, CoreError> {
+        Self::load_with_options(content, &[])
+    }
+
+    /// Load with declared option overrides. Unknown keys, duplicate keys and
+    /// undeclared values are rejected before constructing the machine.
+    pub fn load_with_options(
+        content: Content<'_>,
+        choices: &[(&str, &str)],
+    ) -> Result<Self, CoreError> {
         if matches!(content, Content::None) && !E::INFO.supports_no_content {
             return Err(format!("{} requires content", E::INFO.name).into());
         }
         crate::options::validate_definitions::<E>()?;
-        let mut emulator = E::load(content)?;
+        let options = crate::options::resolve::<E>(choices)?;
+        let emulator = E::load_configured(content, &options)?;
         let mode = emulator.av_info();
-        for option in E::OPTIONS {
-            emulator.set_option(option.key, option.default)?;
-            if emulator.av_info() != mode {
-                return Err("core changed the loaded AV mode".into());
-            }
-        }
         let save_ram_bytes = emulator.save_ram_bytes();
         let rtc_bytes = emulator.rtc_bytes();
         let state_bytes = emulator.state_bytes();
@@ -53,6 +58,7 @@ impl<E: Emulator> NativeSession<E> {
         Ok(Self {
             emulator,
             mode,
+            can_repeat: false,
             battery,
             rtc,
             state_bytes,
@@ -96,12 +102,9 @@ impl<E: Emulator> NativeSession<E> {
 
     pub fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
         self.require_active()?;
-        let option = E::OPTIONS
-            .iter()
-            .find(|option| option.key == key)
-            .ok_or_else(|| format!("unknown option {key:?}"))?;
-        if !option.values.contains(&value) {
-            return Err(format!("invalid choice {value:?} for option {key:?}").into());
+        crate::options::validate_choice::<E>(key, value)?;
+        if E::STARTUP_ONLY_OPTIONS.contains(&key) {
+            return Err(format!("option {key:?} requires a reload").into());
         }
         self.with_fixed_av(|emulator| emulator.set_option(key, value))
     }
@@ -143,6 +146,9 @@ impl<E: Emulator> NativeSession<E> {
         if self.emulator.av_info() != self.mode {
             return Err("core changed the loaded AV mode".into());
         }
+        // Reset, restore and live options can all change what the next image
+        // means, even if the host still has pixels of the right dimensions.
+        self.can_repeat = false;
         self.state = previous;
         Ok(())
     }
@@ -199,6 +205,7 @@ impl<E: Emulator> Session for NativeSession<E> {
         host.input.poll();
         let result = self.emulator.run_frame(&mut FrameContext {
             mode: &mut self.mode,
+            can_repeat: &mut self.can_repeat,
             av: host.av,
             battery: &self.battery,
             rtc: &self.rtc,

@@ -8,7 +8,7 @@ use retroflux_core::{
     AudioSink, AvInfo, AvSink, Control, Device, InputSource, PixelFormat, StereoSample, VideoFrame,
     VideoSink,
 };
-use retroflux_sdk::{CoreError, CoreOption, Emulator, NativeSession};
+use retroflux_sdk::{CoreError, CoreOption, Emulator};
 
 use crate::sys;
 
@@ -102,7 +102,7 @@ impl Callbacks {
 
     pub fn read_options<E: Emulator>(
         &self,
-        session: &mut NativeSession<E>,
+        mut apply: impl FnMut(&'static str, &'static str) -> Result<(), CoreError>,
     ) -> Result<(), CoreError> {
         let Some(env) = self.environment else {
             return Ok(());
@@ -128,7 +128,7 @@ impl Callbacks {
                     .copied()
                     .find(|choice| choice.as_bytes() == value.to_bytes())
                     .unwrap_or(option.default);
-                session.set_option(option.key, selection)?;
+                apply(option.key, selection)?;
             }
         }
         Ok(())
@@ -369,8 +369,7 @@ impl AudioSink for &Bridge<'_> {
             return 0;
         }
         if let Some(batch) = self.cb.batch {
-            // StereoSample has Rust layout. Interleave explicitly, counting frames.
-            let data: Vec<_> = samples.iter().flat_map(|s| [s.left, s.right]).collect();
+            let data = StereoSample::as_pairs(samples).as_flattened();
             // SAFETY: data holds two contiguous i16s per frame until return.
             let consumed = unsafe { batch(data.as_ptr(), samples.len()) }.min(samples.len());
             trace!("audio submitted={} consumed={consumed}", samples.len());

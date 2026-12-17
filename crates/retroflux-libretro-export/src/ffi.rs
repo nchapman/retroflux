@@ -88,8 +88,14 @@ struct Machine<E> {
 
 impl<E: Emulator> Machine<E> {
     fn load(content: Content<'_>, callbacks: &Callbacks) -> Option<Self> {
-        let mut session = NativeSession::<E>::load(content).ok()?;
-        callbacks.read_options(&mut session).ok()?;
+        let mut choices = Vec::new();
+        callbacks
+            .read_options::<E>(|key, value| {
+                choices.push((key, value));
+                Ok(())
+            })
+            .ok()?;
+        let session = NativeSession::<E>::load_with_options(content, &choices).ok()?;
         let av = session.av_info();
         if !av.is_valid() {
             return None;
@@ -515,7 +521,15 @@ impl<E: Emulator> Export<E> {
                 machine.frame = machine.frame.wrapping_add(1);
             }
             if state.callbacks.options_updated()
-                && state.callbacks.read_options(&mut machine.session).is_err()
+                && state
+                    .callbacks
+                    .read_options::<E>(|key, value| {
+                        if E::STARTUP_ONLY_OPTIONS.contains(&key) {
+                            return Ok(());
+                        }
+                        machine.session.set_option(key, value)
+                    })
+                    .is_err()
             {
                 self.failed.store(true, Relaxed);
             }

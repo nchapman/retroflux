@@ -1,0 +1,132 @@
+//! Startup options through the generated libretro entry points.
+#![allow(unsafe_code)]
+
+use std::cell::Cell;
+use std::ffi::{CStr, c_void};
+use std::ptr;
+
+use retroflux_libretro_export::{export_core, sys};
+use retroflux_sdk::{
+    AvInfo, Content, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry, Step,
+};
+
+struct Display(u32);
+
+impl Emulator for Display {
+    const INFO: CoreInfo = CoreInfo {
+        name: "Display",
+        version: "1",
+        extensions: &[],
+        supports_no_content: true,
+    };
+    const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &["width"];
+    const OPTIONS: &'static [CoreOption] = &[CoreOption {
+        key: "width",
+        description: "Width",
+        values: &["4", "2"],
+        default: "2",
+    }];
+
+    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+        Err("requires configured construction".into())
+    }
+    fn load_configured(_: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
+        let [("width", width)] = options else {
+            return Err("missing width".into());
+        };
+        Ok(Self(width.parse()?))
+    }
+    fn av_info(&self) -> AvInfo {
+        AvInfo {
+            geometry: Geometry {
+                width: self.0,
+                height: 1,
+                aspect_ratio: None,
+            },
+            frames_per_second: 60.,
+            sample_rate_hz: 48000.,
+        }
+    }
+    fn save_ram_bytes(&self) -> usize {
+        self.0 as usize
+    }
+    fn reset(&mut self) {}
+    fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        STEPS.set(STEPS.get() + 1);
+        Ok(Step::Continue)
+    }
+}
+
+export_core!(Display, Xrgb1555);
+
+// SAFETY: these declarations link to the generated, signature-checked exports.
+unsafe extern "C" {
+    fn retro_set_environment(cb: sys::retro_environment_t);
+    fn retro_set_input_poll(cb: sys::retro_input_poll_t);
+    fn retro_init();
+    fn retro_load_game(game: *const sys::retro_game_info) -> bool;
+    fn retro_get_system_av_info(out: *mut sys::retro_system_av_info);
+    fn retro_get_memory_size(id: u32) -> usize;
+    fn retro_run();
+    fn retro_unload_game();
+    fn retro_deinit();
+}
+
+thread_local! {
+    static STEPS: Cell<u32> = const { Cell::new(0) };
+    static RESPONSE: Cell<(bool, Option<&'static CStr>)> = const { Cell::new((false, None)) };
+}
+
+unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
+    if cmd == sys::RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE {
+        // SAFETY: the frontend receives a writable update flag.
+        unsafe { *data.cast::<bool>() = true };
+        return true;
+    }
+    if cmd == sys::RETRO_ENVIRONMENT_GET_VARIABLE {
+        let (supported, value) = RESPONSE.get();
+        // SAFETY: GET_VARIABLE provides a writable variable; strings are static.
+        unsafe {
+            (*data.cast::<sys::retro_variable>()).value = value.map_or(ptr::null(), CStr::as_ptr)
+        };
+        return supported;
+    }
+    cmd == sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME || cmd == sys::RETRO_ENVIRONMENT_SET_VARIABLES
+}
+
+#[test]
+fn frontend_selection_determines_initial_av_and_storage_without_a_live_setter() {
+    extern "C" fn poll() {}
+    // SAFETY: sole owner, static callback, no content and a live AV output.
+    unsafe {
+        retro_set_environment(Some(environment));
+        retro_set_input_poll(Some(poll));
+        retro_init();
+        for (supported, value, width) in [
+            (true, Some(c"4"), 4),
+            (false, Some(c"4"), 2),
+            (true, None, 2),
+            (true, Some(c"removed"), 2),
+            (true, Some(c"\xff"), 2),
+        ] {
+            RESPONSE.set((supported, value));
+            assert!(retro_load_game(ptr::null()));
+            let mut av = std::mem::zeroed::<sys::retro_system_av_info>();
+            retro_get_system_av_info(&mut av);
+            assert_eq!(av.geometry.base_width, width);
+            assert_eq!(
+                retro_get_memory_size(sys::RETRO_MEMORY_SAVE_RAM),
+                width as usize
+            );
+            // A frontend can re-send every selection on a live update.
+            RESPONSE.set((true, Some(if width == 4 { c"2" } else { c"4" })));
+            STEPS.set(0);
+            retro_run();
+            assert_eq!(STEPS.get(), 1);
+            retro_get_system_av_info(&mut av);
+            assert_eq!(av.geometry.base_width, width);
+            retro_unload_game();
+        }
+        retro_deinit();
+    }
+}

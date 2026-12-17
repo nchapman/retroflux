@@ -65,6 +65,31 @@ fn one_poll_per_frame_drives_video_direction_and_audio() {
 }
 
 #[test]
+fn configured_recording_and_counting_start_with_the_same_stride() {
+    use retroflux_sdk::NativeSession;
+    use retroflux_test_host::{AudioCount, LatestAv, VideoCount};
+
+    let options = &[("pulse_stride", "2")];
+    let mut recording = TestHost::<Pulse>::load_with_options(Content::None, options).unwrap();
+    let session = NativeSession::<Pulse>::load_with_options(Content::None, options).unwrap();
+    let mut counting = TestHost::from_session(
+        session,
+        VideoCount::default(),
+        AudioCount::default(),
+        LatestAv::default(),
+    );
+    recording.run_frames(2).unwrap();
+    counting.run_frames(2).unwrap();
+    assert_bar(&recording, 2, 0x07e0);
+    assert_eq!(counting.capture_state().unwrap(), [4]);
+    assert_eq!(
+        counting.audio.samples(),
+        recording.audio.samples().len() as u64
+    );
+    assert_eq!(counting.video.presentations(), 2);
+}
+
+#[test]
 fn reset_restores_loaded_state_without_erasing_capture_history() {
     let mut host = TestHost::<Pulse>::load(Content::Bytes(&[7])).unwrap();
     host.run_frames(2).unwrap();

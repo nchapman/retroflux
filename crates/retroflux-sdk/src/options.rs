@@ -39,8 +39,40 @@ pub struct InputDescriptor {
 
 pub(crate) fn validate_definitions<E: Emulator>() -> Result<(), CoreError> {
     validate(E::OPTIONS)?;
+    let mut seen = HashSet::new();
+    for &key in E::STARTUP_ONLY_OPTIONS {
+        if !seen.insert(key) || !E::OPTIONS.iter().any(|option| option.key == key) {
+            return Err(format!("unknown or duplicate startup-only option {key:?}").into());
+        }
+    }
     validate_metadata(E::OPTIONS, E::OPTION_CATEGORIES, E::OPTION_METADATA)?;
     validate_inputs(E::INPUT_DESCRIPTORS)
+}
+
+pub(crate) fn validate_choice<E: Emulator>(key: &str, value: &str) -> Result<usize, CoreError> {
+    let index = E::OPTIONS
+        .iter()
+        .position(|option| option.key == key)
+        .ok_or_else(|| format!("unknown option {key:?}"))?;
+    if !E::OPTIONS[index].values.contains(&value) {
+        return Err(format!("invalid choice {value:?} for option {key:?}").into());
+    }
+    Ok(index)
+}
+
+pub(crate) fn resolve<'a, E: Emulator>(
+    choices: &[(&str, &'a str)],
+) -> Result<Vec<(&'static str, &'a str)>, CoreError> {
+    let mut resolved: Vec<_> = E::OPTIONS.iter().map(|o| (o.key, o.default)).collect();
+    let mut seen = HashSet::new();
+    for &(key, value) in choices {
+        let index = validate_choice::<E>(key, value)?;
+        if !seen.insert(index) {
+            return Err(format!("duplicate option {key:?}").into());
+        }
+        resolved[index].1 = value;
+    }
+    Ok(resolved)
 }
 
 fn validate_inputs(inputs: &[InputDescriptor]) -> Result<(), CoreError> {

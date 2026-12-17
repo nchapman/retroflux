@@ -14,6 +14,7 @@ pub enum Pixels<'a, const W: usize, const H: usize> {
 /// Frame-scoped services. Input is already polled and stays stable for this call.
 pub struct FrameContext<'a> {
     pub(crate) mode: &'a mut AvInfo,
+    pub(crate) can_repeat: &'a mut bool,
     pub(crate) av: &'a mut dyn AvSink,
     pub(crate) rtc: &'a [Cell<u8>],
     pub(crate) battery: &'a [Cell<u8>],
@@ -40,6 +41,7 @@ impl FrameContext<'_> {
             return false;
         }
         *self.mode = info;
+        *self.can_repeat = false;
         true
     }
 
@@ -49,9 +51,11 @@ impl FrameContext<'_> {
     }
 
     /// Present the previous frame again if available; otherwise draw normally.
+    /// A new load, reset, restore, live option or accepted AV configuration
+    /// requires a fresh presentation before another repeat.
     #[must_use]
     pub fn repeat_frame(&mut self) -> bool {
-        self.video.supports_repeat() && self.video.repeat_frame()
+        *self.can_repeat && self.video.supports_repeat() && self.video.repeat_frame()
     }
 
     /// Read all digital controls from the already-polled port, e.g.
@@ -62,6 +66,12 @@ impl FrameContext<'_> {
 
     pub fn input(&self, port: u32, control: Control) -> i16 {
         self.input.state(port, control)
+    }
+
+    /// Submit borrowed `[left, right]` frames without repacking them.
+    /// As with [`Self::write_audio`], a short write is an error.
+    pub fn write_audio_pairs(&mut self, pairs: &[[i16; 2]]) -> Result<(), CoreError> {
+        self.write_audio(StereoSample::from_pairs(pairs))
     }
 
     /// A short write is an error rather than silently dropping stereo frames.
@@ -127,6 +137,7 @@ impl FrameContext<'_> {
             .and_then(|offset| offset.checked_add(width as usize))
             .ok_or("frame size overflow")?;
         let visible = pixels.get(..required).ok_or("frame buffer is too short")?;
+        *self.can_repeat = true;
         self.video.submit_frame(VideoFrame {
             data: bytemuck::cast_slice(visible),
             width,
@@ -153,6 +164,7 @@ impl FrameContext<'_> {
                 bytemuck::cast_slice(rows.as_flattened()),
             ),
         };
+        *self.can_repeat = true;
         self.video.submit_frame(VideoFrame {
             data,
             width: W as u32,

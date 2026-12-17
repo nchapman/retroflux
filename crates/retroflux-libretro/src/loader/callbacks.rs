@@ -220,18 +220,11 @@ pub(super) unsafe extern "C" fn audio_batch(data: *const i16, frames: usize) -> 
             return Err("invalid interleaved audio buffer");
         }
         // SAFETY: The caller supplies frames pairs of aligned, initialized samples
-        // and the byte length fits isize. No assumptions about StereoSample's ABI.
-        let samples = unsafe { std::slice::from_raw_parts(data, frames * 2) };
-        let mut scratch = [StereoSample { left: 0, right: 0 }; 512];
+        // and the byte length fits isize. Pairs have the same alignment as i16.
+        let pairs = unsafe { std::slice::from_raw_parts(data.cast::<[i16; 2]>(), frames) };
         let mut total = 0;
-        for chunk in samples.chunks(scratch.len() * 2) {
-            let batch = &mut scratch[..chunk.len() / 2];
-            for (sample, pair) in batch.iter_mut().zip(chunk.as_chunks::<2>().0) {
-                *sample = StereoSample {
-                    left: pair[0],
-                    right: pair[1],
-                };
-            }
+        // Preserve the sink's existing batch boundaries and short-write semantics.
+        for batch in StereoSample::from_pairs(pairs).chunks(512) {
             let accepted = host.audio.write_samples(batch);
             if accepted > batch.len() {
                 return Err("invalid audio consumption count");

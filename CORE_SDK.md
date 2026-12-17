@@ -94,7 +94,11 @@ session; load a new machine instead.
 
 `TestHost<E>` wires the session to `run_steps`, scripted input, last-frame
 capture, accumulated stereo samples and AV history. Reset retains observations
-and queued input. Use bounded runs: audio history grows with the frame count.
+and queued input. For long runs, `TestHost::<E>::load_counting(content)?`
+counts presentations and stereo frames and keeps only the last AV mode.
+Use `load_streaming(content, video, audio)` for custom sinks such as incremental
+hashes. See the [examples](crates/retroflux-test-host/src/lib.rs). The caller
+controls how much the sinks and input queue retain.
 The SDK itself never depends on the test host or platform crates.
 
 ## Optional capabilities
@@ -125,7 +129,7 @@ in an emulator.
   portable format, validate before mutation and never serialize pointers or
   Rust layout. Keep AV settings fixed. The SDK exposes `SaveState` to hosts;
   a zero size means unsupported. All three storage sizes are sampled once after
-  applying option defaults, before frontend overrides, and remain fixed for
+  resolving startup choices and constructing the machine, and remain fixed for
   that load. Restoring a snapshot doesn't roll back SDK-managed RAM or RTC.
   The SDK stores clock bytes but doesn't interpret or advance them.
   The [loader](docs/architecture.md#save-states) can handle changing snapshot
@@ -134,7 +138,7 @@ in an emulator.
   emulators, [reserve settings for player needs](docs/design.md#make-the-engineering-decisions);
   don't expose competing audio algorithms or accuracy levels.
   Declare static `CoreOption` entries in `OPTIONS` and handle
-  `set_option`. Defaults are applied after load, before stepping. Supply a
+  `set_option` for live changes. Supply a
   unique nonempty key, a description without `;`, distinct nonempty values
   without `|`, and a default from that list. Use NUL-free strings. Hosts can
   change a selection between steps. Declare up to 128 choices. Use
@@ -144,9 +148,24 @@ in an emulator.
   non-UTF-8 choice, the exporter uses the declared default. A missing response
   leaves the selection alone. Direct native requests still reject invalid values.
 
+  `NativeSession::load_with_options(content, &[("model", "color")])` and
+  `TestHost::load_with_options` validate overrides before construction. The
+  exporter also reads startup choices before construction. Implement
+  `Emulator::load_configured` when options determine initial AV, memory layout
+  or hardware. It receives every key once, in declaration order, with defaults
+  filled in. The default hook calls `load` then applies each resolved value
+  through `set_option` without allowing AV changes. List keys that require
+  reloading in `STARTUP_ONLY_OPTIONS` and say so in their descriptions. Live
+  native changes to those keys return an error without ending the session;
+  the exporter ignores them until the next load.
+
 - **Input and region.** Declare `INPUT_DESCRIPTORS` for control labels. The
   default `region()` is `Region::Ntsc`; override it for PAL machines. Timing
   always comes from `av_info()`, not the region.
+- **Stereo audio.** For existing `[[i16; 2]]` buffers, use
+  `frame.write_audio_pairs(&pairs)?` instead of building a vector of
+  `StereoSample`. Both methods borrow native-endian left/right pairs. The
+  exported batch callback can consume the same storage without repacking.
 - **Software video.** For runtime buffers, use `present_rgb565`,
   `present_xrgb1555` or `present_xrgb8888` with a typed slice, width, height
   and stride in **pixels**. Final-row padding is optional. Keep dimensions
@@ -219,7 +238,9 @@ with a single-sample fallback when no batch callback is installed.
 
 - `frame.joypad(port)` uses a negotiated mask or queries the 16 buttons
   individually. A disconnected port reads as neutral.
-- For unchanged video, try `frame.repeat_frame()`. Submit pixels if it returns
+- For unchanged video, try `frame.repeat_frame()`. Loading, resetting, restoring
+  state, applying a live option or accepting a new AV configuration requires
+  a fresh presentation before a repeat. Submit pixels if it returns
   false, including the first presentation and after exported mode changes.
 - A frontend may consume fewer stereo frames than submitted. The exporter
   forwards the count without buffering or retrying. `frame.write_audio` reports

@@ -43,14 +43,36 @@ pub trait Emulator: Sized {
     const RTC_BYTES: usize = 0;
     /// Machine snapshot size, excluding battery RAM and RTC. Zero disables snapshots.
     const STATE_BYTES: usize = 0;
-    /// Defaults are applied immediately after load, before the first frame.
+    /// Startup choices for [`Self::load_configured`]. Unspecified choices use their defaults.
     const OPTIONS: &'static [CoreOption] = &[];
+
+    /// Keys applied only during construction. Native live updates reject them
+    /// without ending the session; the exporter reads them again on the next load.
+    /// Mention the reload requirement in the option description for frontends.
+    const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &[];
 
     const OPTION_CATEGORIES: &'static [OptionCategory] = &[];
     const OPTION_METADATA: &'static [OptionMetadata] = &[];
     const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &[];
 
     fn load(content: Content<'_>) -> Result<Self, CoreError>;
+
+    /// Construct the machine before the session samples AV and storage sizes.
+    /// `options` contains one validated choice per declaration, in declaration order.
+    /// Override this to select a different initial mode or handle startup-only options.
+    /// The default applies the resolved choices to [`Self::load`] without changing AV.
+    fn load_configured(content: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
+        let mut emulator = Self::load(content)?;
+        let mode = emulator.av_info();
+        for &(key, value) in options {
+            emulator.set_option(key, value)?;
+            if emulator.av_info() != mode {
+                return Err("core changed the loaded AV mode".into());
+            }
+        }
+        Ok(emulator)
+    }
+
     /// After a frame, must reflect the last mode accepted by [`FrameContext::configure`].
     fn av_info(&self) -> AvInfo;
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError>;
@@ -76,25 +98,25 @@ pub trait Emulator: Sized {
         &[]
     }
 
-    /// Sampled once after load and option defaults. Override for content-dependent RAM.
+    /// Sampled once after configured load. Override for content-dependent RAM.
     fn save_ram_bytes(&self) -> usize {
         Self::SAVE_RAM_BYTES
     }
 
-    /// Sampled once after load and option defaults, like [`Self::save_ram_bytes`].
+    /// Sampled once after configured load, like [`Self::save_ram_bytes`].
     fn rtc_bytes(&self) -> usize {
         Self::RTC_BYTES
     }
 
     /// Set power-on contents of nonempty battery RAM. Called once per load on
-    /// zeroed bytes after option defaults, before the host can restore a save.
+    /// zeroed bytes after configured load, before the host can restore a save.
     /// Never called on reset or snapshot restore.
     fn init_save_ram(&self, _bytes: &mut [u8]) {}
 
     /// Set power-on contents of nonempty RTC storage, like [`Self::init_save_ram`].
     fn init_rtc(&self, _bytes: &mut [u8]) {}
 
-    /// Sampled once after load and option defaults, at most 64 MiB.
+    /// Sampled once after configured load, at most 64 MiB.
     fn state_bytes(&self) -> usize {
         Self::STATE_BYTES
     }

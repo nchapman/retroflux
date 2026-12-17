@@ -56,7 +56,8 @@ impl Emulator for Port {
         Ok(())
     }
     fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
-        assert_eq!(bytes, [42; 3]);
+        assert_eq!(bytes.len(), self.size);
+        assert!(bytes.iter().all(|byte| *byte == 42));
         Ok(())
     }
     fn reset(&mut self) {}
@@ -134,6 +135,7 @@ unsafe extern "C" {
     fn retro_serialize(data: *mut c_void, len: usize) -> bool;
     fn retro_unserialize(data: *const c_void, len: usize) -> bool;
     fn retro_run();
+    fn retro_reset();
     fn retro_unload_game();
     fn retro_deinit();
 }
@@ -268,6 +270,33 @@ fn live_mode_rejection_acceptance_and_lazy_repeat() {
             (false, 1, 1, 2)
         ]
     );
+}
+
+#[test]
+fn reset_and_restore_require_new_pixels_before_a_repeat() {
+    let _guard = SERIAL.lock().unwrap();
+    start();
+    LOG.with_borrow_mut(|log| log.accept = true);
+    // SAFETY: serialized lifecycle and a live buffer of the reported size.
+    unsafe {
+        retro_run();
+        retro_run();
+        let mut snapshot = vec![0u8; retro_serialize_size()];
+        assert!(retro_serialize(
+            snapshot.as_mut_ptr().cast(),
+            snapshot.len()
+        ));
+        retro_reset();
+        retro_run();
+        retro_run();
+        assert!(retro_unserialize(snapshot.as_ptr().cast(), snapshot.len()));
+        retro_run();
+        retro_run();
+        retro_unload_game();
+        retro_deinit();
+    }
+    let repeats: Vec<_> = LOG.take().video.iter().map(|event| event.0).collect();
+    assert_eq!(repeats, [false, true, false, true, false, true]);
 }
 
 #[test]

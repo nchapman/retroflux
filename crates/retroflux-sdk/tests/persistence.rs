@@ -330,3 +330,86 @@ fn persistence_is_optional_and_bounded_before_allocation() {
         assert_eq!(session.step(host).unwrap(), Step::Continue);
     });
 }
+
+struct Configured(usize);
+
+impl Emulator for Configured {
+    const INFO: CoreInfo = Machine::INFO;
+    const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &["width"];
+    const OPTIONS: &'static [CoreOption] = &[
+        CoreOption {
+            key: "width",
+            description: "Width",
+            values: &["4", "2"],
+            default: "2",
+        },
+        Machine::OPTIONS[0],
+    ];
+
+    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+        panic!("configured construction replaces load")
+    }
+    fn load_configured(content: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
+        assert!(matches!(content, Content::Bytes([7])));
+        let [("width", width), ("increment", "two")] = options else {
+            panic!("expected both choices in declaration order: {options:?}");
+        };
+        Ok(Self(width.parse()?))
+    }
+    fn av_info(&self) -> AvInfo {
+        let mut av = Machine::default().av_info();
+        av.geometry.width = self.0 as u32;
+        av
+    }
+    fn save_ram_bytes(&self) -> usize {
+        self.0
+    }
+    fn rtc_bytes(&self) -> usize {
+        self.0 + 1
+    }
+    fn state_bytes(&self) -> usize {
+        self.0 + 2
+    }
+    fn reset(&mut self) {}
+    fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        Ok(Step::Continue)
+    }
+}
+
+#[test]
+fn configured_construction_precedes_av_and_storage_and_does_not_enable_live_changes() {
+    let content = Content::Bytes(&[7]);
+    let defaults = NativeSession::<Configured>::load(content).unwrap();
+    assert_eq!(defaults.av_info().geometry.width, 2);
+    let mut session =
+        NativeSession::<Configured>::load_with_options(content, &[("width", "4")]).unwrap();
+    assert_eq!(session.av_info().geometry.width, 4);
+    assert_eq!(session.battery().len(), 4);
+    assert_eq!(session.rtc().len(), 5);
+    assert_eq!(session.state_bytes(), 6);
+    let error = session.set_option("width", "2").unwrap_err();
+    assert!(error.to_string().contains("reload"));
+    session.reset().unwrap();
+    assert_eq!(session.av_info().geometry.width, 4);
+}
+
+#[test]
+fn malformed_choices_fail_before_construction() {
+    for choices in [
+        &[("unknown", "2")][..],
+        &[("width", "8")],
+        &[("width", "2"), ("width", "4")],
+        &[("width", "2"), ("width", "2")],
+    ] {
+        // Configured panics if called without the expected content.
+        assert!(NativeSession::<Configured>::load_with_options(Content::None, choices).is_err());
+    }
+}
+
+#[test]
+fn legacy_construction_still_rejects_av_changes() {
+    assert!(
+        NativeSession::<Machine>::load_with_options(Content::None, &[("increment", "resize")])
+            .is_err()
+    );
+}
