@@ -321,13 +321,22 @@ extern "C" fn retro_get_system_av_info(out: *mut AvInfo) {
 extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
     // Cell permits frontend writes between calls without borrowing Core.
     with_core(|core| match id {
-        RETRO_MEMORY_SYSTEM_RAM if core.scenario == "diff-null" && core.frame == 2 => {
+        RETRO_MEMORY_SYSTEM_RAM
+            if matches!(core.scenario.as_str(), "diff-null" | "state-memory-invalid")
+                && core.frame == 2 =>
+        {
             ptr::null_mut()
         }
-        RETRO_MEMORY_SYSTEM_RAM if core.scenario.starts_with("diff") => {
+        RETRO_MEMORY_SYSTEM_RAM
+            if core.scenario.starts_with("diff") || core.scenario.starts_with("state-memory") =>
+        {
             SAVE_RAM.with(|ram| ram.as_ptr().cast_mut().cast())
         }
-        RETRO_MEMORY_VIDEO_RAM if core.scenario == "diff" => VIDEO_RAM.as_ptr().cast_mut().cast(),
+        RETRO_MEMORY_VIDEO_RAM
+            if core.scenario == "diff" || core.scenario.starts_with("state-memory") =>
+        {
+            VIDEO_RAM.as_ptr().cast_mut().cast()
+        }
         RETRO_MEMORY_SAVE_RAM if core.has_ram() && core.scenario != "save-null" => {
             SAVE_RAM.with(|ram| ram.as_ptr().cast_mut().cast())
         }
@@ -342,8 +351,16 @@ extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
 extern "C" fn retro_get_memory_size(id: u32) -> usize {
     with_core(|core| match id {
         RETRO_MEMORY_SYSTEM_RAM if core.scenario == "diff-missing" && core.frame == 2 => 0,
-        RETRO_MEMORY_SYSTEM_RAM if core.scenario.starts_with("diff") => SAVE_RAM.with(Vec::len),
-        RETRO_MEMORY_VIDEO_RAM if core.scenario == "diff" => VIDEO_RAM.len(),
+        RETRO_MEMORY_SYSTEM_RAM
+            if core.scenario.starts_with("diff") || core.scenario.starts_with("state-memory") =>
+        {
+            SAVE_RAM.with(Vec::len)
+        }
+        RETRO_MEMORY_VIDEO_RAM
+            if core.scenario == "diff" || core.scenario.starts_with("state-memory") =>
+        {
+            VIDEO_RAM.len()
+        }
         RETRO_MEMORY_SAVE_RAM if core.has_ram() => {
             if core.scenario == "save-resize" && core.frame > 0 {
                 return 3;

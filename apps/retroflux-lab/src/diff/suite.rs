@@ -1,6 +1,8 @@
 //! Batch preparation and offline acceptance for local gameplay movies.
 mod bench;
+mod coverage;
 mod evaluate;
+mod replay_memory;
 pub(crate) use bench::worker as bench_worker;
 mod manifest;
 mod transitions;
@@ -112,6 +114,42 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
             replay(
                 "transitions",
                 "Probe reset, state replay and battery RAM on frozen inputs",
+            )
+            .arg(
+                Arg::new("min-exercised")
+                    .long("min-exercised")
+                    .value_name("PROBE=CASES")
+                    .action(ArgAction::Append)
+                    .help("Require this many distinct cases exercising a requested probe (repeatable)"),
+            )
+            .arg(
+                Arg::new("replay-memory")
+                    .long("replay-memory")
+                    .value_name("CHANNELS")
+                    .help("Also check candidate system,vram on replay; save,rtc only in full context"),
+            )
+            .arg(
+                Arg::new("checkpoint")
+                    .long("checkpoint")
+                    .action(ArgAction::Append)
+                    .value_name("STEP")
+                    .value_parser(value_parser!(u64))
+                    .help("Capture after STEP live steps (0 = after load, before last live step; repeat up to 16; default halfway)"),
+            )
+            .arg(
+                Arg::new("discover-save-change")
+                    .long("discover-save-change")
+                    .action(ArgAction::SetTrue)
+                    .conflicts_with("checkpoint")
+                    .help("End replay on the first live candidate step changing save RAM or RTC"),
+            )
+            .arg(
+                Arg::new("replay-length")
+                    .long("replay-length")
+                    .value_name("STEPS")
+                    .value_parser(value_parser!(u64).range(1..=3600))
+                    .default_value("60")
+                    .help("Replay up to this many steps per checkpoint (1–3600), excluding terminal shutdown"),
             )
             .arg(
                 Arg::new("full-context")
@@ -274,6 +312,7 @@ struct Batch<'a> {
     expected: &'a BTreeMap<String, Pin>,
     review: Option<Inspection>,
     endpoint: Option<String>,
+    replay_memory: Vec<super::Channel>,
 }
 
 impl Batch<'_> {
@@ -399,7 +438,15 @@ fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
         options: &options,
     });
     let candidate_hash = candidate.as_ref().map(|c| digest(c.path)).transpose()?;
+    let mut coverage = (action == "transitions")
+        .then(|| coverage::Coverage::new(args))
+        .transpose()?;
     let batch = Batch {
+        replay_memory: if action == "transitions" {
+            replay_memory::parse(args)?
+        } else {
+            vec![]
+        },
         endpoint,
         action,
         args,
@@ -445,7 +492,15 @@ fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
     let passed = rows.iter().filter(|r| r.status == "pass").count();
     let failed = rows.iter().filter(|r| r.status == "fail").count();
     let blocked = rows.len() - passed - failed;
-    let code = if blocked > 0 || (action == "freeze" && !missing.is_empty()) {
+    if let Some(summary) = &mut coverage {
+        summary.summarize(&rows);
+    }
+    let code = if blocked > 0
+        || coverage
+            .as_ref()
+            .is_some_and(coverage::Coverage::insufficient)
+        || (action == "freeze" && !missing.is_empty())
+    {
         2
     } else if failed > 0 {
         1
@@ -470,7 +525,7 @@ fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
         "all"
     };
     if args.get_flag("json") {
-        let report = json!({
+        let mut report = json!({
             "selection": selection, "case_id": single, "full_suite": selection == "all",
             "selected": rows.len(), "total": plan.cases.len(),
             "reviewed": results.reviewed,
@@ -481,6 +536,16 @@ fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
             "covered_tags": results.covered, "missing_tags": missing,
             "exit_code": code,
         });
+        if let Some(summary) = coverage {
+            report["transition_coverage"] = serde_json::to_value(summary)?;
+            report["replay_memory"] = json!(
+                batch
+                    .replay_memory
+                    .iter()
+                    .map(|c| c.name())
+                    .collect::<Vec<_>>()
+            );
+        }
         println!("{report}");
     } else {
         if let Some(lock) = lock {
@@ -501,7 +566,12 @@ fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
             row.print();
         }
         println!("{passed} passed, {failed} failed, {blocked} blocked");
-        if action != "transitions" {
+        if let Some(summary) = coverage {
+            if let Some(memory) = args.get_one::<String>("replay-memory") {
+                println!("Candidate replay memory: {memory} (save/rtc only for full-context)");
+            }
+            summary.print();
+        } else {
             println!("Covered tags: {:?}", results.covered);
         }
         if action != "transitions" && !missing.is_empty() {

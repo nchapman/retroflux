@@ -30,6 +30,7 @@ const RESET: u8 = 8;
 const READ_RAM: u8 = 9;
 const RESTORE_RAM: u8 = 10;
 const CHECK_SAVES: u8 = 11;
+const REFRESH: u8 = 12;
 
 pub(super) enum SaveCheck {
     Absent,
@@ -139,7 +140,11 @@ impl Peer {
     }
 
     pub fn receive(&mut self, frame: u64) -> AppResult<Summary> {
-        let mut content = (frame == 0).then_some([0; 32]);
+        self.receive_summary(frame, frame == 0)
+    }
+
+    fn receive_summary(&mut self, frame: u64, initial: bool) -> AppResult<Summary> {
+        let mut content = initial.then_some([0; 32]);
         let mut status = [0; 2];
         let mut hashes = vec![[0; 32]; self.count];
         let mut invalid = None;
@@ -170,6 +175,12 @@ impl Peer {
             invalid,
             hashes,
         })
+    }
+
+    pub fn refresh(&mut self, frame: u64) -> AppResult<Summary> {
+        self.socket.write_all(&[REFRESH, 0, 0])?;
+        // The content identity is only sent on the initial observation.
+        self.receive_summary(frame, false)
     }
 
     pub fn step(&mut self, input: Frame) -> AppResult<()> {
@@ -555,8 +566,7 @@ fn serve(
         drop(snapshot);
         let [op, measured, full_context] = command;
         if op != STEP {
-            // Operations invalidate the previous snapshot. Only a step or
-            // teardown can follow, never inspection of the stale observation.
+            // Never inspect a stale snapshot: refresh must capture new data.
             let ready = match op {
                 RESET => {
                     let start = Instant::now();
@@ -610,6 +620,7 @@ fn serve(
             socket.read_exact(&mut next)?;
             match next {
                 [CLOSE, 0, 0] => return Ok(()),
+                [REFRESH, 0, 0] if ready && op == RESTORE => continue,
                 [STEP, 0, 0] if ready => (),
                 _ => return Err("invalid command after checkpoint operation".into()),
             }

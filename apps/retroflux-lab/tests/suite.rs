@@ -2,6 +2,12 @@
 
 #[path = "suite/bench.rs"]
 mod bench;
+#[path = "suite/checkpoints.rs"]
+mod checkpoints;
+#[path = "suite/coverage.rs"]
+mod coverage;
+#[path = "suite/replay_memory.rs"]
+mod replay_memory;
 #[path = "../../../tests/support/mod.rs"]
 mod support;
 

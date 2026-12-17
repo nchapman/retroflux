@@ -338,6 +338,20 @@ recording, player, save directory or manifest fields are needed.
 "$lab" suite transitions "$LOCK" --reference "$ORACLE" --candidate "$PORT" --full-context --json
 ```
 
+For SDK ports with host-owned persistent storage, start with a window that
+actually changes storage. Require at least one exercised case:
+
+```sh
+"$lab" suite transitions "$LOCK" --reference "$ORACLE" --candidate "$PORT" \
+  --host-owned-saves --discover-save-change --min-exercised save-ownership=1
+```
+
+Run this **in addition to** the normal sweep: discovery can skip games with
+no persistent changes. To check actual files across frontend launches, use
+[`mise run saves:check`](autosaves.md#verify-saves-without-a-game-or-display).
+
+### What the probes measure
+
 Each probe starts in fresh workers. If the lock records shutdown on the last
 step, reset and state use only the preceding live steps and skip if too short.
 Battery can still read the final RAM. The three default checks run independently:
@@ -358,7 +372,7 @@ Battery can still read the final RAM. The three default checks run independently
   behavior or whether a game can resume from its menu.
 
 **`--full-context` adds a fourth probe, `full-context`.** A fresh candidate
-worker repeats the state experiment with the same midpoint, inputs and exact
+worker repeats the state experiment with the same checkpoint, inputs and exact
 per-step video, audio and AV comparisons. At the checkpoint it captures state,
 save RAM and RTC without stepping between them. It restores **save RAM, then
 RTC, then state**, so the core sees the checkpoint's persistent data during
@@ -367,7 +381,7 @@ unsupported-state skips apply; invalid regions, size changes at restore and
 rejected operations block the probe.
 
 A `state` failure with a `full-context` pass suggests a dependence on persistent
-data. **The failure still counts.** This test doesn't rewind the wall clock,
+data. **The failure still counts.** This test doesn't rewind the [host clock](rtc-verification.md),
 files or other external inputs. Lab keeps the extra checkpoint in worker memory;
 no payload goes into the report, lock or save files. `bytes` is the combined
 state, RAM and RTC size; capture and restore timings include all three.
@@ -382,6 +396,63 @@ the segment cannot demonstrate protection against rollback. A separate `full-con
 this mode to test exact playback from identical inputs and storage.
 Reset and cold battery transfer are unchanged. Don't combine this flag with
 `--full-context`, which retains the original state-only playback requirement.
+
+### Target a replay window
+
+```sh
+"$lab" suite transitions "$LOCK" --reference "$ORACLE" --candidate "$PORT" \
+  --case "$ID" --checkpoint 0 --checkpoint 1200 --replay-length 300 --json
+```
+
+- `--checkpoint N` means **after N completed steps**. Zero is just after
+  load. Repeat up to 16 times in the order to test. Each gets its own worker
+  and prefix from power-on. Reset and battery still run once per case.
+- `--replay-length L` (1–3600, default 60) selects steps N+1 through N+L,
+  inclusive, clipped to the last live step. A final shutdown is never part
+  of this window. An explicit checkpoint with no live step left blocks that
+  probe. Without a selector Lab uses half the live length rounded down and
+  skips routes with fewer than two live steps.
+- Instead of explicit checkpoints, `--discover-save-change` scans the candidate
+  from load for the first live boundary where save RAM or RTC bytes differ.
+  The window **ends** on that step and starts up to L steps earlier. This
+  catches writes even if the next step changes the bytes back. No change
+  means a skip, not evidence of a successful restore. Discovery uses hashes;
+  it doesn't edit storage or report its contents.
+- Each result records `checkpoint`, `window_end` (inclusive) and
+  `first_mismatch` where applicable. A later pass never cancels a failure.
+
+### Catch memory drift before the next step
+
+```sh
+"$lab" suite transitions "$LOCK" --reference "$ORACLE" --candidate "$PORT" \
+  --full-context --replay-memory system,vram,save,rtc
+```
+
+Request only regions the **candidate** exposes. Lab checks memory hashes
+immediately after restore, before the first instruction can overwrite a bad
+value, then after every replayed step. `system` and `vram` apply to state-only
+and full-context replay. `save` and `rtc` require `--full-context` or
+`--host-owned-saves` and apply only to full-context replay. The ownership
+probe always compares live persistent data across the state load, not against
+the older checkpoint. Missing or invalid requested regions block the affected
+replay. The reference, reset channels and frozen lock do not change.
+
+### Read coverage separately from case results
+
+`transition_coverage.probes` contains only requested probes. Each entry counts
+pass, fail, blocked and skip **outcomes** across selected cases, with a
+`skip_reasons` breakdown. Multiple checkpoints produce multiple outcomes.
+A requested probe with no result for a case contributes to `not_started_cases`
+instead. A case can pass even if every ownership check skipped.
+
+`exercised_cases` counts each selected case **once per probe** if any attempt
+reached the check and produced a pass or failure (`exercised: true`). A
+mismatch **before** reset fails the case but cannot count as a tested reset.
+A failure after reset counts as evidence the check ran, not a pass.
+Use repeatable `--min-exercised PROBE=CASES` with a positive minimum for
+`reset`, `battery`, `state`, `save-ownership` or `full-context` as requested.
+An unmet minimum appears in `transition_coverage.unmet` and exits 2 without
+changing case verdicts. A fast subset cannot earn credit for unselected cases.
 
 Inspect `cases[].transitions[]` for `pass`, `skip`, `fail` or `blocked` and
 an explanation. Skips do not fail the case. A mismatch exits 1; blocked checks

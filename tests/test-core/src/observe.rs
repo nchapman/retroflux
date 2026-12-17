@@ -38,11 +38,18 @@ pub(super) fn enabled(scenario: &str) -> bool {
             | "observe-path"
             | "observe-reject"
             | "state-skip-video"
+            | "state-memory"
+            | "state-memory-transient"
+            | "state-memory-late"
+            | "state-memory-invalid"
             | "state-video-drift"
             | "state-audio-drift"
             | "state-context"
             | "state-context-resize"
             | "state-context-static"
+            | "state-context-early"
+            | "state-context-early-rollback"
+            | "state-context-delayed-rtc"
             | "state-context-rollback"
             | "state-context-rtc-rollback"
             | "state-variable"
@@ -196,8 +203,22 @@ impl Core {
             return;
         }
         let mut samples = [input(1, 5, 1, 0), input(0, 1, 0, 8), -7, self.frame as i16];
-        // Both counters survive unserialize; each drives a different sample.
-        if self.scenario.starts_with("state-context") && self.scenario != "state-context-static" {
+        // One write before the default midpoint. Reading the old value also
+        // makes an ordinary state-only rewind observable in the audio.
+        if self.scenario.starts_with("state-context-early") {
+            super::SAVE_RAM.with(|ram| {
+                samples[0] = i16::from(ram[0].get());
+                if self.frame == 0 {
+                    ram[0].set(1);
+                }
+            });
+        } else if self.scenario == "state-context-delayed-rtc" {
+            if self.frame == 1 {
+                super::RTC.with(|rtc| rtc[0].set(43));
+            }
+        } else if self.scenario.starts_with("state-context")
+            && self.scenario != "state-context-static"
+        {
             super::SAVE_RAM.with(|ram| {
                 samples[0] = i16::from(ram[0].get());
                 ram[0].set(ram[0].get().wrapping_add(1));
@@ -206,6 +227,12 @@ impl Core {
                 samples[1] = i16::from(rtc[0].get());
                 rtc[0].set(rtc[0].get().wrapping_add(1));
             });
+        }
+        // These scenarios expose the diagnostic buffer as system RAM only.
+        // The transient corruption is overwritten by the first replayed step.
+        if self.scenario.starts_with("state-memory") {
+            let drift = self.scenario == "state-memory-late" && self.observation.restored;
+            super::SAVE_RAM.with(|ram| ram[0].set(u8::from(drift)));
         }
         if self.scenario == "state-audio-drift" && self.observation.restored {
             samples[2] += 1;
@@ -363,11 +390,17 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
             if frame <= 3 {
                 core.frame = frame;
                 match core.scenario.as_str() {
+                    "state-context-early-rollback" => {
+                        super::SAVE_RAM.with(|ram| ram[0].set(u8::from(frame != 0)))
+                    }
                     "state-context-rollback" => super::SAVE_RAM.with(|ram| ram[0].set(frame as u8)),
                     "state-context-rtc-rollback" => {
                         super::RTC.with(|rtc| rtc[0].set(42 + frame as u8))
                     }
                     _ => {}
+                }
+                if core.scenario == "state-memory-transient" {
+                    super::SAVE_RAM.with(|ram| ram[0].set(1));
                 }
                 core.observation.restored = true;
                 core.observation.previous_frame = false;

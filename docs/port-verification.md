@@ -169,6 +169,10 @@ what it observes before deleting a real bus access to make traces agree.
   and RTC before state; a pass there never cancels a state-only failure.
   If the SDK requires preserving current save RAM and RTC, use
   `--host-owned-saves` to check that invariant and replay the full checkpoint.
+  [Find a window with writes](suites.md#target-a-replay-window) and check the
+  exercised case count. [Compare memory](suites.md#catch-memory-drift-before-the-next-step)
+  to catch invisible drift. Use [the frontend save workflow](autosaves.md#verify-saves-without-a-game-or-display)
+  for files and [separate RTC bytes from elapsed time](rtc-verification.md).
   Independently test disk persistence across launches, newer battery data
   after restoring an old state, and rejection of corrupt or wrong-game states
   before mutation. Never compare unrelated emulators' opaque state bytes.
