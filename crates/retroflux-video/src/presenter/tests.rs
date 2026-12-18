@@ -1,6 +1,11 @@
+use std::sync::Mutex;
 use std::time::Duration;
 
 use super::*;
+
+// Concurrent instance creation can crash the Linux Vulkan loader during
+// extension enumeration. Exercise one GPU lifetime at a time, like the player.
+static GPU: Mutex<()> = Mutex::new(());
 
 // 2x2 source, doubled into a 6x4 target, with one black column on each side.
 const BLACK: [u8; 4] = [0, 0, 0, 255];
@@ -13,6 +18,7 @@ const STRIDE: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 #[test]
 #[ignore = "requires a GPU; run mise run video:check"]
 fn gpu_output_preserves_colors_orientation_and_black_bars() -> Result<()> {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let adapter =
         pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
     for format in [
@@ -70,6 +76,7 @@ fn notification_stays_inside_small_surfaces() {
 #[test]
 #[ignore = "requires a GPU; run mise run video:check"]
 fn gpu_notification_changes_without_replacing_the_frame() -> Result<()> {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let adapter =
         pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;

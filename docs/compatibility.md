@@ -4,6 +4,63 @@
 diagnostic core and pinned binaries of Gambatte, Nestopia, Mesen2 and Snes9x. The [candidate matrix](../PLAN.md#candidate-real-core-matrix)
 is a list of targets, not a support claim.
 
+## Linux x86-64 playback
+
+On CachyOS (Linux 7.3.9, GNOME Wayland, Intel Lunar Lake graphics, Mesa
+26.3.2, PipeWire 1.6.12), `mise run check`, `mise run pulse:check` and
+`mise run saves:check` passed. Both window backends passed GPU readback,
+windowed Pulse and diagnostic runs, recording/replay, battery and state
+round trips, and [zero-gain audio output](#phase-6-audio-and-timing).
+To check each backend on a desktop offering both:
+
+```sh
+# Native Wayland
+env -u DISPLAY mise run video:check
+env -u DISPLAY mise run audio:check
+# X11 via XWayland
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET mise run video:check
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET mise run audio:check
+```
+
+The two GPU readback tests now run serially. Running them concurrently in
+one process repeatedly crashed inside `vkEnumerateInstanceExtensionProperties`
+with Vulkan loader 1.4.370. The player opens a single instance.
+
+### Release observations
+
+Frontend and exported Pulse at `9a62457`, no content or firmware, default
+options, zero gain, 48 kHz output and a 32 ms queue target. Pulse `.so`
+SHA-256: `7339d598c247ea0147cdee11e53cb37bdef40e5055dfcea1669bb68c8e046541`.
+
+- Three windowed runs per backend each produced 600 core frames and 480,000
+  stereo frames with zero timing resyncs, queue underruns or device xruns.
+  Display counts ranged from 67 to 599. Window visibility wasn't controlled;
+  the [latest-frame handoff](#display-independent-playback) can skip pictures.
+  These counts don't establish smooth presentation.
+- After a 30-step warm-up, 600-step fullscreen runs reported 598 display
+  presents on Wayland and 602 on XWayland, with no audio drops, underruns,
+  device xruns or timing resyncs. Redraws can present a frame more than once.
+- **Cold audio startup:** two of the six windowed runs reported 5,086 dropped stereo
+  frames each. In separate 30-step probes with all PipeWire sinks initially
+  suspended, the player reported 3,502 drops on Wayland and 4,366 on XWayland.
+  Immediate repeats reported zero. The device check verifies callback activity,
+  not gap-free startup. No listening or end-to-end latency test was performed.
+- In a separate virtual Mutter session, targeted X11 key events exercised
+  pause, resume, step, slot selection, reset confirmation, mute and exit.
+  Window title and geometry changes confirmed feedback, resizing and fullscreen
+  transitions. This didn't test a physical keyboard, controller, standalone
+  Xorg session or third-party Linux core.
+
+To repeat the fullscreen run, use the same `env` prefix as above to select a
+backend. For the startup probe, omit `--fullscreen --integer-scale` and use
+`--frames 30` first with the output suspended, then immediately again.
+
+```sh
+mise exec -- cargo build --locked --release -p retroflux -p retroflux-pulse-libretro
+target/release/retroflux run --core target/release/libretroflux_pulse_libretro.so \
+  --volume 0 --frames 600 --fullscreen --integer-scale
+```
+
 ## macOS ARM64 buildbot survey
 
 The [per-attempt results](libretro-macos-arm64.csv) cover all 250 core

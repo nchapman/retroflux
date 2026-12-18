@@ -119,8 +119,9 @@ data queries. Those views are not saves. The host chooses persistence policy.
   forwards to the exporter to record ABI events for paired frontend tests.
   It is off by default and unrelated to instruction tracing.
 - **Tested scope:** the [pinned real-core and RetroArch results](compatibility.md)
-  are for macOS ARM64. Linux and Windows are portability targets for the
-  shared layers, not equivalent verification claims. Libraries must match
+  are for macOS ARM64. [Linux x86-64 playback checks](compatibility.md#linux-x86-64-playback)
+  use local fixtures, not those third-party cores. Windows remains a
+  portability target. Libraries must match
   the host ABI (`.dylib`, `.so` or `.dll`). See [build prerequisites](../README.md#quick-start).
 - **Unix only:** `diff`, `suite` (including benchmarks), `playtest` and both
   hidden workers are compiled under `cfg(unix)`. The three trace commands
