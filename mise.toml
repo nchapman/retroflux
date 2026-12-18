@@ -39,6 +39,10 @@ run = "cargo run --locked -p retroflux --"
 [tasks.lab]
 run = "cargo run --locked -p retroflux-lab --"
 
+[tasks."scaffold:check"]
+description = "Check a fresh emulator workspace against the published Git pin"
+run = "cargo test --locked -p retroflux-lab --test scaffold -- --ignored --exact generated_workspace_checks_published_pin"
+
 [tasks.demo]
 description = "Run Pulse through the native SDK and headless host"
 run = "cargo run --locked -p retroflux-pulse --example headless"

@@ -106,6 +106,20 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
             )
             .arg(crate::project::trial_arg())
             .arg(
+                Arg::new("expect-lock-sha256")
+                    .long("expect-lock-sha256")
+                    .requires("manifest")
+                    .value_name("HEX")
+                    .value_parser(|value: &str| {
+                        if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            Ok(value.to_owned())
+                        } else {
+                            Err("expected a 64-digit SHA-256")
+                        }
+                    })
+                    .help("Restore only an exact approved lock (current or legacy format)"),
+            )
+            .arg(
                 Arg::new("review")
                     .long("review")
                     .requires("manifest")
@@ -560,6 +574,8 @@ pub(crate) fn batch(
             reference_hash.clone(),
             results.pins,
             output,
+            args.get_one::<String>("expect-lock-sha256")
+                .map(String::as_str),
         )?);
     }
     let selection = if fast {

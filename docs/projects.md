@@ -104,11 +104,26 @@ shasum -a 256 suites/gameplay/acceptance/base.json .retroflux/gameplay/base/lock
 Never update a pin just to accept a failed check. Lab requires both entries,
 checks all listed hashes, rejects symlinked pin paths and checks that the
 parsed plan matches the frozen one. The lock also pins the reference build,
-content, controls and observations. To restore a missing approved lock, install
-its exact recordings and content, run `suite inspect --suite base`, review
-`review.json`, then `suite freeze --suite base` with `--local` as above.
-A pin mismatch is a blocker; investigate before moving any rejected local
-artifact aside. Do not regenerate the recording.
+content, controls and observations.
+
+### Restore a missing approved lock
+
+Prefer the original `lock.json` bytes. If unavailable, install the **exact**
+recordings and content. With `--local` as above, run `suite inspect --suite base`
+if there is no `review.json`, review that report, then run `suite freeze --suite base`.
+Neither command replaces existing evidence. For a new audit of an installed
+lock, use the [explicit inspection command](suites.md#review-then-freeze)
+on the private plan and save the report separately.
+
+Inspection collects evidence without requiring pins. On restoration, `freeze`
+checks the reviewed plan and other pins before replay. It publishes a lock
+only if the complete file matches the approved SHA-256. It tries today's
+format first, then the older `movie` / `movie_checksum` layout with its
+original internal checksum. No match means no new lock, even if a difference
+looks cosmetic. Recover the original artifact or investigate the mismatch;
+don't re-pin to make a check pass. New trials always use the current layout.
+
+### Broader coverage and live diagnostics
 
 Add further `[suites.NAME]` tables with `group = "compatibility"` for
 additional frozen coverage. For [uncontrolled clocks](rtc-verification.md)
@@ -144,8 +159,10 @@ lab suite bench --suite base --trials 3   # candidate export, not a parity test
 ```
 
 - `--suite`, `--group` and `--all` are alternatives. `--fast` and `--case`
-  are alternative filters. A bare `--case ID` searches across suites, preferring
-  a unique acceptance route. Resolve ambiguities with `--suite NAME`.
+  are alternative filters. A bare `--case ID` searches **frozen suites only**,
+  preferring a unique acceptance route. Resolve ambiguities with `--suite NAME`.
+  For live observations explicitly select `--suite clock`, `--group diagnostics`
+  or `--all`. A live-only ID without a selector exits 2.
 - Project `run`, `verify`, `transitions` and `saves` attempt each selected
   suite. Exit **0** means matched, **1** a difference, **2** blocked or invalid.
   The highest code wins. Live outcomes are observations only. With `--json`,
@@ -196,9 +213,19 @@ renaming private directories or converting legacy recordings:
 | `rtc` | `cgb` | diagnostics (live) | `diagnostics/rtc` | `gameplay/cgb-v2` | — |
 
 Use `.json` and `.sha256` for each stem. Preserve the Color model-player
-requirement and the extra `dmg-roms/` link for Yellow. Keep the old commands
-until the port has compared all 11 acceptance, 48 compatibility and two live
-routes, exit codes and lifecycle coverage on the same binaries. Check first
-differences, not just totals. Native SDK benchmarking and building the release
-export remain port tasks. This is a migration recipe, not a claim that the
-[Game Boy project](gambatte.md#compare-a-run) has switched tools.
+requirement and the extra `dmg-roms/` link for Yellow.
+
+1. **Build before replay.** Make the port's verification task depend on a
+   fresh release build at `paths.candidate`. Lab hashes what it loads; it
+   can't tell whether that binary reflects today's source.
+2. Run both dispatchers on identical binaries. Compare all 11 acceptance,
+   48 compatibility and two live routes, including selection, exit codes and
+   first differences, not just totals. Compare transition and save coverage
+   per lock. `suite saves` defaults to all configured acceptance save targets;
+   use `--suite dmg` for the old single-lock default.
+3. Retire only the dispatch code once the results agree. Keep the port's
+   build, audit, native SDK benchmarks and release gates. Project `suite bench`
+   times one candidate export. For two-core timings use [explicit benchmarks](suites.md#benchmark-a-frozen-route).
+
+This is a migration recipe, not a claim that the [Game Boy project](gambatte.md#compare-a-run)
+has switched tools.

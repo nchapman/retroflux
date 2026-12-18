@@ -122,6 +122,164 @@ pins="live.sha256"
 }
 
 #[test]
+fn live_only_case_requires_explicit_diagnostic_selection() {
+    let dir = project();
+    let root = &dir.0;
+    let config = root.join("retroflux.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    let (frozen, live) = text.split_once("[suites.clock]").unwrap();
+    fs::write(
+        &config,
+        format!(
+            "{frozen}[suites.clock]{}",
+            live.replace("routes/plan.json", "routes/live.json")
+        ),
+    )
+    .unwrap();
+    let mut live_plan = plan();
+    live_plan["cases"][0]["id"] = json!("clock-only");
+    fs::write(root.join("routes/live.json"), live_plan.to_string()).unwrap();
+    pin(
+        root,
+        "live.sha256",
+        &[
+            "routes/live.json",
+            "private/two/pulse.rfr",
+            "private/two/reverse.rfr",
+        ],
+    );
+    check(lab(root).args(["suite", "run", "--case", "clock-only"]), 2);
+    for selector in [
+        &["--suite", "clock"][..],
+        &["--group", "diagnostics"],
+        &["--all"],
+    ] {
+        let mut args = vec!["suite", "run", "--case", "clock-only"];
+        args.extend_from_slice(selector);
+        let result = report(root, &args, 0);
+        assert_eq!(result["suites"][0]["kind"], "live");
+    }
+}
+
+#[test]
+fn inspection_can_precede_pins_but_restoration_requires_the_complete_manifest() {
+    let dir = project();
+    let root = &dir.0;
+    let lock = root.join("private/one/lock.json");
+    let manifest = root.join("one.sha256");
+    let pins = fs::read_to_string(&manifest).unwrap();
+    let mut entries = pins.lines();
+    let plan_pin = entries.next().unwrap();
+    let lock_pin = entries.next().unwrap();
+    fs::remove_file(&lock).unwrap();
+    fs::remove_file(root.join("private/one/review.json")).unwrap();
+    fs::write(&manifest, plan_pin).unwrap();
+    report(root, &["suite", "inspect", "--suite", "one"], 0);
+    for invalid in [
+        plan_pin.to_owned(),
+        lock_pin.to_owned(),
+        format!("{pins}{lock_pin}"),
+        format!("{pins}{}  private/one/pulse.rfr", "0".repeat(64)),
+    ] {
+        fs::write(&manifest, invalid).unwrap();
+        check(lab(root).args(["suite", "freeze", "--suite", "one"]), 2);
+        assert!(!lock.exists());
+    }
+}
+
+#[test]
+fn restores_current_lock_after_fresh_inspection_without_overwriting_evidence() {
+    let dir = project();
+    let root = &dir.0;
+    let workspace = root.join("private/one");
+    let lock = workspace.join("lock.json");
+    let original = fs::read(&lock).unwrap();
+    let inspect = ["suite", "inspect", "--suite", "one"];
+    let freeze = ["suite", "freeze", "--suite", "one"];
+    fs::remove_file(&lock).unwrap();
+    fs::remove_file(workspace.join("review.json")).unwrap();
+    report(root, &inspect, 0);
+    check(lab(root).args(inspect), 2);
+    report(root, &freeze, 0);
+    check(lab(root).args(freeze), 2);
+    assert_eq!(fs::read(lock).unwrap(), original);
+}
+
+// Reconstruct the pre-rename wire format independently from the Pulse fixture.
+// Its checksum covered the compact [plan, reference_blake3, expected] tuple.
+fn legacy_lock(text: &str) -> String {
+    let legacy = text
+        .replace("\"recording\":", "\"movie\":")
+        .replace("\"recording_checksum\":", "\"movie_checksum\":");
+    let (body, _) = legacy.split_once(",\n  \"checksum\":").unwrap();
+    let compact = body
+        .lines()
+        .map(str::trim)
+        .collect::<String>()
+        .replace("\": ", "\":");
+    let tuple = compact
+        .replacen("{\"plan\":", "[", 1)
+        .replace("\"reference_blake3\":", "")
+        .replace("\"expected\":", "")
+        + "]";
+    let checksum = blake3::hash(tuple.as_bytes());
+    format!("{body},\n  \"checksum\": \"{checksum}\"\n}}\n")
+}
+
+#[test]
+fn restores_legacy_bytes_only_when_the_reviewed_sha256_matches() {
+    let mut preset = plan();
+    let case = preset["cases"][0].as_object_mut().unwrap();
+    case.remove("recording");
+    case.insert("movie".into(), json!("old.rfm"));
+    let dir = setup(&preset);
+    check(&mut super::suite(&dir.0, "generate", pulse()), 0);
+    super::inspect(&dir.0);
+    check(&mut super::suite(&dir.0, "freeze", pulse()), 0);
+    let root = &dir.0;
+    let path = root.join("routes/lock.json");
+    let legacy = legacy_lock(&fs::read_to_string(&path).unwrap());
+    fs::write(&path, &legacy).unwrap();
+    check(&mut super::suite(root, "run", pulse()), 0);
+    fs::create_dir(root.join("private")).unwrap();
+    fs::rename(root.join("routes"), root.join("private/one")).unwrap();
+    fs::create_dir(root.join("routes")).unwrap();
+    fs::copy(
+        root.join("private/one/plan.json"),
+        root.join("routes/plan.json"),
+    )
+    .unwrap();
+    configure(
+        root,
+        "[suites.old]\nmode='test'\ngroup='acceptance'\nworkspace='one'\nplan='routes/plan.json'\npins='old.sha256'",
+    );
+
+    pin(
+        root,
+        "old.sha256",
+        &["routes/plan.json", "private/one/lock.json"],
+    );
+    let lock = root.join("private/one/lock.json");
+    fs::remove_file(&lock).unwrap();
+    let result = report(root, &["suite", "freeze", "--suite", "old"], 0);
+    assert_eq!(fs::read_to_string(&lock).unwrap(), legacy);
+    assert_eq!(
+        result["lock_checksum"],
+        serde_json::from_str::<Value>(&legacy).unwrap()["checksum"]
+    );
+    report(root, &["verify"], 0);
+    fs::write(&lock, "not the approved lock").unwrap();
+    pin(
+        root,
+        "old.sha256",
+        &["routes/plan.json", "private/one/lock.json"],
+    );
+    fs::remove_file(&lock).unwrap();
+    check(lab(root).args(["suite", "freeze", "--suite", "old"]), 2);
+    assert!(!lock.exists());
+}
+
+#[test]
 fn discovers_project_and_distinguishes_live_observations_from_acceptance() {
     let dir = project();
     let root = &dir.0;

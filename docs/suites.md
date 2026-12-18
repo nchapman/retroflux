@@ -215,6 +215,11 @@ channel hashes and shutdown flag at every boundary. Record source revision,
 build settings and scope alongside the lock for handoff. Keep the old lock
 and assets when reviewing an update; don't regenerate from the candidate.
 
+For [restoring an approved lock](projects.md#restore-a-missing-approved-lock)
+with an explicit plan, add `--expect-lock-sha256 HEX` to `suite freeze`.
+Lab only publishes the current or legacy encoding if it reproduces that
+exact file digest. Omit this option for new work.
+
 For the pilot above, after editing the plan and approving the observations:
 
 ```sh

@@ -321,11 +321,17 @@ impl Project {
         Ok(full)
     }
 
-    pub fn check_pins(&self, suite: &Suite) -> AppResult<usize> {
+    // During restoration the lock is the only file not yet available. Its
+    // digest is still mandatory and gates publication, not just later replay.
+    fn verified_pins(
+        &self,
+        suite: &Suite,
+        pending: Option<&Path>,
+    ) -> AppResult<BTreeMap<PathBuf, String>> {
         let manifest = self.pinned_path(&suite.pins)?;
         let text =
             fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
-        let mut pinned = BTreeSet::new();
+        let mut pinned = BTreeMap::new();
         for (i, line) in text.lines().enumerate() {
             if line.trim().is_empty() || line.starts_with('#') {
                 continue;
@@ -336,23 +342,38 @@ impl Project {
                 .filter(|(digest, name)| valid_digest(digest) && !name.is_empty())
                 .ok_or_else(|| format!("{}:{}: invalid SHA-256 pin", manifest.display(), i + 1))?;
             let path = Path::new(name);
-            if !pinned.insert(path) {
+            if pinned.insert(path.to_owned(), digest.to_owned()).is_some() {
                 return Err(format!("duplicate pin for {name}").into());
             }
-            verify(&self.pinned_path(path)?, digest)?;
+            if Some(path) != pending {
+                verify(&self.pinned_path(path)?, digest)?;
+            }
         }
+        if !pinned.contains_key(&suite.plan) {
+            return Err(format!("missing SHA-256 pin for {}", suite.plan.display()).into());
+        }
+        Ok(pinned)
+    }
+
+    pub fn restore_digest(&self, suite: &Suite) -> AppResult<String> {
+        let lock = self
+            .project
+            .workspace
+            .join(&suite.workspace)
+            .join("lock.json");
+        self.verified_pins(suite, Some(&lock))?
+            .remove(&lock)
+            .ok_or_else(|| format!("missing SHA-256 pin for {}", lock.display()).into())
+    }
+
+    pub fn check_pins(&self, suite: &Suite) -> AppResult<usize> {
+        let pinned = self.verified_pins(suite, None)?;
         let require = |path: &Path| -> AppResult<()> {
-            if !pinned.contains(path) {
-                return Err(format!(
-                    "{}: missing SHA-256 pin for {}",
-                    manifest.display(),
-                    path.display()
-                )
-                .into());
+            if !pinned.contains_key(path) {
+                return Err(format!("missing SHA-256 pin for {}", path.display()).into());
             }
             Ok(())
         };
-        require(&suite.plan)?;
         let plan = Plan::load(&self.root.join(&suite.plan))?;
         let workspace = self.project.workspace.join(&suite.workspace);
         for case in &plan.cases {
@@ -569,6 +590,7 @@ pins = "routes.sha256"
             "core".into(),
             BTreeMap::from([("one".into(), pin)]),
             &workspace.join("lock.json"),
+            None,
         )?;
         fs::copy(workspace.join("lock.json"), project.root.join("lock.json"))?;
         pins(&project, &["plan.json", "lock.json"])?;

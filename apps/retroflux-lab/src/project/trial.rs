@@ -248,6 +248,11 @@ pub fn run(project: &Project, action: &str, args: &ArgMatches) -> AppResult<u8> 
         }
         preset(&project.root.join(source), selected)?
     } else if let Some(suite) = suite {
+        if action == "freeze" {
+            command
+                .arg("--expect-lock-sha256")
+                .arg(project.restore_digest(suite)?);
+        }
         let source = project.root.join(&suite.plan);
         let approved = fs::read(&source).map_err(|e| format!("{}: {e}", source.display()))?;
         if plan.try_exists()? && fs::read(&plan)? != approved {
@@ -301,11 +306,6 @@ pub fn run(project: &Project, action: &str, args: &ArgMatches) -> AppResult<u8> 
         command.arg("--json");
     }
     let status = command.status()?;
-    if status.success()
-        && let Some(suite) = suite
-    {
-        project.check_pins(suite)?;
-    }
     Ok(status.code().unwrap_or(2) as u8)
 }
 

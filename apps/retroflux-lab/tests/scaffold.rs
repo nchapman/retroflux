@@ -63,9 +63,16 @@ fn creates_an_independent_project_without_running_tools() {
 // Check SDK drift without fetching the public Git pin or depending on mise.
 #[test]
 fn generated_workspace_builds_and_tests_against_this_checkout() {
-    let temp = tempfile::tempdir().unwrap();
-    assert!(lab(temp.path(), &["new", "test-port"]).status.success());
-    let root = temp.path().join("test-port");
+    check_generated_workspace(true);
+}
+
+#[test]
+#[ignore = "may fetch the published Git revision; run with mise run scaffold:check"]
+fn generated_workspace_checks_published_pin() {
+    check_generated_workspace(false);
+}
+
+fn use_local_crates(root: &Path) {
     let manifest = root.join("Cargo.toml");
     let mut data: toml::Table = toml::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -82,16 +89,56 @@ fn generated_workspace_builds_and_tests_against_this_checkout() {
         );
     }
     fs::write(manifest, toml::to_string(&data).unwrap()).unwrap();
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scaffold");
-    for action in ["build", "test"] {
-        let status = Command::new(env!("CARGO"))
-            .current_dir(&root)
-            .args([action, "--offline", "--workspace", "--target-dir"])
-            .arg(&target)
-            .status()
-            .unwrap();
-        assert!(status.success(), "starter {action} failed");
+}
+
+// Mirror the starter's `mise run check` without trusting a temporary mise.toml.
+fn check_generated_workspace(use_checkout: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let output = lab(temp.path(), &["new", "test-port"]);
+    assert!(output.status.success(), "{output:?}");
+    let root = temp.path().join("test-port");
+    let target = if use_checkout {
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("scaffold")
+    } else {
+        root.join("target")
+    };
+    let cargo = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO"));
+        command.current_dir(&root).env("CARGO_TARGET_DIR", &target);
+        if use_checkout {
+            command.env("CARGO_NET_OFFLINE", "true");
+        }
+        if args[0] == "doc" {
+            command.env("RUSTDOCFLAGS", "-D warnings -D missing-docs");
+        }
+        let status = command.args(args).status().unwrap();
+        assert!(status.success(), "starter cargo {} failed", args.join(" "));
+    };
+    // `fmt --all` also follows path dependencies into the Retroflux checkout.
+    cargo(&["fmt", "--all", "--check"]);
+    if use_checkout {
+        use_local_crates(&root);
     }
+    cargo(&["generate-lockfile"]);
+    cargo(&[
+        "clippy",
+        "--locked",
+        "--workspace",
+        "--all-features",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]);
+    cargo(&[
+        "doc",
+        "--locked",
+        "--workspace",
+        "--all-features",
+        "--no-deps",
+    ]);
+    cargo(&["build", "--locked", "--workspace"]);
+    cargo(&["test", "--locked", "--workspace"]);
     let library = format!(
         "{}test_port_libretro{}",
         std::env::consts::DLL_PREFIX,

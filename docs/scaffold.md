@@ -45,3 +45,24 @@ retroflux-lab --local retroflux.local.toml doctor
 retroflux-lab --local retroflux.local.toml suite list
 retroflux-lab --local retroflux.local.toml suite run
 ```
+
+## Verify the scaffold before a Retroflux release
+
+On Unix, `mise run test` (also part of `mise run check`) generates a temporary
+workspace and replaces the Git dependencies with crates from this checkout.
+It runs Cargo offline to catch SDK drift: check formatting, generate a lockfile,
+run Clippy on all targets and features with warnings denied, build docs with
+warnings and missing documentation denied, then build and test the workspace
+and verify the libretro library exists.
+
+Before release, run the same checks from the **Retroflux checkout** with the
+generated manifest unchanged, so Cargo uses the published Git revision:
+
+```sh
+mise run scaffold:check
+```
+
+This opt-in task may need network access. With the revision and dependencies
+cached, use `CARGO_NET_OFFLINE=true mise run scaffold:check`. Both checks run
+Cargo directly, without trusting the generated `mise.toml`, and remove the
+temporary workspace afterward.

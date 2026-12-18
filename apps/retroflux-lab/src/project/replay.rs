@@ -36,6 +36,10 @@ fn select<'a>(project: &'a Project, action: &str, args: &ArgMatches) -> AppResul
         _ => 2,
     });
     for (name, suite) in candidates {
+        // A regression lookup must never silently become a live observation.
+        if implicit_case && suite.kind == "live" {
+            continue;
+        }
         // Lower-priority plans cannot change a unique acceptance choice.
         if implicit_case
             && suite.group != "acceptance"
@@ -57,6 +61,9 @@ fn select<'a>(project: &'a Project, action: &str, args: &ArgMatches) -> AppResul
     }
 
     if selected.is_empty() {
+        if implicit_case {
+            return Err("no frozen case matches; select live diagnostics explicitly with --suite or --group diagnostics".into());
+        }
         return Err("no project suites match this selection".into());
     }
     if implicit_case && selected.len() > 1 {

@@ -154,7 +154,38 @@ impl Inspection {
 }
 
 // V1 checksums cover compact JSON, including field names and declaration order.
-// Reproduce that layout only for hashing, never rewriting user-provided map keys.
+// Use typed legacy fields for checksums and exact pinned restoration; never
+// rewrite arbitrary map keys (e.g. options named "recording").
+#[derive(Serialize)]
+struct LegacyPlan<'a> {
+    version: u32,
+    reference_options: &'a [String],
+    required_tags: &'a BTreeSet<String>,
+    cases: Vec<LegacyCase<'a>>,
+}
+#[derive(Serialize)]
+struct LegacyCase<'a> {
+    id: &'a str,
+    movie: &'a Path,
+    content: &'a Option<PathBuf>,
+    goal: &'a str,
+    choices: &'a [String],
+    decisions: Option<u32>,
+    hold: Option<u32>,
+    compare: &'a str,
+    fast: bool,
+    tags: &'a BTreeSet<String>,
+    milestones: &'a [Milestone],
+}
+
+#[derive(Serialize)]
+struct LegacyFrozen<'a> {
+    plan: LegacyPlan<'a>,
+    reference_blake3: &'a str,
+    expected: BTreeMap<&'a String, LegacyPin<'a>>,
+    checksum: String,
+}
+
 #[derive(Serialize)]
 struct LegacyPin<'a> {
     movie_checksum: &'a str,
@@ -192,28 +223,7 @@ impl Frozen {
         Ok(blake3::hash(&bytes).to_string())
     }
 
-    fn legacy_checksum(&self) -> AppResult<String> {
-        #[derive(Serialize)]
-        struct LegacyPlan<'a> {
-            version: u32,
-            reference_options: &'a [String],
-            required_tags: &'a BTreeSet<String>,
-            cases: Vec<LegacyCase<'a>>,
-        }
-        #[derive(Serialize)]
-        struct LegacyCase<'a> {
-            id: &'a str,
-            movie: &'a Path,
-            content: &'a Option<PathBuf>,
-            goal: &'a str,
-            choices: &'a [String],
-            decisions: Option<u32>,
-            hold: Option<u32>,
-            compare: &'a str,
-            fast: bool,
-            tags: &'a BTreeSet<String>,
-            milestones: &'a [Milestone],
-        }
+    fn legacy(&self) -> AppResult<LegacyFrozen<'_>> {
         let plan = LegacyPlan {
             version: self.plan.version,
             reference_options: &self.plan.reference_options,
@@ -242,14 +252,19 @@ impl Frozen {
             .iter()
             .map(|(id, pin)| (id, pin.legacy()))
             .collect();
-        let bytes = serde_json::to_vec(&(plan, &self.reference_blake3, expected))?;
-        Ok(blake3::hash(&bytes).to_string())
+        let bytes = serde_json::to_vec(&(&plan, &self.reference_blake3, &expected))?;
+        Ok(LegacyFrozen {
+            plan,
+            reference_blake3: &self.reference_blake3,
+            expected,
+            checksum: blake3::hash(&bytes).to_string(),
+        })
     }
 
     pub fn load(path: &Path) -> AppResult<Self> {
         let frozen: Self = read(path)?;
         frozen.plan.validate()?;
-        if (frozen.checksum != frozen.checksum()? && frozen.checksum != frozen.legacy_checksum()?)
+        if (frozen.checksum != frozen.checksum()? && frozen.checksum != frozen.legacy()?.checksum)
             || frozen.expected.len() != frozen.plan.cases.len()
             || frozen
                 .plan
@@ -267,6 +282,7 @@ impl Frozen {
         reference_blake3: String,
         expected: BTreeMap<String, Pin>,
         path: &Path,
+        expected_sha256: Option<&str>,
     ) -> AppResult<String> {
         let mut frozen = Self {
             plan,
@@ -275,13 +291,39 @@ impl Frozen {
             checksum: String::new(),
         };
         frozen.checksum = frozen.checksum()?;
-        let mut file = NamedTempFile::new_in(parent(path))?;
-        serde_json::to_writer_pretty(&mut file, &frozen)?;
-        writeln!(file)?;
-        file.flush()?;
-        file.persist_noclobber(path)?;
-        Ok(frozen.checksum)
+        if publish_if_approved(&frozen, path, expected_sha256)? {
+            return Ok(frozen.checksum);
+        }
+        let legacy = frozen.legacy()?;
+        if publish_if_approved(&legacy, path, expected_sha256)? {
+            return Ok(legacy.checksum);
+        }
+        Err("lock SHA-256 mismatch in both current and legacy formats; no lock published".into())
     }
+}
+
+fn publish_if_approved(
+    lock: &impl Serialize,
+    path: &Path,
+    expected: Option<&str>,
+) -> AppResult<bool> {
+    use sha2::{Digest, Sha256};
+    use std::io::Seek;
+
+    let mut file = NamedTempFile::new_in(parent(path))?;
+    serde_json::to_writer_pretty(&mut file, lock)?;
+    writeln!(file)?;
+    file.flush()?;
+    if let Some(expected) = expected {
+        file.rewind()?;
+        let mut hash = Sha256::new();
+        std::io::copy(&mut file, &mut hash)?;
+        if !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(expected) {
+            return Ok(false);
+        }
+    }
+    file.persist_noclobber(path)?;
+    Ok(true)
 }
 
 pub(super) fn parent(path: &Path) -> &Path {
