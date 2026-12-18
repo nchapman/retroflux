@@ -16,13 +16,13 @@ macro_rules! templates {
 const FILES: &[(&str, &str)] = templates![
     ".github/workflows/ci.yml",
     ".gitignore",
-    "Cargo.toml",
+    "Cargo.toml.in",
     "NOTICE-Retroflux",
     "PLAN.md",
     "README.md",
     "ROADMAP.md",
     "clippy.toml",
-    "libretro/Cargo.toml",
+    "libretro/Cargo.toml.in",
     "libretro/src/lib.rs",
     "mise.toml",
     "retroflux.local.example.toml",
@@ -128,7 +128,8 @@ fn create(root: &Path, files: &[(&str, &str)], render: impl Fn(&str) -> String) 
             fs::create_dir(root.join(dir))?;
         }
         for &(path, template) in files {
-            let dest = root.join(path);
+            // Keep unrendered manifests invisible to Cargo's Git package discovery.
+            let dest = root.join(path.strip_suffix(".in").unwrap_or(path));
             let mut file = File::create_new(&dest)?;
             created.push(dest);
             file.write_all(render(template).as_bytes())?;

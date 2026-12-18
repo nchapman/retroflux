@@ -15,6 +15,27 @@ fn lab(dir: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn git_dependency_discovery_cannot_find_unrendered_manifests() {
+    // Cargo scans the entire Git checkout, even outside workspace members.
+    fn check(dir: &Path) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                check(&entry.path());
+            } else {
+                assert_ne!(
+                    entry.file_name(),
+                    "Cargo.toml",
+                    "unrendered manifest: {:?}",
+                    entry.path()
+                );
+            }
+        }
+    }
+    check(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates"));
+}
+
+#[test]
 fn creates_an_independent_project_without_running_tools() {
     let temp = tempfile::tempdir().unwrap();
     let output = lab(
@@ -49,6 +70,8 @@ fn creates_an_independent_project_without_running_tools() {
     assert!(read(".gitignore").contains("retroflux.local.toml"));
     let manifest = read("Cargo.toml");
     assert!(manifest.contains("[workspace]"));
+    assert!(manifest.contains("name = \"test-port2\""));
+    assert!(read("libretro/Cargo.toml").contains("name = \"test-port2-libretro\""));
     assert!(manifest.contains("7025ff9e1f1c4a9f45f9055a5efcb306a0f81dcd"));
     assert!(!manifest.contains("license ="));
     assert!(read("libretro/src/lib.rs").contains("export_core!"));
