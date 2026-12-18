@@ -4,7 +4,8 @@ Retroflux has two independent applications. [Playback](../apps/retroflux/src/mai
 composes a loaded core with runtime and device services. [Lab](../apps/retroflux-lab/src/main.rs)
 compares runs and analyzes traces. Neither application launches the other.
 The native SDK is a library path into the same session contract, not a second
-plugin ABI. See the [roadmap](../PLAN.md) for planned work.
+plugin ABI. See the [roadmap](../PLAN.md) for planned work and the
+[Mesen research note](mesen.md) for open SDK and Lab design questions.
 
 ## Workspace boundaries
 
