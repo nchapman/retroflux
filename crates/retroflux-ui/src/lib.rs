@@ -1,0 +1,25 @@
+//! Controller-first elements for host-owned windows and render targets.
+//!
+//! Compose ordinary functions into an [`Element`], then call [`Ui::layout`] when
+//! content, selection or the viewport changes. The returned [`Frame`] owns its
+//! actions and paint data, not the application state borrowed to build it.
+//! See `examples/launcher` for a complete host.
+
+mod element;
+mod frame;
+mod layout;
+mod list;
+#[cfg(feature = "gpu")]
+mod render;
+
+pub use element::{Color, Element, column, row, spacer, text};
+pub use frame::{Frame, Press, Viewport};
+pub use layout::Ui;
+pub use list::{ListState, Navigation, list};
+#[cfg(feature = "gpu")]
+pub use render::Renderer;
+
+use frame::{Primitive, Rect};
+
+#[cfg(test)]
+mod tests;

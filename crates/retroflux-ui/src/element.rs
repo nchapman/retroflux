@@ -1,0 +1,189 @@
+use std::borrow::Cow;
+
+use taffy::prelude::*;
+
+use crate::list::List;
+
+/// Straight (not premultiplied) sRGBA.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Color(pub [u8; 4]);
+
+impl Color {
+    pub const WHITE: Self = Self::rgb(255, 255, 255);
+    pub const BLACK: Self = Self::rgb(0, 0, 0);
+
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self([r, g, b, 255])
+    }
+}
+
+pub(crate) enum Content<'a, M> {
+    Group(Vec<Element<'a, M>>),
+    Label { text: Cow<'a, str>, size: f32 },
+    List(List<'a, M>),
+}
+
+/// A single-use description. All lengths are logical units. `M` is the
+/// application's message type; no callbacks into mutable app state are needed.
+#[must_use]
+pub struct Element<'a, M> {
+    pub(crate) content: Content<'a, M>,
+    pub(crate) style: Style,
+    pub(crate) color: Option<Color>,
+    pub(crate) bold: bool,
+    pub(crate) background: Option<Color>,
+    pub(crate) radius: f32,
+    pub(crate) action: Option<M>,
+    pub(crate) focused: bool,
+}
+
+/// A horizontal group, vertically centered by default.
+pub fn row<'a, M>(children: impl IntoIterator<Item = Element<'a, M>>) -> Element<'a, M> {
+    let mut element = Element::new(Content::Group(children.into_iter().collect()));
+    element.style.align_items = AlignItems::CENTER;
+    element
+}
+
+/// A vertical group whose children stretch across the available width.
+pub fn column<'a, M>(children: impl IntoIterator<Item = Element<'a, M>>) -> Element<'a, M> {
+    let mut element = Element::new(Content::Group(children.into_iter().collect()));
+    element.style.flex_direction = FlexDirection::Column;
+    element
+}
+
+pub fn spacer<'a, M>() -> Element<'a, M> {
+    row([]).grow()
+}
+
+/// A single line, ellipsized at the available width.
+pub fn text<'a, M>(value: impl Into<Cow<'a, str>>, size: f32) -> Element<'a, M> {
+    assert!(
+        size.is_finite() && size > 0.0,
+        "expected a positive font size"
+    );
+    Element::new(Content::Label {
+        text: value.into(),
+        size,
+    })
+}
+
+#[track_caller]
+fn check_dimension(value: f32) {
+    assert!(
+        value.is_finite() && value >= 0.0,
+        "expected a finite, nonnegative length"
+    );
+}
+
+impl<'a, M> Element<'a, M> {
+    pub(crate) fn new(content: Content<'a, M>) -> Self {
+        Self {
+            content,
+            style: Style {
+                // Long labels must be allowed to shrink below their intrinsic width.
+                min_size: Size {
+                    width: length(0.0),
+                    height: length(0.0),
+                },
+                ..Style::default()
+            },
+            color: None,
+            bold: false,
+            background: None,
+            radius: 0.0,
+            action: None,
+            focused: false,
+        }
+    }
+
+    /// Make the entire element (including padding) an activation target.
+    /// Nested targets take precedence over their parents.
+    pub fn on_click(mut self, message: M) -> Self {
+        self.action = Some(message);
+        self
+    }
+
+    /// Route confirm to this element. Lists focus their selected row by default;
+    /// use `focused(false)` on inactive lists when composing several together.
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+
+    pub fn grow(mut self) -> Self {
+        self.style.flex_grow = 1.0;
+        self.style.flex_basis = length(0.0);
+        self
+    }
+
+    #[track_caller]
+    pub fn width(mut self, width: f32) -> Self {
+        check_dimension(width);
+        self.style.size.width = length(width);
+        self
+    }
+
+    #[track_caller]
+    pub fn height(mut self, height: f32) -> Self {
+        check_dimension(height);
+        self.style.size.height = length(height);
+        self
+    }
+
+    #[track_caller]
+    pub fn gap(mut self, gap: f32) -> Self {
+        check_dimension(gap);
+        self.style.gap = Size {
+            width: length(gap),
+            height: length(gap),
+        };
+        self
+    }
+
+    pub fn padding(self, padding: f32) -> Self {
+        self.padding_x(padding).padding_y(padding)
+    }
+
+    #[track_caller]
+    pub fn padding_x(mut self, padding: f32) -> Self {
+        check_dimension(padding);
+        self.style.padding.left = length(padding);
+        self.style.padding.right = length(padding);
+        self
+    }
+
+    #[track_caller]
+    pub fn padding_y(mut self, padding: f32) -> Self {
+        check_dimension(padding);
+        self.style.padding.top = length(padding);
+        self.style.padding.bottom = length(padding);
+        self
+    }
+
+    /// Text color inherited by descendants unless overridden.
+    pub fn color(mut self, color: Color) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    pub fn bold(mut self) -> Self {
+        self.bold = true;
+        self
+    }
+
+    pub fn background(mut self, color: Color) -> Self {
+        self.background = Some(color);
+        self
+    }
+
+    #[track_caller]
+    pub fn radius(mut self, radius: f32) -> Self {
+        check_dimension(radius);
+        self.radius = radius;
+        self
+    }
+
+    pub fn pill(self) -> Self {
+        self.radius(f32::MAX)
+    }
+}

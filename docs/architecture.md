@@ -28,6 +28,7 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-video](../crates/retroflux-video/src/lib.rs) | Capture, software conversion, latest-frame exchange and optional GPU presentation |
 | [retroflux-audio](../crates/retroflux-audio/src/lib.rs) | Stereo capture, streaming resampling, bounded queue and device output |
 | [retroflux-input](../crates/retroflux-input/src/lib.rs) | Physical gamepads, bindings, polled snapshots and scripted input |
+| [retroflux-ui](ui.md) | Scalable controller-first elements, virtual lists, activation and optional GPU drawing; no window or core dependency |
 | [retroflux-window](../crates/retroflux-window/src/lib.rs) | `winit` event loop, native window, redraw notifications and controls; no core dependency |
 | [retroflux-recording](../crates/retroflux-recording/src/lib.rs) | Shared [`.rfr` format](recordings.md), controller `Frame`, recording and replay |
 | [retroflux-trace](../crates/retroflux-trace/src/lib.rs) | [Ordered hardware, mapping and coverage events](timelines.md) and [SM83 instruction and CPU bus traces](traces.md) |

@@ -1,0 +1,28 @@
+[package]
+name = "retroflux-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["gpu"]
+gpu = ["dep:wgpu", "dep:bytemuck", "cosmic-text/swash"]
+
+[dependencies]
+bytemuck = { workspace = true, features = ["derive"], optional = true }
+cosmic-text = { workspace = true, default-features = false, features = ["std", "fontconfig"] }
+taffy.workspace = true
+wgpu = { workspace = true, optional = true }
+
+[dev-dependencies]
+pollster.workspace = true
+retroflux-input.workspace = true
+winit.workspace = true
+
+[[example]]
+name = "launcher"
+required-features = ["gpu"]
+
+[lints]
+workspace = true

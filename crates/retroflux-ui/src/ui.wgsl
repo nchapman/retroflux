@@ -1,0 +1,50 @@
+@group(0) @binding(0) var glyphs: texture_2d<f32>;
+override srgb: bool = false;
+
+struct Vertex {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(flat) bounds: vec4f,
+    @location(1) @interpolate(flat) visible: vec4f,
+    @location(2) @interpolate(flat) atlas: vec2f,
+    @location(3) @interpolate(flat) radius: f32,
+    @location(4) @interpolate(flat) color: vec4f,
+}
+
+@vertex fn vertex(
+    @builtin(vertex_index) index: u32,
+    @location(0) bounds: vec4f,
+    @location(1) visible: vec4f,
+    @location(2) viewport: vec2f,
+    @location(3) atlas: vec2f,
+    @location(4) radius: f32,
+    @location(5) color: vec4f,
+) -> Vertex {
+    // Rasterize every touched pixel; the fragment computes fractional coverage.
+    let corner = vec2f(f32(index & 1u), f32(index >> 1u));
+    let pixel = mix(floor(visible.xy), ceil(visible.zw), corner);
+    let ndc = pixel / viewport * vec2f(2, -2) + vec2f(-1, 1);
+    var rgb = color.rgb;
+    if srgb {
+        rgb = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
+    }
+    return Vertex(vec4f(ndc, 0, 1), bounds, visible, atlas, radius, vec4f(rgb, color.a));
+}
+
+@fragment fn fragment(input: Vertex) -> @location(0) vec4f {
+    let pixel = input.position.xy;
+    let overlap = min(pixel + 0.5, input.visible.zw) - max(pixel - 0.5, input.visible.xy);
+    var coverage = overlap.x * overlap.y;
+    var color = input.color;
+    let local = pixel - input.bounds.xy;
+    if input.radius < 0.0 {
+        // Swash already rasterized at this pixel phase. Never resample the mask.
+        color *= textureLoad(glyphs, vec2i(input.atlas + local), 0);
+    } else if input.radius > 0.0 {
+        let extent = input.bounds.zw * 0.5;
+        let radius = min(input.radius, min(extent.x, extent.y));
+        let q = abs(local - extent) - extent + radius;
+        let distance = length(max(q, vec2f(0))) + min(max(q.x, q.y), 0.0) - radius;
+        coverage = min(coverage, max(0.5 - distance, 0.0));
+    }
+    return vec4f(color.rgb, color.a * coverage);
+}

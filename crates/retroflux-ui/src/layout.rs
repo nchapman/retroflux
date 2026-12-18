@@ -1,0 +1,232 @@
+use cosmic_text::{
+    Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, FontSystem, Metrics, Shaping, Weight, Wrap,
+};
+use taffy::{compute_leaf_layout, prelude::*};
+
+use crate::element::Content;
+use crate::{Color, Element, Frame, Primitive, Rect, Viewport};
+
+/// Long-lived font discovery and shaping state. Share one per application.
+pub struct Ui {
+    pub(crate) fonts: FontSystem,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self {
+            fonts: FontSystem::new(),
+        }
+    }
+}
+
+impl Ui {
+    /// Prefer a bundled typeface, retaining system fonts for fallback.
+    pub fn with_font(family: &str, bytes: Vec<u8>) -> Self {
+        let mut ui = Self::default();
+        ui.fonts.db_mut().load_font_data(bytes);
+        ui.fonts.db_mut().set_sans_serif_family(family);
+        ui
+    }
+
+    /// Fill the viewport with `root` and prepare activation targets and glyphs.
+    pub fn layout<M>(&mut self, viewport: Viewport, root: Element<'_, M>) -> Frame<M> {
+        let mut frame = Frame {
+            viewport,
+            paint: vec![],
+            targets: vec![],
+            focus: None,
+        };
+        let (width, height) = viewport.logical_size();
+        let area = Rect {
+            width,
+            height,
+            ..Rect::default()
+        };
+        let mut layout = Layout {
+            fonts: &mut self.fonts,
+            frame: &mut frame,
+        };
+        layout.subtree(root, area, viewport.pixels(area), Color::WHITE, false);
+        frame
+    }
+}
+
+struct Layout<'a, M> {
+    fonts: &'a mut FontSystem,
+    frame: &'a mut Frame<M>,
+}
+
+impl<M> Layout<'_, M> {
+    // A list participates in its parent's layout as one box. Only once we
+    // know its actual height do we lay out each visible row in its own box.
+    fn subtree(
+        &mut self,
+        mut root: Element<'_, M>,
+        area: Rect,
+        clip: Rect,
+        color: Color,
+        bold: bool,
+    ) {
+        let mut tree = TaffyTree::new();
+        tree.disable_rounding();
+        root.style.size = Size {
+            width: length(area.width),
+            height: length(area.height),
+        };
+        let id = self.build(&mut tree, &root, bold);
+        tree.compute_layout_with_measure(id, Size::MAX_CONTENT, |input, _, buffer, style| {
+            compute_leaf_layout(
+                input,
+                style,
+                |_, _| 0.0,
+                |_, _| {
+                    buffer
+                        .as_ref()
+                        .and_then(|b| b.layout_runs().next())
+                        .map_or(Size::ZERO, |run| Size {
+                            width: run.line_w,
+                            height: run.line_height,
+                        })
+                },
+            )
+        })
+        .expect("valid UI tree");
+        self.paint(&mut tree, id, root, area, clip, (color, bold));
+    }
+
+    fn build(&mut self, tree: &mut TaffyTree<Buffer>, node: &Element<'_, M>, bold: bool) -> NodeId {
+        let style = node.style.clone();
+        let bold = bold || node.bold;
+        match &node.content {
+            Content::Group(children) => {
+                let ids = children
+                    .iter()
+                    .map(|child| self.build(tree, child, bold))
+                    .collect::<Vec<_>>();
+                tree.new_with_children(style, &ids)
+            }
+            Content::List(_) => tree.new_leaf(style),
+            Content::Label { text, size } => {
+                let mut buffer = Buffer::new_empty(Metrics::new(*size, size * 1.25));
+                let weight = if bold { Weight::BOLD } else { Weight::NORMAL };
+                buffer.set_wrap(Wrap::None);
+                buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
+                buffer.set_text(
+                    text.lines().next().unwrap_or_default(),
+                    &Attrs::new().weight(weight),
+                    Shaping::Advanced,
+                    None,
+                );
+                buffer.shape_until_scroll(self.fonts, false);
+                tree.new_leaf_with_context(style, buffer)
+            }
+        }
+        .expect("children belong to this UI tree")
+    }
+
+    fn paint(
+        &mut self,
+        tree: &mut TaffyTree<Buffer>,
+        id: NodeId,
+        element: Element<'_, M>,
+        parent: Rect,
+        clip: Rect,
+        inherited: (Color, bool),
+    ) {
+        let viewport = self.frame.viewport;
+        let layout = *tree.layout(id).expect("laid-out element");
+        let area = Rect {
+            x: parent.x + layout.location.x,
+            y: parent.y + layout.location.y,
+            width: layout.size.width,
+            height: layout.size.height,
+        };
+        let bounds = viewport.pixels(area);
+        let Some(clip) = clip.intersect(bounds) else {
+            return;
+        };
+        let color = element.color.unwrap_or(inherited.0);
+        let bold = element.bold || inherited.1;
+        if let Some(color) = element.background {
+            let radius =
+                (element.radius * viewport.scale).min(bounds.width.min(bounds.height) / 2.0);
+            self.frame.paint.push(Primitive::Rect {
+                bounds,
+                clip,
+                color,
+                radius,
+            });
+        }
+        if let Some(message) = element.action {
+            if element.focused {
+                self.frame.focus = Some(self.frame.targets.len());
+            }
+            self.frame.targets.push((clip, message));
+        }
+        let pad = layout.padding;
+        let content = Rect {
+            x: area.x + pad.left,
+            y: area.y + pad.top,
+            width: area.width - pad.left - pad.right,
+            height: area.height - pad.top - pad.bottom,
+        };
+        match element.content {
+            Content::Group(children) => {
+                for (i, child) in children.into_iter().enumerate() {
+                    let child_id = tree.child_at_index(id, i).expect("existing child");
+                    self.paint(tree, child_id, child, area, clip, (color, bold));
+                }
+            }
+            Content::Label { .. } => {
+                let buffer = tree.get_node_context_mut(id).expect("shaped label");
+                self.label(buffer, content, clip, color);
+            }
+            Content::List(mut list) => {
+                let Some(clip) = clip.intersect(viewport.pixels(content)) else {
+                    return;
+                };
+                // Never build more rows than there are physical scanlines.
+                let height = list.height.max(1.0 / viewport.scale);
+                list.state
+                    .fit(list.count, (content.height / height).floor() as usize);
+                for (offset, index) in list.state.visible().enumerate() {
+                    let selected = list.state.selected() == Some(index);
+                    let mut row = (list.build)(index, selected);
+                    row.focused = selected && element.focused;
+                    let area = Rect {
+                        y: content.y + offset as f32 * height,
+                        height,
+                        ..content
+                    };
+                    self.subtree(row, area, clip, color, bold);
+                }
+            }
+        }
+    }
+
+    fn label(&mut self, buffer: &mut Buffer, content: Rect, clip: Rect, color: Color) {
+        let viewport = self.frame.viewport;
+        let Some(clip) = clip.intersect(viewport.pixels(content)) else {
+            return;
+        };
+        buffer.set_size(Some(content.width), None);
+        buffer.shape_until_scroll(self.fonts, false);
+        if let Some(run) = buffer.layout_runs().next() {
+            let baseline = content.y + (content.height - run.line_height) / 2.0 + run.line_y;
+            let origin = (
+                content.x * viewport.scale,
+                (baseline * viewport.scale).round(),
+            );
+            for glyph in run.glyphs {
+                let physical = glyph.physical(origin, viewport.scale);
+                self.frame.paint.push(Primitive::Glyph {
+                    key: physical.cache_key,
+                    x: physical.x,
+                    y: physical.y,
+                    clip,
+                    color,
+                });
+            }
+        }
+    }
+}

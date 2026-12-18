@@ -1,0 +1,85 @@
+# Controller-first UI
+
+Run `mise run ui` to try the [standalone launcher](../crates/retroflux-ui/examples/launcher/main.rs).
+It's a UI example, not the player: it generates 10,000 entries per system,
+keeps favorites in memory and never opens a ROM or loads a core.
+
+| Action | Keyboard | Controller |
+| --- | --- | --- |
+| Move | Up / Down | D-pad up / down |
+| Page | Page Up / Page Down | L / R |
+| First / last | Home / End | — |
+| Open, toggle favorite or apply | Enter or Space | A (east) |
+| Back | Escape or Backspace | B (south) |
+| UI size | S | Start |
+
+Click or tap a row or footer hint to activate it. Use `-`, `+` or `0` to
+change or reset zoom. F1–F8 request physical window sizes from 320×240 to
+3840×2160, including square and widescreen layouts. The window manager may
+constrain the size.
+
+## Compose an interface
+
+The [UI crate](../crates/retroflux-ui/src/lib.rs) doesn't own a window, poll
+controllers or depend on an emulator. Keep the model and a `ListState` per
+list in the application. Build elements with ordinary Rust functions:
+
+```rust
+use retroflux_ui::{Color, Element, ListState, list, row, spacer, text};
+
+enum Action { Open(usize), Back }
+
+fn browser<'a>(cursor: &'a mut ListState, names: &'a [String]) -> Element<'a, Action> {
+    list(cursor, names.len(), 48.0, |index, selected| {
+        let label = text(names[index].as_str(), 28.0).padding_x(16.0);
+        let label = if selected {
+            label.background(Color::WHITE).color(Color::BLACK).pill()
+        } else {
+            label
+        };
+        row([label, spacer()]).on_click(Action::Open(index))
+    })
+}
+```
+
+- `on_click` works on a label, a group or a whole row. Pass a message, not a
+  callback. For pointer input, retain `frame.press(x, y)` until release, then
+  call `press.release(&frame, x, y)`. Drop the press on cancellation. Coordinates
+  are physical pixels. Nested targets win over their parents.
+- `frame.confirm()` returns the focused target's message. Lists automatically
+  focus the selected row root. Use `.focused(false)` on other lists, or
+  `.focused(true)` on a standalone button. If several targets are focused,
+  the last painted one wins.
+- `cursor.navigate(Navigation::Down)` and its page and jump counterparts use
+  the last layout's item count and visible range. Rebuild on changes before
+  handling confirm. Layout clamps the cursor when the collection shrinks and
+  calls the row builder only for the current page. See the [three list
+  examples](../crates/retroflux-ui/examples/launcher/menu.rs).
+
+## Layout and drawing
+
+`Viewport::new(width_px, height_px, design_height, zoom)` derives a logical
+viewport from the physical **window**, independent of the game's aspect ratio.
+The example uses a design height of 480. At 640×480, 100% zoom gives 640×480
+logical units; 125% gives 512×384. At 1280×960 and 100%, the same 640×480
+layout draws with twice the pixel density. Don't apply the OS scale a second
+time. `None` means the surface or scale isn't usable.
+
+Keep one `Ui` for font discovery and shaping. `Ui::layout` fills the viewport
+with the root, computes flex layout in logical units and snaps shared edges
+at the end. Labels are single lines with end ellipses. The example bundles
+[Inter Tight](https://github.com/google/fonts/tree/0b58fb370093f9a9f4ff785d94405710b79de67c/ofl/intertight)
+under the [SIL Open Font License](../crates/retroflux-ui/examples/launcher/fonts/OFL.txt).
+Fallback coverage depends on installed system fonts.
+
+The default `gpu` feature adds a [wgpu renderer](../crates/retroflux-ui/src/render.rs).
+Prepare the frame with the same `Ui` that laid it out, then draw into a
+matching single-sample render pass. The renderer sets the viewport and
+scissor; draw it last. The host controls clearing, submission and presentation.
+Reuse a prepared UI across draws; submit the previous draw before preparing
+another. See the [example host](../crates/retroflux-ui/examples/launcher/graphics.rs).
+Disable default features for layout and input tests without wgpu.
+
+Run `mise exec -- cargo test --locked -p retroflux-ui` for device-free tests.
+With a GPU adapter, also run `mise exec -- cargo test --locked -p retroflux-ui --test renderer -- --ignored`
+for a 4K overlay readback.
