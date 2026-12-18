@@ -11,9 +11,8 @@ to find the first frame where they disagree.
   and [battery autosaves](docs/autosaves.md) are opt-in.
 - **Build:** Write a [native Rust core](CORE_SDK.md), test it without a display,
   and export the same implementation as a libretro library.
-- **Port:** [Start a new emulator port](docs/port-verification.md). Before writing
-  the machine, [generate one route on the reference](docs/suites.md#record-a-new-route)
-  with an approved decision player, watch it and freeze it for offline tests.
+- **Port:** Use [Retroflux Lab and the AI playtester](#start-an-emulator-port-with-retroflux-lab)
+  to scaffold a new emulator and record gameplay on a reference core.
 - **Debug:** Compare pixels, audio samples, timing settings and selected memory.
   For Game Boy ports, follow a mismatch down to an [instruction or bus access](docs/traces.md).
 
@@ -55,6 +54,23 @@ pulse=target/debug/libretroflux_pulse_libretro.dylib
 
 Hold **Z** to turn the green bar red and reverse its direction. **Esc** exits.
 Without a display, append `--headless --frames 60` instead.
+
+## Start an emulator port with Retroflux Lab
+
+From this checkout, use `mise run lab -- new --help` for the [scaffold](docs/scaffold.md).
+For an existing port, start with its `mise tasks`, `retroflux.toml` and gameplay
+presets. Use `mise run lab -- playtest --help` for a [single route](docs/playtest.md)
+or `mise run lab -- suite generate --help` for [gameplay suites](docs/suites.md).
+
+**Use the approved AI playtester for new gameplay.** Lab defaults to offline
+`novelty`, not AI. [Project trials](docs/projects.md#prepare-a-new-trial) require
+`--player model` and an explicit `--endpoint` pointing to the approved model.
+If it’s unavailable, stop and report the blocker. Don’t substitute scripted inputs.
+
+[Review one pilot](docs/port-verification.md#first-session) before a batch:
+inspect it, watch the replay and identify a gameplay event and its frame.
+A repeatable title screen isn’t gameplay. Freeze reviewed inputs for offline
+comparison against the pinned reference.
 
 ## Find the first difference
 
