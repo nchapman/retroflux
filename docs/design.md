@@ -38,8 +38,8 @@ Keep useful reference implementations in tests and diagnostics.
 
 **Choose the emulator with the best balance of accuracy, performance, and code quality.**
 
-Deterministic replay, a reproducible build and working libretro integration
-are prerequisites, not ranking criteria.
+**Good libretro integration is non-negotiable.** Only rank cores that also
+support deterministic replay and reproducible builds.
 
 ## Match the oracle first
 
