@@ -1,0 +1,173 @@
+use std::fs;
+
+use super::*;
+
+fn files(root: &Path, paths: &[&str]) {
+    for path in paths {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, []).unwrap();
+    }
+}
+
+fn names(entries: &[Entry]) -> Vec<&str> {
+    entries.iter().map(Entry::name).collect()
+}
+
+#[test]
+fn discover_one_level_without_opening_archives_or_showing_sidecars() {
+    let dir = tempfile::tempdir().unwrap();
+    files(
+        dir.path(),
+        &[
+            "System 10/Nested/Game.gb",
+            "system 2/Test.GB",
+            "Beta (not an id)/Notes.txt",
+            "Item 10.ZIP",
+            "item 2 (USA).zip",
+            "Item 123456789012345678901234567890.zip",
+            "Item 1.zip.disabled",
+            "Disabled.disabled/Game.gb",
+            ".cache/Game.gb",
+            "__MACOSX/X.zip",
+            ".DS_Store",
+            "._Item.zip",
+            "Art.png",
+            "LICENSE",
+            "save.srm",
+        ],
+    );
+    let entries = read_root(dir.path(), &["gb", "zip"]).unwrap();
+    assert_eq!(
+        names(&entries),
+        [
+            "Beta (not an id)",
+            "system 2",
+            "System 10",
+            "item 2",
+            "Item 10",
+            "Item 123456789012345678901234567890"
+        ]
+    );
+    assert_eq!(read_root(dir.path(), &[]).unwrap().len(), 3);
+    let Entry::Game(game) = &entries[3] else {
+        panic!()
+    };
+    assert_eq!(game.path, dir.path().join("item 2 (USA).zip"));
+    assert_eq!(game.emulator, None);
+}
+
+#[test]
+fn merged_systems_preserve_each_hint_through_same_named_subfolders() {
+    let dir = tempfile::tempdir().unwrap();
+    files(
+        dir.path(),
+        &[
+            "Pocket (first)/Homebrew (test)/Moon (USA).gb",
+            "Pocket (second_core)/Homebrew (test)/Moon (Japan).gb",
+            "Pocket (first)/Homebrew (test)/Solo.gb",
+        ],
+    );
+    let entries = read_root(dir.path(), &["gb"]).unwrap();
+    let [Entry::Folder(pocket)] = entries.as_slice() else {
+        panic!()
+    };
+    assert_eq!(pocket.name, "Pocket");
+    assert_eq!(pocket.sources.len(), 2);
+    let children = pocket.read(&["gb"]).unwrap();
+    let [Entry::Folder(homebrew)] = children.as_slice() else {
+        panic!()
+    };
+    assert_eq!(homebrew.name, "Homebrew (test)");
+    let games = homebrew.read(&["GB"]).unwrap();
+    assert_eq!(
+        names(&games),
+        ["Moon (Japan) (second_core)", "Moon (USA) (first)", "Solo"]
+    );
+    let Entry::Game(game) = &games[0] else {
+        panic!()
+    };
+    assert_eq!(game.emulator.as_deref(), Some("second_core"));
+    assert!(
+        game.path
+            .ends_with("Pocket (second_core)/Homebrew (test)/Moon (Japan).gb")
+    );
+}
+
+#[test]
+fn suffixes_only_reveal_distinctions_and_never_hide_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    files(
+        dir.path(),
+        &[
+            "Star (USA) (Disc 10).chd",
+            "Star (USA) (Disc 2).chd",
+            "Star (USA).chd",
+            "Star (USA).zip",
+            "Space (The Game) Returns [!].gb",
+            "[Only].gb",
+            "Open (Demo.gb",
+        ],
+    );
+    let entries = read_root(dir.path(), &["chd", "zip", "gb"]).unwrap();
+    assert_eq!(
+        names(&entries),
+        [
+            "[Only]",
+            "Open (Demo",
+            "Space (The Game) Returns",
+            "Star",
+            "Star (Disc 2)",
+            "Star (Disc 10)",
+            "Star [zip]"
+        ]
+    );
+    assert_eq!(
+        entries,
+        read_root(dir.path(), &["zip", "gb", "chd"]).unwrap()
+    );
+}
+
+#[test]
+fn explicit_source_can_be_empty_change_or_disappear() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Source {
+        path: dir.path().to_owned(),
+        emulator: Some("my-core".into()),
+    };
+    let folder = Folder {
+        name: "Arcade".into(),
+        sources: vec![source],
+    };
+    assert!(folder.read(&["zip"]).unwrap().is_empty());
+    files(dir.path(), &["game.zip"]);
+    let entries = folder.read(&["zip"]).unwrap();
+    let [Entry::Game(game)] = entries.as_slice() else {
+        panic!()
+    };
+    assert_eq!(game.emulator.as_deref(), Some("my-core"));
+    drop(dir);
+    assert_eq!(
+        folder.read(&["zip"]).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn skip_symlinks_and_keep_non_unicode_paths_distinct() {
+    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join(std::ffi::OsStr::from_bytes(b"One\xff.gb"));
+    let second = dir.path().join(std::ffi::OsStr::from_bytes(b"One\xfe.gb"));
+    fs::write(&first, []).unwrap();
+    fs::write(&second, []).unwrap();
+    symlink(&first, dir.path().join("link.gb")).unwrap();
+    symlink(dir.path(), dir.path().join("loop")).unwrap();
+    let entries = read_root(dir.path(), &["gb"]).unwrap();
+    let [Entry::Game(a), Entry::Game(b)] = entries.as_slice() else {
+        panic!()
+    };
+    assert_ne!(a.name, b.name);
+    assert_eq!((&a.path, &b.path), (&second, &first));
+}

@@ -38,8 +38,8 @@ run = [
 run = "cargo run --locked --release -p retroflux --"
 
 [tasks.ui]
-description = "Browse the standalone UI example with generated entries"
-run = "cargo run --locked --release -p retroflux-ui --example launcher"
+description = "Browse a local library folder or the standalone UI demo"
+run = "cargo run --locked --release -p retroflux-ui --example launcher --"
 
 [tasks.lab]
 run = "cargo run --locked --release -p retroflux-lab --"

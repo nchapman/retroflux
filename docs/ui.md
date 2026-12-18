@@ -2,7 +2,8 @@
 
 Run `mise run ui` to try the [standalone launcher](../crates/retroflux-ui/examples/launcher/main.rs).
 It's a UI example, not the player: it generates 10,000 entries per system,
-keeps favorites in memory and never opens a ROM or loads a core.
+keeps favorites in memory and never opens a ROM or loads a core. Pass a
+folder to [browse real files](library.md) instead: `mise run ui -- /path/to/Roms`.
 
 | Action | Keyboard | Controller |
 | --- | --- | --- |

@@ -2177,6 +2177,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "retroflux-library"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "retroflux-libretro"
 version = "0.1.0"
 dependencies = [
@@ -2321,6 +2328,7 @@ dependencies = [
  "cosmic-text",
  "pollster",
  "retroflux-input",
+ "retroflux-library",
  "taffy",
  "wgpu",
  "winit",

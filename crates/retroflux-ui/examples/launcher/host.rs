@@ -40,6 +40,11 @@ struct Launcher {
 
 impl Launcher {
     fn new(events: &ActiveEventLoop) -> Result<Self, Box<dyn Error>> {
+        let mut args = std::env::args_os().skip(1);
+        let root = args.next().map(std::path::PathBuf::from);
+        if args.next().is_some() {
+            return Err("usage: launcher [LIBRARY_ROOT]".into());
+        }
         let window = Arc::new(
             events.create_window(
                 Window::default_attributes()
@@ -56,7 +61,7 @@ impl Launcher {
             window,
             graphics,
             ui,
-            menu: Menu::default(),
+            menu: Menu::new(root),
             frame: None,
             cursor: None,
             pressed: None,
@@ -246,12 +251,19 @@ impl ApplicationHandler for App {
         let Some(app) = &mut self.launcher else {
             return;
         };
+        if app.menu.update() {
+            app.refresh();
+        }
         if app.window.has_focus() && app.pads.is_some() {
             let now = Instant::now();
             app.poll(now);
             events.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
         } else {
-            events.set_control_flow(ControlFlow::Wait);
+            events.set_control_flow(if app.menu.loading() {
+                ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(30))
+            } else {
+                ControlFlow::Wait
+            });
         }
     }
 }

@@ -1,4 +1,8 @@
 use std::collections::HashSet;
+use std::path::PathBuf;
+
+mod browser;
+use browser::Browser;
 
 use retroflux_ui::{Color, Element, ListState, Navigation, column, list, row, spacer, text};
 
@@ -22,6 +26,8 @@ type View<'a> = Element<'a, Message>;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Message {
+    Browse(usize),
+    Retry,
     Open(usize),
     Favorite(usize, usize),
     Sizes,
@@ -32,6 +38,7 @@ pub enum Message {
 
 #[derive(Default)]
 pub struct Menu {
+    browser: Option<Browser>,
     systems: ListState,
     games: ListState,
     system: Option<usize>,
@@ -41,14 +48,30 @@ pub struct Menu {
 }
 
 impl Menu {
+    pub fn new(root: Option<PathBuf>) -> Self {
+        Self {
+            browser: root.map(Browser::new),
+            ..Self::default()
+        }
+    }
+
+    pub fn loading(&self) -> bool {
+        self.browser.as_ref().is_some_and(Browser::loading)
+    }
+
+    pub fn update(&mut self) -> bool {
+        self.browser.as_mut().is_some_and(Browser::update)
+    }
+
     pub fn percent(&self) -> u16 {
         (100 + self.zoom_steps * 5) as u16
     }
 
     pub fn navigate(&mut self, movement: Navigation) -> bool {
-        let state = match (&mut self.sizes, self.system) {
-            (Some(sizes), _) => sizes,
-            (None, Some(_)) => &mut self.games,
+        let state = match (&mut self.sizes, &mut self.browser, self.system) {
+            (Some(sizes), _, _) => sizes,
+            (_, Some(browser), _) => return browser.navigate(movement),
+            (_, _, Some(_)) => &mut self.games,
             _ => &mut self.systems,
         };
         state.navigate(movement)
@@ -56,6 +79,8 @@ impl Menu {
 
     pub fn apply(&mut self, message: Message) {
         match message {
+            Message::Browse(index) => self.browser.as_mut().unwrap().open(index),
+            Message::Retry => self.browser.as_mut().unwrap().reload(),
             Message::Open(system) => {
                 self.systems.select(system);
                 self.system = Some(system);
@@ -75,7 +100,12 @@ impl Menu {
                 self.sizes = None;
             }
             Message::Back => {
-                if self.sizes.take().is_none() {
+                if self.sizes.take().is_some() {
+                    return;
+                }
+                if let Some(browser) = &mut self.browser {
+                    browser.back();
+                } else {
                     self.system = None;
                 }
             }
@@ -86,7 +116,9 @@ impl Menu {
     pub fn view(&mut self) -> View<'_> {
         let percent = self.percent();
         let show_sizes = self.sizes.is_none();
-        let show_back = self.system.is_some() || !show_sizes;
+        let show_back = self.system.is_some()
+            || !show_sizes
+            || self.browser.as_ref().is_some_and(Browser::can_go_back);
         let mut body = Vec::new();
         let action;
         if let Some(sizes) = &mut self.sizes {
@@ -102,7 +134,11 @@ impl Menu {
                 };
                 item(format!("{value}%"), selected, status).on_click(Message::Zoom(value))
             }));
-            action = "Apply";
+            action = Some("Apply");
+        } else if let Some(browser) = &mut self.browser {
+            let (view, label) = browser.view();
+            body.push(view);
+            action = label;
         } else if let Some(system) = self.system {
             let favorites = &self.favorites;
             body.push(title(SYSTEMS[system]));
@@ -126,7 +162,7 @@ impl Menu {
                     item(name, selected, status).on_click(Message::Favorite(system, index))
                 },
             ));
-            action = "Favorite";
+            action = Some("Favorite");
         } else {
             body.push(list(
                 &mut self.systems,
@@ -134,7 +170,7 @@ impl Menu {
                 48.0,
                 |index, selected| item(SYSTEMS[index], selected, "").on_click(Message::Open(index)),
             ));
-            action = "Open";
+            action = Some("Open");
         }
         let mut footer = Vec::new();
         if show_sizes {
@@ -144,7 +180,9 @@ impl Menu {
         if show_back {
             footer.push(hint("B", "Back").on_click(Message::Back));
         }
-        footer.push(hint("A", action).on_click(Message::Confirm));
+        if let Some(action) = action {
+            footer.push(hint("A", action).on_click(Message::Confirm));
+        }
         body.push(row(footer).gap(8.0).height(48.0));
         column(body)
             .padding(12.0)
@@ -154,7 +192,7 @@ impl Menu {
     }
 }
 
-fn title<'a>(name: &'static str) -> View<'a> {
+fn title(name: &str) -> View<'_> {
     row([text(name, 22.0)])
         .height(48.0)
         .padding_x(16.0)
