@@ -50,6 +50,13 @@ impl Presenter {
         self.renderer.set_notification(message);
     }
 
+    /// Release the previous session's image and overlays without recreating
+    /// the surface, device or pipelines.
+    pub fn clear_frame(&mut self) {
+        self.renderer.image = None;
+        self.set_notification(None);
+    }
+
     /// Redraw the last image even if no new core frame arrived. Leave the
     /// latest upload pending until we have a drawable, not an unbounded queue
     /// of texture writes while the window is hidden.

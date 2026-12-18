@@ -17,7 +17,8 @@ files, or add `--emulators DIR` to [launch games](library.md#launch-games).
 Click or tap a row or footer hint to activate it. Use `-`, `+` or `0` to
 change or reset zoom. F1–F8 request physical window sizes from 320×240 to
 3840×2160, including square and widescreen layouts. The window manager may
-constrain the size.
+constrain the size. During playback the same window shows the game.
+**F1** or **L3 + R3** opens the [game menu](cli.md#windowed-shortcuts).
 
 ## Compose an interface
 

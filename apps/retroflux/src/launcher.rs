@@ -1,4 +1,4 @@
-//! Desktop library frontend. Only a separately launched player loads a core.
+//! Desktop library frontend with opt-in playback in the same window and process.
 
 use std::path::PathBuf;
 
@@ -17,7 +17,7 @@ pub fn command() -> Command {
         .arg(Arg::new("roms").value_name("ROMS").value_parser(value_parser!(PathBuf)))
         .arg(Arg::new("emulators").long("emulators").value_name("DIR")
             .value_parser(value_parser!(PathBuf)).requires("roms")
-            .help("Trust native <id>_libretro libraries in DIR for launch from System (id) folders; omit to browse only"))
+            .help("Trust native <id>_libretro libraries in DIR for repeated in-process use from System (id) folders; omit to browse only"))
 }
 
 pub fn run(args: &ArgMatches) -> crate::AppResult<()> {

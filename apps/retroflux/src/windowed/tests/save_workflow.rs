@@ -81,7 +81,7 @@ fn worker(phase: &str) -> AppResult<()> {
     };
     let (mut playback, _frames, _keys) = Playback::new(args);
     let (mut session, _prefs) = options::start(
-        path,
+        options::CorePath::Single(path),
         &mut playback.host(),
         Some(&dir("content")),
         dirs,

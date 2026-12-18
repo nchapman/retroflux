@@ -23,6 +23,10 @@ fn dropping_the_handle_does_not_allow_in_process_replacement() {
     };
     assert_eq!(snapshot.name, "Fixture");
     assert!(matches!(open(), Err(CoreError::AlreadyLoaded)));
+    #[allow(unsafe_code)]
+    // SAFETY: The trusted inspection fixture supports repeated metadata queries.
+    let reusable = unsafe { LibretroCore::open_reusable(&path) };
+    assert!(matches!(reusable, Err(CoreError::AlreadyLoaded)));
 }
 
 #[test]

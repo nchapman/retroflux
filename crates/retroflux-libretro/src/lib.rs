@@ -76,8 +76,10 @@ pub enum CoreError {
     Path(#[source] std::io::Error),
     #[error("could not load native library: {0}")]
     Load(#[source] libloading::Error),
-    #[error("a core is already loaded; start a new process to load another core")]
+    #[error("core loader is occupied or reserved; use a fresh process")]
     AlreadyLoaded,
+    #[error("core loader disabled after an owner thread panic; restart the process")]
+    LoaderPoisoned,
     #[error("missing required export {name}: {source}")]
     MissingExport {
         name: &'static str,

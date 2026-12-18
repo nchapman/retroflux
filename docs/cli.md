@@ -8,7 +8,8 @@ repository root. They use macOS library names; on Linux use `.so` instead of
 
 `retroflux ui ROMS` browses files without loading native code. Add
 `--emulators DIR` to [play from a trusted directory](library.md#launch-games).
-This starts the same `run` command below, with `--game-menu` enabled.
+Games use the windowed `run` defaults with `--game-menu` enabled, in the
+same process and window. **Esc** ends the game and returns to the library.
 Without a ROM root, `retroflux ui` opens the [generated demo](ui.md).
 
 ## Run a core

@@ -2098,7 +2098,6 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "clap",
- "pollster",
  "retroflux-audio",
  "retroflux-core",
  "retroflux-input",

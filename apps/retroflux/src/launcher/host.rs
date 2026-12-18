@@ -1,34 +1,43 @@
 use std::error::Error;
 use std::path::PathBuf;
-use std::process::Child;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use retroflux_input::{Button, Gamepads};
+use retroflux_input::{Button, Gamepads, Pad};
 use retroflux_ui::{Frame, Navigation, Press, Ui, Viewport};
+use retroflux_video::{Presenter, Scale};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use super::graphics::Graphics;
 use super::menu::{Menu, Message};
 use super::player::Player;
+use crate::windowed::{Game, Notice, SharedPads};
+
+const TITLE: &str = "Retroflux · Library";
 
 pub fn run(root: Option<PathBuf>, player: Option<Player>) -> Result<(), Box<dyn Error>> {
+    let events = EventLoop::<Notice>::with_user_event().build()?;
     let mut app = App {
         root,
         player,
-        ..App::default()
+        proxy: events.create_proxy(),
+        launcher: None,
+        error: None,
     };
-    EventLoop::new()?.run_app(&mut app)?;
+    events.run_app(&mut app)?;
+    if let Some(mut game) = app.launcher.as_mut().and_then(|app| app.game.take()) {
+        game.finish()?;
+    }
     app.error.map_or(Ok(()), Err)
 }
 
-#[derive(Default)]
 struct App {
+    proxy: EventLoopProxy<Notice>,
     root: Option<PathBuf>,
     player: Option<Player>,
     launcher: Option<Launcher>,
@@ -37,7 +46,9 @@ struct App {
 
 struct Launcher {
     player: Option<Player>,
-    child: Option<Child>,
+    proxy: EventLoopProxy<Notice>,
+    game: Option<Game>,
+    presenter: Presenter,
     wait_release: bool,
     window: Arc<Window>,
     graphics: Graphics,
@@ -46,39 +57,44 @@ struct Launcher {
     frame: Option<Frame<Message>>,
     cursor: Option<(f32, f32)>,
     pressed: Option<Press<Message>>,
-    pads: Option<Gamepads>,
+    pads: SharedPads,
     held: Option<(Button, Instant)>,
 }
 
 impl Launcher {
     fn new(
         events: &ActiveEventLoop,
+        proxy: EventLoopProxy<Notice>,
         root: Option<PathBuf>,
         player: Option<Player>,
     ) -> Result<Self, Box<dyn Error>> {
         let window = Arc::new(
             events.create_window(
                 Window::default_attributes()
-                    .with_title("Retroflux · Library")
+                    .with_title(TITLE)
                     .with_inner_size(PhysicalSize::new(640, 480)),
             )?,
         );
-        let graphics = Graphics::new(window.clone())?;
+        let presenter = Presenter::new(window.clone(), Scale::Fit)?;
         let ui = Ui::with_font("Inter Tight", super::FONT.to_vec());
         let mut launcher = Self {
             window,
-            graphics,
+            presenter,
+            graphics: Graphics::default(),
             ui,
             menu: Menu::new(root, player.is_some()),
             player,
-            child: None,
+            game: None,
+            proxy,
             wait_release: false,
             frame: None,
             cursor: None,
             pressed: None,
-            pads: Gamepads::new()
-                .map_err(|e| eprintln!("Gamepad input unavailable: {e}"))
-                .ok(),
+            pads: Arc::new(Mutex::new(
+                Gamepads::new()
+                    .map_err(|e| eprintln!("Gamepad input unavailable: {e}"))
+                    .ok(),
+            )),
             held: None,
         };
         launcher.refresh();
@@ -104,12 +120,16 @@ impl Launcher {
         if let Some(game) = self.menu.apply(message)
             && let Some(player) = &self.player
         {
-            match player.launch(&game) {
-                Ok(child) => {
-                    self.child = Some(child);
+            match player
+                .settings(&game)
+                .and_then(|args| Game::start(args, self.proxy.clone()).map_err(|e| e.to_string()))
+            {
+                Ok(game) => {
+                    self.game = Some(game);
                     self.held = None;
                     self.wait_release = true;
-                    self.window.set_visible(false);
+                    self.window.set_title("Retroflux · Loading…");
+                    self.cursor = None;
                 }
                 Err(error) => self.menu.failed(error),
             }
@@ -117,22 +137,37 @@ impl Launcher {
         self.refresh();
     }
 
-    fn playing(&mut self) -> bool {
-        let Some(child) = &mut self.child else {
-            return false;
+    fn notice(&mut self, notice: Notice) -> crate::AppResult<()> {
+        let Some(game) = &mut self.game else {
+            return Ok(());
         };
-        match child.try_wait() {
-            Ok(None) => return true,
-            Ok(Some(status)) if status.success() => (),
-            Ok(Some(status)) => self.menu.failed(format!(
-                "Player exited ({status}). See terminal for details."
-            )),
-            Err(error) => self.menu.failed(format!("Cannot check player: {error}")),
+        match notice {
+            Notice::Ready => {
+                self.window.set_title("Retroflux");
+                game.connect(self.window.clone(), self.pads.clone(), self.proxy.clone())?;
+            }
+            Notice::Frame => game.frame_ready(),
+            Notice::Finished => {
+                if let Err(error) = game.finish() {
+                    self.menu.failed(error);
+                }
+                self.game = None;
+                self.presenter.clear_frame();
+                self.window.set_title(TITLE);
+                self.refresh();
+            }
         }
-        self.child = None;
-        self.window.set_visible(true);
-        self.refresh();
-        false
+        Ok(())
+    }
+
+    fn draw(&mut self) -> crate::AppResult<()> {
+        if let Some(game) = &mut self.game {
+            game.draw(&self.window, &mut self.presenter)?;
+        } else if let Some(frame) = &self.frame {
+            self.graphics
+                .draw(&mut self.presenter, &self.window, &mut self.ui, frame)?;
+        }
+        Ok(())
     }
 
     fn navigate(&mut self, direction: Navigation) {
@@ -186,9 +221,7 @@ impl Launcher {
         }
     }
 
-    fn poll(&mut self, now: Instant) {
-        let Some(pads) = &mut self.pads else { return };
-        let pad = pads.sample()[0];
+    fn poll(&mut self, now: Instant, pad: Pad) {
         if self.wait_release {
             self.wait_release = pad.buttons.iter().any(|&pressed| pressed);
             return;
@@ -228,10 +261,24 @@ impl Launcher {
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<Notice> for App {
+    fn user_event(&mut self, events: &ActiveEventLoop, notice: Notice) {
+        if let Some(app) = &mut self.launcher
+            && let Err(error) = app.notice(notice)
+        {
+            self.error = Some(error);
+            events.exit();
+        }
+    }
+
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.launcher.is_none() {
-            match Launcher::new(events, self.root.take(), self.player.take()) {
+            match Launcher::new(
+                events,
+                self.proxy.clone(),
+                self.root.take(),
+                self.player.take(),
+            ) {
                 Ok(launcher) => self.launcher = Some(launcher),
                 Err(error) => {
                     self.error = Some(error);
@@ -246,18 +293,36 @@ impl ApplicationHandler for App {
             return;
         };
         match event {
-            WindowEvent::CloseRequested => events.exit(),
-            WindowEvent::Resized(_) => app.refresh(),
+            WindowEvent::CloseRequested | WindowEvent::Destroyed => events.exit(),
             WindowEvent::RedrawRequested => {
-                if let Some(frame) = &app.frame
-                    && let Err(error) = app.graphics.draw(&app.window, &mut app.ui, frame)
-                {
-                    self.error = Some(error.into());
+                if let Err(error) = app.draw() {
+                    self.error = Some(error);
                     events.exit();
                 }
             }
-            // On Wayland the launcher can remain visible underneath the player.
-            _ if app.child.is_some() => (),
+            event if app.game.is_some() => {
+                let game = app.game.as_mut().unwrap();
+                match event {
+                    WindowEvent::Resized(_) | WindowEvent::Occluded(false) => {
+                        app.window.request_redraw()
+                    }
+                    WindowEvent::Focused(focused) => game.focus(focused),
+                    WindowEvent::KeyboardInput {
+                        event,
+                        is_synthetic,
+                        ..
+                    } => {
+                        game.key(retroflux_window::key_action(
+                            event.physical_key,
+                            event.state,
+                            is_synthetic,
+                            event.repeat,
+                        ));
+                    }
+                    _ => (),
+                }
+            }
+            WindowEvent::Resized(_) | WindowEvent::Occluded(false) => app.refresh(),
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
@@ -298,18 +363,26 @@ impl ApplicationHandler for App {
         let Some(app) = &mut self.launcher else {
             return;
         };
-        if app.playing() {
-            events.set_control_flow(ControlFlow::WaitUntil(
-                Instant::now() + Duration::from_millis(50),
-            ));
+        if let Some(game) = &app.game {
+            let (flow, redraw) = retroflux_window::redraw_policy(game.deadline(), Instant::now());
+            if redraw {
+                app.window.request_redraw();
+            }
+            events.set_control_flow(flow);
             return;
         }
         if app.menu.update() {
             app.refresh();
         }
-        if app.window.has_focus() && app.pads.is_some() {
+        // No worker remains after join, so the backend can be sampled without
+        // holding a lock across a call into the controller driver.
+        if app.window.has_focus()
+            && let Some(shared) = Arc::get_mut(&mut app.pads)
+            && let Ok(Some(pads)) = shared.get_mut()
+        {
             let now = Instant::now();
-            app.poll(now);
+            let pad = pads.sample()[0];
+            app.poll(now, pad);
             events.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
         } else {
             events.set_control_flow(if app.menu.loading() {

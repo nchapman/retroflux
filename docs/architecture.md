@@ -47,10 +47,10 @@ The runtime can drive either session without knowing the adapter or devices.
 
 - **`retroflux`** owns `ui`, `info`, `audio-devices` and `run`, including headless
   and windowed playback, profiles, persistence and input recording/replay.
-  The [launcher](library.md#launch-games) keeps its navigation state and
-  starts a separate `retroflux run` process per game. Only that child loads
-  the library. Inside the player, the [windowed worker](#windowed-playback)
-  is a thread. Native Pulse and the SDK are test
+  The [launcher](library.md#launch-games) keeps its navigation state, window,
+  GPU surface and controller backend. Each game gets a new
+  [windowed worker](#windowed-playback) thread in the same process.
+  Native Pulse and the SDK are test
   dependencies, not built-in playback choices.
 - **`retroflux-lab`** owns [diff](diff.md), [suite](suites.md),
   [playtest](playtest.md), `trace`, `diff-trace`, `inspect-trace`, `investigate`,
@@ -193,11 +193,19 @@ static output slot per query and immediately copies the result. Only the owner
 thread can query it. The core must fill it synchronously without retaining the
 pointer, reentering inspection or unwinding across the C boundary.
 
-The handle stays on its opening thread. A process-wide slot rejects a second
-open. An OS load failure releases the slot. Once the OS loads a core, the
-loader retains the mapping until process exit, even if validation fails or the handle
-is dropped. Use a fresh process for the next core: native hooks may outlive
-the handle. Owned metadata can outlive the handle without borrowing core memory.
+The handle stays on its opening thread. Only one handle can be live in the
+process. An OS load failure releases the slot. A successful OS load retains
+the mapping until exit, even if validation fails: native hooks may outlive the
+handle. Owned metadata doesn't borrow core memory.
+
+`LibretroCore::open` reserves the process for a single load. The launcher
+opts into `open_reusable` instead. It reuses one mapping per canonical path
+and allows sequential sessions, never concurrent ones. The modes cannot be
+mixed. Reusable cores must coexist, tolerate initialization on successive
+threads and release session resources at deinit, including after a failed
+load. The loader cannot reclaim a core's leaked allocations or isolate a
+native crash. The [reuse test](../apps/retroflux/tests/reusable.rs) checks
+switching, teardown and clean state across repeated loads.
 Keep in-process loader tests in separate integration test binaries, as in the
 [lifetime test](../apps/retroflux/tests/loader_lifetime.rs).
 
@@ -407,13 +415,16 @@ audio device callback      ← bounded stereo queue   ←  and resampling
 ```
 
 The worker opens the library, starts the session and waits for the display to
-initialize. The main thread creates the window and GPU only for a successful
-nonzero run. Once started, the worker never waits for a redraw or a free
+initialize. Standalone playback creates a window and GPU only for a successful
+nonzero run. The [embedded player](../apps/retroflux/src/windowed/embedded.rs)
+connects to the existing presenter and borrows the launcher's controllers
+until playback ends. Once started, the worker never waits for a redraw or a free
 drawable. Window close or presentation failure interrupts its deadline wait;
 a running core call finishes normally. The worker drops the stream and closes
 the session with the live host on the opening thread, including on startup
-errors. The main thread joins it before returning. Worker completion wakes
-the event loop for a final draw even if no further redraw is scheduled.
+errors. Worker completion wakes the event loop even if no redraw is scheduled.
+The launcher waits for save publication and joins the worker before returning
+to the library or allowing another launch.
 Headless runs remain synchronous and unpaced, without a window or device.
 
 The [runtime clock](../crates/retroflux-runtime/src/clock.rs) retains just the

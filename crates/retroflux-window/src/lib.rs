@@ -34,14 +34,20 @@ pub trait Application {
     }
 }
 
+/// Translate physical input consistently for standalone and embedded games.
 #[derive(Debug, PartialEq)]
-enum KeyAction {
+pub enum KeyAction {
     Ignore,
     Exit,
     Forward(KeyCode, bool),
 }
 
-fn key_action(key: PhysicalKey, state: ElementState, synthetic: bool, repeat: bool) -> KeyAction {
+pub fn key_action(
+    key: PhysicalKey,
+    state: ElementState,
+    synthetic: bool,
+    repeat: bool,
+) -> KeyAction {
     // Don't resurrect keys held across a focus change or repeat hotkeys.
     let pressed = state.is_pressed();
     if pressed && (synthetic || repeat) {
@@ -54,7 +60,8 @@ fn key_action(key: PhysicalKey, state: ElementState, synthetic: bool, repeat: bo
     }
 }
 
-fn redraw_policy(deadline: Option<Instant>, now: Instant) -> (ControlFlow, bool) {
+/// Choose the next sleep deadline and whether a redraw is due now.
+pub fn redraw_policy(deadline: Option<Instant>, now: Instant) -> (ControlFlow, bool) {
     match deadline {
         Some(time) if time > now => (ControlFlow::WaitUntil(time), false),
         Some(_) => (ControlFlow::Wait, true),
@@ -62,15 +69,17 @@ fn redraw_policy(deadline: Option<Instant>, now: Instant) -> (ControlFlow, bool)
     }
 }
 
+/// Coalesce frame wakeups while a display is busy. Share one per producer.
 #[derive(Default)]
-struct PendingFrame(AtomicBool);
+pub struct PendingFrame(AtomicBool);
 
 impl PendingFrame {
-    fn try_queue_notice(&self) -> bool {
+    /// Only the first publication since the last notice needs to wake the UI.
+    pub fn try_queue_notice(&self) -> bool {
         !self.0.swap(true, Ordering::AcqRel)
     }
 
-    fn notice_received(&self) {
+    pub fn notice_received(&self) {
         self.0.swap(false, Ordering::AcqRel);
     }
 }

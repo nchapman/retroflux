@@ -4,15 +4,12 @@
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use retroflux_input::{Button, Pad};
-use retroflux_ui::{
-    Color, ListState, Navigation, Renderer, Ui, Viewport, column, list, row, spacer,
-};
-use retroflux_window::Application;
+use retroflux_ui::{Color, ListState, Navigation, Ui, Viewport, column, list, row, spacer};
 
 use super::{AppResult, Command, Display, KeyCode, Presenter, Window};
 use crate::launcher::{
     FONT,
-    graphics::render,
+    graphics::Graphics,
     menu::{PAPER, hint, item, title},
 };
 
@@ -89,7 +86,7 @@ const ITEMS: [(Action, &str); 5] = [
 
 pub(super) struct Menu {
     ui: Ui,
-    renderer: Option<Renderer>,
+    graphics: Graphics,
     cursor: ListState,
     confirming: bool,
 }
@@ -98,7 +95,7 @@ impl Menu {
     fn new() -> Self {
         Self {
             ui: Ui::with_font("Inter Tight", FONT.to_vec()),
-            renderer: None,
+            graphics: Graphics::default(),
             cursor: ListState::default(),
             confirming: false,
         }
@@ -154,21 +151,11 @@ impl Menu {
         .bold()
         .background(Color::BLACK);
         let frame = self.ui.layout(viewport, body);
-        presenter.draw_custom(
-            size.into(),
-            |device, queue, format, view| {
-                let renderer = self
-                    .renderer
-                    .get_or_insert_with(|| Renderer::new(device, format));
-                Ok(render(renderer, device, queue, view, &mut self.ui, &frame)?)
-            },
-            || window.pre_present_notify(),
-        )?;
-        Ok(())
+        self.graphics.draw(presenter, window, &mut self.ui, &frame)
     }
 }
 
-impl Display<'_> {
+impl Display {
     pub(super) fn menu_key(&mut self, code: KeyCode) {
         self.window.request_redraw();
         let Some(menu) = &mut self.menu else {

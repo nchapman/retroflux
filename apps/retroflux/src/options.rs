@@ -37,8 +37,13 @@ pub(super) fn arguments(run: Command) -> Command {
 
 pub(super) struct Preferences(OptionFile);
 
+pub(super) enum CorePath<'a> {
+    Single(&'a Path),
+    Library(&'a Path),
+}
+
 pub(super) fn start(
-    path: &Path,
+    source: CorePath<'_>,
     host: &mut Host<'_>,
     content: Option<&Path>,
     directories: Directories,
@@ -51,7 +56,16 @@ pub(super) fn start(
             .map(String::as_str),
     )?;
     let controllers = controls::controllers(args)?;
-    let mut core = open(path)?;
+    let (path, mut core) = match source {
+        CorePath::Single(path) => (path, open(path)?),
+        CorePath::Library(path) => {
+            #[allow(unsafe_code)]
+            // SAFETY: --emulators explicitly trusts ABI-conforming, reinitializable
+            // cores from the selected directory, including across session threads.
+            let core = unsafe { retroflux_libretro::LibretroCore::open_reusable(path) }?;
+            (path, core)
+        }
+    };
     core.set_realtime(
         !args.get_flag("headless")
             && !args.contains_id("inspection")

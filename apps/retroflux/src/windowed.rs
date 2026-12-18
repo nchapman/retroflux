@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,7 @@ use retroflux_input::{Gamepads, Keyboard, LiveInput};
 use retroflux_libretro::Directories;
 use retroflux_runtime::{PlaybackClock, PlaybackEvent, PlaybackLoop, StopPlayback, command_loop};
 use retroflux_video::{FramePublisher, FrameReceiver, Presenter, Scale, frame_channel};
-use retroflux_window::{Application, KeyCode, Wake, Window};
+use retroflux_window::{Application, KeyCode, Window};
 use triple_buffer::{Input, Output, TripleBuffer};
 
 use super::controls::{Hotkey, hotkeys};
@@ -22,6 +22,8 @@ use super::recording::RecordingMode;
 use super::sound::Sound;
 use super::{AppResult, AudioCount, describe, finish, options, summary};
 
+mod embedded;
+pub(super) use embedded::{Game, Notice};
 mod menu;
 mod transport;
 use transport::{Command, Interactive, Transport};
@@ -35,6 +37,15 @@ struct Status {
     message: String,
 }
 
+// The launcher lends its controller context for the duration of playback.
+// Lock only for the handoff, never on the frame path.
+pub(super) type SharedPads = Arc<Mutex<Option<Gamepads>>>;
+
+struct Connection {
+    notify: Box<dyn Fn() + Send>,
+    pads: Option<SharedPads>,
+}
+
 /// Sent only after successful core initialization. Dropping `begin` cancels
 /// startup if the window or GPU cannot be created.
 struct DisplayPort {
@@ -43,7 +54,7 @@ struct DisplayPort {
     hotkeys: BTreeMap<KeyCode, Hotkey>,
     frames: FrameReceiver,
     keys: Input<Keyboard<KeyCode>>,
-    begin: Sender<Wake>,
+    begin: Sender<Connection>,
 }
 
 #[derive(Default)]
@@ -76,15 +87,22 @@ pub(super) fn run(
         let worker = thread::Builder::new()
             .name("retroflux-core".into())
             .spawn_scoped(scope, move || {
-                Playback::run(path, content, directories, budget, args, pacing, ready)
-                    .map_err(|error| describe(error.as_ref()))
+                Playback::run(
+                    options::CorePath::Single(path),
+                    content,
+                    directories,
+                    budget,
+                    args,
+                    pacing,
+                    |port| ready.send(port).is_ok(),
+                )
+                .map_err(|error| describe(error.as_ref()))
             })?;
         // Failed loads and zero-step runs never need a window or audio device.
         let display = match startup.recv() {
-            Ok(port) => show(port, scale, args.get_flag("fullscreen"), &mut draws, &stop),
+            Ok(port) => show(port, scale, args.get_flag("fullscreen"), &mut draws, stop),
             Err(_) => Ok(()),
         };
-        stop.stop();
         let result = worker
             .join()
             .unwrap_or_else(|_| Err("emulation thread panicked".into()));
@@ -199,13 +217,13 @@ impl Playback {
     }
 
     fn run(
-        path: &Path,
+        path: options::CorePath<'_>,
         content: Option<&Path>,
         directories: Directories,
         budget: Option<usize>,
         args: &clap::ArgMatches,
         pacing: PlaybackLoop<Command>,
-        ready: Sender<DisplayPort>,
+        ready: impl FnOnce(DisplayPort) -> bool,
     ) -> AppResult<Report> {
         let (mut playback, frames, keys) = Self::new(args);
         let (mut session, prefs) =
@@ -223,23 +241,41 @@ impl Playback {
                 super::prepare_playback(&mut session, &mut playback.host(), args, budget)?;
             playback.recording = recording;
             if budget != Some(0)
-                && ready
-                    .send(DisplayPort {
-                        menu_keys,
-                        status,
-                        hotkeys: hotkeys(&playback.input),
-                        frames,
-                        keys,
-                        begin,
-                    })
-                    .is_ok()
-                && let Ok(wake) = start.recv()
+                && ready(DisplayPort {
+                    menu_keys,
+                    status,
+                    hotkeys: hotkeys(&playback.input),
+                    frames,
+                    keys,
+                    begin,
+                })
+                && let Ok(connection) = start.recv()
             {
                 playback.saves = Some(saves);
-                let result =
-                    playback.play(&mut session, args, budget, pacing, || wake.frame_ready());
-                // Drop active effects before save capture and core teardown, including on error.
-                playback.av.pads = None;
+                let Connection { notify, pads } = connection;
+                let pads = pads.filter(|_| playback.av.gamepads_enabled);
+                if let Some(shared) = &pads {
+                    playback.av.pads = shared.lock().ok().and_then(|mut pads| pads.take());
+                } else if playback.av.gamepads_enabled {
+                    playback.av.pads = Gamepads::new()
+                        .inspect_err(|error| {
+                            eprintln!("warning: gamepads unavailable, using keyboard only: {error}")
+                        })
+                        .ok();
+                }
+                let result = playback.play(&mut session, args, budget, pacing, notify);
+                // Silence effects before save capture and teardown, including on error.
+                if let Some(shared) = pads {
+                    if let Some(pads) = &mut playback.av.pads {
+                        pads.stop_rumble();
+                        pads.pause_rumble(false);
+                    }
+                    if let Ok(mut slot) = shared.lock() {
+                        *slot = playback.av.pads.take();
+                    }
+                } else {
+                    playback.av.pads = None;
+                }
                 result?;
                 if let Some(saves) = playback.saves.take() {
                     let steps = playback.report.steps;
@@ -267,16 +303,6 @@ impl Playback {
         pacing: PlaybackLoop<Command>,
         mut notify: impl FnMut(),
     ) -> AppResult<()> {
-        self.av.pads =
-            if !self.av.gamepads_enabled || matches!(self.recording, RecordingMode::Play(_)) {
-                None
-            } else {
-                Gamepads::new()
-                    .inspect_err(|error| {
-                        eprintln!("warning: gamepads unavailable, using keyboard only: {error}")
-                    })
-                    .ok()
-            };
         let mode = self
             .av
             .clock
@@ -496,37 +522,83 @@ impl Playback {
     }
 }
 
+impl DisplayPort {
+    fn connect(
+        self,
+        window: Arc<Window>,
+        control: StopPlayback<Command>,
+        connection: Connection,
+    ) -> AppResult<Display> {
+        let mut display = Display {
+            menu: None,
+            menu_keys: self.menu_keys,
+            window,
+            control,
+            paused: false,
+            status: self.status,
+            overlay: Overlay::default(),
+            label: None,
+            holding: false,
+            hotkeys: self.hotkeys,
+            frames: self.frames,
+            keyboard: Keyboard::default(),
+            keys: self.keys,
+            draws: 0,
+        };
+        display.focus(display.window.has_focus());
+        self.begin
+            .send(connection)
+            .map_err(|_| "emulation stopped during startup")?;
+        Ok(display)
+    }
+}
+
 fn show(
     port: DisplayPort,
     scale: Scale,
     fullscreen: bool,
     draws: &mut usize,
-    control: &StopPlayback<Command>,
+    control: StopPlayback<Command>,
 ) -> AppResult<()> {
     retroflux_window::run(fullscreen, move |window, wake| {
-        let mut display = Display {
-            menu: None,
-            menu_keys: port.menu_keys,
-            presenter: Presenter::new(window.clone(), scale)?,
-            window: window.clone(),
+        let presenter = Presenter::new(window.clone(), scale)?;
+        let display = port.connect(
+            window,
             control,
-            paused: false,
-            status: port.status,
-            overlay: Overlay::default(),
-            label: None,
-            holding: false,
-            hotkeys: port.hotkeys,
-            frames: port.frames,
-            keyboard: Keyboard::default(),
-            keys: port.keys,
+            Connection {
+                notify: Box::new(move || wake.frame_ready()),
+                pads: None,
+            },
+        )?;
+        Ok(Standalone {
+            display,
+            presenter,
             draws,
-        };
-        display.focus(window.has_focus());
-        port.begin
-            .send(wake)
-            .map_err(|_| "emulation stopped during startup")?;
-        Ok(display)
+        })
     })
+}
+
+struct Standalone<'a> {
+    display: Display,
+    presenter: Presenter,
+    draws: &'a mut usize,
+}
+
+impl Application for Standalone<'_> {
+    fn key(&mut self, code: KeyCode, pressed: bool) {
+        self.display.key(code, pressed);
+    }
+    fn focus(&mut self, focused: bool) {
+        self.display.focus(focused);
+    }
+    fn redraw_deadline(&self) -> Option<Instant> {
+        self.display.overlay.deadline()
+    }
+    fn draw(&mut self, window: &Window) -> AppResult<()> {
+        self.display.draw(window, &mut self.presenter)?;
+        *self.draws = self.display.draws;
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -576,25 +648,24 @@ impl Overlay {
     }
 }
 
-struct Display<'a> {
+struct Display {
     menu: Option<menu::Menu>,
     menu_keys: Option<mpsc::Receiver<KeyCode>>,
     window: Arc<Window>,
-    control: &'a StopPlayback<Command>,
+    control: StopPlayback<Command>,
     status: Output<Status>,
     overlay: Overlay,
     label: Option<String>,
     holding: bool,
     paused: bool,
     hotkeys: BTreeMap<KeyCode, Hotkey>,
-    presenter: Presenter,
     frames: FrameReceiver,
     keyboard: Keyboard<KeyCode>,
     keys: Input<Keyboard<KeyCode>>,
-    draws: &'a mut usize,
+    draws: usize,
 }
 
-impl Application for Display<'_> {
+impl Display {
     fn key(&mut self, code: KeyCode, pressed: bool) {
         if self.menu.is_some() || (self.menu_keys.is_some() && code == KeyCode::F1) {
             if pressed {
@@ -658,11 +729,7 @@ impl Application for Display<'_> {
         self.keys.write(self.keyboard.clone());
     }
 
-    fn redraw_deadline(&self) -> Option<Instant> {
-        self.overlay.deadline()
-    }
-
-    fn draw(&mut self, window: &Window) -> AppResult<()> {
+    fn draw(&mut self, window: &Window, presenter: &mut Presenter) -> AppResult<()> {
         while let Some(key) = self.menu_keys.as_ref().and_then(|rx| rx.try_recv().ok()) {
             if window.has_focus() {
                 self.menu_key(key);
@@ -675,10 +742,10 @@ impl Application for Display<'_> {
         }
         let label = self.overlay.label(now);
         if let Some(menu) = &mut self.menu {
-            return menu.draw(&mut self.presenter, window, label);
+            return menu.draw(presenter, window, label);
         }
         if self.label.as_deref() != label {
-            self.presenter.set_notification(label);
+            presenter.set_notification(label);
             self.label = label.map(str::to_owned);
             window.set_title(&label.map_or_else(
                 || "Retroflux".to_owned(),
@@ -688,13 +755,10 @@ impl Application for Display<'_> {
         let Some((video, geometry)) = self.frames.latest() else {
             return Ok(());
         };
-        if self
-            .presenter
-            .draw(window.inner_size().into(), video, geometry, || {
-                window.pre_present_notify()
-            })?
-        {
-            *self.draws += 1;
+        if presenter.draw(window.inner_size().into(), video, geometry, || {
+            window.pre_present_notify()
+        })? {
+            self.draws += 1;
         }
         Ok(())
     }

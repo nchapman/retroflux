@@ -10,7 +10,6 @@ retroflux-library.workspace = true
 retroflux-ui.workspace = true
 wgpu.workspace = true
 winit.workspace = true
-pollster.workspace = true
 blake3.workspace = true
 tempfile.workspace = true
 clap.workspace = true
@@ -32,7 +31,7 @@ retroflux-sdk.workspace = true
 retroflux-test-host.workspace = true
 zip.workspace = true
 
-# Only the explicit --core trust decision may invoke the unsafe loader.
+# Only explicit --core and --emulators trust decisions may invoke the unsafe loader.
 [lints.rust]
 unsafe_code = "deny"
 

@@ -1,10 +1,10 @@
+use std::collections::{HashMap, hash_map::Entry};
 use std::ffi::{CStr, CString, c_char};
 use std::marker::PhantomData;
-use std::mem::ManuallyDrop;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard, TryLockError};
 
 use libloading::Library;
 use retroflux_libretro_sys::{Exports, RETRO_API_VERSION, retro_system_info};
@@ -26,7 +26,15 @@ pub use report::CompatibilityReport;
 pub use session::{Directories, LibretroSession, MemoryRegion};
 
 // A library may register process-lifetime hooks even before retro_init.
-static OCCUPIED: AtomicBool = AtomicBool::new(false);
+// Keep mappings (including rejected plugins) until exit, but don't acquire
+// another OS library reference on every game. The guard is the session lease.
+#[derive(Default)]
+struct Libraries {
+    mapped: HashMap<PathBuf, Library>,
+    single_use: bool,
+}
+
+static LIBRARIES: LazyLock<Mutex<Libraries>> = LazyLock::new(Mutex::default);
 
 /// One owner-thread handle. Dropping it does not unload the native library.
 pub struct LibretroCore {
@@ -34,7 +42,7 @@ pub struct LibretroCore {
     path: Option<CString>,
     realtime: bool,
     observer: Option<fn(&CompatibilityReport)>,
-    _library: ManuallyDrop<Library>,
+    _lease: MutexGuard<'static, Libraries>,
     _owner_thread: PhantomData<Rc<()>>,
 }
 
@@ -65,32 +73,54 @@ impl LibretroCore {
     /// No callbacks may outlive deinitialization. Symbol names and API version
     /// checks cannot establish these guarantees.
     pub unsafe fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
-        // Never let a bare filename trigger the platform library search path.
-        let path = path.as_ref().canonicalize().map_err(CoreError::Path)?;
-        if OCCUPIED.swap(true, Ordering::AcqRel) {
+        // SAFETY: forward the caller's contract, without allowing another load.
+        unsafe { Self::load(path.as_ref(), false) }
+    }
+
+    /// Open one of several trusted cores for sequential sessions in this process.
+    /// Reuses the first mapping for a canonical path, even if the file changes.
+    /// No other core can be active; this mode cannot be mixed with [Self::open].
+    ///
+    /// # Safety
+    ///
+    /// In addition to [Self::open]'s requirements, every library must tolerate
+    /// coexistence with the other resident libraries and repeated initialization
+    /// on successive owner threads. It must quiesce all session activity, release
+    /// resources and reset globals at deinit, including after failed loads.
+    pub unsafe fn open_reusable(path: impl AsRef<Path>) -> Result<Self, CoreError> {
+        // SAFETY: the caller explicitly accepts the stronger reinitialization contract.
+        unsafe { Self::load(path.as_ref(), true) }
+    }
+
+    unsafe fn load(path: &Path, reusable: bool) -> Result<Self, CoreError> {
+        let path = path.canonicalize().map_err(CoreError::Path)?;
+        let mut lease = LIBRARIES.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => CoreError::AlreadyLoaded,
+            // A panic while native state is live invalidates our reuse guarantee.
+            TryLockError::Poisoned(_) => CoreError::LoaderPoisoned,
+        })?;
+        if lease.single_use || (!reusable && !lease.mapped.is_empty()) {
             return Err(CoreError::AlreadyLoaded);
         }
-
-        #[cfg(unix)]
-        let loaded = {
-            use libloading::os::unix::{self, RTLD_LOCAL, RTLD_NOW};
-            // Resolve imports used only by playback now, while we can report load errors.
+        if let Entry::Vacant(entry) = lease.mapped.entry(path.clone()) {
+            #[cfg(unix)]
+            let loaded = {
+                use libloading::os::unix::{self, RTLD_LOCAL, RTLD_NOW};
+                // Resolve imports used only by playback now, while we can report load errors.
+                // SAFETY: The caller trusts the library and its dependencies to execute.
+                unsafe { unix::Library::open(Some(&path), RTLD_NOW | RTLD_LOCAL) }
+                    .map(Library::from)
+            };
+            #[cfg(not(unix))]
             // SAFETY: The caller trusts the library and its dependencies to execute.
-            unsafe { unix::Library::open(Some(&path), RTLD_NOW | RTLD_LOCAL) }.map(Library::from)
-        };
-        #[cfg(not(unix))]
-        // SAFETY: The caller trusts the library and its dependencies to execute.
-        let loaded = unsafe { Library::new(&path) };
+            let loaded = unsafe { Library::new(&path) };
 
-        let library = match loaded {
-            Ok(handle) => ManuallyDrop::new(handle),
-            Err(error) => {
-                OCCUPIED.store(false, Ordering::Release);
-                return Err(CoreError::Load(error));
-            }
-        };
+            entry.insert(loaded.map_err(CoreError::Load)?);
+        }
+        lease.single_use = !reusable;
+        let library = &lease.mapped[&path];
         // SAFETY: The caller guarantees matching signatures; the library stays mapped.
-        let exports = unsafe { resolve(&library)? };
+        let exports = unsafe { resolve(library)? };
         // SAFETY: This export takes no arguments and is valid before initialization.
         let found = unsafe { (exports.retro_api_version)() };
         if found != RETRO_API_VERSION {
@@ -105,7 +135,7 @@ impl LibretroCore {
             path: path.to_str().and_then(|s| CString::new(s).ok()),
             realtime: false,
             observer: None,
-            _library: library,
+            _lease: lease,
             _owner_thread: PhantomData,
         })
     }
@@ -136,7 +166,7 @@ impl LibretroCore {
         // Honor the strict reading of retro_get_system_info's static allocation rule.
         static mut OUTPUT: retro_system_info = EMPTY;
         let output = &raw mut OUTPUT;
-        // SAFETY: OCCUPIED permits one handle, confined to its owner thread. The open
+        // SAFETY: The exclusive lease permits one handle, confined to its owner thread. The open
         // contract rules out reentry and concurrent or deferred access. No reference
         // to OUTPUT is formed. Reset before each synchronous call and copy the result.
         let raw = unsafe {

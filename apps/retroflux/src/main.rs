@@ -171,8 +171,7 @@ fn main() -> ExitCode {
 
 fn open(path: &Path) -> Result<LibretroCore, CoreError> {
     #[allow(unsafe_code)]
-    // SAFETY: --core names a trusted, ABI-conforming native plugin. The launcher
-    // supplies it only from the explicitly authorized --emulators directory.
+    // SAFETY: --core names a trusted, ABI-conforming native plugin.
     unsafe {
         LibretroCore::open(path)
     }
@@ -285,7 +284,13 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
         },
         av: &mut av,
     };
-    let (mut session, prefs) = options::start(path, &mut host, content, directories, args)?;
+    let (mut session, prefs) = options::start(
+        options::CorePath::Single(path),
+        &mut host,
+        content,
+        directories,
+        args,
+    )?;
     if args.contains_id("inspection") {
         if args.get_flag("list-options") {
             prefs.list(&session);

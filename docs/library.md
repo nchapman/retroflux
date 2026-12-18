@@ -19,9 +19,12 @@ mise run ui -- "/path/to/Roms" --emulators "/path/to/Emulators"
 ```
 
 **Only specify a local directory of trusted native libraries that you control.**
-Keep it separate from ROMs and shared or writable-by-others folders. The
-launcher starts a fresh `retroflux run` process for each selection. This isolates
-player failures, **not** malicious code. Treat content as trusted too.
+Keep it separate from ROMs and shared or writable-by-others folders. Games
+run in the launcher process. Trust both the content and the cores: a crashing
+or hung core can take down the application. Use cores that release resources,
+stop callbacks and reset their state at deinit. The launcher keeps each loaded
+library mapped until exit. Quit before updating a library, even if it failed
+validation.
 
 The folder suffix is the entire mapping. On Linux, `Game Boy (gb)/` uses
 `Emulators/gb_libretro.so`. On macOS use `.dylib`; on Windows use `.dll`.
@@ -31,9 +34,9 @@ or libraries produce an error; Back restores your selection. Install the file
 and select the game again without restarting.
 
 Press **F1** or **L3 + R3** in the player for the [game menu](cli.md#windowed-shortcuts),
-or **Esc** to quit directly. The launcher ignores input while the player runs
-and returns to the same row and scroll position. On Wayland the launcher
-window can remain visible behind the player. The player uses its normal local
+or **Esc** to quit directly. The game, menu and library share one window.
+Quitting a game returns to the same row and scroll position after saving;
+closing the window exits the application. The player uses its normal local
 `.retroflux/saves` and `.retroflux/system` directories relative to the working
 directory, not the ROM tree.
 

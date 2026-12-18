@@ -1,13 +1,12 @@
-use std::env::{self, consts::DLL_SUFFIX};
+use clap::ArgMatches;
+use std::env::consts::DLL_SUFFIX;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
 
 use retroflux_library::Game;
 
 pub(super) struct Player {
     directory: PathBuf,
-    program: PathBuf,
 }
 
 impl Player {
@@ -17,11 +16,10 @@ impl Player {
         }
         Ok(Self {
             directory: directory.canonicalize()?,
-            program: env::current_exe()?,
         })
     }
 
-    fn command(&self, game: &Game) -> Result<Command, String> {
+    pub fn settings(&self, game: &Game) -> Result<ArgMatches, String> {
         // The ROM tree supplies an identifier, never a path. Only accept direct,
         // regular files in the trusted directory, not links to other locations.
         let id = game
@@ -42,21 +40,20 @@ impl Player {
             Ok(_) => return Err(format!("Not a regular file: {name}")),
             Err(error) => return Err(format!("{name}: {}", error.kind())),
         }
-        let mut command = Command::new(&self.program);
-        command
-            .arg("run")
-            .arg("--game-menu")
-            .arg("--core")
-            .arg(core)
-            .arg("--")
-            .arg(&game.path);
-        Ok(command)
-    }
-
-    pub fn launch(&self, game: &Game) -> Result<Child, String> {
-        self.command(game)?
-            .spawn()
-            .map_err(|e| format!("Cannot start player: {e}"))
+        // Share playback defaults and validation with run. Both paths are
+        // individual OS strings; content can never supply a flag.
+        let mut matches = crate::cli()
+            .try_get_matches_from([
+                "retroflux".as_ref(),
+                "run".as_ref(),
+                "--game-menu".as_ref(),
+                "--core".as_ref(),
+                core.as_os_str(),
+                "--".as_ref(),
+                game.path.as_os_str(),
+            ])
+            .map_err(|e| e.to_string())?;
+        Ok(matches.remove_subcommand().unwrap().1)
     }
 }
 
@@ -92,13 +89,7 @@ mod tests {
         assert_eq!(games.len(), 2);
         for entry in games {
             let Entry::Game(game) = entry else { panic!() };
-            let command = player.command(&game).unwrap();
-            let cli = crate::cli()
-                .try_get_matches_from(
-                    std::iter::once(command.get_program()).chain(command.get_args()),
-                )
-                .unwrap();
-            let args = cli.subcommand_matches("run").unwrap();
+            let args = player.settings(&game).unwrap();
             let id = if game.path.starts_with(root.path().join("Game Boy (gb)")) {
                 "gb"
             } else {
@@ -126,7 +117,7 @@ mod tests {
                 name: "Game".into(),
                 path: "test.gb".into(),
             };
-            assert!(player.command(&game).is_err());
+            assert!(player.settings(&game).is_err());
         };
         rejected(None);
         for id in [
