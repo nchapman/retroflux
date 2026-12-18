@@ -1,5 +1,6 @@
+use retroflux_core::Geometry;
 use retroflux_ui::{Frame, Renderer, Ui};
-use retroflux_video::Presenter;
+use retroflux_video::{Presenter, SoftwareVideo};
 use winit::window::Window;
 
 #[derive(Default)]
@@ -15,15 +16,22 @@ impl Graphics {
         window: &Window,
         ui: &mut Ui,
         frame: &Frame<M>,
+        background: Option<(&mut SoftwareVideo, Geometry)>,
     ) -> crate::AppResult<()> {
         let size = window.inner_size();
-        let drawn = presenter.draw_custom(
+        let load = if background.is_some() {
+            wgpu::LoadOp::Load
+        } else {
+            wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+        };
+        let drawn = presenter.draw_composite(
             size.into(),
+            background,
             |device, queue, format, view| {
                 let renderer = self
                     .renderer
                     .get_or_insert_with(|| Renderer::new(device, format));
-                Ok(render(renderer, device, queue, view, ui, frame)?)
+                Ok(render(renderer, device, queue, view, ui, frame, load)?)
             },
             || window.pre_present_notify(),
         )?;
@@ -45,6 +53,7 @@ fn render<M>(
     view: &wgpu::TextureView,
     ui: &mut Ui,
     frame: &Frame<M>,
+    load: wgpu::LoadOp<wgpu::Color>,
 ) -> Result<(), String> {
     renderer.prepare(device, queue, ui, frame)?;
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -54,7 +63,7 @@ fn render<M>(
             resolve_target: None,
             depth_slice: None,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                load,
                 store: wgpu::StoreOp::Store,
             },
         })],

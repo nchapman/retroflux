@@ -374,8 +374,8 @@ frontend management, not writes a core makes itself using the save directory.
 ## Save states
 
 The [CLI](../apps/retroflux/src/persistence.rs) restores a trusted slot **after**
-save RAM and RTC and **before** the first step, window, playback deadline or audio
-stream. This starts a fresh timeline: no previous upload, samples or drift
+save RAM and RTC and **before** the first step, playback deadline or audio
+submission. This starts a fresh timeline: no previous upload, samples or drift
 correction survive. The adapter refreshes AV configuration after a successful
 restore. A failed restore ends the run without stepping or saving. Windowed [slot commands](cli.md#windowed-shortcuts) use the same files.
 The owner thread handles them between steps, even during pause. A successful
@@ -400,6 +400,16 @@ fields and payload. Reject mismatched core name or version, content, OS,
 architecture, endianness or pointer width. Neither a checksum nor matching
 metadata guarantees safety or that different builds with the same version are
 compatible. Only use trusted cores and files.
+
+Manual saves with the game menu enabled can include a thumbnail of the
+last published frame. These use v2: after the magic, compatibility digest
+and state checksum come a little-endian u32 preview length, BLAKE3 preview
+checksum, up to 256 KiB of preview bytes, then the state payload. The preview
+checksum binds both digests and lengths to the image so browsing doesn't
+read the state payload. The frontend stores little-endian u32 width and
+height followed by RGBA8 pixels, at most 256×224. Saves without a preview
+still use v1. [Automatic resume](library.md#launch-games) is a launcher policy,
+not part of the container or the core API.
 
 The [adapter](../crates/retroflux-libretro/src/loader/session.rs) queries size
 for each operation and accepts 1 byte through 64 MiB. It supports ordinary
@@ -481,6 +491,15 @@ The frontend handles device-rate conversion, buffering and output. Following
 [our design principles](design.md#make-the-engineering-decisions), we choose
 one frontend resampler. A [core option](#core-options) that selects a resampler
 inside a libretro core doesn't change the frontend converter.
+
+When a game is selected in a playable library, the launcher prepares one
+default output in the background. Unless claimed it expires after five
+seconds. No ROM or core is opened speculatively. The launcher proceeds
+muted if device setup hasn't completed within 200 ms of the display handshake.
+If the device is slow to
+start, the first frames still publish immediately. Once primed, the owner
+uses interruptible deadlines to avoid overflowing the queue until the first
+audio consumption, for at most 300 ms from playback startup.
 
 The [windowed host](../apps/retroflux/src/sound.rs) applies accepted sample-rate
 changes in callback order, including between writes within one step. Single and

@@ -16,6 +16,7 @@ use winit::window::{Window, WindowId};
 use super::graphics::Graphics;
 use super::menu::{Menu, Message};
 use super::player::Player;
+use crate::sound::Warmup;
 use crate::windowed::{Game, Notice, SharedPads};
 
 const TITLE: &str = "Retroflux · Library";
@@ -48,6 +49,7 @@ struct Launcher {
     player: Option<Player>,
     proxy: EventLoopProxy<Notice>,
     game: Option<Game>,
+    warmup: Option<Warmup>,
     presenter: Presenter,
     wait_release: bool,
     window: Arc<Window>,
@@ -85,6 +87,7 @@ impl Launcher {
             menu: Menu::new(root, player.is_some()),
             player,
             game: None,
+            warmup: None,
             proxy,
             wait_release: false,
             frame: None,
@@ -102,6 +105,9 @@ impl Launcher {
     }
 
     fn refresh(&mut self) {
+        if self.game.is_none() && self.menu.playable() {
+            Warmup::prepare(&mut self.warmup);
+        }
         let size = self.window.inner_size();
         let zoom = f32::from(self.menu.percent()) / 100.0;
         self.frame = Viewport::new(size.width, size.height, 480.0, zoom)
@@ -111,7 +117,8 @@ impl Launcher {
     }
 
     fn activate(&mut self, mut message: Message) {
-        if message == Message::Confirm {
+        let fresh = message == Message::Fresh;
+        if matches!(message, Message::Confirm | Message::Fresh) {
             let Some(&action) = self.frame.as_ref().and_then(Frame::confirm) else {
                 return;
             };
@@ -120,11 +127,16 @@ impl Launcher {
         if let Some(game) = self.menu.apply(message)
             && let Some(player) = &self.player
         {
-            match player
-                .settings(&game)
+            let settings = if fresh {
+                player.settings_with_resume(&game, false)
+            } else {
+                player.settings(&game)
+            };
+            match settings
                 .and_then(|args| Game::start(args, self.proxy.clone()).map_err(|e| e.to_string()))
             {
                 Ok(game) => {
+                    Warmup::prepare(&mut self.warmup);
                     self.game = Some(game);
                     self.held = None;
                     self.wait_release = true;
@@ -144,7 +156,12 @@ impl Launcher {
         match notice {
             Notice::Ready => {
                 self.window.set_title("Retroflux");
-                game.connect(self.window.clone(), self.pads.clone(), self.proxy.clone())?;
+                game.connect(
+                    self.window.clone(),
+                    self.pads.clone(),
+                    Warmup::claim(&mut self.warmup),
+                    self.proxy.clone(),
+                )?;
             }
             Notice::Frame => game.frame_ready(),
             Notice::Finished => {
@@ -165,7 +182,7 @@ impl Launcher {
             game.draw(&self.window, &mut self.presenter)?;
         } else if let Some(frame) = &self.frame {
             self.graphics
-                .draw(&mut self.presenter, &self.window, &mut self.ui, frame)?;
+                .draw(&mut self.presenter, &self.window, &mut self.ui, frame, None)?;
         }
         Ok(())
     }
@@ -201,6 +218,7 @@ impl Launcher {
             Enter | Space => self.activate(Message::Confirm),
             Escape | Backspace => self.activate(Message::Back),
             KeyS => self.activate(Message::Sizes),
+            KeyX if self.menu.playable() => self.activate(Message::Fresh),
             _ => {
                 let sizes = [
                     (F1, 320, 240),
@@ -232,6 +250,7 @@ impl Launcher {
             Button::L,
             Button::R,
             Button::A,
+            Button::X,
             Button::B,
             Button::Start,
         ]
@@ -254,6 +273,7 @@ impl Launcher {
             Button::L => self.navigate(Navigation::PageUp),
             Button::R => self.navigate(Navigation::PageDown),
             Button::A if !repeat => self.activate(Message::Confirm),
+            Button::X if !repeat && self.menu.playable() => self.activate(Message::Fresh),
             Button::B if !repeat => self.activate(Message::Back),
             Button::Start if !repeat => self.activate(Message::Sizes),
             _ => (),

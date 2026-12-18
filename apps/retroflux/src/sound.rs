@@ -1,5 +1,7 @@
 use std::cell::Cell;
-use std::time::Duration;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use retroflux_audio::{Output, Stats};
@@ -43,12 +45,66 @@ pub(super) fn arguments(run: Command) -> Command {
     )
 }
 
+/// Prepare one default device while the user picks a game. A slow open
+/// never blocks the event loop, and idle browsing won't hold a stream open.
+pub(crate) struct Warmup {
+    claim: mpsc::SyncSender<mpsc::Sender<Option<Output>>>,
+    worker: thread::JoinHandle<()>,
+}
+
+impl Warmup {
+    pub fn prepare(slot: &mut Option<Self>) {
+        if slot.as_ref().is_some_and(|job| !job.worker.is_finished()) {
+            return;
+        }
+        let (claim, requested) = mpsc::sync_channel::<mpsc::Sender<Option<Output>>>(1);
+        *slot = thread::Builder::new()
+            .name("retroflux-audio".into())
+            .spawn(move || {
+                let output = Output::open(None, 48_000.0, 32, 100).ok();
+                if let Ok(reply) = requested.recv_timeout(Duration::from_secs(5)) {
+                    let _ = reply.send(output);
+                }
+            })
+            .ok()
+            .map(|worker| Self { claim, worker });
+    }
+
+    // Retain the handle in the launcher. A hung driver can occupy at most
+    // one worker even after a timed-out claim and repeated launches.
+    pub fn claim(slot: &mut Option<Self>) -> Prepared {
+        Self::prepare(slot);
+        let (reply, result) = mpsc::channel();
+        if let Some(job) = slot {
+            let _ = job.claim.try_send(reply);
+        }
+        Prepared(result)
+    }
+}
+
+pub(crate) struct Prepared(mpsc::Receiver<Option<Output>>);
+
+impl Prepared {
+    pub fn receive(self) -> Option<Output> {
+        let output = self
+            .0
+            .recv_timeout(Duration::from_millis(200))
+            .ok()
+            .flatten();
+        if output.is_none() {
+            eprintln!("warning: audio unavailable or slow to open, continuing muted");
+        }
+        output
+    }
+}
+
 pub(super) struct Sound {
     output: Output,
     drift: DriftControl,
     previous: Stats,
     mode: AvInfo,
     correction: f64,
+    starting: Option<Instant>,
 }
 
 impl Sound {
@@ -80,14 +136,30 @@ impl Sound {
         Ok(Some(Self::new(output, mode)))
     }
 
-    fn new(output: Output, mode: AvInfo) -> Self {
+    pub(super) fn new(output: Output, mode: AvInfo) -> Self {
         Self {
             previous: output.stats(),
             output,
             drift: DriftControl::default(),
             mode,
             correction: 0.0,
+            starting: Some(Instant::now()),
         }
+    }
+
+    // Some devices take hundreds of milliseconds to issue the first callback.
+    // Show the first frames immediately, but don't run past priming and discard
+    // the opening audio. Never wait indefinitely for a broken device.
+    pub(super) fn priming(&mut self, now: Instant) -> bool {
+        let Some(start) = self.starting else {
+            return false;
+        };
+        let stats = self.output.stats();
+        if stats.played != 0 || now.saturating_duration_since(start) >= Duration::from_millis(300) {
+            self.starting = None;
+            return false;
+        }
+        stats.queued >= stats.target
     }
 
     pub(super) fn pause(&mut self) {

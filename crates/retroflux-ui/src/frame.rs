@@ -1,4 +1,5 @@
 use crate::Color;
+use crate::element::Image;
 
 /// A physical render target and its density in pixels per logical unit.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,7 +77,7 @@ impl Rect {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 pub(crate) enum Primitive {
     Rect {
@@ -84,6 +85,11 @@ pub(crate) enum Primitive {
         clip: Rect,
         color: Color,
         radius: f32,
+    },
+    Image {
+        bounds: Rect,
+        clip: Rect,
+        image: Image,
     },
     Glyph {
         key: cosmic_text::CacheKey,

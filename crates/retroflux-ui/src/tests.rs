@@ -157,3 +157,49 @@ fn long_labels_shrink_without_stealing_space_from_a_trailing_control() {
     assert_eq!(frame.hit_test(620.0, 240.0), Some(&()));
     assert_eq!(frame.hit_test(570.0, 240.0), None);
 }
+
+#[test]
+fn image_uses_padded_content_bounds_and_shares_pixels_with_the_frame() {
+    use std::sync::Arc;
+
+    let pixels: Arc<[u8]> = [1, 2, 3, 4].into();
+    let thumbnail = image::<()>(1, 1, pixels.clone())
+        .width(40.0)
+        .height(24.0)
+        .padding(4.0);
+    let frame = ui().layout(viewport(1.25), column([thumbnail]));
+    let [
+        Primitive::Image {
+            bounds,
+            clip,
+            image,
+        },
+    ] = frame.paint.as_slice()
+    else {
+        panic!("expected one thumbnail");
+    };
+    assert_eq!(
+        *bounds,
+        Rect {
+            x: 5.0,
+            y: 5.0,
+            width: 40.0,
+            height: 20.0
+        }
+    );
+    assert_eq!(clip, bounds);
+    assert_eq!((image.width, image.height), (1, 1));
+    assert!(Arc::ptr_eq(&image.pixels, &pixels));
+}
+
+#[test]
+fn image_requires_valid_dimensions_and_tightly_packed_rgba() {
+    for (w, h) in [(0, 1), (1, 0), (513, 1), (1, 513)] {
+        let pixels = vec![0; (w * h * 4) as usize];
+        assert!(std::panic::catch_unwind(|| image::<()>(w, h, pixels.into())).is_err());
+    }
+    for len in [7, 9] {
+        assert!(std::panic::catch_unwind(|| image::<()>(2, 1, vec![0; len].into())).is_err());
+    }
+    let _ = image::<()>(512, 512, vec![0; 512 * 512 * 4].into());
+}

@@ -3,8 +3,7 @@ use super::*;
 use retroflux_runtime::{PUBLISH_PROBE, PublishStage};
 use std::{env, fs, io, process};
 
-#[path = "../../../tests/fixtures/battery.rs"]
-mod battery;
+use crate::battery;
 
 const PHASE: &str = "RETROFLUX_TEST_SAVE_PHASE";
 const LOST_EXIT: i32 = 75;

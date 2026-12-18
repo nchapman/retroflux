@@ -1,3 +1,6 @@
+#[cfg(all(test, debug_assertions))]
+#[path = "../tests/fixtures/battery.rs"]
+mod battery;
 mod controls;
 mod launcher;
 mod options;

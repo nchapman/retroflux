@@ -1,6 +1,7 @@
 //! Shared startup and exit policy, plus opt-in windowed battery checkpoints.
 
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{Arg, ArgMatches, Command, value_parser};
@@ -9,6 +10,9 @@ use retroflux_libretro::LibretroSession;
 use retroflux_runtime::{AutosaveError, PendingSave, SaveFile, StateSlots};
 
 use super::AppResult;
+
+// Command-line and interactive slots are restricted to 0–9.
+const RESUME_SLOT: u8 = u8::MAX;
 
 pub(super) fn arguments(run: Command) -> Command {
     let slot = |name, help| {
@@ -71,6 +75,73 @@ fn read_ram<S: SaveRam>(
         }
     }
     session.read_save_ram(host, bytes)
+}
+
+fn resume_bytes(
+    slots: &StateSlots,
+    battery: [Option<&SaveFile>; 2],
+) -> io::Result<Option<Vec<u8>>> {
+    let bytes = match slots.load(RESUME_SLOT) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
+    // A newer standalone battery save (e.g. from `run`) must not be rolled
+    // back by a core that includes RAM in its state.
+    let modified = slots.path(RESUME_SLOT).metadata()?.modified()?;
+    for file in battery.into_iter().flatten() {
+        let meta = match file.path().metadata() {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            other => other?,
+        };
+        if meta.modified()? > modified {
+            return Ok(None);
+        }
+    }
+    Ok(Some(bytes))
+}
+
+fn resume_target(
+    session: &mut LibretroSession,
+    host: &mut Host<'_>,
+    directory: &Path,
+    resume: bool,
+    battery: [Option<&SaveFile>; 2],
+) -> AppResult<Option<(StateSlots, u8)>> {
+    if !session.supports_states(host)? {
+        return Ok(None);
+    }
+    // Compute the content identity once and keep it for the exit snapshot.
+    let prepare = || -> io::Result<_> {
+        let slots = StateSlots::new(
+            directory,
+            session.core_name(),
+            session.core_version(),
+            session.content_reader()?,
+        )?;
+        let bytes = if resume {
+            resume_bytes(&slots, battery)?
+        } else {
+            None
+        };
+        Ok((slots, bytes))
+    };
+    let (slots, bytes) = match prepare() {
+        Ok(state) => state,
+        Err(err) => {
+            // Don't replace a damaged, inaccessible or incompatible state
+            // just because the user opened the game.
+            eprintln!("warning: skipping automatic resume: {err}");
+            return Ok(None);
+        }
+    };
+    if let Some(bytes) = bytes {
+        // A failed core call may have mutated RAM. Only teardown is safe;
+        // don't continue playing or capture exit saves.
+        session.restore_state(host, &bytes).map_err(|err| {
+            format!("automatic resume failed: {err}; launch fresh to skip this state")
+        })?;
+    }
+    Ok(Some((slots, RESUME_SLOT)))
 }
 
 pub(super) struct Persistence {
@@ -149,6 +220,14 @@ impl Persistence {
                 println!("Loaded state {slot}: {}", slots.path(slot).display());
             }
             save.map(|slot| (slots, slot))
+        } else if battery && let Ok(Some(&resume)) = args.try_get_one::<bool>("ui-resume") {
+            resume_target(
+                session,
+                host,
+                directory,
+                resume,
+                [ram.as_ref().map(|r| &r.file), rtc.as_ref()],
+            )?
         } else {
             None
         };
@@ -256,7 +335,9 @@ impl Persistence {
         }
         // An explicit snapshot is meaningful even if a window was closed
         // before the first step. A failed snapshot doesn't invalidate battery saves.
-        if let Some((slots, slot)) = self.target {
+        if let Some((slots, slot)) = self.target
+            && (slot != RESUME_SLOT || steps != 0)
+        {
             match session.capture_state(host) {
                 Ok(bytes) => pending.state = Some(Snapshot { slots, slot, bytes }),
                 Err(err) => pending.capture_error = Some(err.to_string()),
@@ -300,7 +381,9 @@ impl Pending {
                 failures.push(err.to_string());
             }
         }
-        if let Some(Snapshot { slots, slot, bytes }) = self.state {
+        if let Some(Snapshot { slots, slot, bytes }) = self.state
+            && (slot != RESUME_SLOT || failures.is_empty())
+        {
             match slots.save(slot, &bytes) {
                 Ok(()) => println!("Saved state {slot}: {}", slots.path(slot).display()),
                 Err(err) => failures.push(format!("saving state slot {slot}: {err}")),

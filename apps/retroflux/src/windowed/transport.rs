@@ -12,6 +12,7 @@ pub(super) enum Command {
     Save,
     Load,
     Slot(bool),
+    Preview,
     ToggleFast,
     HoldFast(bool),
     Mute,
@@ -54,7 +55,8 @@ impl Interactive for LibretroSession {
 
 #[derive(Default)]
 pub(super) struct Transport {
-    slot: u8,
+    pub slot: preview::Slot,
+    pub loaded: bool,
     slots: Option<StateSlots>,
     toggled: bool,
     held: bool,
@@ -88,6 +90,7 @@ impl Transport {
         audio: bool,
         paused: bool,
     ) -> AppResult<String> {
+        self.loaded = false;
         if !matches!(playback.recording, RecordingMode::Off) && action != Command::Mute {
             return Ok("Unavailable during recording or replay".into());
         }
@@ -98,11 +101,16 @@ impl Transport {
                 Ok("Reset".into())
             }
             Command::Slot(next) => {
-                self.slot = (self.slot + if next { 1 } else { 9 }) % 10;
-                Ok(format!("State slot {}", self.slot))
+                self.slot.number = (self.slot.number + if next { 1 } else { 9 }) % 10;
+                self.slot.preview = preview::Preview::Pending;
+                if paused && playback.menu_pad.is_some() {
+                    self.state(Command::Preview, session, playback, directory)
+                } else {
+                    Ok(format!("State slot {}", self.slot.number))
+                }
             }
-            Command::Save | Command::Load => {
-                self.state(action, session, &mut playback.host(), directory)
+            Command::Save | Command::Load | Command::Preview => {
+                self.state(action, session, playback, directory)
             }
             Command::Mute if !audio => Ok("Audio disabled".into()),
             Command::Mute => {
@@ -136,12 +144,20 @@ impl Transport {
         &mut self,
         action: Command,
         session: &mut S,
-        host: &mut Host<'_>,
+        playback: &mut Playback,
         directory: &Path,
     ) -> AppResult<String> {
-        let slot = self.slot;
-        if !session.supports_slots(host)? {
+        let slot = self.slot.number;
+        if action == Command::Preview {
+            self.slot.preview = preview::Preview::Unavailable;
+        }
+        if !session.supports_slots(&mut playback.host())? {
             return Ok("States unavailable".into());
+        }
+        if self.slots.is_none()
+            && let Some((slots, _)) = playback.saves.as_ref().and_then(|s| s.target.as_ref())
+        {
+            self.slots = Some(slots.clone());
         }
         let slots = match &self.slots {
             Some(slots) => slots,
@@ -155,11 +171,27 @@ impl Transport {
         };
         // Disk errors leave the session usable. A failed core call, particularly
         // unserialization, can leave it partially mutated and is terminal.
-        if action == Command::Save {
-            let bytes = session.capture_state(host).map_err(S::command_error)?;
-            if let Err(err) = slots.save(slot, &bytes) {
+        if action == Command::Preview {
+            self.slot.preview = preview::Preview::read(slots, slot);
+            Ok(String::new())
+        } else if action == Command::Save {
+            let bytes = session
+                .capture_state(&mut playback.host())
+                .map_err(S::command_error)?;
+            let thumbnail = playback
+                .menu_pad
+                .as_ref()
+                .and_then(|_| preview::capture(&playback.video));
+            let result = match &thumbnail {
+                Some(image) => slots.save_with_preview(slot, &bytes, image),
+                None => slots.save(slot, &bytes),
+            };
+            if let Err(err) = result {
                 eprintln!("saving state {slot}: {err}");
                 return Ok(format!("Save failed slot {slot}"));
+            }
+            if playback.menu_pad.is_some() {
+                self.slot.preview = preview::Preview::read(slots, slot);
             }
             Ok(format!("Saved state {slot}"))
         } else {
@@ -171,8 +203,9 @@ impl Transport {
                 }
             };
             session
-                .restore_state(host, &bytes)
+                .restore_state(&mut playback.host(), &bytes)
                 .map_err(S::command_error)?;
+            self.loaded = true;
             Ok(format!("Loaded state {slot}"))
         }
     }

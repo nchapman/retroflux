@@ -80,6 +80,16 @@ impl FramePublisher {
         Ok(true)
     }
 
+    /// Borrow the last published pixels and display geometry for a snapshot.
+    /// A frame in progress is not yet associated with its final geometry.
+    pub fn snapshot(&self) -> Option<(Upload<'_>, Geometry)> {
+        if self.dirty {
+            return None;
+        }
+        let (width, height) = self.latest.pending?;
+        Some(((width, height, &self.latest.rgba), self.geometry?))
+    }
+
     /// Count submissions and accepted repeats, including coalesced callbacks.
     pub fn presentations(&self) -> usize {
         self.latest.presentations()

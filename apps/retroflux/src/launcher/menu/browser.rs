@@ -8,6 +8,9 @@ use retroflux_ui::{ListState, Navigation, column, list, text};
 
 use super::{MUTED, Message, View, item, title};
 
+mod history;
+use history::History;
+
 #[cfg(test)]
 mod tests;
 
@@ -33,6 +36,7 @@ enum Listing {
 struct Page {
     location: Location,
     cursor: ListState,
+    initial: usize,
     listing: Listing,
 }
 
@@ -41,16 +45,40 @@ impl Page {
         Self {
             location,
             cursor: ListState::default(),
+            initial: 0,
             listing: Listing::Queued,
         }
     }
+
+    fn selected(&self) -> Option<&Entry> {
+        let Listing::Ready(entries) = &self.listing else {
+            return None;
+        };
+        entries.get(self.cursor.selected().unwrap_or(self.initial))
+    }
+
+    fn select(&mut self, index: usize) {
+        // Restored parents may not have been laid out yet. select() would clamp
+        // to zero and selected() won't supply the footer action until layout.
+        if self.cursor.selected().is_none() {
+            self.initial = index;
+            self.cursor = ListState::new(index);
+        } else {
+            self.cursor.select(index);
+        }
+    }
 }
+
+type ReadResult = io::Result<(Vec<Entry>, Option<History>)>;
 
 pub(super) struct Browser {
     parents: Vec<Page>,
     page: Page,
     details: Option<Game>,
-    pending: Option<Receiver<io::Result<Vec<Entry>>>>,
+    pending: Option<Receiver<ReadResult>>,
+    base: PathBuf,
+    history: Option<History>,
+    restoring: bool,
 }
 
 impl Browser {
@@ -60,6 +88,9 @@ impl Browser {
             page: Page::new(Location::Root(root)),
             details: None,
             pending: None,
+            base: PathBuf::from("."),
+            history: None,
+            restoring: false,
         }
     }
 
@@ -78,10 +109,15 @@ impl Browser {
             };
             self.pending = None;
             if matches!(self.page.listing, Listing::Reading) {
-                self.page.listing = match result {
-                    Ok(entries) => Listing::Ready(entries),
-                    Err(e) => Listing::Failed(e.kind()),
-                };
+                match result {
+                    Ok((entries, history)) => {
+                        if let Some(history) = history {
+                            self.history = Some(history);
+                        }
+                        self.loaded(entries);
+                    }
+                    Err(error) => self.failed(error.kind()),
+                }
                 return true;
             }
         }
@@ -89,15 +125,21 @@ impl Browser {
         if matches!(self.page.listing, Listing::Queued) {
             let (tx, rx) = mpsc::channel();
             let request = self.page.location.clone();
+            let base = self.history.is_none().then(|| self.base.clone());
             let worker = thread::Builder::new().spawn(move || {
                 let result = match request {
-                    Location::Root(root) => read_root(root, EXTENSIONS),
-                    Location::Folder(folder) => folder.read(EXTENSIONS),
+                    Location::Root(root) => read_root(&root, EXTENSIONS).map(|entries| {
+                        let history = base.and_then(|base| History::load(&root, &base).ok());
+                        (entries, history)
+                    }),
+                    Location::Folder(folder) => {
+                        folder.read(EXTENSIONS).map(|entries| (entries, None))
+                    }
                 };
                 let _ = tx.send(result);
             });
             if let Err(error) = worker {
-                self.page.listing = Listing::Failed(error.kind());
+                self.failed(error.kind());
                 return true;
             }
             self.pending = Some(rx);
@@ -106,24 +148,63 @@ impl Browser {
         false
     }
 
+    fn loaded(&mut self, entries: Vec<Entry>) {
+        self.restoring = false;
+        let step = self.history.as_mut().and_then(|h| h.next(&entries));
+        self.page.listing = Listing::Ready(entries);
+        if let Some((index, descend)) = step {
+            self.page.select(index);
+            if descend && let Some(Entry::Folder(folder)) = self.page.selected() {
+                self.restoring = true;
+                self.enter(folder.clone());
+            }
+        }
+    }
+
+    fn failed(&mut self, kind: io::ErrorKind) {
+        if self.restoring {
+            self.back();
+        } else {
+            self.page.listing = Listing::Failed(kind);
+        }
+    }
+
+    fn enter(&mut self, folder: Folder) {
+        let next = Page::new(Location::Folder(folder));
+        self.parents.push(std::mem::replace(&mut self.page, next));
+    }
+
+    fn remember(&self) {
+        if let Some(history) = &self.history {
+            history.save(&self.parents, &self.page);
+        }
+    }
+
     pub fn navigate(&mut self, movement: Navigation) -> bool {
-        self.details.is_none() && self.page.cursor.navigate(movement)
+        if self.details.is_some()
+            || self.page.cursor.selected().is_none()
+            || !self.page.cursor.navigate(movement)
+        {
+            return false;
+        }
+        self.remember();
+        true
     }
 
     pub fn open(&mut self, index: usize, play: bool) -> Option<Game> {
         let Listing::Ready(entries) = &self.page.listing else {
             return None;
         };
-        self.page.cursor.select(index);
-        match &entries[index] {
-            Entry::Game(game) if play => return Some(game.clone()),
-            Entry::Game(game) => self.details = Some(game.clone()),
-            Entry::Folder(folder) => {
-                let next = Page::new(Location::Folder(folder.clone()));
-                self.parents.push(std::mem::replace(&mut self.page, next));
-            }
+        let entry = entries.get(index)?.clone();
+        self.page.select(index);
+        let mut launch = None;
+        match entry {
+            Entry::Game(game) if play => launch = Some(game),
+            Entry::Game(game) => self.details = Some(game),
+            Entry::Folder(folder) => self.enter(folder),
         }
-        None
+        self.remember();
+        launch
     }
 
     pub fn reload(&mut self) {
@@ -138,13 +219,17 @@ impl Browser {
         if self.details.take().is_none()
             && let Some(page) = self.parents.pop()
         {
+            self.restoring = false;
+            if let Some(history) = &mut self.history {
+                history.cancel();
+            }
             self.page = page;
+            self.remember();
         }
     }
 
     pub fn game_selected(&self) -> bool {
-        matches!(&self.page.listing, Listing::Ready(entries)
-            if matches!(entries.get(self.page.cursor.selected().unwrap_or(0)), Some(Entry::Game(_))))
+        matches!(self.page.selected(), Some(Entry::Game(_)))
     }
 
     pub fn view(&mut self) -> (View<'_>, Option<&'static str>) {

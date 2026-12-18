@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use taffy::prelude::*;
 
@@ -17,9 +18,18 @@ impl Color {
     }
 }
 
+#[derive(Debug)]
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+pub(crate) struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Arc<[u8]>,
+}
+
 pub(crate) enum Content<'a, M> {
     Group(Vec<Element<'a, M>>),
     Label { text: Cow<'a, str>, size: f32 },
+    Image(Image),
     List(List<'a, M>),
 }
 
@@ -53,6 +63,29 @@ pub fn column<'a, M>(children: impl IntoIterator<Item = Element<'a, M>>) -> Elem
 
 pub fn spacer<'a, M>() -> Element<'a, M> {
     row([]).grow()
+}
+
+/// A tightly packed, row-major thumbnail in straight (not premultiplied) sRGBA.
+/// Each dimension must be 1..=512. Nearest-neighbor scaling fills the content
+/// box; set both width and height to control the displayed aspect ratio.
+#[track_caller]
+pub fn image<'a, M>(width: u32, height: u32, pixels: Arc<[u8]>) -> Element<'a, M> {
+    assert!(
+        (1..=512).contains(&width) && (1..=512).contains(&height),
+        "expected image dimensions in 1..=512"
+    );
+    assert_eq!(
+        pixels.len(),
+        (width * height * 4) as usize,
+        "expected four bytes per image pixel"
+    );
+    Element::new(Content::Image(Image {
+        width,
+        height,
+        pixels,
+    }))
+    .width(width as f32)
+    .height(height as f32)
 }
 
 /// A single line, ellipsized at the available width.

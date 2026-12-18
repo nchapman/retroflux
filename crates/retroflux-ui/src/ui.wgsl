@@ -1,11 +1,11 @@
-@group(0) @binding(0) var glyphs: texture_2d<f32>;
+@group(0) @binding(0) var atlas_texture: texture_2d<f32>;
 override srgb: bool = false;
 
 struct Vertex {
     @builtin(position) position: vec4f,
     @location(0) @interpolate(flat) bounds: vec4f,
     @location(1) @interpolate(flat) visible: vec4f,
-    @location(2) @interpolate(flat) atlas: vec2f,
+    @location(2) @interpolate(flat) atlas: vec4f,
     @location(3) @interpolate(flat) radius: f32,
     @location(4) @interpolate(flat) color: vec4f,
 }
@@ -15,7 +15,7 @@ struct Vertex {
     @location(0) bounds: vec4f,
     @location(1) visible: vec4f,
     @location(2) viewport: vec2f,
-    @location(3) atlas: vec2f,
+    @location(3) atlas: vec4f,
     @location(4) radius: f32,
     @location(5) color: vec4f,
 ) -> Vertex {
@@ -37,8 +37,9 @@ struct Vertex {
     var color = input.color;
     let local = pixel - input.bounds.xy;
     if input.radius < 0.0 {
-        // Swash already rasterized at this pixel phase. Never resample the mask.
-        color *= textureLoad(glyphs, vec2i(input.atlas + local), 0);
+        // Map pixel centers from the unclipped box. Glyphs are always 1:1.
+        let texel = vec2i(local * input.atlas.zw / input.bounds.zw);
+        color *= textureLoad(atlas_texture, vec2i(input.atlas.xy) + texel, 0);
     } else if input.radius > 0.0 {
         let extent = input.bounds.zw * 0.5;
         let radius = min(input.radius, min(extent.x, extent.y));

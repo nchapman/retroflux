@@ -19,12 +19,13 @@ use triple_buffer::{Input, Output, TripleBuffer};
 use super::controls::{Hotkey, hotkeys};
 use super::persistence::{Pending, Persistence};
 use super::recording::RecordingMode;
-use super::sound::Sound;
+use super::sound::{Prepared, Sound};
 use super::{AppResult, AudioCount, describe, finish, options, summary};
 
 mod embedded;
 pub(super) use embedded::{Game, Notice};
 mod menu;
+mod preview;
 mod transport;
 use transport::{Command, Interactive, Transport};
 
@@ -33,6 +34,8 @@ mod tests;
 
 #[derive(Clone, Default)]
 struct Status {
+    slot: preview::Slot,
+    loaded: bool,
     indicator: Option<&'static str>,
     message: String,
 }
@@ -42,6 +45,7 @@ struct Status {
 pub(super) type SharedPads = Arc<Mutex<Option<Gamepads>>>;
 
 struct Connection {
+    warmup: Option<Prepared>,
     notify: Box<dyn Fn() + Send>,
     pads: Option<SharedPads>,
 }
@@ -174,6 +178,7 @@ impl AvSink for WindowAv {
 }
 
 struct Playback {
+    prepared: Option<Prepared>,
     menu_pad: Option<menu::MenuPad>,
     saves: Option<Persistence>,
     status: Option<Input<Status>>,
@@ -199,6 +204,7 @@ impl Playback {
         let (video, frames) = frame_channel();
         let (keys, receiver) = TripleBuffer::default().split();
         let playback = Self {
+            prepared: None,
             menu_pad: None,
             saves: None,
             status: None,
@@ -252,7 +258,12 @@ impl Playback {
                 && let Ok(connection) = start.recv()
             {
                 playback.saves = Some(saves);
-                let Connection { notify, pads } = connection;
+                let Connection {
+                    notify,
+                    pads,
+                    warmup,
+                } = connection;
+                playback.prepared = warmup;
                 let pads = pads.filter(|_| playback.av.gamepads_enabled);
                 if let Some(shared) = &pads {
                     playback.av.pads = shared.lock().ok().and_then(|mut pads| pads.take());
@@ -308,7 +319,10 @@ impl Playback {
             .clock
             .current()
             .ok_or("missing initial AV settings")?;
-        let mut sound = Sound::open(args, mode)?;
+        let mut sound = match self.prepared.take() {
+            Some(prepared) => prepared.receive().map(|output| Sound::new(output, mode)),
+            None => Sound::open(args, mode)?,
+        };
         let directory = args.get_one::<std::path::PathBuf>("save-dir").unwrap();
         let mut transport = Transport::default();
         let interval = self.saves.as_ref().and_then(Persistence::autosave_interval);
@@ -395,10 +409,18 @@ impl Playback {
                 }
                 deadline = Instant::now();
             }
-            if (previous != transport.indicator || !message.is_empty())
+            if (previous != transport.indicator
+                || !message.is_empty()
+                || matches!(
+                    event,
+                    PlaybackEvent::Command(Command::Preview | Command::Slot(_))
+                ))
                 && let Some(status) = &mut self.status
             {
                 status.write(Status {
+                    slot: transport.slot.clone(),
+                    loaded: transport.loaded
+                        && matches!(event, PlaybackEvent::Command(Command::Load)),
                     indicator: transport.indicator,
                     message,
                 });
@@ -455,6 +477,7 @@ impl Playback {
                     status.write(Status {
                         indicator: transport.indicator,
                         message: "Autosaved".into(),
+                        ..Status::default()
                     });
                     notify();
                 }
@@ -492,6 +515,10 @@ impl Playback {
         budget: Option<usize>,
         now: Instant,
     ) -> AppResult<(Option<Instant>, bool)> {
+        if sound.as_mut().is_some_and(|s| s.priming(now)) {
+            self.av.clock.restart();
+            return Ok((Some(now + Duration::from_millis(2)), false));
+        }
         let stalled = self.av.clock.stalled(now);
         self.report.stalls += usize::from(stalled);
         self.report.worst_late = self.report.worst_late.max(self.av.clock.lateness(now));
@@ -566,6 +593,7 @@ fn show(
             window,
             control,
             Connection {
+                warmup: None,
                 notify: Box::new(move || wake.frame_ready()),
                 pads: None,
             },
@@ -738,11 +766,21 @@ impl Display {
         let now = Instant::now();
         if self.status.update() {
             let status = std::mem::take(self.status.output_buffer_mut());
+            if let Some(menu) = &mut self.menu {
+                menu.slot = status.slot.clone();
+                if status.loaded {
+                    self.menu_key(KeyCode::F1);
+                }
+            }
             self.overlay.apply_status(status, now);
         }
         let label = self.overlay.label(now);
         if let Some(menu) = &mut self.menu {
-            return menu.draw(presenter, window, label);
+            if self.label.take().is_some() {
+                presenter.set_notification(None);
+                window.set_title("Retroflux");
+            }
+            return menu.draw(presenter, window, label, &mut self.frames);
         }
         if self.label.as_deref() != label {
             presenter.set_notification(label);

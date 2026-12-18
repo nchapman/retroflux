@@ -93,10 +93,33 @@ impl Presenter {
         ) -> Result<()>,
         pre_present: impl FnOnce(),
     ) -> Result<bool> {
+        self.draw_composite(size, None, render, pre_present)
+    }
+
+    /// Submit an optional software frame first so the caller can composite
+    /// translucent controls over it using a load pass on the same drawable.
+    pub fn draw_composite(
+        &mut self,
+        size: (u32, u32),
+        background: Option<(&mut SoftwareVideo, Geometry)>,
+        render: impl FnOnce(
+            &wgpu::Device,
+            &wgpu::Queue,
+            wgpu::TextureFormat,
+            &wgpu::TextureView,
+        ) -> Result<()>,
+        pre_present: impl FnOnce(),
+    ) -> Result<bool> {
         let Some(output) = self.acquire(size)? else {
             return Ok(false);
         };
         let view = output.texture.create_view(&Default::default());
+        if let Some((video, geometry)) = background {
+            if let Some(upload) = video.take_upload()? {
+                self.renderer.upload(upload)?;
+            }
+            self.renderer.render(&view, size, geometry, self.scale)?;
+        }
         render(
             &self.renderer.device,
             &self.renderer.queue,

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use cosmic_text::{SwashCache, SwashContent, SwashImage};
+use cosmic_text::{SwashCache, SwashContent};
 
 use crate::{Frame, Primitive, Rect, Ui};
 
@@ -23,8 +23,8 @@ struct Quad {
     bounds: [f32; 4],
     visible: [f32; 4],
     viewport: [f32; 2],
-    atlas: [f32; 2],
-    radius: f32, // Negative for glyphs.
+    atlas: [f32; 4], // Texel origin and source size.
+    radius: f32,     // Negative for textured quads.
     color: [u8; 4],
 }
 
@@ -47,7 +47,7 @@ impl Renderer {
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![
                         0 => Float32x4, 1 => Float32x4, 2 => Float32x2,
-                        3 => Float32x2, 4 => Float32, 5 => Unorm8x4
+                        3 => Float32x4, 4 => Float32, 5 => Unorm8x4
                     ],
                 })],
             },
@@ -102,13 +102,38 @@ impl Renderer {
         let mut glyphs = HashMap::new();
         let mut quads = Vec::new();
         for primitive in &frame.paint {
-            let (bounds, clip, color, radius, origin) = match *primitive {
+            let mut insert = |width, height, content, data: &[u8], glyphs: &mut HashMap<_, _>| {
+                match atlas.insert(width, height, content, data) {
+                    Ok(region) => Ok(region),
+                    Err(_) => {
+                        // Split in paint order. Cached glyphs belong to the old page.
+                        batches.push((std::mem::take(&mut atlas), quads.len()));
+                        glyphs.clear();
+                        atlas.insert(width, height, content, data)
+                    }
+                }
+            };
+            let (bounds, clip, color, radius, region) = match *primitive {
                 Primitive::Rect {
                     bounds,
                     clip,
                     color,
                     radius,
-                } => (bounds, clip, color, radius.max(0.0), [0.0; 2]),
+                } => (bounds, clip, color, radius.max(0.0), [0.0; 4]),
+                Primitive::Image {
+                    bounds,
+                    clip,
+                    ref image,
+                } => {
+                    let region = insert(
+                        image.width,
+                        image.height,
+                        SwashContent::Color,
+                        &image.pixels,
+                        &mut glyphs,
+                    )?;
+                    (bounds, clip, crate::Color::WHITE, -1.0, region)
+                }
                 Primitive::Glyph {
                     key,
                     x,
@@ -122,7 +147,7 @@ impl Renderer {
                         width: p.width as f32,
                         height: p.height as f32,
                     };
-                    let (placement, origin, content) = if let Some(&cached) = glyphs.get(&key) {
+                    let (placement, region, content) = if let Some(&cached) = glyphs.get(&key) {
                         cached
                     } else {
                         // Bound rasterization work even at pathological zoom levels.
@@ -137,17 +162,14 @@ impl Renderer {
                         {
                             continue;
                         }
-                        let origin = match atlas.insert(&image) {
-                            Ok(origin) => origin,
-                            Err(_) => {
-                                // Split in paint order. Reusing a glyph from a previous
-                                // page here would sample the wrong binding.
-                                batches.push((std::mem::take(&mut atlas), quads.len()));
-                                glyphs.clear();
-                                atlas.insert(&image)?
-                            }
-                        };
-                        let glyph = (image.placement, origin, image.content);
+                        let region = insert(
+                            image.placement.width,
+                            image.placement.height,
+                            image.content,
+                            &image.data,
+                            &mut glyphs,
+                        )?;
+                        let glyph = (image.placement, region, image.content);
                         glyphs.insert(key, glyph);
                         glyph
                     };
@@ -155,7 +177,7 @@ impl Renderer {
                     if content == SwashContent::Color {
                         color.0[..3].fill(255);
                     }
-                    (bounds, clip, color, -1.0, origin)
+                    (bounds, clip, color, -1.0, region)
                 }
             };
             if let Some(r) = bounds.intersect(clip).and_then(|r| r.intersect(screen)) {
@@ -163,7 +185,7 @@ impl Renderer {
                     bounds: [bounds.x, bounds.y, bounds.width, bounds.height],
                     visible: [r.x, r.y, r.x + r.width, r.y + r.height],
                     viewport: size,
-                    atlas: origin,
+                    atlas: region,
                     radius,
                     color: color.0,
                 });
@@ -224,7 +246,7 @@ struct Page {
 impl Page {
     fn new(device: &wgpu::Device, pipeline: &wgpu::RenderPipeline, srgb: bool) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("UI glyphs"),
+            label: Some("UI atlas"),
             size: wgpu::Extent3d {
                 width: SIDE,
                 height: SIDE,
@@ -243,7 +265,7 @@ impl Page {
             texture_binding_view_dimension: None,
         });
         let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("UI glyphs"),
+            label: Some("UI atlas"),
             layout: &pipeline.get_bind_group_layout(0),
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
@@ -296,15 +318,19 @@ struct Atlas {
 }
 
 impl Atlas {
-    fn insert(&mut self, image: &SwashImage) -> Result<[f32; 2], String> {
-        let width = image.placement.width;
-        let height = image.placement.height;
+    fn insert(
+        &mut self,
+        width: u32,
+        height: u32,
+        content: SwashContent,
+        data: &[u8],
+    ) -> Result<[f32; 4], String> {
         if width > SIDE - self.x {
             self.x = 0;
             self.y = self.height;
         }
         if width > SIDE || height > SIDE - self.y {
-            return Err(format!("UI glyphs exceed the {SIDE}x{SIDE} atlas"));
+            return Err(format!("UI data exceeds the {SIDE}x{SIDE} atlas"));
         }
         self.height = self.height.max(self.y + height);
         self.pixels.resize((SIDE * self.height) as usize, [0; 4]);
@@ -312,22 +338,22 @@ impl Atlas {
             let start = ((self.y + row) * SIDE + self.x) as usize;
             let dst = &mut self.pixels[start..start + width as usize];
             let src = (row * width) as usize;
-            match image.content {
+            match content {
                 SwashContent::Mask => {
-                    for (pixel, &alpha) in dst.iter_mut().zip(&image.data[src..]) {
+                    for (pixel, &alpha) in dst.iter_mut().zip(&data[src..]) {
                         *pixel = [255, 255, 255, alpha];
                     }
                 }
                 SwashContent::Color | SwashContent::SubpixelMask => {
                     dst.copy_from_slice(bytemuck::cast_slice(
-                        &image.data[src * 4..(src + width as usize) * 4],
+                        &data[src * 4..(src + width as usize) * 4],
                     ));
                 }
             }
         }
-        let origin = [self.x as f32, self.y as f32];
+        let region = [self.x as f32, self.y as f32, width as f32, height as f32];
         self.x += width;
-        Ok(origin)
+        Ok(region)
     }
 }
 

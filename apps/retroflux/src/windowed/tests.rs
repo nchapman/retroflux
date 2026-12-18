@@ -268,6 +268,37 @@ fn manual_steps_publish_and_record_exactly_one_input_each_then_resume_on_a_fresh
 }
 
 #[test]
+fn delayed_first_audio_callback_does_not_lose_the_start_of_the_game() {
+    let args = crate::cli().get_matches_from(["retroflux", "run", "--core", "unused"]);
+    let (mut playback, _, _) = Playback::new(args.subcommand_matches("run").unwrap());
+    let mut core = NativeSession::<Pulse>::load(Content::None).unwrap();
+    let mode = core.av_info();
+    assert!(playback.av.configure(mode));
+    let (output, mut callback) =
+        retroflux_audio::Output::simulated(mode.sample_rate_hz, 48000, 32).unwrap();
+    let mut sound = Some(Sound::new(output, mode));
+    let start = Instant::now();
+    let tick = |p: &mut Playback,
+                sound: &mut Option<Sound>,
+                core: &mut NativeSession<Pulse>,
+                now| { p.advance(core, sound, None, now).unwrap().0.unwrap() };
+    let mut now = tick(&mut playback, &mut sound, &mut core, start);
+    assert_eq!(playback.report.steps, 1);
+    while now < start + Duration::from_millis(220) {
+        now = tick(&mut playback, &mut sound, &mut core, now);
+    }
+    let primed = playback.report.steps;
+    assert!(
+        (2..=4).contains(&primed),
+        "ran {primed} steps before the device woke up"
+    );
+    callback(&mut [0.0; 1024]);
+    tick(&mut playback, &mut sound, &mut core, now);
+    assert_eq!(playback.report.steps, primed + 1);
+    assert_eq!(playback.report.stalls, 0);
+}
+
+#[test]
 fn menu_commands_run_in_order_and_quit_without_advancing_the_paused_game() {
     let dir = tempfile::tempdir().unwrap();
     let args = crate::cli().get_matches_from([
@@ -348,6 +379,41 @@ fn disabled_audio_and_paused_speed_toggle_leave_no_indicator_on_resume() {
         ]
     );
     assert_eq!((playback.report.steps, playback.report.audio.0), (1, 800));
+}
+
+#[test]
+fn menu_saves_the_published_frame_and_browses_slots_without_advancing() {
+    let dir = tempfile::tempdir().unwrap();
+    let args =
+        crate::cli().get_matches_from(["retroflux", "run", "--core", "unused", "--game-menu"]);
+    let (mut playback, _, _) = Playback::new(args.subcommand_matches("run").unwrap());
+    let (pad, _keys) = menu::channel();
+    playback.menu_pad = Some(pad);
+    let mut core = NativeSession::<Pulse>::load(Content::Bytes(&[7])).unwrap();
+    assert!(playback.av.configure(core.av_info()));
+    playback
+        .advance(&mut core, &mut None, None, Instant::now())
+        .unwrap();
+    let expected = preview::capture(&playback.video).unwrap();
+    let mut transport = Transport::default();
+    let mut send = |action, transport: &mut Transport| {
+        transport
+            .execute(action, &mut playback, &mut core, dir.path(), false, true)
+            .unwrap()
+    };
+    assert_eq!(send(Command::Save, &mut transport), "Saved state 0");
+    assert_eq!(slots(dir.path()).preview(0).unwrap().unwrap(), expected);
+    send(Command::Slot(false), &mut transport);
+    assert_eq!(transport.slot.number, 9);
+    assert!(matches!(transport.slot.preview, preview::Preview::Empty));
+    send(Command::Slot(true), &mut transport);
+    assert!(matches!(
+        transport.slot.preview,
+        preview::Preview::Image(..)
+    ));
+    assert_eq!(send(Command::Load, &mut transport), "Loaded state 0");
+    assert!(transport.loaded);
+    assert_eq!(playback.report.steps, 1);
 }
 
 #[test]
@@ -466,6 +532,7 @@ fn reset_confirmation_prompt_survives_worker_notices_until_expiry() {
         Status {
             indicator: Some("Muted"),
             message: "Autosaved".into(),
+            ..Status::default()
         },
         start + Duration::from_secs(1),
     );

@@ -34,6 +34,7 @@ pub enum Message {
     Zoom(u16),
     Back,
     Confirm,
+    Fresh,
 }
 
 #[derive(Default)]
@@ -56,6 +57,13 @@ impl Menu {
             play,
             ..Self::default()
         }
+    }
+
+    pub fn playable(&self) -> bool {
+        self.play
+            && self.sizes.is_none()
+            && self.error.is_none()
+            && self.browser.as_ref().is_some_and(Browser::game_selected)
     }
 
     pub fn loading(&self) -> bool {
@@ -126,7 +134,9 @@ impl Menu {
                     self.system = None;
                 }
             }
-            Message::Confirm => unreachable!("the host resolves confirm to a row action"),
+            Message::Confirm | Message::Fresh => {
+                unreachable!("the host resolves confirm to a row action")
+            }
         }
         None
     }
@@ -149,6 +159,7 @@ impl Menu {
             .background(Color::BLACK);
         }
         let percent = self.percent();
+        let playable = self.playable();
         let show_sizes = self.sizes.is_none();
         let show_back = self.system.is_some()
             || !show_sizes
@@ -214,6 +225,9 @@ impl Menu {
         footer.push(spacer());
         if show_back {
             footer.push(hint("B", "Back").on_click(Message::Back));
+        }
+        if playable {
+            footer.push(hint("X", "Fresh").on_click(Message::Fresh));
         }
         if let Some(action) = action {
             footer.push(hint("A", action).on_click(Message::Confirm));

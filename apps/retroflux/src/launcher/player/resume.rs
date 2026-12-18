@@ -1,0 +1,131 @@
+//! Exercise launcher settings and real libretro startup without a display.
+use super::*;
+use crate::{AppResult, options, prepare_playback};
+use retroflux_core::{Host, Session};
+use retroflux_runtime::StateSlots;
+use std::{env, process};
+
+use crate::battery;
+
+const PHASE: &str = "RETROFLUX_TEST_UI_PHASE";
+
+#[test]
+fn launcher_only_resume() {
+    if let Ok(phase) = env::var(PHASE) {
+        return worker(&phase).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let guest = battery::build_guest(root);
+    fs::copy(guest, root.join(format!("guest_libretro{DLL_SUFFIX}"))).unwrap();
+    fs::write(root.join("game.diag"), b"test").unwrap();
+    let run = |phase: &str, expected: &str| {
+        let output = process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "launcher::player::resume::launcher_only_resume",
+                "--nocapture",
+            ])
+            .current_dir(root)
+            .env(PHASE, phase)
+            .output()
+            .unwrap();
+        if expected.is_empty() {
+            assert!(output.status.success(), "{phase}: worker failed");
+        } else {
+            battery::check(phase, output, 0, expected);
+        }
+    };
+    run("seed", "0 0 0");
+    let slots = StateSlots::new(
+        &root.join(".retroflux/saves"),
+        "Save guest",
+        "1",
+        Some(&b"test"[..]),
+    )
+    .unwrap();
+    slots.save(0, &[99]).unwrap();
+    run("resume", "1 2 3");
+    let checkpoint = fs::read(slots.path(255)).unwrap();
+    run("cancel-fresh", "");
+    assert_eq!(fs::read(slots.path(255)).unwrap(), checkpoint);
+    run("menu", "0 4 6");
+    assert_eq!(fs::read(slots.path(255)).unwrap(), checkpoint);
+    // Make timestamp ordering independent of filesystem granularity.
+    fs::File::options()
+        .write(true)
+        .open(slots.path(255))
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    run("newer-battery", "0 6 9");
+    run("fresh", "0 8 12");
+    run("resume", "1 10 15");
+    // A verified but oversized payload fails inside the core session, unlike
+    // damage detected by the storage layer. Never step or re-save after it.
+    slots.save(255, &[1; 64]).unwrap();
+    run("rejected", "");
+    assert_eq!(slots.load(255).unwrap(), [1; 64]);
+    fs::write(slots.path(255), b"damaged").unwrap();
+    run("invalid", "0 12 18");
+    assert_eq!(fs::read(slots.path(255)).unwrap(), b"damaged");
+    assert_eq!(slots.load(0).unwrap(), [99]);
+}
+
+fn worker(phase: &str) -> AppResult<()> {
+    let game = Game {
+        name: "Test".into(),
+        emulator: Some("guest".into()),
+        path: "game.diag".into(),
+    };
+    let player = Player::new(Path::new("."))?;
+    let args = match phase {
+        "fresh" | "cancel-fresh" => player.settings_with_resume(&game, false)?,
+        "menu" => {
+            crate::cli()
+                .try_get_matches_from([
+                    "retroflux",
+                    "run",
+                    "--game-menu",
+                    "--core",
+                    &format!("guest_libretro{DLL_SUFFIX}"),
+                    "game.diag",
+                ])?
+                .remove_subcommand()
+                .unwrap()
+                .1
+        }
+        _ => player.settings(&game)?,
+    };
+    let mut host = Host {
+        video: &mut crate::VideoCount::default(),
+        audio: &mut crate::AudioCount::default(),
+        input: &mut crate::ScriptedInput::default(),
+        av: &mut crate::AvHistory::default(),
+    };
+    let path = |name| args.get_one::<PathBuf>(name).unwrap();
+    let (mut session, _prefs) = options::start(
+        options::CorePath::Library(path("core")),
+        &mut host,
+        Some(&game.path),
+        crate::Directories {
+            system: path("system-dir").clone(),
+            save: path("save-dir").clone(),
+        },
+        &args,
+    )?;
+    let start = prepare_playback(&mut session, &mut host, &args, None);
+    if phase == "rejected" {
+        let error = start.err().expect("rejected state must end the session");
+        assert!(error.to_string().contains("automatic resume failed"));
+        return Ok(session.close(&mut host)?);
+    }
+    let (saves, _, _) = start?;
+    let play = phase != "cancel-fresh";
+    if play {
+        session.step(&mut host)?;
+    }
+    let pending = saves.capture(&mut session, &mut host, usize::from(play));
+    session.close(&mut host)?;
+    pending.commit()
+}

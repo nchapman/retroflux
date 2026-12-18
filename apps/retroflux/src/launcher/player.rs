@@ -20,6 +20,12 @@ impl Player {
     }
 
     pub fn settings(&self, game: &Game) -> Result<ArgMatches, String> {
+        self.settings_with_resume(game, true)
+    }
+
+    /// Pass false for a deliberate fresh start. Battery saves still load and a
+    /// clean exit after playing will establish a new resume point.
+    pub fn settings_with_resume(&self, game: &Game, resume: bool) -> Result<ArgMatches, String> {
         // The ROM tree supplies an identifier, never a path. Only accept direct,
         // regular files in the trusted directory, not links to other locations.
         let id = game
@@ -43,6 +49,16 @@ impl Player {
         // Share playback defaults and validation with run. Both paths are
         // individual OS strings; content can never supply a flag.
         let mut matches = crate::cli()
+            // Only the launcher parser knows this setting. `run --game-menu`
+            // enables controls, not automatic persistence.
+            .mut_subcommand("run", |run| {
+                run.arg(
+                    clap::Arg::new("ui-resume")
+                        .long("ui-resume")
+                        .value_parser(clap::value_parser!(bool))
+                        .default_value(if resume { "true" } else { "false" }),
+                )
+            })
             .try_get_matches_from([
                 "retroflux".as_ref(),
                 "run".as_ref(),
@@ -101,6 +117,9 @@ mod tests {
             );
             assert_eq!(args.get_one::<PathBuf>("content"), Some(&game.path));
             assert!(args.get_flag("game-menu"));
+            assert!(args.get_flag("ui-resume"));
+            let fresh = player.settings_with_resume(&game, false).unwrap();
+            assert!(!fresh.get_flag("ui-resume"));
         }
     }
 
@@ -142,3 +161,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, debug_assertions))]
+mod resume;

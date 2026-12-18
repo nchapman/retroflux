@@ -28,7 +28,7 @@ impl Ui {
         ui
     }
 
-    /// Fill the viewport with `root` and prepare activation targets and glyphs.
+    /// Fill the viewport with `root` and prepare activation targets and paint data.
     pub fn layout<M>(&mut self, viewport: Viewport, root: Element<'_, M>) -> Frame<M> {
         let mut frame = Frame {
             viewport,
@@ -105,7 +105,7 @@ impl<M> Layout<'_, M> {
                     .collect::<Vec<_>>();
                 tree.new_with_children(style, &ids)
             }
-            Content::List(_) => tree.new_leaf(style),
+            Content::List(_) | Content::Image(_) => tree.new_leaf(style),
             Content::Label { text, size } => {
                 let mut buffer = Buffer::new_empty(Metrics::new(*size, size * 1.25));
                 let weight = if bold { Weight::BOLD } else { Weight::NORMAL };
@@ -175,6 +175,16 @@ impl<M> Layout<'_, M> {
                 for (i, child) in children.into_iter().enumerate() {
                     let child_id = tree.child_at_index(id, i).expect("existing child");
                     self.paint(tree, child_id, child, area, clip, (color, bold));
+                }
+            }
+            Content::Image(image) => {
+                let bounds = viewport.pixels(content);
+                if let Some(clip) = clip.intersect(bounds) {
+                    self.frame.paint.push(Primitive::Image {
+                        bounds,
+                        clip,
+                        image,
+                    });
                 }
             }
             Content::Label { .. } => {

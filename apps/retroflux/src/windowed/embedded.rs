@@ -72,6 +72,7 @@ impl Game {
         &mut self,
         window: Arc<Window>,
         pads: SharedPads,
+        warmup: super::Prepared,
         proxy: EventLoopProxy<Notice>,
     ) -> AppResult<()> {
         let Some((startup, stop)) = self.startup.take() else {
@@ -90,6 +91,7 @@ impl Game {
                     }
                 }),
                 pads: Some(pads),
+                warmup: Some(warmup),
             },
         )?);
         Ok(())

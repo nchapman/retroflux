@@ -12,6 +12,11 @@ contents or load a core.** Back returns to the same selection and scroll
 position. The launcher keeps parent listings in memory; reopen a child to
 rescan it. An empty folder offers Refresh, and a failed read offers Retry.
 
+On restart the launcher reopens the last folder and highlights the last
+selection, without starting a game. It matches opaque IDs from a local
+`.retroflux/library-*.txt` file against discovered entries. A missing folder
+stops restoration at its parent. Delete the file to forget this position.
+
 ## Launch games
 
 ```sh
@@ -39,6 +44,15 @@ Quitting a game returns to the same row and scroll position after saving;
 closing the window exits the application. The player uses its normal local
 `.retroflux/saves` and `.retroflux/system` directories relative to the working
 directory, not the ROM tree.
+
+**Play** automatically resumes the last clean exit for cores that support
+persistent states. Only use a trusted local save directory. **X / Fresh**
+starts at power-on with battery data intact; playing and quitting replaces
+the resume point. The launcher reserves `.state255` for this, separate from
+manual slots 0–9. A newer battery file takes priority. Damaged or incompatible
+snapshots are skipped and preserved until you launch fresh. If the core itself
+rejects a restore, the launch stops rather than continuing with partially
+restored memory. Use Fresh to recover. Standalone `run` never auto-resumes.
 
 Try it on Linux with the repository's Pulse test core and a one-byte file:
 

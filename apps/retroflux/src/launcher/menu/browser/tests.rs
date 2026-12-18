@@ -5,6 +5,7 @@ use super::*;
 fn page(listing: Listing) -> Page {
     Page {
         location: Location::Root(PathBuf::new()),
+        initial: 0,
         cursor: ListState::default(),
         listing,
     }
@@ -25,7 +26,7 @@ fn back_restores_selection_and_scroll_from_the_cached_listing() {
         parents: Vec::new(),
         page: page(Listing::Ready(games)),
         pending: None,
-        details: None,
+        ..Browser::new(PathBuf::new())
     };
     let mut ui = Ui::with_font("Inter Tight", crate::launcher::FONT.to_vec());
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
@@ -60,7 +61,7 @@ fn backing_out_drops_the_pending_result_not_the_parent() {
         parents: vec![page(Listing::Ready(vec![]))],
         page: page(Listing::Reading),
         pending: Some(rx),
-        details: None,
+        ..Browser::new(PathBuf::new())
     };
     assert!(!browser.update());
     browser.back();
@@ -82,7 +83,7 @@ fn a_new_folder_waits_for_an_abandoned_read_without_blocking_navigation() {
         parents: vec![page(Listing::Ready(vec![Entry::Folder(folder)]))],
         page: page(Listing::Reading),
         pending: Some(rx),
-        details: None,
+        ..Browser::new(PathBuf::new())
     };
     browser.back();
     browser.open(0, false);
@@ -103,10 +104,203 @@ fn failed_reads_offer_retry_instead_of_an_empty_listing() {
         parents: vec![],
         page: page(Listing::Reading),
         pending: Some(rx),
-        details: None,
+        ..Browser::new(PathBuf::new())
     };
     tx.send(Err(io::ErrorKind::PermissionDenied.into()))
         .unwrap();
     assert!(browser.update());
     assert_eq!(browser.view().1, Some("Retry"));
+}
+
+fn start(base: &std::path::Path) -> Browser {
+    Browser {
+        base: base.to_owned(),
+        ..Browser::new(base.join("roms"))
+    }
+}
+
+fn wait_for_page(browser: &mut Browser) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !browser.update() {
+        assert!(std::time::Instant::now() < deadline, "listing timed out");
+        thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+fn selection(browser: &mut Browser) -> usize {
+    let mut ui = Ui::with_font("Inter Tight", crate::launcher::FONT.to_vec());
+    let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
+    let frame = ui.layout(viewport, browser.view().0);
+    let Some(&Message::Browse(index)) = frame.confirm() else {
+        panic!("expected a selected row");
+    };
+    index
+}
+
+#[test]
+fn restart_walks_only_discovered_folders_and_highlights_the_same_copy_without_opening_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let root = base.join("roms");
+    for source in ["System (a)", "System (b)"] {
+        let folder = root.join(source).join("Series");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Title.gb"), []).unwrap();
+    }
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    browser.open(0, true);
+    wait_for_page(&mut browser);
+    browser.open(0, true);
+    wait_for_page(&mut browser);
+    let game = browser.open(1, true).unwrap();
+    assert_eq!(game.emulator.as_deref(), Some("b"));
+    drop(browser);
+
+    // Shift every index, including the selected game in a merged folder.
+    std::fs::create_dir(root.join("Another")).unwrap();
+    std::fs::create_dir(root.join("System (a)/Arcade")).unwrap();
+    std::fs::write(root.join("System (a)/Series/Another.gb"), []).unwrap();
+    std::fs::create_dir(root.join("System (a)/Series/Extras")).unwrap();
+    let mut browser = start(base);
+    for depth in 1..=2 {
+        wait_for_page(&mut browser);
+        assert_eq!(browser.parents.len(), depth);
+        assert!(matches!(browser.page.listing, Listing::Queued));
+    }
+    wait_for_page(&mut browser);
+    assert!(browser.details.is_none());
+    assert!(browser.game_selected());
+    assert_eq!(selection(&mut browser), 3);
+    assert_eq!(browser.open(3, true), Some(game));
+    browser.back();
+    assert_eq!(selection(&mut browser), 1);
+    browser.back();
+    assert_eq!(selection(&mut browser), 1);
+    drop(browser);
+
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    assert!(!browser.can_go_back());
+    assert_eq!(selection(&mut browser), 1);
+}
+
+#[test]
+fn stale_and_unreadable_breadcrumbs_stop_at_the_last_readable_parent() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let folder = base.join("roms/System/Series");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    browser.open(0, false);
+    wait_for_page(&mut browser);
+    browser.open(0, false);
+    drop(browser);
+
+    std::fs::remove_dir(&folder).unwrap();
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.parents.len(), 1);
+    assert_eq!(browser.view().1, Some("Refresh"));
+    drop(browser);
+
+    std::fs::create_dir(&folder).unwrap();
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.parents.len(), 2);
+    std::fs::remove_dir(&folder).unwrap();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.parents.len(), 1);
+    assert_eq!(browser.view().1, Some("Open"));
+}
+
+#[test]
+fn navigation_survives_restart_but_corrupt_state_and_other_roots_are_ignored() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    for root in ["roms", "other"] {
+        std::fs::create_dir(base.join(root)).unwrap();
+        for name in ["A.gb", "B.gb"] {
+            std::fs::write(base.join(root).join(name), []).unwrap();
+        }
+    }
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    assert_eq!(selection(&mut browser), 0);
+    assert!(browser.navigate(Navigation::Last));
+    drop(browser);
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    assert_eq!(selection(&mut browser), 1);
+    drop(browser);
+
+    let mut other = Browser {
+        base: base.to_owned(),
+        ..Browser::new(base.join("other"))
+    };
+    wait_for_page(&mut other);
+    assert_eq!(selection(&mut other), 0);
+    let state = std::fs::read_dir(base.join(".retroflux"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::write(state, "../other/B.gb").unwrap();
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    assert_eq!(selection(&mut browser), 0);
+    assert!(!browser.can_go_back());
+}
+
+#[test]
+fn never_write_history_inside_the_library() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let root = base.join("roms");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("A.gb"), []).unwrap();
+    let mut browser = start(base);
+    browser.base = root.clone();
+    wait_for_page(&mut browser);
+    browser.open(0, false);
+    drop(browser);
+    assert!(!root.join(".retroflux").exists());
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&root, base.join(".retroflux")).unwrap();
+        let mut browser = start(base);
+        wait_for_page(&mut browser);
+        browser.open(0, false);
+        drop(browser);
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn back_cancels_the_remaining_restore_even_if_the_same_folder_is_reopened() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    std::fs::create_dir_all(base.join("roms/System/Series")).unwrap();
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    browser.open(0, false);
+    wait_for_page(&mut browser);
+    browser.open(0, false);
+    drop(browser);
+
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    assert!(browser.loading());
+    browser.update();
+    browser.back();
+    assert!(!browser.loading());
+    browser.open(0, false);
+    wait_for_page(&mut browser);
+    assert!(!browser.loading());
+    assert_eq!(browser.parents.len(), 1);
 }

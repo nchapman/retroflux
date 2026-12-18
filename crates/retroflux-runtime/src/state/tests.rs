@@ -159,3 +159,94 @@ fn refuses_symlinks_to_valid_state_and_lock_files() {
     assert!(state.save(2, b"new").is_err());
     assert_eq!(state.load(0).unwrap(), b"kept");
 }
+
+#[test]
+fn preview_follows_the_published_state_and_plain_save_restores_v1() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = slots(dir.path());
+    assert_eq!(state.preview(0).unwrap_err().kind(), ErrorKind::NotFound);
+    state.save_with_preview(0, b"first", &[0, 255]).unwrap();
+    let reopened = slots(dir.path());
+    assert_eq!(reopened.load(0).unwrap(), b"first");
+    assert_eq!(reopened.preview(0).unwrap().unwrap(), [0, 255]);
+    let other = StateSlots::new(dir.path(), "core", "2", None::<&[u8]>).unwrap();
+    assert_eq!(other.preview(0).unwrap_err().kind(), ErrorKind::InvalidData);
+
+    let lock = storage::lock(&state.path(0)).unwrap();
+    assert!(state.save_with_preview(0, b"bad", b"bad").is_err());
+    assert_eq!(state.preview(0).unwrap().unwrap(), [0, 255]);
+    drop(lock);
+    state.save_with_preview(0, b"second", b"x").unwrap();
+    assert_eq!(state.preview(0).unwrap().unwrap(), b"x");
+    assert_eq!(state.load(0).unwrap(), b"second");
+    state.save(0, b"plain").unwrap();
+    assert_eq!(state.preview(0).unwrap(), None);
+    assert_eq!(state.load(0).unwrap(), b"plain");
+    let file = fs::read(state.path(0)).unwrap();
+    assert_eq!(&file[..8], b"RFXSTAT\x01");
+    assert_eq!(file.len(), HEADER + 5);
+}
+
+#[test]
+fn preview_and_payload_have_independent_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = slots(dir.path());
+    let preview = vec![42; 256 * 1024];
+    state.save_with_preview(0, b"a", &preview).unwrap();
+    for bad in [&[][..], &vec![0; preview.len() + 1]] {
+        assert_eq!(
+            state.save_with_preview(0, b"b", bad).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+    assert!(state.save_with_preview(0, &[], b"x").is_err());
+    assert_eq!(state.preview(0).unwrap().unwrap(), preview);
+    assert_eq!(state.load(0).unwrap(), b"a");
+    let bytes = vec![0; MAX_STATE_BYTES];
+    state.save_with_preview(0, &bytes, &preview).unwrap();
+    assert_eq!(state.load(0).unwrap().len(), MAX_STATE_BYTES);
+    state.save_with_preview(0, b"a", b"x").unwrap();
+    let file = File::options().write(true).open(state.path(0)).unwrap();
+    let header_and_preview = file.metadata().unwrap().len() - 1;
+    file.set_len(header_and_preview + MAX_STATE_BYTES as u64 + 1)
+        .unwrap();
+    assert!(state.load(0).is_err());
+    assert!(state.preview(0).is_err());
+    assert!(state.save(0, b"new").is_err());
+}
+
+#[test]
+fn preview_verifies_the_header_and_preview_but_not_the_payload() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = slots(dir.path());
+    let path = state.path(0);
+    state.save_with_preview(0, b"payload", b"image").unwrap();
+    let good = fs::read(&path).unwrap();
+    let reject = |bytes: &[u8]| {
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(state.preview(0).unwrap_err().kind(), ErrorKind::InvalidData);
+        assert_eq!(state.load(0).unwrap_err().kind(), ErrorKind::InvalidData);
+    };
+    for index in [0, MAGIC.len(), HEADER - 1, HEADER, HEADER_V2 - 1, HEADER_V2] {
+        let mut bad = good.clone();
+        bad[index] ^= 1;
+        reject(&bad);
+    }
+    for length in [0, u32::MAX] {
+        let mut bad = good.clone();
+        bad[HEADER..HEADER + 4].copy_from_slice(&length.to_le_bytes());
+        reject(&bad);
+    }
+    for len in [HEADER, HEADER_V2, HEADER_V2 + 5, good.len() - 1] {
+        reject(&good[..len]);
+    }
+    let mut extended = good.clone();
+    extended.push(0);
+    reject(&extended);
+
+    let mut damaged = good;
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&path, damaged).unwrap();
+    assert_eq!(state.preview(0).unwrap().unwrap(), b"image");
+    assert_eq!(state.load(0).unwrap_err().kind(), ErrorKind::InvalidData);
+}

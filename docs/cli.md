@@ -10,6 +10,8 @@ repository root. They use macOS library names; on Linux use `.so` instead of
 `--emulators DIR` to [play from a trusted directory](library.md#launch-games).
 Games use the windowed `run` defaults with `--game-menu` enabled, in the
 same process and window. **Esc** ends the game and returns to the library.
+The launcher also [resumes games](library.md#launch-games) automatically.
+Use **X** instead of Play to start from power-on with battery saves.
 Without a ROM root, `retroflux ui` opens the [generated demo](ui.md).
 
 ## Run a core
@@ -37,8 +39,10 @@ modes preserve the core's display aspect. Add `--frames N` for a bounded run.
 
 With `--game-menu`, press **F1** or click both sticks together to pause
 and open the game menu. Navigate with Up/Down or the D-pad. Enter, Space
-or A selects; Backspace, B or F1 resumes. Save and Load use the active slot
-and stay paused. Select Reset twice to confirm and resume. Quit Game, Esc
+or A selects; Backspace, B or F1 resumes. The game stays visible behind
+the menu. On Save State or Load State, use Left/Right to change slots (0–9)
+and see the saved frame, when available. Saving stays paused; a successful
+menu load resumes play. Select Reset twice to confirm and resume. Quit Game, Esc
 or closing the player window exits through normal save handling.
 
 | Key | Action |

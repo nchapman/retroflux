@@ -11,6 +11,7 @@ files, or add `--emulators DIR` to [launch games](library.md#launch-games).
 | Page | Page Up / Page Down | L / R |
 | First / last | Home / End | — |
 | Open, play, toggle favorite or apply | Enter or Space | A (east) |
+| Launch fresh (skip automatic resume) | X | X |
 | Back | Escape or Backspace | B (south) |
 | UI size | S | Start |
 
@@ -44,6 +45,9 @@ fn browser<'a>(cursor: &'a mut ListState, names: &'a [String]) -> Element<'a, Ac
 }
 ```
 
+- `image(width, height, pixels)` takes an `Arc<[u8]>` of tightly packed,
+  straight RGBA8, up to 512 pixels per side. Set the element's width and
+  height to the desired display size. Scaling uses nearest-neighbor sampling.
 - `on_click` works on a label, a group or a whole row. Pass a message, not a
   callback. For pointer input, retain `frame.press(x, y)` until release, then
   call `press.release(&frame, x, y)`. Drop the press on cancellation. Coordinates

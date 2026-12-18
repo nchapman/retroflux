@@ -9,6 +9,25 @@ use super::*;
 use crate::AudioCount;
 
 #[test]
+fn a_blocked_audio_open_cannot_hold_up_launch() {
+    let (block, wait) = mpsc::channel::<()>();
+    let (claim, requested) = mpsc::sync_channel(1);
+    let worker = thread::spawn(move || {
+        let _ = wait.recv();
+        let _ = requested.recv();
+    });
+    let (done, completed) = mpsc::channel();
+    thread::spawn(move || {
+        let mut job = Some(Warmup { claim, worker });
+        let result = Warmup::claim(&mut job).receive();
+        done.send(result.is_none()).unwrap();
+    });
+    let muted = completed.recv_timeout(Duration::from_secs(1));
+    drop(block);
+    assert_eq!(muted, Ok(true));
+}
+
+#[test]
 fn rejected_mode_does_not_change_the_clock_or_next_write_rate() {
     let rate = Cell::new(48000.0);
     let mut clock = PlaybackClock::default();
