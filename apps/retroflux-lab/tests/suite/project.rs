@@ -1,6 +1,9 @@
 use super::{Command, Path, TestDir, Value, check, frozen, fs, json, plan, pulse, setup};
 use sha2::{Digest, Sha256};
 
+#[path = "project/workload.rs"]
+mod workload;
+
 fn lab(dir: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"));
     cmd.current_dir(dir.join("routes"))
@@ -625,3 +628,6 @@ fn private_pilot_is_reviewable_and_cannot_be_regenerated() {
     check(lab(root).args(generate), 2);
     check(lab(root).arg("verify"), 2);
 }
+
+#[path = "project/doctor.rs"]
+mod doctor;

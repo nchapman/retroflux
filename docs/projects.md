@@ -86,6 +86,48 @@ content = "/private/collections" # optional, used when preparing plans
 loading a library. `suite list` also works before private inputs are installed;
 read its pin status separately from the exit code. Neither proves parity.
 
+For CI, run [`doctor --public`](doctor.md) without private assets. For release
+preflight use `doctor --group acceptance` or `doctor --suite NAME` with
+the trusted local file.
+
+## Export inputs for a native benchmark
+
+```sh
+retroflux-lab suite workload --suite base --json
+retroflux-lab suite workload --group compatibility --fast --json
+retroflux-lab suite workload --case intro --json
+```
+
+Pipe stdout directly to the benchmark. **Keep the output private**: it
+contains absolute local paths. No local configuration, emulator or adapter
+is required. The selectors follow `suite run` (default: acceptance). Selecting
+a live suite, including through `--all`, blocks the entire export. Lab
+validates all pins and the frozen plan for each selected suite, then checks
+each selected recording's logical checksum, length and content identity
+against the lock and actual content. Exit 2 with a diagnostic on stderr and
+no workload on validation failure. Exit 0 means verified inputs, not gameplay
+parity, benchmark timings or validation of any core binary.
+
+The JSON object has `schema: "retroflux.workload.v1"`, `project` and a
+nonempty `cases` array in suite selection and plan order. Each row contains:
+
+- `suite`, `id` (use the pair as the stable key), `group`, `mode`;
+- `recording`, `encoding` (raw or zstd), `recording_checksum`, `frames`;
+- `content` (null for no content), `content_id`, `zip_member` (null for
+  non-archives); and
+- `reference_options` (resolved lock map) and `candidate_options` (mode's
+  KEY=VALUE overrides, not resolved defaults). Don't apply reference
+  options to the candidate.
+
+For ZIP content Lab checks the member bytes using the loader's safety limits.
+By default the archive must have one regular file. To disambiguate sidecars,
+pass e.g. `--zip-extension gb --zip-extension gbc` to select exactly one
+matching member. Use that member, not the container bytes. Paths can contain
+spaces; parse the JSON rather than splitting strings or evaluating shell text.
+Open inputs and recheck identities before timing if files could have changed
+since export. Use [recording replay](recordings.md) for both legacy and
+compressed inputs.
+
 ## Add a suite
 
 Keep the existing [JSON plan format](suites.md#prepare-a-private-plan).

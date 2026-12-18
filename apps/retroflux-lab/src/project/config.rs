@@ -308,7 +308,7 @@ impl Project {
 
     // Pins identify exact project-relative names. Check each component before
     // reading anything, including the manifest itself and any extra entries.
-    fn pinned_path(&self, path: &Path) -> AppResult<PathBuf> {
+    pub(super) fn pinned_path(&self, path: &Path) -> AppResult<PathBuf> {
         relative(path)?;
         let mut full = self.root.clone();
         for component in path {
@@ -325,12 +325,15 @@ impl Project {
         Ok(full)
     }
 
-    // During restoration the lock is the only file not yet available. Its
-    // digest is still mandatory and gates publication, not just later replay.
+    pub(super) fn public_plan(&self, suite: &Suite) -> AppResult<Plan> {
+        Plan::load(&self.pinned_path(&suite.plan)?)
+    }
+
+    // All scopes validate every entry. Only inspect files in the requested scope.
     fn verified_pins(
         &self,
         suite: &Suite,
-        pending: Option<&Path>,
+        check_file: impl Fn(&Path) -> bool,
     ) -> AppResult<BTreeMap<PathBuf, String>> {
         let manifest = self.pinned_path(&suite.pins)?;
         let text =
@@ -349,8 +352,10 @@ impl Project {
             if pinned.insert(path.to_owned(), digest.to_owned()).is_some() {
                 return Err(format!("duplicate pin for {name}").into());
             }
-            if Some(path) != pending {
+            if check_file(path) {
                 verify(&self.pinned_path(path)?, digest)?;
+            } else {
+                relative(path)?;
             }
         }
         if !pinned.contains_key(&suite.plan) {
@@ -359,26 +364,38 @@ impl Project {
         Ok(pinned)
     }
 
-    pub fn restore_digest(&self, suite: &Suite) -> AppResult<String> {
-        let lock = self
-            .project
+    fn lock_path(&self, suite: &Suite) -> PathBuf {
+        self.project
             .workspace
             .join(&suite.workspace)
-            .join("lock.json");
-        self.verified_pins(suite, Some(&lock))?
+            .join("lock.json")
+    }
+
+    pub fn restore_digest(&self, suite: &Suite) -> AppResult<String> {
+        let lock = self.lock_path(suite);
+        // The pending lock's digest is mandatory and gates publication.
+        self.verified_pins(suite, |path| path != lock)?
             .remove(&lock)
             .ok_or_else(|| format!("missing SHA-256 pin for {}", lock.display()).into())
     }
 
-    pub fn check_pins(&self, suite: &Suite) -> AppResult<usize> {
-        let pinned = self.verified_pins(suite, None)?;
+    pub(super) fn check_public_pins(&self, suite: &Suite, plan: &Plan) -> AppResult<()> {
+        let pinned = self.verified_pins(suite, |path| path == suite.plan)?;
+        self.require_inputs(suite, plan, &pinned)
+    }
+
+    fn require_inputs(
+        &self,
+        suite: &Suite,
+        plan: &Plan,
+        pinned: &BTreeMap<PathBuf, String>,
+    ) -> AppResult<()> {
         let require = |path: &Path| -> AppResult<()> {
             if !pinned.contains_key(path) {
                 return Err(format!("missing SHA-256 pin for {}", path.display()).into());
             }
             Ok(())
         };
-        let plan = Plan::load(&self.root.join(&suite.plan))?;
         let workspace = self.project.workspace.join(&suite.workspace);
         for case in &plan.cases {
             relative(&case.recording)?;
@@ -390,8 +407,21 @@ impl Project {
             }
         }
         if suite.kind == "frozen" {
-            let lock = workspace.join("lock.json");
-            require(&lock)?;
+            require(&self.lock_path(suite))?;
+        }
+        Ok(())
+    }
+
+    pub fn check_pins(&self, suite: &Suite) -> AppResult<usize> {
+        Ok(self.verified_suite(suite)?.0)
+    }
+
+    pub(super) fn verified_suite(&self, suite: &Suite) -> AppResult<(usize, Option<Frozen>)> {
+        let pinned = self.verified_pins(suite, |_| true)?;
+        let plan = Plan::load(&self.root.join(&suite.plan))?;
+        self.require_inputs(suite, &plan, &pinned)?;
+        if suite.kind == "frozen" {
+            let lock = self.lock_path(suite);
             let frozen = Frozen::load(&self.root.join(&lock))?;
             // Compare the suite parser's canonical forms, not raw JSON: v1
             // plans may omit defaults, reorder tags or use the movie alias.
@@ -403,8 +433,9 @@ impl Project {
                 )
                 .into());
             }
+            return Ok((plan.cases.len(), Some(frozen)));
         }
-        Ok(plan.cases.len())
+        Ok((plan.cases.len(), None))
     }
 
     pub fn reference(&self) -> AppResult<&Path> {

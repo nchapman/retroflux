@@ -90,14 +90,12 @@ pub(super) struct Outcome {
     pub pin: Pin,
 }
 
-pub(super) fn evaluate(
-    root: &Path,
+pub(crate) fn open_recording(
+    path: &Path,
     case: &Case,
-    reference: &Core<'_>,
-    candidate: Option<&Core<'_>>,
     expected: Option<&Pin>,
-) -> AppResult<Outcome> {
-    let recording = Replay::open(&root.join(&case.recording))?;
+) -> AppResult<Replay> {
+    let recording = Replay::open(path)?;
     let frames = recording.frames;
     let recording_checksum = blake3::Hash::from(recording.checksum).to_string();
     if let Some(pin) = expected
@@ -120,6 +118,19 @@ pub(super) fn evaluate(
         )
         .into());
     }
+    Ok(recording)
+}
+
+pub(super) fn evaluate(
+    root: &Path,
+    case: &Case,
+    reference: &Core<'_>,
+    candidate: Option<&Core<'_>>,
+    expected: Option<&Pin>,
+) -> AppResult<Outcome> {
+    let recording = open_recording(&root.join(&case.recording), case, expected)?;
+    let frames = recording.frames;
+    let recording_checksum = blake3::Hash::from(recording.checksum).to_string();
     let content = case.content.as_ref().map(|file| root.join(file));
     if let Some(path) = &content
         && !path.is_file()

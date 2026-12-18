@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::{AppResult, Difference, Replay, playtest};
-pub(crate) use evaluate::Core;
+pub(crate) use evaluate::{Core, open_recording};
 use evaluate::{Views, evaluate};
 use manifest::{Case, Frozen, Inspection, Pin, Plan, parent};
 
@@ -80,6 +80,7 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
         .subcommand_required(true)
         .subcommand(crate::project::list_command())
         .subcommand(crate::project::saves_command())
+        .subcommand(crate::project::workload::command(single.clone()))
         .subcommand(
             action(
                 "generate",
@@ -223,7 +224,7 @@ Exit: 0 passed (may include skips), 1 mismatch, 2 blocked or coverage unmet.")
 
 pub(crate) fn run(args: &ArgMatches) -> ExitCode {
     let (action, args) = args.subcommand().expect("required by clap");
-    if matches!(action, "list" | "saves") || !args.contains_id("manifest") {
+    if matches!(action, "list" | "saves" | "workload") || !args.contains_id("manifest") {
         return crate::project::exit(crate::project::run(action, args));
     }
     if action == "bench" {

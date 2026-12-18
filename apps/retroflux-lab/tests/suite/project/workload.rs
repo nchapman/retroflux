@@ -1,0 +1,154 @@
+use super::super::{diagnostic, suite};
+use super::*;
+use std::io::Write;
+
+fn export(dir: &Path, args: &[&str], code: i32) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"))
+        .current_dir(dir)
+        .args(["suite", "workload", "--json"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(code), "{out:?}");
+    if code != 0 {
+        assert!(out.stdout.is_empty(), "partial workload: {out:?}");
+        assert!(!out.stderr.is_empty());
+        return Value::Null;
+    }
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn selects_frozen_inputs_without_a_local_file_or_cores() {
+    let dir = project();
+    let root = &dir.0;
+    fs::remove_file(root.join("local.toml")).unwrap();
+    let result = export(root, &["--case", "pulse"], 0);
+    assert_eq!(result["schema"], "retroflux.workload.v1");
+    let cases = result["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 1);
+    assert_eq!(cases[0]["suite"], "one");
+    assert_eq!(cases[0]["id"], "pulse");
+    assert!(cases[0]["content"].is_null());
+    assert_eq!(cases[0]["frames"], 9);
+    assert_eq!(cases[0]["encoding"], "zstd");
+    assert_eq!(
+        export(root, &["--group", "compatibility", "--fast"], 0)["cases"][0]["suite"],
+        "two"
+    );
+    export(root, &["--suite", "clock"], 2);
+    export(root, &["--all"], 2);
+    export(root, &["--suite", "one", "--case", "unknown"], 2);
+    let config = root.join("retroflux.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(config, text.split("[suites.clock]").next().unwrap()).unwrap();
+    let mixed = export(root, &["--all"], 0);
+    assert_eq!(mixed["cases"].as_array().unwrap().len(), 4);
+    assert_eq!(mixed["cases"][2]["suite"], "two");
+    fs::remove_file(root.join("private/two/reverse.rfr")).unwrap();
+    export(root, &["--all"], 2);
+    export(root, &["--suite", "two", "--fast"], 0);
+}
+
+#[test]
+fn rejects_swapped_recordings_and_stale_public_or_private_pins() {
+    let dir = project();
+    let root = &dir.0;
+    let workspace = root.join("private/one");
+    fs::copy(workspace.join("pulse.rfr"), workspace.join("reverse.rfr")).unwrap();
+    export(root, &[], 2);
+    for file in ["routes/plan.json", "private/one/lock.json"] {
+        let path = root.join(file);
+        let original = fs::read(&path).unwrap();
+        fs::write(&path, [original.as_slice(), b"\n"].concat()).unwrap();
+        export(root, &["--case", "pulse"], 2);
+        fs::write(path, original).unwrap();
+    }
+}
+
+fn archive(path: &Path, extra: bool) {
+    let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("games/game one.diag", options).unwrap();
+    zip.write_all(b"test\0data").unwrap();
+    if extra {
+        zip.start_file("note.txt", options).unwrap();
+        zip.write_all(b"notes").unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[test]
+fn verifies_content_and_legacy_inputs_with_spaces_and_zip_members() {
+    for filename in ["game one.diag", "game one.zip"] {
+        let mut data = plan();
+        data["cases"].as_array_mut().unwrap().truncate(1);
+        data["cases"][0]["content"] = json!(filename);
+        data["cases"][0]["recording"] = json!("route one.rfm");
+        let dir = setup(&data);
+        let root = &dir.0;
+        let input = root.join("routes").join(filename);
+        if filename.ends_with("zip") {
+            archive(&input, false)
+        } else {
+            fs::write(&input, b"test\0data").unwrap()
+        }
+        for action in ["generate", "inspect", "freeze"] {
+            let output = check(
+                suite(root, action, diagnostic())
+                    .env("RETROFLUX_SCENARIO", "save-normal")
+                    .arg("--json"),
+                0,
+            );
+            if action == "inspect" {
+                fs::write(root.join("routes/review.json"), output).unwrap();
+            }
+        }
+        fs::create_dir(root.join("private")).unwrap();
+        let workspace = root.join("private/test dir");
+        fs::rename(root.join("routes"), &workspace).unwrap();
+        fs::copy(workspace.join("plan.json"), root.join("plan.json")).unwrap();
+        pin(
+            root,
+            "pins.sha256",
+            &["plan.json", "private/test dir/lock.json"],
+        );
+        configure(
+            root,
+            r#"candidate_options=["display=wide screen"]
+[suites.native]
+mode="test"
+group="acceptance"
+workspace="test dir"
+plan="plan.json"
+pins="pins.sha256"
+"#,
+        );
+        let result = export(root, &[], 0);
+        let case = &result["cases"][0];
+        assert_eq!(case["encoding"], "raw");
+        assert_eq!(case["mode"], "test");
+        assert_eq!(case["candidate_options"][0], "display=wide screen");
+        assert_eq!(
+            case["recording"],
+            json!(workspace.canonicalize().unwrap().join("route one.rfm"))
+        );
+        let lock: Value =
+            serde_json::from_slice(&fs::read(workspace.join("lock.json")).unwrap()).unwrap();
+        assert_eq!(case["content_id"], lock["expected"]["pulse"]["content"]);
+        assert_eq!(
+            case["recording_checksum"],
+            lock["expected"]["pulse"]["recording_checksum"]
+        );
+        let input = workspace.join(filename);
+        if filename.ends_with("zip") {
+            assert_eq!(case["zip_member"], "games/game one.diag");
+            archive(&input, true);
+            export(root, &[], 2);
+            export(root, &["--zip-extension", "diag"], 0);
+        }
+        fs::write(input, b"changed").unwrap();
+        export(root, &[], 2);
+    }
+}

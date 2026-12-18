@@ -43,7 +43,11 @@ impl Content {
             && !supports(info, "zip");
         if extract {
             let mut archive = open_archive(File::open(&path)?)?;
-            let (index, member) = select_member(&archive, info)?;
+            let (index, member) = select_member(&archive, |path| {
+                path.extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| supports(info, ext))
+            })?;
             let file = archive.by_index(index)?;
             let size = file.size();
             if info.need_fullpath {
@@ -189,9 +193,29 @@ fn le32(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
 }
 
+/// Read one unambiguous content member using the loader's ZIP limits and
+/// safety checks, without loading a core or extracting anything to disk.
+/// An empty extension list requires exactly one regular file in the archive.
+pub fn read_zip_member(path: &Path, extensions: &[String]) -> io::Result<(String, Vec<u8>)> {
+    let mut archive = open_archive(File::open(path)?)?;
+    let (index, _) = select_member(&archive, |path| {
+        extensions.is_empty()
+            || path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+    })?;
+    let file = archive.by_index(index)?;
+    let name = file.name()?.into_owned();
+    let size = file.size();
+    let mut data = Vec::new();
+    copy_checked(file, size, &mut data)?;
+    Ok((name, data))
+}
+
 fn select_member<R: Read + Seek>(
     archive: &ZipArchive<R>,
-    info: &SystemInfo,
+    matches: impl Fn(&Path) -> bool,
 ) -> io::Result<(usize, PathBuf)> {
     if archive.len() > MAX_ENTRIES || archive.has_duplicate_names() {
         return Err(io::Error::other("too many or duplicate ZIP entries"));
@@ -210,11 +234,7 @@ fn select_member<R: Read + Seek>(
         let path = entry
             .enclosed_name()
             .ok_or_else(|| io::Error::other("unsafe ZIP path"))?;
-        let matches = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|ext| supports(info, ext));
-        if !entry.is_file() || !matches {
+        if !entry.is_file() || !matches(&path) {
             continue;
         }
         if selected.is_some() {

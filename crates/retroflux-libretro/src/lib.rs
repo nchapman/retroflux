@@ -20,6 +20,7 @@ pub fn parse_option_overrides<'a>(
 }
 
 mod content;
+pub use content::read_zip_member;
 
 #[allow(unsafe_code)]
 mod loader;

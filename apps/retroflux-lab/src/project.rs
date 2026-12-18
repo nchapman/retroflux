@@ -5,6 +5,7 @@ pub(crate) mod investigate;
 pub(crate) mod minimize;
 mod replay;
 mod trial;
+pub(crate) mod workload;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -40,7 +41,20 @@ pub fn commands(mut cli: Command) -> Command {
     }
     cli.subcommand(
         Command::new("doctor")
-            .about("Check project core paths and suite pins without loading code")
+            .about("Check core paths and suite pins without loading code (default: all suites)")
+            .arg(
+                Arg::new("public")
+                    .long("public")
+                    .action(ArgAction::SetTrue)
+                    .help("Check only project metadata, public plans and pin manifests"),
+            )
+            .arg(
+                Arg::new("suite")
+                    .long("suite")
+                    .value_name("NAME")
+                    .help("Check only this project suite"),
+            )
+            .arg(group_arg().help("Check only this project group"))
             .arg(json_arg()),
     )
     .subcommand(
@@ -71,13 +85,18 @@ pub fn trial_arg() -> Arg {
         .help("Private project trial name (generate also needs --mode)")
 }
 
+fn group_arg() -> Arg {
+    Arg::new("group")
+        .long("group")
+        .value_parser(["acceptance", "compatibility", "diagnostics"])
+        .conflicts_with("suite")
+}
+
 pub fn selection(command: Command) -> Command {
     command
         .arg(
-            Arg::new("group")
-                .long("group")
-                .value_parser(["acceptance", "compatibility", "diagnostics"])
-                .conflicts_with_all(["suite", "manifest"])
+            group_arg()
+                .conflicts_with("manifest")
                 .help("Project group (default: acceptance)"),
         )
         .arg(
@@ -121,21 +140,40 @@ struct InventoryRow<'a> {
     pin_error: Option<String>,
 }
 
-fn inventory(project: &Project, doctor: bool, json: bool) -> AppResult<u8> {
+#[derive(PartialEq)]
+enum Inventory {
+    List,
+    Public,
+    Full,
+}
+
+fn inventory(project: &Project, scope: Inventory, args: &ArgMatches) -> AppResult<u8> {
+    let doctor = scope != Inventory::List;
+    let public = scope == Inventory::Public;
+    let suites = if doctor && (args.contains_id("group") || args.contains_id("suite")) {
+        replay::select(project, "doctor", args)?
+    } else {
+        project.suites.iter().collect()
+    };
     let mut problems = Vec::new();
-    if doctor {
+    if scope == Inventory::Full {
         for result in [project.reference(), project.candidate()] {
             if let Err(err) = result {
                 problems.push(err.to_string());
             }
         }
-        if project.suites.is_empty() {
-            problems.push("no project suites configured".into());
-        }
+    }
+    if doctor && suites.is_empty() {
+        problems.push("no project suites configured".into());
     }
     let mut rows = Vec::new();
-    for (name, suite) in &project.suites {
-        let plan = match load_plan(project, suite) {
+    for (name, suite) in suites {
+        let plan = if public {
+            project.public_plan(suite)
+        } else {
+            load_plan(project, suite)
+        };
+        let plan = match plan {
             Ok(plan) => plan,
             Err(error) => {
                 problems.push(format!("{name}: {error}"));
@@ -151,11 +189,16 @@ fn inventory(project: &Project, doctor: bool, json: bool) -> AppResult<u8> {
                 continue;
             }
         };
-        let issue = project.check_pins(suite).err().map(|e| e.to_string());
+        let pins = if public {
+            project.check_public_pins(suite, &plan)
+        } else {
+            project.check_pins(suite).map(|_| ())
+        };
+        let issue = pins.err().map(|e| e.to_string());
         if doctor {
             if let Some(error) = &issue {
                 problems.push(format!("{name}: {error}"));
-            } else {
+            } else if !public {
                 let root = project.workspace(suite);
                 for case in &plan.cases {
                     for path in case.content.iter().chain([&case.recording]) {
@@ -181,13 +224,20 @@ fn inventory(project: &Project, doctor: bool, json: bool) -> AppResult<u8> {
         });
     }
     let code = if problems.is_empty() { 0 } else { 2 };
-    if json {
-        println!(
-            "{}",
-            json!({"project":project.project.name,"system":project.project.system,"suites":rows,"problems":problems,"exit_code":code})
-        );
+    if args.get_flag("json") {
+        let mut report = json!({
+            "project": project.project.name, "system": project.project.system,
+            "suites": rows, "problems": problems, "exit_code": code,
+        });
+        if doctor {
+            report["scope"] = json!(if public { "public" } else { "full" });
+        }
+        println!("{report}");
     } else {
         println!("{} · {}", project.project.name, project.project.system);
+        if public {
+            println!("Scope: public only; private inputs and core binaries not checked");
+        }
         if let Some(reference) = &project.reference {
             println!(
                 "Reference: {} {}",
@@ -195,6 +245,7 @@ fn inventory(project: &Project, doctor: bool, json: bool) -> AppResult<u8> {
                 reference.revision.as_deref().unwrap_or("")
             );
         }
+        let success = if public { "public pins OK" } else { "pins OK" };
         for row in rows {
             println!(
                 "{}  {}  {}  {}  {} cases  {}",
@@ -203,7 +254,7 @@ fn inventory(project: &Project, doctor: bool, json: bool) -> AppResult<u8> {
                 row.mode,
                 row.kind,
                 row.cases,
-                row.pin_error.as_deref().unwrap_or("pins OK")
+                row.pin_error.as_deref().unwrap_or(success)
             );
         }
         for problem in problems {
@@ -215,9 +266,14 @@ fn inventory(project: &Project, doctor: bool, json: bool) -> AppResult<u8> {
 
 pub fn run(action: &str, args: &ArgMatches) -> AppResult<u8> {
     let path = |key| args.get_one::<PathBuf>(key).map(PathBuf::as_path);
+    if action == "doctor" && args.get_flag("public") {
+        let project = Project::load(path("project"), None)?;
+        return inventory(&project, Inventory::Public, args);
+    }
     let project = Project::load(path("project"), path("local"))?;
     match action {
-        "doctor" | "list" => inventory(&project, action == "doctor", args.get_flag("json")),
+        "doctor" => inventory(&project, Inventory::Full, args),
+        "list" => inventory(&project, Inventory::List, args),
         "generate" | "inspect" | "freeze" => {
             if action == "generate"
                 && (!args.contains_id("trial")
@@ -228,6 +284,7 @@ pub fn run(action: &str, args: &ArgMatches) -> AppResult<u8> {
             }
             trial::run(&project, action, args)
         }
+        "workload" => workload::run(&project, args),
         _ => replay::run(&project, action, args),
     }
 }
