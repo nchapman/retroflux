@@ -399,6 +399,32 @@ fn restored_audio_drift_fails_even_when_reset_matches_and_battery_is_absent() {
 }
 
 #[test]
+fn suite_reports_simultaneous_channels_and_the_first_changed_memory_byte() {
+    let mut plan = plan();
+    plan["cases"][0]["choices"] = json!(["a", "right+a"]);
+    plan["cases"][0]["compare"] = json!("video,system,audio,av");
+    let dir = fixture(plan, diagnostic(), "diff");
+    let out = check(
+        suite(&dir.0, "run", diagnostic())
+            .env("RETROFLUX_SCENARIO", "diff")
+            .args(["--json", "--candidate-option", "diagnostic_mode=second"]),
+        1,
+    );
+    let report: Value = serde_json::from_str(&out).unwrap();
+    let row = case(&report, "pulse", "fail");
+    assert_eq!(row["frame"], 1);
+    assert_eq!(row["details"][1], "system: offset 0x0002: 0x00 vs 0x01");
+    assert_eq!(
+        row["differences"],
+        json!([
+            {"channel": "video"},
+            {"channel": "system", "offset": 2, "reference": 0, "candidate": 1},
+            {"channel": "audio"}
+        ])
+    );
+}
+
+#[test]
 fn stride_change_reports_the_first_difference() {
     let dir = frozen();
     let args = ["--candidate-option", "pulse_stride=2"];

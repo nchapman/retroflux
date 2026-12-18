@@ -153,11 +153,14 @@ lab suite run --group compatibility
 lab suite run --group diagnostics
 lab suite run --all --json                # all groups, not lifecycle
 lab suite run --suite base --case intro
+lab investigate --case intro              # frozen replay + optional execution evidence
 lab suite transitions --suite base
 lab suite saves                           # acceptance suites with save targets
 lab suite bench --suite base --trials 3   # candidate export, not a parity test
 ```
 
+- [Investigate one frozen case](investigate.md) for bounded JSON evidence,
+  adapter setup and the portable bus protocol.
 - `--suite`, `--group` and `--all` are alternatives. `--fast` and `--case`
   are alternative filters. A bare `--case ID` searches **frozen suites only**,
   preferring a unique acceptance route. Resolve ambiguities with `--suite NAME`.

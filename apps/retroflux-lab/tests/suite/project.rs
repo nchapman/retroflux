@@ -404,6 +404,144 @@ fn comparison_differences_are_distinct_from_blocked_execution() {
     assert_eq!(mixed["suites"][2]["exit_code"], 1);
 }
 
+fn failing_project() -> TestDir {
+    let dir = project();
+    let file = dir.0.join("retroflux.toml");
+    let config = fs::read_to_string(&file).unwrap();
+    fs::write(
+        file,
+        config.replace(
+            "[modes.test]",
+            "[modes.test]\ncandidate_options=['pulse_stride=2']",
+        ),
+    )
+    .unwrap();
+    dir
+}
+
+fn adapters(root: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = root.join("adapter");
+    fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    let local = root.join("local.toml");
+    let original = fs::read_to_string(&local).unwrap();
+    fs::write(
+        local,
+        original + "reference_adapter='adapter'\ncandidate_adapter='adapter'\n",
+    )
+    .unwrap();
+}
+
+const BUS: &str = r#"
+request=$(cat)
+id=${request#*'"request_id":"'}
+id=${id%%\"*}
+case "$request" in
+  *'"side":"candidate"'*) value=42; case "$request" in *pulse_stride=2*) ;; *) exit 5;; esac;;
+  *) value=41;;
+esac
+printf '{"schema":"retroflux.bus.v1","request_id":"%s","clock":"dots","stream":"demo.bus"}\n' "$id"
+printf '{"ticks":0,"frame":1,"address":987654,"kind":"fetch","value":%s}\n' "$value"
+printf '{"ticks":4,"frame":2,"address":70000,"kind":"write","region":"system","offset":7,"value":%s}\n' "$value"
+"#;
+
+#[test]
+fn investigate_preserves_frozen_failure_and_tracks_later_writes_on_a_portable_bus() {
+    let dir = failing_project();
+    let root = &dir.0;
+    let args = [
+        "investigate",
+        "--case",
+        "pulse",
+        "--events",
+        "2",
+        "--system-offset",
+        "7",
+        "--output-dir",
+        "captures",
+    ];
+    let without = report(root, &args, 1);
+    assert_eq!(without["execution"]["status"], "unavailable");
+    adapters(root, BUS);
+    let result = report(root, &args, 1);
+    assert_eq!(result["schema"], "retroflux.case-investigation.v1");
+    assert_eq!(result["suite"], "one");
+    assert_eq!(result["replay"], without["replay"]);
+    assert_eq!(result["replay"]["frame"], 2);
+    assert_eq!(result["window"]["first_frame"], 1);
+    let trace = &result["execution"];
+    assert_eq!(trace["stream"], "demo.bus");
+    assert_eq!(trace["first_difference"], 1);
+    assert_eq!(trace["candidate"]["last_write"], Value::Null);
+    assert_eq!(trace["candidate"]["window"]["last_write"]["value"], 42);
+    assert_eq!(
+        trace["reference"]["window"]["fetch_before_write"]["address"],
+        987654
+    );
+    assert!(root.join("routes/captures/reference").is_file());
+    report(root, &args, 2); // Never overwrite prior evidence.
+}
+
+#[test]
+fn matching_bus_window_does_not_override_replay_or_truncate_wide_addresses() {
+    let dir = failing_project();
+    adapters(&dir.0, &BUS.replace("value=42", "value=41"));
+    let result = report(
+        &dir.0,
+        &[
+            "investigate",
+            "--case",
+            "pulse",
+            "--events",
+            "2",
+            "--address",
+            "70000",
+        ],
+        1,
+    );
+    assert_eq!(result["status"], "different");
+    assert_eq!(result["execution"]["status"], "matched");
+    assert_eq!(result["execution"]["candidate"]["window"]["writes"], 1);
+}
+
+#[test]
+fn investigate_skips_adapters_on_success_and_rejects_live_or_unpinned_cases() {
+    let dir = project();
+    let root = &dir.0;
+    adapters(root, "exit 7");
+    let pass = report(root, &["investigate", "--case", "pulse"], 0);
+    assert_eq!(pass["execution"]["status"], "not_requested");
+    report(
+        root,
+        &["investigate", "--case", "pulse", "--suite", "clock"],
+        2,
+    );
+    fs::write(root.join("one.sha256"), "invalid").unwrap();
+    report(root, &["investigate", "--case", "pulse"], 2);
+}
+
+#[test]
+fn investigate_blocks_wrong_requests_and_invalid_tails_even_after_a_difference() {
+    for (script, reason) in [
+        (BUS.replace("\"$id\"", "wrong"), "request"),
+        (format!("{BUS}\necho invalid"), "trailing"),
+    ] {
+        let dir = failing_project();
+        adapters(&dir.0, &script);
+        let result = report(
+            &dir.0,
+            &["investigate", "--case", "pulse", "--events", "2"],
+            2,
+        );
+        assert_eq!(result["replay"]["status"], "fail");
+        assert!(
+            result["error"].as_str().unwrap().contains(reason),
+            "{result}"
+        );
+    }
+}
+
 #[test]
 fn lifecycle_reports_require_exercised_routes() {
     let dir = project();

@@ -5,7 +5,9 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::super::{AppResult, Channel, Peer, Replay, channels, compare_frames, peer::Summary};
+use super::super::{
+    AppResult, Channel, Difference, Peer, Replay, channels, compare_frames, peer::Summary,
+};
 use super::manifest::{Case, Pin};
 
 pub(super) struct Core<'a> {
@@ -83,7 +85,7 @@ impl Observations {
 
 pub(super) struct Outcome {
     pub frame: u64,
-    pub differences: Vec<String>,
+    pub differences: Vec<Difference>,
     pub views: Option<Views>,
     pub pin: Pin,
 }

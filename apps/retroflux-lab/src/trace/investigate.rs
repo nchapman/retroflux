@@ -1,6 +1,7 @@
 //! A bounded, machine-readable explanation of one pair of offline captures.
 
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Arg, ArgMatches, Command, value_parser};
@@ -9,24 +10,55 @@ use retroflux_trace::investigate::{self, Evidence, Kind, Observation, Target};
 use retroflux_trace::sm83::{Model, investigation};
 use serde_json::{Value, json};
 
-use super::{AppResult, filtered};
+use super::AppResult;
+
+fn number(value: &str) -> Result<u64, &'static str> {
+    match value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        Some(hex) => u64::from_str_radix(hex, 16),
+        None => value.parse(),
+    }
+    .map_err(|_| "expected an unsigned decimal or hexadecimal integer")
+}
 
 const SCHEMA: &str = "retroflux.investigate.v1";
 
 pub(super) fn command() -> Command {
-    Command::new("investigate")
-        .about("Explain the first difference between two SM83 bus traces as bounded JSON")
+    let path = |name: &'static str| {
+        let arg = Arg::new(name)
+            .long(name)
+            .value_name("TRACE")
+            .value_parser(value_parser!(PathBuf));
+        #[cfg(unix)]
+        let arg = arg.required_unless_present("case").conflicts_with("case");
+        #[cfg(not(unix))]
+        let arg = arg.required(true);
+        arg
+    };
+    let command = Command::new("investigate")
+        .about("Explain an emulator divergence as bounded JSON")
+        .arg(path("reference")).arg(path("candidate"))
         .after_help("Targets annotate the full comparison, never filter it. Exit: 0 match, 1 difference, 2 blocked.")
-        .arg(filtered::address_arg())
+        .arg(Arg::new("address").long("address").value_name("ADDR").value_parser(number)
+            .help("Track a logical bus address (decimal or hex)"))
         .arg(Arg::new("system-offset").long("system-offset").value_name("OFFSET")
-            .value_parser(filtered::parse_address).conflicts_with("address")
-            .help("Track writes by physical WRAM offset, including echo addresses (DMG or CGB bank 0)"))
+            .value_parser(number).conflicts_with("address")
+            .help("Track writes by physical system memory offset"))
         .arg(Arg::new("history").long("history").default_value("4")
             .value_parser(value_parser!(u32).range(0..=64))
-            .help("Preceding bus events per side (0–64); the mismatch is always included"))
+            .help("Preceding bus events per side (0–64); the mismatch is always included"));
+    #[cfg(unix)]
+    let command = crate::project::investigate::command(command);
+    command
 }
 
 pub(super) fn run(args: &ArgMatches) -> ExitCode {
+    #[cfg(unix)]
+    if args.contains_id("case") {
+        return crate::project::investigate::run(args);
+    }
     let (status, report) = match report(args) {
         Ok(result) => result,
         Err(error) => (
@@ -41,7 +73,7 @@ pub(super) fn run(args: &ArgMatches) -> ExitCode {
     ExitCode::from(status)
 }
 
-fn observation(item: &Observation) -> Value {
+pub(super) fn observation(item: &Observation) -> Value {
     let event = &item.event;
     let kind = match event.kind {
         Kind::Read => "read",
@@ -81,8 +113,11 @@ fn report(args: &ArgMatches) -> AppResult<(u8, Value)> {
     if header.count != candidate.header().count {
         return Err("different bus event budgets; capture both with the same budget".into());
     }
-    let address = args.get_one::<u16>("address").copied();
-    let offset = args.get_one::<u16>("system-offset").copied();
+    let address = args.get_one::<u64>("address").copied();
+    if address.is_some_and(|n| n > u64::from(u16::MAX)) {
+        return Err("address outside SM83 bus".into());
+    }
+    let offset = args.get_one::<u64>("system-offset").copied();
     let target = if let Some(offset) = offset {
         if header.model == Model::Cgb && (0x1000..0x8000).contains(&offset) {
             return Err("switched CGB WRAM needs capture-time bank information; use --address for a logical bus query".into());
@@ -92,10 +127,10 @@ fn report(args: &ArgMatches) -> AppResult<(u8, Value)> {
         }
         Some(Target::Physical(Location {
             region: "system",
-            offset: u64::from(offset),
+            offset,
         }))
     } else {
-        address.map(|a| Target::Address(u64::from(a)))
+        address.map(Target::Address)
     };
     let history = *args.get_one::<u32>("history").unwrap() as usize;
     let result = investigate::compare(
@@ -104,6 +139,29 @@ fn report(args: &ArgMatches) -> AppResult<(u8, Value)> {
         target,
         history,
     )?;
+    let different = result.first_difference.is_some();
+    let mut report = summary(&result);
+    let model = match header.model {
+        Model::Dmg => "dmg",
+        Model::Cgb => "cgb",
+    };
+    let recording = header.recording.map(|window| {
+        json!({
+            "checksum": blake3::Hash::from_bytes(window.checksum).to_hex().as_str(),
+            "first": window.first, "frames": window.frames,
+        })
+    });
+    report["schema"] = json!(SCHEMA);
+    report["stream"] = json!("sm83.cpu_bus");
+    report["clock"] = json!("cpu_t_cycles");
+    report["model"] = json!(model);
+    report["rom_blake3"] = json!(blake3::Hash::from_bytes(header.rom_hash).to_string());
+    report["recording"] = json!(recording);
+    report["target"] = json!({"address": address, "system_offset": offset});
+    Ok((u8::from(different), report))
+}
+
+pub(super) fn summary(result: &investigate::Report) -> Value {
     let different = result.first_difference.is_some();
     let mut changed = Vec::new();
     if different {
@@ -122,25 +180,10 @@ fn report(args: &ArgMatches) -> AppResult<(u8, Value)> {
             }
         }
     }
-    let model = match header.model {
-        Model::Dmg => "dmg",
-        Model::Cgb => "cgb",
-    };
-    let recording = header.recording.map(|window| {
-        json!({
-            "checksum": blake3::Hash::from_bytes(window.checksum).to_hex().as_str(),
-            "first": window.first, "frames": window.frames,
-        })
-    });
-    Ok((
-        u8::from(different),
-        json!({
-            "schema": SCHEMA, "status": if different { "different" } else { "matched" },
-            "stream": "sm83.cpu_bus", "clock": "cpu_t_cycles", "model": model,
-            "rom_blake3": blake3::Hash::from_bytes(header.rom_hash).to_hex().as_str(),
-            "recording": recording, "count": result.count, "first_difference": result.first_difference,
-            "changed_fields": changed, "target": { "address": address, "system_offset": offset },
-            "reference": evidence(&result.reference), "candidate": evidence(&result.candidate),
-        }),
-    ))
+    json!({
+        "status": if different { "different" } else { "matched" },
+        "count": result.count, "first_difference": result.first_difference,
+        "changed_fields": changed,
+        "reference": evidence(&result.reference), "candidate": evidence(&result.candidate),
+    })
 }

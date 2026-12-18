@@ -11,7 +11,11 @@ use crate::{AppResult, diff::suite};
 
 type Selection<'a> = Vec<(&'a String, &'a Suite)>;
 
-fn select<'a>(project: &'a Project, action: &str, args: &ArgMatches) -> AppResult<Selection<'a>> {
+pub(super) fn select<'a>(
+    project: &'a Project,
+    action: &str,
+    args: &ArgMatches,
+) -> AppResult<Selection<'a>> {
     let value = |s| args.try_get_one::<String>(s).ok().flatten();
     if let Some(name) = value("suite") {
         return Ok(vec![
@@ -122,6 +126,22 @@ struct Replay<'a> {
     args: &'a ArgMatches,
 }
 
+pub(super) fn investigate(
+    project: &Project,
+    suite: &Suite,
+    args: &ArgMatches,
+) -> AppResult<(u8, Value)> {
+    let replay = Replay {
+        project,
+        reference: project.reference()?,
+        candidate: project.candidate()?,
+        action: "investigate",
+        args,
+    };
+    let (code, report) = replay.execute(suite)?;
+    Ok((code, report.ok_or("missing frozen replay report")?))
+}
+
 impl Replay<'_> {
     fn execute(&self, suite: &Suite) -> AppResult<(u8, Option<Value>)> {
         let live = suite.kind == "live";
@@ -154,7 +174,9 @@ impl Replay<'_> {
         }
         let mut subset = false;
         for key in ["fast", "json", "verbose"] {
-            if self.args.try_get_one::<bool>(key).ok().flatten() == Some(&true) {
+            if (key == "json" && self.action == "investigate")
+                || self.args.try_get_one::<bool>(key).ok().flatten() == Some(&true)
+            {
                 flags.push(format!("--{key}").into());
                 subset |= key == "fast";
             }

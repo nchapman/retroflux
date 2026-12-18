@@ -113,6 +113,8 @@ struct Local {
 pub struct Paths {
     pub reference: Option<PathBuf>,
     pub candidate: Option<PathBuf>,
+    pub reference_adapter: Option<PathBuf>,
+    pub candidate_adapter: Option<PathBuf>,
     pub content: Option<PathBuf>,
 }
 
@@ -181,6 +183,8 @@ impl Project {
             for path in [
                 &mut paths.reference,
                 &mut paths.candidate,
+                &mut paths.reference_adapter,
+                &mut paths.candidate_adapter,
                 &mut paths.content,
             ]
             .into_iter()

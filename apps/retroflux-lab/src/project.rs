@@ -1,5 +1,7 @@
 //! Project policy selects experiments. Explicit PLAN/LOCK invocations stay independent.
+mod adapter;
 mod config;
+pub(crate) mod investigate;
 mod replay;
 mod trial;
 

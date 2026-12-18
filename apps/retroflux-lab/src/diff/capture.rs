@@ -4,7 +4,7 @@ use retroflux_core::{
 use retroflux_libretro::{CoreError, LibretroSession};
 use retroflux_video::SoftwareVideo;
 
-use super::{AppResult, Channel, Frame};
+use super::{AppResult, ByteDifference, Channel, Difference, Frame};
 
 // The coordinator advances this mask once per step, not once per poll. A
 // difference in polling frequency must not shift the rest of the input script.
@@ -182,8 +182,23 @@ impl Capture {
     }
 }
 
-pub(super) fn difference(channel: Channel, a: &[u8], b: &[u8]) -> String {
+pub(super) fn difference(channel: Channel, a: &[u8], b: &[u8]) -> Difference {
     let offset = a.iter().zip(b).position(|(x, y)| x != y);
+    Difference {
+        channel: channel.name(),
+        byte: match (channel, offset) {
+            (Channel::Memory(_), Some(offset)) => Some(ByteDifference {
+                offset,
+                reference: a[offset],
+                candidate: b[offset],
+            }),
+            _ => None,
+        },
+        detail: detail(channel, a, b, offset),
+    }
+}
+
+fn detail(channel: Channel, a: &[u8], b: &[u8], offset: Option<usize>) -> String {
     match channel {
         Channel::Av => format!(
             "{} vs {}",
@@ -238,5 +253,21 @@ pub(super) fn difference(channel: Channel, a: &[u8], b: &[u8]) -> String {
             None => format!("{} vs {} bytes", a.len(), b.len()),
             Some(i) => format!("offset {i:#06x}: {:#04x} vs {:#04x}", a[i], b[i]),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use retroflux_libretro::MemoryRegion;
+
+    #[test]
+    fn memory_length_alone_has_no_changed_byte() {
+        let diff = difference(Channel::Memory(MemoryRegion::SaveRam), &[1], &[1, 2]);
+        assert_eq!(diff.to_string(), "save: 1 vs 2 bytes");
+        assert_eq!(
+            serde_json::json!(diff),
+            serde_json::json!({"channel": "save"})
+        );
     }
 }

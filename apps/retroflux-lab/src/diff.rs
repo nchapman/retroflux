@@ -221,15 +221,37 @@ fn memory_error(
     Some(errors.join("; "))
 }
 
+#[derive(serde::Serialize)]
+struct ByteDifference {
+    offset: usize,
+    reference: u8,
+    candidate: u8,
+}
+
+#[derive(serde::Serialize)]
+struct Difference {
+    channel: &'static str,
+    #[serde(flatten)]
+    byte: Option<ByteDifference>,
+    #[serde(skip)]
+    detail: String,
+}
+
+impl std::fmt::Display for Difference {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.channel, self.detail)
+    }
+}
+
 struct Comparison {
     frame: u64,
     shutdown: bool,
     mask: u16,
     remaining: Vec<Channel>,
-    differences: Vec<String>,
+    differences: Vec<Difference>,
 }
 
-fn print_differences(frame: u64, mask: u16, differences: &[String]) {
+fn print_differences(frame: u64, mask: u16, differences: &[Difference]) {
     println!("First difference at frame {frame} (reference vs candidate; joypad {mask:#06x})");
     for detail in differences {
         println!("  {detail}");
@@ -314,7 +336,7 @@ fn compare_frames(
     limit: u64,
     mut replay: Option<Replay>,
     presses: &[&Press],
-    first_per_channel: Option<fn(u64, u16, &[String])>,
+    first_per_channel: Option<fn(u64, u16, &[Difference])>,
     mut observe: impl FnMut(u64, &peer::Summary, &mut Peer, &mut Peer) -> AppResult<()>,
 ) -> AppResult<Comparison> {
     let mut frame = 0;
@@ -351,13 +373,16 @@ fn compare_frames(
         }
         let previous = differences.len();
         if left.shutdown != right.shutdown {
-            differences.push(format!("shutdown: {} vs {}", left.shutdown, right.shutdown));
+            differences.push(Difference {
+                channel: "shutdown",
+                byte: None,
+                detail: format!("{} vs {}", left.shutdown, right.shutdown),
+            });
         }
         for (index, &channel) in channels.iter().enumerate() {
             if left.hashes[index] != right.hashes[index] && remaining.contains(&channel) {
-                let detail = difference(channel, &a.inspect(index)?, &b.inspect(index)?);
+                differences.push(difference(channel, &a.inspect(index)?, &b.inspect(index)?));
                 remaining.retain(|&c| c != channel);
-                differences.push(format!("{}: {detail}", channel.name()));
             }
         }
         // Report completed boundaries even if a later step or teardown fails.

@@ -16,7 +16,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use serde::Serialize;
 use serde_json::json;
 
-use super::{AppResult, Replay, playtest};
+use super::{AppResult, Difference, Replay, playtest};
 use evaluate::{Core, Views, evaluate};
 use manifest::{Case, Frozen, Inspection, Pin, Plan, parent};
 
@@ -298,6 +298,8 @@ struct Row<'a> {
     expected_frames: Option<u64>,
     compare: &'a str,
     details: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    differences: Vec<Difference>,
     tags: &'a BTreeSet<String>,
     milestones: &'a [manifest::Milestone],
     video: Option<Views>,
@@ -315,6 +317,7 @@ impl<'a> Row<'a> {
             expected_frames: case.decisions.zip(case.hold).map(|(n, h)| u64::from(n * h)),
             compare: &case.compare,
             details: vec![],
+            differences: vec![],
             tags: &case.tags,
             milestones: &case.milestones,
             video: None,
@@ -412,13 +415,16 @@ impl Batch<'_> {
             row.frame = Some(outcome.frame);
             row.video = outcome.views;
             if !outcome.differences.is_empty() {
-                row.status = if self.candidate.is_some() {
-                    "fail"
+                row.details = outcome
+                    .differences
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect();
+                if self.candidate.is_some() {
+                    row.status = "fail";
+                    row.differences = outcome.differences;
                 } else {
-                    "blocked"
-                };
-                row.details = outcome.differences;
-                if self.candidate.is_none() {
+                    row.status = "blocked";
                     row.details.push("unstable reference replays".into());
                 }
                 return Ok(());

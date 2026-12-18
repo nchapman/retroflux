@@ -42,6 +42,16 @@ pub enum Target {
     Physical(Location),
 }
 
+impl Target {
+    /// Match an access independently of its operation kind.
+    pub fn matches(self, event: Event) -> bool {
+        match self {
+            Self::Address(address) => event.address == address,
+            Self::Physical(location) => event.location == Some(location),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Observation {
     /// One-based position in the input, even when several events share a tick.
@@ -97,16 +107,9 @@ impl Window {
         if event.kind == Kind::Fetch {
             self.last_fetch = Some(observation);
         }
-        if event.kind == Kind::Write {
-            let matches = match target {
-                Some(Target::Address(address)) => event.address == address,
-                Some(Target::Physical(location)) => event.location == Some(location),
-                None => false,
-            };
-            if matches {
-                self.last_write = Some(observation);
-                self.fetch_before_write = self.last_fetch;
-            }
+        if event.kind == Kind::Write && target.is_some_and(|t| t.matches(event)) {
+            self.last_write = Some(observation);
+            self.fetch_before_write = self.last_fetch;
         }
     }
 

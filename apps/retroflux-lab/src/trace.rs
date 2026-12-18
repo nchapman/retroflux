@@ -1,5 +1,7 @@
 //! CPU trace capture, offline inspection and lockstep comparison.
 
+#[cfg(unix)]
+pub(crate) mod captured;
 mod filtered;
 mod inspect;
 mod investigate;
@@ -67,11 +69,7 @@ pub(super) fn commands(cli: Command) -> Command {
             ),
     )
     .subcommand(inspect::command())
-    .subcommand(
-        investigate::command()
-            .arg(path("reference"))
-            .arg(path("candidate")),
-    )
+    .subcommand(investigate::command())
     .subcommand(
         Command::new("diff-trace")
             .about("Locate the first divergent SM83 record in two .rft traces")
