@@ -5,6 +5,31 @@ and trust that it looks, sounds and responds as it should without a tuning
 guide. These principles apply to the frontend and the emulators we build.
 See [compatibility status](compatibility.md) for what we've actually tested.
 
+## Simple for players, composable for developers
+
+**Retroflux is a collection of composable emulation capabilities.** Our
+frontend is one opinionated way to put them together. It should use the same
+public interfaces as any other application, without privileged access to
+component internals.
+
+Developers should be able to use as much or as little of Retroflux as they
+need. For example, a native Android app should be able to use our player
+with its own library, UI and display surface, without adopting our desktop
+window loop. A launcher should be able to use our library without running
+an emulator.
+
+Separate what a component can do from when an application chooses to do it
+and how the UI presents it. For example:
+
+- **Capability:** Capture, validate and restore a snapshot.
+- **Application policy:** Capture a snapshot on quit and offer to resume it
+  on the next launch.
+- **UI:** Show a preview and bind Resume to X.
+
+Keep dependencies and ownership explicit. A component shouldn't need global
+application state, a particular menu or an unrelated platform service to do
+its job. Let real applications guide where we draw [component boundaries](architecture.md#workspace-boundaries).
+
 ## Our emulators and yours
 
 For each system we take on, aim for one Retroflux emulator we can recommend
