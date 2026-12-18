@@ -16,6 +16,16 @@ that identifies the content, machine configuration and mapping layout. The
 command compares the supplied identities; it can't verify the producer's
 claims. Request IDs and capture lengths can differ.
 
+## Does this show which registers a game used?
+
+Not automatically. A timeline producer can emit a named event or point
+for a register access, but this report doesn't aggregate bus reads, writes
+or bit values. For Game Boy, [capture a bus trace](traces.md#trace-a-gameplay-recording)
+and use `inspect-trace` to check a particular CPU address in the captured
+interval. An absent access says nothing about the rest of the recording.
+[Suite-wide register coverage](../PLAN.md#future-work-register-coverage)
+is future work.
+
 ## Read the report
 
 Success writes one compact JSON object with `schema` set to

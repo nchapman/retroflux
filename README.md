@@ -16,8 +16,9 @@ to find the first frame where they disagree.
 - **Debug:** Compare pixels, audio samples, timing settings and selected memory.
   For Game Boy ports, follow a mismatch down to an [instruction or bus access](docs/traces.md).
 
-Retroflux is in development. We've [tested](docs/compatibility.md) pinned
-Gambatte, Nestopia and Snes9x builds on Apple Silicon. Hardware-rendered cores
+Retroflux is in development. The [Apple Silicon compatibility report](docs/compatibility.md)
+separates pinned core tests from a [250-core startup survey](docs/compatibility.md#macos-arm64-buildbot-survey).
+Starting a core doesn't establish gameplay accuracy. Hardware-rendered cores
 aren't supported. RetroArch isn't required.
 
 ## Quick start
@@ -71,6 +72,10 @@ If it’s unavailable, stop and report the blocker. Don’t substitute scripted 
 inspect it, watch the replay and identify a gameplay event and its frame.
 A repeatable title screen isn’t gameplay. Freeze reviewed inputs for offline
 comparison against the pinned reference.
+
+Already have recordings? [Review an existing route](docs/suites.md#use-existing-recordings)
+without generating new inputs. [Retroflux GB](https://github.com/nchapman/retroflux-gb)
+uses separate frozen suites for release checks and optional long-form replays.
 
 ## Find the first difference
 
@@ -134,7 +139,9 @@ is the sole correctness reference.
 
 Run `mise run run -- --help` for the frontend or `mise run lab -- --help`
 for the lab. See [gameplay suites](docs/suites.md) for repeatable comparisons
-and benchmarks.
+and benchmarks. To see which code locations or hardware events a route adds,
+run [execution coverage](docs/execution-coverage.md) on compatible timeline
+captures. It doesn't infer hardware coverage from input recordings alone.
 
 Run `mise run check` for local documentation links, formatting, Clippy, the
 locked build and tests. The link check (`mise run docs:check`) uses Git and

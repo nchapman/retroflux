@@ -9,7 +9,7 @@ A **plan** is editable: what to play, which recordings to keep and what you saw.
 A **lock** is a reviewed snapshot of that plan and its reference observations.
 Run the lock, not the latest plan. [Port acceptance](port-verification.md#definition-of-done)
 requires matching the pinned emulator on the full set of agreed observations.
-For a growing corpus, [separate acceptance, compatibility and live diagnostics](port-verification.md#organize-suites-by-purpose)
+For a growing corpus, [separate acceptance, compatibility and diagnostics](port-verification.md#organize-suites-by-purpose)
 so new coverage doesn't silently change the release gate. [Project configuration](projects.md)
 lets Lab select groups and verify their pins without a dispatcher script.
 
@@ -148,6 +148,28 @@ For example, after reviewing a recording you already have:
 - `fast` defaults to false. `tags` describe observed coverage. List the tags
   you require across the whole suite in `required_tags`. These are **reviewer
   labels**, not measurements of branches, hardware features or player success.
+
+### Use existing recordings
+
+Skip generation for an existing [Retroflux input recording](recordings.md).
+Verify the file, match the game revision and [review the replay](#review-then-freeze)
+on the pinned reference. A valid checksum or a repeatable replay doesn't
+establish that the intended gameplay occurred.
+
+For a tool-assisted speedrun (TAS) converted outside Lab:
+
+1. Credit the authors and link the publication. Pin the original archive
+   checksum. Keep private assets separate from the committed plan.
+2. Check controller mapping, power-on state, firmware and reference options.
+   Record any leading neutral frames added or removed. Don't treat a
+   save-dependent movie as a cold boot.
+3. If gameplay drifts, keep a useful prefix ending at a reviewed event.
+   Record its exact frame count and label it as an excerpt. Check the
+   converted inputs against the source and review the final frame again
+   after trimming.
+4. Freeze the observations of **this reference**, not the original movie's
+   emulator. Use a separate [diagnostics plan](projects.md#broader-coverage-and-live-diagnostics)
+   for optional routes. Reference self-replay isn't candidate parity.
 
 ### Other recording tasks
 

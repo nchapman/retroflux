@@ -55,37 +55,23 @@ build and configuration, not a guarantee for other cores.
 
 ## Record new gameplay
 
-From the **retroflux-gb** root on macOS ARM64, read `suites/gameplay/README.md`
-and use the port's tasks. They choose the presets and pinned reference.
-Don't write controller scripts or record by hand. Build the sibling tools
-and fetch the pinned core with
-`(cd ../retroflux && mise run build && mise run gambatte:fetch)`.
-Set `RETROFLUX_GB_ROMS` to the parent of the system collections. For Color,
-confirm permission and set [the trusted decision endpoint](playtest.md#ask-a-local-decision-model)
-in the exported `DECISION_URL` variable. The GB wrapper reads this name before
-launching Lab; Lab's `--env-file` doesn't configure the wrapper. If unavailable,
-report that blocker; don't switch players.
+From **retroflux-gb**, follow the [port setup guide](https://github.com/nchapman/retroflux-gb/blob/main/suites/gameplay/setup.md)
+to provision Gambatte and Lab. Use a reviewed, ignored `retroflux.local.toml`
+with a collection root for generation. The replay task uses a different paths file.
+
+For new gameplay on either model, obtain permission to send goals, actions
+and screen previews to the approved model. Set `DECISION_URL` to its endpoint.
+Stop if unavailable. Use a fresh [project trial](projects.md#prepare-a-new-trial):
 
 ```sh
-# Use a fresh cgb- name for each trial. Never target a reviewed lock.
-(
-  set -e
-  export GB_SUITE=cgb-trial-01 GB_PLAYER=model
-  mise run suite:generate
-  mise run suite:inspect
-)
+lab=${RETROFLUX_LAB:-../retroflux/target/release/retroflux-lab}
+"$lab" --local retroflux.local.toml suite generate --mode cgb --trial color-pilot \
+  --case mario-deluxe --player model --endpoint "$DECISION_URL"
 ```
 
-For a single Color pilot use `mise run suite:generate -- mario-deluxe`
-instead of generating the batch. Remove unrecorded entries from the private
-`.retroflux/gameplay/<name>/plan.json` before inspecting a subset. For offline
-DMG generation use a fresh name like `trial-01` and `GB_PLAYER=novelty`.
-
-[Watch the recordings](suites.md#review-then-freeze), edit only the trial
-plan and mark observed events. With the same trial name exported again,
-run `mise run suite:freeze`, then `mise run suite:full`. Don't replace approved
-inputs. See the port's `suites/gameplay/results.md` for the compatibility
-baseline and `history.md` for earlier acceptance differences.
+[Watch the recording](suites.md#review-then-freeze) and label observed
+milestones in the private trial plan. Inspect the trial and review the
+report before freezing. Freezing a trial doesn't change acceptance.
 
 ## Compare a run
 
@@ -96,26 +82,21 @@ The [generated MBC3 probe](compatibility.md#phase-8-gambatte-cartridge-probe)
 provides a repeatable starting point for input, battery and clock checks.
 
 The port owns its [suite groups](port-verification.md#organize-suites-by-purpose),
-player presets and private corpus. Follow `suites/gameplay/setup.md` in
-`retroflux-gb` for the pinned builds. `RETROFLUX_LAB` selects the acceptance
-CLI; `RETROFLUX_RECORDING_LAB` selects the recording-capable CLI for
-compatibility and live diagnostics. Neither needs a decision server for replay.
-
-From `retroflux-gb` with `GB_SUITE` unset:
+player presets and private corpus. From `retroflux-gb` on Apple Silicon:
 
 ```sh
-mise run suite:fast           # acceptance subset across both models
-mise run suite:acceptance     # all 6 DMG and 5 Color acceptance routes
-mise run suite:compatibility  # 19 DMG and 29 Color additional frozen routes
-mise run suite:rtc            # Gold and Crystal, live with uncontrolled clocks
-mise run suite:all            # all three groups, not lifecycle checks
+mise run lab -- suite list
+mise run lab -- suite run --fast                 # acceptance subset
+mise run lab -- verify                           # both acceptance locks
+mise run lab -- suite run --group compatibility  # 48 additional frozen routes
+mise run lab -- suite run --suite rtc            # Gold and Crystal, live clocks
+mise run verify:tas                              # optional TAS diagnostics only
 ```
 
-`suite:full` runs **one lock**, defaulting to DMG acceptance. Select `v1`
-(DMG) or `cgb-v1` (Color) for acceptance, `v2` or `cgb-v2` for compatibility.
-For example, `GB_SUITE=cgb-v2 mise run suite:case -- mario-golf` selects the
-compatibility recording rather than the acceptance route of the same name.
-See `suites/gameplay/README.md` for separate transition and save checks.
+Select a specific lock when a game appears more than once. For example,
+`mise run lab -- suite run --suite cgb-v2 --case mario-golf` runs the
+compatibility recording. See the [port's replay guide](https://github.com/nchapman/retroflux-gb/blob/main/suites/gameplay/README.md)
+for setup, lifecycle checks and the distinction between live and frozen cases.
 
 1. [Compare the exported port with the pinned libretro build](diff.md#establish-port-parity)
    on the same content and [recorded inputs](recordings.md). Record option values

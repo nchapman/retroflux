@@ -107,7 +107,7 @@ name groups by what a result means, not by file format or generation date.
 | --- | --- | --- |
 | `acceptance/` | Reviewed routes the port promises to match | Require every case in every agreed mode to pass. A fast subset is for iteration only. |
 | `compatibility/` | Additional frozen routes, including known differences | Compare just as strictly. Track the first difference without changing the acceptance baseline. |
-| `diagnostics/` | Live probes that can't yet be frozen reliably | Pin inputs and settings. Report the observation and the blocker, not a parity verdict. |
+| `diagnostics/` | Targeted frozen replays or live probes | Compare frozen cases exactly. For live probes, report observations, not a parity verdict. |
 | `presets/` | Starting points for new trials | Generate in a fresh workspace, never over reviewed inputs. |
 
 Keep a plan and checksum file per mode, for example `acceptance/dmg.json`
@@ -115,7 +115,7 @@ and `acceptance/dmg.sha256`. Private directories can keep stable IDs even
 when public names change. Record the Lab revision needed for each group so
 trying a new recording format doesn't silently change the acceptance tools.
 
-A game can appear in both frozen groups. Identify a reproduction by **lock
+A game can appear in several [frozen suites](projects.md#broader-coverage-and-live-diagnostics). Identify a reproduction by **lock
 and case ID**: two runs of the same title may reach different events. If a
 compatibility case catches a bug, replay that exact case after the fix.
 Promote it to acceptance only through an explicit review of the new baseline.

@@ -17,7 +17,7 @@ retroflux-lab --local retroflux.local.toml verify
 ```
 
 `verify` here means **all gameplay acceptance locks**, not the port's entire
-release checklist. It doesn't include compatibility, live diagnostics,
+release checklist. It doesn't include compatibility, diagnostics,
 lifecycle probes, generated tests or native benchmarks. No acceptance suites
 is an error, not a pass.
 
@@ -168,7 +168,13 @@ don't re-pin to make a check pass. New trials always use the current layout.
 ### Broader coverage and live diagnostics
 
 Add further `[suites.NAME]` tables with `group = "compatibility"` for
-additional frozen coverage. For [uncontrolled clocks](rtc-verification.md)
+additional frozen coverage. Use `group = "diagnostics"` for targeted probes
+outside acceptance. Diagnostics are **frozen by default**: pin the plan and
+lock just like acceptance. For example, [reviewed movie excerpts](suites.md#use-existing-recordings)
+can exercise long gameplay sequences without extending the release gate.
+Use distinct case IDs and separate suites for different reference options.
+
+For [uncontrolled clocks](rtc-verification.md)
 use a **live** diagnostic instead. Pin the public plan and every recording
 directly in its SHA-256 manifest. It may share another suite's private input
 directory. There is no lock or claim of deterministic parity.

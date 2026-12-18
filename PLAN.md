@@ -1,9 +1,9 @@
 # Retroflux roadmap
 
-**Next: establish what Retroflux GB reproduces.** The first native port and
-its libretro wrapper already exist in the separate `../retroflux-gb` repository.
-The work here is to make parity measurable, close gaps exposed by real games
-and leave a repeatable acceptance process for the next console.
+**Next: measure what the replay suites exercise.** The first native port,
+[Retroflux GB](https://github.com/nchapman/retroflux-gb), has frozen DMG and
+CGB acceptance routes and separate long-form diagnostics. Keep exact replay
+as the correctness check. Use coverage to decide what to test next.
 
 See [architecture](docs/architecture.md) for current workspace boundaries,
 [compatibility](docs/compatibility.md) for tested builds and [milestone history](#milestone-history)
@@ -43,6 +43,19 @@ representative low-end ARM handhelds. Report defects and missing evidence
 separately. Before starting the next port, hand off a pinned reference, agreed
 scope and runnable suite. Validate the process on a second console before
 generalizing it.
+
+#### Future work: register coverage
+
+[Execution coverage](docs/execution-coverage.md) already measures novel
+fetches and explicit observations in compatible timeline captures. It does
+not yet replay a suite and report which I/O registers or bits it exercised.
+
+Start with GB/CGB. Summarize reads, writes and observed bit values per
+route without saving a full bus trace. Track actual behavior separately:
+writing a DMA control register isn't evidence that a transfer completed.
+Keep reference and candidate observations distinct, identify the hardware
+model and report unsupported observations as unknown. Use gaps to guide
+new routes, never to replace parity checks or silently drop existing cases.
 
 ### 2. Finish everyday playback
 
