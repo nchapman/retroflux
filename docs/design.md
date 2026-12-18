@@ -34,6 +34,13 @@ Experiment freely in development. Ship one implementation per job. When we find
 a better one, replace the old one rather than turning it into a legacy mode.
 Keep useful reference implementations in tests and diagnostics.
 
+## Choose the oracle
+
+**Choose the emulator with the best balance of accuracy, performance, and code quality.**
+
+Deterministic replay, a reproducible build and working libretro integration
+are prerequisites, not ranking criteria.
+
 ## Match the oracle first
 
 For emulator ports, **the pinned upstream emulator is the sole correctness
