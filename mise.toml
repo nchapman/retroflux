@@ -74,6 +74,7 @@ description = "Verify pinned macOS ARM64 cores and run isolated headless probes"
 depends = ["gambatte:check"]
 run = [
     "sh tools/fetch-core.sh nestopia",
+    "sh tools/fetch-core.sh mesen2",
     "sh tools/fetch-core.sh snes9x",
     'RETROFLUX_CORES="$PWD/target/compatibility" cargo test --locked -p retroflux --test compatibility -- --ignored --nocapture',
 ]

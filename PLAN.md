@@ -84,6 +84,7 @@ and outcome. A smoke test doesn't establish the entire row.
 | Core | Coverage target | Recorded evidence |
 | --- | --- | --- |
 | Gambatte | Handheld rendering, options, input, RTC and saves | [First metadata and playback checks](docs/compatibility.md#gambatte-game-boy-and-game-boy-color), [MBC3 probe](docs/compatibility.md#phase-8-gambatte-cartridge-probe) |
+| MesenCE (`mesen2`) | NES playback, battery and snapshot restoration | [NES probe](docs/compatibility.md#mesence-nes) |
 | Nestopia | Basic software-rendered execution | [Phase 7e](docs/compatibility.md#phase-7e-nestopia-and-snes9x) |
 | Snes9x | Geometry changes and audio timing | [Phase 7e](docs/compatibility.md#phase-7e-nestopia-and-snes9x) |
 | mGBA | Save memory and content loading | Candidate |

@@ -68,6 +68,7 @@ struct Probe {
     option: &'static str,
     rate: u32,
     boot: u8,
+    initial_height: usize,
     final_height: usize,
 }
 
@@ -166,13 +167,13 @@ impl Probe {
         run(
             40,
             &["--save-state", "0", "--set-option", self.option],
-            224,
+            self.initial_height,
             [self.boot, 39],
         );
         let settings = cli("run", &[self.file, "--save-dir", "saves", "--list-options"]);
         assert!(settings.contains(self.option), "{settings}");
-        run(10, &[], 224, [self.boot + 1, 9]);
-        // Both pinned builds embed RAM in the snapshot, rolling back the boot
+        run(10, &[], self.initial_height, [self.boot + 1, 9]);
+        // These pinned builds embed RAM in the snapshot, rolling back the boot
         // count while resuming the volatile counter from the first process.
         run(
             60,
@@ -194,7 +195,25 @@ fn nestopia() {
         option: "nestopia_blargg_ntsc_filter=disabled",
         rate: 48000,
         boot: 1,
+        initial_height: 224,
         final_height: 224,
+    }
+    .check(nes());
+}
+
+#[test]
+#[ignore = "use mise run compatibility to verify the native binary first"]
+fn mesen2() {
+    Probe {
+        name: "Mesen2",
+        version: "2.0.0",
+        file: "counter.nes",
+        hash: "d2a89b06156fd9a1e6a304123ed10bd5b9d87da8eb1cc169f9b952017c2a6385",
+        option: "mesen_region=NTSC",
+        rate: 44100,
+        boot: 1,
+        initial_height: 239,
+        final_height: 239,
     }
     .check(nes());
 }
@@ -210,6 +229,7 @@ fn snes9x() {
         option: "snes9x_overscan=auto",
         rate: 32040,
         boot: 97, // This build initializes SRAM to 0x60, not zero.
+        initial_height: 224,
         final_height: 239,
     }
     .check(snes());

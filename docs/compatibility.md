@@ -1,7 +1,7 @@
 # Compatibility status
 
 **Headless execution verified on macOS ARM64** with exported Pulse, an independent
-diagnostic core and pinned binaries of Gambatte, Nestopia and Snes9x. The [candidate matrix](../PLAN.md#candidate-real-core-matrix)
+diagnostic core and pinned binaries of Gambatte, Nestopia, Mesen2 and Snes9x. The [candidate matrix](../PLAN.md#candidate-real-core-matrix)
 is a list of targets, not a support claim.
 
 ## Gambatte (Game Boy and Game Boy Color)
@@ -384,6 +384,43 @@ fast-forward override and an unknown experimental command (`0x1006d` in this
 build). These didn't prevent the test from completing. Don't infer the
 unknown command's meaning from its number. The [roadmap](../PLAN.md#console-first-roadmap)
 tracks the remaining work.
+
+## MesenCE (NES)
+
+`mise run compatibility` verifies the official Apple Silicon `mesen2` nightly
+(SHA-256 `8bab1981853e9049b128414949a847158744ccfda609406f45b421c0fedfa60f`)
+and runs the [same synthetic NROM cartridge](../apps/retroflux/tests/compatibility.rs)
+as Nestopia. With `mesen_region=NTSC`, it produced 256×239 video and
+44,100 Hz stereo. Battery bytes progressed from `1,39` after 40 steps to
+`2,9` on a fresh boot, then `1,99` after restoring the snapshot and stepping
+60 times. This covers headless playback and persistence, not other systems
+or the legacy `mesen` core.
+
+The [libretro wrapper](https://github.com/libretro/MesenCE/blob/10c91ddd0785f371f36c6e287a95ce8563ad6670/Libretro/libretro.cpp#L3285-L3313)
+reports `Mesen2 2.0.0` even in the MesenCE 2.2.1 source tree. It exports an
+NES work RAM pointer but returns zero for its length and registers an empty
+memory map. Lab correctly blocks `--compare system` on the stock nightly.
+Never infer a buffer length from the console name.
+
+For strict NES RAM comparisons only, review the [local wrapper patch](../tools/mesen2-nes-ram.patch)
+and build a separate core from the Retroflux root (macOS ARM64, Apple Clang):
+
+```sh
+src=target/mesen-probe/MesenCE
+git clone https://github.com/libretro/MesenCE.git "$src"
+git -C "$src" checkout --detach 10c91ddd0785f371f36c6e287a95ce8563ad6670
+git -C "$src" apply "$PWD/tools/mesen2-nes-ram.patch"
+make -C "$src" -f Makefile.libretro -j8
+core="$PWD/$src/mesen2_libretro.dylib"
+shasum -a 256 "$core"
+```
+
+The patch returns the registered size only when the exported pointer matches
+that allocation. Pass this trusted build explicitly, not in place of the
+pinned nightly. On the synthetic cartridge, two processes using the patched
+build matched for 1,200 steps on `video,audio,av,system,save`. Stock versus
+patched matched for 1,200 steps on `video,audio,av,save` only; that comparison
+cannot establish work RAM parity. Neither result tests an independent NES port.
 
 ## Recording a result
 

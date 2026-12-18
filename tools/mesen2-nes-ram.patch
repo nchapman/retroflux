@@ -1,0 +1,14 @@
+--- a/Libretro/libretro.cpp
++++ b/Libretro/libretro.cpp
+@@ -3311,3 +3311,9 @@ retro_get_memory_size(unsigned id)
+-		return 0;
+-	}
++		if(id == RETRO_MEMORY_SYSTEM_RAM && _emu && _console && _console->GetConsoleType() == ConsoleType::Nes) {
++			auto ram = _emu->GetMemory(MemoryType::NesInternalRam);
++			if(ram.Memory && ram.Memory == retro_get_memory_data(id)) {
++				return ram.Size;
++			}
++		}
++		return 0;
++	}
+ }
