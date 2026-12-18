@@ -199,10 +199,11 @@ Keep in-process loader tests in separate integration test binaries, as in the
 
 [`LibretroCore::start`](../crates/retroflux-libretro/src/loader/session.rs)
 installs routing before `retro_set_environment`, which can itself issue
-requests. Playback registers callbacks before querying metadata or initializing
-the core. It loads content, obtains the initial AV settings and configures
-the host. Only a
-successful load is paired with unload; every completed init is paired with
+requests. Playback queries metadata first, registers the environment, calls
+`retro_init`, then installs video, audio and input callbacks before loading
+content. This accommodates cores that allocate callback storage during init.
+An absent library version displays as `unknown`; invalid UTF-8 is still an
+error. After loading, the host receives initial AV settings. Only a successful load is paired with unload; every completed init is paired with
 deinit, including on failure. Explicit `close` routes callbacks to the host
 and reports teardown errors. Drop still services environment requests and
 cleans up, but has no borrowed AV or input services.
@@ -230,7 +231,13 @@ each step. Headless runs use the supplied reference interval; realtime runs
 use it once, then elapsed microseconds. Buffer occupancy is the percentage
 of the device queue's capacity, not the latency target. Below one emulation
 period while draining, flag a likely underrun. Muted and headless runs signal
-an inactive device but still count submitted source samples.
+an inactive device but still count submitted source samples. A zero sample
+rate denotes video-only output. The windowed adapter skips conversion during
+silent intervals and can resume when a positive rate is negotiated.
+
+A null video update during a step before the first image is skipped, not
+counted as a presentation. Reset and state restore start a new image history.
+Repeating a submitted image still requires negotiation and a capable sink.
 
 The [environment](../crates/retroflux-libretro/src/loader/environment.rs)
 keeps directory and option strings valid through deinit.
@@ -268,7 +275,10 @@ restoring a slot.
 ## Content
 
 [Content preparation](../crates/retroflux-libretro/src/content.rs) supplies
-owned bytes or a path according to `need_fullpath`. A ZIP is passed unchanged if
+owned bytes or a path according to `need_fullpath`. A full-path core that
+advertises `game` may use an empty `.game` file to locate adjacent assets.
+This exception does not apply to in-memory loads or ZIP members.
+A ZIP is passed unchanged if
 the core advertises ZIP support or sets `block_extract`. Otherwise exactly one
 file must match a listed extension, ignoring case. Memory cores get the decoded
 bytes and a descriptive path. Path-only cores get a temporary file removed

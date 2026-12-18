@@ -50,6 +50,39 @@ const MODE: AvInfo = AvInfo {
     sample_rate_hz: 16000.0,
 };
 
+#[test]
+fn video_only_intervals_do_not_disable_later_audio() {
+    let silent = AvInfo {
+        sample_rate_hz: 0.0,
+        ..MODE
+    };
+    let mut clock = PlaybackClock::default();
+    let rate = Cell::new(0.0);
+    let mut modes = Modes {
+        rate: &rate,
+        clock: &mut clock,
+    };
+    let (mut output, _callback) = Output::simulated(48000.0, 8000, 32).unwrap();
+    let mut count = AudioCount::default();
+    let mut samples = Samples {
+        rate: &rate,
+        count: &mut count,
+        output: &mut output,
+        error: None,
+    };
+    for mode in [silent, MODE, silent, MODE] {
+        assert!(modes.configure(mode));
+        assert_eq!(rate.get(), mode.sample_rate_hz);
+        assert_eq!(samples.buffer().is_some(), mode != silent);
+        assert_eq!(
+            samples.write_samples(&[StereoSample { left: 1, right: 1 }; 256]),
+            256
+        );
+        assert!(samples.error.is_none());
+    }
+    assert!(output.stats().queued > 0);
+}
+
 struct Tone {
     step: usize,
 }

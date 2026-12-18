@@ -154,6 +154,7 @@ impl Trace<'_> {
         }
         self.expect("init")?;
         self.storage(true)?;
+        self.registrations()?;
         self.expect("load")?;
         if !self.scenario.pulse() {
             self.expect("performance level=2 accepted=true")?;

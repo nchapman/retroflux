@@ -4,6 +4,63 @@
 diagnostic core and pinned binaries of Gambatte, Nestopia, Mesen2 and Snes9x. The [candidate matrix](../PLAN.md#candidate-real-core-matrix)
 is a list of targets, not a support claim.
 
+## macOS ARM64 buildbot survey
+
+The [per-attempt results](libretro-macos-arm64.csv) cover all 250 core
+archives in a December 2026 snapshot of the [official nightly directory](https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/),
+including game engines, utilities and multiple variants of some emulators.
+The directory changes; identify binaries by the extracted dylib SHA-256, not
+just the core name. This is a measurement, **not a trust list**.
+
+| Best observed result per core | Cores |
+|---|---:|
+| 120 headless steps with content and video, default save handling | 80 |
+| Same, only with `--no-save-ram` | 7 |
+| 120 steps with video only on a content-free launch | 41 |
+| Needs content; no suitable sample tested | 55 |
+| Load rejected, including missing assets or firmware | 24 |
+| Hardware renderer request rejected during unsuccessful load | 8 |
+| Terminated by signal | 14 |
+| Core requested shutdown | 2 |
+| Timeout | 1 |
+| Unnegotiated repeat after a real frame (DOSBox) | 1 |
+| Missing linked dependency | 4 |
+| Signature verification failed; not executed | 13 |
+
+These buckets count each core once. A successful run takes precedence;
+otherwise the sample attempt supersedes the no-content attempt. The CSV keeps
+both, including failures. `video` and `no-save` require exit 0, 120 completed
+steps and at least one video presentation. No-content screens, synthetic
+loops and error screens can produce frames. This is **not** a test of gameplay,
+correct pixels or sound, persistence across launches, or interactive rendering.
+
+### Method and limitations
+
+- macOS 27.0.1, ARM64 release build. Downloaded the `*_libretro.dylib.zip`
+  entries over HTTPS, extracted only the named dylib, checked architecture
+  and ran `codesign --verify --strict`. These checks do not prove provenance.
+  `armsx2`, `cemu`, `citra` and `rpcs3` referenced absent build-machine
+  libraries. The other 233 verified binaries returned metadata.
+- Each command ran in a fresh restricted process with private temporary
+  storage, no network access, a 12-second timeout and bounded file writes.
+  Sandbox restrictions can affect results. A signal is an observed process
+  exit, not attribution to a particular implementation. Retroflux itself
+  does **not** isolate native code.
+- With a trusted binary, the equivalent CLI commands are `retroflux info
+  --core CORE` and `retroflux run --core CORE --headless --frames 120
+  --compatibility-report [CONTENT]`. Most runs used defaults. `no-save`
+  retries disabled persistence after an oversized or changing memory region.
+  Don't use that flag if you need to retain progress.
+- Inputs included authorized local GB, GBA, NES and SNES files, small original
+  hardware probes and [buildbot samples](https://buildbot.libretro.com/assets/cores/).
+  `demo` hashes identify the downloaded asset or package before extraction.
+  Other content hashes identify the raw file. No sample files are distributed.
+- The survey exposed startup ordering issues in Mesen, Mesen-S and RustyNES,
+  zero audio rates in 2048, Galaksija and The Powder Toy, and empty startup
+  video updates in MAME, HBMAME and PCEE2. These now complete 120 steps.
+  `superbroswar` also starts using its empty `.game` marker. See the
+  [playback contract](architecture.md#playback) for the general fixes.
+
 ## Gambatte (Game Boy and Game Boy Color)
 
 Gambatte is the first real-core target for the phase 1 `info` command. On macOS

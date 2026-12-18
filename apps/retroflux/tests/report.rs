@@ -106,6 +106,17 @@ fn report_counts_negotiation_and_output_through_shutdown() {
 }
 
 #[test]
+fn initial_null_video_does_not_count_as_output() {
+    let result = run("initial-null", &[REPORT], 0);
+    assert!(
+        result
+            .stderr
+            .contains("Output: 1 frames, 0 repeats, 0 stereo samples")
+    );
+    assert!(result.stderr.contains("Input: 3 polls"));
+}
+
+#[test]
 fn report_includes_observed_persistence_sizes() {
     let battery = run("save-rtc", &[REPORT], 0).stderr;
     assert!(battery.contains("Save RAM: 4 bytes"), "{battery}");

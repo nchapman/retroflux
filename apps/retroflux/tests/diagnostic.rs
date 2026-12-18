@@ -109,29 +109,30 @@ fn diagnostic() {
         "{stderr}"
     );
 
-    const STEP: &str = "metadata init load av run unload deinit";
+    const STEP: &str = "init load av run unload deinit";
     for (scenario, expected) in [
         ("off-thread-setter", ""),
-        ("off-thread-init", "metadata init deinit"),
-        ("off-thread-load", "metadata init load unload deinit"),
-        ("off-thread-unload", "metadata init load av unload deinit"),
-        ("off-thread-deinit", "metadata init load av unload deinit"),
+        ("off-thread-init", "init deinit"),
+        ("off-thread-load", "init load unload deinit"),
+        ("off-thread-unload", "init load av unload deinit"),
+        ("off-thread-deinit", "init load av unload deinit"),
         ("shutdown-setter", ""),
-        ("requires-content", "metadata init deinit"),
-        ("shutdown-init", "metadata init deinit"),
-        ("reject-load", "metadata init load deinit"),
-        ("shutdown-load", "metadata init load unload deinit"),
-        ("invalid-av", "metadata init load av unload deinit"),
-        (
-            "capture-reject-shutdown",
-            "metadata init load av unload deinit",
-        ),
-        ("reject-shutdown", "metadata init load av unload deinit"),
-        ("drop", "metadata init load av unload deinit"),
-        ("bad-unload", "metadata init load av unload deinit"),
+        ("requires-content", "init deinit"),
+        ("shutdown-init", "init deinit"),
+        ("reject-load", "init load deinit"),
+        ("shutdown-load", "init load unload deinit"),
+        ("invalid-av", "init load av unload deinit"),
+        ("capture-reject-shutdown", "init load av unload deinit"),
+        ("reject-shutdown", "init load av unload deinit"),
+        ("drop", "init load av unload deinit"),
+        ("bad-unload", "init load av unload deinit"),
         ("path", STEP),
         ("memory", STEP),
         ("xrgb", STEP),
+        (
+            "initial-null",
+            "init load av run run run reset av run run run run unload deinit",
+        ),
         ("unnegotiated-repeat", STEP),
         ("short-pitch", STEP),
         ("zero-pitch", STEP),
@@ -143,12 +144,9 @@ fn diagnostic() {
         ("reject-geometry", STEP),
         (
             "play",
-            "metadata init load av run reset av run run run unload deinit",
+            "init load av run reset av run run run unload deinit",
         ),
-        (
-            "reset-shutdown",
-            "metadata init load av reset unload deinit",
-        ),
+        ("reset-shutdown", "init load av reset unload deinit"),
     ] {
         let dir = root.join(scenario);
         fs::create_dir(&dir).unwrap();
@@ -163,6 +161,7 @@ fn diagnostic() {
         assert!(output.status.success(), "{scenario}: {output:?}");
         let events = fs::read_to_string(trace).unwrap();
         let mut events = events.lines();
+        assert_eq!(events.next(), Some("metadata"), "{scenario}");
         assert_eq!(events.next(), Some("environment"), "{scenario}");
         assert!(
             !String::from_utf8_lossy(&output.stderr).contains("diagnostic: logging to stderr"),
@@ -350,6 +349,26 @@ fn run_child(scenario: &str, library: &Path, dir: &Path) {
             let frame = capture.video.last_frame().unwrap();
             assert_eq!((frame.format, frame.pitch), (PixelFormat::Xrgb8888, 8));
             assert_eq!(frame.data, [1u32, 2, 3, 4].map(u32::to_ne_bytes).concat());
+        }
+        "initial-null" => {
+            for before in [0, 1] {
+                if before == 1 {
+                    session.reset(&mut capture.host()).unwrap();
+                }
+                // Neither a fresh sink nor one retaining pre-reset pixels may
+                // present anything until the core submits new pixels.
+                for expected in [before, before, before + 1] {
+                    assert_eq!(session.step(&mut capture.host()).unwrap(), Step::Continue);
+                    assert_eq!(capture.video.presentations(), expected);
+                }
+                capture.check_pixels(PixelFormat::Xrgb1555);
+            }
+            // Once pixels have arrived, a missing repeat source is an error.
+            capture.video = FrameRecorder::default();
+            assert!(matches!(
+                session.step(&mut capture.host()),
+                Err(CoreError::Callback(_))
+            ));
         }
         "unnegotiated-repeat" => {
             assert!(session.step(&mut capture.host()).is_err());

@@ -40,6 +40,11 @@ fn reads_metadata_without_calling_any_playback_exports() {
 }
 
 #[test]
+fn reports_an_unspecified_core_version() {
+    assert_eq!(metadata(&fixture("NO_VERSION"))[1], "unknown");
+}
+
+#[test]
 fn accepts_an_absent_extension_list() {
     let output = metadata(&fixture("NO_EXTENSIONS"));
     assert_eq!(output[3], "");

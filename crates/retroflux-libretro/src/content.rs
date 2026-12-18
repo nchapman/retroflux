@@ -33,7 +33,14 @@ impl Content {
     fn load(path: &Path, info: &SystemInfo) -> io::Result<Self> {
         let path = std::path::absolute(path)?;
         let metadata = path.metadata()?;
-        if !metadata.is_file() || metadata.len() == 0 {
+        // Some engines use an empty .game marker to locate adjacent assets.
+        // Keep ordinary ROMs and all in-memory content subject to size checks.
+        let marker = info.need_fullpath
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("game"))
+            && supports(info, "game");
+        if !metadata.is_file() || (metadata.len() == 0 && !marker) {
             return Err(io::Error::other("expected a nonempty regular file"));
         }
         let extract = path
@@ -560,6 +567,24 @@ mod tests {
             };
             assert!(message.contains("checksum"), "{message}");
         }
+    }
+
+    #[test]
+    fn a_declared_full_path_game_marker_can_be_empty() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.0.join("launcher.game");
+        File::create(&path).unwrap();
+        let mut info = SystemInfo {
+            need_fullpath: true,
+            ..core()
+        };
+        assert!(Content::prepare(&path, &info).is_err());
+        info.extensions = vec!["game".into()];
+        let content = Content::prepare(&path, &info).unwrap();
+        assert_eq!(content.path.to_str().unwrap(), path.to_str().unwrap());
+        assert!(content.game_info().data.is_null());
+        info.need_fullpath = false;
+        assert!(Content::prepare(&path, &info).is_err());
     }
 
     #[test]

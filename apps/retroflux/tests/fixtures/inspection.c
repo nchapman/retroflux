@@ -32,7 +32,9 @@ void retro_get_system_info(struct retro_system_info *info) {
 #endif
 #endif
     info->library_name = name;
+#ifndef NO_VERSION
     info->library_version = "0.2";
+#endif
     info->valid_extensions = "gb|gbc|dmg";
     info->need_fullpath = true;
     info->block_extract = false;

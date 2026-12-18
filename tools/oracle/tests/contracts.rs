@@ -74,7 +74,7 @@ define key=diagnostic_mode choices=first|second accepted=true
 no_game requested=true accepted=true
 logging accepted=true
 {STORAGE}init
-{STORAGE}load
+{STORAGE}{SETTERS}load
 performance level=2 accepted=true
 content mode=none loaded=false
 deinit

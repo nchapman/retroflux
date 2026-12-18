@@ -21,11 +21,12 @@ pub struct Location {
 pub struct AvInfo {
     pub geometry: Geometry,
     pub frames_per_second: f64,
+    /// Zero denotes video-only output with no audio clock.
     pub sample_rate_hz: f64,
 }
 
 impl AvInfo {
-    /// Positive dimensions, finite positive rates, and an optional finite positive aspect ratio.
+    /// Positive dimensions and frame rate, nonnegative sample rate and optional positive aspect ratio. All values must be finite.
     pub fn is_valid(self) -> bool {
         let positive = |value: f64| value.is_finite() && value > 0.0;
         self.geometry.width > 0
@@ -35,7 +36,8 @@ impl AvInfo {
                 .aspect_ratio
                 .is_none_or(|ratio| positive(ratio.into()))
             && positive(self.frames_per_second)
-            && positive(self.sample_rate_hz)
+            && self.sample_rate_hz.is_finite()
+            && self.sample_rate_hz >= 0.0
     }
 }
 

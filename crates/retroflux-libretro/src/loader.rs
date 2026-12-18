@@ -158,8 +158,12 @@ impl LibretroCore {
         Ok(SystemInfo {
             // SAFETY: Both fields are null or valid strings under the open contract.
             name: unsafe { copy_text(raw.library_name, "library_name")? },
-            // SAFETY: Same guarantee for the version string.
-            version: unsafe { copy_text(raw.library_version, "library_version")? },
+            version: if raw.library_version.is_null() {
+                "unknown".to_owned()
+            } else {
+                // SAFETY: Same guarantee for the version string.
+                unsafe { copy_text(raw.library_version, "library_version")? }
+            },
             api_version: RETRO_API_VERSION,
             extensions,
             need_fullpath: raw.need_fullpath,

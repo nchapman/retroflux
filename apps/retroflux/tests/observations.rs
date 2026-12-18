@@ -40,19 +40,19 @@ fn records_repeatable_negotiation_input_output_and_teardown() {
     assert_eq!(trace, capture(&library, "observe", None));
     let mut lines = trace.lines();
     for event in [
+        "metadata",
         "environment",
         "scenario version=1 name=observe",
         "define key=diagnostic_mode choices=first|second accepted=true",
         "option key=diagnostic_mode accepted=true value=first",
         "directory role=system accepted=true value=0",
         "directory role=save accepted=true value=1",
+        "init",
         "register callback=video",
         "register callback=sample",
         "register callback=batch",
         "register callback=poll",
         "register callback=input",
-        "metadata",
-        "init",
         "load",
         "pixel requested=rgb565 accepted=true",
         "content mode=none loaded=true",

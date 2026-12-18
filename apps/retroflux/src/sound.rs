@@ -57,9 +57,16 @@ impl Sound {
             return Ok(None);
         }
         let id = args.get_one::<String>("audio-device").map(String::as_str);
+        // A silent core may enable audio mid-step. Prime the converter with a
+        // valid rate; actual writes always use the current negotiated rate.
+        let initial_rate = if mode.sample_rate_hz == 0.0 {
+            48_000.0
+        } else {
+            mode.sample_rate_hz
+        };
         let output = match Output::open(
             id,
-            mode.sample_rate_hz,
+            initial_rate,
             *args.get_one("audio-latency").unwrap(),
             *args.get_one("volume").unwrap(),
         ) {
@@ -182,7 +189,8 @@ struct Modes<'a> {
 
 impl AvSink for Modes<'_> {
     fn configure(&mut self, info: AvInfo) -> bool {
-        if !(8000.0..=192000.0).contains(&info.sample_rate_hz) || !self.clock.configure(info) {
+        let rate = info.sample_rate_hz;
+        if (rate != 0.0 && !(8000.0..=192000.0).contains(&rate)) || !self.clock.configure(info) {
             return false;
         }
         self.rate.set(info.sample_rate_hz);
@@ -199,6 +207,9 @@ struct Samples<'a> {
 
 impl AudioSink for Samples<'_> {
     fn buffer(&self) -> Option<retroflux_core::AudioBuffer> {
+        if self.rate.get() == 0.0 {
+            return None;
+        }
         let stats = self.output.stats();
         Some(retroflux_core::AudioBuffer {
             queued: stats.queued,
@@ -209,7 +220,7 @@ impl AudioSink for Samples<'_> {
     }
 
     fn write_samples(&mut self, samples: &[StereoSample]) -> usize {
-        if self.error.is_none() {
+        if self.rate.get() != 0.0 && self.error.is_none() {
             self.error = self.output.write(self.rate.get(), samples).err();
         }
         self.count.write_samples(samples)

@@ -199,14 +199,6 @@ extern "C" fn retro_get_system_info(out: *mut SystemInfo) {
     // Metadata is callable at any time, including during an AV change.
     let scenario = scenario();
     trace("metadata");
-    if !observe::enabled(&scenario) {
-        with_core(|core| {
-            if core.environment.is_some() {
-                assert!(VIDEO.get().is_some() && BATCH.get().is_some() && SAMPLE.get().is_some());
-                assert!(POLL.get().is_some() && INPUT.get().is_some());
-            }
-        });
-    }
     let info = SystemInfo {
         name: c"Diagnostic".as_ptr(),
         version: c"1".as_ptr(),
@@ -240,6 +232,8 @@ extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
             // SAFETY: retro_load_game lends a valid descriptor or a null pointer.
             return core.observe_load(unsafe { game.as_ref() });
         }
+        assert!(VIDEO.get().is_some() && BATCH.get().is_some() && SAMPLE.get().is_some());
+        assert!(POLL.get().is_some() && INPUT.get().is_some());
         assert!(core.request(SET_PERFORMANCE_LEVEL, &mut 2u32));
         match core.scenario.as_str() {
             "diff-channels" | "diff-null" | "diff-missing" => {
@@ -304,7 +298,11 @@ extern "C" fn retro_get_system_av_info(out: *mut AvInfo) {
                 } else {
                     60.0
                 },
-                sample_rate: 48000.0,
+                sample_rate: if core.scenario == "silent" {
+                    0.0
+                } else {
+                    48000.0
+                },
             },
         };
         if core.observing() {
@@ -479,6 +477,10 @@ extern "C" fn retro_run() {
             return;
         }
         match core.scenario.as_str() {
+            "silent" => {
+                video(pixels.as_ptr().cast(), 2, 2, 6);
+                return;
+            }
             "xrgb" => {
                 video([1u32, 2, 3, 4].as_ptr().cast(), 2, 2, 8);
                 return;
@@ -487,6 +489,19 @@ extern "C" fn retro_run() {
                 if core.frame == 0 {
                     let color = if button == 0 { 0x03e0u16 } else { 0x7c00 };
                     video([color; 4].as_ptr().cast(), 2, 2, 4);
+                }
+                core.frame += 1;
+                return;
+            }
+            "initial-null" => {
+                if core.frame == 1 {
+                    let mut supported = false;
+                    assert!(core.request(GET_CAN_DUPE, &mut supported) && supported);
+                }
+                if core.frame == 2 {
+                    video(pixels.as_ptr().cast(), 2, 2, 6);
+                } else {
+                    video(ptr::null(), 2, 2, 6);
                 }
                 core.frame += 1;
                 return;

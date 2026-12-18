@@ -118,22 +118,26 @@ impl LibretroSession {
                 self.check_shutdown()?;
             }};
         }
+        let info = invoke(&mut self.env, Some(host), false, || self.core.system_info())??;
+        self.check_shutdown()?;
+
         register!(retro_set_environment, environment);
+        invoke(&mut self.env, Some(host), false, || {
+            // SAFETY: The environment is registered and this is the first init.
+            unsafe { (self.core.exports.retro_init)() };
+            // Set before invoke reports callback failures so cleanup is balanced.
+            self.initialized = true;
+        })?;
+        self.check_shutdown()?;
+
+        // Some cores allocate callback storage in retro_init. Libretro only
+        // requires AV and input callbacks before the first retro_run.
         register!(retro_set_video_refresh, video);
         register!(retro_set_audio_sample, audio);
         register!(retro_set_audio_sample_batch, audio_batch);
         register!(retro_set_input_poll, poll);
         register!(retro_set_input_state, input);
 
-        let info = invoke(&mut self.env, Some(host), false, || self.core.system_info())??;
-        self.check_shutdown()?;
-        invoke(&mut self.env, Some(host), false, || {
-            // SAFETY: All callbacks are installed, and the core has not been initialized.
-            unsafe { (self.core.exports.retro_init)() };
-            // Set before invoke reports callback failures so cleanup is balanced.
-            self.initialized = true;
-        })?;
-        self.check_shutdown()?;
         self.content = match path {
             Some(path) => Some(Content::prepare(path, &info)?),
             None if self.env.no_game => None,
@@ -419,6 +423,7 @@ impl LibretroSession {
     /// Reset without unloading content, then refresh the host's AV configuration.
     pub fn reset(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
         self.begin_operation()?;
+        self.env.has_video = false;
         invoke(&mut self.env, Some(host), false, || {
             // SAFETY: An active session owns an initialized core with content loaded.
             unsafe { (self.core.exports.retro_reset)() }
@@ -646,6 +651,7 @@ impl SaveState for LibretroSession {
                 "payload exceeds core state size without variable-size support",
             ));
         }
+        self.env.has_video = false;
         let restored = invoke(&mut self.env, Some(host), false, || {
             // SAFETY: Input remains readable for the call. Pass its actual length,
             // not the current capture size. The core validates the saved format.

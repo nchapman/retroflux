@@ -122,7 +122,13 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             return Ok(());
         };
         if data.is_null() {
-            return if r.env.can_dupe && host.video.repeat_frame() {
+            // Some cores send NULL while booting, even before GET_CAN_DUPE.
+            // With no pixels on this timeline this is a skipped update, not
+            // permission to present an old image retained by the sink.
+            if !r.env.has_video && r.running {
+                return Ok(());
+            }
+            return if r.env.has_video && r.env.can_dupe && host.video.repeat_frame() {
                 if let Some(report) = &mut r.env.report {
                     report.repeats += 1;
                 }
@@ -188,6 +194,7 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             pitch,
             format,
         });
+        r.env.has_video = true;
         Ok(())
     });
 }
