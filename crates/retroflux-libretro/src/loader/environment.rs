@@ -139,7 +139,8 @@ impl Environment {
                     self.shutdown = true;
                     return true;
                 }
-                RETRO_ENVIRONMENT_GET_INPUT_DEVICE_CAPABILITIES
+                RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE
+                | RETRO_ENVIRONMENT_GET_INPUT_DEVICE_CAPABILITIES
                 | RETRO_ENVIRONMENT_GET_INPUT_MAX_USERS
                 | RETRO_ENVIRONMENT_GET_INPUT_BITMASKS
                 | RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS

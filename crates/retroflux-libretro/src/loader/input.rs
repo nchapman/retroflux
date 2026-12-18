@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use retroflux_core::{Device, Host};
 use retroflux_libretro_sys::*;
 
-use super::copy_text;
+use super::{callbacks, copy_text};
 
 /// Core-provided label for one control. Device and control IDs are raw ABI values.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,10 +51,19 @@ impl InputInfo {
         if data.is_null() {
             return false;
         }
-        // SAFETY: Non-null data matches the command's output scalar or terminated
+        // SAFETY: Non-null data matches the command's output type or terminated
         // input array. Only replace a registration after copying the entire array.
         unsafe {
             match cmd {
+                RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE => {
+                    if !host.is_some_and(|h| h.av.supports_rumble()) {
+                        return false;
+                    }
+                    data.cast::<retro_rumble_interface>()
+                        .write(retro_rumble_interface {
+                            set_rumble_state: Some(callbacks::set_rumble_state),
+                        });
+                }
                 RETRO_ENVIRONMENT_GET_INPUT_DEVICE_CAPABILITIES => {
                     let Some(host) = host else { return false };
                     let mut mask = 0u64;
@@ -152,7 +161,8 @@ mod tests {
     use std::ptr;
 
     use retroflux_core::{
-        AudioSink, AvInfo, AvSink, Control, InputSource, StereoSample, VideoFrame, VideoSink,
+        AudioSink, AvInfo, AvSink, Control, InputSource, RumbleMotor, StereoSample, VideoFrame,
+        VideoSink,
     };
 
     use super::*;
@@ -192,6 +202,85 @@ mod tests {
                     && matches!(control.id, 0 | 8 | 15),
             )
         }
+    }
+
+    #[derive(Default)]
+    struct RumbleSink(Vec<(u32, RumbleMotor, u16)>);
+
+    impl AvSink for RumbleSink {
+        fn configure(&mut self, _: AvInfo) -> bool {
+            unreachable!()
+        }
+
+        fn supports_rumble(&self) -> bool {
+            true
+        }
+
+        fn set_rumble(&mut self, port: u32, motor: RumbleMotor, strength: u16) -> bool {
+            self.0.push((port, motor, strength));
+            port == 2
+        }
+    }
+
+    #[test]
+    fn rumble_is_optional_and_routes_to_the_current_host() {
+        let mut env = Environment::new(
+            Directories {
+                system: ".".into(),
+                save: ".".into(),
+            },
+            Default::default(),
+        )
+        .unwrap();
+        let mut init = RumbleSink::default();
+        let mut run = RumbleSink::default();
+        let mut host = Host {
+            video: &mut Sink,
+            audio: &mut Sink,
+            av: &mut Sink,
+            input: &mut Sink,
+        };
+        let mut interface = retro_rumble_interface {
+            set_rumble_state: None,
+        };
+        let mut negotiate = || {
+            // SAFETY: The command receives a writable interface during invoke.
+            unsafe {
+                callbacks::environment(
+                    RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE,
+                    (&raw mut interface).cast(),
+                )
+            }
+        };
+        assert!(!callbacks::invoke(&mut env, Some(&mut host), false, &mut negotiate).unwrap());
+        host.av = &mut init;
+        assert!(callbacks::invoke(&mut env, Some(&mut host), false, negotiate).unwrap());
+        let rumble = interface.set_rumble_state.unwrap();
+        host.av = &mut run;
+        callbacks::invoke(&mut env, Some(&mut host), true, || {
+            // SAFETY: These synchronous calls take only ABI scalars.
+            unsafe {
+                assert!(rumble(2, RETRO_RUMBLE_STRONG, u16::MAX));
+                assert!(rumble(2, RETRO_RUMBLE_WEAK, 0));
+                assert!(!rumble(3, RETRO_RUMBLE_WEAK, 1234));
+                assert!(!rumble(2, RETRO_RUMBLE_DUMMY, 1));
+            }
+        })
+        .unwrap();
+        callbacks::invoke(&mut env, None, false, || {
+            // SAFETY: The retained callback remains callable during hostless cleanup.
+            assert!(!unsafe { rumble(2, RETRO_RUMBLE_STRONG, 0) });
+        })
+        .unwrap();
+        assert!(init.0.is_empty());
+        assert_eq!(
+            run.0,
+            [
+                (2, RumbleMotor::Strong, u16::MAX),
+                (2, RumbleMotor::Weak, 0),
+                (3, RumbleMotor::Weak, 1234),
+            ]
+        );
     }
 
     #[test]

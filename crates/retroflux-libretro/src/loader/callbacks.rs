@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use retroflux_core::{Control, Device, Host, PixelFormat, StereoSample, VideoFrame};
+use retroflux_core::{Control, Device, Host, PixelFormat, RumbleMotor, StereoSample, VideoFrame};
 use retroflux_libretro_sys::*;
 
 use super::environment::Environment;
@@ -245,6 +245,23 @@ pub(super) unsafe extern "C" fn audio_batch(data: *const i16, frames: usize) -> 
             report.samples += total as u64;
         }
         Ok(total)
+    })
+}
+
+pub(super) unsafe extern "C" fn set_rumble_state(
+    port: u32,
+    effect: retro_rumble_effect,
+    strength: u16,
+) -> bool {
+    dispatch(false, |r| {
+        let motor = match effect {
+            RETRO_RUMBLE_STRONG => RumbleMotor::Strong,
+            RETRO_RUMBLE_WEAK => RumbleMotor::Weak,
+            _ => return Ok(false),
+        };
+        Ok(r.host
+            .as_mut()
+            .is_some_and(|host| host.av.set_rumble(port, motor, strength)))
     })
 }
 

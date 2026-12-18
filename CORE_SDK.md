@@ -183,6 +183,13 @@ in an emulator.
   your machine's `av_info()` only on success. Rejection leaves the old mode
   usable. An unannounced change is terminal. Reset, restore and option hooks
   must preserve the mode; queue changes for the next frame.
+- **Controller rumble.** `frame.set_rumble(port, RumbleMotor::Weak, strength)`
+  or `RumbleMotor::Strong` sets one motor on a zero-based port. Strength is
+  a `u16` from 0 (stop) to 65535 (full). A false result means the request
+  was not accepted. Never make guest execution depend on it. Hosts opt in
+  through `AvSink`, and must silence active motors on pause and teardown.
+  The export negotiates libretro's rumble interface. For bounded tests,
+  `TestHost::load` records requests in `host.av.rumble()`.
 - **Notifications.** `frame.message(text, frames)` returns false when the
   host doesn't offer messages. The libretro frontend prints to stderr.
 

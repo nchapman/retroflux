@@ -80,7 +80,7 @@ fn recording_replays_mapped_controls_even_when_live_keys_and_poll_counts_change(
     let mode = NativeSession::<Pulse>::load(Content::None)
         .unwrap()
         .av_info();
-    assert!(live.clock.configure(mode));
+    assert!(live.av.configure(mode));
     live.recording = RecordingMode::Record(Box::new(Recording::create(&path, [0; 32]).unwrap()));
     let mut pads = [Pad::default(); 4];
     pads[3].buttons[Button::R3 as usize] = true;
@@ -102,7 +102,7 @@ fn recording_replays_mapped_controls_even_when_live_keys_and_poll_counts_change(
     live.recording.finish(live.report.steps).unwrap();
 
     let (mut replay, _frames, _) = Playback::new(args);
-    assert!(replay.clock.configure(mode));
+    assert!(replay.av.configure(mode));
     replay.recording = RecordingMode::Play(Box::new(Replay::open(&path).unwrap()));
     replay.input.key(KeyCode::KeyZ, true);
     let mut target = Probe {
@@ -218,8 +218,9 @@ fn manual_steps_publish_and_record_exactly_one_input_each_then_resume_on_a_fresh
     let args = args.subcommand_matches("run").unwrap();
     let (mut playback, _frames, mut keys) = Playback::new(args);
     let mut core = NativeSession::<Pulse>::load(Content::None).unwrap();
-    assert!(playback.clock.configure(core.av_info()));
+    assert!(playback.av.configure(core.av_info()));
     playback
+        .av
         .clock
         .next_deadline(Instant::now() - Duration::from_secs(10));
     playback.recording =
@@ -279,7 +280,7 @@ fn disabled_audio_and_paused_speed_toggle_leave_no_indicator_on_resume() {
     let args = args.subcommand_matches("run").unwrap();
     let (mut playback, _frames, _) = Playback::new(args);
     let mut core = NativeSession::<Pulse>::load(Content::None).unwrap();
-    assert!(playback.clock.configure(core.av_info()));
+    assert!(playback.av.configure(core.av_info()));
     let (messages, mut status) = TripleBuffer::default().split();
     playback.status = Some(messages);
     let (control, pacing) = command_loop();
@@ -443,7 +444,7 @@ fn clean_reset_shutdown_keeps_final_battery_capture() {
     let args = crate::cli().get_matches_from(["retroflux", "run", "--core", "unused"]);
     let (mut playback, _, _) = Playback::new(args.subcommand_matches("run").unwrap());
     let mut core = NativeSession::<Pulse>::load(Content::Bytes(&[7])).unwrap();
-    assert!(playback.clock.configure(core.av_info()));
+    assert!(playback.av.configure(core.av_info()));
     core.step(&mut playback.host()).unwrap();
     let ram = SaveFile::open(dir.path(), "Pulse", &[7][..], 1).unwrap();
     let path = ram.path().to_owned();
@@ -481,7 +482,7 @@ fn rejected_state_ends_play_and_reports_failure_at_commit_without_recapturing() 
     let args = args.subcommand_matches("run").unwrap();
     let (mut playback, _frames, _) = Playback::new(args);
     let mut core = NativeSession::<Pulse>::load(Content::Bytes(&[7])).unwrap();
-    assert!(playback.clock.configure(core.av_info()));
+    assert!(playback.av.configure(core.av_info()));
     // The container is valid but the column is outside Pulse's display.
     slots(dir.path()).save(0, &[99]).unwrap();
     playback.saves = Some(Persistence {
@@ -521,7 +522,7 @@ fn checkpoint_conflict_stops_play_but_preserves_independent_exit_state() {
     let args = args.subcommand_matches("run").unwrap();
     let (mut playback, _frames, _) = Playback::new(args);
     let mut core = NativeSession::<Pulse>::load(Content::Bytes(&[7])).unwrap();
-    assert!(playback.clock.configure(core.av_info()));
+    assert!(playback.av.configure(core.av_info()));
     let ram = SaveFile::open(dir.path(), "Pulse", &[7][..], 1).unwrap();
     let path = ram.path().to_owned();
     std::fs::write(&path, [99]).unwrap();
@@ -556,7 +557,7 @@ fn active_play_checkpoints_battery_before_final_capture() {
     let args = args.subcommand_matches("run").unwrap();
     let (mut playback, _frames, _) = Playback::new(args);
     let mut core = NativeSession::<Pulse>::load(Content::Bytes(&[7])).unwrap();
-    assert!(playback.clock.configure(core.av_info()));
+    assert!(playback.av.configure(core.av_info()));
     let ram = SaveFile::open(dir.path(), "Pulse", &[7][..], 1).unwrap();
     let path = ram.path().to_owned();
     playback.saves = Some(Persistence {
@@ -598,7 +599,7 @@ fn paused_slot_commands_and_reset_do_not_spend_frame_budget() {
     let args = args.subcommand_matches("run").unwrap();
     let (mut playback, _frames, _) = Playback::new(args);
     let mut core = NativeSession::<Pulse>::load(Content::Bytes(&[7])).unwrap();
-    assert!(playback.clock.configure(core.av_info()));
+    assert!(playback.av.configure(core.av_info()));
     let (control, pacing) = command_loop();
     control.advance(); // column 8
     control.command(Command::Slot(false)); // wrap to 9
@@ -648,7 +649,7 @@ fn a_display_holding_the_first_upload_cannot_stop_core_audio_or_input() {
         let (complete, done) = mpsc::channel();
         let worker = scope.spawn(move || {
             let mut session = NativeSession::<Pulse>::load(Content::None).unwrap();
-            assert!(playback.clock.configure(session.av_info()));
+            assert!(playback.av.configure(session.av_info()));
             let mut sent = false;
             playback
                 .play(&mut session, args, Some(8), pacing, || {
@@ -687,4 +688,24 @@ fn a_display_holding_the_first_upload_cannot_stop_core_audio_or_input() {
         // One step left to 15, then six right to 5 before the last submission.
         assert_eq!(last[20..24], [0, 255, 0, 255]);
     });
+}
+
+#[test]
+fn rumble_negotiates_before_devices_open_only_for_live_gamepads() {
+    for (flags, enabled) in [
+        (&[][..], true),
+        (&["--mute"][..], true),
+        (&["--no-gamepads"][..], false),
+        (&["--replay-input", "unused.rfr"][..], false),
+    ] {
+        let args = crate::cli().get_matches_from(
+            ["retroflux", "run", "--core", "unused"]
+                .into_iter()
+                .chain(flags.iter().copied()),
+        );
+        let (mut playback, _, _) = Playback::new(args.subcommand_matches("run").unwrap());
+        let host = playback.host();
+        assert_eq!(host.av.supports_rumble(), enabled);
+        assert!(!host.av.set_rumble(0, retroflux_core::RumbleMotor::Weak, 1));
+    }
 }

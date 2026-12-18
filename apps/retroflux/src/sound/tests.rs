@@ -256,3 +256,20 @@ fn closed_loop_recovers_from_starvation_and_keeps_native_time_through_device_los
     assert_eq!(count.0, 100 * 320 + 240 + 2400 * 160);
     assert_eq!(deadline, start + Duration::from_millis(2501 * 20 + 100));
 }
+
+#[test]
+fn audio_rate_tracking_forwards_rumble_to_the_host() {
+    use retroflux_core::RumbleMotor;
+    let mut history = retroflux_runtime::AvHistory::with_rumble();
+    let mut modes = Modes {
+        rate: &Cell::new(48000.0),
+        clock: &mut history,
+    };
+    assert!(modes.supports_rumble());
+    assert!(modes.set_rumble(2, RumbleMotor::Strong, 12345));
+    assert!(modes.set_rumble(2, RumbleMotor::Weak, 0));
+    assert_eq!(
+        history.rumble(),
+        &[(2, RumbleMotor::Strong, 12345), (2, RumbleMotor::Weak, 0)]
+    );
+}

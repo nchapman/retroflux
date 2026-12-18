@@ -74,6 +74,11 @@ int main(void) {
     FIELD(retro_frame_time_callback, reference);
     LAYOUT(retro_audio_buffer_status_callback);
     FIELD(retro_audio_buffer_status_callback, callback);
+    ENUM(retro_rumble_effect);
+    printf("const _: () = assert!(RETRO_RUMBLE_STRONG == %d);\n", RETRO_RUMBLE_STRONG);
+    printf("const _: () = assert!(RETRO_RUMBLE_WEAK == %d);\n", RETRO_RUMBLE_WEAK);
+    LAYOUT(retro_rumble_interface);
+    FIELD(retro_rumble_interface, set_rumble_state);
     LAYOUT(retro_input_descriptor);
     FIELD(retro_input_descriptor, port);
     FIELD(retro_input_descriptor, device);

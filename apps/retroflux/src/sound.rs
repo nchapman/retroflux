@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use retroflux_audio::{Output, Stats};
-use retroflux_core::{AudioSink, AvInfo, AvSink, Host, Session, Step, StereoSample};
+use retroflux_core::{AudioSink, AvInfo, AvSink, Host, RumbleMotor, Session, Step, StereoSample};
 use retroflux_runtime::DriftControl;
 
 use super::AppResult;
@@ -188,6 +188,14 @@ struct Modes<'a> {
 }
 
 impl AvSink for Modes<'_> {
+    fn supports_rumble(&self) -> bool {
+        self.clock.supports_rumble()
+    }
+
+    fn set_rumble(&mut self, port: u32, motor: RumbleMotor, strength: u16) -> bool {
+        self.clock.set_rumble(port, motor, strength)
+    }
+
     fn configure(&mut self, info: AvInfo) -> bool {
         let rate = info.sample_rate_hz;
         if (rate != 0.0 && !(8000.0..=192000.0).contains(&rate)) || !self.clock.configure(info) {

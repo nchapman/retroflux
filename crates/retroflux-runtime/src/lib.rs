@@ -16,7 +16,7 @@ pub use state::StateSlots;
 #[cfg(all(debug_assertions, feature = "storage-simulation"))]
 pub use storage::{PUBLISH_PROBE, PublishStage};
 
-use retroflux_core::{AvInfo, AvSink, Host, Session, Step};
+use retroflux_core::{AvInfo, AvSink, Host, RumbleMotor, Session, Step};
 
 /// Run until the step budget is exhausted, the session requests shutdown or a step fails.
 pub fn run_steps<S: Session>(
@@ -36,15 +36,41 @@ pub fn run_steps<S: Session>(
 #[derive(Default)]
 pub struct AvHistory {
     changes: Vec<AvInfo>,
+    rumble: Option<Vec<(u32, RumbleMotor, u16)>>,
 }
 
 impl AvHistory {
+    /// Opt into recording every motor request for bounded tests.
+    pub fn with_rumble() -> Self {
+        Self {
+            rumble: Some(Vec::new()),
+            ..Self::default()
+        }
+    }
+
+    /// Controller port, motor and requested strength, in submission order.
+    pub fn rumble(&self) -> &[(u32, RumbleMotor, u16)] {
+        self.rumble.as_deref().unwrap_or_default()
+    }
+
     pub fn changes(&self) -> &[AvInfo] {
         &self.changes
     }
 }
 
 impl AvSink for AvHistory {
+    fn supports_rumble(&self) -> bool {
+        self.rumble.is_some()
+    }
+
+    fn set_rumble(&mut self, port: u32, motor: RumbleMotor, strength: u16) -> bool {
+        let Some(history) = &mut self.rumble else {
+            return false;
+        };
+        history.push((port, motor, strength));
+        true
+    }
+
     fn configure(&mut self, info: AvInfo) -> bool {
         if !info.is_valid() {
             return false;

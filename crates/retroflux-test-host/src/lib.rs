@@ -53,7 +53,7 @@ impl<E: Emulator> TestHost<E> {
             NativeSession::load_with_options(content, choices)?,
             FrameRecorder::default(),
             AudioRecorder::default(),
-            AvHistory::default(),
+            AvHistory::with_rumble(),
         ))
     }
 

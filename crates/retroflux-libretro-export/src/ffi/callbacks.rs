@@ -1,18 +1,18 @@
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::ffi::{CStr, CString};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use retroflux_core::{
-    AudioSink, AvInfo, AvSink, Control, Device, InputSource, PixelFormat, StereoSample, VideoFrame,
-    VideoSink,
+    AudioSink, AvInfo, AvSink, Control, Device, InputSource, PixelFormat, RumbleMotor,
+    StereoSample, VideoFrame, VideoSink,
 };
 use retroflux_sdk::{CoreError, CoreOption, Emulator};
 
 use crate::sys;
 
-// Populated only by Export::register. All calls below are synchronous on
+// Populated during registration and load. All calls below are synchronous on
 // the registering thread and use callbacks that remain live through deinit.
 #[derive(Default)]
 pub(super) struct Callbacks {
@@ -26,6 +26,8 @@ pub(super) struct Callbacks {
     pub poll: sys::retro_input_poll_t,
     pub input: sys::retro_input_state_t,
     pub bitmasks: OnceCell<bool>,
+    rumble: sys::retro_set_rumble_state_t,
+    active_motors: RefCell<Vec<(u32, sys::retro_rumble_effect)>>,
 }
 
 impl Callbacks {
@@ -156,7 +158,42 @@ impl Callbacks {
         })
     }
 
+    pub fn negotiate_rumble(&mut self) {
+        let Some(env) = self.environment else { return };
+        let mut interface = sys::retro_rumble_interface {
+            set_rumble_state: None,
+        };
+        // SAFETY: GET_RUMBLE_INTERFACE writes one live interface during load.
+        if unsafe {
+            env(
+                sys::RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE,
+                ptr::from_mut(&mut interface).cast(),
+            )
+        } {
+            self.rumble = interface.set_rumble_state;
+        }
+    }
+
+    pub fn stop_rumble(&mut self, port: Option<u32>) {
+        let Some(set) = self.rumble else { return };
+        self.active_motors.get_mut().retain(|&(p, effect)| {
+            if port.is_some_and(|port| port != p) {
+                return true;
+            }
+            // Retry rejected stops at the next boundary while the interface is live.
+            // SAFETY: owner-thread callback with scalar arguments, valid through deinit.
+            !unsafe { set(p, effect, 0) }
+        });
+    }
+
+    pub fn release_rumble(&mut self) {
+        self.stop_rumble(None);
+        self.rumble = None;
+        self.active_motors.get_mut().clear();
+    }
+
     pub fn shutdown(&mut self) {
+        self.stop_rumble(None);
         if let Some(env) = self.environment.take() {
             // SAFETY: SHUTDOWN takes no payload. Signal it only once.
             unsafe { env(sys::RETRO_ENVIRONMENT_SHUTDOWN, ptr::null_mut()) };
@@ -175,6 +212,37 @@ pub(super) struct Bridge<'a> {
 }
 
 impl AvSink for &Bridge<'_> {
+    fn supports_rumble(&self) -> bool {
+        !self.failed.load(Relaxed) && self.cb.rumble.is_some()
+    }
+
+    fn set_rumble(&mut self, port: u32, motor: RumbleMotor, strength: u16) -> bool {
+        if self.failed.load(Relaxed) || self.disconnected.contains(&port) {
+            return false;
+        }
+        let Some(set) = self.cb.rumble else {
+            return false;
+        };
+        let effect = match motor {
+            RumbleMotor::Weak => sys::RETRO_RUMBLE_WEAK,
+            RumbleMotor::Strong => sys::RETRO_RUMBLE_STRONG,
+        };
+        // SAFETY: negotiated owner-thread callback with scalar arguments only.
+        if !unsafe { set(port, effect, strength) } {
+            return false;
+        }
+        // Even if the callback reentered and failed the export, silence any
+        // motor it just started when the outer call handles that failure.
+        let mut active = self.cb.active_motors.borrow_mut();
+        let key = (port, effect);
+        if strength == 0 {
+            active.retain(|&motor| motor != key);
+        } else if !active.contains(&key) {
+            active.push(key);
+        }
+        !self.failed.load(Relaxed)
+    }
+
     fn configure(&mut self, info: AvInfo) -> bool {
         if self.failed.load(Relaxed) {
             return false;

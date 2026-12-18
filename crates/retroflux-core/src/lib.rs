@@ -41,7 +41,25 @@ impl AvInfo {
     }
 }
 
+/// Independently controlled motors on a virtual controller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RumbleMotor {
+    Weak,
+    Strong,
+}
+
 pub trait AvSink {
+    /// Can the host receive motor state changes? Individual ports may still reject them.
+    fn supports_rumble(&self) -> bool {
+        false
+    }
+
+    /// Set one controller motor (zero stops it, u16::MAX is full strength).
+    /// Returns true when accepted. Hosts must silence motors when playback ends.
+    fn set_rumble(&mut self, _port: u32, _motor: RumbleMotor, _strength: u16) -> bool {
+        false
+    }
+
     /// Apply the whole configuration in submission order. On rejection, keep the old one.
     #[must_use]
     fn configure(&mut self, info: AvInfo) -> bool;

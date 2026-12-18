@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use retroflux_libretro_export::{export_core, sys};
 use retroflux_sdk::{
     AvInfo, Content, Control, CoreError, CoreInfo, Device, Emulator, FrameContext, Geometry,
-    Pixels, Step, StereoSample,
+    Pixels, RumbleMotor, Step, StereoSample,
 };
 
 static PAIRS: [[i16; 2]; 3] = [[i16::MIN, i16::MAX], [5, -7], [-8, 0]];
@@ -23,6 +23,18 @@ impl Emulator for Probe {
         extensions: &["a", "b"],
         supports_no_content: true,
     };
+
+    const STATE_BYTES: usize = 1;
+
+    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        bytes[0] = self.0;
+        Ok(())
+    }
+
+    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        self.0 = bytes[0];
+        Ok(())
+    }
 
     fn load(content: Content<'_>) -> Result<Self, CoreError> {
         Ok(Self(match content {
@@ -50,6 +62,11 @@ impl Emulator for Probe {
     }
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        let requests = LOG.with_borrow_mut(|log| std::mem::take(&mut log.requests));
+        for (port, motor, strength) in requests {
+            let honored = frame.set_rumble(port, motor, strength);
+            LOG.with_borrow_mut(|log| log.results.push(honored));
+        }
         match self.0 {
             2 => panic!("frame panic"),
             3 => return Ok(Step::Shutdown),
@@ -93,6 +110,7 @@ unsafe extern "C" {
     fn retro_init();
     fn retro_load_game(game: *const sys::retro_game_info) -> bool;
     fn retro_reset();
+    fn retro_unserialize(bytes: *const c_void, len: usize) -> bool;
     fn retro_run();
     fn retro_unload_game();
     fn retro_deinit();
@@ -106,6 +124,12 @@ struct Log {
     reject: bool,
     reenter: bool,
     commands: Vec<u32>,
+    interface: bool,
+    reject_stop: bool,
+    rumble: sys::retro_set_rumble_state_t,
+    requests: Vec<(u32, RumbleMotor, u16)>,
+    results: Vec<bool>,
+    motors: Vec<(u32, sys::retro_rumble_effect, u16)>,
     polls: usize,
     pixels: Vec<u32>,
     samples: Vec<(i16, i16)>,
@@ -124,6 +148,10 @@ unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
                     !log.reject
                         && *data.cast::<sys::retro_pixel_format>()
                             == sys::RETRO_PIXEL_FORMAT_XRGB8888
+                }
+                sys::RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE => {
+                    (*data.cast::<sys::retro_rumble_interface>()).set_rumble_state = log.rumble;
+                    log.interface
                 }
                 _ => false,
             }
@@ -291,7 +319,9 @@ fn negotiation_empty_content_reset_and_disconnected_joypad() {
         [
             sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME,
             sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT,
-            sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT
+            sys::RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE,
+            sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT,
+            sys::RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE,
         ]
     );
     assert_eq!(log.polls, 3);
@@ -299,11 +329,114 @@ fn negotiation_empty_content_reset_and_disconnected_joypad() {
     assert_eq!(log.samples, [(1, -1), (0, 0), (1, -1)]);
 }
 
+// libretro.h: interface availability and individual request acceptance are independent.
+extern "C" fn rumble(port: u32, effect: sys::retro_rumble_effect, strength: u16) -> bool {
+    LOG.with_borrow_mut(|log| {
+        log.motors.push((port, effect, strength));
+        port != 3 && !(log.reject_stop && strength == 0)
+    })
+}
+
+fn enable_rumble() {
+    LOG.with_borrow_mut(|log| {
+        log.interface = true;
+        log.rumble = Some(rumble);
+    });
+}
+
+fn vibrate() {
+    LOG.with_borrow_mut(|log| log.requests.push((2, RumbleMotor::Weak, 42)));
+    // SAFETY: owner-thread call after load with static callbacks.
+    unsafe { retro_run() };
+}
+
+fn motors() -> Vec<(u32, sys::retro_rumble_effect, u16)> {
+    LOG.with_borrow_mut(|log| std::mem::take(&mut log.motors))
+}
+
+#[test]
+fn rumble_tracks_only_honored_requests_per_motor_and_port() {
+    use RumbleMotor::{Strong, Weak};
+    let _guard = SERIAL.lock().unwrap();
+    start(false);
+    enable_rumble();
+    assert!(load(&[1]));
+    LOG.with_borrow_mut(|log| {
+        log.requests = vec![
+            (2, Strong, u16::MAX),
+            (2, Weak, 1),
+            (1, Strong, 50),
+            (3, Weak, 1),
+            (2, Strong, 0),
+        ];
+    });
+    vibrate();
+    assert_eq!(
+        motors(),
+        [
+            (2, 0, 65535),
+            (2, 1, 1),
+            (1, 0, 50),
+            (3, 1, 1),
+            (2, 0, 0),
+            (2, 1, 42)
+        ]
+    );
+    LOG.with_borrow(|log| assert_eq!(log.results, [true, true, true, false, true, true]));
+    // SAFETY: serialized lifecycle and one readable byte of state.
+    unsafe {
+        retro_set_controller_port_device(2, sys::RETRO_DEVICE_NONE);
+        assert_eq!(motors(), [(2, 1, 0)]);
+        vibrate();
+        assert!(motors().is_empty());
+        retro_set_controller_port_device(2, sys::RETRO_DEVICE_JOYPAD);
+        LOG.with_borrow_mut(|log| log.reject_stop = true);
+        retro_reset();
+        assert_eq!(motors(), [(1, 0, 0)]);
+        LOG.with_borrow_mut(|log| log.reject_stop = false);
+        retro_reset(); // The rejected stop must not have forgotten this motor.
+        assert_eq!(motors(), [(1, 0, 0)]);
+        vibrate();
+        assert!(retro_unserialize([1u8].as_ptr().cast(), 1));
+        assert_eq!(motors(), [(2, 1, 42), (2, 1, 0)]);
+        vibrate();
+        retro_unload_game();
+        assert_eq!(motors(), [(2, 1, 42), (2, 1, 0)]);
+        assert!(load(&[1]));
+        vibrate();
+        retro_deinit();
+        assert_eq!(motors(), [(2, 1, 42), (2, 1, 0)]);
+    }
+}
+
+#[test]
+fn rumble_is_optional_and_renegotiated_on_each_load() {
+    let _guard = SERIAL.lock().unwrap();
+    start(false);
+    for (supported, callback) in [(true, true), (false, true), (true, false)] {
+        LOG.with_borrow_mut(|log| {
+            log.interface = supported;
+            log.rumble = if callback { Some(rumble) } else { None };
+        });
+        assert!(load(&[1]));
+        vibrate();
+        // SAFETY: owner-thread lifecycle with static callbacks.
+        unsafe { retro_unload_game() };
+    }
+    // SAFETY: no content remains loaded.
+    unsafe { retro_deinit() };
+    let log = LOG.take();
+    assert_eq!(log.results, [true, false, false]);
+    assert_eq!(log.motors, [(2, 1, 42), (2, 1, 0)]);
+    assert_eq!(log.pixels, [1; 3]);
+}
+
 #[test]
 fn panic_shutdown_error_wrong_format_and_invalid_calls_stop_once() {
     let _guard = SERIAL.lock().unwrap();
     for mode in 2..=7 {
         start(false);
+        enable_rumble();
         assert!(load(&[mode]));
         if mode == 6 {
             LOG.with_borrow_mut(|log| log.reenter = true);
@@ -314,9 +447,14 @@ fn panic_shutdown_error_wrong_format_and_invalid_calls_stop_once() {
                 .join()
                 .unwrap();
         }
+        vibrate();
+        if mode <= 5 {
+            assert_eq!(motors(), [(2, 1, 42), (2, 1, 0)]);
+        } else {
+            assert!(motors().is_empty());
+        }
         // SAFETY: owner-thread calls with valid registered callbacks.
         unsafe {
-            retro_run();
             retro_run();
             retro_unload_game();
             retro_deinit();
@@ -327,9 +465,11 @@ fn panic_shutdown_error_wrong_format_and_invalid_calls_stop_once() {
             [
                 sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME,
                 sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT,
+                sys::RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE,
                 sys::RETRO_ENVIRONMENT_SHUTDOWN
             ]
         );
+        assert!(log.motors.is_empty());
         assert_eq!(log.polls, usize::from(mode != 7));
         assert!(log.pixels.is_empty() && log.samples.is_empty());
     }

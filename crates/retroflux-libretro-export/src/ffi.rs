@@ -286,6 +286,7 @@ impl<E: Emulator> Export<E> {
             match callback {
                 Callback::Environment(env) => {
                     trace!("environment");
+                    cb.release_rumble();
                     cb.environment = env;
                     cb.bitmasks.take();
                     state.no_content = E::INFO.supports_no_content && cb.support_no_game();
@@ -326,6 +327,7 @@ impl<E: Emulator> Export<E> {
     pub fn deinit(&self) {
         self.call(Operation::Deinit, |state| {
             trace!("deinit");
+            state.callbacks.release_rumble();
             drop(std::mem::take(state));
         });
     }
@@ -358,6 +360,11 @@ impl<E: Emulator> Export<E> {
             if !state.callbacks.negotiate(self.format) || self.failed.load(Relaxed) {
                 return false;
             }
+            state.callbacks.negotiate_rumble();
+            if self.failed.load(Relaxed) {
+                state.callbacks.release_rumble();
+                return false;
+            }
             state.machine = Some(machine);
             true
         });
@@ -371,6 +378,7 @@ impl<E: Emulator> Export<E> {
     pub fn unload(&self) {
         self.call(Operation::Unload, |state| {
             trace!("unload");
+            state.callbacks.release_rumble();
             drop(state.machine.take());
         });
     }
@@ -476,6 +484,7 @@ impl<E: Emulator> Export<E> {
             if machine.session.is_shutdown() {
                 return false;
             }
+            state.callbacks.stop_rumble(None);
             if machine.session.unserialize(bytes).is_err() {
                 self.failed.store(true, Relaxed);
                 return false;
@@ -491,6 +500,7 @@ impl<E: Emulator> Export<E> {
                 state.disconnected.remove(&port);
             } else {
                 state.disconnected.insert(port);
+                state.callbacks.stop_rumble(Some(port));
             }
         });
     }
@@ -498,6 +508,7 @@ impl<E: Emulator> Export<E> {
     pub fn reset(&self) {
         self.call(Operation::Active, |state| {
             trace!("reset");
+            state.callbacks.stop_rumble(None);
             if let Some(machine) = &mut state.machine
                 && !machine.session.is_shutdown()
                 && machine.session.reset().is_err()

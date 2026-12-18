@@ -1,9 +1,13 @@
-use gilrs::{Axis, Button as Physical, GamepadId, Gilrs};
+use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder};
+use gilrs::{Axis, Button as Physical, EventType, GamepadId, Gilrs};
+use retroflux_core::RumbleMotor;
 
 use crate::{Button, PLAYERS, Pad};
 
 /// A single device context for the lifetime of windowed playback.
 pub struct Gamepads {
+    motors: [[Option<Motor>; 2]; PLAYERS],
+    paused: bool,
     devices: Gilrs,
     slots: [Option<GamepadId>; PLAYERS],
     connected: Vec<GamepadId>,
@@ -12,6 +16,8 @@ pub struct Gamepads {
 impl Gamepads {
     pub fn new() -> Result<Self, String> {
         Ok(Self {
+            motors: Default::default(),
+            paused: false,
             devices: Gilrs::new().map_err(|e| e.to_string())?,
             slots: [None; PLAYERS],
             connected: Vec::new(),
@@ -21,7 +27,14 @@ impl Gamepads {
     pub fn sample(&mut self) -> [Pad; PLAYERS] {
         // next_event updates gilrs' cached buttons and axes, including D-pad
         // conversion, trigger thresholds and device-specific stick dead zones.
-        while self.devices.next_event().is_some() {}
+        while let Some(event) = self.devices.next_event() {
+            // A reconnect can reuse the same ID within this poll.
+            if matches!(event.event, EventType::Disconnected)
+                && let Some(port) = self.slots.iter().position(|id| *id == Some(event.id))
+            {
+                self.motors[port] = Default::default();
+            }
+        }
         self.devices.inc();
         self.connected.clear();
         self.connected
@@ -32,6 +45,102 @@ impl Gamepads {
                 .map(|pad| read_pad(|button| pad.is_pressed(button), |axis| pad.value(axis)))
                 .unwrap_or_default()
         })
+    }
+
+    /// Target the same physical controller that supplies this port's input.
+    pub fn set_rumble(&mut self, port: u32, motor: RumbleMotor, strength: u16) -> bool {
+        let port = port as usize;
+        let Some(&Some(id)) = self.slots.get(port) else {
+            return false;
+        };
+        let (index, kind) = motor_effect(motor);
+        let slot = &mut self.motors[port][index];
+        let active = match slot {
+            Some(active) => active,
+            None => {
+                if !self
+                    .devices
+                    .connected_gamepad(id)
+                    .is_some_and(|pad| pad.is_ff_supported())
+                {
+                    return false;
+                }
+                if strength == 0 {
+                    return true;
+                }
+                let Ok(effect) = EffectBuilder::new()
+                    .gamepads(&[id])
+                    .add_effect(BaseEffect {
+                        kind,
+                        ..Default::default()
+                    })
+                    .finish(&mut self.devices)
+                else {
+                    return false;
+                };
+                slot.insert(Motor {
+                    effect,
+                    strength: 0,
+                    requested: 0,
+                })
+            }
+        };
+        active.requested = strength;
+        active.apply(self.paused).is_ok()
+    }
+
+    /// Cores may send only strength changes. Keep the latest request while
+    /// paused (including frame advances), but do not run the physical effect.
+    pub fn pause_rumble(&mut self, paused: bool) {
+        self.paused = paused;
+        for motor in self.motors.iter_mut().flatten().flatten() {
+            let _ = motor.apply(paused);
+        }
+    }
+
+    pub fn stop_rumble(&mut self) {
+        self.motors = Default::default();
+    }
+}
+
+fn motor_effect(motor: RumbleMotor) -> (usize, BaseEffectType) {
+    let magnitude = u16::MAX;
+    match motor {
+        RumbleMotor::Weak => (0, BaseEffectType::Weak { magnitude }),
+        RumbleMotor::Strong => (1, BaseEffectType::Strong { magnitude }),
+    }
+}
+
+// Reuse one continuous effect per motor. Cores may repeat the same request every frame.
+struct Motor {
+    effect: Effect,
+    strength: u16,
+    requested: u16,
+}
+
+impl Motor {
+    fn apply(&mut self, paused: bool) -> Result<(), gilrs::ff::Error> {
+        let strength = if paused { 0 } else { self.requested };
+        if strength == self.strength {
+            return Ok(());
+        }
+        if strength == 0 {
+            self.effect.stop()?;
+        } else {
+            self.effect
+                .set_gain(f32::from(strength) / f32::from(u16::MAX))?;
+            if self.strength == 0 {
+                self.effect.play()?;
+            }
+        }
+        self.strength = strength;
+        Ok(())
+    }
+}
+
+impl Drop for Motor {
+    fn drop(&mut self) {
+        let _ = self.apply(true);
     }
 }
 
@@ -94,6 +203,25 @@ fn axis(value: f32) -> i16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rumble_motors_have_independent_full_scale_effects() {
+        let (weak, low) = motor_effect(RumbleMotor::Weak);
+        let (strong, high) = motor_effect(RumbleMotor::Strong);
+        assert_ne!(weak, strong);
+        assert_eq!(
+            low,
+            BaseEffectType::Weak {
+                magnitude: u16::MAX
+            }
+        );
+        assert_eq!(
+            high,
+            BaseEffectType::Strong {
+                magnitude: u16::MAX
+            }
+        );
+    }
 
     #[test]
     fn disconnected_slots_are_reused_without_renumbering_survivors() {

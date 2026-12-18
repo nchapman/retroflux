@@ -12,7 +12,7 @@ pub use frame::{FrameContext, Pixels};
 pub use memory::{BankWindow, InspectMemory, LogicalAddress, MemoryRegion};
 pub use options::{CoreOption, InputDescriptor, OptionCategory, OptionMetadata};
 pub use retroflux_core::{
-    AvInfo, Button, Control, Device, Geometry, Joypad, Location, Step, StereoSample,
+    AvInfo, Button, Control, Device, Geometry, Joypad, Location, RumbleMotor, Step, StereoSample,
 };
 pub use session::NativeSession;
 

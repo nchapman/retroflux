@@ -198,6 +198,22 @@ pub type retro_log_printf_t = ::std::option::Option<
 pub struct retro_log_callback {
     pub log: retro_log_printf_t,
 }
+pub const RETRO_RUMBLE_STRONG: retro_rumble_effect = 0;
+pub const RETRO_RUMBLE_WEAK: retro_rumble_effect = 1;
+pub const RETRO_RUMBLE_DUMMY: retro_rumble_effect = 2147483647;
+pub type retro_rumble_effect = ::std::os::raw::c_uint;
+pub type retro_set_rumble_state_t = ::std::option::Option<
+    unsafe extern "C" fn(
+        port: ::std::os::raw::c_uint,
+        effect: retro_rumble_effect,
+        strength: u16,
+    ) -> bool,
+>;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_rumble_interface {
+    pub set_rumble_state: retro_set_rumble_state_t,
+}
 pub type retro_usec_t = i64;
 pub type retro_frame_time_callback_t =
     ::std::option::Option<unsafe extern "C" fn(usec: retro_usec_t)>;

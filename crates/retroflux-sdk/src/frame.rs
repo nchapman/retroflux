@@ -70,6 +70,12 @@ impl FrameContext<'_> {
         self.av.message(text, frames)
     }
 
+    /// Request a controller motor strength. Zero stops the motor. An unsupported
+    /// host or port returns false; emulation must not depend on the result.
+    pub fn set_rumble(&mut self, port: u32, motor: crate::RumbleMotor, strength: u16) -> bool {
+        self.av.set_rumble(port, motor, strength)
+    }
+
     /// Present the previous frame again if available; otherwise draw normally.
     /// A new load, reset, restore, live option or accepted AV configuration
     /// requires a fresh presentation before another repeat.
