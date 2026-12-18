@@ -34,7 +34,8 @@ Each file entry includes its `file` path, `request_id` and these observations:
   field values don't create new events.
 - `points` lists explicit `[component, point]` pairs emitted by the producer,
   separate from hardware events even when the names match. `components` lists
-  the names seen in either list. All three lists are sorted.
+  the names seen in either list, not actors observed only in execution or
+  rate metadata. All three lists are sorted.
 
 `novel` gives counts for the four coverage categories above, relative to the
 union of **all earlier files**. For example, if the second capture fetches

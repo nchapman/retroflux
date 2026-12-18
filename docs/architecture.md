@@ -19,6 +19,9 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-runtime](../crates/retroflux-runtime/src/lib.rs) | Bounded stepping, AV history, pacing, drift control, save files, slots and option storage |
 | [retroflux-libretro-sys](../crates/retroflux-libretro-sys/src/lib.rs) | Pinned public header and checked-in ABI declarations |
 | [retroflux-libretro](../crates/retroflux-libretro/src/lib.rs) | Dynamic loading, content preparation, environment, callback routing and `LibretroSession` |
+| [retroflux-state](state-codecs.md) | Optional fixed-width state codecs |
+| [retroflux-time](time.md) | Clock conversion and external inputs |
+| [retroflux-signal](signal.md) | Emulator-side level integration |
 | [retroflux-sdk](../crates/retroflux-sdk/src/lib.rs) | Safe `Emulator` API and `NativeSession` |
 | [retroflux-libretro-export](../crates/retroflux-libretro-export/src/lib.rs) | SDK-to-C bridge and `export_core!` macro, independent of the loader |
 | [retroflux-test-host](../crates/retroflux-test-host/src/lib.rs) | Bounded native SDK harness with scripted input and capture |
@@ -67,6 +70,9 @@ frozen case and call explicitly trusted capture adapters. Neither normal playbac
 core needs an instruction tracing hook.
 
 ## Native Rust cores
+
+See [authoring patterns](authoring-patterns.md) for independent building blocks,
+conformance checks, component discovery and a runnable native example.
 
 [InspectMemory](../crates/retroflux-sdk/src/memory.rs) is an optional native
 capability, not a requirement of `Emulator` or a libretro extension.

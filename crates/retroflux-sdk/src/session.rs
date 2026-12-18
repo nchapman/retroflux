@@ -26,6 +26,41 @@ enum State {
     Failed,
 }
 
+#[cfg(feature = "inspection")]
+impl<E: Emulator + crate::inspection::InspectState> NativeSession<E> {
+    /// Capture only requested components. An empty selection queries capabilities alone.
+    pub fn inspection(
+        &self,
+        domain: &str,
+        frame: u64,
+        components: &[&str],
+    ) -> Result<crate::inspection::Report, CoreError> {
+        use crate::inspection::{Reading, Report, SCHEMA, names};
+        self.require_readable()?;
+        let machine = &self.emulator;
+        let mut report = Report {
+            schema: SCHEMA.into(),
+            core: E::INFO.name.into(),
+            version: E::INFO.version.into(),
+            domain: domain.into(),
+            frame,
+            capabilities: machine.capabilities(),
+            readings: Vec::new(),
+        };
+        report.validate()?;
+        names(components.iter().copied())?;
+        for &name in components {
+            report.capabilities.readable(name)?;
+            report.readings.push(Reading {
+                component: name.into(),
+                sample: machine.inspect(name)?,
+            });
+        }
+        report.validate()?;
+        Ok(report)
+    }
+}
+
 impl<E: Emulator + InspectMemory> InspectMemory for NativeSession<E> {
     fn regions(&self) -> &[MemoryRegion] {
         self.emulator.regions()

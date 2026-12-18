@@ -7,11 +7,20 @@ publish.workspace = true
 
 [dependencies]
 retroflux-audio.workspace = true
+retroflux-compare.workspace = true
 retroflux-core.workspace = true
 retroflux-input.workspace = true
+retroflux-recording.workspace = true
 retroflux-runtime.workspace = true
 retroflux-sdk.workspace = true
 retroflux-video.workspace = true
+
+[dev-dependencies]
+retroflux-sdk = { workspace = true, features = ["inspection"] }
+retroflux-state.workspace = true
+retroflux-time.workspace = true
+retroflux-trace.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

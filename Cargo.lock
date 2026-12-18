@@ -2041,6 +2041,7 @@ dependencies = [
  "retroflux-core",
  "retroflux-libretro",
  "retroflux-recording",
+ "retroflux-sdk",
  "retroflux-trace",
  "serde",
  "serde_json",
@@ -2125,6 +2126,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "retroflux-core",
+ "serde",
 ]
 
 [[package]]
@@ -2140,6 +2142,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "retroflux-signal"
+version = "0.1.0"
+
+[[package]]
+name = "retroflux-state"
+version = "0.1.0"
+
+[[package]]
 name = "retroflux-test-core"
 version = "0.1.0"
 
@@ -2148,11 +2158,24 @@ name = "retroflux-test-host"
 version = "0.1.0"
 dependencies = [
  "retroflux-audio",
+ "retroflux-compare",
  "retroflux-core",
  "retroflux-input",
+ "retroflux-recording",
  "retroflux-runtime",
  "retroflux-sdk",
+ "retroflux-state",
+ "retroflux-time",
+ "retroflux-trace",
  "retroflux-video",
+ "serde_json",
+]
+
+[[package]]
+name = "retroflux-time"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]

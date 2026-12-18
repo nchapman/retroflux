@@ -1,0 +1,104 @@
+# Test a native port against itself
+
+Use `retroflux_test_host::conformance` to check a promised behavior on a fixed
+input route. Pick checks per machine, content and configuration. Passing means
+the two executions agreed on the observations tested, **not** that either one
+emulates the hardware correctly. Use [native comparison](native-comparison.md)
+for two implementations and [Lab diff](diff.md) for reference parity.
+
+Add `retroflux-test-host.workspace = true` under `[dev-dependencies]` in a
+workspace core. Start with a small integration test. This helper needs only
+`Emulator`; no observer, snapshots or exposed memory are required.
+
+```rust
+use retroflux_sdk::{Content, CoreError, Emulator};
+use retroflux_test_host::conformance::{Checks, Frame};
+
+fn repeatable<E: Emulator>(rom: &[u8]) -> Result<(), CoreError> {
+    let mut route = [Frame::default(); 60];
+    route[10].0[0] = 1; // One step with the low bit of player one's mask set.
+    Checks::<E>::new(Content::Bytes(rom), &route).cold()
+}
+```
+
+Use `Content::None` for a no-content machine. `Frame` is the full
+`retroflux_recording::Frame`, including all four players and analog axes. For a
+[recording](recordings.md), verify content identity before extracting frames;
+the slice has no header. Pin startup choices with `.options(&[(key, value)])`,
+control any external time or randomness and use the same content on every run.
+No user save files, clocks or devices are supplied by the kit.
+
+## Select contracts
+
+For example, in a test with `rom`, a route of more than 30 inputs, a concrete
+`MyCore` and a diagnostic `observer`:
+
+```rust
+use retroflux_test_host::conformance::{Channel, Checks, Reset};
+
+let checks = Checks::<MyCore>::new(Content::Bytes(rom), &route)
+    .memory(&[Channel::System, Channel::Save, Channel::Rtc])
+    .with_state();
+checks.cold()?;
+checks.reset(30, Reset::KeepPersistence)?;
+checks.restore(30)?;
+checks.observed(&mut observer)?;
+```
+
+Each call loads independent `NativeSession`s. Frame 0 is load. Frame N is after
+N inputs. Checks compare shutdown, current AV mode, video presentations and
+stereo samples at every boundary using the same [normalization and difference
+reports](native-comparison.md#boundaries-and-results) as `retroflux-compare`.
+A skipped presentation and zero audio samples are legitimate step outputs.
+Battery and RTC bytes are compared whenever present.
+
+- `cold()` compares two power-on runs, not a proof of determinism. For
+  example, both runs could see the same wall-clock second. Add `.memory(...)` to require specific
+  views, including on other checks. `System` and `Vram` must be nonempty, at
+  most 16 MiB and keep their loaded lengths across steps, reset and restore.
+  The candidate gets an extra read at each boundary to catch unstable values
+  and read side effects. Expose a non-latching view; keep read-sensitive
+  bus operations inside execution. `Save` and `Rtc` require nonempty host storage. Byte
+  equality cannot establish that the documented layout is correct.
+- `.with_state()` requires byte-identical serialized machine state at every
+  boundary. Choose this for deterministic formats to catch changes that have
+  not yet reached output. Without it, ordinary comparisons need no serializer.
+- `reset(at, expected)` runs the prefix, resets the candidate, then compares
+  immediately and throughout the remaining inputs. `KeepPersistence` expects a fresh
+  machine with the prefix's battery and RTC. `Unchanged` expects uninterrupted
+  execution. Both preserve host storage. If neither describes your reset, write a specific
+  test rather than declaring the nearest expectation.
+- `restore(at)` captures machine state and separately copies both host regions
+  to a fresh load, restores the state and compares against uninterrupted play
+  immediately and on every subsequent input. This requires working snapshots,
+  not necessarily canonical bytes. Pick a prefix that changes storage and a
+  suffix that consumes it. This tests fresh-load restore, not in-place rewind.
+- `observed(&mut observer)` uses `step_observed` on the candidate and normal
+  `step` on the reference. It requires `ObservedEmulator` for that observer.
+  Assert expected events separately: a transparent observer may see no events.
+
+An empty route, no input left after a checkpoint, early shutdown, unavailable
+required capability, invalid capture or SDK error fails the check. Errors stop
+at the first failure and identify the check and boundary for execution failures.
+For example, `restore frame 31: Audio: sample 0 left: 5 vs 0` identifies the
+first sample after restoring frame 30. Keep these tests local to trusted cores.
+Capture and snapshot storage is bounded independently of route length; the
+borrowed script, emulator and any observer buffers are caller-controlled.
+
+## Reject invalid state without partial mutation
+
+Only test corruptions the format promises to reject. For a format with a
+mandatory magic byte, for example:
+
+```rust
+use retroflux_test_host::conformance::rejects_corruption;
+
+rejects_corruption(MyCore::load(Content::Bytes(rom))?, |bytes| bytes[0] ^= 1)?;
+```
+
+This consumes a disposable `Emulator` directly because a failed restore ends a
+native session. It verifies a valid round trip first, requires the edit to
+change the payload, then checks for rejection with identical serialized bytes
+and AV mode. This requires stable serialization and cannot detect mutation of
+hidden, unserialized data. Use separate cases for other invalid fields; an
+arbitrary bit flip in RAM can be a perfectly valid state.

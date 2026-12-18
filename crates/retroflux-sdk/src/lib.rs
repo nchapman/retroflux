@@ -2,12 +2,14 @@
 //! Implement [`Emulator`] and use [`NativeSession`] to run on any Retroflux host.
 
 mod frame;
+#[cfg(feature = "inspection")]
+pub mod inspection;
 mod memory;
 mod options;
 mod session;
 
 pub use frame::{FrameContext, Pixels};
-pub use memory::{InspectMemory, LogicalAddress, MemoryRegion};
+pub use memory::{BankWindow, InspectMemory, LogicalAddress, MemoryRegion};
 pub use options::{CoreOption, InputDescriptor, OptionCategory, OptionMetadata};
 pub use retroflux_core::{
     AvInfo, Button, Control, Device, Geometry, Joypad, Location, Step, StereoSample,
@@ -147,6 +149,8 @@ pub trait Emulator: Sized {
     }
 
     /// Restore machine state without changing the loaded AV mode.
+    /// Validate before mutation: on error leave the machine and its serialized
+    /// bytes unchanged, even though the session treats failure as terminal.
     fn unserialize(&mut self, _bytes: &[u8]) -> Result<(), CoreError> {
         Err("save states are unsupported".into())
     }

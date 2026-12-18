@@ -2,6 +2,7 @@
 mod coverage;
 #[cfg(unix)]
 mod diff;
+mod inspection;
 #[cfg(unix)]
 mod project;
 mod recording;
@@ -30,6 +31,8 @@ fn cli() -> Command {
         .subcommand(scaffold::command())
         .subcommand(project::minimize::command());
     recording::commands(trace::commands(cli))
+        .subcommand(inspection::capabilities())
+        .subcommand(inspection::state())
         .subcommand(coverage::command())
         .subcommand(timeline::command())
 }
@@ -47,6 +50,7 @@ fn main() -> ExitCode {
         };
     };
     match command {
+        "capabilities" | "inspect-state" => inspection::run(command, args),
         "coverage" => coverage::run(args),
         "timeline" => timeline::run(args),
         #[cfg(unix)]

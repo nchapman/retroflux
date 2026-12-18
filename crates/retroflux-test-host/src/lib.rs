@@ -17,6 +17,7 @@
 //! ```
 
 mod capture;
+pub mod conformance;
 
 pub use capture::{AudioCount, LatestAv, VideoCount};
 pub use retroflux_core::{AudioSink, PixelFormat, StereoSample, VideoFrame, VideoSink};

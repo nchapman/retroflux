@@ -50,6 +50,19 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Event {
+    /// The (component, activity) pair is the explicit correlation key.
+    Execution {
+        component: String,
+        activity: u64,
+        action: crate::execution::Action,
+    },
+    /// The component clock changed; record timestamps remain in the common
+    /// timeline clock and are never retrospectively rescaled.
+    Rate {
+        component: String,
+        hz_numerator: u64,
+        hz_denominator: u64,
+    },
     Bus {
         space: String,
         kind: Kind,
@@ -87,7 +100,7 @@ fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
 
-fn label(s: &str) -> bool {
+pub(crate) fn label(s: &str) -> bool {
     (1..=128).contains(&s.len()) && !s.trim().is_empty() && !s.chars().any(char::is_control)
 }
 
@@ -124,6 +137,14 @@ impl Order {
             ));
         }
         let valid = match &item.event {
+            Event::Execution {
+                component, action, ..
+            } => label(component) && action.valid(),
+            Event::Rate {
+                component,
+                hz_numerator,
+                hz_denominator,
+            } => label(component) && *hz_numerator > 0 && *hz_denominator > 0,
             Event::Bus {
                 space, location, ..
             } => label(space) && location.as_ref().is_none_or(|p| label(&p.region)),

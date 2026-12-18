@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Arg, ArgMatches, Command, value_parser};
+use retroflux_trace::execution::Action;
 use retroflux_trace::investigate::Target;
 use retroflux_trace::timeline::{Event, Kind, Reader, Record};
 use serde_json::{Value, json};
@@ -44,6 +45,8 @@ pub fn command() -> Command {
                 .long("component")
                 .help("Show one hardware component or bus space; still compare all events"),
         )
+        .arg(Arg::new("activity").long("activity").requires("component").value_parser(value_parser!(u64))
+            .help("Show only execution records explicitly linked to this component and activity ID"))
         .arg(
             Arg::new("limit")
                 .long("limit")
@@ -81,6 +84,7 @@ fn inspect(args: &ArgMatches) -> AppResult<Value> {
             at: args.get_one::<u64>("at").copied(),
             before: args.get_one::<u64>("before").copied(),
             component: args.get_one::<String>("component").map(String::as_str),
+            activity: args.get_one::<u64>("activity").copied(),
             limit: *args.get_one::<u32>("limit").unwrap() as usize,
             ..Default::default()
         },
@@ -92,6 +96,7 @@ struct Query<'a> {
     at: Option<u64>,
     before: Option<u64>,
     component: Option<&'a str>,
+    activity: Option<u64>,
     limit: usize,
     case: Option<(u64, u64, u64)>,
     target: Option<Target>,
@@ -104,6 +109,7 @@ struct Side {
     last_frame: u32,
     writes: u32,
     last_write: Option<Record>,
+    last_mutation: Option<Record>,
     fetch: Option<Record>,
     fetch_before_write: Option<Record>,
 }
@@ -121,6 +127,17 @@ impl Side {
             let frame = u64::from(record.frame);
             if !(first..=last).contains(&frame) {
                 return Err("timeline frame outside capture window".into());
+            }
+            if frame <= through
+                && let Some(Target::Physical(target)) = query.target
+                && let Event::Execution {
+                    action: Action::Mutation { location, .. },
+                    ..
+                } = &record.event
+                && target.region == location.region
+                && target.offset == location.offset
+            {
+                self.last_mutation = Some(record.clone());
             }
             if frame <= through
                 && let Event::Bus {
@@ -152,10 +169,17 @@ impl Side {
         }
         self.end = record.ticks;
         let component = match &record.event {
-            Event::Hardware { component, .. } | Event::Point { component, .. } => component,
+            Event::Execution { component, .. }
+            | Event::Rate { component, .. }
+            | Event::Hardware { component, .. }
+            | Event::Point { component, .. } => component,
             Event::Bus { space, .. } => space,
         };
-        if query.component.is_none_or(|name| name == component) {
+        if query.component.is_none_or(|name| name == component)
+            && query.activity.is_none_or(
+                |id| matches!(&record.event,Event::Execution{activity,..} if *activity==id),
+            )
+        {
             self.history.push_back(record);
             if self.history.len() > query.limit + usize::from(mismatch && query.case.is_some()) {
                 self.history.pop_front();
@@ -171,7 +195,7 @@ impl Side {
             json!({"history":self.history,"at":end,"last_captured_frame":self.last_frame});
         if let Some((_, _, through)) = query.case {
             value["window"] = json!({"through_frame":through,"last_captured_frame":self.last_frame,
-                "writes":self.writes,"last_write":self.last_write,"fetch_before_write":self.fetch_before_write});
+                "writes":self.writes,"last_write":self.last_write,"last_mutation":self.last_mutation,"fetch_before_write":self.fetch_before_write});
         }
         value
     }

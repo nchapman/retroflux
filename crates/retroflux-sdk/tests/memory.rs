@@ -1,4 +1,4 @@
-use retroflux_sdk::{InspectMemory, Location, LogicalAddress, MemoryRegion};
+use retroflux_sdk::{BankWindow, InspectMemory, Location, LogicalAddress, MemoryRegion};
 
 const RAM: MemoryRegion = MemoryRegion {
     name: "system",
@@ -16,10 +16,7 @@ impl InspectMemory for Machine {
     }
 
     fn resolve(&self, address: LogicalAddress<'_>) -> Option<Location> {
-        match (address.space, address.address) {
-            ("cpu", byte @ 0..=3) => RAM.location(self.bank * 2 + byte % 2),
-            _ => None,
-        }
+        BankWindow::mirrored(cpu(0), 4, 2).resolve(address, RAM, self.bank)
     }
 
     fn peek(&self, location: Location) -> Option<u8> {
@@ -86,5 +83,55 @@ fn unknown_names_and_invalid_addresses_do_not_alias_valid_bytes() {
             None
         );
         assert_eq!(view.peek_logical(cpu(offset)), None);
+    }
+}
+
+#[test]
+fn only_explicit_mirrors_repeat_and_bank_selection_never_wraps() {
+    let region = MemoryRegion {
+        name: "tiles",
+        len: 8,
+    };
+    let plain = BankWindow::new(cpu(10), 3);
+    let repeated = BankWindow::mirrored(cpu(10), 7, 3);
+    assert!(!repeated.contains(cpu(9)));
+    assert!(!plain.contains(cpu(13)));
+    assert_eq!(plain.resolve(cpu(13), region, 1), None);
+    for (address, offset) in (10..17).zip([3, 4, 5, 3, 4, 5, 3]) {
+        assert!(repeated.contains(cpu(address)));
+        assert_eq!(
+            repeated.resolve(cpu(address), region, 1),
+            region.location(offset)
+        );
+    }
+    assert!(!repeated.contains(cpu(17)));
+    assert_eq!(plain.resolve(cpu(11), region, 2), region.location(7));
+    assert_eq!(plain.resolve(cpu(12), region, 2), None);
+    assert_eq!(plain.resolve(cpu(10), region, 3), None);
+}
+
+#[test]
+fn wide_windows_check_both_logical_and_physical_arithmetic() {
+    let region = MemoryRegion {
+        name: "archive",
+        len: u64::MAX,
+    };
+    let width = 1 << 40;
+    let start = u64::MAX - (width - 1);
+    let window = BankWindow::new(cpu(start), width);
+    assert_eq!(
+        window.resolve(cpu(u64::MAX), region, 1),
+        region.location(2 * width - 1)
+    );
+    assert_eq!(window.resolve(cpu(start), region, 1 << 24), None);
+    let large = BankWindow::new(cpu(0), (1 << 63) + 1);
+    assert_eq!(large.resolve(cpu(1 << 63), region, 1), None);
+    for invalid in [
+        BankWindow::new(cpu(start), width + 1),
+        BankWindow::mirrored(cpu(start), 0, 3),
+        BankWindow::mirrored(cpu(start), 3, 0),
+    ] {
+        assert!(!invalid.contains(cpu(start)));
+        assert_eq!(invalid.resolve(cpu(start), region, 0), None);
     }
 }

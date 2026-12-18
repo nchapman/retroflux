@@ -39,6 +39,9 @@ retroflux-trace = { path = "crates/retroflux-trace" }
 retroflux-compare = { path = "crates/retroflux-compare" }
 retroflux-seek = { path = "crates/retroflux-seek" }
 retroflux-sdk = { path = "crates/retroflux-sdk" }
+retroflux-state = { path = "crates/retroflux-state" }
+retroflux-time = { path = "crates/retroflux-time" }
+retroflux-signal = { path = "crates/retroflux-signal" }
 retroflux-test-host = { path = "crates/retroflux-test-host" }
 retroflux-core = { path = "crates/retroflux-core" }
 retroflux-libretro-sys = { path = "crates/retroflux-libretro-sys" }

@@ -11,6 +11,7 @@ serde_json.workspace = true
 tempfile.workspace = true
 blake3.workspace = true
 retroflux-core.workspace = true
+retroflux-sdk = { workspace = true, features = ["inspection"] }
 retroflux-trace.workspace = true
 retroflux-recording.workspace = true
 

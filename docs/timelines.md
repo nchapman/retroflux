@@ -66,6 +66,56 @@ newline. For example:
   any bank switch caused by the access. Omit `location` when unknown. Do not
   infer it from a later snapshot, attempted control write or logical range.
 
+## Explicit activity and storage effects
+
+Producers must use a distinct stream name for the extended event vocabulary.
+The v1 schema alone does not guarantee only bus, hardware and point records;
+older readers reject unknown events. The common timeline scale never changes.
+A `rate` event marks a component clock change at this boundary (positive
+integer numerator and denominator in Hz). Integrate elapsed intervals at
+their own rates, not the final rate. See [clock conversions](time.md).
+
+```jsonl
+{"frame":1,"ticks":8,"event":{"type":"rate","component":"dsp","hz_numerator":1000000,"hz_denominator":3}}
+{"frame":1,"ticks":9,"event":{"type":"execution","component":"cpu","activity":17,"action":{"kind":"begin","space":"code","pc":32}}}
+{"frame":1,"ticks":10,"event":{"type":"execution","component":"cpu","activity":17,"action":{"kind":"write","space":"data","address":20,"value":5,"outcome":"blocked"}}}
+{"frame":1,"ticks":10,"event":{"type":"execution","component":"dma","activity":17,"action":{"kind":"mutation","location":{"region":"shared","offset":2},"before":0,"after":5}}}
+{"frame":1,"ticks":11,"event":{"type":"execution","component":"cpu","activity":17,"action":{"kind":"retire","bytes":[31,88]}}}
+```
+
+Use `--component cpu --activity 17` with `timeline` to see the CPU activity
+but not the unrelated DMA transfer. IDs are unique per component within
+the stream; keep them stable across compared runs. Windows may start or end
+mid-operation. The reader validates shape, not hardware truth or pairing.
+An instruction may supply 1–128 captured bytes at retirement or omit them.
+The optional [Decoder](../crates/retroflux-trace/src/execution.rs) takes
+captured bytes and port-specific context; don't guess the processor mode
+or use a live bus read to fill gaps. Static control flow isn't a taken branch.
+
+`write` reports disposition (accepted, blocked, redirected, deferred or
+unknown), not storage. A `mutation` requires distinct observed bytes at the
+actual physical location. Publish only known links. For physical targets
+the case window reports `last_mutation` separately from bus-write attempts;
+neither indicates the cause of a divergence. Emit normal bus fetch/write
+records or explicit points for bus statistics and coverage, which do not
+count execution or rate metadata a second time.
+
+### Emit execution records from a native step
+
+Run the [two-actor example](../crates/retroflux-test-host/examples/actors.rs):
+
+```sh
+cargo run --locked -qp retroflux-test-host --example actors > actors.jsonl
+retroflux-lab timeline --reference actors.jsonl --component cpu --activity 1
+```
+
+Allocate an ID when the actor starts work. Retain it across yields until
+retirement, including any known storage effects. Don't reuse it after reset.
+Assign independent activity to autonomous devices even if their local ID
+happens to match. Emit the rate change at the switch on the common clock.
+Drop the activity filter to see rate and hardware events. A decoder is an
+optional native extension point, not a disassembler invoked by Lab.
+
 ## Native integration
 
 Implement `retroflux_sdk::ObservedEmulator<O>` for your machine alongside

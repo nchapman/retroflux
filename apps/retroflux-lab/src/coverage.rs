@@ -153,7 +153,7 @@ impl Coverage {
                         return Err("more than 500000 distinct fetch locations".into());
                     }
                 }
-                Event::Bus { .. } => {}
+                Event::Bus { .. } | Event::Execution { .. } | Event::Rate { .. } => {}
                 Event::Hardware {
                     component, event, ..
                 } => {

@@ -307,7 +307,11 @@ impl<const RAM: usize, const STATE: usize, const RTC: usize> Emulator for Minima
     fn av_info(&self) -> AvInfo {
         Machine::default().av_info()
     }
-    fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+    fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        frame.copy_save_ram_into(&mut [])?;
+        frame.copy_save_ram_from(&[])?;
+        frame.copy_rtc_into(&mut [])?;
+        frame.copy_rtc_from(&[])?;
         Ok(Step::Continue)
     }
 }
@@ -412,4 +416,58 @@ fn legacy_construction_still_rejects_av_changes() {
         NativeSession::<Machine>::load_with_options(Content::None, &[("increment", "resize")])
             .is_err()
     );
+}
+
+struct Transfer;
+
+impl Emulator for Transfer {
+    const INFO: CoreInfo = Machine::INFO;
+    const SAVE_RAM_BYTES: usize = 2;
+    const RTC_BYTES: usize = 3;
+
+    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+        Ok(Self)
+    }
+    fn reset(&mut self) {}
+    fn av_info(&self) -> AvInfo {
+        Machine::default().av_info()
+    }
+    fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        for len in [1, 4] {
+            let mut dst = [99; 4];
+            assert!(frame.copy_save_ram_into(&mut dst[..len]).is_err());
+            assert!(frame.copy_rtc_into(&mut dst[..len]).is_err());
+            assert_eq!(dst, [99; 4]);
+            assert!(frame.copy_save_ram_from(&dst[..len]).is_err());
+            assert!(frame.copy_rtc_from(&dst[..len]).is_err());
+        }
+        let mut ram = [0; 2];
+        let mut rtc = [0; 3];
+        frame.copy_save_ram_into(&mut ram)?;
+        frame.copy_rtc_into(&mut rtc)?;
+        assert_eq!(ram, [1, 2]);
+        assert_eq!(rtc, [3, 4, 5]);
+        frame.copy_save_ram_from(&[6, 7])?;
+        frame.copy_rtc_from(&[8, 9, 10])?;
+        assert_eq!(frame.save_ram()[0].get(), 6);
+        frame.rtc()[0].set(11);
+        Ok(Step::Continue)
+    }
+}
+
+#[test]
+fn exact_frame_transfers_share_host_storage_without_partial_copies() {
+    let mut session = NativeSession::<Transfer>::load(Content::None).unwrap();
+    with_host(|host| {
+        session.restore_save_ram(host, &[1, 2]).unwrap();
+        session.restore_rtc(host, &[3, 4, 5]).unwrap();
+        session.step(host).unwrap();
+        session.reset().unwrap();
+        let mut ram = [0; 2];
+        let mut rtc = [0; 3];
+        session.read_save_ram(host, &mut ram).unwrap();
+        session.read_rtc(host, &mut rtc).unwrap();
+        assert_eq!(ram, [6, 7]);
+        assert_eq!(rtc, [11, 9, 10]);
+    });
 }

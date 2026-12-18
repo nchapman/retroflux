@@ -3,6 +3,91 @@ use retroflux_trace::timeline::{Event, Header, Kind, Reader, Record, SCHEMA, Sin
 use serde_json::Value;
 use std::process::Command;
 
+#[test]
+fn activity_is_local_to_one_component_and_outcomes_are_not_mutations() {
+    use retroflux_trace::execution::{Action, Outcome};
+    let make = |blocked: bool| {
+        let mut writer = Writer::new(
+            Vec::new(),
+            &Header {
+                schema: SCHEMA.into(),
+                domain: "board".into(),
+                clock: "master".into(),
+                stream: "effects".into(),
+                request_id: "test".into(),
+                count: 5,
+            },
+        )
+        .unwrap();
+        let cpu = |action| Event::Execution {
+            component: "cpu".into(),
+            activity: 17,
+            action,
+        };
+        for event in [
+            cpu(Action::Begin {
+                space: "program".into(),
+                pc: 32,
+            }),
+            Event::Rate {
+                component: "dsp".into(),
+                hz_numerator: 1_000_000,
+                hz_denominator: 3,
+            },
+            cpu(Action::Write {
+                space: "data".into(),
+                address: 20,
+                value: 5,
+                outcome: if blocked {
+                    Outcome::Blocked
+                } else {
+                    Outcome::Deferred
+                },
+            }),
+            Event::Execution {
+                component: "dsp".into(),
+                activity: 17,
+                action: Action::Mutation {
+                    location: Location {
+                        region: "shared",
+                        offset: 2,
+                    }
+                    .into(),
+                    before: 0,
+                    after: 5,
+                },
+            },
+            cpu(Action::Retire {
+                bytes: Some(vec![31, 88]),
+            }),
+        ] {
+            writer
+                .observe(&Record {
+                    frame: 1,
+                    ticks: 50,
+                    event,
+                })
+                .unwrap();
+        }
+        writer.finish().unwrap()
+    };
+    let bytes = make(true);
+    let json = report(
+        &bytes,
+        &make(false),
+        &["--component", "dsp", "--activity", "17", "--at", "50"],
+        1,
+    );
+    assert_eq!(json["first_difference"], 3);
+    let history = json["reference"]["history"].as_array().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0]["event"]["action"]["kind"], "mutation");
+    let invalid = String::from_utf8(bytes.clone())
+        .unwrap()
+        .replace("\"after\":5", "\"after\":0");
+    report(&bytes, invalid.as_bytes(), &[], 2);
+}
+
 fn capture(bank: u64) -> Vec<u8> {
     let mut writer = Writer::new(
         Vec::new(),

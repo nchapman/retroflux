@@ -34,6 +34,26 @@ impl FrameContext<'_> {
         self.rtc
     }
 
+    /// Read all save RAM into `dst`. A length mismatch leaves `dst` unchanged.
+    pub fn copy_save_ram_into(&self, dst: &mut [u8]) -> Result<(), &'static str> {
+        copy_into(self.save_ram(), dst)
+    }
+
+    /// Replace all save RAM. A length mismatch leaves save RAM unchanged.
+    pub fn copy_save_ram_from(&self, src: &[u8]) -> Result<(), &'static str> {
+        copy_from(self.save_ram(), src)
+    }
+
+    /// Read all RTC bytes into `dst`. A length mismatch leaves `dst` unchanged.
+    pub fn copy_rtc_into(&self, dst: &mut [u8]) -> Result<(), &'static str> {
+        copy_into(self.rtc(), dst)
+    }
+
+    /// Replace all RTC bytes. A length mismatch leaves the RTC unchanged.
+    pub fn copy_rtc_from(&self, src: &[u8]) -> Result<(), &'static str> {
+        copy_from(self.rtc(), src)
+    }
+
     /// Apply a complete mode now. Update the machine's AV info only on success.
     #[must_use]
     pub fn configure(&mut self, info: AvInfo) -> bool {
@@ -173,4 +193,24 @@ impl FrameContext<'_> {
             format,
         });
     }
+}
+
+fn copy_into(cells: &[Cell<u8>], dst: &mut [u8]) -> Result<(), &'static str> {
+    if cells.len() != dst.len() {
+        return Err("destination length does not match persistent storage");
+    }
+    for (byte, cell) in dst.iter_mut().zip(cells) {
+        *byte = cell.get();
+    }
+    Ok(())
+}
+
+fn copy_from(cells: &[Cell<u8>], src: &[u8]) -> Result<(), &'static str> {
+    if cells.len() != src.len() {
+        return Err("source length does not match persistent storage");
+    }
+    for (cell, &byte) in cells.iter().zip(src) {
+        cell.set(byte);
+    }
+    Ok(())
 }

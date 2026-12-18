@@ -106,6 +106,11 @@ The SDK itself never depends on the test host or platform crates.
 
 ## Optional capabilities
 
+See [authoring patterns](docs/authoring-patterns.md) for runnable examples,
+shared codecs, time, signal integration, conformance and native diagnostics.
+On a rejected restore leave the live machine unchanged; session failure
+alone doesn't guarantee this. Test it with [rejects_corruption](docs/conformance.md).
+
 Cores that omit these hooks keep the original behavior. The SDK owns the
 buffers and the host chooses storage locations. No file or C API is required
 in an emulator.

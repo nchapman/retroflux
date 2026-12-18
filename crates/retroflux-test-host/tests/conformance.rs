@@ -1,0 +1,266 @@
+use std::cell::Cell;
+
+use retroflux_recording::FRAME_BYTES;
+use retroflux_sdk::{
+    AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, ObservedEmulator, Step,
+};
+use retroflux_test_host::conformance::{Channel, Checks, Frame, Reset, rejects_corruption};
+
+// Choose faults through content so every load in a check runs the same implementation.
+struct Counter {
+    fault: Vec<u8>,
+    ticks: u8,
+    reads: Cell<bool>,
+}
+
+impl Emulator for Counter {
+    const INFO: CoreInfo = CoreInfo {
+        name: "Counter",
+        version: "1",
+        extensions: &[],
+        supports_no_content: true,
+    };
+    const SAVE_RAM_BYTES: usize = 1;
+    const RTC_BYTES: usize = 1;
+
+    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+        let fault = match content {
+            Content::Bytes(bytes) => bytes.to_vec(),
+            Content::None => vec![],
+        };
+        thread_local! { static ALTERNATE: Cell<bool> = const { Cell::new(false) }; }
+        let ticks = if fault == b"nondeterministic" {
+            ALTERNATE.with(|flag| u8::from(flag.replace(!flag.get())))
+        } else {
+            0
+        };
+        Ok(Self {
+            fault,
+            ticks,
+            reads: Cell::new(false),
+        })
+    }
+
+    fn av_info(&self) -> AvInfo {
+        AvInfo {
+            geometry: Geometry {
+                width: 1,
+                height: 1,
+                aspect_ratio: None,
+            },
+            frames_per_second: 60.,
+            sample_rate_hz: 48_000.,
+        }
+    }
+
+    fn reset(&mut self) {
+        if self.fault != b"no reset" {
+            self.ticks = 0;
+        }
+    }
+
+    fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        self.ticks += 1;
+        let save = &frame.save_ram()[0];
+        let rtc = &frame.rtc()[0];
+        save.set(save.get() + 2);
+        rtc.set(rtc.get() + 3);
+        frame.write_audio_pairs(&[[self.ticks.into(), (save.get() + rtc.get()).into()]])?;
+        frame.present_rgb565(&[self.ticks.into()], 1, 1, 1)?;
+        if self.fault == b"stop" {
+            return Ok(Step::Shutdown);
+        }
+        Ok(Step::Continue)
+    }
+
+    fn system_ram(&self) -> &[u8] {
+        if self.fault == b"growing" && self.ticks > 0 {
+            return &[0, 1];
+        }
+        if self.fault == b"unstable" && self.reads.replace(!self.reads.get()) {
+            return &[99];
+        }
+        std::slice::from_ref(&self.ticks)
+    }
+
+    fn state_bytes(&self) -> usize {
+        if self.fault == b"no states" { 0 } else { 2 }
+    }
+
+    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        bytes.copy_from_slice(&[42, self.ticks]);
+        Ok(())
+    }
+
+    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        if bytes[0] != 42 && self.fault != b"accept invalid" {
+            if self.fault == b"partial load" {
+                self.ticks = 99;
+            }
+            return Err("invalid header".into());
+        }
+        if self.fault != b"ignore state" {
+            self.ticks = bytes[1];
+        }
+        Ok(())
+    }
+}
+
+impl ObservedEmulator<Vec<u16>> for Counter {
+    fn run_observed(
+        &mut self,
+        frame: &mut FrameContext<'_>,
+        observer: &mut Vec<u16>,
+    ) -> Result<Step, CoreError> {
+        observer.push(frame.joypad(3).0);
+        let step = self.run_frame(frame)?;
+        if self.ticks == 2 {
+            match self.fault.as_slice() {
+                b"extra sample" => frame.write_audio_pairs(&[[0, 0]])?,
+                b"early stop" => return Ok(Step::Shutdown),
+                b"observer error" => return Err("sink full".into()),
+                b"hidden change" => self.ticks += 1,
+                b"rtc change" => frame.rtc()[0].set(99),
+                _ => (),
+            }
+        }
+        Ok(step)
+    }
+}
+
+fn checks(fault: &[u8]) -> Checks<'_, Counter> {
+    static ROUTE: [Frame; 3] = [
+        Frame([1; FRAME_BYTES]),
+        Frame([2; FRAME_BYTES]),
+        Frame([3; FRAME_BYTES]),
+    ];
+    Checks::new(Content::Bytes(fault), &ROUTE)
+}
+
+fn fails(result: Result<(), CoreError>, expected: &str) {
+    let message = result.unwrap_err().to_string();
+    assert!(
+        message.contains(expected),
+        "expected {expected:?} in {message:?}"
+    );
+}
+
+#[test]
+fn independent_checks_drive_full_input_and_restore_both_host_regions() -> Result<(), CoreError> {
+    let tests = checks(b"")
+        .memory(&[Channel::System, Channel::Save, Channel::Rtc])
+        .with_state();
+    tests.cold()?;
+    tests.restore(2)?;
+    tests.reset(1, Reset::KeepPersistence)?;
+    let mut observer = vec![];
+    tests.observed(&mut observer)?;
+    assert_eq!(observer, [0x0101, 0x0202, 0x0303]);
+    Ok(())
+}
+
+#[test]
+fn cold_checks_the_initial_boundary_and_requires_complete_playback() {
+    fails(
+        checks(b"nondeterministic")
+            .memory(&[Channel::System])
+            .cold(),
+        "cold frame 0: System: offset",
+    );
+    fails(
+        checks(b"stop").cold(),
+        "cold frame 1: shutdown before route end",
+    );
+    fails(
+        Checks::<Counter>::new(Content::None, &[]).cold(),
+        "at least one input",
+    );
+    fails(checks(b"").restore(3), "at least one input");
+    fails(
+        checks(b"").options(&[("unknown", "1")]).cold(),
+        "cold frame 0 reference",
+    );
+}
+
+#[test]
+fn reset_is_relative_to_the_declared_contract() -> Result<(), CoreError> {
+    let no_reset = checks(b"no reset").memory(&[Channel::System]);
+    no_reset.reset(1, Reset::Unchanged)?;
+    fails(
+        no_reset.reset(1, Reset::KeepPersistence),
+        "reset frame 1 during Reset(KeepPersistence): System",
+    );
+    checks(b"").reset(0, Reset::KeepPersistence)?;
+    Ok(())
+}
+
+#[test]
+fn replay_compares_the_resumed_suffix_not_just_restore_success() {
+    fails(
+        checks(b"ignore state").restore(1),
+        "restore frame 2: Video: pixel (0, 0)",
+    );
+    fails(
+        checks(b"no states").restore(1),
+        "save states are unsupported",
+    );
+}
+
+#[test]
+fn selected_views_must_exist_and_stay_stable_even_when_both_sides_are_broken() {
+    fails(
+        checks(b"").memory(&[Channel::Vram]).cold(),
+        "cold frame 0: Vram unavailable",
+    );
+    fails(
+        checks(b"growing").memory(&[Channel::System]).cold(),
+        "changed length (1 at load, 2 now)",
+    );
+    fails(
+        checks(b"unstable").memory(&[Channel::System]).cold(),
+        "cold frame 0: System: offset",
+    );
+    fails(
+        checks(b"").memory(&[Channel::Audio]).cold(),
+        "invalid or duplicate",
+    );
+}
+
+#[test]
+fn observation_fails_at_the_first_changed_step_even_for_transient_output() {
+    for (fault, expected) in [
+        ("extra sample", "Audio: 1 vs 2 stereo samples"),
+        ("early stop", "shutdown differs"),
+        ("observer error", "sink full"),
+        ("hidden change", "serialized state differs"),
+        ("rtc change", "Rtc: offset"),
+    ] {
+        let mut observer = vec![];
+        let result = checks(fault.as_bytes())
+            .with_state()
+            .observed(&mut observer);
+        fails(result, expected);
+        assert_eq!(observer.len(), 2);
+    }
+}
+
+#[test]
+fn rejection_checks_for_partial_mutation_and_rejects_vacuous_tests() -> Result<(), CoreError> {
+    let invalidate = |bytes: &mut [u8]| bytes[0] = 0;
+    rejects_corruption(Counter::load(Content::None)?, invalidate)?;
+    for (fault, message) in [
+        ("accept invalid", "accepted corrupt state"),
+        ("partial load", "mutated machine"),
+        ("no states", "unavailable"),
+    ] {
+        fails(
+            rejects_corruption(Counter::load(Content::Bytes(fault.as_bytes()))?, invalidate),
+            message,
+        );
+    }
+    fails(
+        rejects_corruption(Counter::load(Content::None)?, |_| {}),
+        "did not change",
+    );
+    Ok(())
+}

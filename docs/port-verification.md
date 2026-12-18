@@ -194,6 +194,10 @@ what it observes before deleting a real bus access to make traces agree.
 
 ## Test time, state and persistence
 
+Use the [optional building blocks](authoring-patterns.md) and
+[conformance checks](conformance.md) to check the port against itself
+before attributing a discrepancy to a reference implementation.
+
 - **Batch only until the next observer.** An early synchronization is safe;
   a late one can miss an interrupt, DMA access or register poll. Preserve
   fractional phases, even for silent channels. Settle work at the old rate
