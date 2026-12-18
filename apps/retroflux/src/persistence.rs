@@ -146,7 +146,9 @@ fn resume_target(
     resume: bool,
     battery: [Option<&SaveFile>; 2],
 ) -> AppResult<Option<(StateSlots, u8)>> {
-    if !session.supports_states(host)? {
+    // MAME 2003-Plus advertises states but explicitly rejects restoration
+    // before the first step. Never leave the next Play stuck on that restore.
+    if session.core_name() == "MAME 2003-Plus" || !session.supports_states(host)? {
         return Ok(None);
     }
     // Compute the content identity once and keep it for the exit snapshot.
