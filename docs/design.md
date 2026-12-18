@@ -30,6 +30,19 @@ Keep dependencies and ownership explicit. A component shouldn't need global
 application state, a particular menu or an unrelated platform service to do
 its job. Let real applications guide where we draw [component boundaries](architecture.md#workspace-boundaries).
 
+### Compose before extending
+
+Start with a concrete use case. Before adding a public API, ask:
+
+1. Can the application build this from existing pieces?
+2. If not, what reusable capability is missing?
+3. Which decisions should stay with the application?
+
+The [UI toolkit](ui.md#extending-the-toolkit) is one example. A label or a
+whole row can become clickable with `on_click`. The toolkit reports the
+application's message without knowing whether it opens a folder, starts a
+game or changes a preference. A new screen doesn't require a new widget.
+
 ## Our emulators and yours
 
 For each system we take on, aim for one Retroflux emulator we can recommend

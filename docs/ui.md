@@ -56,6 +56,23 @@ fn browser<'a>(cursor: &'a mut ListState, names: &'a [String]) -> Element<'a, Ac
   calls the row builder only for the current page. See the [three list
   examples](../crates/retroflux-ui/examples/launcher/menu.rs).
 
+## Extending the toolkit
+
+Start a new component as an ordinary function in the application. Share it
+across screens there, even if it never belongs in `retroflux-ui`.
+
+For example, the launcher uses the same `list` for systems, games and UI
+sizes. The toolkit handles which rows fit, how to page through them and how
+to activate the selection. The application supplies the rows, chooses how to
+highlight them and decides what each action means. A save picker could use
+that same list with a different row builder.
+
+When a real screen needs something the existing elements can't express,
+[add the smallest reusable capability](design.md#compose-before-extending).
+Prefer a chainable modifier for behavior that applies to many elements.
+A useful test: could a controller-driven app unrelated to emulation use the
+API without learning anything about games, cores or Retroflux's menus?
+
 ## Layout and drawing
 
 `Viewport::new(width_px, height_px, design_height, zoom)` derives a logical
