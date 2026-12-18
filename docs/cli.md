@@ -4,6 +4,13 @@
 repository root. They use macOS library names; on Linux use `.so` instead of
 `.dylib`. Where shown, set `CORE` and `GAME` to your trusted core and game paths.
 
+## Launch from a library
+
+`retroflux ui ROMS` browses files without loading native code. Add
+`--emulators DIR` to [play from a trusted directory](library.md#launch-games).
+This starts the same `run` command below, with `--game-menu` enabled.
+Without a ROM root, `retroflux ui` opens the [generated demo](ui.md).
+
 ## Run a core
 
 Only use trusted libraries: loading one executes native code in the CLI process.
@@ -26,6 +33,12 @@ modes preserve the core's display aspect. Add `--frames N` for a bounded run.
 `mise run video:check` checks GPU output and opens short-lived windows.
 
 ### Windowed shortcuts
+
+With `--game-menu`, press **F1** or click both sticks together to pause
+and open the game menu. Navigate with Up/Down or the D-pad. Enter, Space
+or A selects; Backspace, B or F1 resumes. Save and Load use the active slot
+and stay paused. Select Reset twice to confirm and resume. Quit Game, Esc
+or closing the player window exits through normal save handling.
 
 | Key | Action |
 | --- | --- |

@@ -2098,19 +2098,24 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "clap",
+ "pollster",
  "retroflux-audio",
  "retroflux-core",
  "retroflux-input",
+ "retroflux-library",
  "retroflux-libretro",
  "retroflux-pulse",
  "retroflux-recording",
  "retroflux-runtime",
  "retroflux-sdk",
  "retroflux-test-host",
+ "retroflux-ui",
  "retroflux-video",
  "retroflux-window",
  "tempfile",
  "triple_buffer",
+ "wgpu",
+ "winit",
  "zip",
 ]
 
@@ -2327,11 +2332,8 @@ dependencies = [
  "bytemuck",
  "cosmic-text",
  "pollster",
- "retroflux-input",
- "retroflux-library",
  "taffy",
  "wgpu",
- "winit",
 ]
 
 [[package]]

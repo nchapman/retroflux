@@ -1,4 +1,6 @@
 use std::error::Error;
+use std::path::PathBuf;
+use std::process::Child;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,22 +13,32 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
-use crate::graphics::Graphics;
-use crate::menu::{Menu, Message};
+use super::graphics::Graphics;
+use super::menu::{Menu, Message};
+use super::player::Player;
 
-pub fn run() -> Result<(), Box<dyn Error>> {
-    let mut app = App::default();
+pub fn run(root: Option<PathBuf>, player: Option<Player>) -> Result<(), Box<dyn Error>> {
+    let mut app = App {
+        root,
+        player,
+        ..App::default()
+    };
     EventLoop::new()?.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }
 
 #[derive(Default)]
 struct App {
+    root: Option<PathBuf>,
+    player: Option<Player>,
     launcher: Option<Launcher>,
     error: Option<Box<dyn Error>>,
 }
 
 struct Launcher {
+    player: Option<Player>,
+    child: Option<Child>,
+    wait_release: bool,
     window: Arc<Window>,
     graphics: Graphics,
     ui: Ui,
@@ -39,29 +51,28 @@ struct Launcher {
 }
 
 impl Launcher {
-    fn new(events: &ActiveEventLoop) -> Result<Self, Box<dyn Error>> {
-        let mut args = std::env::args_os().skip(1);
-        let root = args.next().map(std::path::PathBuf::from);
-        if args.next().is_some() {
-            return Err("usage: launcher [LIBRARY_ROOT]".into());
-        }
+    fn new(
+        events: &ActiveEventLoop,
+        root: Option<PathBuf>,
+        player: Option<Player>,
+    ) -> Result<Self, Box<dyn Error>> {
         let window = Arc::new(
             events.create_window(
                 Window::default_attributes()
-                    .with_title("Retroflux UI · Launcher")
+                    .with_title("Retroflux · Library")
                     .with_inner_size(PhysicalSize::new(640, 480)),
             )?,
         );
         let graphics = Graphics::new(window.clone())?;
-        let ui = Ui::with_font(
-            "Inter Tight",
-            include_bytes!("fonts/InterTight.ttf").to_vec(),
-        );
+        let ui = Ui::with_font("Inter Tight", super::FONT.to_vec());
         let mut launcher = Self {
             window,
             graphics,
             ui,
-            menu: Menu::new(root),
+            menu: Menu::new(root, player.is_some()),
+            player,
+            child: None,
+            wait_release: false,
             frame: None,
             cursor: None,
             pressed: None,
@@ -90,8 +101,38 @@ impl Launcher {
             };
             message = action;
         }
-        self.menu.apply(message);
+        if let Some(game) = self.menu.apply(message)
+            && let Some(player) = &self.player
+        {
+            match player.launch(&game) {
+                Ok(child) => {
+                    self.child = Some(child);
+                    self.held = None;
+                    self.wait_release = true;
+                    self.window.set_visible(false);
+                }
+                Err(error) => self.menu.failed(error),
+            }
+        }
         self.refresh();
+    }
+
+    fn playing(&mut self) -> bool {
+        let Some(child) = &mut self.child else {
+            return false;
+        };
+        match child.try_wait() {
+            Ok(None) => return true,
+            Ok(Some(status)) if status.success() => (),
+            Ok(Some(status)) => self.menu.failed(format!(
+                "Player exited ({status}). See terminal for details."
+            )),
+            Err(error) => self.menu.failed(format!("Cannot check player: {error}")),
+        }
+        self.child = None;
+        self.window.set_visible(true);
+        self.refresh();
+        false
     }
 
     fn navigate(&mut self, direction: Navigation) {
@@ -148,6 +189,10 @@ impl Launcher {
     fn poll(&mut self, now: Instant) {
         let Some(pads) = &mut self.pads else { return };
         let pad = pads.sample()[0];
+        if self.wait_release {
+            self.wait_release = pad.buttons.iter().any(|&pressed| pressed);
+            return;
+        }
         let Some(button) = [
             Button::Up,
             Button::Down,
@@ -186,7 +231,7 @@ impl Launcher {
 impl ApplicationHandler for App {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.launcher.is_none() {
-            match Launcher::new(events) {
+            match Launcher::new(events, self.root.take(), self.player.take()) {
                 Ok(launcher) => self.launcher = Some(launcher),
                 Err(error) => {
                     self.error = Some(error);
@@ -211,6 +256,8 @@ impl ApplicationHandler for App {
                     events.exit();
                 }
             }
+            // On Wayland the launcher can remain visible underneath the player.
+            _ if app.child.is_some() => (),
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
@@ -251,6 +298,12 @@ impl ApplicationHandler for App {
         let Some(app) = &mut self.launcher else {
             return;
         };
+        if app.playing() {
+            events.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + Duration::from_millis(50),
+            ));
+            return;
+        }
         if app.menu.update() {
             app.refresh();
         }

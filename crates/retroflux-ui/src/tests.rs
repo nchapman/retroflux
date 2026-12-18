@@ -3,7 +3,7 @@ use super::*;
 fn ui() -> Ui {
     // Don't depend on the workstation's fonts or locale.
     let mut db = cosmic_text::fontdb::Database::new();
-    db.load_font_data(include_bytes!("../examples/launcher/fonts/InterTight.ttf").to_vec());
+    db.load_font_data(include_bytes!("../fonts/InterTight.ttf").to_vec());
     db.set_sans_serif_family("Inter Tight");
     Ui {
         fonts: cosmic_text::FontSystem::new_with_locale_and_db("en".into(), db),

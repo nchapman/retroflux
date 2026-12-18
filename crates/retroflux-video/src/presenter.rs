@@ -60,8 +60,50 @@ impl Presenter {
         geometry: Geometry,
         pre_present: impl FnOnce(),
     ) -> Result<bool> {
-        if size.0 == 0 || size.1 == 0 {
+        let Some(output) = self.acquire(size)? else {
             return Ok(false);
+        };
+        if let Some(upload) = video.take_upload()? {
+            self.renderer.upload(upload)?;
+        }
+        let view = output.texture.create_view(&Default::default());
+        self.renderer.render(&view, size, geometry, self.scale)?;
+        pre_present();
+        self.renderer.queue.present(output);
+        Ok(self.renderer.image.is_some())
+    }
+
+    /// Present application graphics instead of a video frame on the same
+    /// surface. The callback submits its own commands before presentation.
+    pub fn draw_custom(
+        &mut self,
+        size: (u32, u32),
+        render: impl FnOnce(
+            &wgpu::Device,
+            &wgpu::Queue,
+            wgpu::TextureFormat,
+            &wgpu::TextureView,
+        ) -> Result<()>,
+        pre_present: impl FnOnce(),
+    ) -> Result<bool> {
+        let Some(output) = self.acquire(size)? else {
+            return Ok(false);
+        };
+        let view = output.texture.create_view(&Default::default());
+        render(
+            &self.renderer.device,
+            &self.renderer.queue,
+            self.config.format,
+            &view,
+        )?;
+        pre_present();
+        self.renderer.queue.present(output);
+        Ok(true)
+    }
+
+    fn acquire(&mut self, size: (u32, u32)) -> Result<Option<wgpu::SurfaceTexture>> {
+        if size.0 == 0 || size.1 == 0 {
+            return Ok(None);
         }
         if (self.config.width, self.config.height) != size {
             self.renderer.check_size(size)?;
@@ -76,20 +118,13 @@ impl Presenter {
             }
             CurrentSurfaceTexture::Outdated => {
                 self.config.width = 0;
-                return Ok(false);
+                return Ok(None);
             }
-            CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(false),
+            CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(None),
             CurrentSurfaceTexture::Lost => return Err("lost GPU window surface".into()),
             CurrentSurfaceTexture::Validation => return Err("invalid GPU window surface".into()),
         };
-        if let Some(upload) = video.take_upload()? {
-            self.renderer.upload(upload)?;
-        }
-        let view = output.texture.create_view(&Default::default());
-        self.renderer.render(&view, size, geometry, self.scale)?;
-        pre_present();
-        self.renderer.queue.present(output);
-        Ok(self.renderer.image.is_some())
+        Ok(Some(output))
     }
 }
 

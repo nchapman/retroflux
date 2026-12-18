@@ -268,6 +268,46 @@ fn manual_steps_publish_and_record_exactly_one_input_each_then_resume_on_a_fresh
 }
 
 #[test]
+fn menu_commands_run_in_order_and_quit_without_advancing_the_paused_game() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = crate::cli().get_matches_from([
+        "retroflux",
+        "run",
+        "--core",
+        "unused",
+        "--mute",
+        "--no-gamepads",
+        "--game-menu",
+        "--save-dir",
+        dir.path().to_str().unwrap(),
+    ]);
+    let args = args.subcommand_matches("run").unwrap();
+    let (mut playback, _, _) = Playback::new(args);
+    let mut core = NativeSession::<Pulse>::load(Content::None).unwrap();
+    assert!(playback.av.configure(core.av_info()));
+    let (messages, mut status) = TripleBuffer::default().split();
+    playback.status = Some(messages);
+    let (control, pacing) = command_loop();
+    control.set_paused(true);
+    for command in [Command::Save, Command::Load, Command::Reset, Command::Quit] {
+        control.command(command);
+    }
+    control.set_paused(false);
+    let mut notices = vec![];
+    playback
+        .play(&mut core, args, Some(1), pacing, || {
+            if status.update() {
+                let notice = status.output_buffer_mut();
+                assert_eq!(notice.indicator, Some("Paused"));
+                notices.push(notice.message.clone());
+            }
+        })
+        .unwrap();
+    assert_eq!(notices, ["", "Saved state 0", "Loaded state 0", "Reset"]);
+    assert_eq!(playback.report.steps, 0);
+}
+
+#[test]
 fn disabled_audio_and_paused_speed_toggle_leave_no_indicator_on_resume() {
     let args = crate::cli().get_matches_from([
         "retroflux",

@@ -54,6 +54,7 @@ retroflux-video = { path = "crates/retroflux-video", default-features = false }
 retroflux-audio = { path = "crates/retroflux-audio" }
 retroflux-input = { path = "crates/retroflux-input" }
 retroflux-library = { path = "crates/retroflux-library" }
+retroflux-ui = { path = "crates/retroflux-ui" }
 retroflux-window = { path = "crates/retroflux-window" }
 
 [workspace.lints.rust]

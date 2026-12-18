@@ -3,7 +3,7 @@
 //! Compose ordinary functions into an [`Element`], then call [`Ui::layout`] when
 //! content, selection or the viewport changes. The returned [`Frame`] owns its
 //! actions and paint data, not the application state borrowed to build it.
-//! See `examples/launcher` for a complete host.
+//! See `apps/retroflux/src/launcher` for a complete host.
 
 mod element;
 mod frame;

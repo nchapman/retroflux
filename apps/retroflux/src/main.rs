@@ -1,4 +1,5 @@
 mod controls;
+mod launcher;
 mod options;
 mod persistence;
 mod profiles;
@@ -28,6 +29,7 @@ fn cli() -> Command {
     Command::new("retroflux")
         .version(env!("CARGO_PKG_VERSION"))
         .about("An independent libretro frontend")
+        .subcommand(launcher::command())
         .subcommand(
             Command::new("info")
                 .about("Inspect a trusted core without initializing it or loading content")
@@ -37,6 +39,8 @@ fn cli() -> Command {
             Command::new("run")
                 .about("Run a trusted core in a window (P pauses, K steps, F toggles fullscreen, Esc exits) or headlessly")
                 .arg(core)
+                .arg(Arg::new("game-menu").long("game-menu").action(ArgAction::SetTrue)
+                    .conflicts_with("headless").help("Enable the pause menu (F1 or both stick clicks)"))
                 .group(
                     ArgGroup::new("inspection")
                         .args(["list-options", "list-controllers"])
@@ -129,6 +133,15 @@ fn main() -> ExitCode {
             }
         };
     };
+    if command == "ui" {
+        return match launcher::run(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("error: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if command == "audio-devices" {
         return match retroflux_audio::output_devices() {
             Ok(devices) => {
@@ -158,8 +171,8 @@ fn main() -> ExitCode {
 
 fn open(path: &Path) -> Result<LibretroCore, CoreError> {
     #[allow(unsafe_code)]
-    // SAFETY: --core is an explicit request to execute a trusted, ABI-conforming
-    // native plugin. We never infer this path from content or discover plugins.
+    // SAFETY: --core names a trusted, ABI-conforming native plugin. The launcher
+    // supplies it only from the explicitly authorized --emulators directory.
     unsafe {
         LibretroCore::open(path)
     }

@@ -12,7 +12,7 @@ fn large_type_can_span_multiple_glyph_pages_in_one_overlay() {
     let mut renderer = Renderer::new(&device, format);
     let mut ui = Ui::with_font(
         "Inter Tight",
-        include_bytes!("../examples/launcher/fonts/InterTight.ttf").to_vec(),
+        include_bytes!("../fonts/InterTight.ttf").to_vec(),
     );
     let viewport = Viewport::new(3840, 2160, 480.0, 1.25).unwrap();
     let lines = [

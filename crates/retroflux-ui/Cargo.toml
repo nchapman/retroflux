@@ -17,14 +17,6 @@ wgpu = { workspace = true, optional = true }
 
 [dev-dependencies]
 pollster.workspace = true
-retroflux-input.workspace = true
-retroflux-library.workspace = true
-winit.workspace = true
-
-[[example]]
-name = "launcher"
-required-features = ["gpu"]
-test = true
 
 [lints]
 workspace = true

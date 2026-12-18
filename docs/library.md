@@ -4,13 +4,49 @@
 mise run ui -- "/path/to/Roms"
 ```
 
-Point the [launcher example](ui.md) at a directory of systems, a single
+Point the [launcher](ui.md) at a directory of systems, a single
 folder of games or a mounted share. With no argument it still runs the
 self-contained demo. Open a folder to browse it, or a file to see its original
 filename and emulator hint. **Browsing doesn't launch a game, inspect its
 contents or load a core.** Back returns to the same selection and scroll
-position. The example keeps parent listings in memory; reopen a child to
+position. The launcher keeps parent listings in memory; reopen a child to
 rescan it. An empty folder offers Refresh, and a failed read offers Retry.
+
+## Launch games
+
+```sh
+mise run ui -- "/path/to/Roms" --emulators "/path/to/Emulators"
+```
+
+**Only specify a local directory of trusted native libraries that you control.**
+Keep it separate from ROMs and shared or writable-by-others folders. The
+launcher starts a fresh `retroflux run` process for each selection. This isolates
+player failures, **not** malicious code. Treat content as trusted too.
+
+The folder suffix is the entire mapping. On Linux, `Game Boy (gb)/` uses
+`Emulators/gb_libretro.so`. On macOS use `.dylib`; on Windows use `.dll`.
+There's no extension-based fallback, settings file, download or plugin scan.
+Only a direct regular file is accepted, not a symlink. Missing identifiers
+or libraries produce an error; Back restores your selection. Install the file
+and select the game again without restarting.
+
+Press **F1** or **L3 + R3** in the player for the [game menu](cli.md#windowed-shortcuts),
+or **Esc** to quit directly. The launcher ignores input while the player runs
+and returns to the same row and scroll position. On Wayland the launcher
+window can remain visible behind the player. The player uses its normal local
+`.retroflux/saves` and `.retroflux/system` directories relative to the working
+directory, not the ROM tree.
+
+Try it on Linux with the repository's Pulse test core and a one-byte file:
+
+```sh
+mise exec -- cargo build --locked --release -p retroflux-pulse-libretro
+demo=$(mktemp -d)
+mkdir -p "$demo/Emulators" "$demo/Roms/Test (pulse)"
+cp target/release/libretroflux_pulse_libretro.so "$demo/Emulators/pulse_libretro.so"
+printf '\002' > "$demo/Roms/Test (pulse)/Green Bar.pulse"
+mise run ui -- "$demo/Roms" --emulators "$demo/Emulators"
+```
 
 ## Folder conventions
 
@@ -32,7 +68,7 @@ Roms/
   the source hint and keep their names, including parentheses.
 - Identical folder labels merge, so `Pocket` contains both `Homebrew` and
   `Sea Glass`. Files keep their physical paths and source hints. Treat hints
-  as untrusted identifiers, never as instructions to load native code.
+  as untrusted identifiers, never as paths to native code.
 - Folders precede files. Both sort by name ignoring case, with numbers in
   numeric order. Files lose their extension and trailing parenthesized or
   bracketed tags. For matching titles, differing tags remain: `Moon Garden`
@@ -41,7 +77,7 @@ Roms/
 - Discovery skips dot names, `__MACOSX`, `.disabled` suffixes, symlink entries
   and special files. It doesn't look inside directories to predict whether
   they'll be empty. Choose a trusted root; directory filtering isn't a sandbox.
-- The caller chooses file extensions. The [example allowlist](../crates/retroflux-ui/examples/launcher/menu/browser.rs)
+- The caller chooses file extensions. The [launcher allowlist](../apps/retroflux/src/launcher/menu/browser.rs)
   includes ZIP for per-game archives. An entire system in a ZIP will also
   appear as one file, not a browsable directory. Disc images and playlists
   appear separately. A listing is not a compatibility check.
@@ -66,7 +102,7 @@ if let Some(Entry::Folder(folder)) = entries.first() {
 To map directories explicitly, construct a `Folder` with a display name and
 one or more `Source { path, emulator }` values and call `Folder::read`.
 Extensions are case-insensitive and omit the dot; pass `&[]` for folders only.
-Reads are blocking and return an I/O error if any source fails. The example
+Reads are blocking and return an I/O error if any source fails. The launcher
 runs one read at a time off the window thread. Back returns immediately and
 discards late results. If a mount stalls, the next folder waits for that read
 to finish; navigating elsewhere doesn't create more blocked workers. The host

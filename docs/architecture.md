@@ -45,10 +45,12 @@ The runtime can drive either session without knowing the adapter or devices.
 
 ## Applications and workers
 
-- **`retroflux`** owns `info`, `audio-devices` and `run`, including headless
+- **`retroflux`** owns `ui`, `info`, `audio-devices` and `run`, including headless
   and windowed playback, profiles, persistence and input recording/replay.
-  It loads the requested core in its own process. The [windowed worker](#windowed-playback)
-  is a thread, not a child process. Native Pulse and the SDK are test
+  The [launcher](library.md#launch-games) keeps its navigation state and
+  starts a separate `retroflux run` process per game. Only that child loads
+  the library. Inside the player, the [windowed worker](#windowed-playback)
+  is a thread. Native Pulse and the SDK are test
   dependencies, not built-in playback choices.
 - **`retroflux-lab`** owns [diff](diff.md), [suite](suites.md),
   [playtest](playtest.md), `trace`, `diff-trace`, `inspect-trace`, `investigate`,
@@ -178,7 +180,8 @@ hardware, third-party and provenance work:
 ## Core inspection
 
 The CLI treats an explicit `--core` path as permission to execute a trusted
-native library. This is not a sandbox. The [loader](../crates/retroflux-libretro/src/loader.rs)
+native library. For `ui`, `--emulators DIR` explicitly trusts native cores in
+that directory, not paths from the ROM tree. This is not a sandbox. The [loader](../crates/retroflux-libretro/src/loader.rs)
 requests eager, local binding on Unix (`RTLD_NOW | RTLD_LOCAL`) so missing
 imports can fail at load rather than during playback. It resolves all 25 exports,
 checks the API version and copies static system info without installing callbacks

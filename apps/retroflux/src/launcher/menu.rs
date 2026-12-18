@@ -19,12 +19,12 @@ const SYSTEMS: [&str; 10] = [
     "WonderSwan",
 ];
 const INK: Color = Color::rgb(30, 33, 31);
-const PAPER: Color = Color::rgb(247, 249, 246);
+pub(crate) const PAPER: Color = Color::rgb(247, 249, 246);
 const MUTED: Color = Color::rgb(156, 161, 157);
 
 type View<'a> = Element<'a, Message>;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Message {
     Browse(usize),
     Retry,
@@ -39,6 +39,8 @@ pub enum Message {
 #[derive(Default)]
 pub struct Menu {
     browser: Option<Browser>,
+    play: bool,
+    error: Option<String>,
     systems: ListState,
     games: ListState,
     system: Option<usize>,
@@ -48,9 +50,10 @@ pub struct Menu {
 }
 
 impl Menu {
-    pub fn new(root: Option<PathBuf>) -> Self {
+    pub fn new(root: Option<PathBuf>, play: bool) -> Self {
         Self {
             browser: root.map(Browser::new),
+            play,
             ..Self::default()
         }
     }
@@ -68,6 +71,9 @@ impl Menu {
     }
 
     pub fn navigate(&mut self, movement: Navigation) -> bool {
+        if self.error.is_some() {
+            return false;
+        }
         let state = match (&mut self.sizes, &mut self.browser, self.system) {
             (Some(sizes), _, _) => sizes,
             (_, Some(browser), _) => return browser.navigate(movement),
@@ -77,9 +83,20 @@ impl Menu {
         state.navigate(movement)
     }
 
-    pub fn apply(&mut self, message: Message) {
+    pub fn failed(&mut self, message: String) {
+        eprintln!("Launch failed: {message}");
+        self.error = Some(message);
+    }
+
+    pub fn apply(&mut self, message: Message) -> Option<retroflux_library::Game> {
+        if self.error.is_some() {
+            if message == Message::Back {
+                self.error = None;
+            }
+            return None;
+        }
         match message {
-            Message::Browse(index) => self.browser.as_mut().unwrap().open(index),
+            Message::Browse(index) => return self.browser.as_mut()?.open(index, self.play),
             Message::Retry => self.browser.as_mut().unwrap().reload(),
             Message::Open(system) => {
                 self.systems.select(system);
@@ -101,7 +118,7 @@ impl Menu {
             }
             Message::Back => {
                 if self.sizes.take().is_some() {
-                    return;
+                    return None;
                 }
                 if let Some(browser) = &mut self.browser {
                     browser.back();
@@ -111,9 +128,26 @@ impl Menu {
             }
             Message::Confirm => unreachable!("the host resolves confirm to a row action"),
         }
+        None
     }
 
     pub fn view(&mut self) -> View<'_> {
+        if let Some(message) = &self.error {
+            return column([
+                title("Could not play game"),
+                text(message.as_str(), 22.0).padding_x(16.0),
+                spacer(),
+                row([
+                    spacer(),
+                    hint("B", "Back").on_click(Message::Back).focused(true),
+                ])
+                .height(48.0),
+            ])
+            .padding(12.0)
+            .color(PAPER)
+            .bold()
+            .background(Color::BLACK);
+        }
         let percent = self.percent();
         let show_sizes = self.sizes.is_none();
         let show_back = self.system.is_some()
@@ -136,9 +170,10 @@ impl Menu {
             }));
             action = Some("Apply");
         } else if let Some(browser) = &mut self.browser {
+            let play = self.play && browser.game_selected();
             let (view, label) = browser.view();
             body.push(view);
-            action = label;
+            action = if play { Some("Play") } else { label };
         } else if let Some(system) = self.system {
             let favorites = &self.favorites;
             body.push(title(SYSTEMS[system]));
@@ -192,18 +227,18 @@ impl Menu {
     }
 }
 
-fn title(name: &str) -> View<'_> {
+pub(crate) fn title<M>(name: &str) -> Element<'_, M> {
     row([text(name, 22.0)])
         .height(48.0)
         .padding_x(16.0)
         .color(MUTED)
 }
 
-fn item<'a>(
+pub(crate) fn item<'a, M>(
     name: impl Into<std::borrow::Cow<'a, str>>,
     selected: bool,
     status: &'static str,
-) -> View<'a> {
+) -> Element<'a, M> {
     let mut pill = row([text(name, 28.0)]).padding_x(16.0).padding_y(3.0);
     if selected {
         pill = pill.background(PAPER).color(Color::BLACK).pill();
@@ -211,7 +246,7 @@ fn item<'a>(
     row([pill, spacer(), text(status, 18.0).color(MUTED)]).gap(6.0)
 }
 
-fn hint<'a>(key: &'static str, label: &str) -> View<'a> {
+pub(crate) fn hint<'a, M>(key: &'static str, label: &str) -> Element<'a, M> {
     let badge = text(key, 16.0)
         .color(INK)
         .background(PAPER)

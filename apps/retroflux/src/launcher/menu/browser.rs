@@ -14,7 +14,7 @@ mod tests;
 // This is browsing policy, not a claim that a particular core supports a file.
 const EXTENSIONS: &[&str] = &[
     "gb", "gbc", "gba", "nes", "fds", "sfc", "smc", "n64", "v64", "z64", "md", "gen", "sms", "gg",
-    "pce", "ws", "wsc", "ngp", "ngc", "neo", "cue", "chd", "iso", "pbp", "m3u", "zip",
+    "pce", "ws", "wsc", "ngp", "ngc", "neo", "cue", "chd", "iso", "pbp", "m3u", "zip", "pulse",
 ];
 
 #[derive(Clone)]
@@ -110,18 +110,20 @@ impl Browser {
         self.details.is_none() && self.page.cursor.navigate(movement)
     }
 
-    pub fn open(&mut self, index: usize) {
+    pub fn open(&mut self, index: usize, play: bool) -> Option<Game> {
         let Listing::Ready(entries) = &self.page.listing else {
-            return;
+            return None;
         };
         self.page.cursor.select(index);
         match &entries[index] {
+            Entry::Game(game) if play => return Some(game.clone()),
             Entry::Game(game) => self.details = Some(game.clone()),
             Entry::Folder(folder) => {
                 let next = Page::new(Location::Folder(folder.clone()));
                 self.parents.push(std::mem::replace(&mut self.page, next));
             }
         }
+        None
     }
 
     pub fn reload(&mut self) {
@@ -138,6 +140,11 @@ impl Browser {
         {
             self.page = page;
         }
+    }
+
+    pub fn game_selected(&self) -> bool {
+        matches!(&self.page.listing, Listing::Ready(entries)
+            if matches!(entries.get(self.page.cursor.selected().unwrap_or(0)), Some(Entry::Game(_))))
     }
 
     pub fn view(&mut self) -> (View<'_>, Option<&'static str>) {

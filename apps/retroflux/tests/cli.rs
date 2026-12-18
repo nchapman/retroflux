@@ -38,8 +38,8 @@ fn unknown_options_are_errors() {
 }
 
 #[test]
-fn frontend_only_handles_playback_and_inspection() {
-    for command in ["run", "info", "audio-devices"] {
+fn frontend_only_handles_browsing_playback_and_inspection() {
+    for command in ["ui", "run", "info", "audio-devices"] {
         let output = run(&[command, "--help"]);
         assert!(output.status.success(), "{command}: {output:?}");
     }
@@ -56,6 +56,17 @@ fn frontend_only_handles_playback_and_inspection() {
         let output = run(&[command, "--help"]);
         assert_eq!(output.status.code(), Some(2), "{command}: {output:?}");
     }
+}
+
+#[test]
+fn launching_requires_a_rom_root_and_an_explicit_existing_emulator_directory() {
+    let output = run(&["ui", "--emulators", "."]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ROMS"));
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let output = run(&["ui", ".", "--emulators", file.path().to_str().unwrap()]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not an emulator directory"));
 }
 
 #[test]

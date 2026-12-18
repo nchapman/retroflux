@@ -1,16 +1,16 @@
 # Controller-first UI
 
-Run `mise run ui` to try the [standalone launcher](../crates/retroflux-ui/examples/launcher/main.rs).
-It's a UI example, not the player: it generates 10,000 entries per system,
-keeps favorites in memory and never opens a ROM or loads a core. Pass a
-folder to [browse real files](library.md) instead: `mise run ui -- /path/to/Roms`.
+Run `mise run ui` to try the [frontend](../apps/retroflux/src/launcher.rs).
+Without arguments it generates 10,000 entries per system, keeps favorites in
+memory and never opens a ROM or loads a core. Pass a folder to browse real
+files, or add `--emulators DIR` to [launch games](library.md#launch-games).
 
 | Action | Keyboard | Controller |
 | --- | --- | --- |
 | Move | Up / Down | D-pad up / down |
 | Page | Page Up / Page Down | L / R |
 | First / last | Home / End | — |
-| Open, toggle favorite or apply | Enter or Space | A (east) |
+| Open, play, toggle favorite or apply | Enter or Space | A (east) |
 | Back | Escape or Backspace | B (south) |
 | UI size | S | Start |
 
@@ -55,7 +55,7 @@ fn browser<'a>(cursor: &'a mut ListState, names: &'a [String]) -> Element<'a, Ac
   the last layout's item count and visible range. Rebuild on changes before
   handling confirm. Layout clamps the cursor when the collection shrinks and
   calls the row builder only for the current page. See the [three list
-  examples](../crates/retroflux-ui/examples/launcher/menu.rs).
+  examples](../apps/retroflux/src/launcher/menu.rs).
 
 ## Extending the toolkit
 
@@ -78,16 +78,16 @@ API without learning anything about games, cores or Retroflux's menus?
 
 `Viewport::new(width_px, height_px, design_height, zoom)` derives a logical
 viewport from the physical **window**, independent of the game's aspect ratio.
-The example uses a design height of 480. At 640×480, 100% zoom gives 640×480
+The launcher uses a design height of 480. At 640×480, 100% zoom gives 640×480
 logical units; 125% gives 512×384. At 1280×960 and 100%, the same 640×480
 layout draws with twice the pixel density. Don't apply the OS scale a second
 time. `None` means the surface or scale isn't usable.
 
 Keep one `Ui` for font discovery and shaping. `Ui::layout` fills the viewport
 with the root, computes flex layout in logical units and snaps shared edges
-at the end. Labels are single lines with end ellipses. The example bundles
+at the end. Labels are single lines with end ellipses. The launcher bundles
 [Inter Tight](https://github.com/google/fonts/tree/0b58fb370093f9a9f4ff785d94405710b79de67c/ofl/intertight)
-under the [SIL Open Font License](../crates/retroflux-ui/examples/launcher/fonts/OFL.txt).
+under the [SIL Open Font License](../crates/retroflux-ui/fonts/OFL.txt).
 Fallback coverage depends on installed system fonts.
 
 The default `gpu` feature adds a [wgpu renderer](../crates/retroflux-ui/src/render.rs).
@@ -95,7 +95,7 @@ Prepare the frame with the same `Ui` that laid it out, then draw into a
 matching single-sample render pass. The renderer sets the viewport and
 scissor; draw it last. The host controls clearing, submission and presentation.
 Reuse a prepared UI across draws; submit the previous draw before preparing
-another. See the [example host](../crates/retroflux-ui/examples/launcher/graphics.rs).
+another. See the [launcher host](../apps/retroflux/src/launcher/graphics.rs).
 Disable default features for layout and input tests without wgpu.
 
 Run `mise exec -- cargo test --locked -p retroflux-ui` for device-free tests.

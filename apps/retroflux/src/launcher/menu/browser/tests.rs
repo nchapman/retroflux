@@ -27,10 +27,7 @@ fn back_restores_selection_and_scroll_from_the_cached_listing() {
         pending: None,
         details: None,
     };
-    let mut ui = Ui::with_font(
-        "Inter Tight",
-        include_bytes!("../../fonts/InterTight.ttf").to_vec(),
-    );
+    let mut ui = Ui::with_font("Inter Tight", crate::launcher::FONT.to_vec());
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     ui.layout(viewport, browser.view().0);
     browser.navigate(Navigation::Last);
@@ -41,7 +38,13 @@ fn back_restores_selection_and_scroll_from_the_cached_listing() {
         panic!()
     };
     assert_eq!(index, 98);
-    browser.open(index);
+    let selected = browser.open(index, true).unwrap();
+    assert_eq!(selected.name, "Example 98");
+    assert_eq!(
+        ui.layout(viewport, browser.view().0).confirm(),
+        frame.confirm()
+    );
+    browser.open(index, false);
     assert!(browser.can_go_back());
     assert!(!browser.navigate(Navigation::First));
     browser.back();
@@ -82,7 +85,7 @@ fn a_new_folder_waits_for_an_abandoned_read_without_blocking_navigation() {
         details: None,
     };
     browser.back();
-    browser.open(0);
+    browser.open(0, false);
     assert!(!browser.update());
     assert!(matches!(browser.page.listing, Listing::Queued));
     // Still tracking the original operation: no second worker may start yet.

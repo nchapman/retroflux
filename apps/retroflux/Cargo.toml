@@ -6,6 +6,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+retroflux-library.workspace = true
+retroflux-ui.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+pollster.workspace = true
 blake3.workspace = true
 tempfile.workspace = true
 clap.workspace = true

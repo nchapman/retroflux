@@ -4,7 +4,7 @@ use retroflux_ui::{Frame, Renderer, Ui};
 use wgpu::CurrentSurfaceTexture;
 use winit::window::Window;
 
-use crate::menu::Message;
+use super::menu::Message;
 
 pub struct Graphics {
     surface: wgpu::Surface<'static>,
@@ -68,27 +68,45 @@ impl Graphics {
             CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(()),
             CurrentSurfaceTexture::Validation => return Err("invalid UI surface".into()),
         };
-        self.renderer
-            .prepare(&self.device, &self.queue, ui, frame)?;
         let view = output.texture.create_view(&Default::default());
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        self.renderer.draw(&mut pass);
-        drop(pass);
-        self.queue.submit([encoder.finish()]);
+        render(
+            &mut self.renderer,
+            &self.device,
+            &self.queue,
+            &view,
+            ui,
+            frame,
+        )?;
         window.pre_present_notify();
         self.queue.present(output);
         Ok(())
     }
+}
+
+pub(crate) fn render<M>(
+    renderer: &mut Renderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    view: &wgpu::TextureView,
+    ui: &mut Ui,
+    frame: &Frame<M>,
+) -> Result<(), String> {
+    renderer.prepare(device, queue, ui, frame)?;
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    renderer.draw(&mut pass);
+    drop(pass);
+    queue.submit([encoder.finish()]);
+    Ok(())
 }

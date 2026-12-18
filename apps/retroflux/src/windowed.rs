@@ -22,6 +22,7 @@ use super::recording::RecordingMode;
 use super::sound::Sound;
 use super::{AppResult, AudioCount, describe, finish, options, summary};
 
+mod menu;
 mod transport;
 use transport::{Command, Interactive, Transport};
 
@@ -37,6 +38,7 @@ struct Status {
 /// Sent only after successful core initialization. Dropping `begin` cancels
 /// startup if the window or GPU cannot be created.
 struct DisplayPort {
+    menu_keys: Option<mpsc::Receiver<KeyCode>>,
     status: Output<Status>,
     hotkeys: BTreeMap<KeyCode, Hotkey>,
     frames: FrameReceiver,
@@ -154,6 +156,7 @@ impl AvSink for WindowAv {
 }
 
 struct Playback {
+    menu_pad: Option<menu::MenuPad>,
     saves: Option<Persistence>,
     status: Option<Input<Status>>,
     video: FramePublisher,
@@ -178,6 +181,7 @@ impl Playback {
         let (video, frames) = frame_channel();
         let (keys, receiver) = TripleBuffer::default().split();
         let playback = Self {
+            menu_pad: None,
             saves: None,
             status: None,
             video,
@@ -209,6 +213,11 @@ impl Playback {
         let (begin, start) = mpsc::channel();
         let (messages, status) = TripleBuffer::default().split();
         playback.status = Some(messages);
+        let menu_keys = args.get_flag("game-menu").then(|| {
+            let (pad, keys) = menu::channel();
+            playback.menu_pad = Some(pad);
+            keys
+        });
         let result = (|| -> AppResult<()> {
             let (saves, recording, budget) =
                 super::prepare_playback(&mut session, &mut playback.host(), args, budget)?;
@@ -216,6 +225,7 @@ impl Playback {
             if budget != Some(0)
                 && ready
                     .send(DisplayPort {
+                        menu_keys,
                         status,
                         hotkeys: hotkeys(&playback.input),
                         frames,
@@ -280,7 +290,24 @@ impl Playback {
         let mut last_pads: Option<Instant> = None;
         let mut deadline = Instant::now();
         let mut speed = None;
-        while let Some(event) = pacing.wait((!self.av.paused).then_some(deadline)) {
+        loop {
+            let due = if !self.av.paused {
+                Some(deadline)
+            } else if self.menu_pad.is_some() && self.av.pads.is_some() {
+                Some(Instant::now() + Duration::from_millis(16))
+            } else {
+                None
+            };
+            let Some(event) = pacing.wait(due) else { break };
+            // While paused, a timeout polls only menu input, never the core.
+            if event == PlaybackEvent::Due && self.av.paused {
+                if let (Some(menu), Some(pads)) = (&mut self.menu_pad, &mut self.av.pads)
+                    && menu.sample(&mut pads.sample()[0], true)
+                {
+                    notify();
+                }
+                continue;
+            }
             let manual = event == PlaybackEvent::Advance;
             let mut message = String::new();
             let mut flush = false;
@@ -290,10 +317,14 @@ impl Playback {
                     flush = true;
                 }
                 PlaybackEvent::Resume => {
+                    if let Some(menu) = &mut self.menu_pad {
+                        menu.resume();
+                    }
                     self.av.paused = false;
                     self.av.clock.restart();
                     deadline = Instant::now();
                 }
+                PlaybackEvent::Command(Command::Quit) => break,
                 PlaybackEvent::Command(action) => {
                     flush = matches!(action, Command::Load | Command::Reset | Command::Mute);
                     let result = transport.execute(
@@ -362,7 +393,13 @@ impl Playback {
                         now.saturating_duration_since(t) >= Duration::from_millis(4)
                     }))
             {
-                self.input.set_pads(pads.sample());
+                let mut sampled = pads.sample();
+                if let Some(menu) = &mut self.menu_pad
+                    && menu.sample(&mut sampled[0], false)
+                {
+                    notify();
+                }
+                self.input.set_pads(sampled);
                 last_pads = Some(now);
             }
             // A manual step still produces and counts all core samples, but
@@ -468,6 +505,8 @@ fn show(
 ) -> AppResult<()> {
     retroflux_window::run(fullscreen, move |window, wake| {
         let mut display = Display {
+            menu: None,
+            menu_keys: port.menu_keys,
             presenter: Presenter::new(window.clone(), scale)?,
             window: window.clone(),
             control,
@@ -538,6 +577,8 @@ impl Overlay {
 }
 
 struct Display<'a> {
+    menu: Option<menu::Menu>,
+    menu_keys: Option<mpsc::Receiver<KeyCode>>,
     window: Arc<Window>,
     control: &'a StopPlayback<Command>,
     status: Output<Status>,
@@ -555,6 +596,12 @@ struct Display<'a> {
 
 impl Application for Display<'_> {
     fn key(&mut self, code: KeyCode, pressed: bool) {
+        if self.menu.is_some() || (self.menu_keys.is_some() && code == KeyCode::F1) {
+            if pressed {
+                self.menu_key(code);
+            }
+            return;
+        }
         let Some(hotkey) = self.hotkeys.get(&code) else {
             self.keyboard.key(code, pressed);
             self.keys.write(self.keyboard.clone());
@@ -616,12 +663,20 @@ impl Application for Display<'_> {
     }
 
     fn draw(&mut self, window: &Window) -> AppResult<()> {
+        while let Some(key) = self.menu_keys.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            if window.has_focus() {
+                self.menu_key(key);
+            }
+        }
         let now = Instant::now();
         if self.status.update() {
             let status = std::mem::take(self.status.output_buffer_mut());
             self.overlay.apply_status(status, now);
         }
         let label = self.overlay.label(now);
+        if let Some(menu) = &mut self.menu {
+            return menu.draw(&mut self.presenter, window, label);
+        }
         if self.label.as_deref() != label {
             self.presenter.set_notification(label);
             self.label = label.map(str::to_owned);

@@ -7,6 +7,7 @@ use retroflux_runtime::StateSlots;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
+    Quit,
     Reset,
     Save,
     Load,
@@ -91,6 +92,7 @@ impl Transport {
             return Ok("Unavailable during recording or replay".into());
         }
         match action {
+            Command::Quit => unreachable!("quit stops the playback loop before dispatch"),
             Command::Reset => {
                 session.soft_reset(&mut playback.host())?;
                 Ok("Reset".into())
