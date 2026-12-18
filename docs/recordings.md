@@ -97,8 +97,11 @@ Keep trials in an ignored workspace. For a port's permanent collection:
    Only publish inputs you have permission to share. A name or password typed
    with a virtual keyboard can be reconstructed from the controls. The content
    hash can also identify a particular game revision.
-2. Place the approved file under `recordings/<game>/<route>.rfr` in the port
-   repository. Keep a portable suite plan with a relative `recording` path,
+2. Follow the [port's suite layout](port-verification.md#organize-suites-by-purpose).
+   For a private corpus, keep approved files in ignored storage such as
+   `.retroflux/gameplay/<lock>/recordings/` and commit the plan and checksums.
+   For shareable inputs, the port can track `recordings/<game>/<route>.rfr`
+   directly. In either case, use a portable plan with a relative `recording` path,
    goal, tags and review notes. Use a separate directory per platform when
    sharing a collection. Don't embed an emulator choice in the recording.
 3. Keep games, firmware, binaries, saves, private paths, screenshots, traces,

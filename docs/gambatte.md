@@ -67,7 +67,7 @@ launching Lab; Lab's `--env-file` doesn't configure the wrapper. If unavailable,
 report that blocker; don't switch players.
 
 ```sh
-# Use a fresh cgb- name for each trial. Never target v1 or cgb-v1.
+# Use a fresh cgb- name for each trial. Never target a reviewed lock.
 (
   set -e
   export GB_SUITE=cgb-trial-01 GB_PLAYER=model
@@ -84,9 +84,8 @@ DMG generation use a fresh name like `trial-01` and `GB_PLAYER=novelty`.
 [Watch the recordings](suites.md#review-then-freeze), edit only the trial
 plan and mark observed events. With the same trial name exported again,
 run `mise run suite:freeze`, then `mise run suite:full`. Don't replace approved
-inputs. At GB revision `780b833`, DMG matched 6/6 while Color differed on
-5/5 with none blocked. See the sibling gameplay log for current results;
-matching one mode doesn't establish parity in another.
+inputs. See the port's `suites/gameplay/results.md` for the compatibility
+baseline and `history.md` for earlier acceptance differences.
 
 ## Compare a run
 
@@ -96,12 +95,27 @@ checks **external binaries**, not the port.
 The [generated MBC3 probe](compatibility.md#phase-8-gambatte-cartridge-probe)
 provides a repeatable starting point for input, battery and clock checks.
 
-The port owns the gameplay plans, player presets and private corpus. In
-`retroflux-gb`, see `suites/gameplay/README.md` and use `mise run suite:fast`
-for iteration or `mise run suite:full` for the [full comparison](suites.md#run-on-a-port).
-Neither needs a player or decision server. Leave `GB_SUITE` unset for reviewed
-DMG or use `GB_SUITE=cgb-v1 mise run suite:full` for reviewed Color. Override
-the Lab executable with `RETROFLUX_LAB` if needed. Use `retroflux` for playback.
+The port owns its [suite groups](port-verification.md#organize-suites-by-purpose),
+player presets and private corpus. Follow `suites/gameplay/setup.md` in
+`retroflux-gb` for the pinned builds. `RETROFLUX_LAB` selects the acceptance
+CLI; `RETROFLUX_RECORDING_LAB` selects the recording-capable CLI for
+compatibility and live diagnostics. Neither needs a decision server for replay.
+
+From `retroflux-gb` with `GB_SUITE` unset:
+
+```sh
+mise run suite:fast           # acceptance subset across both models
+mise run suite:acceptance     # all 6 DMG and 5 Color acceptance routes
+mise run suite:compatibility  # 19 DMG and 29 Color additional frozen routes
+mise run suite:rtc            # Gold and Crystal, live with uncontrolled clocks
+mise run suite:all            # all three groups, not lifecycle checks
+```
+
+`suite:full` runs **one lock**, defaulting to DMG acceptance. Select `v1`
+(DMG) or `cgb-v1` (Color) for acceptance, `v2` or `cgb-v2` for compatibility.
+For example, `GB_SUITE=cgb-v2 mise run suite:case -- mario-golf` selects the
+compatibility recording rather than the acceptance route of the same name.
+See `suites/gameplay/README.md` for separate transition and save checks.
 
 1. [Compare the exported port with the pinned libretro build](diff.md#establish-port-parity)
    on the same content and [recorded inputs](recordings.md). Record option values

@@ -9,6 +9,8 @@ A **plan** is editable: what to play, which recordings to keep and what you saw.
 A **lock** is a reviewed snapshot of that plan and its reference observations.
 Run the lock, not the latest plan. [Port acceptance](port-verification.md#definition-of-done)
 requires matching the pinned emulator on the full set of agreed observations.
+For a growing corpus, [separate acceptance, compatibility and live diagnostics](port-verification.md#organize-suites-by-purpose)
+so new coverage doesn't silently change the release gate.
 
 **Asked to make new recordings?** Check the port's suite tasks first
 ([GB and Color example](gambatte.md#record-new-gameplay)). Otherwise

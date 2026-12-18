@@ -85,12 +85,47 @@ workers use empty system and save directories. If boot requires external
 firmware or the input device isn't supported, report that blocker rather than
 quietly testing a different configuration.
 
-Keep one private workspace per port, mode and trial. Put portable presets,
-synthetic fixtures, [approved recordings](recordings.md#version-a-recording)
-and repeatable commands in the port repo. Ignore private content, trial
-recordings, locks, saves, reports and captures. Pin the approved lock's
-digest and arrange access to its exact assets. Regenerating a similar recording
-doesn't recover a missing acceptance input.
+Keep one private workspace per port, mode and trial. Commit portable plans,
+presets, synthetic fixtures, checksums and repeatable commands in the port
+repo. Follow the port's [recording policy](recordings.md#version-a-recording).
+Ignore private content, trial recordings, locks, saves, reports and captures.
+Pin the approved lock's digest and arrange access to its exact assets.
+Regenerating a similar recording doesn't recover a missing acceptance input.
+
+## Organize suites by purpose
+
+The port owns the recordings and decides what blocks a release. Retroflux Lab
+provides the replay and comparison tools. Start with one acceptance plan.
+As coverage grows, follow the [Game Boy example](gambatte.md#compare-a-run):
+name groups by what a result means, not by file format or generation date.
+
+| Under `suites/gameplay/` | What belongs here | How to use it |
+| --- | --- | --- |
+| `acceptance/` | Reviewed routes the port promises to match | Require every case in every agreed mode to pass. A fast subset is for iteration only. |
+| `compatibility/` | Additional frozen routes, including known differences | Compare just as strictly. Track the first difference without changing the acceptance baseline. |
+| `diagnostics/` | Live probes that can't yet be frozen reliably | Pin inputs and settings. Report the observation and the blocker, not a parity verdict. |
+| `presets/` | Starting points for new trials | Generate in a fresh workspace, never over reviewed inputs. |
+
+Keep a plan and checksum file per mode, for example `acceptance/dmg.json`
+and `acceptance/dmg.sha256`. Private directories can keep stable IDs even
+when public names change. Record the Lab revision needed for each group so
+trying a new recording format doesn't silently change the acceptance tools.
+
+A game can appear in both frozen groups. Identify a reproduction by **lock
+and case ID**: two runs of the same title may reach different events. If a
+compatibility case catches a bug, replay that exact case after the fix.
+Promote it to acceptance only through an explicit review of the new baseline.
+Don't replace an older route or drop a channel to get a pass.
+
+Run [lifecycle checks](suites.md#check-lifecycle-transitions) separately.
+Matching output from power-on doesn't test reset, restore or save ownership.
+For an [uncontrolled clock](rtc-verification.md), keep live comparisons
+separate so an unstable observation can't prevent other cases from freezing.
+
+Keep everyday commands in `README.md`, private installation and tool pins in
+`setup.md`, measured results and reproduction steps in `results.md`, and
+resolved investigations in `history.md`. Report reference self-replay and
+port comparisons separately, including failures and blocked cases.
 
 ### Choose routes by the events they reach
 
