@@ -11,12 +11,12 @@ not parity with this emulator.
 - `diagnostics/`: live observations with explicit blockers, not parity claims.
 
 Configure `retroflux.toml` and keep actual inputs and locks in `.retroflux/`.
-With a project-aware Retroflux Lab on `PATH`, run from the project root:
+From the project root:
 
 ```sh
-retroflux-lab suite list
-retroflux-lab --local retroflux.local.toml doctor
-retroflux-lab --local retroflux.local.toml verify
+mise run lab -- suite list
+mise run lab -- --local retroflux.local.toml doctor
+mise run lab -- --local retroflux.local.toml verify
 ```
 
 The first command starts empty. The other two require real pins, private

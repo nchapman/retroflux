@@ -2,7 +2,7 @@
 
 Level 0: a synthetic moving bar and stereo tone, not a system emulator.
 `src/machine.rs` owns deterministic state, `src/lib.rs` adapts it to the
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/7025ff9e1f1c4a9f45f9055a5efcb306a0f81dcd/CORE_SDK.md),
+[Retroflux SDK](https://github.com/nchapman/retroflux/blob/{{retroflux_rev}}/CORE_SDK.md),
 and `libretro/` exports the same implementation. No ROM or reference required.
 
 Install mise and a C compiler/linker (on Linux also install `pkg-config`,
@@ -13,6 +13,11 @@ mise trust
 mise install
 mise run check
 ```
+
+Run `mise run lab -- suite list` to see gameplay suites. The first Lab run
+builds the pinned release with Cargo and caches it across projects. No global
+install or sibling checkout is needed. For a trusted development build, set
+`RETROFLUX_LAB` to its executable path.
 
 The first check resolves dependencies. Commit the resulting `Cargo.lock`.
 `mise run lint:complexity` and `mise run lint:strict` are advisory reviews.

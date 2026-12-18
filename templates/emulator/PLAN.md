@@ -11,10 +11,10 @@ Have someone else reproduce the case offline without saves or a player.
 See [port verification](https://github.com/nchapman/retroflux/blob/main/docs/port-verification.md).
 
 Only enable the commented project tables after preparing the actual files.
-With Retroflux Lab on PATH and private paths configured:
+With trusted private paths configured:
 
 ```sh
-retroflux-lab --local retroflux.local.toml doctor
-retroflux-lab --local retroflux.local.toml suite list
-retroflux-lab --local retroflux.local.toml suite run
+mise run lab -- --local retroflux.local.toml doctor
+mise run lab -- --local retroflux.local.toml suite list
+mise run lab -- --local retroflux.local.toml suite run
 ```

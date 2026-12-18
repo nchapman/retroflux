@@ -54,7 +54,7 @@ fn creates_an_independent_project_without_running_tools() {
     let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
     let guide = read("AGENTS.md");
     assert!(guide.contains("Test System (Gen 2)"));
-    assert!(guide.contains("retroflux-lab --local retroflux.local.toml verify"));
+    assert!(guide.contains("mise run lab -- --local retroflux.local.toml verify"));
     let project = read("retroflux.toml");
     assert!(project.contains("# name = \"Ref-v1.2\""));
     let config: toml::Table = toml::from_str(&project).unwrap();
@@ -75,7 +75,20 @@ fn creates_an_independent_project_without_running_tools() {
     assert!(manifest.contains("[workspace]"));
     assert!(manifest.contains("name = \"test-port2\""));
     assert!(read("libretro/Cargo.toml").contains("name = \"test-port2-libretro\""));
-    assert!(manifest.contains("7025ff9e1f1c4a9f45f9055a5efcb306a0f81dcd"));
+    let cargo: toml::Table = toml::from_str(&manifest).unwrap();
+    let rev = "e80aacb6fea08b72042d3a9702f03b9db8f9b959";
+    for name in [
+        "retroflux-sdk",
+        "retroflux-libretro-export",
+        "retroflux-test-host",
+    ] {
+        assert_eq!(
+            cargo["workspace"]["dependencies"][name]["rev"].as_str(),
+            Some(rev)
+        );
+    }
+    assert!(read("tools/lab.sh").contains(&format!("rev={rev}\n")));
+    assert!(read("README.md").contains(rev));
     assert!(!manifest.contains("license ="));
     assert!(read("libretro/src/lib.rs").contains("export_core!"));
     assert!(read("tests/headless.rs").contains("native_test_port2"));
@@ -84,6 +97,24 @@ fn creates_an_independent_project_without_running_tools() {
     }
     let list = lab(&root, &["suite", "list"]);
     assert!(list.status.success(), "{list:?}");
+}
+
+#[test]
+fn generated_lab_launcher_runs_offline_with_an_explicit_binary() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(lab(temp.path(), &["new", "test-port"]).status.success());
+    let root = temp.path().join("test-port");
+    let output = Command::new("/bin/sh")
+        .current_dir(&root)
+        .env("RETROFLUX_LAB", env!("CARGO_BIN_EXE_retroflux-lab"))
+        .env("PATH", "")
+        .args(["tools/lab.sh", "suite", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let direct = lab(&root, &["suite", "list", "--json"]);
+    assert!(direct.status.success(), "{direct:?}");
+    assert_eq!(output.stdout, direct.stdout);
 }
 
 // Check SDK drift without fetching the public Git pin or depending on mise.

@@ -13,6 +13,9 @@ macro_rules! templates {
     };
 }
 
+// Published revision shared by the SDK dependencies and the Lab launcher.
+const RETROFLUX_REV: &str = "e80aacb6fea08b72042d3a9702f03b9db8f9b959";
+
 const FILES: &[(&str, &str)] = templates![
     ".github/workflows/ci.yml",
     ".gitignore",
@@ -33,6 +36,7 @@ const FILES: &[(&str, &str)] = templates![
     "suites/gameplay/README.md",
     "tests/headless.rs",
     "tools/complexity/clippy.toml",
+    "tools/lab.sh",
 ];
 
 pub(crate) fn command() -> Command {
@@ -96,6 +100,7 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
     let root = Path::new(name);
     create(root, FILES, |template| {
         template
+            .replace("{{retroflux_rev}}", RETROFLUX_REV)
             .replace("{{name}}", name)
             .replace("{{crate}}", &ident)
             .replace("{{system}}", system)

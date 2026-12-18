@@ -6,6 +6,10 @@ rust = { version = "1.99.0", components = ["rustfmt", "clippy"] }
 hide = true
 run = "test -f Cargo.lock || cargo generate-lockfile"
 
+[tasks.lab]
+description = "Run the pinned Retroflux Lab (build once, then reuse)"
+run = "sh tools/lab.sh"
+
 [tasks.build]
 depends = ["lock"]
 run = "cargo build --locked --workspace"

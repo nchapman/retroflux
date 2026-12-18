@@ -33,7 +33,14 @@ a synthetic Pulse-style bar and tone. `src/machine.rs` owns the machine,
 `src/lib.rs` adapts it to the SDK and `libretro/` exports it. No system has
 been emulated yet. The starter notice does not choose an emulator license.
 
-`retroflux-lab suite list` starts empty. Follow the generated plan and
+`mise run lab -- suite list` starts empty. On first use the task builds Lab
+from the same public Git revision as the SDK with `cargo install --locked`.
+Ports sharing a revision reuse the release in the user cache, including
+offline. Treat the user cache as executable code; never restore it from an
+untrusted source. No sibling checkout or global installation is required after
+scaffolding. Set `RETROFLUX_LAB` only to override this with a trusted binary.
+
+Follow the generated plan and
 [port verification guide](port-verification.md) to prepare one reviewed route.
 See [project configuration](projects.md) for the manifest and private paths.
 Copy `retroflux.local.example.toml` to `retroflux.local.toml`, edit the paths
@@ -42,9 +49,9 @@ files are ready. Keep private files outside source control. Only authorize
 trusted cores: running a suite executes native code.
 
 ```sh
-retroflux-lab --local retroflux.local.toml doctor
-retroflux-lab --local retroflux.local.toml suite list
-retroflux-lab --local retroflux.local.toml suite run
+mise run lab -- --local retroflux.local.toml doctor
+mise run lab -- --local retroflux.local.toml suite list
+mise run lab -- --local retroflux.local.toml suite run
 ```
 
 ## Verify the scaffold before a Retroflux release
