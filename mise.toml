@@ -35,10 +35,10 @@ run = [
 ]
 
 [tasks.run]
-run = "cargo run --locked -p retroflux --"
+run = "cargo run --locked --release -p retroflux --"
 
 [tasks.lab]
-run = "cargo run --locked -p retroflux-lab --"
+run = "cargo run --locked --release -p retroflux-lab --"
 
 [tasks."scaffold:check"]
 description = "Check a fresh emulator workspace against the published Git pin"
