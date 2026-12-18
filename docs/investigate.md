@@ -64,7 +64,7 @@ candidate_adapter = "/trusted/candidate-capture"
 As with cores, relative paths resolve from the project root. Review binaries,
 launchers and the project before running. These are native programs, **not
 sandboxed**. Lab runs each without arguments, suppresses stderr and limits
-stdout to 512 bytes times (event count + 1). The 60-second deadline applies
+stdout to 2048 bytes times (event count + 1). The 60-second deadline applies
 per adapter; Lab kills the direct child on timeout. Adapters must manage
 any descendants themselves. Exit nonzero if the requested run isn't supported.
 
@@ -100,6 +100,10 @@ include `region` (`system`, `vram`, `save`, `rtc`) and u64 `offset` together
 when mapped at access time. Lab checks both complete streams including data
 after the first difference. No CPU-specific plugin is required.
 
+For mixed hardware events, banked mappings, multiple bus spaces and coverage
+points, emit a [timeline](timelines.md) instead. Its count includes every
+record, not only accesses. Both adapters must use the same format.
+
 ## Historical cross-check
 
 The optional [Game Boy bridge](../tools/gb-investigate/README.md) emits
@@ -119,3 +123,19 @@ plan, pins and lock, `investigate --case prehistorik-man` gave:
 The first raw difference was event 135, well before the differing writes.
 A separate capture from the fixed revision had that early difference too.
 It would be wrong to label event 135 the cause of this regression.
+
+Three additional checks used the same inputs without editing the frozen suite:
+
+- [Minimization](minimize.md) with eight trial comparisons reduced 2576 steps
+  to 1222 and independently reproduced the same first difference. This is a
+  shorter reproducer, not a claim of a globally minimal input.
+- [Native comparison](native-comparison.md) of the two archived revisions
+  built against the local SDK (no libretro) also differed at step 1222, byte
+  `0x1fbc`, with video, audio and AV equal. Fixed against fixed matched all
+  2576 steps; that's self-consistency, not an independent oracle.
+- [Seeking](seeking.md) in the fixed native build indexed the full replay
+  once with 21 checkpoints spaced 120 steps apart. Querying step 1222 skipped
+  1200 steps and replayed 22; querying 2576 skipped 2520 and replayed 56.
+  These are work counts, not elapsed-time speedups. The existing GB bridge
+  emits bus traces, not hardware timelines; timeline and coverage tests use
+  independent synthetic captures.

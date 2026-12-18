@@ -27,7 +27,9 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-input](../crates/retroflux-input/src/lib.rs) | Physical gamepads, bindings, polled snapshots and scripted input |
 | [retroflux-window](../crates/retroflux-window/src/lib.rs) | `winit` event loop, native window, redraw notifications and controls; no core dependency |
 | [retroflux-recording](../crates/retroflux-recording/src/lib.rs) | Shared [`.rfr` format](recordings.md), controller `Frame`, recording and replay |
-| [retroflux-trace](../crates/retroflux-trace/src/lib.rs) | [SM83 instruction and CPU bus traces](traces.md), including Game Boy input mapping via `retroflux-recording` |
+| [retroflux-trace](../crates/retroflux-trace/src/lib.rs) | [Ordered hardware, mapping and coverage events](timelines.md) and [SM83 instruction and CPU bus traces](traces.md) |
+| [retroflux-compare](../crates/retroflux-compare/src/lib.rs) | [Native differential tests](native-comparison.md) and shared Lab output normalization |
+| [retroflux-seek](../crates/retroflux-seek/src/lib.rs) | [Verified diagnostic seeks](seeking.md) in a native recording |
 
 `retroflux_core::Session` describes an **already initialized** machine. Its
 only operation is `step(&mut Host)`. Loading, reset and teardown are adapter
@@ -44,10 +46,11 @@ The runtime can drive either session without knowing the adapter or devices.
   is a thread, not a child process. Native Pulse and the SDK are test
   dependencies, not built-in playback choices.
 - **`retroflux-lab`** owns [diff](diff.md), [suite](suites.md),
-  [playtest](playtest.md), `trace`, `diff-trace`, `inspect-trace` and `investigate`. It
+  [playtest](playtest.md), `trace`, `diff-trace`, `inspect-trace`, `investigate`,
+  [timeline](timelines.md), [coverage](execution-coverage.md) and [minimize](minimize.md). It
   uses the recording and trace libraries without the desktop runtime, window,
   gamepad or audio stack. On Unix it also uses the loader, core contracts
-  and software video directly.
+  and software video via the shared comparison crate.
 
 For core comparisons, Lab starts **its own executable** as a hidden
 [`diff-worker`](../apps/retroflux-lab/src/diff/peer.rs) per core, even when
@@ -59,7 +62,8 @@ so timing can be measured inside the worker. Both protocols use Unix socket
 pairs. This isolates native globals and loader lifetimes, **not** permissions.
 
 `trace` instead runs a trusted external adapter executable. `diff-trace`,
-`inspect-trace` and [investigate](traces.md#investigate-a-divergence) read files offline. Neither normal playback nor an exported
+`inspect-trace` and [investigate](traces.md#investigate-a-divergence) read files offline. [Case investigation](investigate.md) can instead replay a
+frozen case and call explicitly trusted capture adapters. Neither normal playback nor an exported
 core needs an instruction tracing hook.
 
 ## Native Rust cores

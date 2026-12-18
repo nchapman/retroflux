@@ -4,3 +4,4 @@
 pub use retroflux_recording as recording;
 pub mod investigate;
 pub mod sm83;
+pub mod timeline;

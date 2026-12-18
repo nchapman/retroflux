@@ -218,22 +218,48 @@ impl<E: Emulator> Session for NativeSession<E> {
     type Error = CoreError;
 
     fn step(&mut self, host: &mut Host<'_>) -> Result<Step, CoreError> {
+        self.step_with(host, E::run_frame)
+    }
+}
+
+impl<E: Emulator> NativeSession<E> {
+    /// Run one diagnostic step with the same input, storage and lifecycle
+    /// guarantees as [`Session::step`]. An observer error ends the session.
+    pub fn step_observed<O: ?Sized>(
+        &mut self,
+        host: &mut Host<'_>,
+        observer: &mut O,
+    ) -> Result<Step, CoreError>
+    where
+        E: crate::ObservedEmulator<O>,
+    {
+        self.step_with(host, |emu, frame| emu.run_observed(frame, observer))
+    }
+
+    fn step_with(
+        &mut self,
+        host: &mut Host<'_>,
+        run: impl FnOnce(&mut E, &mut FrameContext<'_>) -> Result<Step, CoreError>,
+    ) -> Result<Step, CoreError> {
         self.require_active()?;
         if self.state == State::NeedsConfiguration {
             self.configure(host)?;
         }
 
         host.input.poll();
-        let result = self.emulator.run_frame(&mut FrameContext {
-            mode: &mut self.mode,
-            can_repeat: &mut self.can_repeat,
-            av: host.av,
-            battery: &self.battery,
-            rtc: &self.rtc,
-            input: host.input,
-            audio: host.audio,
-            video: host.video,
-        });
+        let result = run(
+            &mut self.emulator,
+            &mut FrameContext {
+                mode: &mut self.mode,
+                can_repeat: &mut self.can_repeat,
+                av: host.av,
+                battery: &self.battery,
+                rtc: &self.rtc,
+                input: host.input,
+                audio: host.audio,
+                video: host.video,
+            },
+        );
         if result.is_ok() && self.emulator.av_info() != self.mode {
             self.state = State::Failed;
             return Err("core AV mode does not match the accepted configuration".into());

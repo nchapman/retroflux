@@ -28,7 +28,12 @@ pub(crate) fn memory_region(name: &str) -> Option<&'static str> {
         .find(|r| *r == name)
 }
 
-pub(crate) struct Stream {
+pub(crate) enum Stream {
+    Bus(Bus),
+    Timeline(retroflux_trace::timeline::Reader<BufReader<File>>),
+}
+
+pub(crate) struct Bus {
     name: String,
     clock: String,
     events: Box<dyn Iterator<Item = io::Result<Event>>>,
@@ -89,8 +94,16 @@ pub(crate) fn compare(
     b: Stream,
     target: Option<Target>,
     history: usize,
-    through: u64,
+    window: &Window<'_>,
 ) -> AppResult<Value> {
+    let (a, b) = match (a, b) {
+        (Stream::Timeline(left), Stream::Timeline(right)) => {
+            return crate::timeline::for_case(left, right, window, target, history);
+        }
+        (Stream::Bus(a), Stream::Bus(b)) => (a, b),
+        _ => return Err("different capture formats".into()),
+    };
+    let through = window.divergent;
     if a.name != b.name || a.clock != b.clock {
         return Err("incompatible capture streams or clock units".into());
     }
@@ -124,13 +137,25 @@ pub(crate) fn compare(
 pub(crate) fn decode(file: File, window: &Window<'_>, request_id: &str) -> AppResult<Stream> {
     let mut reader = BufReader::new(file);
     if reader.fill_buf()?.starts_with(b"RFXSBUS") {
-        return sm83(reader, window);
+        return sm83(reader, window).map(Stream::Bus);
     }
-    portable(reader, window, request_id)
+    let header = reader
+        .fill_buf()?
+        .split(|&b| b == b'\n')
+        .next()
+        .unwrap_or_default();
+    if serde_json::from_slice::<Value>(header)?["schema"] == retroflux_trace::timeline::SCHEMA {
+        let timeline = retroflux_trace::timeline::Reader::new(reader)?;
+        if timeline.header().request_id != request_id || timeline.header().count != window.count {
+            return Err("timeline request ID or budget mismatch".into());
+        }
+        return Ok(Stream::Timeline(timeline));
+    }
+    portable(reader, window, request_id).map(Stream::Bus)
 }
 
 // Existing binary traces carry their own recording and cartridge identities.
-fn sm83(reader: BufReader<File>, window: &Window<'_>) -> AppResult<Stream> {
+fn sm83(reader: BufReader<File>, window: &Window<'_>) -> AppResult<Bus> {
     let size = reader.get_ref().metadata()?.len();
     let trace = TraceReader::new(reader, size)?;
     let header = trace.header();
@@ -169,7 +194,7 @@ fn sm83(reader: BufReader<File>, window: &Window<'_>) -> AppResult<Stream> {
     {
         return Err("bus trace does not match requested content, recording or window".into());
     }
-    Ok(Stream {
+    Ok(Bus {
         name: format!("sm83.cpu_bus.{:?}", header.model).to_lowercase(),
         clock: "cpu_t_cycles".into(),
         events: Box::new(investigation::events(trace)?),
@@ -236,7 +261,7 @@ fn line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<()> {
     Ok(())
 }
 
-fn portable(mut reader: BufReader<File>, window: &Window<'_>, id: &str) -> AppResult<Stream> {
+fn portable(mut reader: BufReader<File>, window: &Window<'_>, id: &str) -> AppResult<Bus> {
     let mut buf = Vec::new();
     line(&mut reader, &mut buf)?;
     let header: Header = serde_json::from_slice(&buf)?;
@@ -265,7 +290,7 @@ fn portable(mut reader: BufReader<File>, window: &Window<'_>, id: &str) -> AppRe
         }
         access.event()
     });
-    Ok(Stream {
+    Ok(Bus {
         name: header.stream,
         clock: header.clock,
         events: Box::new(events),

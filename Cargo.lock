@@ -2002,6 +2002,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "retroflux-compare"
+version = "0.1.0"
+dependencies = [
+ "retroflux-core",
+ "retroflux-recording",
+ "retroflux-sdk",
+ "retroflux-video",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "retroflux-core"
 version = "0.1.0"
 dependencies = [
@@ -2025,11 +2037,11 @@ dependencies = [
  "clap",
  "dotenvy",
  "png",
+ "retroflux-compare",
  "retroflux-core",
  "retroflux-libretro",
  "retroflux-recording",
  "retroflux-trace",
- "retroflux-video",
  "serde",
  "serde_json",
  "sha2",
@@ -2116,6 +2128,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "retroflux-seek"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "retroflux-core",
+ "retroflux-recording",
+ "retroflux-sdk",
+ "retroflux-trace",
+ "tempfile",
+]
+
+[[package]]
 name = "retroflux-test-core"
 version = "0.1.0"
 
@@ -2138,6 +2162,8 @@ dependencies = [
  "blake3",
  "retroflux-core",
  "retroflux-recording",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

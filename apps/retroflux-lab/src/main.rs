@@ -1,4 +1,5 @@
 //! Developer tools. Native cores run in isolated worker processes.
+mod coverage;
 #[cfg(unix)]
 mod diff;
 #[cfg(unix)]
@@ -6,6 +7,7 @@ mod project;
 mod recording;
 #[cfg(unix)]
 mod scaffold;
+mod timeline;
 mod trace;
 
 use std::error::Error;
@@ -24,8 +26,12 @@ fn cli() -> Command {
         .version(env!("CARGO_PKG_VERSION"))
         .about("Compare, benchmark and inspect emulator behavior");
     #[cfg(unix)]
-    let cli = project::commands(diff::commands(cli)).subcommand(scaffold::command());
+    let cli = project::commands(diff::commands(cli))
+        .subcommand(scaffold::command())
+        .subcommand(project::minimize::command());
     recording::commands(trace::commands(cli))
+        .subcommand(coverage::command())
+        .subcommand(timeline::command())
 }
 
 fn main() -> ExitCode {
@@ -41,6 +47,10 @@ fn main() -> ExitCode {
         };
     };
     match command {
+        "coverage" => coverage::run(args),
+        "timeline" => timeline::run(args),
+        #[cfg(unix)]
+        "minimize" => project::exit(project::minimize::run(args)),
         "recording" => recording::run(args),
         "trace" | "diff-trace" | "inspect-trace" | "investigate" => trace::run(command, args),
         #[cfg(unix)]

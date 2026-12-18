@@ -38,6 +38,19 @@ pub enum Content<'a> {
     Bytes(&'a [u8]),
 }
 
+/// Optional diagnostic execution. Use the same step implementation as
+/// [`Emulator::run_frame`], emitting observations synchronously to the supplied
+/// sink. For instance, implement this for `dyn retroflux_trace::timeline::Sink`
+/// in an instrumented build. The normal session and libretro paths never
+/// require this capability or retain an observer between calls.
+pub trait ObservedEmulator<O: ?Sized>: Emulator {
+    fn run_observed(
+        &mut self,
+        frame: &mut FrameContext<'_>,
+        observer: &mut O,
+    ) -> Result<Step, CoreError>;
+}
+
 /// One loaded machine. The SDK owns polling and host negotiation, not the machine state.
 pub trait Emulator: Sized {
     const INFO: CoreInfo;

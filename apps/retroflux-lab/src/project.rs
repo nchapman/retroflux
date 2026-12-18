@@ -2,6 +2,7 @@
 mod adapter;
 mod config;
 pub(crate) mod investigate;
+pub(crate) mod minimize;
 mod replay;
 mod trial;
 

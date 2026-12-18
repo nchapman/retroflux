@@ -1,8 +1,6 @@
-use retroflux_core::{
-    AudioSink, AvInfo, AvSink, Control, Device, Host, InputSource, Joypad, StereoSample,
-};
-use retroflux_libretro::{CoreError, LibretroSession};
-use retroflux_video::SoftwareVideo;
+use retroflux_compare::capture::Capture as OutputCapture;
+use retroflux_core::{Control, Device, Host, InputSource, Joypad};
+use retroflux_libretro::{CoreError, LibretroSession, MemoryRegion};
 
 use super::{AppResult, ByteDifference, Channel, Difference, Frame};
 
@@ -32,38 +30,6 @@ impl InputSource for Pad {
     }
 }
 
-#[derive(Clone, Default)]
-struct Audio {
-    bytes: Vec<u8>,
-    overflow: bool,
-}
-
-impl AudioSink for Audio {
-    fn write_samples(&mut self, samples: &[StereoSample]) -> usize {
-        if samples.len() > (16 * 1024 * 1024 - self.bytes.len()) / 4 {
-            self.overflow = true;
-            return 0;
-        }
-        self.bytes.reserve(samples.len() * 4);
-        for sample in samples {
-            let [l0, l1] = sample.left.to_le_bytes();
-            let [r0, r1] = sample.right.to_le_bytes();
-            self.bytes.extend_from_slice(&[l0, l1, r0, r1]);
-        }
-        samples.len()
-    }
-}
-
-#[derive(Clone, Default)]
-struct Mode(Option<Vec<u8>>);
-
-impl AvSink for Mode {
-    fn configure(&mut self, info: AvInfo) -> bool {
-        self.0 = Some(format!("{info:?}").into_bytes());
-        true
-    }
-}
-
 pub(super) enum Snapshot<'a> {
     Data {
         unavailable: u8,
@@ -82,11 +48,7 @@ pub(super) enum Snapshot<'a> {
 pub(super) struct Capture {
     input: Pad,
     recording: Option<Frame>,
-    audio: Audio,
-    av: Mode,
-    video: SoftwareVideo,
-    presentations: usize,
-    image: Vec<u8>,
+    output: OutputCapture,
 }
 
 impl Capture {
@@ -98,15 +60,10 @@ impl Capture {
     }
 
     pub fn host(&mut self) -> Host<'_> {
-        Host {
-            input: match &mut self.recording {
-                Some(frame) => frame,
-                None => &mut self.input,
-            },
-            audio: &mut self.audio,
-            video: &mut self.video,
-            av: &mut self.av,
-        }
+        self.output.host(match &mut self.recording {
+            Some(frame) => frame,
+            None => &mut self.input,
+        })
     }
 
     pub fn begin(&mut self, input: Frame) {
@@ -115,7 +72,7 @@ impl Capture {
         } else {
             self.input.0 = input.joypad(0).0;
         }
-        self.audio.bytes.clear();
+        self.output.begin();
     }
 
     pub fn snapshot<'a>(
@@ -149,117 +106,49 @@ impl Capture {
                 data.push(Cow::Borrowed(&[][..]));
             }
         }
-        if self.audio.overflow {
-            return Err("audio exceeds 16 MiB in one step".into());
-        }
-        let count = self.video.presentations() - self.presentations;
-        self.presentations += count;
-        // Compare the final visible image, including a repeat of a prior frame,
-        // not pitch padding, unused X bits, or the original packing format.
-        if let Some((width, height, rgba)) = self.video.take_upload()? {
-            self.image.clear();
-            self.image.extend(width.to_le_bytes());
-            self.image.extend(height.to_le_bytes());
-            self.image.extend([0; 4]);
-            self.image.extend(rgba);
-        }
-        if count > 0 {
-            self.image[8..12].copy_from_slice(&u32::try_from(count)?.to_le_bytes());
-        }
+        let output = self.output.finish()?;
         for (&channel, value) in channels.iter().zip(&mut data) {
             *value = match channel {
-                Channel::Video if count > 0 => Cow::Borrowed(&self.image),
-                Channel::Audio => Cow::Borrowed(&self.audio.bytes),
-                Channel::Av => Cow::Borrowed(self.av.0.as_deref().ok_or("missing AV mode")?),
+                Channel::Video => Cow::Borrowed(output.video),
+                Channel::Audio => Cow::Borrowed(output.audio),
+                Channel::Av => Cow::Borrowed(output.av.ok_or("missing AV mode")?),
                 _ => continue,
             };
         }
         Ok(Snapshot::Data {
             unavailable,
             data,
-            screen: &self.image,
+            screen: output.screen,
         })
     }
 }
 
 pub(super) fn difference(channel: Channel, a: &[u8], b: &[u8]) -> Difference {
-    let offset = a.iter().zip(b).position(|(x, y)| x != y);
+    use retroflux_compare::Channel as Shared;
+    let kind = match channel {
+        Channel::Video => Shared::Video,
+        Channel::Audio => Shared::Audio,
+        Channel::Av => Shared::Av,
+        Channel::Memory(MemoryRegion::SystemRam) => Shared::System,
+        Channel::Memory(MemoryRegion::VideoRam) => Shared::Vram,
+        Channel::Memory(MemoryRegion::SaveRam) => Shared::Save,
+        Channel::Memory(MemoryRegion::Rtc) => Shared::Rtc,
+    };
+    let diff = retroflux_compare::difference(kind, a, b).expect("different channel hashes");
     Difference {
         channel: channel.name(),
-        byte: match (channel, offset) {
-            (Channel::Memory(_), Some(offset)) => Some(ByteDifference {
-                offset,
-                reference: a[offset],
-                candidate: b[offset],
-            }),
-            _ => None,
-        },
-        detail: detail(channel, a, b, offset),
-    }
-}
-
-fn detail(channel: Channel, a: &[u8], b: &[u8], offset: Option<usize>) -> String {
-    match channel {
-        Channel::Av => format!(
-            "{} vs {}",
-            String::from_utf8_lossy(a),
-            String::from_utf8_lossy(b)
-        ),
-        Channel::Video => {
-            fn header(data: &[u8]) -> [u32; 3] {
-                if data.is_empty() {
-                    return [0; 3];
-                }
-                std::array::from_fn(|i| {
-                    u32::from_le_bytes(data[4 * i..4 * i + 4].try_into().unwrap())
-                })
-            }
-            let [w, h, n] = header(a);
-            let [other_w, other_h, other_n] = header(b);
-            if [w, h, n] != [other_w, other_h, other_n] {
-                return format!(
-                    "{w}x{h} ({n} presentations) vs {other_w}x{other_h} ({other_n} presentations)"
-                );
-            }
-            let pixel = (offset.unwrap() - 12) / 4;
-            let start = 12 + pixel * 4;
-            let rgb = |bytes: &[u8]| {
-                format!(
-                    "#{:02x}{:02x}{:02x}",
-                    bytes[start],
-                    bytes[start + 1],
-                    bytes[start + 2]
-                )
-            };
-            format!(
-                "pixel ({}, {}): {} vs {}",
-                pixel % w as usize,
-                pixel / w as usize,
-                rgb(a),
-                rgb(b)
-            )
-        }
-        Channel::Audio => match offset {
-            None => format!("{} vs {} stereo samples", a.len() / 4, b.len() / 4),
-            Some(i) => {
-                let sample = |bytes: &[u8]| {
-                    i16::from_le_bytes(bytes[i / 2 * 2..i / 2 * 2 + 2].try_into().unwrap())
-                };
-                let side = if i % 4 < 2 { "left" } else { "right" };
-                format!("sample {} {side}: {} vs {}", i / 4, sample(a), sample(b))
-            }
-        },
-        Channel::Memory(_) => match offset {
-            None => format!("{} vs {} bytes", a.len(), b.len()),
-            Some(i) => format!("offset {i:#06x}: {:#04x} vs {:#04x}", a[i], b[i]),
-        },
+        byte: diff.byte.map(|byte| ByteDifference {
+            offset: byte.offset,
+            reference: byte.reference,
+            candidate: byte.candidate,
+        }),
+        detail: diff.detail,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use retroflux_libretro::MemoryRegion;
 
     #[test]
     fn memory_length_alone_has_no_changed_byte() {

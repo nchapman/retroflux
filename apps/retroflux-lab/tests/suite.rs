@@ -6,6 +6,8 @@ mod bench;
 mod checkpoints;
 #[path = "suite/coverage.rs"]
 mod coverage;
+#[path = "suite/minimize.rs"]
+mod minimize;
 #[path = "suite/project.rs"]
 mod project;
 #[path = "suite/replay_memory.rs"]

@@ -10,7 +10,7 @@ use super::super::{
 };
 use super::manifest::{Case, Pin};
 
-pub(super) struct Core<'a> {
+pub(crate) struct Core<'a> {
     pub path: &'a Path,
     pub options: &'a [String],
 }

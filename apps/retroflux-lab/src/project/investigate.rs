@@ -197,7 +197,7 @@ impl Capture<'_> {
         let file = adapter::capture(
             executable,
             &request,
-            512 * (1 + u64::from(self.window.count)),
+            2048 * (1 + u64::from(self.window.count)),
         )?;
         let stream = captured::decode(file.try_clone()?, &self.window, &id)?;
         Ok((file, stream))
@@ -221,8 +221,7 @@ impl Capture<'_> {
         let (b, candidate) = self
             .side("candidate", right, self.project.candidate()?)
             .map_err(|e| format!("candidate capture: {e}"))?;
-        let mut report =
-            captured::compare(reference, candidate, target, history, self.window.divergent)?;
+        let mut report = captured::compare(reference, candidate, target, history, &self.window)?;
         if let Some(dir) = output {
             publish(dir, a, b, &mut report)?;
         }

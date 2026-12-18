@@ -484,6 +484,56 @@ fn investigate_preserves_frozen_failure_and_tracks_later_writes_on_a_portable_bu
 }
 
 #[test]
+fn investigate_connects_hardware_timeline_to_physical_write_and_coverage() {
+    let dir = failing_project();
+    adapters(
+        &dir.0,
+        r#"
+request=$(cat)
+id=${request#*'"request_id":"'}
+id=${id%%\"*}
+case "$request" in
+  *'"side":"candidate"'*) bank=1;;
+  *) bank=0;;
+esac
+printf '{"schema":"retroflux.timeline.v1","domain":"demo","request_id":"%s","clock":"dots","stream":"demo","count":3}\n' "$id"
+printf '{"ticks":0,"frame":1,"event":{"type":"hardware","component":"mapper","event":"selected","fields":{"bank":%s}}}\n' "$bank"
+printf '{"ticks":1,"frame":1,"event":{"type":"bus","kind":"fetch","space":"cpu","address":65537,"value":0,"location":{"region":"code","offset":%s}}}\n' "$bank"
+printf '{"ticks":2,"frame":2,"event":{"type":"bus","kind":"write","space":"cpu","address":70000,"value":9,"location":{"region":"system","offset":%s}}}\n' "$bank"
+"#,
+    );
+    let result = report(
+        &dir.0,
+        &[
+            "investigate",
+            "--case",
+            "pulse",
+            "--events",
+            "3",
+            "--system-offset",
+            "1",
+            "--output-dir",
+            "logs",
+        ],
+        1,
+    );
+    let execution = &result["execution"];
+    assert_eq!(execution["first_difference"], 1);
+    assert_eq!(
+        execution["difference"]["candidate"]["event"]["component"],
+        "mapper"
+    );
+    assert_eq!(execution["candidate"]["window"]["writes"], 1);
+    assert_eq!(execution["reference"]["window"]["writes"], 0);
+    let data = check(
+        lab(&dir.0).args(["coverage", "logs/reference", "logs/candidate"]),
+        0,
+    );
+    let coverage: Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(coverage["union"]["physical_fetches"], 2);
+}
+
+#[test]
 fn matching_bus_window_does_not_override_replay_or_truncate_wide_addresses() {
     let dir = failing_project();
     adapters(&dir.0, &BUS.replace("value=42", "value=41"));

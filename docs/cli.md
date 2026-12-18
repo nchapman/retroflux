@@ -108,7 +108,9 @@ For model runs, set `RETROFLUX_DECISION_URL` in a private
 `--player model --env-file .env`. No configuration is needed for offline runs.
 
 Use [`trace`, `diff-trace` and `inspect-trace`](traces.md) in the lab to
-capture, compare and search Game Boy CPU traces.
+capture, compare and search Game Boy CPU traces. For other systems, use
+[case investigation](investigate.md), [hardware timelines](timelines.md),
+[execution coverage](execution-coverage.md) and [regression minimization](minimize.md).
 
 ## Saves and states
 

@@ -1,0 +1,354 @@
+use retroflux_compare::{ByteDifference, Channel::*, Error, compare};
+use retroflux_recording::{Frame, Recording, Replay, content_id};
+use retroflux_sdk::{
+    AvInfo, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator, FrameContext,
+    Geometry, Step,
+};
+
+const ALL: &[retroflux_compare::Channel] = &[Video, Audio, Av, System, Vram, Save, Rtc];
+
+fn replay() -> Replay {
+    replay_with(None)
+}
+
+fn replay_with(content: Option<&[u8]>) -> Replay {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("route.rfr");
+    let mut recording = Recording::create(&path, content_id(content).unwrap()).unwrap();
+    for n in 1..=3 {
+        let mut input = Frame::default();
+        input.0[30] = n;
+        input.0[38..40].copy_from_slice(&(-1000 * i16::from(n)).to_le_bytes());
+        recording.push(input).unwrap();
+    }
+    recording.publish(3, |_| Ok(())).unwrap();
+    Replay::open(&path).unwrap()
+}
+
+// Distinct emulator types use different pixel formats and audio batching.
+struct Machine<const PACKED: bool> {
+    behavior: String,
+    ram: [u8; 2],
+    fps: f64,
+}
+
+type Reference = Machine<false>;
+type Candidate = Machine<true>;
+
+impl<const PACKED: bool> Emulator for Machine<PACKED> {
+    const INFO: CoreInfo = CoreInfo {
+        name: "test",
+        version: "1",
+        extensions: &[],
+        supports_no_content: true,
+    };
+    const OPTIONS: &'static [CoreOption] = &[CoreOption {
+        key: "behavior",
+        description: "Test behavior",
+        default: "normal",
+        values: &[
+            "normal", "initial", "change", "skip", "twice", "stop", "fail", "invalid", "absent",
+            "vanish", "shrink", "short", "small",
+        ],
+    }];
+
+    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+        if let Content::Bytes(bytes) = content {
+            assert_eq!(bytes, b"expected");
+        }
+        Ok(Self {
+            behavior: String::new(),
+            ram: [0; 2],
+            fps: 60.0,
+        })
+    }
+
+    fn load_configured(content: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
+        let mut machine = Self::load(content)?;
+        machine.behavior = options[0].1.into();
+        match machine.behavior.as_str() {
+            "initial" => {
+                machine.ram[1] = 7;
+                machine.fps = 50.0;
+            }
+            "invalid" => machine.fps = 0.0,
+            _ => {}
+        }
+        Ok(machine)
+    }
+
+    fn av_info(&self) -> AvInfo {
+        AvInfo {
+            geometry: Geometry {
+                width: 1,
+                height: 2,
+                aspect_ratio: None,
+            },
+            frames_per_second: self.fps,
+            sample_rate_hz: 48000.0,
+        }
+    }
+
+    fn system_ram(&self) -> &[u8] {
+        match self.behavior.as_str() {
+            "absent" => &[],
+            "small" => &self.ram[..1],
+            "vanish" if self.ram[0] > 0 => &[],
+            "shrink" if self.ram[0] > 0 => &self.ram[..1],
+            _ => &self.ram,
+        }
+    }
+
+    fn video_ram(&self) -> &[u8] {
+        self.system_ram()
+    }
+
+    fn save_ram_bytes(&self) -> usize {
+        usize::from(self.behavior != "absent")
+    }
+
+    fn rtc_bytes(&self) -> usize {
+        self.save_ram_bytes()
+    }
+
+    fn init_save_ram(&self, bytes: &mut [u8]) {
+        bytes[0] = self.ram[1];
+    }
+
+    fn init_rtc(&self, bytes: &mut [u8]) {
+        bytes[0] = self.ram[1];
+    }
+
+    fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        self.ram[0] += 1;
+        let n = self.ram[0];
+        assert_eq!(frame.joypad(3).0, u16::from(n));
+        let axis = Control {
+            device: Device::Analog,
+            index: 1,
+            id: 1,
+        };
+        assert_eq!(frame.input(3, axis), -1000 * i16::from(n));
+        if self.behavior == "fail" {
+            return Err("synthetic failure".into());
+        }
+        let change = n == 2 && self.behavior == "change";
+        if change {
+            self.ram[1] = 9;
+            frame.save_ram()[0].set(10);
+            frame.rtc()[0].set(11);
+            self.fps = 30.0;
+            assert!(frame.configure(self.av_info()));
+        }
+        if !PACKED {
+            frame.present_rgb565(&[0xf800, 123, 0], 1, 2, 2)?;
+            frame.write_audio_pairs(&[[1, 2], [3, -4]])?;
+        } else {
+            match self.behavior.as_str() {
+                "skip" if n == 2 => {}
+                "twice" if n == 2 => {
+                    assert!(frame.repeat_frame());
+                    assert!(frame.repeat_frame());
+                }
+                _ if change => frame.present_xrgb8888(&[0xff0000, 0xff], 1, 2, 1)?,
+                _ if n > 1 => assert!(frame.repeat_frame()),
+                _ => frame.present_xrgb8888(&[0xffff0000, 0], 1, 2, 1)?,
+            }
+            frame.write_audio_pairs(&[[1, 2]])?;
+            if self.behavior != "short" {
+                frame.write_audio_pairs(&[[3, if change { -5 } else { -4 }]])?;
+            }
+        }
+        Ok(if self.behavior == "stop" {
+            Step::Shutdown
+        } else {
+            Step::Continue
+        })
+    }
+
+    fn reset(&mut self) {}
+}
+
+fn run(
+    a: &str,
+    b: &str,
+    channels: &[retroflux_compare::Channel],
+) -> Result<retroflux_compare::Comparison, Error> {
+    compare::<Reference, Candidate>(
+        replay(),
+        Content::None,
+        channels,
+        &[("behavior", a)],
+        &[("behavior", b)],
+    )
+}
+
+#[test]
+fn normalization_and_full_input_match_through_replay_end() {
+    let result = compare::<Reference, Candidate>(replay(), Content::None, ALL, &[], &[]).unwrap();
+    assert!(result.matched());
+    assert_eq!(result.frame, 3);
+    assert_eq!(result.input.0[30], 3);
+    assert!(!result.reference_shutdown);
+}
+
+#[test]
+fn power_on_compares_initial_mode_and_all_memory_before_input() {
+    let result = run("normal", "initial", ALL).unwrap();
+    assert_eq!((result.frame, result.input), (0, Frame::default()));
+    assert_eq!(result.differences.len(), 5);
+    assert_eq!(result.differences[0].channel, Av);
+    for diff in &result.differences[1..] {
+        assert_eq!(diff.byte.as_ref().unwrap().candidate, 7);
+    }
+}
+
+#[test]
+fn first_divergence_reports_all_channels_in_order() {
+    let result = run("normal", "change", ALL).unwrap();
+    assert!(!result.matched());
+    assert_eq!(result.frame, 2);
+    assert_eq!(result.input.0[30], 2);
+    let diffs = result.differences;
+    assert_eq!(diffs.iter().map(|d| d.channel).collect::<Vec<_>>(), ALL);
+    assert_eq!(diffs[0].detail, "pixel (0, 1): #000000 vs #0000ff");
+    assert_eq!(diffs[1].detail, "sample 1 right: -4 vs -5");
+    assert!(diffs[2].detail.contains("30.0"));
+    assert_eq!(
+        diffs[3].byte,
+        Some(ByteDifference {
+            offset: 1,
+            reference: 0,
+            candidate: 9
+        })
+    );
+    assert_eq!(diffs[5].byte.as_ref().unwrap().candidate, 10);
+    assert_eq!(diffs[6].byte.as_ref().unwrap().candidate, 11);
+}
+
+#[test]
+fn skipped_and_extra_presentations_and_short_audio_are_observable() {
+    for (behavior, expected) in [
+        ("skip", "0x0 (0 presentations)"),
+        ("twice", "1x2 (2 presentations)"),
+    ] {
+        let result = run("normal", behavior, &[Video]).unwrap();
+        assert_eq!(result.frame, 2);
+        assert!(result.differences[0].detail.ends_with(expected));
+    }
+    let result = run("normal", "short", &[Audio]).unwrap();
+    assert_eq!(result.differences[0].detail, "2 vs 1 stereo samples");
+    assert!(run("normal", "short", &[Video]).unwrap().matched());
+}
+
+#[test]
+fn shutdown_is_independent_of_channel_selection() {
+    let result = run("normal", "stop", &[Av]).unwrap();
+    assert!(!result.matched());
+    assert_eq!(result.frame, 1);
+    assert!(result.candidate_shutdown && !result.reference_shutdown);
+    assert!(result.differences.is_empty());
+    let result = run("stop", "stop", ALL).unwrap();
+    assert!(result.matched());
+    assert!(result.reference_shutdown && result.candidate_shutdown);
+    assert_eq!(result.frame, 1);
+}
+
+#[test]
+fn missing_or_unstable_memory_is_an_error_even_when_other_channels_differ() {
+    for channel in [System, Vram, Save, Rtc] {
+        assert!(
+            matches!(run("initial", "absent", &[Av, channel]), Err(Error::Memory { frame: 0, side: "candidate", channel: c, .. }) if c == channel)
+        );
+        assert!(matches!(
+            run("absent", "absent", &[channel]),
+            Err(Error::Memory {
+                frame: 0,
+                side: "reference",
+                ..
+            })
+        ));
+    }
+    for behavior in ["vanish", "shrink"] {
+        assert!(matches!(
+            run(behavior, "normal", &[System]),
+            Err(Error::Memory {
+                frame: 1,
+                side: "reference",
+                ..
+            })
+        ));
+    }
+    assert!(run("normal", "absent", &[Av]).unwrap().matched());
+}
+
+#[test]
+fn rejects_invalid_selection_content_and_consumed_input() {
+    assert!(matches!(
+        run("normal", "normal", &[]),
+        Err(Error::EmptySelection)
+    ));
+    assert!(matches!(
+        run("normal", "normal", &[Av, Av]),
+        Err(Error::Duplicate(Av))
+    ));
+    let result = compare::<Reference, Candidate>(replay(), Content::Bytes(&[]), ALL, &[], &[]);
+    assert!(matches!(result, Err(Error::Recording(_))));
+    let mut partial = replay();
+    partial.read_frame().unwrap();
+    let result = compare::<Reference, Candidate>(
+        partial,
+        Content::None,
+        ALL,
+        &[],
+        &[("behavior", "initial")],
+    );
+    assert!(matches!(result, Err(Error::Recording(_))));
+    let mut exhausted = replay();
+    for _ in 0..exhausted.frames {
+        exhausted.read_frame().unwrap();
+    }
+    let result = compare::<Reference, Candidate>(exhausted, Content::None, ALL, &[], &[]);
+    assert!(matches!(result, Err(Error::Recording(_))));
+}
+
+#[test]
+fn bad_options_invalid_mode_and_step_errors_identify_side_and_frame() {
+    for behavior in ["unknown", "invalid"] {
+        assert!(matches!(
+            run("normal", behavior, ALL),
+            Err(Error::Machine {
+                frame: 0,
+                side: "candidate",
+                ..
+            })
+        ));
+    }
+    let error = run("fail", "normal", ALL).unwrap_err();
+    assert!(matches!(
+        error,
+        Error::Machine {
+            frame: 1,
+            side: "reference",
+            ..
+        }
+    ));
+    assert!(error.to_string().contains("synthetic failure"));
+}
+
+#[test]
+fn content_identity_is_checked_before_loading_either_emulator() {
+    let route = || replay_with(Some(b"expected"));
+    let run =
+        |bytes| compare::<Reference, Candidate>(route(), Content::Bytes(bytes), ALL, &[], &[]);
+    assert!(run(b"expected").unwrap().matched());
+    assert!(matches!(run(b"different"), Err(Error::Recording(_))));
+}
+
+#[test]
+fn different_stable_memory_lengths_are_a_difference_not_a_failure() {
+    let result = run("normal", "small", &[System]).unwrap();
+    assert_eq!(result.frame, 0);
+    assert_eq!(result.differences[0].byte, None);
+    assert_eq!(result.differences[0].detail, "2 vs 1 bytes");
+}

@@ -191,6 +191,11 @@ impl Replay {
         })
     }
 
+    /// Number of whole input steps not yet consumed.
+    pub fn remaining_frames(&self) -> u64 {
+        self.remaining
+    }
+
     pub fn content(&self) -> [u8; 32] {
         self.content
     }

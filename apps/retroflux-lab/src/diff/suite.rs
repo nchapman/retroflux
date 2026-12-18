@@ -17,7 +17,8 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::{AppResult, Difference, Replay, playtest};
-use evaluate::{Core, Views, evaluate};
+pub(crate) use evaluate::Core;
+use evaluate::{Views, evaluate};
 use manifest::{Case, Frozen, Inspection, Pin, Plan, parent};
 
 pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> Command {
@@ -236,7 +237,37 @@ pub(crate) fn run(args: &ArgMatches) -> ExitCode {
     }))
 }
 
-fn digest(path: &Path) -> AppResult<String> {
+// Edited input cannot use the frozen observations or route annotations.
+// Keep the ordinary cold comparison, including content and teardown checks.
+pub(crate) fn variant(
+    root: &Path,
+    case: &Case,
+    pin: &Pin,
+    recording: &Path,
+    reference: &Core<'_>,
+    candidate: &Core<'_>,
+) -> AppResult<serde_json::Value> {
+    let mut edited = case.clone();
+    edited.recording = recording.canonicalize()?;
+    edited.decisions = None;
+    edited.hold = None;
+    edited.milestones.clear();
+    let outcome = evaluate(root, &edited, reference, Some(candidate), None)?;
+    if outcome.pin.content != pin.content || outcome.pin.options != pin.options {
+        return Err("reference content or options changed since freeze".into());
+    }
+    let details: Vec<_> = outcome
+        .differences
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    Ok(
+        json!({"frame": outcome.frame, "differences": outcome.differences, "details": details,
+        "recording_checksum": outcome.pin.recording_checksum}),
+    )
+}
+
+pub(crate) fn digest(path: &Path) -> AppResult<String> {
     let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(blake3::Hasher::new()
         .update_reader(file)?
