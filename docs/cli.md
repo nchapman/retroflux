@@ -87,6 +87,10 @@ The first command reports 60 video presentations and 48,000 stereo frames.
 The second compares pixels, audio and AV settings against native Pulse.
 The frame limit counts emulation steps, not window redraws.
 
+Core logs at INFO and above go to stderr. Set `RETROFLUX_CORE_DEBUG=1`
+to include debug logs. Some arcade cores log every CPU timeslice, so only
+enable this for short diagnostic runs.
+
 Add `--compatibility-report` to `run` to see the environment requests and responses,
 AV mode, controller activity and observed memory sizes on stderr. A false
 response can be a rejected value or probe, not necessarily a missing feature.

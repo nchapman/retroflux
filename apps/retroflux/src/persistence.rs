@@ -146,9 +146,11 @@ fn resume_target(
     resume: bool,
     battery: [Option<&SaveFile>; 2],
 ) -> AppResult<Option<(StateSlots, u8)>> {
-    // MAME 2003-Plus advertises states but explicitly rejects restoration
-    // before the first step. Never leave the next Play stuck on that restore.
-    if session.core_name() == "MAME 2003-Plus" || !session.supports_states(host)? {
+    // Before the first step, Plus rejects restores and the original 0.78
+    // core can crash restoring CPS-2 games. Don't create a startup snapshot.
+    if matches!(session.core_name(), "MAME 2003-Plus" | "MAME 2003 (0.78)")
+        || !session.supports_states(host)?
+    {
         return Ok(None);
     }
     // Compute the content identity once and keep it for the exit snapshot.

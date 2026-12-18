@@ -3,6 +3,7 @@ use std::ffi::{c_char, c_uint, c_void};
 use retroflux_libretro_sys::*;
 
 unsafe extern "C" {
+    fn retroflux_log_verbose(level: retro_log_level, fmt: *const c_char, ...);
     fn retroflux_log(level: retro_log_level, fmt: *const c_char, ...);
     fn retroflux_message(level: retro_log_level, text: *const c_char);
 }
@@ -17,8 +18,13 @@ pub(super) unsafe fn command(cmd: u32, data: *mut c_void) -> bool {
     unsafe {
         match cmd {
             RETRO_ENVIRONMENT_GET_LOG_INTERFACE => {
+                let debug = std::env::var("RETROFLUX_CORE_DEBUG").as_deref() == Ok("1");
                 data.cast::<retro_log_callback>().write(retro_log_callback {
-                    log: Some(retroflux_log),
+                    log: Some(if debug {
+                        retroflux_log_verbose
+                    } else {
+                        retroflux_log
+                    }),
                 })
             }
             RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION => data.cast::<c_uint>().write(1),
@@ -54,22 +60,30 @@ mod tests {
         // C stderr bypasses the Rust test harness's output capture.
         const CHILD: &str = "RETROFLUX_CONSOLE_DIAGNOSTICS_CHILD";
         if std::env::var_os(CHILD).is_none() {
-            let output = Command::new(std::env::current_exe().unwrap())
-                .arg("console_diagnostics")
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            let stderr = String::from_utf8(output.stderr).unwrap();
-            assert_eq!(
-                stderr.lines().collect::<Vec<_>>(),
-                [
-                    "[core DEBUG] frame=42 time=1.25 100%",
-                    "[core INFO] literal %s %n",
-                    "[core WARN] low battery",
-                    &format!("[core ERROR] {}", "0".repeat(4095)),
-                ]
-            );
+            for debug in [false, true] {
+                let mut child = Command::new(std::env::current_exe().unwrap());
+                child
+                    .arg("console_diagnostics")
+                    .env(CHILD, "1")
+                    .env_remove("RETROFLUX_CORE_DEBUG");
+                if debug {
+                    child.env("RETROFLUX_CORE_DEBUG", "1");
+                }
+                let output = child.output().unwrap();
+                assert!(output.status.success(), "{output:?}");
+                let stderr = String::from_utf8(output.stderr).unwrap();
+                let mut expected = Vec::new();
+                if debug {
+                    expected.push("[core DEBUG] frame=42 time=1.25 100%".to_owned());
+                }
+                expected.extend([
+                    "[core INFO] ready".to_owned(),
+                    "[core INFO] literal %s %n".to_owned(),
+                    "[core WARN] low battery".to_owned(),
+                    format!("[core ERROR] {}", "0".repeat(4095)),
+                ]);
+                assert_eq!(stderr.lines().collect::<Vec<_>>(), expected);
+            }
             return;
         }
 
@@ -107,6 +121,7 @@ mod tests {
                 42,
                 1.25,
             );
+            log(RETRO_LOG_INFO, c"ready".as_ptr());
             assert!(command(
                 RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION,
                 (&raw mut version).cast()

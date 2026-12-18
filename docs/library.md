@@ -46,8 +46,9 @@ closing the window exits the application. The player uses its normal local
 directory, not the ROM tree.
 
 **Play** automatically resumes the last clean exit for cores that support
-persistent states. MAME 2003-Plus rejects startup restores, so it starts
-fresh and keeps manual slots available. Only use a trusted local save directory.
+persistent states. MAME 2003 (0.78) and MAME 2003-Plus start fresh because
+restoring before the first frame can crash or fail. Manual slots remain
+available, but support varies by game. Only use a trusted local save directory.
 **X / Fresh**
 starts at power-on with battery data intact; playing and quitting replaces
 the resume point. The launcher reserves `.state255` for this, separate from

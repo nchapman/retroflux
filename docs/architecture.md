@@ -230,6 +230,8 @@ inside the callback boundary, not after returning through C. The loader does
 not support asynchronous playback callbacks or hardware frames. A small
 [C11 shim](../crates/retroflux-libretro/src/loader/log.c) implements variadic
 logging with a 4,095-byte text limit, without borrowing session state.
+Unless `RETROFLUX_CORE_DEBUG=1` is set when the core requests its log
+callback, debug logs are discarded before formatting.
 Legacy and extended messages also use stderr, not a timed graphical overlay.
 Output from trusted cores can contain paths, game names or other private text.
 

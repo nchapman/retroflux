@@ -25,15 +25,28 @@ void retroflux_message(enum retro_log_level level, const char *text)
 }
 
 /* Stable Rust can call but cannot define a variadic C callback. */
+static void log_message(enum retro_log_level level, const char *fmt, va_list args)
+{
+    char text[MAX_TEXT + 1];
+    if (fmt && vsnprintf(text, sizeof text, fmt, args) >= 0)
+        retroflux_message(level, text);
+}
+
 void RETRO_CALLCONV retroflux_log(enum retro_log_level level, const char *fmt, ...)
 {
-    if (!fmt)
+    /* Some arcade cores log each CPU timeslice. Skip even formatting it. */
+    if (level == RETRO_LOG_DEBUG)
         return;
-    char text[MAX_TEXT + 1];
     va_list args;
     va_start(args, fmt);
-    int result = vsnprintf(text, sizeof text, fmt, args);
+    log_message(level, fmt, args);
     va_end(args);
-    if (result >= 0)
-        retroflux_message(level, text);
+}
+
+void RETRO_CALLCONV retroflux_log_verbose(enum retro_log_level level, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    log_message(level, fmt, args);
+    va_end(args);
 }
