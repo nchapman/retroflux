@@ -26,7 +26,7 @@ pub(super) fn kind_arg() -> Arg {
         .help("Bus access to select")
 }
 
-fn parse_address(value: &str) -> Result<u16, &'static str> {
+pub(super) fn parse_address(value: &str) -> Result<u16, &'static str> {
     let parsed = match value
         .strip_prefix("0x")
         .or_else(|| value.strip_prefix("0X"))

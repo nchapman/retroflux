@@ -3,7 +3,7 @@ use retroflux_trace::sm83::{Format, Model, Record, TraceReader, bus::Kind, recor
 use std::fs;
 use std::path::Path;
 
-fn legacy_recording(dir: &Path, guest: &[u8], masks: &[u16]) {
+pub(super) fn legacy_recording(dir: &Path, guest: &[u8], masks: &[u16]) {
     let mut bytes = b"RFXINPT\x01".to_vec();
     bytes.extend(
         blake3::Hasher::new()

@@ -2,6 +2,7 @@
 
 mod filtered;
 mod inspect;
+mod investigate;
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -67,6 +68,11 @@ pub(super) fn commands(cli: Command) -> Command {
     )
     .subcommand(inspect::command())
     .subcommand(
+        investigate::command()
+            .arg(path("reference"))
+            .arg(path("candidate")),
+    )
+    .subcommand(
         Command::new("diff-trace")
             .about("Locate the first divergent SM83 record in two .rft traces")
             .after_help(
@@ -100,6 +106,7 @@ pub(super) fn run(command: &str, args: &ArgMatches) -> ExitCode {
         "trace" => capture(args).map(|()| true),
         "inspect-trace" => inspect::run(args).map(|()| true),
         "diff-trace" => compare(args),
+        "investigate" => return investigate::run(args),
         _ => unreachable!("not a trace command"),
     };
     match result {
@@ -223,23 +230,21 @@ fn execute(command: &mut Process, file: &File, limit: u64) -> AppResult<()> {
     result
 }
 
-fn compare(args: &ArgMatches) -> AppResult<bool> {
+type Reader = TraceReader<BufReader<File>>;
+
+fn pair(args: &ArgMatches) -> AppResult<(Reader, Reader)> {
     let open = |side| -> AppResult<_> {
         let path = args.get_one::<PathBuf>(side).unwrap();
         let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let len = file.metadata()?.len();
         Ok(TraceReader::new(BufReader::new(file), len).map_err(|e| format!("{side}: {e}"))?)
     };
-    let mut reference = open("reference")?;
-    let mut candidate = open("candidate")?;
+    let reference = open("reference")?;
+    let candidate = open("candidate")?;
     let header = reference.header();
     if header.format != candidate.header().format {
         return Err("cannot compare instruction and bus traces".into());
     }
-    let (position, unit, matched) = match header.format {
-        Format::Instructions => ("before instruction", "instruction", "instruction fetches"),
-        Format::Bus => ("at bus event", "bus event", "bus events"),
-    };
     if header.rom_hash != candidate.header().rom_hash {
         return Err("different ROMs".into());
     }
@@ -249,6 +254,16 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
     if header.model != candidate.header().model {
         return Err("different hardware models".into());
     }
+    Ok((reference, candidate))
+}
+
+fn compare(args: &ArgMatches) -> AppResult<bool> {
+    let (mut reference, mut candidate) = pair(args)?;
+    let header = reference.header();
+    let (position, unit, matched) = match header.format {
+        Format::Instructions => ("before instruction", "instruction", "instruction fetches"),
+        Format::Bus => ("at bus event", "bus event", "bus events"),
+    };
     let filter = filtered::Filter::from_args(args);
     if !filter.active() && header.count != candidate.header().count {
         return Err(format!("different {unit} budgets: reference {}, candidate {}; capture both with the same budget", header.count, candidate.header().count).into());

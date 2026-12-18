@@ -8,6 +8,14 @@ pub use audio::{AudioBuffer, AudioSink, StereoSample};
 pub use input::{Button, Control, Device, InputSource, Joypad};
 pub use video::{Geometry, PixelFormat, VideoFrame, VideoSink};
 
+/// A physical byte in a named memory region, independent of logical aliases
+/// and the currently selected bank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Location {
+    pub region: &'static str,
+    pub offset: u64,
+}
+
 /// Complete configuration, including changes requested partway through a frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AvInfo {

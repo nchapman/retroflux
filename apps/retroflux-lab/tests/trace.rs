@@ -4,6 +4,8 @@ use std::process::Command;
 
 use retroflux_trace::sm83::bus::{self, Event, Kind};
 use retroflux_trace::sm83::{Header, Instruction, Model, Reader, Writer};
+#[path = "trace/investigate.rs"]
+mod investigate;
 #[path = "trace/replay.rs"]
 mod replay;
 

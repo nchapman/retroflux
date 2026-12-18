@@ -5,6 +5,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 
 pub mod bus;
+pub mod investigation;
 pub mod recording;
 
 const BUS_MAGIC: &[u8; 8] = b"RFXSBUS\x01";

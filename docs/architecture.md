@@ -44,7 +44,7 @@ The runtime can drive either session without knowing the adapter or devices.
   is a thread, not a child process. Native Pulse and the SDK are test
   dependencies, not built-in playback choices.
 - **`retroflux-lab`** owns [diff](diff.md), [suite](suites.md),
-  [playtest](playtest.md), `trace`, `diff-trace` and `inspect-trace`. It
+  [playtest](playtest.md), `trace`, `diff-trace`, `inspect-trace` and `investigate`. It
   uses the recording and trace libraries without the desktop runtime, window,
   gamepad or audio stack. On Unix it also uses the loader, core contracts
   and software video directly.
@@ -58,11 +58,20 @@ use a separate [`bench-worker`](../apps/retroflux-lab/src/diff/suite/bench/worke
 so timing can be measured inside the worker. Both protocols use Unix socket
 pairs. This isolates native globals and loader lifetimes, **not** permissions.
 
-`trace` instead runs a trusted external adapter executable. `diff-trace` and
-`inspect-trace` read files offline. Neither normal playback nor an exported
+`trace` instead runs a trusted external adapter executable. `diff-trace`,
+`inspect-trace` and [investigate](traces.md#investigate-a-divergence) read files offline. Neither normal playback nor an exported
 core needs an instruction tracing hook.
 
 ## Native Rust cores
+
+[InspectMemory](../crates/retroflux-sdk/src/memory.rs) is an optional native
+capability, not a requirement of `Emulator` or a libretro extension.
+`NativeSession` forwards it for machines that implement it. From a logical
+address (space, byte address), `resolve` identifies a `Location` (region,
+physical byte offset); `peek` inspects that storage without a bus transaction.
+Re-resolve after a bank change. Existing `system_ram` and `video_ram` exports
+remain independent. Use the [GB probe](../tools/gb-inspect/main.rs) as a small
+example of resolving aliases and refusing unknown addresses.
 
 [Pulse](../cores/pulse/src/lib.rs) depends only on the SDK in production.
 The same `Emulator` implementation takes two paths:

@@ -2,12 +2,16 @@
 //! Implement [`Emulator`] and use [`NativeSession`] to run on any Retroflux host.
 
 mod frame;
+mod memory;
 mod options;
 mod session;
 
 pub use frame::{FrameContext, Pixels};
+pub use memory::{InspectMemory, LogicalAddress, MemoryRegion};
 pub use options::{CoreOption, InputDescriptor, OptionCategory, OptionMetadata};
-pub use retroflux_core::{AvInfo, Button, Control, Device, Geometry, Joypad, Step, StereoSample};
+pub use retroflux_core::{
+    AvInfo, Button, Control, Device, Geometry, Joypad, Location, Step, StereoSample,
+};
 pub use session::NativeSession;
 
 /// Core-specific errors can be propagated with `?` without a shared error enum.

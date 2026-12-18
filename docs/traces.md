@@ -159,6 +159,70 @@ Construct
 `writer.push(step, Record::Bus(event))`, then `finish()`. Use the one-based
 step and original T-cycle timeline. The writer does not run the emulator.
 
+## Investigate a divergence
+
+For an agent comparing two emulators, start with `investigate`. Supply two
+already captured SM83 **bus** traces with the same ROM, model, input identity,
+starting step and event budget. This is offline; it neither runs a core nor
+recaptures the case. If [diff](diff.md) reported a `system` byte offset, use
+that offset to track writes while still comparing **every** bus event:
+
+```sh
+target/debug/retroflux-lab investigate \
+  --reference target/reference-bus.rft --candidate target/candidate-bus.rft \
+  --system-offset 0x123 --history 4
+```
+
+Omit the target to locate the first divergence alone. Use `--address 0xc123`
+instead for a logical CPU address (excludes its echo). Physical WRAM offsets
+include mirrors: `$C123` and `$E123` both map to `system:0x123`. DMG offsets
+`0..0x2000` and CGB fixed-bank offsets `0..0x1000` are supported, upper bound
+exclusive. Switched CGB offsets are blocked: existing bus traces don't record
+which bank was mapped. Use a logical query if that's what you mean.
+
+Read one JSON object (`schema: retroflux.investigate.v1`) from stdout:
+
+- **0 `matched`**: `first_difference` is null. This means equal observed bus
+  events in this window, not gameplay parity. `count` is the full event count.
+- **1 `different`**: `first_difference` is a one-based index. Inspect
+  `changed_fields` and the final entry in each side's `history`. `--history`
+  retains 0–64 preceding events per side (default 4), plus the mismatch.
+  Comparison includes frame, ticks, kind, logical address and value. Optional
+  physical annotations are evidence, not another equality condition.
+- **2 `blocked`**: read `error`, correct the capture or target and retry. A
+  malformed tail invalidates even an earlier difference. CLI syntax errors
+  instead use stderr and exit 2.
+
+`reference` and `candidate` each retain the `last_fetch`, targeted `last_write`
+and `fetch_before_write` through the mismatch (or end on a match), even outside
+history. Missing evidence is null. Numbers are decimal; `frame` is null for
+neutral captures. Use `rom_blake3`, `model` and `recording` to identify the
+run. A fetch can be a CB continuation or precede interrupt entry. A CPU write
+need not reach storage. These traces do not include DMA writes. Don't infer a
+responsible instruction or cause solely from proximity.
+
+### Reproduce with the Game Boy port
+
+Use trusted checkouts of Gambatte and `retroflux-gb` (tested at `c751bc7`).
+From Retroflux, with the Rust toolchain available:
+
+```sh
+# Native SDK view, built in a temporary workspace with the local SDK.
+tools/gb-inspect/run.sh ../retroflux-gb
+# Two independent captures using the port's existing, pinned trace writer.
+mise run gambatte:trace
+(cd ../retroflux-gb && cargo build --locked --features trace --example rft)
+RETROFLUX_TRACE_ADAPTER="$PWD/target/gambatte-trace" \
+RETROFLUX_GB_TRACE="$PWD/../retroflux-gb/target/debug/examples/rft" \
+  cargo test --locked -p retroflux-lab --test trace investigate_gb -- --ignored --nocapture
+```
+
+Both probes generate their own cartridges. The native CGB probe checks a bank
+switch, aliases, retained bytes and unchanged snapshots. The DMG test compares
+29 events with A held, then repeats with X held. Only Gambatte maps X to turbo
+A: the first difference must be JOYP read #27, not the earlier echo write #15.
+The test uses legacy input so the port's existing reader can replay it.
+
 ## Inspect one CPU address
 
 To check which recording step contains a write, query each bus trace separately.

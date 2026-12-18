@@ -42,7 +42,7 @@ fn main() -> ExitCode {
     };
     match command {
         "recording" => recording::run(args),
-        "trace" | "diff-trace" | "inspect-trace" => trace::run(command, args),
+        "trace" | "diff-trace" | "inspect-trace" | "investigate" => trace::run(command, args),
         #[cfg(unix)]
         "new" => project::exit(scaffold::run(args).map(|()| 0)),
         #[cfg(unix)]

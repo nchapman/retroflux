@@ -37,11 +37,26 @@ Study the boundaries, not the implementation. Follow the [clean-room policy](cle
   same events in CLI and machine-readable reports. Replaying a reviewed route
   must still work without a debugger, source tree or symbols.
 
-## First experiment
+## First consumer: an agent investigating emulator differences
 
-Take one SM83 write and one NES write to a banked address. Specify the minimum
-facts needed to find both in a replay, including a bank switch and two writes
-in one step. Prototype the query offline before extending the SDK. Promote only
-what both ports need. An ordinary third-party libretro core may expose no
-instruction events at all; keep [observable comparisons](diff.md) usable and
-never silently weaken a requested comparison.
+Optimize for a coding agent comparing two emulators, not for a human debugging
+a game. Start with a short, versioned answer: did the machines differ, where,
+on which fields, and what evidence is still missing? Keep the original indices
+and replay identity so the agent can ask a narrower follow-up without parsing
+a terminal log. Report observations, not guessed causes. A difference in
+controller mapping, for instance, isn't proof of a faulty CPU instruction.
+
+[The first GB experiment](traces.md#investigate-a-divergence) uses two distinct
+paths. A native [SDK memory view](../crates/retroflux-sdk/src/memory.rs) can
+resolve the bank **now**. For offline work the [comparison engine](../crates/retroflux-trace/src/investigate.rs)
+accepts a byte-wide bus stream per machine, with an optional physical location
+at each event. Adapters own the decoding, clock units and address mapping.
+The SM83 adapter preserves existing captures, which lack switched-bank metadata.
+No SDK observation callbacks are installed in normal playback.
+
+Next, establish capture-time bank identity and distinguish bus writes from
+committed storage changes before attempting automatic writer attribution.
+Keep the GB proof reproducible before adding a second processor adapter. An
+ordinary third-party libretro core may expose no instruction events at all;
+keep [observable comparisons](diff.md) usable and never silently weaken a
+requested comparison.

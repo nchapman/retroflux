@@ -2,7 +2,10 @@ use std::cell::Cell;
 
 use retroflux_core::{AvInfo, Host, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session};
 
-use crate::{Content, CoreError, Emulator, FrameContext, Region, Step};
+use crate::{
+    Content, CoreError, Emulator, FrameContext, InspectMemory, Location, LogicalAddress,
+    MemoryRegion, Region, Step,
+};
 
 /// Adapt an emulator to the runtime without a dynamic library or C callbacks.
 pub struct NativeSession<E> {
@@ -21,6 +24,24 @@ enum State {
     Running,
     Shutdown,
     Failed,
+}
+
+impl<E: Emulator + InspectMemory> InspectMemory for NativeSession<E> {
+    fn regions(&self) -> &[MemoryRegion] {
+        self.emulator.regions()
+    }
+
+    fn resolve(&self, address: LogicalAddress<'_>) -> Option<Location> {
+        self.emulator.resolve(address)
+    }
+
+    fn peek(&self, location: Location) -> Option<u8> {
+        self.emulator.peek(location)
+    }
+
+    fn peek_logical(&self, address: LogicalAddress<'_>) -> Option<u8> {
+        self.emulator.peek_logical(address)
+    }
 }
 
 impl<E: Emulator> NativeSession<E> {
