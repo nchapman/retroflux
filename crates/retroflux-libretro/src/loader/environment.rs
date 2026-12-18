@@ -54,6 +54,10 @@ pub(super) struct Environment {
     pub(super) format: PixelFormat,
     pub(super) av: Option<retro_system_av_info>,
     pub(super) video_scratch: Vec<u8>,
+    #[cfg(target_os = "linux")]
+    pub(super) hardware: Option<super::hardware::Hardware>,
+    pub(super) loading: bool,
+    pub(super) flycast: bool,
 }
 
 fn directory(path: PathBuf) -> Result<CString, CoreError> {
@@ -73,6 +77,10 @@ impl Environment {
     ) -> Result<Self, CoreError> {
         Ok(Self {
             path: None,
+            #[cfg(target_os = "linux")]
+            hardware: None,
+            loading: false,
+            flycast: false,
             input: InputInfo::default(),
             report: None,
             frame_time: None,
@@ -97,6 +105,14 @@ impl Environment {
 
     pub(super) fn configure(&mut self, sink: &mut dyn AvSink, av: retro_system_av_info) -> bool {
         let g = av.geometry;
+        #[cfg(target_os = "linux")]
+        if self
+            .hardware
+            .as_ref()
+            .is_some_and(|hw| !hw.fits(g.max_width, g.max_height))
+        {
+            return false;
+        }
         let t = av.timing;
         if g.base_width > g.max_width || g.base_height > g.max_height || !g.aspect_ratio.is_finite()
         {
@@ -135,10 +151,23 @@ impl Environment {
         // SAFETY: These commands handle null explicitly (including probes).
         unsafe {
             match cmd {
+                #[cfg(target_os = "linux")]
+                RETRO_ENVIRONMENT_SET_HW_RENDER if self.loading && self.hardware.is_none() => {
+                    let accepted = super::hardware::negotiate(&mut self.hardware, data);
+                    if accepted {
+                        // Flycast sends null between hardware frames without first
+                        // querying GET_CAN_DUPE. Still require a repeat-capable sink.
+                        self.can_dupe = host.is_some_and(|h| h.video.supports_repeat());
+                    }
+                    return accepted;
+                }
                 RETRO_ENVIRONMENT_SHUTDOWN => {
                     self.shutdown = true;
                     return true;
                 }
+                // Flycast invokes rumble from a worker when the expansion
+                // pack connects. Don't offer it the synchronous host callback.
+                RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE if self.flycast => return false,
                 RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE
                 | RETRO_ENVIRONMENT_GET_INPUT_DEVICE_CAPABILITIES
                 | RETRO_ENVIRONMENT_GET_INPUT_MAX_USERS

@@ -50,6 +50,7 @@ as an ABI specification or a source of frontend behavior.
   `retro_.*` functions, their referenced types, legacy and modern core option types,
   pixel formats, save/system/video RAM and RTC, serialization quirks, region, language, messages, log,
   timing, input, the rumble interface and its effect enum, content-info types,
+  `retro_hw_render_callback` and its callback typedefs and `retro_hw_context_type` constants,
   selected device IDs, all environment constants and `RETRO_API_VERSION`.
   It generates a numeric command-name lookup and keeps the declarations
   and typed export table without bindgen's loader.

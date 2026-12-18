@@ -194,6 +194,11 @@ labels without playing. For a listed port, `--controller PLAYER=ID` selects
 a controller for this run (players start at 1; ID 0 disconnects). Repeat for
 other players. Cores with labels but no controller choices use their defaults.
 
+For Flycast, the player connects the advertised player-one joypad unless
+overridden. It signals an option update after connecting a controller so
+Flycast reads the expansion slots, including the VMU. Rumble is disabled
+for this core because it can call the frontend from a worker thread.
+
 Hold **Z** or the bottom face button in Pulse: the green bar turns red and
 moves left. Release it to resume moving right. These are the default bindings:
 

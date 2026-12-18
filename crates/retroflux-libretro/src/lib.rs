@@ -60,6 +60,8 @@ pub enum CoreError {
     ContentRequired,
     #[error("the core rejected the content in retro_load_game")]
     LoadRejected,
+    #[error("hardware rendering: {0}")]
+    Hardware(String),
     #[error("core supplied invalid or unsupported AV settings")]
     InvalidAv,
     #[error("the core requested shutdown")]

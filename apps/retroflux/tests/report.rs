@@ -159,6 +159,37 @@ fn controller_listing_does_not_step() {
 }
 
 #[test]
+fn flycast_gets_a_player_one_pad_unless_explicitly_disconnected() {
+    for (args, device) in [(&[][..], 1), (&["--controller", "1=0"][..], 0)] {
+        let result = run("flycast-pad", args, 0);
+        let selections: Vec<_> = result
+            .trace
+            .lines()
+            .filter(|s| s.starts_with("controller "))
+            .collect();
+        assert_eq!(selections, [format!("controller port=0 device={device}")]);
+    }
+}
+
+#[test]
+fn flycast_can_discover_expansion_slots_after_connecting_the_pad() {
+    let result = run("flycast-pad", &[], 0);
+    let updates: Vec<_> = result
+        .trace
+        .lines()
+        .filter(|s| s.starts_with("expansion "))
+        .collect();
+    assert_eq!(
+        updates,
+        [
+            "expansion refresh=true",
+            "expansion refresh=false",
+            "expansion refresh=false"
+        ]
+    );
+}
+
+#[test]
 fn controller_selection_preserves_subclass_and_rejects_unlisted_id() {
     let selected = run("capabilities", &["--controller", "1=257"], 0);
     let (startup, _) = selected.trace.split_once("\nrun\n").unwrap();

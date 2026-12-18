@@ -77,6 +77,36 @@ fn c_smoke(library: &Path, dir: &Path) {
     assert!(!trace.contains("role=save accepted=true value=1"));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires surfaceless EGL with desktop OpenGL Core 3.3"]
+fn offscreen_gl() {
+    let library = support::build_core("retroflux-test-core");
+    let temp = support::TestDir::new("offscreen-gl");
+    let trace = temp.0.join("trace");
+    let output = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "diagnostic", "--nocapture"])
+        .env("RETROFLUX_DIAGNOSTIC_CHILD", library)
+        .env("RETROFLUX_SCENARIO", "gl-core")
+        .env("RETROFLUX_TRACE", &trace)
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .unwrap();
+    let events = fs::read_to_string(trace).unwrap();
+    assert!(output.status.success(), "{events}\n{output:?}");
+    assert_eq!(
+        events.lines().skip(4).collect::<Vec<_>>().join(" "),
+        "init load accepted=true av context_reset run run run context_destroy unload deinit"
+    );
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        report.contains("SET_HW_RENDER (0xe): true=1 false=0"),
+        "{report}"
+    );
+    assert!(report.contains("Output: 2 frames, 1 repeats"), "{report}");
+}
+
 #[test]
 fn diagnostic() {
     if let Some(library) = env::var_os("RETROFLUX_DIAGNOSTIC_CHILD") {
@@ -113,7 +143,7 @@ fn diagnostic() {
     for (scenario, expected) in [
         ("off-thread-setter", ""),
         ("off-thread-init", "init deinit"),
-        ("off-thread-load", "init load unload deinit"),
+        ("off-thread-load", "init load unload accepted=false deinit"),
         ("off-thread-unload", "init load av unload deinit"),
         ("off-thread-deinit", "init load av unload deinit"),
         ("shutdown-setter", ""),
@@ -129,6 +159,10 @@ fn diagnostic() {
         ("path", STEP),
         ("memory", STEP),
         ("xrgb", STEP),
+        (
+            "gl-rejected",
+            "init load accepted=false av run unload deinit",
+        ),
         (
             "initial-null",
             "init load av run run run reset av run run run run unload deinit",
@@ -278,7 +312,10 @@ fn run_child(scenario: &str, library: &Path, dir: &Path) {
     #[allow(unsafe_code)]
     // SAFETY: The parent built this trusted diagnostic and linked it against
     // the public C API. All callbacks (including the joined worker) are scoped.
-    let core = unsafe { LibretroCore::open(library) }.unwrap();
+    let mut core = unsafe { LibretroCore::open(library) }.unwrap();
+    if scenario == "gl-core" {
+        core.on_compatibility_report(|report| println!("{report}"));
+    }
     let start = core.start(&mut capture.host(), content, directories);
     if matches!(
         scenario,
@@ -343,6 +380,27 @@ fn run_child(scenario: &str, library: &Path, dir: &Path) {
         "bad-unload" => {
             assert!(session.close(&mut capture.host()).is_err());
             return;
+        }
+        "gl-core" => {
+            for rgb in [0xff0000, 0xff0000, 0x0000ff] {
+                assert_eq!(session.step(&mut capture.host()).unwrap(), Step::Continue);
+                let frame = capture.video.last_frame().unwrap();
+                assert_eq!(frame.format, PixelFormat::Xrgb8888);
+                assert_eq!((frame.width, frame.height), (2, 2));
+                for (y, expected) in [rgb, 0x00ff00].into_iter().enumerate() {
+                    let row = &frame.data[y * frame.pitch..][..8];
+                    for &pixel in row.as_chunks::<4>().0 {
+                        assert_eq!(u32::from_ne_bytes(pixel) & 0xffffff, expected);
+                    }
+                }
+            }
+        }
+        "gl-rejected" => {
+            assert!(matches!(
+                session.step(&mut capture.host()),
+                Err(CoreError::Callback(_))
+            ));
+            assert_eq!(capture.video.presentations(), 0);
         }
         "xrgb" => {
             assert_eq!(session.step(&mut capture.host()).unwrap(), Step::Continue);

@@ -227,7 +227,7 @@ to the current host and environment. A callback removes that route while
 borrowing it. Nested or off-thread callbacks get fallback values and signal a
 terminal error without touching the host. Unwinding host panics are caught
 inside the callback boundary, not after returning through C. The loader does
-not support asynchronous playback callbacks or hardware frames. A small
+not support asynchronous playback callbacks. A small
 [C11 shim](../crates/retroflux-libretro/src/loader/log.c) implements variadic
 logging with a 4,095-byte text limit, without borrowing session state.
 Unless `RETROFLUX_CORE_DEBUG=1` is set when the core requests its log
@@ -258,7 +258,21 @@ Repeating a submitted image still requires negotiation and a capable sink.
 The [environment](../crates/retroflux-libretro/src/loader/environment.rs)
 keeps directory and option strings valid through deinit.
 Software frames default to 0RGB1555; RGB565 and XRGB8888 are negotiated.
-Duplicate frames require explicit negotiation and a host with repeat support.
+Software duplicate frames require explicit negotiation and host repeat support.
+
+On Linux, [offscreen GL](../crates/retroflux-libretro/src/loader/hardware.rs)
+handles desktop OpenGL Core requests during content load. It dynamically loads
+EGL 1.5, requires Mesa's surfaceless platform and creates a session-local
+GL 3.3 or newer context. Each core call binds and releases it on the owner
+thread. After AV configuration the frontend allocates a framebuffer at the
+maximum geometry, then calls the core's context reset. Larger maxima require
+a new session. Context destruction precedes unload.
+
+Hardware submissions read pixels back into the same XRGB8888 path as software
+frames, flipping rows for bottom-left origins. This is not zero-copy. Hardware
+negotiation also enables repeats on capable sinks, since Flycast sends null
+frames without asking `GET_CAN_DUPE` first. The window and its presentation
+backend are independent of the core's GL context.
 Geometry and timing changes are applied synchronously to the current host.
 `SET_GEOMETRY` cannot increase the existing maximum dimensions. Retroflux
 returns false for invalid or rejected changes and retains the old settings.

@@ -55,7 +55,7 @@ pub(super) fn start(
             .flatten()
             .map(String::as_str),
     )?;
-    let controllers = controls::controllers(args)?;
+    let mut controllers = controls::controllers(args)?;
     let (path, mut core) = match source {
         CorePath::Single(path) => (path, open(path)?),
         CorePath::Library(path) => {
@@ -84,6 +84,17 @@ pub(super) fn start(
     let mut session = core.start_with_options(host, content, directories, choices)?;
     if let Err(error) = session.validate_options(&requested) {
         return finish(Err(error.into()), session.close(host));
+    }
+    // Flycast polls but reads no input until a controller is connected.
+    const JOYPAD: u32 = 1;
+    if session.core_name() == "Flycast"
+        && !args.contains_id("inspection")
+        && session
+            .controllers()
+            .iter()
+            .any(|c| c.port == 0 && c.id == JOYPAD)
+    {
+        controllers.entry(0).or_insert(JOYPAD);
     }
     for (port, device) in controllers {
         if let Err(error) = session.set_controller(host, port, device) {

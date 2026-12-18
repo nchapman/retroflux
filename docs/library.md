@@ -38,6 +38,11 @@ Only a direct regular file is accepted, not a symlink. Missing identifiers
 or libraries produce an error; Back restores your selection. Install the file
 and select the game again without restarting.
 
+On Linux with [surfaceless EGL and desktop OpenGL Core](compatibility.md#flycast-on-linux),
+`Dreamcast (flycast)/` uses `Emulators/flycast_libretro.so`. Leave the CHD
+intact. Flycast's default shared memory card for player one lives under
+`.retroflux/system/dc/`, not beside the game.
+
 Press **F1** or **L3 + R3** in the player for the [game menu](cli.md#windowed-shortcuts),
 or **Esc** to quit directly. The game, menu and library share one window.
 Quitting a game returns to the same row and scroll position after saving;

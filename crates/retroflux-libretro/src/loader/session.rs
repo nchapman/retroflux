@@ -121,6 +121,7 @@ impl LibretroSession {
         let info = invoke(&mut self.env, Some(host), false, || self.core.system_info())??;
         self.check_shutdown()?;
 
+        self.env.flycast = info.name == "Flycast";
         register!(retro_set_environment, environment);
         invoke(&mut self.env, Some(host), false, || {
             // SAFETY: The environment is registered and this is the first init.
@@ -146,17 +147,32 @@ impl LibretroSession {
         self.core_name = info.name;
         self.core_version = info.version;
         let game = self.content.as_ref().map(Content::game_info);
-        invoke(&mut self.env, Some(host), false, || {
+        self.env.loading = true;
+        let load = invoke(&mut self.env, Some(host), false, || {
             let pointer = game.as_ref().map_or(ptr::null(), ptr::from_ref);
             // SAFETY: The descriptor lives through this call and the session owns
             // the backing storage through teardown. Null is negotiated above.
             self.loaded = unsafe { (self.core.exports.retro_load_game)(pointer) };
-        })?;
+        });
+        self.env.loading = false;
+        load?;
         self.check_shutdown()?;
         if !self.loaded {
             return Err(CoreError::LoadRejected);
         }
-        self.configure(host)
+        self.configure(host)?;
+        #[cfg(target_os = "linux")]
+        if let Some(hardware) = &mut self.env.hardware {
+            let geometry = self.env.av.expect("configured AV").geometry;
+            let reset = hardware.prepare(geometry.max_width, geometry.max_height)?;
+            invoke(&mut self.env, Some(host), false, || {
+                // SAFETY: The loaded core supplied this callback, and invoke
+                // binds its context with a complete framebuffer.
+                unsafe { reset() }
+            })?;
+            self.check_shutdown()?;
+        }
+        Ok(())
     }
 
     // Outside step(), signal a clean stop with CoreError::Shutdown while
@@ -254,6 +270,11 @@ impl LibretroSession {
             unsafe { (self.core.exports.retro_set_controller_port_device)(port, device) }
         })?;
         self.check_shutdown()?;
+        // Flycast only queries the newly connected pad's expansion slots
+        // (including its VMU) when it sees a variable update.
+        if self.env.flycast {
+            self.env.options.notify_update();
+        }
         self.state = State::Active;
         Ok(())
     }
@@ -441,6 +462,21 @@ impl LibretroSession {
 
     fn teardown(&mut self, mut host: Option<&mut Host<'_>>) -> Result<(), CoreError> {
         let mut result = callbacks::check_thread();
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(destroy) = self
+                .env
+                .hardware
+                .as_ref()
+                .and_then(|hw| hw.destroy_callback())
+            {
+                result = result.and(invoke(&mut self.env, host.as_deref_mut(), false, || {
+                    // SAFETY: Balance reset while the context and core are live.
+                    unsafe { destroy() }
+                }));
+            }
+            self.env.hardware = None;
+        }
         if std::mem::take(&mut self.loaded) {
             result = result.and(invoke(&mut self.env, host.as_deref_mut(), false, || {
                 // SAFETY: Exact counterpart of the single successful load, while the

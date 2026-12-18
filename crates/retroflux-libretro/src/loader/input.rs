@@ -254,6 +254,9 @@ mod tests {
         };
         assert!(!callbacks::invoke(&mut env, Some(&mut host), false, &mut negotiate).unwrap());
         host.av = &mut init;
+        env.flycast = true;
+        assert!(!callbacks::invoke(&mut env, Some(&mut host), false, &mut negotiate).unwrap());
+        env.flycast = false;
         assert!(callbacks::invoke(&mut env, Some(&mut host), false, negotiate).unwrap());
         let rumble = interface.set_rumble_state.unwrap();
         host.av = &mut run;

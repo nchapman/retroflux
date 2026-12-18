@@ -53,6 +53,8 @@ pub(super) fn invoke<T>(
     if !ACTIVE.get().is_null() {
         return Err(CoreError::Callback("nested core operation"));
     }
+    #[cfg(target_os = "linux")]
+    let _current = env.hardware.as_ref().map(|hw| hw.bind()).transpose()?;
     let mut route = Route {
         env,
         host,
@@ -116,6 +118,30 @@ pub(super) unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool
     })
 }
 
+#[cfg(target_os = "linux")]
+pub(super) unsafe extern "C" fn framebuffer() -> usize {
+    dispatch(0, |r| {
+        Ok(r.env.hardware.as_ref().map_or(0, |hw| hw.framebuffer()))
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(super) unsafe extern "C" fn proc_address(
+    symbol: *const std::ffi::c_char,
+) -> retro_proc_address_t {
+    dispatch(None, |r| {
+        if symbol.is_null() {
+            return Ok(None);
+        }
+        // SAFETY: The core supplies a NUL-terminated GL symbol for this call.
+        let symbol = unsafe { std::ffi::CStr::from_ptr(symbol) };
+        Ok(r.env
+            .hardware
+            .as_ref()
+            .and_then(|hw| hw.proc_address(symbol)))
+    })
+}
+
 pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u32, pitch: usize) {
     dispatch((), |r| {
         let Some(host) = &mut r.host else {
@@ -136,6 +162,31 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             } else {
                 Err("unavailable or unnegotiated duplicate frame")
             };
+        }
+        #[cfg(target_os = "linux")]
+        if data.addr() == usize::MAX
+            && let Some(hw) = &r.env.hardware
+        {
+            if !r.running
+                || r.env.av.is_none_or(|av| {
+                    width > av.geometry.max_width || height > av.geometry.max_height
+                })
+            {
+                return Err("invalid hardware frame");
+            }
+            hw.read(width, height, &mut r.env.video_scratch)?;
+            host.video.submit_frame(VideoFrame {
+                data: &r.env.video_scratch,
+                width,
+                height,
+                pitch: width as usize * 4,
+                format: PixelFormat::Xrgb8888,
+            });
+            if let Some(report) = &mut r.env.report {
+                report.video += 1;
+            }
+            r.env.has_video = true;
+            return Ok(());
         }
         if data.addr() == usize::MAX
             || width == 0

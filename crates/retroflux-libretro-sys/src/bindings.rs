@@ -184,6 +184,7 @@ pub struct retro_controller_info {
     pub types: *const retro_controller_description,
     pub num_types: ::std::os::raw::c_uint,
 }
+pub type retro_proc_address_t = ::std::option::Option<unsafe extern "C" fn()>;
 pub const RETRO_LOG_DEBUG: retro_log_level = 0;
 pub const RETRO_LOG_INFO: retro_log_level = 1;
 pub const RETRO_LOG_WARN: retro_log_level = 2;
@@ -230,6 +231,43 @@ pub type retro_audio_buffer_status_callback_t = ::std::option::Option<
 #[derive(Debug, Copy, Clone)]
 pub struct retro_audio_buffer_status_callback {
     pub callback: retro_audio_buffer_status_callback_t,
+}
+pub type retro_hw_context_reset_t = ::std::option::Option<unsafe extern "C" fn()>;
+pub type retro_hw_get_current_framebuffer_t =
+    ::std::option::Option<unsafe extern "C" fn() -> usize>;
+pub type retro_hw_get_proc_address_t = ::std::option::Option<
+    unsafe extern "C" fn(sym: *const ::std::os::raw::c_char) -> retro_proc_address_t,
+>;
+pub const RETRO_HW_CONTEXT_NONE: retro_hw_context_type = 0;
+pub const RETRO_HW_CONTEXT_OPENGL: retro_hw_context_type = 1;
+pub const RETRO_HW_CONTEXT_OPENGLES2: retro_hw_context_type = 2;
+pub const RETRO_HW_CONTEXT_OPENGL_CORE: retro_hw_context_type = 3;
+pub const RETRO_HW_CONTEXT_OPENGLES3: retro_hw_context_type = 4;
+pub const RETRO_HW_CONTEXT_OPENGLES_VERSION: retro_hw_context_type = 5;
+pub const RETRO_HW_CONTEXT_VULKAN: retro_hw_context_type = 6;
+pub const RETRO_HW_CONTEXT_D3D11: retro_hw_context_type = 7;
+pub const RETRO_HW_CONTEXT_D3D10: retro_hw_context_type = 8;
+pub const RETRO_HW_CONTEXT_D3D12: retro_hw_context_type = 9;
+pub const RETRO_HW_CONTEXT_D3D9: retro_hw_context_type = 10;
+pub const RETRO_HW_CONTEXT_RSX: retro_hw_context_type = 11;
+pub const RETRO_HW_CONTEXT_DEKO3D: retro_hw_context_type = 12;
+pub const RETRO_HW_CONTEXT_DUMMY: retro_hw_context_type = 2147483647;
+pub type retro_hw_context_type = ::std::os::raw::c_uint;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_hw_render_callback {
+    pub context_type: retro_hw_context_type,
+    pub context_reset: retro_hw_context_reset_t,
+    pub get_current_framebuffer: retro_hw_get_current_framebuffer_t,
+    pub get_proc_address: retro_hw_get_proc_address_t,
+    pub depth: bool,
+    pub stencil: bool,
+    pub bottom_left_origin: bool,
+    pub version_major: ::std::os::raw::c_uint,
+    pub version_minor: ::std::os::raw::c_uint,
+    pub cache_context: bool,
+    pub context_destroy: retro_hw_context_reset_t,
+    pub debug_context: bool,
 }
 pub const RETRO_PIXEL_FORMAT_0RGB1555: retro_pixel_format = 0;
 pub const RETRO_PIXEL_FORMAT_XRGB8888: retro_pixel_format = 1;

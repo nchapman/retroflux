@@ -2192,6 +2192,8 @@ name = "retroflux-libretro"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "glow",
+ "khronos-egl",
  "libloading 0.9.1",
  "retroflux-core",
  "retroflux-libretro-sys",

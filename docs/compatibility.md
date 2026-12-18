@@ -26,6 +26,26 @@ The two GPU readback tests now run serially. Running them concurrently in
 one process repeatedly crashed inside `vkEnumerateInstanceExtensionProperties`
 with Vulkan loader 1.4.370. The player opens a single instance.
 
+### Flycast on Linux
+
+The signed Linux x86-64 Flycast build `fbe185a` loaded Crazy Taxi 2 (USA)
+from CHD using its built-in REIOS, without an external Dreamcast BIOS.
+On Intel Mesa 26.3.2 it used OpenGL 4.6 Core and reported 640×480 at
+59.83 Hz with 44.1 kHz audio. In a virtual Mutter/XWayland session the
+game showed a controller and a new VMU with 200 free blocks in A1.
+Quitting, reopening and switching to Gambatte worked in the same window.
+Cold startup had audio drops. This checks startup, not gameplay, physical
+input, in-game saves or sustained performance.
+
+The [Linux GL path](architecture.md) requires EGL 1.5 with
+`EGL_MESA_platform_surfaceless` and desktop GL 3.3 or newer, even headless.
+It does not provide Vulkan, GLES or compatibility-profile contexts to cores.
+To check context lifetime, colors, orientation and repeats without a game:
+
+```sh
+mise exec -- cargo test --locked -p retroflux --test diagnostic -- --ignored --exact offscreen_gl
+```
+
 ### Release observations
 
 Frontend and exported Pulse at `9a62457`, no content or firmware, default

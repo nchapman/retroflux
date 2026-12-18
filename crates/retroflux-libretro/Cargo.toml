@@ -12,6 +12,10 @@ zip.workspace = true
 retroflux-core.workspace = true
 retroflux-libretro-sys.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+glow.workspace = true
+khronos-egl.workspace = true
+
 [build-dependencies]
 cc.workspace = true
 

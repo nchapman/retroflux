@@ -7,6 +7,8 @@
     printf("const _: () = assert!(align_of::<" #T ">() == %zu);\n", _Alignof(KIND T))
 #define LAYOUT(T) CHECK_LAYOUT(struct, T)
 #define ENUM(T) CHECK_LAYOUT(enum, T)
+#define HW_CONTEXT(V) \
+    printf("const _: () = assert!(" #V " == %d);\n", V)
 #define NAMED_FIELD(T, F, RUST_F) \
     printf("const _: () = assert!(offset_of!(" #T ", " #RUST_F ") == %zu);\n", offsetof(struct T, F))
 #define FIELD(T, F) NAMED_FIELD(T, F, F)
@@ -51,6 +53,38 @@ int main(void) {
     FIELD(retro_variable, key);
     FIELD(retro_variable, value);
     ENUM(retro_pixel_format);
+    ENUM(retro_hw_context_type);
+    HW_CONTEXT(RETRO_HW_CONTEXT_NONE);
+    HW_CONTEXT(RETRO_HW_CONTEXT_OPENGL);
+    HW_CONTEXT(RETRO_HW_CONTEXT_OPENGLES2);
+    HW_CONTEXT(RETRO_HW_CONTEXT_OPENGL_CORE);
+    HW_CONTEXT(RETRO_HW_CONTEXT_OPENGLES3);
+    HW_CONTEXT(RETRO_HW_CONTEXT_OPENGLES_VERSION);
+    HW_CONTEXT(RETRO_HW_CONTEXT_VULKAN);
+    HW_CONTEXT(RETRO_HW_CONTEXT_D3D11);
+    HW_CONTEXT(RETRO_HW_CONTEXT_D3D10);
+    HW_CONTEXT(RETRO_HW_CONTEXT_D3D12);
+    HW_CONTEXT(RETRO_HW_CONTEXT_D3D9);
+    HW_CONTEXT(RETRO_HW_CONTEXT_RSX);
+    HW_CONTEXT(RETRO_HW_CONTEXT_DEKO3D);
+    HW_CONTEXT(RETRO_HW_CONTEXT_DUMMY);
+    CHECK_LAYOUT(, retro_proc_address_t);
+    CHECK_LAYOUT(, retro_hw_context_reset_t);
+    CHECK_LAYOUT(, retro_hw_get_current_framebuffer_t);
+    CHECK_LAYOUT(, retro_hw_get_proc_address_t);
+    LAYOUT(retro_hw_render_callback);
+    FIELD(retro_hw_render_callback, context_type);
+    FIELD(retro_hw_render_callback, context_reset);
+    FIELD(retro_hw_render_callback, get_current_framebuffer);
+    FIELD(retro_hw_render_callback, get_proc_address);
+    FIELD(retro_hw_render_callback, depth);
+    FIELD(retro_hw_render_callback, stencil);
+    FIELD(retro_hw_render_callback, bottom_left_origin);
+    FIELD(retro_hw_render_callback, version_major);
+    FIELD(retro_hw_render_callback, version_minor);
+    FIELD(retro_hw_render_callback, cache_context);
+    FIELD(retro_hw_render_callback, context_destroy);
+    FIELD(retro_hw_render_callback, debug_context);
     ENUM(retro_language);
     ENUM(retro_av_enable_flags);
     ENUM(retro_log_level);

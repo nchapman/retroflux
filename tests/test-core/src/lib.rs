@@ -1,6 +1,7 @@
 //! Synchronous, owner-thread diagnostic fixture. One scenario per process.
 mod abi;
 mod capabilities;
+mod hardware;
 mod observe;
 mod options;
 
@@ -23,6 +24,7 @@ static VIDEO_RAM: [u8; 2] = [7, 8];
 struct Core {
     scenario: String,
     observation: observe::Observation,
+    render: hardware::Render,
     environment: Option<Environment>,
     system: *const c_char,
     save: *const c_char,
@@ -206,7 +208,9 @@ extern "C" fn retro_get_system_info(out: *mut SystemInfo) {
     let scenario = scenario();
     trace("metadata");
     let info = SystemInfo {
-        name: if scenario.starts_with("save-detect-") {
+        name: if scenario == "flycast-pad" {
+            c"Flycast"
+        } else if scenario.starts_with("save-detect-") {
             c"mGBA"
         } else if scenario.starts_with("save-genesis-") {
             c"Genesis Plus GX"
@@ -252,7 +256,8 @@ extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
             "diff-channels" | "diff-null" | "diff-missing" => {
                 SAVE_RAM.with(|ram| ram[0].set(u8::from(!core.check_option(None))))
             }
-            "capabilities" => core.register_capabilities(),
+            "capabilities" | "flycast-pad" => core.register_capabilities(),
+            "gl-core" | "gl-rejected" => return core.request_render(),
             "path" | "memory" | "save-path" => {
                 assert!(!game.is_null());
                 // SAFETY: Non-null game information is valid for this call.
@@ -436,6 +441,15 @@ extern "C" fn retro_run() {
             return;
         }
         trace("run");
+        if matches!(core.scenario.as_str(), "gl-core" | "gl-rejected") {
+            return core.hardware_frame();
+        }
+        if core.scenario == "flycast-pad" {
+            let mut updated = false;
+            assert!(core.request(GET_VARIABLE_UPDATE, &mut updated));
+            trace(&format!("expansion refresh={updated}"));
+            core.check_option(None);
+        }
         if core.frame == 0 && core.testing_options() {
             core.step_options();
         }
@@ -614,6 +628,10 @@ extern "C" fn retro_unload_game() {
     with_core(|core| {
         trace("unload");
         core.observation.loaded = false;
+        if core.scenario == "off-thread-load" {
+            // A failed load must not leave hardware negotiation open during cleanup.
+            core.request_render();
+        }
         if core.scenario == "off-thread-unload" {
             core.check_off_thread();
         }

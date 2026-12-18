@@ -37,7 +37,11 @@ impl Core {
     pub(super) fn register_capabilities(&self) {
         let pad = ControllerDescription {
             desc: c"Test Pad".as_ptr(),
-            id: TEST_PAD,
+            id: if self.scenario == "flycast-pad" {
+                JOYPAD
+            } else {
+                TEST_PAD
+            },
         };
         let mut ports = [
             ControllerInfo {
