@@ -345,7 +345,12 @@ that core starts with 128 KiB of RAM, the frontend keeps a copy after restoring
 the battery file. At each checkpoint and exit it updates only the currently
 exposed prefix (512 bytes or 8, 32, 64 or 128 KiB), preserving the rest of
 the image for the next startup. Each core transfer still matches the live
-region exactly. This exception doesn't apply to RTC data or other cores.
+region exactly. If detection finds no RAM, skip that battery write.
+
+Genesis Plus GX reports 64 KiB at startup but can omit trailing erased
+bytes after boot. Restore the omitted suffix as `0xff` for the next startup.
+An entirely erased image replaces an existing save but doesn't create a new
+one. Neither exception applies to RTC or other cores.
 
 [Runtime storage](../crates/retroflux-runtime/src/save.rs) uses raw, exact-size
 `.srm` and `.rtc` files in the save directory. The filename is the lowercase BLAKE3 digest

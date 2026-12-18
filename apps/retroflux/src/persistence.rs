@@ -44,37 +44,76 @@ pub(super) fn arguments(run: Command) -> Command {
 
 pub(super) struct BatteryRam {
     file: SaveFile,
-    // mGBA exposes a 128 KiB buffer before detecting the cartridge's save
-    // hardware. Retain its initialized tail, never read past the live region.
-    mgba_image: Option<Vec<u8>>,
+    layout: RamLayout,
+}
+
+enum RamLayout {
+    Fixed,
+    GenesisPlusGx,
+    Mgba(Vec<u8>),
 }
 
 impl From<SaveFile> for BatteryRam {
     fn from(file: SaveFile) -> Self {
         Self {
             file,
-            mgba_image: None,
+            layout: RamLayout::Fixed,
         }
     }
 }
 
-fn read_ram<S: SaveRam>(
-    session: &mut S,
-    host: &mut Host<'_>,
-    image: Option<&mut [u8]>,
-    bytes: &mut [u8],
-) -> Result<(), S::Error> {
-    if let Some(image) = image {
+enum RamRead<'a> {
+    Full,
+    Trimmed(usize),
+    Prefix(&'a mut [u8], usize),
+}
+
+impl RamLayout {
+    fn plan<S: SaveRam>(
+        &mut self,
+        file: &SaveFile,
+        session: &mut S,
+        host: &mut Host<'_>,
+    ) -> Result<Option<RamRead<'_>>, S::Error> {
+        if matches!(self, RamLayout::Fixed) {
+            return Ok(Some(RamRead::Full));
+        }
         let size = session.save_ram_size(host)?;
-        // EEPROM, SRAM and flash sizes. For any unexpected value retain the
-        // ordinary exact-length check, including a disappearing region.
-        if matches!(size, 512 | 8192 | 32_768 | 65_536 | 131_072) {
-            session.read_save_ram(host, &mut image[..size])?;
-            bytes.copy_from_slice(image);
-            return Ok(());
+        Ok(match self {
+            RamLayout::Mgba(_) if size == 0 => None,
+            RamLayout::Mgba(image) if matches!(size, 512 | 8192 | 32_768 | 65_536 | 131_072) => {
+                Some(RamRead::Prefix(image, size))
+            }
+            // Genesis Plus GX trims trailing erased bytes. A completely
+            // erased save only needs publishing if it replaces a prior image.
+            RamLayout::GenesisPlusGx if size == 0 && !file.has_snapshot() => None,
+            RamLayout::GenesisPlusGx if size <= 65_536 => Some(RamRead::Trimmed(size)),
+            // Let the adapter reject any unexpected length.
+            _ => Some(RamRead::Full),
+        })
+    }
+}
+
+impl RamRead<'_> {
+    fn read<S: SaveRam>(
+        self,
+        session: &mut S,
+        host: &mut Host<'_>,
+        bytes: &mut [u8],
+    ) -> Result<(), S::Error> {
+        match self {
+            Self::Full => session.read_save_ram(host, bytes),
+            Self::Trimmed(size) => {
+                bytes[size..].fill(0xff);
+                session.read_save_ram(host, &mut bytes[..size])
+            }
+            Self::Prefix(image, size) => {
+                session.read_save_ram(host, &mut image[..size])?;
+                bytes.copy_from_slice(image);
+                Ok(())
+            }
         }
     }
-    session.read_save_ram(host, bytes)
 }
 
 fn resume_bytes(
@@ -178,7 +217,9 @@ impl Persistence {
             if session.core_name() == "mGBA" && size == 128 * 1024 {
                 let mut image = vec![0; size];
                 session.read_save_ram(host, &mut image)?;
-                ram.mgba_image = Some(image);
+                ram.layout = RamLayout::Mgba(image);
+            } else if session.core_name() == "Genesis Plus GX" && size == 64 * 1024 {
+                ram.layout = RamLayout::GenesisPlusGx;
             }
             Some(ram)
         } else {
@@ -257,9 +298,14 @@ impl Persistence {
         if self.autosave_interval().is_none() {
             return Ok(());
         }
-        if let Some(ram) = &mut self.ram {
+        if let Some(ram) = &mut self.ram
+            && let Some(plan) = ram
+                .layout
+                .plan(&ram.file, session, host)
+                .map_err(|e| ("RAM", AutosaveError::Capture(e)))?
+        {
             ram.file
-                .autosave(|bytes| read_ram(session, host, ram.mgba_image.as_deref_mut(), bytes))
+                .autosave(|bytes| plan.read(session, host, bytes))
                 .map_err(|err| ("RAM", err))?;
         }
         if let Some(file) = &mut self.rtc {
@@ -308,12 +354,15 @@ impl Persistence {
             // A failed core read is terminal. Keep earlier captures and frontend
             // preferences eligible for commit, but skip all further reads.
             let capture_battery = || -> Result<(), (&str, S::Error)> {
-                if let Some(mut ram) = self.ram {
+                if let Some(mut ram) = self.ram
+                    && let Some(plan) = ram
+                        .layout
+                        .plan(&ram.file, session, host)
+                        .map_err(|e| ("RAM", e))?
+                {
                     pending.ram = Some(
                         ram.file
-                            .capture_with(|bytes| {
-                                read_ram(session, host, ram.mgba_image.as_deref_mut(), bytes)
-                            })
+                            .capture_with(|bytes| plan.read(session, host, bytes))
                             .map_err(|e| ("RAM", e))?,
                     );
                 }

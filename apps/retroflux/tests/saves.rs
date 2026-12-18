@@ -197,6 +197,43 @@ fn mgba_detects_a_smaller_save_after_boot_without_truncating_the_startup_image()
 }
 
 #[test]
+fn cartridges_detected_without_battery_ram_skip_only_the_battery_write() {
+    for core in ["save-genesis", "save-detect"] {
+        let game = Game::new();
+        let absent = format!("{core}-none");
+        game.run(&absent, 1, HEADLESS, 0);
+        assert!(game.files().is_empty());
+
+        game.run(&format!("{core}-present"), 1, HEADLESS, 0);
+        let [path]: [_; 1] = game.files().try_into().unwrap();
+        let previous = fs::read(&path).unwrap();
+        assert_eq!(&previous[..4], &[1, 11, 21, 0]);
+        game.run(&format!("{core}-invalid"), 1, HEADLESS, 1);
+        assert!(fs::read(&path).unwrap() == previous);
+        if core == "save-detect" {
+            game.run(&absent, 1, HEADLESS, 0);
+            assert!(fs::read(path).unwrap() == previous);
+        }
+    }
+    Game::new().run("save-disappears", 1, HEADLESS, 1);
+}
+
+#[test]
+fn genesis_reconstructs_trimmed_and_fully_erased_saves_for_the_next_boot() {
+    let game = Game::new();
+    game.run("save-genesis-present", 1, HEADLESS, 0);
+    let [path]: [_; 1] = game.files().try_into().unwrap();
+    fs::write(&path, vec![0x42; 65_536]).unwrap();
+    game.run("save-genesis-trimmed", 1, HEADLESS, 0);
+    let image = fs::read(&path).unwrap();
+    assert_eq!(image.len(), 65_536);
+    assert_eq!(image[284], 0x42);
+    assert!(image[285..].iter().all(|&b| b == 0xff));
+    game.run("save-genesis-none", 1, HEADLESS, 0);
+    assert!(fs::read(path).unwrap() == vec![0xff; 65_536]);
+}
+
+#[test]
 fn null_or_oversized_regions_fail_before_stepping() {
     let game = Game::new();
     for scenario in ["save-null", "save-oversized"] {

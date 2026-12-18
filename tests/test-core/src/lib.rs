@@ -41,6 +41,9 @@ thread_local! {
         if scenario().starts_with("save-detect-") {
             ram.resize(128 * 1024, Cell::new(0xff));
         }
+        if scenario().starts_with("save-genesis-") {
+            ram.resize(64 * 1024 + 1, Cell::new(0xff));
+        }
         if scenario() == "save-oversized" {
             ram.resize(16 * 1024 * 1024 + 1, Cell::new(0));
         }
@@ -205,6 +208,8 @@ extern "C" fn retro_get_system_info(out: *mut SystemInfo) {
     let info = SystemInfo {
         name: if scenario.starts_with("save-detect-") {
             c"mGBA"
+        } else if scenario.starts_with("save-genesis-") {
+            c"Genesis Plus GX"
         } else {
             c"Diagnostic"
         }
@@ -370,11 +375,17 @@ extern "C" fn retro_get_memory_size(id: u32) -> usize {
         RETRO_MEMORY_SAVE_RAM if core.has_ram() => {
             if core.frame > 0 {
                 match core.scenario.as_str() {
+                    "save-detect-none" | "save-genesis-none" | "save-disappears" => return 0,
+                    "save-genesis-trimmed" => return 285,
+                    "save-genesis-invalid" => return 65_537,
                     "save-resize" | "save-detect-invalid" => return 3,
                     "save-detect-flash" => return 64 * 1024,
                     "save-detect-sram" => return 32 * 1024,
                     _ => (),
                 }
+            }
+            if core.scenario.starts_with("save-genesis-") {
+                return 64 * 1024;
             }
             SAVE_RAM.with(Vec::len)
         }

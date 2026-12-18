@@ -81,6 +81,11 @@ impl SaveFile {
         &self.path
     }
 
+    /// Whether a previous image was loaded or published during this session.
+    pub fn has_snapshot(&self) -> bool {
+        self.original.is_some()
+    }
+
     /// Leave the core's own initialization intact when there is no save.
     pub fn restore<S: SaveRam>(
         &self,
