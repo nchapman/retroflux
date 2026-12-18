@@ -122,7 +122,9 @@ impl SaveFile {
         self.capture_with(|bytes| session.read_rtc(host, bytes))
     }
 
-    fn capture_with<E>(
+    /// Like [Self::autosave], let the host fill an exact-size image, but
+    /// defer publication until after successful teardown.
+    pub fn capture_with<E>(
         self,
         read: impl FnOnce(&mut [u8]) -> Result<(), E>,
     ) -> Result<PendingSave, E> {

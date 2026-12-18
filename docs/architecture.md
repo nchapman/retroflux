@@ -335,9 +335,17 @@ bytes synchronously. The [libretro adapter](../crates/retroflux-libretro/src/loa
 queries `RETRO_MEMORY_SAVE_RAM` and the independent `RETRO_MEMORY_RTC`
 (via `Rtc`) after loading and reacquires the region for
 each copy. Zero size means unsupported. Reject null nonempty regions, sizes
-above 16 MiB and length changes. A clean shutdown step still permits a final
+above 16 MiB and mismatched transfer lengths. A clean shutdown step still permits a final
 read before unload; an operation failure does not. The core must provide
 initialized, exclusively accessible bytes until the next call.
+
+The frontend normally requires a constant region size. [mGBA can detect a
+smaller save device during boot](compatibility.md#phase-7a-save-ram). When
+that core starts with 128 KiB of RAM, the frontend keeps a copy after restoring
+the battery file. At each checkpoint and exit it updates only the currently
+exposed prefix (512 bytes or 8, 32, 64 or 128 KiB), preserving the rest of
+the image for the next startup. Each core transfer still matches the live
+region exactly. This exception doesn't apply to RTC data or other cores.
 
 [Runtime storage](../crates/retroflux-runtime/src/save.rs) uses raw, exact-size
 `.srm` and `.rtc` files in the save directory. The filename is the lowercase BLAKE3 digest

@@ -38,9 +38,44 @@ pub(super) fn arguments(run: Command) -> Command {
     )
 }
 
+pub(super) struct BatteryRam {
+    file: SaveFile,
+    // mGBA exposes a 128 KiB buffer before detecting the cartridge's save
+    // hardware. Retain its initialized tail, never read past the live region.
+    mgba_image: Option<Vec<u8>>,
+}
+
+impl From<SaveFile> for BatteryRam {
+    fn from(file: SaveFile) -> Self {
+        Self {
+            file,
+            mgba_image: None,
+        }
+    }
+}
+
+fn read_ram<S: SaveRam>(
+    session: &mut S,
+    host: &mut Host<'_>,
+    image: Option<&mut [u8]>,
+    bytes: &mut [u8],
+) -> Result<(), S::Error> {
+    if let Some(image) = image {
+        let size = session.save_ram_size(host)?;
+        // EEPROM, SRAM and flash sizes. For any unexpected value retain the
+        // ordinary exact-length check, including a disappearing region.
+        if matches!(size, 512 | 8192 | 32_768 | 65_536 | 131_072) {
+            session.read_save_ram(host, &mut image[..size])?;
+            bytes.copy_from_slice(image);
+            return Ok(());
+        }
+    }
+    session.read_save_ram(host, bytes)
+}
+
 pub(super) struct Persistence {
     pub(super) autosave_interval: Option<Duration>,
-    pub(super) ram: Option<SaveFile>,
+    pub(super) ram: Option<BatteryRam>,
     pub(super) rtc: Option<SaveFile>,
     pub(super) target: Option<(StateSlots, u8)>,
 }
@@ -68,7 +103,13 @@ impl Persistence {
             .map_err(|e| format!("loading save RAM: {e}"))?;
             file.restore(session, host)?;
             println!("Save RAM: {size} bytes at {}", file.path().display());
-            Some(file)
+            let mut ram = BatteryRam::from(file);
+            if session.core_name() == "mGBA" && size == 128 * 1024 {
+                let mut image = vec![0; size];
+                session.read_save_ram(host, &mut image)?;
+                ram.mgba_image = Some(image);
+            }
+            Some(ram)
         } else {
             None
         };
@@ -137,8 +178,9 @@ impl Persistence {
         if self.autosave_interval().is_none() {
             return Ok(());
         }
-        if let Some(file) = &mut self.ram {
-            file.autosave(|bytes| session.read_save_ram(host, bytes))
+        if let Some(ram) = &mut self.ram {
+            ram.file
+                .autosave(|bytes| read_ram(session, host, ram.mgba_image.as_deref_mut(), bytes))
                 .map_err(|err| ("RAM", err))?;
         }
         if let Some(file) = &mut self.rtc {
@@ -187,8 +229,14 @@ impl Persistence {
             // A failed core read is terminal. Keep earlier captures and frontend
             // preferences eligible for commit, but skip all further reads.
             let capture_battery = || -> Result<(), (&str, S::Error)> {
-                if let Some(file) = self.ram {
-                    pending.ram = Some(file.capture(session, host).map_err(|e| ("RAM", e))?);
+                if let Some(mut ram) = self.ram {
+                    pending.ram = Some(
+                        ram.file
+                            .capture_with(|bytes| {
+                                read_ram(session, host, ram.mgba_image.as_deref_mut(), bytes)
+                            })
+                            .map_err(|e| ("RAM", e))?,
+                    );
                 }
                 if let Some(file) = self.rtc {
                     pending.rtc = Some(file.capture_rtc(session, host).map_err(|e| ("RTC", e))?);
@@ -330,7 +378,11 @@ mod tests {
         saves.rtc = Some(SaveFile::open_rtc(dir.path(), "core", &b"rom"[..], 2).unwrap());
         assert_eq!(saves.autosave_interval(), interval);
         saves.rtc = None;
-        saves.ram = Some(SaveFile::open(dir.path(), "core", &b"rom"[..], 4).unwrap());
+        saves.ram = Some(
+            SaveFile::open(dir.path(), "core", &b"rom"[..], 4)
+                .unwrap()
+                .into(),
+        );
         assert_eq!(saves.autosave_interval(), interval);
         saves.autosave_interval = None;
         assert_eq!(saves.autosave_interval(), None);

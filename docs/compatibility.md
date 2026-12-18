@@ -371,6 +371,18 @@ left byte-identical saves. In a separate probe, a marker inserted into a
 disposable save survived one step in a fresh process. This checks transfer,
 not the game's own save menu, RTC or long-term progress.
 
+On Linux x86-64, the signed Arch `libretro-mgba` package
+`20261208.102528.g0756cfb071bf-1` reported `mGBA` / `0.11-makepkg-10130-0756cfb07`
+(core SHA-256 `f43e06979efb8e6fca2caf62cd950efca95079ec7d57fc862cc242051ba5689c`).
+With default options, empty system directory and eight local GBA ZIPs, every
+run started with a 128 KiB save region. After 240 steps with neutral input,
+`--compatibility-report` showed 512, 8192, 32768, 65536 or 131072 bytes.
+The [frontend](architecture.md#save-ram) wrote 128 KiB files and a fresh
+process restored them and reported the same detected sizes. Two of the eight
+files changed on the second boot. These are startup and transfer probes, not
+verification of in-game progress. The diagnostic regression test separately
+checks preservation of previously saved bytes outside the detected region.
+
 ## Phase 7b: Save states
 
 [Slot integration tests](../apps/retroflux/tests/states.rs) resume the diagnostic

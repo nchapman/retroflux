@@ -141,7 +141,7 @@ fn capture(dir: &Path, steps: usize) -> (Report, std::path::PathBuf) {
     let path = ram.path().to_owned();
     let saves = Persistence {
         autosave_interval: None,
-        ram: Some(ram),
+        ram: Some(ram.into()),
         rtc: None,
         target: Some((slots(dir), 0)),
     };
@@ -490,7 +490,7 @@ fn clean_reset_shutdown_keeps_final_battery_capture() {
     let path = ram.path().to_owned();
     playback.saves = Some(Persistence {
         autosave_interval: None,
-        ram: Some(ram),
+        ram: Some(ram.into()),
         rtc: None,
         target: None,
     });
@@ -568,7 +568,7 @@ fn checkpoint_conflict_stops_play_but_preserves_independent_exit_state() {
     std::fs::write(&path, [99]).unwrap();
     playback.saves = Some(Persistence {
         autosave_interval: Some(Duration::ZERO),
-        ram: Some(ram),
+        ram: Some(ram.into()),
         rtc: None,
         target: Some((slots(dir.path()), 3)),
     });
@@ -603,7 +603,7 @@ fn active_play_checkpoints_battery_before_final_capture() {
     playback.saves = Some(Persistence {
         // Every non-final step is due without a wall-clock dependency.
         autosave_interval: Some(Duration::ZERO),
-        ram: Some(ram),
+        ram: Some(ram.into()),
         rtc: None,
         target: None,
     });

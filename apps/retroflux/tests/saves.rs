@@ -176,6 +176,27 @@ fn failed_step_teardown_or_final_size_change_preserves_the_previous_save() {
 }
 
 #[test]
+fn mgba_detects_a_smaller_save_after_boot_without_truncating_the_startup_image() {
+    let game = Game::new();
+    game.run("save-detect-flash", 2, HEADLESS, 0);
+    let [path]: [_; 1] = game.files().try_into().unwrap();
+    let mut image = fs::read(&path).unwrap();
+    assert_eq!(image.len(), 128 * 1024);
+    assert_eq!(&image[..4], &[2, 12, 22, 1]);
+    assert!(image[4..].iter().all(|&b| b == 0xff));
+
+    image[100_000] = 0x42;
+    fs::write(&path, &image).unwrap();
+    let events = game.run("save-detect-sram", 1, HEADLESS, 0);
+    assert!(events.contains("initial=[2, 12, 22, 1]"), "{events}");
+    image[..4].copy_from_slice(&[3, 13, 23, 2]);
+    assert!(fs::read(&path).unwrap() == image);
+
+    game.run("save-detect-invalid", 1, HEADLESS, 1);
+    assert!(fs::read(&path).unwrap() == image);
+}
+
+#[test]
 fn null_or_oversized_regions_fail_before_stepping() {
     let game = Game::new();
     for scenario in ["save-null", "save-oversized"] {

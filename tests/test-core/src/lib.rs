@@ -38,6 +38,9 @@ thread_local! {
     // oversized probe backs its entire advertised range with writable bytes.
     static SAVE_RAM: Vec<Cell<u8>> = {
         let mut ram = vec![Cell::new(0), Cell::new(10), Cell::new(20), Cell::new(255)];
+        if scenario().starts_with("save-detect-") {
+            ram.resize(128 * 1024, Cell::new(0xff));
+        }
         if scenario() == "save-oversized" {
             ram.resize(16 * 1024 * 1024 + 1, Cell::new(0));
         }
@@ -200,7 +203,12 @@ extern "C" fn retro_get_system_info(out: *mut SystemInfo) {
     let scenario = scenario();
     trace("metadata");
     let info = SystemInfo {
-        name: c"Diagnostic".as_ptr(),
+        name: if scenario.starts_with("save-detect-") {
+            c"mGBA"
+        } else {
+            c"Diagnostic"
+        }
+        .as_ptr(),
         version: c"1".as_ptr(),
         extensions: c"diag".as_ptr(),
         need_fullpath: matches!(scenario.as_str(), "path" | "observe-path" | "save-path"),
@@ -360,8 +368,13 @@ extern "C" fn retro_get_memory_size(id: u32) -> usize {
             VIDEO_RAM.len()
         }
         RETRO_MEMORY_SAVE_RAM if core.has_ram() => {
-            if core.scenario == "save-resize" && core.frame > 0 {
-                return 3;
+            if core.frame > 0 {
+                match core.scenario.as_str() {
+                    "save-resize" | "save-detect-invalid" => return 3,
+                    "save-detect-flash" => return 64 * 1024,
+                    "save-detect-sram" => return 32 * 1024,
+                    _ => (),
+                }
             }
             SAVE_RAM.with(Vec::len)
         }
