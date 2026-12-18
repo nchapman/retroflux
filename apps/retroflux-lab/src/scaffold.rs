@@ -16,6 +16,7 @@ macro_rules! templates {
 const FILES: &[(&str, &str)] = templates![
     ".github/workflows/ci.yml",
     ".gitignore",
+    "AGENTS.md",
     "Cargo.toml.in",
     "NOTICE-Retroflux",
     "PLAN.md",

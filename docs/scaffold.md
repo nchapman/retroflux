@@ -17,7 +17,8 @@ also accepts spaces and parentheses and defaults to `NAME`. `--reference`
 fills in a commented example, not a trust decision.
 
 Lab writes embedded files only. It does not initialize Git, run tools, fetch
-dependencies or load a core. Review the generated README and `mise.toml`,
+dependencies or load a core. Start with the generated `AGENTS.md` for the porting loop and
+acceptance criteria. Review the README and `mise.toml`,
 then install the prerequisites and check the workspace:
 
 ```sh

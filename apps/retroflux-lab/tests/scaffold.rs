@@ -52,6 +52,9 @@ fn creates_an_independent_project_without_running_tools() {
     assert!(output.status.success(), "{output:?}");
     let root = temp.path().join("test-port2");
     let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
+    let guide = read("AGENTS.md");
+    assert!(guide.contains("Test System (Gen 2)"));
+    assert!(guide.contains("retroflux-lab --local retroflux.local.toml verify"));
     let project = read("retroflux.toml");
     assert!(project.contains("# name = \"Ref-v1.2\""));
     let config: toml::Table = toml::from_str(&project).unwrap();
