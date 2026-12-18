@@ -92,7 +92,7 @@ pub(super) fn evaluate(
     root: &Path,
     case: &Case,
     reference: &Core<'_>,
-    candidate: &Core<'_>,
+    candidate: Option<&Core<'_>>,
     expected: Option<&Pin>,
 ) -> AppResult<Outcome> {
     let recording = Replay::open(&root.join(&case.recording))?;
@@ -139,7 +139,7 @@ pub(super) fn evaluate(
     let result = compare_frames(
         (
             launch("reference", reference)?,
-            launch("candidate", candidate)?,
+            launch("candidate", candidate.unwrap_or(reference))?,
         ),
         &channels,
         frames,
@@ -157,7 +157,7 @@ pub(super) fn evaluate(
                     if expected.content != pin.content || expected.options != pin.options {
                         return Err("reference content or options changed since freeze".into());
                     }
-                } else if pin.options != right.options()? {
+                } else if candidate.is_none() && pin.options != right.options()? {
                     return Err("unstable reference options".into());
                 }
             }

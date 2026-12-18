@@ -21,7 +21,7 @@ pub(super) fn command(cmd: Command) -> Command {
     };
     cmd.group(
         ArgGroup::new("cores")
-            .args(["reference", "candidate"])
+            .args(["reference", "candidate", "suite"])
             .required(true)
             .multiple(true),
     )
@@ -308,22 +308,32 @@ impl Report<'_> {
     }
 }
 
-pub(super) fn run(args: &ArgMatches) -> AppResult<u8> {
-    let path = args.get_one::<PathBuf>("manifest").unwrap();
+pub(crate) fn run(args: &ArgMatches, project: Option<(&Path, &Path, &[String])>) -> AppResult<u8> {
+    let path = match project {
+        Some((lock, _, _)) => lock,
+        None => args.get_one::<PathBuf>("manifest").unwrap(),
+    };
     let frozen = Frozen::load(path)?;
-    let candidate_options: Vec<_> = args
-        .get_many::<String>("candidate-option")
-        .into_iter()
-        .flatten()
-        .cloned()
-        .collect();
+    let candidate_options = match project {
+        Some((_, _, options)) => options.to_vec(),
+        None => args
+            .get_many::<String>("candidate-option")
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect(),
+    };
     let mut cores = Vec::new();
     let mut hashes = BTreeMap::new();
     for (side, options) in [
         ("reference", &frozen.plan.reference_options),
         ("candidate", &candidate_options),
     ] {
-        if let Some(path) = args.get_one::<PathBuf>(side) {
+        let library = match project {
+            Some((_, candidate, _)) => (side == "candidate").then_some(candidate),
+            None => args.get_one::<PathBuf>(side).map(PathBuf::as_path),
+        };
+        if let Some(path) = library {
             let hash = digest(path)?;
             if side == "reference" && hash != frozen.reference_blake3 {
                 return Err("reference library differs from frozen build".into());

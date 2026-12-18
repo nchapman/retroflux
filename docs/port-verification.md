@@ -5,6 +5,10 @@ core.** The first deliverable is a command another developer can run from
 power-on to reproduce a named event. They shouldn't need your player, saves,
 network connection or knowledge of the game.
 
+For a new repository, [scaffold the SDK and libretro workspace](scaffold.md).
+For an existing port, [configure Lab directly](projects.md) without replacing
+its plans or regenerating its recordings.
+
 ## Recommended path
 
 **One correctness target: reproduce the pinned upstream emulator.** Match

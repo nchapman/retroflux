@@ -1,0 +1,15 @@
+[package]
+name = "{{name}}-libretro"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+native_core = { package = "{{name}}", path = ".." }
+retroflux-libretro-export.workspace = true
+
+[lints]
+workspace = true

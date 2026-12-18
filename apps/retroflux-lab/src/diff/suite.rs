@@ -1,10 +1,10 @@
 //! Batch preparation and offline acceptance for local gameplay recordings.
-mod bench;
+pub(crate) mod bench;
 mod coverage;
 mod evaluate;
 mod replay_memory;
 pub(crate) use bench::worker as bench_worker;
-mod manifest;
+pub(crate) mod manifest;
 mod transitions;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,11 +22,21 @@ use manifest::{Case, Frozen, Inspection, Pin, Plan, parent};
 
 pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> Command {
     let action = |name: &'static str, about: &'static str| {
+        let mut manifest = Arg::new("manifest");
+        if name != "bench" {
+            manifest = manifest.requires("reference");
+        }
+        if matches!(name, "run" | "transitions") {
+            manifest = manifest.requires("candidate");
+        }
+        if name == "freeze" {
+            manifest = manifest.requires_all(["review", "output"]);
+        }
         Command::new(name)
             .about(about)
+            .arg(crate::project::suite_arg())
             .arg(
-                Arg::new("manifest")
-                    .required(true)
+                manifest
                     .help(if matches!(name, "run" | "transitions" | "bench") {
                         "Frozen suite from 'suite freeze'"
                     } else {
@@ -39,7 +49,7 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
                     })
                     .value_parser(value_parser!(PathBuf)),
             )
-            .arg(reference.clone().required(name != "bench"))
+            .arg(reference.clone().required(false).requires("manifest"))
             .arg(
                 Arg::new("json")
                     .long("json")
@@ -53,8 +63,8 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
         .help("Select one case by ID");
     let replay = |name, about| {
         action(name, about)
-            .arg(candidate.clone().required(name != "bench"))
-            .arg(candidate_option.clone())
+            .arg(candidate.clone().required(false).requires("manifest"))
+            .arg(candidate_option.clone().requires("manifest"))
             .arg(single.clone())
             .arg(
                 Arg::new("fast")
@@ -67,12 +77,16 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
     Command::new("suite")
         .about("Generate, review, freeze and compare local gameplay suites")
         .subcommand_required(true)
+        .subcommand(crate::project::list_command())
+        .subcommand(crate::project::saves_command())
         .subcommand(
             action(
                 "generate",
                 "Create verified recordings at the paths in a trusted plan",
             )
             .arg(single.clone())
+            .arg(crate::project::trial_arg())
+            .arg(Arg::new("mode").long("mode").requires("trial"))
             .arg(
                 Arg::new("player")
                     .long("player")
@@ -84,16 +98,17 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
         .subcommand(action(
             "inspect",
             "Replay the reference twice and review coverage before freezing",
-        ))
+        ).arg(crate::project::trial_arg()))
         .subcommand(
             action(
                 "freeze",
                 "Pin reviewed cases after two matching reference replays",
             )
+            .arg(crate::project::trial_arg())
             .arg(
                 Arg::new("review")
                     .long("review")
-                    .required(true)
+                    .requires("manifest")
                     .value_parser(value_parser!(PathBuf))
                     .value_name("REPORT")
                     .help("Approved JSON report from suite inspect --json"),
@@ -101,7 +116,7 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
             .arg(
                 Arg::new("output")
                     .long("output")
-                    .required(true)
+                    .requires("manifest")
                     .value_parser(value_parser!(PathBuf))
                     .value_name("NEW_LOCK")
                     .help("New lock file in the plan directory"),
@@ -111,15 +126,15 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
             "bench",
             "Time frozen gameplay without checking parity (use suite run for correctness)",
         )))
-        .subcommand(replay(
+        .subcommand(crate::project::selection(replay(
             "run",
             "Compare a candidate against a frozen suite without a player",
-        ))
+        )))
         .subcommand(
-            replay(
+            crate::project::selection(replay(
                 "transitions",
                 "Check reset, state replay and battery persistence on frozen recordings",
-            )
+            ))
             .after_help("Examples (append to the required arguments):
   --case intro --checkpoint 0 --checkpoint 120 --replay-length 30
   --host-owned-saves --discover-save-change --min-exercised save-ownership=1
@@ -193,13 +208,18 @@ Exit: 0 passed (may include skips), 1 mismatch, 2 blocked or coverage unmet.")
 
 pub(crate) fn run(args: &ArgMatches) -> ExitCode {
     let (action, args) = args.subcommand().expect("required by clap");
-    match batch(action, args) {
-        Ok(code) => ExitCode::from(code),
-        Err(error) => {
-            eprintln!("error: {error}");
-            ExitCode::from(2)
-        }
+    if matches!(action, "list" | "saves") || !args.contains_id("manifest") {
+        return crate::project::exit(crate::project::run(action, args));
     }
+    if action == "bench" {
+        return crate::project::exit(bench::run(args, None));
+    }
+    crate::project::exit(batch(action, args, None).map(|(code, report)| {
+        if let Some(report) = report {
+            println!("{report}");
+        }
+        code
+    }))
 }
 
 fn digest(path: &Path) -> AppResult<String> {
@@ -372,7 +392,7 @@ impl Batch<'_> {
                 self.root,
                 case,
                 &self.reference,
-                self.candidate.as_ref().unwrap_or(&self.reference),
+                self.candidate.as_ref(),
                 expected,
             )?;
             row.frame = Some(outcome.frame);
@@ -418,16 +438,17 @@ impl Batch<'_> {
     }
 }
 
-fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
-    if action == "bench" {
-        return bench::run(args);
-    }
+pub(crate) fn batch(
+    action: &str,
+    args: &ArgMatches,
+    live_root: Option<&Path>,
+) -> AppResult<(u8, Option<serde_json::Value>)> {
     let path = args.get_one::<PathBuf>("manifest").unwrap();
-    let root = parent(path);
+    let root = live_root.unwrap_or_else(|| parent(path));
     let reference = args.get_one::<PathBuf>("reference").unwrap();
     let reference_hash = digest(reference)?;
     let replay = matches!(action, "run" | "transitions");
-    let (plan, expected, mut lock) = if replay {
+    let (plan, expected, mut lock) = if replay && live_root.is_none() {
         let frozen = Frozen::load(path)?;
         if frozen.reference_blake3 != reference_hash {
             return Err("reference library differs from frozen build".into());
@@ -570,7 +591,7 @@ fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
                     .collect::<Vec<_>>()
             );
         }
-        println!("{report}");
+        return Ok((code, Some(report)));
     } else {
         let verbose = coverage.is_some() && args.get_flag("verbose");
         let compact = coverage.is_some() && !verbose;
@@ -631,5 +652,5 @@ fn batch(action: &str, args: &ArgMatches) -> AppResult<u8> {
             println!("Missing tags: {missing:?}");
         }
     }
-    Ok(code)
+    Ok((code, None))
 }

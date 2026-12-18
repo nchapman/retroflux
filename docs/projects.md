@@ -1,0 +1,204 @@
+# Project-aware Retroflux Lab (Unix)
+
+Use one `retroflux.toml` per emulator repository instead of a dispatcher
+script. Cargo or mise still builds the candidate. Lab selects cases, checks
+pins and runs the comparisons. It doesn't run project hooks, build arbitrary
+code, download cores or change a release baseline.
+
+[Start a new project](scaffold.md) or add the two files below to an existing
+port. Use a Lab build with `suite list` support. Existing [explicit commands](suites.md)
+with a positional plan or lock still work without any project files.
+
+```sh
+retroflux-lab suite list
+retroflux-lab --local retroflux.local.toml doctor
+retroflux-lab --local retroflux.local.toml suite run --fast
+retroflux-lab --local retroflux.local.toml verify
+```
+
+`verify` here means **all gameplay acceptance locks**, not the port's entire
+release checklist. It doesn't include compatibility, live diagnostics,
+lifecycle probes, generated tests or native benchmarks. No acceptance suites
+is an error, not a pass.
+
+## Two files, two responsibilities
+
+Lab discovers the nearest `retroflux.toml` from the working directory upward.
+Use `--project path/to/retroflux.toml` to choose one. The directory containing
+the manifest is the project root. Unknown keys and unsupported versions fail.
+
+**Commit `retroflux.toml`**. Here's a single-mode example. Replace the digest
+with the actual SHA-256 of an independently trusted library. The reference
+name and revision are descriptive; the digest is checked before execution.
+
+```toml
+version = 1
+
+[project]
+name = "my-port"
+system = "Demo System"
+workspace = ".retroflux" # default, relative to the project root
+
+[reference]
+name = "upstream"
+revision = "pinned-build-id"
+sha256 = "<64 hex digits>"
+
+[modes.base]
+content = "Demo System" # optional subfolder of paths.content
+presets = "suites/gameplay/presets/base.json" # needed for generation
+player = "model" # optional requirement: model, novelty or first
+candidate_options = [] # optional array of unique KEY=VALUE strings
+
+[suites.base]
+mode = "base"
+group = "acceptance"
+plan = "suites/gameplay/acceptance/base.json"
+pins = "suites/gameplay/acceptance/base.sha256"
+workspace = "gameplay/base" # under project.workspace, not the plan directory
+
+# Optional. Use measured coverage, not the latest passing count.
+[suites.base.saves]
+minimum_routes = 1
+
+[transitions] # optional; defaults shown
+host_owned_saves = true
+replay_memory = ["system", "vram"]
+replay_length = 60
+```
+
+**Ignore `retroflux.local.toml` and the private workspace.** Only an explicit
+`--local FILE` authorizes native libraries. Lab never automatically reads a
+local file from a checkout. Review the project, paths and actual binaries
+before running anything. A checksum does not make an unknown core safe.
+Both CLI file arguments resolve from the current directory; paths *in* the
+local file are absolute or relative to the project root. The local file can
+supply paths only, not options, checksums, endpoints or coverage overrides.
+
+```toml
+[paths]
+reference = "/trusted/cores/upstream.so"
+candidate = "target/release/libmy_port_libretro.so"
+content = "/private/collections" # optional, used when preparing plans
+```
+
+`doctor` checks paths, reference digest, pins and presence of inputs without
+loading a library. `suite list` also works before private inputs are installed;
+read its pin status separately from the exit code. Neither proves parity.
+
+## Add a suite
+
+Keep the existing [JSON plan format](suites.md#prepare-a-private-plan).
+Reference options and comparison channels belong to the plan, not a second
+copy in TOML. Content and recording paths are relative to the suite's private
+workspace. Project plans cannot use absolute input paths or `..`. For the
+example above, install the approved inputs and `lock.json` in
+`.retroflux/gameplay/base/`. Pin the approved public plan and private lock
+using **project-root-relative** filenames. For example, after review:
+
+```sh
+shasum -a 256 suites/gameplay/acceptance/base.json .retroflux/gameplay/base/lock.json \
+  > suites/gameplay/acceptance/base.sha256
+```
+
+Never update a pin just to accept a failed check. Lab requires both entries,
+checks all listed hashes, rejects symlinked pin paths and checks that the
+parsed plan matches the frozen one. The lock also pins the reference build,
+content, controls and observations. To restore a missing approved lock, install
+its exact recordings and content, run `suite inspect --suite base`, review
+`review.json`, then `suite freeze --suite base` with `--local` as above.
+A pin mismatch is a blocker; investigate before moving any rejected local
+artifact aside. Do not regenerate the recording.
+
+Add further `[suites.NAME]` tables with `group = "compatibility"` for
+additional frozen coverage. For [uncontrolled clocks](rtc-verification.md)
+use a **live** diagnostic instead. Pin the public plan and every recording
+directly in its SHA-256 manifest. It may share another suite's private input
+directory. There is no lock or claim of deterministic parity.
+
+```toml
+[suites.clock]
+mode = "base"
+group = "diagnostics"
+kind = "live"
+reason = "Uncontrolled real-time clock"
+plan = "suites/gameplay/diagnostics/clock.json"
+pins = "suites/gameplay/diagnostics/clock.sha256"
+workspace = "gameplay/extra"
+```
+
+## Select and report
+
+Examples below assume the project root and a reviewed local file:
+
+```sh
+lab() { retroflux-lab --local retroflux.local.toml "$@"; }
+lab suite run                             # acceptance
+lab suite run --group compatibility
+lab suite run --group diagnostics
+lab suite run --all --json                # all groups, not lifecycle
+lab suite run --suite base --case intro
+lab suite transitions --suite base
+lab suite saves                           # acceptance suites with save targets
+lab suite bench --suite base --trials 3   # candidate export, not a parity test
+```
+
+- `--suite`, `--group` and `--all` are alternatives. `--fast` and `--case`
+  are alternative filters. A bare `--case ID` searches across suites, preferring
+  a unique acceptance route. Resolve ambiguities with `--suite NAME`.
+- Project `run`, `verify`, `transitions` and `saves` attempt each selected
+  suite. Exit **0** means matched, **1** a difference, **2** blocked or invalid.
+  The highest code wins. Live outcomes are observations only. With `--json`,
+  read `suites[].suite`, `group`, `kind`, `reason`, `exit_code` and `report`
+  (the ordinary Lab report or an error). Configuration and selection errors
+  can fail before a batch starts. Bench retains its own report format.
+- [Transitions](suites.md#check-lifecycle-transitions) require reset and
+  full-context replay on **every** route of a whole frozen suite. A subset
+  omits those minimums. Choose `system`, `vram`, `save`, `rtc` or an empty
+  list for replay memory and 1–3600 steps. Disabling host-owned saves probes
+  ordinary state plus full-context replay instead. `suite saves` requires
+  host ownership, discovers save changes, adds save memory and enforces the
+  configured minimum separately for ownership, battery and full-context.
+  Use an explicit lock for custom probe flags.
+
+## Prepare a new trial
+
+```sh
+lab suite generate --mode base --trial pilot --case intro \
+  --player model --endpoint "$DECISION_URL"
+lab suite inspect --trial pilot
+# Watch the recording and review the inspection before freezing.
+lab suite freeze --trial pilot
+```
+
+Only choose a trusted model endpoint. Project generation requires both model
+flags explicitly; it won't infer permission from a preset or `.env` file.
+Without a player requirement or selection the offline default is novelty.
+Respect the port's [player policy](port-verification.md#recommended-path).
+Lab copies the preset (only the chosen case for a pilot) into
+`<project.workspace>/trials/pilot/plan.json`. If needed, it can link `roms/`
+to the mode's local collection. Install other collections manually. Use a
+fresh trial name on retries. The inspection and lock are not overwritten.
+Freezing a trial does **not** promote it; review the inputs, install them
+under a permanent suite workspace and pin the approved experiment separately.
+
+## Migrate an existing dispatcher
+
+For example, the Game Boy port can map its existing artifacts without
+renaming private directories or converting legacy recordings:
+
+| Suite name | Mode | Group | Plan and pin stem under `suites/gameplay/` | Workspace | Save minimum |
+| --- | --- | --- | --- | --- | --- |
+| `dmg` | `dmg` | acceptance | `acceptance/dmg` | `gameplay/v1` | 1 |
+| `cgb` | `cgb` | acceptance | `acceptance/cgb` | `gameplay/cgb-v1` | 5 |
+| `dmg-extra` | `dmg` | compatibility | `compatibility/dmg` | `gameplay/v2` | — |
+| `cgb-extra` | `cgb` | compatibility | `compatibility/cgb` | `gameplay/cgb-v2` | — |
+| `rtc` | `cgb` | diagnostics (live) | `diagnostics/rtc` | `gameplay/cgb-v2` | — |
+
+Use `.json` and `.sha256` for each stem. Preserve the Color model-player
+requirement and the extra `dmg-roms/` link for Yellow. Keep the old commands
+until the port has compared all 11 acceptance, 48 compatibility and two live
+routes, exit codes and lifecycle coverage on the same binaries. Check first
+differences, not just totals. Native SDK benchmarking and building the release
+export remain port tasks. This is a migration recipe, not a claim that the
+[Game Boy project](gambatte.md#compare-a-run) has switched tools.

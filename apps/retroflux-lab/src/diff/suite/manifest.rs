@@ -11,7 +11,7 @@ use super::super::{AppResult, channels};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Plan {
+pub(crate) struct Plan {
     version: u32,
     #[serde(default)]
     pub reference_options: Vec<String>,
@@ -22,7 +22,7 @@ pub(super) struct Plan {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Case {
+pub(crate) struct Case {
     pub id: String,
     #[serde(alias = "movie")]
     pub recording: PathBuf,
@@ -48,14 +48,14 @@ fn default_channels() -> String {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Milestone {
+pub(crate) struct Milestone {
     pub frame: u64,
     pub label: String,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Pin {
+pub(crate) struct Pin {
     #[serde(alias = "movie_checksum")]
     pub recording_checksum: String,
     pub content: String,
@@ -67,7 +67,7 @@ pub(super) struct Pin {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Frozen {
+pub(crate) struct Frozen {
     pub plan: Plan,
     pub reference_blake3: String,
     pub expected: BTreeMap<String, Pin>,
@@ -133,7 +133,7 @@ impl Plan {
 // Read only the evidence from an inspection report. Reviewers may trim the
 // plan and change annotations without having to regenerate that evidence.
 #[derive(Deserialize)]
-pub(super) struct Inspection {
+pub(crate) struct Inspection {
     version: u32,
     action: String,
     reference_blake3: String,

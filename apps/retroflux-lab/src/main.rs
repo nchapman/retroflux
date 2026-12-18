@@ -1,7 +1,11 @@
 //! Developer tools. Native cores run in isolated worker processes.
 #[cfg(unix)]
 mod diff;
+#[cfg(unix)]
+mod project;
 mod recording;
+#[cfg(unix)]
+mod scaffold;
 mod trace;
 
 use std::error::Error;
@@ -20,7 +24,7 @@ fn cli() -> Command {
         .version(env!("CARGO_PKG_VERSION"))
         .about("Compare, benchmark and inspect emulator behavior");
     #[cfg(unix)]
-    let cli = diff::commands(cli);
+    let cli = project::commands(diff::commands(cli)).subcommand(scaffold::command());
     recording::commands(trace::commands(cli))
 }
 
@@ -39,6 +43,10 @@ fn main() -> ExitCode {
     match command {
         "recording" => recording::run(args),
         "trace" | "diff-trace" | "inspect-trace" => trace::run(command, args),
+        #[cfg(unix)]
+        "new" => project::exit(scaffold::run(args).map(|()| 0)),
+        #[cfg(unix)]
+        "doctor" | "verify" => project::exit(project::run(command, args)),
         #[cfg(unix)]
         "suite" => diff::suite::run(args),
         #[cfg(unix)]

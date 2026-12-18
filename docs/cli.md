@@ -92,6 +92,10 @@ mise run lab -- suite bench --help
 
 `retroflux-lab recording` can [verify, inspect and convert recordings](recordings.md#inspect-without-a-game-or-emulator) offline, without loading a game or core.
 
+On Unix, [create an emulator workspace](scaffold.md) with `retroflux-lab new NAME`.
+[Project commands](projects.md) discover `retroflux.toml` for `doctor`, `verify`
+and named suites. Authorize trusted core paths separately with `--local FILE`.
+
 On Unix, [`retroflux-lab diff`](diff.md) steps two trusted cores with the
 same scripted or recorded input and reports the first difference in video, audio, AV
 settings or selected memory blocks.

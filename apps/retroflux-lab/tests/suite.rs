@@ -6,6 +6,8 @@ mod bench;
 mod checkpoints;
 #[path = "suite/coverage.rs"]
 mod coverage;
+#[path = "suite/project.rs"]
+mod project;
 #[path = "suite/replay_memory.rs"]
 mod replay_memory;
 #[path = "../../../tests/support/mod.rs"]

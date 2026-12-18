@@ -10,7 +10,8 @@ A **lock** is a reviewed snapshot of that plan and its reference observations.
 Run the lock, not the latest plan. [Port acceptance](port-verification.md#definition-of-done)
 requires matching the pinned emulator on the full set of agreed observations.
 For a growing corpus, [separate acceptance, compatibility and live diagnostics](port-verification.md#organize-suites-by-purpose)
-so new coverage doesn't silently change the release gate.
+so new coverage doesn't silently change the release gate. [Project configuration](projects.md)
+lets Lab select groups and verify their pins without a dispatcher script.
 
 **Asked to make new recordings?** Check the port's suite tasks first
 ([GB and Color example](gambatte.md#record-new-gameplay)). Otherwise
