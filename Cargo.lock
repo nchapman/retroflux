@@ -2334,6 +2334,7 @@ version = "0.1.0"
 name = "retroflux-test-host"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "retroflux-audio",
  "retroflux-compare",
  "retroflux-core",
@@ -2345,6 +2346,7 @@ dependencies = [
  "retroflux-time",
  "retroflux-trace",
  "retroflux-video",
+ "serde",
  "serde_json",
 ]
 

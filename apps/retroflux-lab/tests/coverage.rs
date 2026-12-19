@@ -293,6 +293,15 @@ fn limits_register_rows_across_repeated_inputs_without_partial_output() {
     let dir = temp.path();
     let events: Vec<_> = (0..4096).map(|n| access("write", n, 1)).collect();
     fs::write(dir.join("full"), capture(&events)).unwrap();
+    let at_limit = run(
+        dir,
+        &["--io-space", "cpu", "--io-range", "0-4095", "full", "full"],
+    );
+    assert!(at_limit.status.success(), "{:?}", at_limit.stderr);
+    let report: Value = serde_json::from_slice(&at_limit.stdout).unwrap();
+    let rows = report["io"]["registers"].as_array().unwrap();
+    assert_eq!(rows.len(), 4096);
+    assert_eq!(rows[4095]["writes"]["count"], 2);
     let error = invalid(
         dir,
         &[

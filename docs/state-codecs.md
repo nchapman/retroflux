@@ -72,3 +72,57 @@ when loading, using trusted dimensions. Enforce the SDK limit (nonzero, at most
 Use `Reader::new(bytes)` or `Writer::new(bytes)` and call `finish()?` after the
 last field, before committing anything. A borrowed block can stay in the input
 through validation, then be copied once into live memory.
+
+## Decode into a preallocated candidate
+
+If a port already has an in-place field trait, `state_record!` and `state_tags!`
+can implement it without converting the machine into owned `State` records.
+The header names the local trait, error type, size member, write method and
+read method. Both methods take the corresponding `retroflux_state` cursor by
+mutable reference and return `Result<(), PortError>`. The tag adapter needs
+`PortError: From<retroflux_state::Error>`.
+
+For **constant widths**, a port can wrap the header once and keep declarations
+next to private fields:
+
+```rust
+macro_rules! record {
+    ($($layout:tt)*) => {
+        retroflux_state::state_record!($crate::state::Field, retroflux_state::Error,
+            const SIZE, save, load; $($layout)*);
+    };
+}
+retroflux_state::state_tags!(crate::state::Field, retroflux_state::Error,
+    const SIZE, save, load; Mode { Idle = 2, Active = 9 });
+record!(Channel { index, mode } skip { cache, #[cfg(test)] trace });
+```
+
+For **load-dependent widths**, keep the same field order for `size()`, `put`
+and `read_field`. The check sees the candidate after all listed fields have
+been read. Supply the port's own error for a failed check or an unknown tag:
+
+```rust
+retroflux_state::state_record!(crate::state::Field, retroflux_sdk::CoreError,
+    fn size, put, read_field;
+    Track { position, mode, samples } skip { scratch }
+    check |t| t.position < t.samples.len() => "invalid position".into());
+retroflux_state::state_tags!(crate::state::Field, retroflux_sdk::CoreError,
+    fn size, put, read_field;
+    Mode { Idle = 2, Active = 9 } invalid "unknown mode".into());
+```
+
+- The record list is exhaustive by default. Skipped fields need no codec and
+  keep their candidate values. Use `skip { .. }` only to opt out explicitly,
+  for example on a tuple `(Mode, usize) { 0, 1 } skip { .. }`.
+- Tags occupy one byte, independent of Rust discriminants. By default unknown
+  codes report the enum name, byte value and absolute offset.
+- The port supplies leaf implementations, including checked conversions of
+  `usize` to its existing wire width (for example `u8` or `u32`). For byte
+  buffers pair `w.bytes(slice)?` with `r.bytes_into(slice)?`; neither operation
+  reads or writes a length. Bound runtime sizes at load time, not from input.
+- The macros add no framing or cursor checks around a port's methods. Verify
+  the expected total length and call `finish()` before commit. On **any**
+  failure discard the candidate, even if a check failed only at the end.
+
+See the [tested layouts](../crates/retroflux-state/tests/layout.rs) for both
+trait signatures, exact bytes and rejection cases.
