@@ -76,6 +76,22 @@ class PlaybackTests(unittest.TestCase):
                     loaded + '[State] Loading state failed'):
             self.assertFalse(desktop_smoke.validate(log, reference=True, load=True))
 
+    def test_disabled_audio_does_not_mask_other_retroarch_failures(self):
+        saved = '[INFO] [State] Auto save state to "game.state.auto" succeeded.\n'
+        audio = '[ERROR] failed_to_start_audio_driver\r\n'
+        self.assertFalse(desktop_smoke.validate(audio + saved, True, False))
+        self.assertTrue(desktop_smoke.validate(audio + saved + audio, True, False,
+                                               audio_disabled=True))
+        for log in (audio, audio + saved + '[ERROR] video', audio + saved + '[Environ] SHUTDOWN',
+                    audio + saved + '[State] Save failed', saved + audio.strip() + ': other'):
+            self.assertFalse(desktop_smoke.validate(log, True, False, audio_disabled=True))
+
+    def test_x11_playback_uses_the_window_input_driver(self):
+        if sys.platform != 'win32':
+            cfg = desktop_smoke.settings(Path('home'), False)
+            self.assertIn('input_driver = "x"', cfg.splitlines())
+            self.assertIn('audio_enable = "true"', cfg.splitlines())
+
     def test_retroflux_requires_requested_phase_and_frame_count(self):
         log = 'Saved state 0: test\nFrames: 120\n'
         self.assertTrue(desktop_smoke.validate(log, reference=False, load=False))

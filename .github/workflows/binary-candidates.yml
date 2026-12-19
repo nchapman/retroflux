@@ -99,7 +99,8 @@ jobs:
           chmod +x RetroArch-Linux-x86_64/*.AppImage
           RetroArch-Linux-x86_64/RetroArch-Linux-x86_64.AppImage --appimage-extract >/dev/null
           pulseaudio --start
-          xvfb-run -a python -B tools/desktop_smoke.py target/candidates/linux-x86_64 target/probes squashfs-root/AppRun
+          # Use a fixed software rasterizer rather than host-specific llvmpipe JIT paths.
+          GALLIUM_DRIVER=softpipe xvfb-run -a python -B tools/desktop_smoke.py target/candidates/linux-x86_64 target/probes squashfs-root/AppRun
 
       - name: Check Windows save and reload with RetroArch 1.22.2
         if: runner.os == 'Windows'

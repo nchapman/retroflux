@@ -27,17 +27,22 @@ def settings(home, load):
     cfg += '\nmidi_driver = "null"\n'
     if not WINDOWS:
         cfg += 'video_context_driver = "x"\n'
-        cfg = (cfg.replace('audio_driver = "null"', 'audio_driver = "pulse"')
+        cfg = (cfg.replace('input_driver = "null"', 'input_driver = "x"')
+               .replace('audio_driver = "null"', 'audio_driver = "pulse"')
                .replace('audio_enable = "false"', 'audio_enable = "true"'))
     cfg += '\npause_nonactive = "false"\naudio_mute_enable = "true"\n'
     return cfg.replace('@HOME@', folder)
 
 
-def validate(log, reference, load):
+def validate(log, reference, load, *, audio_disabled=False):
     if not reference:
         marker = 'Loaded state 0:' if load else 'Saved state 0:'
         return (any(line.startswith(marker) for line in log.splitlines())
                 and 'Frames: 120' in log.splitlines())
+    # RetroArch 1.22.2 on Windows logs this even with audio explicitly off.
+    if audio_disabled:
+        log = '\n'.join(line for line in log.splitlines()
+                        if line != '[ERROR] failed_to_start_audio_driver')
     # Auto-load is asynchronous: its queued message alone isn't sufficient.
     marker = 'Auto-loading save state from' if load else 'Auto save state to'
     return (not any(bad in log for bad in ('[ERROR]', '[Environ] SHUTDOWN'))
@@ -50,9 +55,12 @@ def validate(log, reference, load):
 def play(home, exe, core, rom, reference, load):
     env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home))
     report = home / ('load.log' if load else 'save.log')
+    audio_disabled = False
     if reference:
         cfg = home / 'retroarch.cfg'
-        cfg.write_text(settings(home, load), encoding='utf-8')
+        config = settings(home, load)
+        audio_disabled = WINDOWS and 'audio_enable = "false"' in config.splitlines()
+        cfg.write_text(config, encoding='utf-8')
         args = [exe, '--verbose', '--log-file', report, '--config', cfg, '-L', core,
                 '--max-frames', '120', rom]
     else:
@@ -64,11 +72,13 @@ def play(home, exe, core, rom, reference, load):
     if report.is_file():
         log += '\n' + report.read_text(errors='replace')
     state = not reference or any(f.stat().st_size for f in (home / 'states').rglob('*.auto'))
-    if result.returncode or not state or not validate(log, reference, load):
+    if result.returncode or not state or not validate(log, reference, load,
+                                                      audio_disabled=audio_disabled):
         print(log[-5000:])
         raise ValueError(f'exit={result.returncode}, state={state}, log check failed')
     print('\n'.join(line for line in log.splitlines() if line.startswith(
-        ('Audio queue:', 'Output:', '[WARN]', '[INFO] [Display]', '[INFO] [Audio]'))))
+        ('Audio queue:', 'Output:', 'warning: audio', '[WARN]', '[ERROR]',
+         '[INFO] [Display]', '[INFO] [Audio]', '[INFO] [State]'))))
 
 
 def main():
