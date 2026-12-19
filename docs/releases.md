@@ -1,6 +1,13 @@
 # v0.1 release qualification
 
-**Unreleased.** Retroflux versions the frontend, Lab and SDK together. Each
+**[v0.1.0](https://github.com/nchapman/retroflux/releases/tag/v0.1.0) is a source release.**
+Download `retroflux-0.1.0-source.tar.gz` and `SHA256SUMS` into the same
+directory. Verify the archive with `shasum -a 256 -c SHA256SUMS` or
+`sha256sum -c SHA256SUMS` before extracting it. Follow the
+[build instructions](../README.md) from the extracted directory. Cargo fetches
+the locked dependencies on the first build. No prebuilt executables are included.
+
+Retroflux versions the frontend, Lab and SDK together. Each
 emulator is a separate product with its own version, changelog and release
 approval. A core pins a full Retroflux commit; neither the libretro API version
 nor a machine's snapshot version follows the product version. Record all four

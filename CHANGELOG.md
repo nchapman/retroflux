@@ -1,6 +1,6 @@
 # Retroflux changelog
 
-## 0.1.0 — unreleased
+## 0.1.0 — 2026-12-19
 
 - Desktop libretro frontend with windowed and headless playback, input
   recording, saves and state slots.
@@ -12,7 +12,6 @@
   [export conformance and RetroArch metadata](docs/export-conformance.md).
 - [Native checks](docs/conformance.md) for atomic rejection of malformed
   snapshots and restoring an earlier machine with newer host persistence.
-
 - [Local core packaging](docs/core-packaging.md) and a macOS ARM64
   [paired playback check](docs/compatibility.md#paired-core-playback)
   for Retroflux and RetroArch save and reload.
