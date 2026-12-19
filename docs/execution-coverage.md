@@ -61,6 +61,28 @@ The masks preserve neither order nor combinations of bits. `novel`, `union`
 and `selected` still use only the four categories below: a route with unique
 register observations can be absent from `selected`.
 
+## Replay frozen Game Boy routes
+
+In the Retroflux GB checkout, run the port's register probe with verified
+[Lab workload inputs](projects.md#export-inputs-for-a-native-benchmark).
+This is separate from analyzing timeline files above. It needs the private
+frozen suites but no reference core or decision service.
+
+```sh
+umask 077
+mkdir -p target
+mise run coverage:registers > target/acceptance-registers.json
+mise run coverage:registers -- --group compatibility > target/compatibility-registers.json
+```
+
+Lab verifies the frozen inputs and pipes them to a trace-enabled native
+candidate. The probe counts CPU reads and writes to `0xff00–0xff7f` and
+`0xffff` during replay, without writing full bus traces. Keep reports
+private. Compare observations within the same hardware model and settings.
+Missing addresses are unknown, not evidence of device inactivity. This
+doesn't observe the reference, establish transfer completion, or replace
+`suite run`.
+
 ## Read the report
 
 Success writes one compact JSON object with `schema` set to

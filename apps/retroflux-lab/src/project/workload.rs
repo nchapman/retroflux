@@ -18,7 +18,7 @@ use crate::{
 
 pub fn command(single: Arg) -> Command {
     Command::new("workload")
-        .about("Export verified frozen inputs for a native benchmark (private absolute paths; no cores loaded)")
+        .about("Export verified frozen inputs for native replay or benchmarking (private absolute paths; no cores loaded)")
         .arg(json_arg().required(true).help("Write the private workload as JSON to stdout"))
         .arg(Arg::new("suite").long("suite").value_name("NAME"))
         .arg(group_arg().help("Project group (default: acceptance)"))
