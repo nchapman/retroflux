@@ -205,15 +205,29 @@ fn explicit_source_can_be_empty_change_or_disappear() {
 
 #[cfg(unix)]
 #[test]
-fn skip_symlinks_and_keep_non_unicode_paths_distinct() {
-    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+fn skip_symlinks_to_games_and_directories() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("game.gb");
+    fs::write(&path, []).unwrap();
+    symlink(&path, dir.path().join("link.gb")).unwrap();
+    symlink(dir.path(), dir.path().join("loop")).unwrap();
+    assert_eq!(
+        read_root(dir.path(), &["gb"]).unwrap(),
+        [Entry::Game(game(path, None))]
+    );
+}
+
+// Apple filesystems reject invalid UTF-8 before discovery can read it.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[test]
+fn keep_non_unicode_paths_distinct() {
+    use std::os::unix::ffi::OsStrExt;
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join(std::ffi::OsStr::from_bytes(b"One\xff.gb"));
     let second = dir.path().join(std::ffi::OsStr::from_bytes(b"One\xfe.gb"));
     fs::write(&first, []).unwrap();
     fs::write(&second, []).unwrap();
-    symlink(&first, dir.path().join("link.gb")).unwrap();
-    symlink(dir.path(), dir.path().join("loop")).unwrap();
     let entries = read_root(dir.path(), &["gb"]).unwrap();
     let [Entry::Game(a), Entry::Game(b)] = entries.as_slice() else {
         panic!()

@@ -171,7 +171,7 @@ fn both_views_skip_invalid_or_ineligible_targets() {
         "off.disabled/a.zip",
         "__MACOSX/a.zip",
         "app.pak/a.zip",
-        "app.PAK",
+        "other.PAK",
         "core.so",
         "core.DLL",
         "core.dylib",
