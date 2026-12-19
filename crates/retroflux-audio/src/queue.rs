@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
+#[cfg(feature = "device")]
 use cpal::{FromSample, Sample};
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -205,13 +206,29 @@ impl Writer {
 }
 
 impl Reader {
-    /// The complete data callback: no allocation, locks, logging or resampling.
+    #[cfg(not(feature = "device"))]
+    pub(super) fn render(&mut self, output: &mut [f32], channels: usize) {
+        self.render_with(output, channels, 0.0, std::convert::identity);
+    }
+
+    #[cfg(feature = "device")]
     pub(super) fn render<T: Sample + FromSample<f32>>(
         &mut self,
         output: &mut [T],
         channels: usize,
     ) {
-        output.fill(T::EQUILIBRIUM);
+        self.render_with(output, channels, T::EQUILIBRIUM, T::from_sample);
+    }
+
+    /// The complete data callback: no allocation, locks, logging or resampling.
+    fn render_with<T: Copy>(
+        &mut self,
+        output: &mut [T],
+        channels: usize,
+        silence: T,
+        from_sample: impl Fn(f32) -> T,
+    ) {
+        output.fill(silence);
         let requested = output.len() / channels;
         if requested == 0 {
             return;
@@ -269,7 +286,7 @@ impl Reader {
             {
                 // PCM conversion expects [-1, 1); exactly +1 exceeds I24::MAX.
                 let convert =
-                    |x: f32| T::from_sample((x * self.volume).clamp(-1.0, 1.0f32.next_down()));
+                    |x: f32| from_sample((x * self.volume).clamp(-1.0, 1.0f32.next_down()));
                 if channels == 1 {
                     frame[0] = convert((left + right) * 0.5);
                 } else {
@@ -376,14 +393,21 @@ mod tests {
         rx.render(&mut silence, 2);
         assert_eq!(silence, [0.0; 400]);
         assert_eq!(tx.stats().queued, 0);
+    }
+
+    #[cfg(feature = "device")]
+    #[test]
+    fn multichannel_output_clamps_and_silences_extra_channels() {
+        let (mut tx, mut rx) = queue(8_000, 16, 1.0);
         tx.write(&[[2.0, -2.0]; 128]);
         let mut out = [0i16; 6];
         rx.render(&mut out, 3);
         assert_eq!(out, [32767, -32768, 0, 32767, -32768, 0]);
         assert_eq!(tx.stats().queued, 126);
-        assert_eq!(tx.stats().played, 202);
+        assert_eq!(tx.stats().played, 2);
     }
 
+    #[cfg(feature = "device")]
     #[test]
     fn positive_overshoot_does_not_wrap_at_the_24_bit_boundary() {
         let (mut tx, mut rx) = queue(8_000, 16, 1.0);
@@ -393,6 +417,7 @@ mod tests {
         assert_eq!(out.map(|sample| sample.inner()), [8_388_607, -8_388_608]);
     }
 
+    #[cfg(feature = "device")]
     #[test]
     fn mono_downmix_and_unsigned_silence() {
         let (mut tx, mut rx) = queue(8_000, 16, 1.0);

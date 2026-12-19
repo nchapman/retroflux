@@ -1,7 +1,6 @@
 //! One game in an existing event loop. Only the owner thread touches the core;
 //! the launcher keeps its surface, navigation state and controller backend.
 
-use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::thread::JoinHandle;
 
@@ -9,8 +8,8 @@ use retroflux_window::{KeyAction, PendingFrame};
 use winit::event_loop::EventLoopProxy;
 
 use super::{
-    AppResult, Arc, Command, Connection, Directories, Display, DisplayPort, Playback, Presenter,
-    SharedPads, StopPlayback, Window, command_loop, describe, mpsc, options, thread,
+    AppResult, Arc, Command, Connection, Display, DisplayPort, Playback, Presenter, SharedPads,
+    StopPlayback, Window, command_loop, describe, mpsc, thread,
 };
 
 pub(crate) enum Notice {
@@ -38,7 +37,7 @@ pub(crate) struct Game {
 
 impl Game {
     pub fn start(
-        args: clap::ArgMatches,
+        args: crate::config::LaunchConfig,
         title: String,
         proxy: EventLoopProxy<Notice>,
     ) -> AppResult<Self> {
@@ -48,24 +47,11 @@ impl Game {
             .name("retroflux-core".into())
             .spawn(move || {
                 let exit = OnExit(proxy);
-                let path = |name| args.get_one::<PathBuf>(name).unwrap();
-                let directories = Directories {
-                    system: path("system-dir").clone(),
-                    save: path("save-dir").clone(),
-                };
-                Playback::run(
-                    options::CorePath::Library(path("core")),
-                    Some(path("content")),
-                    directories,
-                    None,
-                    &args,
-                    pacing,
-                    |mut port| {
-                        // Keep the library's label, including any disambiguating tags.
-                        port.game_title = title;
-                        ready.send(port).is_ok() && exit.0.send_event(Notice::Ready).is_ok()
-                    },
-                )
+                Playback::run(&args, pacing, |mut port| {
+                    // Keep the library's label, including any disambiguating tags.
+                    port.game_title = title;
+                    ready.send(port).is_ok() && exit.0.send_event(Notice::Ready).is_ok()
+                })
                 .and_then(|report| report.pending.commit())
                 .map_err(|error| describe(error.as_ref()))
             })?;

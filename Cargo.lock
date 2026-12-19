@@ -2098,12 +2098,13 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "clap",
- "png",
  "retroflux-audio",
+ "retroflux-browser",
  "retroflux-core",
  "retroflux-input",
  "retroflux-library",
  "retroflux-libretro",
+ "retroflux-player",
  "retroflux-pulse",
  "retroflux-recording",
  "retroflux-runtime",
@@ -2126,8 +2127,19 @@ dependencies = [
  "audioadapter-buffers",
  "cpal",
  "retroflux-core",
+ "retroflux-runtime",
  "rtrb",
  "rubato",
+]
+
+[[package]]
+name = "retroflux-browser"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "png",
+ "retroflux-library",
+ "tempfile",
 ]
 
 [[package]]
@@ -2233,6 +2245,20 @@ name = "retroflux-oracle"
 version = "0.1.0"
 dependencies = [
  "tempfile",
+]
+
+[[package]]
+name = "retroflux-player"
+version = "0.1.0"
+dependencies = [
+ "retroflux-audio",
+ "retroflux-core",
+ "retroflux-input",
+ "retroflux-pulse",
+ "retroflux-runtime",
+ "retroflux-sdk",
+ "retroflux-video",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2366,6 +2392,15 @@ dependencies = [
 name = "retroflux-window"
 version = "0.1.0"
 dependencies = [
+ "retroflux-core",
+ "retroflux-input",
+ "retroflux-library",
+ "retroflux-player",
+ "retroflux-pulse",
+ "retroflux-sdk",
+ "retroflux-ui",
+ "retroflux-video",
+ "wgpu",
  "winit",
 ]
 

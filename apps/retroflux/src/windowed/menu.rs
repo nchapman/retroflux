@@ -7,11 +7,7 @@ mod tests;
 use super::preview::{Preview, SLOT_COUNT, Slot};
 use super::settings::{Edit, Field, Snapshot};
 use super::{AppResult, Command, Display, KeyCode, Presenter, Window};
-use crate::launcher::{
-    FONT,
-    graphics::Graphics,
-    menu::{HINT_HEIGHT, INK, PAPER, hint, hint_group, menu_list},
-};
+use crate::ui::{Graphics, HINT_HEIGHT, INK, PAPER, hint, hint_group, menu_list};
 pub(super) use pad::{Input, MenuPad, channel};
 use pages::{Page, Row, Target};
 use retroflux_libretro::DiscStatus;
@@ -135,7 +131,7 @@ fn option_row(label: String, value: &str, selected: bool) -> Element<'_, Action>
 impl Menu {
     fn new(game_title: &str) -> Self {
         Self {
-            ui: Ui::with_font("Inter Tight", FONT.to_vec()),
+            ui: crate::ui::new(),
             graphics: Graphics::default(),
             panel: Panel {
                 name: game_title.into(),

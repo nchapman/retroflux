@@ -7,6 +7,8 @@ The native SDK is a library path into the same session contract, not a second
 plugin ABI. See the [roadmap](../PLAN.md) for planned work and the
 [Mesen research note](mesen.md) for open SDK and Lab design questions.
 
+For public API examples and host responsibilities, see [Build your own frontend](frontends.md).
+
 ## Workspace boundaries
 
 The [Cargo workspace](../Cargo.toml) uses Rust 2024, shared dependencies and
@@ -17,6 +19,7 @@ applications, SDK cores, fixtures and tools are described below.
 | --- | --- |
 | [retroflux-core](../crates/retroflux-core/src/lib.rs) | Dependency-free session, host, AV, control and optional persistence contracts |
 | [retroflux-runtime](../crates/retroflux-runtime/src/lib.rs) | Bounded stepping, AV history, pacing, drift control, save files, slots and option storage |
+| [retroflux-player](../crates/retroflux-player/src/lib.rs) | Caller-driven real-time session stepping, pause, frame advance, deadlines, timing and publication |
 | [retroflux-libretro-sys](../crates/retroflux-libretro-sys/src/lib.rs) | Pinned public header and checked-in ABI declarations |
 | [retroflux-libretro](../crates/retroflux-libretro/src/lib.rs) | Dynamic loading, content preparation, environment, callback routing and `LibretroSession` |
 | [retroflux-state](state-codecs.md) | Optional fixed-width state codecs |
@@ -29,6 +32,7 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-audio](../crates/retroflux-audio/src/lib.rs) | Stereo capture, streaming resampling, bounded queue and device output |
 | [retroflux-input](../crates/retroflux-input/src/lib.rs) | Physical gamepads, bindings, polled snapshots and scripted input |
 | [retroflux-library](library.md) | Read-only, on-demand folder discovery, emulator hints and game labels; no UI or player dependency |
+| [retroflux-browser](../crates/retroflux-browser/src/lib.rs) | Asynchronous library navigation, local history, favorites and artwork without a UI or player |
 | [retroflux-ui](ui.md) | Scalable controller-first elements, virtual lists, activation and optional GPU drawing; no window or core dependency |
 | [retroflux-window](../crates/retroflux-window/src/lib.rs) | `winit` event loop, native window, redraw notifications and controls; no core dependency |
 | [retroflux-recording](../crates/retroflux-recording/src/lib.rs) | Shared [`.rfr` format](recordings.md), controller `Frame`, recording and replay |
@@ -117,8 +121,11 @@ data queries. Those views are not saves. The host chooses persistence policy.
   video. Build them separately to omit GPU dependencies: Cargo can unify
   features across packages in a workspace build. `--headless` selects a run
   mode, not a different frontend build. Headless tests don't open devices,
-  but audio and input still compile `cpal` and `gilrs` where linked. The
-  audio `simulation` feature is enabled for frontend tests.
+  but the desktop binary still compiles both backends.
+- The workspace disables default features on audio and input. The application
+  enables `retroflux-audio/device` (CPAL) and `retroflux-input/gamepads`
+  (gilrs). Audio `simulation` provides playback against a simulated clock even
+  without CPAL. Building the test host alone requires neither device backend.
 - The [Pulse wrapper's `oracle` feature](../cores/pulse-libretro/Cargo.toml)
   forwards to the exporter to record ABI events for paired frontend tests.
   It is off by default and unrelated to instruction tracing.
@@ -474,6 +481,13 @@ States are not a promise of deterministic replay.
 
 ## Windowed playback
 
+CLI profiles and the graphical launcher both produce a typed
+[launch configuration](../apps/retroflux/src/config.rs). The launcher resolves
+the trusted emulator directly; it doesn't parse flags. The application keeps
+the trust decision, controls, settings, resume policy and threading. It uses
+[Player](../crates/retroflux-player/src/lib.rs) to schedule and execute steps
+with the same public interface as an independent host.
+
 The [application](../apps/retroflux/src/windowed.rs) separates three clocks:
 
 ```text
@@ -606,7 +620,7 @@ but wait for a new device callback before gating the producer again. This
 callback may return silence while priming. Fast-forward bypasses the gate.
 Neither the core audio callback nor the device callback waits.
 
-The [windowed host](../apps/retroflux/src/sound.rs) applies accepted sample-rate
+The [audio adapter](../crates/retroflux-audio/src/sound.rs) applies accepted sample-rate
 changes in callback order, including between writes within one step.
 While the device is priming, the host counts but does not enqueue wholly
 silent opening steps. It defers exact stereo zeros by count until the first

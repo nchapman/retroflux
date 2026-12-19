@@ -215,7 +215,7 @@ impl Transport {
             let thumbnail = playback
                 .menu_pad
                 .as_ref()
-                .and_then(|_| preview::capture(&playback.video));
+                .and_then(|_| preview::capture(playback.player.video()));
             let result = match &thumbnail {
                 Some(image) => slots.save_with_preview(slot, &bytes, image),
                 None => slots.save(slot, &bytes),

@@ -186,7 +186,7 @@ fn save(path: &Path, args: &ArgMatches) -> AppResult<()> {
     Ok(())
 }
 
-pub(super) fn run(core: &Path, args: &ArgMatches) -> AppResult<()> {
+pub(super) fn run(args: &ArgMatches) -> AppResult<()> {
     let source = location(args, "load-profile")?;
     let target = if args.get_one::<String>("save-profile") == args.get_one::<String>("load-profile")
     {
@@ -204,7 +204,7 @@ pub(super) fn run(core: &Path, args: &ArgMatches) -> AppResult<()> {
     } else {
         args
     };
-    super::run(core, args)?;
+    super::run(crate::config::LaunchConfig::from_cli(args)?)?;
     if let Some(path) = target {
         save(&path, args).map_err(|e| format!("saving profile {}: {e}", path.display()))?;
         println!("Saved profile: {}", path.display());

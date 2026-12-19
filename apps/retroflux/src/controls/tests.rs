@@ -1,17 +1,9 @@
 use super::*;
-use crate::cli;
 use retroflux_core::{Control, Device, InputSource};
 use retroflux_input::Pad;
 
 fn configured(flags: &[&str]) -> LiveInput<KeyCode> {
-    let matches = cli()
-        .try_get_matches_from(
-            ["retroflux", "run", "--core", "test"]
-                .into_iter()
-                .chain(flags.iter().copied()),
-        )
-        .unwrap();
-    input(matches.subcommand_matches("run").unwrap())
+    input(&crate::config::test_config(flags).bindings)
 }
 
 #[test]

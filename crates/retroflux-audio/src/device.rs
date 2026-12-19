@@ -1,6 +1,9 @@
+#[cfg(feature = "device")]
 use std::sync::atomic::Ordering;
 
+#[cfg(feature = "device")]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+#[cfg(feature = "device")]
 use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use retroflux_core::StereoSample;
 
@@ -11,6 +14,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// The stream owns only the reader. All DSP and stream management run on the host thread.
 pub struct Output {
+    #[cfg(feature = "device")]
     stream: Option<Stream>,
     writer: Writer,
     converter: Converter,
@@ -20,6 +24,7 @@ pub struct Output {
 impl Output {
     /// Use the system default or an exact CPAL device ID. Never change the
     /// device's sample rate to follow a core.
+    #[cfg(feature = "device")]
     pub fn open(id: Option<&str>, input_rate: f64, latency_ms: u32, volume: u8) -> Result<Self> {
         let host = cpal::default_host();
         let device = match id {
@@ -52,7 +57,7 @@ impl Output {
     }
 
     /// Drive the real stereo callback with a synthetic device clock.
-    #[cfg(feature = "simulation")]
+    #[cfg(any(test, feature = "simulation"))]
     pub fn simulated(
         input_rate: f64,
         rate: u32,
@@ -70,6 +75,7 @@ impl Output {
         let (writer, reader) = queue(rate, latency_ms, f32::from(volume) / 100.0);
         Ok((
             Self {
+                #[cfg(feature = "device")]
                 stream: None,
                 writer,
                 converter,
@@ -124,6 +130,7 @@ impl Output {
     }
 }
 
+#[cfg(feature = "device")]
 pub fn output_devices() -> Result<Vec<(String, String)>> {
     // An output can disappear during enumeration. Keep the selectable IDs
     // even when the driver cannot provide a friendly name.
@@ -143,6 +150,7 @@ pub fn output_devices() -> Result<Vec<(String, String)>> {
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "device")]
 fn build<T: SizedSample + FromSample<f32>>(
     device: Device,
     config: StreamConfig,
@@ -158,6 +166,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     )?)
 }
 
+#[cfg(feature = "device")]
 fn stream_event(shared: &super::queue::Shared, kind: cpal::ErrorKind) {
     use cpal::ErrorKind;
     match kind {

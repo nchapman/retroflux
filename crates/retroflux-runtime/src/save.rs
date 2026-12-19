@@ -8,6 +8,9 @@ use retroflux_core::{Host, Rtc, SaveRam};
 
 use crate::storage;
 
+mod battery;
+pub use battery::BatteryRam;
+
 /// Exclusive access to one raw save. Hold the sibling lock across load, play
 /// and atomic replacement: locking the replaced file would lose the lock.
 pub struct SaveFile {

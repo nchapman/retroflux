@@ -1,6 +1,7 @@
 #[cfg(all(test, debug_assertions))]
 #[path = "../tests/fixtures/battery.rs"]
 mod battery;
+mod config;
 mod controls;
 mod launcher;
 mod options;
@@ -9,16 +10,18 @@ mod profiles;
 mod recording;
 mod repeat;
 mod sound;
+mod ui;
 mod windowed;
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
+use clap::{Arg, ArgAction, ArgGroup, Command, value_parser};
+use config::{LaunchConfig, Mode};
 use retroflux_core::{AudioSink, AvInfo, Host, Session, Step, StereoSample, VideoFrame, VideoSink};
 use retroflux_input::ScriptedInput;
-use retroflux_libretro::{CoreError, Directories, LibretroCore};
+use retroflux_libretro::{CoreError, LibretroCore};
 use retroflux_runtime::AvHistory;
 
 type AppResult<T> = Result<T, Box<dyn Error>>;
@@ -92,7 +95,7 @@ fn cli() -> Command {
                         .long("system-dir")
                         .value_name("PATH")
                         .value_parser(value_parser!(PathBuf))
-                        .default_value(".retroflux/system")
+                        .default_value(config::SYSTEM_DIR)
                         .help("Directory for firmware and other system files"),
                 )
                 .arg(
@@ -112,7 +115,7 @@ fn cli() -> Command {
                         .long("save-dir")
                         .value_name("PATH")
                         .value_parser(value_parser!(PathBuf))
-                        .default_value(".retroflux/saves")
+                        .default_value(config::SAVE_DIR)
                         .help("Directory for core saves"),
                 ),
         )
@@ -163,7 +166,7 @@ fn main() -> ExitCode {
     let path = args.get_one::<PathBuf>("core").expect("required by clap");
     let result = match command {
         "info" => open(path).and_then(inspect).map_err(Into::into),
-        "run" => profiles::run(path, args),
+        "run" => profiles::run(args),
         _ => unreachable!("unknown subcommand rejected by clap"),
     };
     if let Err(error) = result {
@@ -240,40 +243,32 @@ impl AudioSink for AudioCount {
 fn prepare_playback(
     session: &mut retroflux_libretro::LibretroSession,
     host: &mut Host<'_>,
-    args: &ArgMatches,
-    budget: Option<usize>,
+    args: &LaunchConfig,
 ) -> AppResult<(
     persistence::Persistence,
     recording::RecordingMode,
     Option<usize>,
 )> {
     let saves = persistence::Persistence::restore(session, host, args)?;
-    let recording = recording::RecordingMode::start(args, session)?;
-    let budget = recording.budget(budget)?;
+    let recording = recording::RecordingMode::start(args.recording.as_ref(), session)?;
+    let budget = recording.budget(args.frames)?;
     Ok((saves, recording, budget))
 }
 
-fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
-    let budget = args.get_one::<usize>("frames").copied();
-    if budget == Some(0) && (args.contains_id("save-state") || args.contains_id("load-state")) {
-        return Err("state slots require a nonzero frame budget".into());
-    }
-    let content = args.get_one::<PathBuf>("content").map(PathBuf::as_path);
-    // Recording and replay sessions must never load yesterday's SRAM or change tomorrow's.
-    // Keep the temporary directory alive through worker shutdown.
-    let isolated = args
-        .contains_id("recording")
+fn run(mut config: LaunchConfig) -> AppResult<()> {
+    // Recording and replay must never see user saves or preferences. Keep
+    // the isolated directory alive through worker shutdown.
+    let isolated = config
+        .recording
+        .is_some()
         .then(tempfile::tempdir)
         .transpose()?;
-    let directories = Directories {
-        system: args.get_one::<PathBuf>("system-dir").unwrap().clone(),
-        save: match &isolated {
-            Some(dir) => dir.path().to_owned(),
-            None => args.get_one::<PathBuf>("save-dir").unwrap().clone(),
-        },
-    };
-    if !args.get_flag("headless") && !args.contains_id("inspection") {
-        return windowed::run(path, content, directories, budget, args);
+    if let Some(dir) = &isolated {
+        config.directories.save = dir.path().to_owned();
+    }
+    let args = &config;
+    if args.mode == Mode::Windowed {
+        return windowed::run(args);
     }
     let mut video = VideoCount::default();
     let mut audio = AudioCount::default();
@@ -288,15 +283,9 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
         },
         av: &mut av,
     };
-    let (mut session, prefs) = options::start(
-        options::CorePath::Single(path),
-        &mut host,
-        content,
-        directories,
-        args,
-    )?;
-    if args.contains_id("inspection") {
-        if args.get_flag("list-options") {
+    let (mut session, prefs) = options::start(&mut host, args)?;
+    if matches!(args.mode, Mode::ListOptions | Mode::ListControllers) {
+        if args.mode == Mode::ListOptions {
             prefs.list(&session);
         } else {
             controls::list(&session);
@@ -304,8 +293,7 @@ fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
         return Ok(session.close(&mut host)?);
     }
     let result = (|| -> AppResult<_> {
-        let (saves, mut recording, budget) =
-            prepare_playback(&mut session, &mut host, args, budget)?;
+        let (saves, mut recording, budget) = prepare_playback(&mut session, &mut host, args)?;
         let frames = count_frames(budget.unwrap_or(0), || -> AppResult<Step> {
             if let Some(mut frame) = recording.advance(host.input)? {
                 Ok(session.step(&mut Host {

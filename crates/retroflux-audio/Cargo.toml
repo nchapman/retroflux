@@ -6,14 +6,17 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-simulation = []
+default = ["device"]
+device = ["dep:cpal", "dep:audioadapter-buffers", "dep:retroflux-runtime", "dep:rtrb", "dep:rubato"]
+simulation = ["dep:audioadapter-buffers", "dep:retroflux-runtime", "dep:rtrb", "dep:rubato"]
 
 [dependencies]
 retroflux-core.workspace = true
-audioadapter-buffers.workspace = true
-cpal.workspace = true
-rtrb.workspace = true
-rubato.workspace = true
+audioadapter-buffers = { workspace = true, optional = true }
+cpal = { workspace = true, optional = true }
+retroflux-runtime = { workspace = true, optional = true }
+rtrb = { workspace = true, optional = true }
+rubato = { workspace = true, optional = true }
 
 [lints]
 workspace = true

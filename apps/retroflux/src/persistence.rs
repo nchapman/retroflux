@@ -4,10 +4,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use clap::{Arg, ArgMatches, Command, value_parser};
+use clap::{Arg, Command, value_parser};
 use retroflux_core::{Host, Rtc, SaveRam, SaveState};
 use retroflux_libretro::LibretroSession;
-use retroflux_runtime::{AutosaveError, PendingSave, SaveFile, StateSlots};
+use retroflux_runtime::{AutosaveError, BatteryRam, PendingSave, SaveFile, StateSlots};
 
 use super::AppResult;
 
@@ -42,103 +42,6 @@ pub(super) fn arguments(run: Command) -> Command {
     )
 }
 
-pub(super) struct BatteryRam {
-    file: SaveFile,
-    layout: RamLayout,
-}
-
-enum RamLayout {
-    Fixed,
-    GenesisPlusGx,
-    Mgba(Vec<u8>),
-}
-
-impl From<SaveFile> for BatteryRam {
-    fn from(file: SaveFile) -> Self {
-        Self {
-            file,
-            layout: RamLayout::Fixed,
-        }
-    }
-}
-
-enum RamRead<'a> {
-    Full,
-    Trimmed(usize),
-    Prefix(&'a mut [u8], usize),
-}
-
-impl RamLayout {
-    fn plan<S: SaveRam>(
-        &mut self,
-        file: &SaveFile,
-        session: &mut S,
-        host: &mut Host<'_>,
-    ) -> Result<Option<RamRead<'_>>, S::Error> {
-        if matches!(self, RamLayout::Fixed) {
-            return Ok(Some(RamRead::Full));
-        }
-        let size = session.save_ram_size(host)?;
-        Ok(match self {
-            RamLayout::Mgba(_) if size == 0 => None,
-            RamLayout::Mgba(image) if matches!(size, 512 | 8192 | 32_768 | 65_536 | 131_072) => {
-                Some(RamRead::Prefix(image, size))
-            }
-            // Genesis Plus GX trims trailing erased bytes. A completely
-            // erased save only needs publishing if it replaces a prior image.
-            RamLayout::GenesisPlusGx if size == 0 && !file.has_snapshot() => None,
-            RamLayout::GenesisPlusGx if size <= 65_536 => Some(RamRead::Trimmed(size)),
-            // Let the adapter reject any unexpected length.
-            _ => Some(RamRead::Full),
-        })
-    }
-}
-
-impl RamRead<'_> {
-    fn read<S: SaveRam>(
-        self,
-        session: &mut S,
-        host: &mut Host<'_>,
-        bytes: &mut [u8],
-    ) -> Result<(), S::Error> {
-        match self {
-            Self::Full => session.read_save_ram(host, bytes),
-            Self::Trimmed(size) => {
-                bytes[size..].fill(0xff);
-                session.read_save_ram(host, &mut bytes[..size])
-            }
-            Self::Prefix(image, size) => {
-                session.read_save_ram(host, &mut image[..size])?;
-                bytes.copy_from_slice(image);
-                Ok(())
-            }
-        }
-    }
-}
-
-fn resume_bytes(
-    slots: &StateSlots,
-    battery: [Option<&SaveFile>; 2],
-) -> io::Result<Option<Vec<u8>>> {
-    let bytes = match slots.load(RESUME_SLOT) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        other => other?,
-    };
-    // A newer standalone battery save (e.g. from `run`) must not be rolled
-    // back by a core that includes RAM in its state.
-    let modified = slots.path(RESUME_SLOT).metadata()?.modified()?;
-    for file in battery.into_iter().flatten() {
-        let meta = match file.path().metadata() {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            other => other?,
-        };
-        if meta.modified()? > modified {
-            return Ok(None);
-        }
-    }
-    Ok(Some(bytes))
-}
-
 fn resume_target(
     session: &mut LibretroSession,
     host: &mut Host<'_>,
@@ -162,7 +65,7 @@ fn resume_target(
             session.content_reader()?,
         )?;
         let bytes = if resume {
-            resume_bytes(&slots, battery)?
+            slots.load_if_current(RESUME_SLOT, battery.into_iter().flatten())?
         } else {
             None
         };
@@ -190,20 +93,20 @@ fn resume_target(
 // A playlist identifies media relative to its own directory. Two unrelated
 // games may both contain exactly "Disc 1.chd\nDisc 2.chd". Scope frontend
 // storage without changing content IDs, state headers or core-owned paths.
-fn save_directory(args: &ArgMatches) -> io::Result<PathBuf> {
-    let base = args.get_one::<PathBuf>("save-dir").unwrap();
-    let Some(content) = args.get_one::<PathBuf>("content") else {
+fn save_directory(args: &crate::config::LaunchConfig) -> io::Result<PathBuf> {
+    let base = &args.directories.save;
+    let Some(content) = &args.content else {
         return Ok(base.clone());
     };
     if !content
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u"))
-        || args.contains_id("recording")
-        || args.get_one::<usize>("frames") == Some(&0)
-        || (args.get_flag("headless")
-            && args.get_flag("no-save-ram")
-            && !args.contains_id("load-state")
-            && !args.contains_id("save-state"))
+        || args.recording.is_some()
+        || args.frames == Some(0)
+        || (args.mode == crate::config::Mode::Headless
+            && !args.save_ram
+            && args.load_state.is_none()
+            && args.save_state.is_none())
     {
         return Ok(base.clone());
     }
@@ -241,14 +144,11 @@ impl Persistence {
     pub(super) fn restore(
         session: &mut LibretroSession,
         host: &mut Host<'_>,
-        args: &ArgMatches,
+        args: &crate::config::LaunchConfig,
     ) -> AppResult<Self> {
         let storage = save_directory(args).map_err(|e| format!("opening save directory: {e}"))?;
         let directory = storage.as_path();
-        let battery = !args.contains_id("recording")
-            && !args.get_flag("no-save-ram")
-            && args.contains_id("content")
-            && args.get_one::<usize>("frames") != Some(&0);
+        let battery = args.save_ram && args.content.is_some() && args.frames != Some(0);
         let ram = if battery && let size @ 1.. = session.save_ram_size(host)? {
             let file = SaveFile::open(
                 directory,
@@ -259,14 +159,13 @@ impl Persistence {
             .map_err(|e| format!("loading save RAM: {e}"))?;
             file.restore(session, host)?;
             println!("Save RAM: {size} bytes at {}", file.path().display());
-            let mut ram = BatteryRam::from(file);
-            if session.core_name() == "mGBA" && size == 128 * 1024 {
-                let mut image = vec![0; size];
-                session.read_save_ram(host, &mut image)?;
-                ram.layout = RamLayout::Mgba(image);
-            } else if session.core_name() == "Genesis Plus GX" && size == 64 * 1024 {
-                ram.layout = RamLayout::GenesisPlusGx;
-            }
+            let ram = match (session.core_name(), size) {
+                ("mGBA", 131_072) => {
+                    BatteryRam::prefix(file, &[512, 8192, 32_768, 65_536, 131_072], session, host)?
+                }
+                ("Genesis Plus GX", 65_536) => BatteryRam::trimmed(file, 0xff),
+                _ => BatteryRam::from(file),
+            };
             Some(ram)
         } else {
             None
@@ -290,8 +189,8 @@ impl Persistence {
         } else {
             None
         };
-        let load = args.get_one::<u8>("load-state").copied();
-        let save = args.get_one::<u8>("save-state").copied();
+        let load = args.load_state;
+        let save = args.save_state;
         let target = if load.is_some() || save.is_some() {
             let slots = StateSlots::new(
                 directory,
@@ -307,26 +206,23 @@ impl Persistence {
                 println!("Loaded state {slot}: {}", slots.path(slot).display());
             }
             save.map(|slot| (slots, slot))
-        } else if battery && let Ok(Some(&resume)) = args.try_get_one::<bool>("ui-resume") {
+        } else if battery && args.resume != crate::config::ResumePolicy::Disabled {
             resume_target(
                 session,
                 host,
                 directory,
-                resume,
-                [ram.as_ref().map(|r| &r.file), rtc.as_ref()],
+                args.resume == crate::config::ResumePolicy::Resume,
+                [ram.as_ref().map(BatteryRam::file), rtc.as_ref()],
             )?
         } else {
             None
         };
-        let autosave_interval = args
-            .get_one::<u32>("autosave-interval")
-            .map(|&seconds| Duration::from_secs(seconds.into()));
         Ok(Self {
             directory: storage,
             ram,
             rtc,
             target,
-            autosave_interval,
+            autosave_interval: args.autosave_interval,
         })
     }
 
@@ -345,15 +241,8 @@ impl Persistence {
         if self.autosave_interval().is_none() {
             return Ok(());
         }
-        if let Some(ram) = &mut self.ram
-            && let Some(plan) = ram
-                .layout
-                .plan(&ram.file, session, host)
-                .map_err(|e| ("RAM", AutosaveError::Capture(e)))?
-        {
-            ram.file
-                .autosave(|bytes| plan.read(session, host, bytes))
-                .map_err(|err| ("RAM", err))?;
+        if let Some(ram) = &mut self.ram {
+            ram.autosave(session, host).map_err(|err| ("RAM", err))?;
         }
         if let Some(file) = &mut self.rtc {
             file.autosave(|bytes| session.read_rtc(host, bytes))
@@ -401,17 +290,8 @@ impl Persistence {
             // A failed core read is terminal. Keep earlier captures and frontend
             // preferences eligible for commit, but skip all further reads.
             let capture_battery = || -> Result<(), (&str, S::Error)> {
-                if let Some(mut ram) = self.ram
-                    && let Some(plan) = ram
-                        .layout
-                        .plan(&ram.file, session, host)
-                        .map_err(|e| ("RAM", e))?
-                {
-                    pending.ram = Some(
-                        ram.file
-                            .capture_with(|bytes| plan.read(session, host, bytes))
-                            .map_err(|e| ("RAM", e))?,
-                    );
+                if let Some(ram) = self.ram {
+                    pending.ram = ram.capture(session, host).map_err(|e| ("RAM", e))?;
                 }
                 if let Some(file) = self.rtc {
                     pending.rtc = Some(file.capture_rtc(session, host).map_err(|e| ("RTC", e))?);
@@ -511,16 +391,10 @@ mod tests {
                     .chain(extra.iter().copied()),
             )
         };
-        let interval = |args: ArgMatches| {
-            args.subcommand_matches("run")
-                .unwrap()
-                .get_one::<u32>("autosave-interval")
-                .copied()
-        };
-        assert_eq!(interval(parse(&[]).unwrap()), None);
+        assert_eq!(crate::config::test_config(&[]).autosave_interval, None);
         assert_eq!(
-            interval(parse(&["--autosave-interval", "1"]).unwrap()),
-            Some(1)
+            crate::config::test_config(&["--autosave-interval", "1"]).autosave_interval,
+            Some(Duration::from_secs(1))
         );
         for value in ["0", "-1", "0.5", "4294967296"] {
             assert!(parse(&["--autosave-interval", value]).is_err());

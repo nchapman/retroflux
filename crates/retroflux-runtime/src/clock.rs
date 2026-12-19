@@ -4,7 +4,7 @@ use retroflux_core::{AvInfo, AvSink};
 
 /// Only retain the current AV mode for open-ended playback. The caller supplies
 /// the monotonic time at the start of each step, not the time a redraw arrives.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PlaybackClock {
     current: Option<AvInfo>,
     period: Duration,

@@ -1,12 +1,19 @@
-use super::Library;
+mod browser_view;
+
 use std::collections::HashSet;
 
-mod browser;
-use browser::Browser;
+use super::Library;
+use crate::ui::{HINT_HEIGHT, PAPER, hint, hint_group, item, menu_list, title};
+use browser_view::BrowserView;
+use retroflux_browser::Browser;
+use retroflux_ui::{Color, Element, ListState, Navigation, column, paragraph, row, spacer, text};
 
-use retroflux_ui::{
-    Color, Element, ListState, Navigation, column, list, paragraph, row, spacer, text,
-};
+// This is browsing policy, not a claim that a particular core supports a file.
+const EXTENSIONS: &[&str] = &[
+    "gb", "gbc", "gba", "nes", "fds", "sfc", "smc", "n64", "v64", "z64", "md", "gen", "sms", "gg",
+    "pce", "ws", "wsc", "ngp", "ngc", "neo", "cue", "gdi", "chd", "iso", "pbp", "m3u", "zip",
+    "pulse",
+];
 
 const SYSTEMS: [&str; 10] = [
     "Game Boy",
@@ -20,9 +27,6 @@ const SYSTEMS: [&str; 10] = [
     "TurboGrafx-16",
     "WonderSwan",
 ];
-pub(crate) const INK: Color = Color::rgb(30, 33, 31);
-pub(crate) const PAPER: Color = Color::rgb(247, 249, 246);
-const MUTED: Color = Color::rgb(156, 161, 157);
 
 type View<'a> = Element<'a, Message>;
 
@@ -66,6 +70,7 @@ impl Movement {
 #[derive(Default)]
 pub struct Menu {
     browser: Option<Browser>,
+    browser_view: BrowserView,
     play: bool,
     error: Option<String>,
     systems: ListState,
@@ -80,11 +85,8 @@ pub struct Menu {
 impl Menu {
     pub(super) fn new(library: Option<Library>, play: bool) -> Self {
         Self {
-            browser: library.map(|library| {
-                let mut browser = Browser::new(library.root);
-                browser.options = library.options;
-                browser
-            }),
+            browser: library
+                .map(|library| Browser::new(library.root, ".".into(), EXTENSIONS, library.options)),
             play,
             ..Self::default()
         }
@@ -145,7 +147,7 @@ impl Menu {
         }
         let state = match (&mut self.sizes, &mut self.browser, self.system) {
             (Some((sizes, _)), _, _) => sizes,
-            (_, Some(browser), _) => return browser.navigate(movement, repeat),
+            (_, Some(browser), _) => return self.browser_view.navigate(browser, movement, repeat),
             (_, _, Some(_)) => &mut self.games,
             _ => &mut self.systems,
         };
@@ -271,7 +273,7 @@ impl Menu {
             action = Some("Apply");
         } else if let Some(browser) = &mut self.browser {
             let play = self.play && browser.game_selected();
-            let (view, label) = browser.view(width, self.power.battery);
+            let (view, label) = self.browser_view.view(browser, width, self.power.battery);
             body.push(view);
             action = if play { Some("Play") } else { label };
         } else if let Some(system) = self.system {
@@ -331,82 +333,13 @@ impl Menu {
     }
 }
 
-/// Keep scroll cues in the same place for every library and settings list.
-pub(crate) fn menu_list<'a, M>(
-    state: &'a mut ListState,
-    count: usize,
-    height: f32,
-    build: impl FnMut(usize, bool) -> Element<'a, M> + 'a,
-) -> Element<'a, M> {
-    let marker = |up: bool| {
-        let bars = (0..6).map(|i| {
-            let width = 5.0 + 7.0 * if up { i } else { 5 - i } as f32;
-            let bar = row([])
-                .width(width)
-                .height(1.0)
-                .background(Color::rgb(68, 73, 69));
-            row([spacer(), bar, spacer()])
-        });
-        column(bars).padding_y(1.0)
-    };
-    list(state, count, height, build).scroll_indicators(8.0, marker(true), marker(false))
-}
-
-pub(crate) fn title<M>(name: &str) -> Element<'_, M> {
-    row([text(name, 22.0)])
-        .height(48.0)
-        .padding_x(16.0)
-        .color(MUTED)
-}
-
-pub(crate) fn item<'a, M>(
-    name: impl Into<std::borrow::Cow<'a, str>>,
-    selected: bool,
-    status: impl Into<std::borrow::Cow<'a, str>>,
-) -> Element<'a, M> {
-    let mut pill = row([text(name, 28.0)]).padding_x(16.0).padding_y(3.0);
-    if selected {
-        pill = pill.background(PAPER).color(Color::BLACK).pill();
-    }
-    row([pill, spacer(), text(status, 18.0).color(MUTED)]).gap(6.0)
-}
-
-pub(crate) const HINT_HEIGHT: f32 = 52.0;
-
-pub(crate) fn hint<'a, M>(key: &'static str, label: &str, compact: bool) -> Element<'a, M> {
-    // Center the badge with equal top, bottom and leading insets.
-    let (height, size) = if compact {
-        (36.0, 15.0)
-    } else {
-        (HINT_HEIGHT, 21.0)
-    };
-    let gap = (height / 6.0).round();
-    let diameter = height - 2.0 * gap;
-    let badge = text(key, size + 3.0)
-        .width(diameter)
-        .height(diameter)
-        .center_text()
-        .color(MUTED)
-        .background(PAPER)
-        .pill();
-    row([badge, text(label.to_uppercase(), size).padding_x(gap)])
-        .padding_x(gap)
-        .height(height)
-}
-
-pub(crate) fn hint_group<'a, M>(
-    buttons: impl IntoIterator<Item = Element<'a, M>>,
-) -> Element<'a, M> {
-    row(buttons).background(INK).pill()
-}
-
 #[test]
 fn demo_shoulders_page_and_size_navigation_leaves_the_game_cursor_alone() {
     use Movement::{List, NextGroup, PreviousGroup};
-    use retroflux_ui::{Ui, Viewport};
+    use retroflux_ui::Viewport;
 
     let mut menu = Menu::default();
-    let mut ui = Ui::with_font("Inter Tight", super::FONT.to_vec());
+    let mut ui = crate::ui::new();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     menu.apply(Message::Open(0));
     ui.layout(viewport, menu.view(viewport.logical_size().0));

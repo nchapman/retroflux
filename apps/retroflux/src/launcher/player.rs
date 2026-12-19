@@ -1,9 +1,10 @@
-use clap::ArgMatches;
 use std::env::consts::DLL_SUFFIX;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use retroflux_library::Game;
+
+use crate::config::{LaunchConfig, ResumePolicy};
 
 pub(super) struct Player {
     directory: PathBuf,
@@ -19,13 +20,13 @@ impl Player {
         })
     }
 
-    pub fn settings(&self, game: &Game) -> Result<ArgMatches, String> {
+    pub fn settings(&self, game: &Game) -> Result<LaunchConfig, String> {
         self.settings_with_resume(game, true)
     }
 
     /// Pass false for a deliberate fresh start. Battery saves still load and a
     /// clean exit after playing will establish a new resume point.
-    pub fn settings_with_resume(&self, game: &Game, resume: bool) -> Result<ArgMatches, String> {
+    pub fn settings_with_resume(&self, game: &Game, resume: bool) -> Result<LaunchConfig, String> {
         // The ROM tree supplies an identifier, never a path. Only accept direct,
         // regular files in the trusted directory, not links to other locations.
         let id = game
@@ -46,30 +47,12 @@ impl Player {
             Ok(_) => return Err(format!("Not a regular file: {name}")),
             Err(error) => return Err(format!("{name}: {}", error.kind())),
         }
-        // Share playback defaults and validation with run. Both paths are
-        // individual OS strings; content can never supply a flag.
-        let mut matches = crate::cli()
-            // Only the launcher parser knows this setting. `run --game-menu`
-            // enables controls, not automatic persistence.
-            .mut_subcommand("run", |run| {
-                run.arg(
-                    clap::Arg::new("ui-resume")
-                        .long("ui-resume")
-                        .value_parser(clap::value_parser!(bool))
-                        .default_value(if resume { "true" } else { "false" }),
-                )
-            })
-            .try_get_matches_from([
-                "retroflux".as_ref(),
-                "run".as_ref(),
-                "--game-menu".as_ref(),
-                "--core".as_ref(),
-                core.as_os_str(),
-                "--".as_ref(),
-                game.path.as_os_str(),
-            ])
-            .map_err(|e| e.to_string())?;
-        Ok(matches.remove_subcommand().unwrap().1)
+        let policy = if resume {
+            ResumePolicy::Resume
+        } else {
+            ResumePolicy::Fresh
+        };
+        LaunchConfig::launcher(core, game.path.clone(), policy)
     }
 }
 
@@ -79,7 +62,7 @@ mod tests {
     use retroflux_library::{Entry, read_root};
 
     #[test]
-    fn merged_sources_select_their_own_core_and_keep_content_as_one_argument() {
+    fn merged_sources_select_their_own_core_and_preserve_content_paths() {
         let root = tempfile::tempdir().unwrap();
         let emulators = tempfile::tempdir().unwrap();
         let player = Player::new(emulators.path()).unwrap();
@@ -112,14 +95,16 @@ mod tests {
                 "other_2"
             };
             assert_eq!(
-                args.get_one::<PathBuf>("core").unwrap(),
-                &player.directory.join(format!("{id}_libretro{DLL_SUFFIX}"))
+                args.core,
+                crate::config::CorePath::Library(
+                    player.directory.join(format!("{id}_libretro{DLL_SUFFIX}"))
+                )
             );
-            assert_eq!(args.get_one::<PathBuf>("content"), Some(&game.path));
-            assert!(args.get_flag("game-menu"));
-            assert!(args.get_flag("ui-resume"));
+            assert_eq!(args.content.as_ref(), Some(&game.path));
+            assert!(args.game_menu);
+            assert_eq!(args.resume, ResumePolicy::Resume);
             let fresh = player.settings_with_resume(&game, false).unwrap();
-            assert!(!fresh.get_flag("ui-resume"));
+            assert_eq!(fresh.resume, ResumePolicy::Fresh);
         }
     }
 

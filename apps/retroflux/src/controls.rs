@@ -253,23 +253,40 @@ pub(super) fn hotkeys(input: &LiveInput<KeyCode>) -> BTreeMap<KeyCode, Hotkey> {
     .collect()
 }
 
-pub fn input(args: &ArgMatches) -> LiveInput<KeyCode> {
+#[derive(Debug, Default)]
+pub(super) struct Overrides {
+    keys: Vec<Binding<KeyCode>>,
+    pads: Vec<Binding<Button>>,
+}
+
+impl Overrides {
+    pub fn from_cli(args: &ArgMatches) -> Self {
+        Self {
+            keys: args
+                .get_many("bind")
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect(),
+            pads: args
+                .get_many("bind-pad")
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
+pub fn input(bindings: &Overrides) -> LiveInput<KeyCode> {
     let mut players: [Bindings<_>; PLAYERS] = std::array::from_fn(|_| Bindings::default());
     for button in Button::ALL {
         players[0].bind_key(button, DEFAULTS[button as usize].1);
     }
-    for binding in args
-        .get_many::<Binding<KeyCode>>("bind")
-        .into_iter()
-        .flatten()
-    {
+    for binding in &bindings.keys {
         players[binding.port].bind_key(binding.button, binding.source);
     }
-    for binding in args
-        .get_many::<Binding<Button>>("bind-pad")
-        .into_iter()
-        .flatten()
-    {
+    for binding in &bindings.pads {
         players[binding.port].bind_pad(binding.button, binding.source);
     }
     LiveInput::new(players)

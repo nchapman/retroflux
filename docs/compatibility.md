@@ -362,7 +362,7 @@ cadence (59.7275, 59.94 and 50 Hz). The long runs model frame counts, scheduling
 jitter, variable callback sizes and device drift without doing DSP. They verify
 bounded occupancy, mean correction and native step deadlines. The short tests
 exercise actual conversion, clipping, mode changes, overflow and re-priming.
-A [closed-loop simulation](../apps/retroflux/src/sound/tests.rs) drives the
+A [closed-loop simulation](../crates/retroflux-audio/src/sound/tests.rs) drives the
 same host, converter and callback as windowed playback, with a fast device
 clock, an in-step sample-rate change, a stall and eventual device loss.
 `mise run audio:bench` measures release-mode stereo throughput without a device.

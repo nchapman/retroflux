@@ -7,13 +7,14 @@ use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::ElementState;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::PhysicalKey;
 use winit::window::{Fullscreen, WindowId};
 
+pub use winit::event::WindowEvent;
 pub use winit::keyboard::KeyCode;
-pub use winit::window::Window;
+pub use winit::window::{Window, WindowAttributes};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -23,10 +24,46 @@ pub fn toggle_fullscreen(window: &Window) {
     window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
 }
 
+/// What the host should do after input or a poll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Continue,
+    Redraw,
+    Exit,
+}
+
 pub trait Application {
     fn draw(&mut self, window: &Window) -> Result<()>;
-    fn key(&mut self, code: KeyCode, pressed: bool);
-    fn focus(&mut self, focused: bool);
+
+    /// Standalone playback callbacks used by the default `window_event`.
+    fn key(&mut self, _code: KeyCode, _pressed: bool) {}
+    fn focus(&mut self, _focused: bool) {}
+
+    /// Override to handle unfiltered winit input, including Escape, repeats,
+    /// pointer and touch, instead of the standalone keyboard/focus policy.
+    /// The host owns close, destruction and drawing, and redraws on resize.
+    fn window_event(&mut self, event: &WindowEvent) -> Action {
+        match event {
+            WindowEvent::Focused(focused) => self.focus(*focused),
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => match key_action(event.physical_key, event.state, *is_synthetic, event.repeat) {
+                KeyAction::Exit => return Action::Exit,
+                KeyAction::Forward(code, pressed) => self.key(code, pressed),
+                KeyAction::Ignore => {}
+            },
+            _ => {}
+        }
+        Action::Continue
+    }
+
+    /// Called before the event loop sleeps. Return an optional next wake time
+    /// for gamepad polling or timers; a wake alone does not request a redraw.
+    fn poll(&mut self, _now: Instant) -> (Action, Option<Instant>) {
+        (Action::Continue, None)
+    }
 
     /// Request a redraw when a transient UI element expires, even during pause.
     fn redraw_deadline(&self) -> Option<Instant> {
@@ -62,11 +99,24 @@ pub fn key_action(
 
 /// Choose the next sleep deadline and whether a redraw is due now.
 pub fn redraw_policy(deadline: Option<Instant>, now: Instant) -> (ControlFlow, bool) {
-    match deadline {
-        Some(time) if time > now => (ControlFlow::WaitUntil(time), false),
-        Some(_) => (ControlFlow::Wait, true),
-        None => (ControlFlow::Wait, false),
-    }
+    wait_policy(deadline, None, now)
+}
+
+fn wait_policy(
+    deadline: Option<Instant>,
+    wake: Option<Instant>,
+    now: Instant,
+) -> (ControlFlow, bool) {
+    let redraw = deadline.is_some_and(|time| time <= now);
+    let next = deadline
+        .filter(|time| *time > now)
+        .into_iter()
+        .chain(wake)
+        .min();
+    (
+        next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+        redraw,
+    )
 }
 
 /// Coalesce frame wakeups while a display is busy. Share one per producer.
@@ -120,15 +170,42 @@ pub fn run<A: Application>(
     fullscreen: bool,
     init: impl FnOnce(Arc<Window>, Wake) -> Result<A>,
 ) -> Result<()> {
+    let attributes = Window::default_attributes()
+        .with_title("Retroflux")
+        .with_inner_size(LogicalSize::new(800, 600))
+        .with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
     let events = EventLoop::<Notice>::with_user_event().build()?;
     let pending = Arc::new(PendingFrame::default());
     let wake = Wake {
         proxy: events.create_proxy(),
         pending: pending.clone(),
     };
+    run_host(events, attributes, pending, move |window| {
+        init(window, wake)
+    })
+}
+
+/// Run a single UI window without a frame producer. The host stays alive until
+/// close, an error, or [`Action::Exit`] from the application.
+pub fn run_ui<A: Application>(
+    attributes: WindowAttributes,
+    init: impl FnOnce(Arc<Window>) -> Result<A>,
+) -> Result<()> {
+    let events = EventLoop::<Notice>::with_user_event().build()?;
+    run_host(events, attributes, Arc::default(), |window| {
+        window.request_redraw();
+        init(window)
+    })
+}
+
+fn run_host<A: Application>(
+    events: EventLoop<Notice>,
+    attributes: WindowAttributes,
+    pending: Arc<PendingFrame>,
+    init: impl FnOnce(Arc<Window>) -> Result<A>,
+) -> Result<()> {
     let mut handler = Handler {
-        fullscreen,
-        init: Some((init, wake)),
+        init: Some((attributes, init)),
         active: None,
         pending,
         result: Ok(()),
@@ -138,8 +215,7 @@ pub fn run<A: Application>(
 }
 
 struct Handler<F, A> {
-    fullscreen: bool,
-    init: Option<(F, Wake)>,
+    init: Option<(WindowAttributes, F)>,
     active: Option<(A, Arc<Window>)>,
     pending: Arc<PendingFrame>,
     result: Result<()>,
@@ -147,19 +223,15 @@ struct Handler<F, A> {
 
 impl<F, A: Application> ApplicationHandler<Notice> for Handler<F, A>
 where
-    F: FnOnce(Arc<Window>, Wake) -> Result<A>,
+    F: FnOnce(Arc<Window>) -> Result<A>,
 {
     fn resumed(&mut self, events: &ActiveEventLoop) {
-        let Some((init, wake)) = self.init.take() else {
+        let Some((attributes, init)) = self.init.take() else {
             return;
         };
-        let attributes = Window::default_attributes()
-            .with_title("Retroflux")
-            .with_inner_size(LogicalSize::new(800, 600))
-            .with_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
         self.result = (|| {
             let window = Arc::new(events.create_window(attributes)?);
-            let app = init(window.clone(), wake)?;
+            let app = init(window.clone())?;
             self.active = Some((app, window));
             Ok(())
         })();
@@ -189,11 +261,20 @@ where
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
-        let Some((app, window)) = &self.active else {
+        let Some((app, window)) = &mut self.active else {
             return;
         };
-        let (flow, redraw) = redraw_policy(app.redraw_deadline(), Instant::now());
-        if redraw {
+        if events.exiting() {
+            return;
+        }
+        let now = Instant::now();
+        let (action, wake) = app.poll(now);
+        if action == Action::Exit {
+            events.exit();
+            return;
+        }
+        let (flow, redraw) = wait_policy(app.redraw_deadline(), wake, now);
+        if redraw || action == Action::Redraw {
             window.request_redraw();
         }
         events.set_control_flow(flow);
@@ -206,27 +287,30 @@ where
         if id != window.id() || events.exiting() {
             return;
         }
-        match event {
-            WindowEvent::CloseRequested | WindowEvent::Destroyed => events.exit(),
-            WindowEvent::Focused(focused) => app.focus(focused),
-            WindowEvent::KeyboardInput {
-                event,
-                is_synthetic,
-                ..
-            } => match key_action(event.physical_key, event.state, is_synthetic, event.repeat) {
-                KeyAction::Exit => events.exit(),
-                KeyAction::Forward(code, pressed) => app.key(code, pressed),
-                KeyAction::Ignore => {}
-            },
-            WindowEvent::Resized(_) | WindowEvent::Occluded(false) => window.request_redraw(),
-            WindowEvent::RedrawRequested => {
-                if let Err(error) = app.draw(window) {
-                    self.result = Err(error);
-                    events.exit();
-                }
+        if matches!(event, WindowEvent::RedrawRequested) {
+            if let Err(error) = app.draw(window) {
+                self.result = Err(error);
+                events.exit();
             }
-            _ => {}
+            return;
         }
+        match dispatch(app, &event) {
+            Action::Exit => events.exit(),
+            Action::Redraw => window.request_redraw(),
+            Action::Continue => {}
+        }
+    }
+}
+
+fn dispatch(app: &mut impl Application, event: &WindowEvent) -> Action {
+    if matches!(event, WindowEvent::CloseRequested | WindowEvent::Destroyed) {
+        return Action::Exit;
+    }
+    match (app.window_event(event), event) {
+        (Action::Continue, WindowEvent::Resized(_) | WindowEvent::Occluded(false)) => {
+            Action::Redraw
+        }
+        (action, _) => action,
     }
 }
 
@@ -235,6 +319,58 @@ mod tests {
     use super::*;
     use ElementState::{Pressed, Released};
     use std::time::Duration;
+
+    #[test]
+    fn ui_handles_raw_pointer_input_but_host_still_redraws_and_closes() {
+        struct Ui;
+        impl Application for Ui {
+            fn draw(&mut self, _: &Window) -> Result<()> {
+                unreachable!()
+            }
+
+            fn window_event(&mut self, event: &WindowEvent) -> Action {
+                match event {
+                    WindowEvent::CursorMoved { position, .. } if position.x == 42.0 => Action::Exit,
+                    WindowEvent::Occluded(_) => Action::Continue,
+                    _ => panic!("unexpected event: {event:?}"),
+                }
+            }
+        }
+        let moved = WindowEvent::CursorMoved {
+            device_id: winit::event::DeviceId::dummy(),
+            position: (42.0, 10.0).into(),
+        };
+        assert_eq!(dispatch(&mut Ui, &moved), Action::Exit);
+        assert_eq!(
+            dispatch(&mut Ui, &WindowEvent::Occluded(true)),
+            Action::Continue
+        );
+        assert_eq!(
+            dispatch(&mut Ui, &WindowEvent::Occluded(false)),
+            Action::Redraw
+        );
+        assert_eq!(
+            dispatch(&mut Ui, &WindowEvent::CloseRequested),
+            Action::Exit
+        );
+    }
+
+    #[test]
+    fn polling_wakes_without_drawing_or_delaying_a_redraw() {
+        let now = Instant::now();
+        let soon = now + Duration::from_millis(8);
+        let later = now + Duration::from_secs(1);
+        for (deadline, wake) in [(None, soon), (Some(later), soon), (Some(soon), later)] {
+            assert_eq!(
+                wait_policy(deadline, Some(wake), now),
+                (ControlFlow::WaitUntil(soon), false)
+            );
+        }
+        assert_eq!(
+            wait_policy(Some(now), Some(soon), now),
+            (ControlFlow::WaitUntil(soon), true)
+        );
+    }
 
     #[test]
     fn synthetic_and_repeat_flags_filter_presses_but_not_releases() {

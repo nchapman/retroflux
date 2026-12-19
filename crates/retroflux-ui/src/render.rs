@@ -220,6 +220,38 @@ impl Renderer {
         Ok(())
     }
 
+    /// Prepare and submit a complete pass to a host-owned target. Pass
+    /// `LoadOp::Load` for an overlay, or clear for a standalone interface.
+    /// Use [Self::prepare] and [Self::draw] directly to share an existing pass.
+    pub fn render_to_view<M>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &wgpu::TextureView,
+        ui: &mut Ui,
+        frame: &Frame<M>,
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) -> Result<(), String> {
+        self.prepare(device, queue, ui, frame)?;
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        self.draw(&mut pass);
+        drop(pass);
+        queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
     /// Overlay the prepared UI at the target origin, resetting viewport and scissor.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         if self.pages.is_empty() {

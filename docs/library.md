@@ -230,7 +230,7 @@ Roms/
 - Discovery skips dot names, `__MACOSX`, `.disabled` suffixes, symlink entries
   and special files. It doesn't look inside directories to predict whether
   they'll be empty. Choose a trusted root; directory filtering isn't a sandbox.
-- The caller chooses file extensions. The [launcher allowlist](../apps/retroflux/src/launcher/menu/browser.rs)
+- The caller chooses file extensions. The [launcher allowlist](../apps/retroflux/src/launcher/menu.rs)
   includes ZIP for per-game archives. An entire system in a ZIP will also
   appear as one file, not a browsable directory.
 - In folder listings, an existing visible `.m3u` stands in for its discs
@@ -244,6 +244,13 @@ Roms/
   explicit lists of games.
 
 ## Use without the launcher
+
+For navigation without the stock UI, use [retroflux-browser](../crates/retroflux-browser/src/lib.rs).
+Supply a ROM root, a separate trusted local base for preferences, extensions
+and listing options. It reads pages asynchronously, remembers the selected
+entry and exposes favorites, history and artwork. The application supplies
+labels, layout, controls and the decision to launch a game. For lower-level
+discovery, use the following API instead.
 
 [`retroflux-library`](../crates/retroflux-library/src/lib.rs) uses only the
 Rust standard library. Read one level at a time, without a database, content

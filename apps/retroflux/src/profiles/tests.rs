@@ -75,25 +75,20 @@ fn round_trip_keeps_order_and_only_explicit_frontend_settings() {
         "--content.gb",
     ];
     let merged = merge(&load(&path).unwrap(), &parsed(&flags), argv(&flags)).unwrap();
+    let config = crate::config::LaunchConfig::from_cli(&merged).unwrap();
     assert_eq!(
-        merged.get_one::<PathBuf>("core").unwrap(),
-        Path::new("trusted")
+        config.core,
+        crate::config::CorePath::Single("trusted".into())
     );
+    assert_eq!(config.content.as_deref(), Some(Path::new("--content.gb")));
+    assert_eq!(config.audio.volume, 100);
+    assert!(!config.fullscreen);
+    assert_eq!(config.scale, retroflux_video::Scale::Integer);
     assert_eq!(
-        merged.get_one::<PathBuf>("content").unwrap(),
-        Path::new("--content.gb")
-    );
-    assert_eq!(merged.get_one::<u8>("volume"), Some(&100));
-    assert!(!merged.get_flag("fullscreen"));
-    assert!(merged.get_flag("integer-scale"));
-    assert_eq!(
-        controls::controllers(&merged)
-            .unwrap()
-            .into_iter()
-            .collect::<Vec<_>>(),
+        config.controllers.into_iter().collect::<Vec<_>>(),
         [(0, 1), (1, 0)]
     );
-    let mut input = controls::input(&merged);
+    let mut input = controls::input(&config.bindings);
     assert!(!input.uses_key(&KeyCode::KeyX));
     assert!(!input.uses_key(&KeyCode::Space));
     assert!(input.uses_key(&KeyCode::Tab));

@@ -2,14 +2,14 @@
 //! CLI requests against the definitions advertised for the loaded content.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
-use clap::{Arg, ArgAction, ArgMatches, Command};
+use clap::{Arg, ArgAction, Command};
 use retroflux_core::Host;
-use retroflux_libretro::{Directories, LibretroSession};
+use retroflux_libretro::LibretroSession;
 use retroflux_runtime::OptionFile;
 
-use super::{AppResult, controls, finish, open};
+use super::config::{CorePath, LaunchConfig, Mode};
+use super::{AppResult, finish, open};
 
 mod menu;
 pub(super) use menu::MenuPreferences;
@@ -67,26 +67,12 @@ pub(super) struct Preferences {
     cli: Option<Choices>,
 }
 
-pub(super) enum CorePath<'a> {
-    Single(&'a Path),
-    Library(&'a Path),
-}
-
 pub(super) fn start(
-    source: CorePath<'_>,
     host: &mut Host<'_>,
-    content: Option<&Path>,
-    directories: Directories,
-    args: &ArgMatches,
+    args: &LaunchConfig,
 ) -> AppResult<(LibretroSession, Preferences)> {
-    let requested = retroflux_libretro::parse_option_overrides(
-        args.get_many::<String>("set-option")
-            .into_iter()
-            .flatten()
-            .map(String::as_str),
-    )?;
-    let mut controllers = controls::controllers(args)?;
-    let (path, mut core) = match source {
+    let mut controllers = args.controllers.clone();
+    let (path, mut core) = match &args.core {
         CorePath::Single(path) => (path, open(path)?),
         CorePath::Library(path) => {
             #[allow(unsafe_code)]
@@ -96,33 +82,23 @@ pub(super) fn start(
             (path, core)
         }
     };
-    use retroflux_libretro::HardwareApi;
-    core.set_hardware_api(
-        match args.get_one::<String>("hw-render").map(String::as_str) {
-            Some("glcore") => HardwareApi::GlCore,
-            Some("vulkan") => HardwareApi::Vulkan,
-            _ => HardwareApi::Auto,
-        },
-    );
-    core.set_realtime(
-        !args.get_flag("headless")
-            && !args.contains_id("inspection")
-            && !args.contains_id("recording"),
-    );
-    if args.get_flag("compatibility-report") {
+    core.set_hardware_api(args.hardware_api);
+    core.set_realtime(args.mode == Mode::Windowed && args.recording.is_none());
+    if args.compatibility_report {
         core.on_compatibility_report(|report| eprint!("{report}"));
     }
-    let file = OptionFile::open(&directories.save, path)?;
-    let (preferences, choices) = Preferences::load(file, content, args, &requested)?;
-    let mut session = core.start_with_options(host, content, directories, choices)?;
-    if let Err(error) = session.validate_options(&requested) {
+    let file = OptionFile::open(&args.directories.save, path)?;
+    let content = args.content.as_deref();
+    let (preferences, choices) = Preferences::load(file, args)?;
+    let mut session = core.start_with_options(host, content, args.directories.clone(), choices)?;
+    if let Err(error) = session.validate_options(&args.options) {
         return finish(Err(error.into()), session.close(host));
     }
     // Four input slots are capacity, not four connected players. Initialize
     // every supported standard pad port, with additional players opting in
     // via --controller. Leave special peripherals and deterministic recording
     // sessions (which cannot store device selections) at core defaults.
-    if !args.contains_id("inspection") && !args.contains_id("recording") {
+    if matches!(args.mode, Mode::Windowed | Mode::Headless) && args.recording.is_none() {
         const JOYPAD: u32 = 1;
         const NONE: u32 = 0;
         let users = host.input.max_users();
@@ -147,13 +123,9 @@ pub(super) fn start(
 }
 
 impl Preferences {
-    pub(super) fn load(
-        file: OptionFile,
-        content: Option<&Path>,
-        args: &ArgMatches,
-        requested: &Choices,
-    ) -> std::io::Result<(Self, Choices)> {
-        let reset = args.get_flag("reset-options");
+    pub(super) fn load(file: OptionFile, args: &LaunchConfig) -> std::io::Result<(Self, Choices)> {
+        let requested = &args.options;
+        let reset = args.reset_options;
         let mut choices = if reset {
             Choices::new()
         } else {
@@ -165,9 +137,12 @@ impl Preferences {
             menu: None,
             cli: None,
         };
-        if args.get_flag("game-menu") && !args.contains_id("recording") {
-            let mut menu =
-                MenuPreferences::open(prefs.file.open_menu()?, content, choices.clone())?;
+        if args.game_menu && args.recording.is_none() {
+            let mut menu = MenuPreferences::open(
+                prefs.file.open_menu()?,
+                args.content.as_deref(),
+                choices.clone(),
+            )?;
             if reset {
                 menu.core.clear();
             }

@@ -1,10 +1,22 @@
 //! Bounded device playback and in-memory capture for headless runs.
 
+#[cfg(any(feature = "device", feature = "simulation"))]
 mod device;
+#[cfg(any(feature = "device", feature = "simulation"))]
 mod queue;
+#[cfg(any(feature = "device", feature = "simulation"))]
 mod resample;
-pub use device::{Output, output_devices};
+#[cfg(any(feature = "device", feature = "simulation"))]
+mod sound;
+
+#[cfg(any(feature = "device", feature = "simulation"))]
+pub use device::Output;
+#[cfg(feature = "device")]
+pub use device::output_devices;
+#[cfg(any(feature = "device", feature = "simulation"))]
 pub use queue::Stats;
+#[cfg(any(feature = "device", feature = "simulation"))]
+pub use sound::{Sound, SoundError, SoundStats};
 
 use retroflux_core::{AudioSink, StereoSample};
 

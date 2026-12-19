@@ -8,5 +8,16 @@ publish.workspace = true
 [dependencies]
 winit.workspace = true
 
+[dev-dependencies]
+retroflux-core.workspace = true
+retroflux-input.workspace = true
+retroflux-player.workspace = true
+retroflux-pulse = { path = "../../cores/pulse" }
+retroflux-sdk.workspace = true
+retroflux-library.workspace = true
+retroflux-ui.workspace = true
+retroflux-video = { workspace = true, features = ["gpu"] }
+wgpu.workspace = true
+
 [lints]
 workspace = true

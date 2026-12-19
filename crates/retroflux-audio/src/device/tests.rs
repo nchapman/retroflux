@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use super::*;
 
+#[cfg(feature = "device")]
 #[test]
 fn rerouted_or_degraded_stream_keeps_playing_until_terminal_device_loss() {
     use cpal::ErrorKind;

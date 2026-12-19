@@ -200,18 +200,10 @@ mod tests {
         let file = || OptionFile::open(dir.path(), dir.path()).unwrap();
         file().commit(&choice("base")).unwrap();
         let load = |flags: &[&str], requested: Choices| {
-            let args = crate::cli().get_matches_from(
-                ["retroflux", "run", "--core", "example"]
-                    .into_iter()
-                    .chain(flags.iter().copied()),
-            );
-            Preferences::load(
-                file(),
-                Some(Path::new("game")),
-                args.subcommand_matches("run").unwrap(),
-                &requested,
-            )
-            .unwrap()
+            let mut args = crate::config::test_config(flags);
+            args.options = requested;
+            args.content = Some("game".into());
+            Preferences::load(file(), &args).unwrap()
         };
         let flags = &["--game-menu"];
         let (mut prefs, _) = load(flags, Choices::new());

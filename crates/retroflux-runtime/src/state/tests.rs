@@ -250,3 +250,40 @@ fn preview_verifies_the_header_and_preview_but_not_the_payload() {
     assert_eq!(state.preview(0).unwrap().unwrap(), b"image");
     assert_eq!(state.load(0).unwrap_err().kind(), ErrorKind::InvalidData);
 }
+
+#[test]
+fn current_state_ignores_missing_battery_files_but_not_newer_ones_or_damage() {
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let state = slots(dir.path());
+    let ram = SaveFile::open(dir.path(), "core", &b"game"[..], 1).unwrap();
+    let rtc = SaveFile::open_rtc(dir.path(), "core", &b"game"[..], 1).unwrap();
+    let load = || state.load_if_current(7, [&ram, &rtc]);
+    assert_eq!(load().unwrap(), None);
+    state.save(7, b"payload").unwrap();
+    assert_eq!(load().unwrap().unwrap(), b"payload");
+    let timestamp = |path: &Path, seconds| {
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    };
+    timestamp(&state.path(7), 200);
+    for file in [&ram, &rtc] {
+        fs::write(file.path(), [1]).unwrap();
+        timestamp(file.path(), 200);
+        assert_eq!(load().unwrap().unwrap(), b"payload");
+        timestamp(file.path(), 300);
+        assert_eq!(load().unwrap(), None);
+        timestamp(file.path(), 100);
+    }
+    timestamp(rtc.path(), 300);
+    let mut damaged = fs::read(state.path(7)).unwrap();
+    damaged[HEADER] ^= 1;
+    fs::write(state.path(7), damaged).unwrap();
+    timestamp(&state.path(7), 200);
+    assert_eq!(load().unwrap_err().kind(), ErrorKind::InvalidData);
+}

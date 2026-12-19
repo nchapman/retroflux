@@ -158,7 +158,9 @@ Prepare the frame with the same `Ui` that laid it out, then draw into a
 matching single-sample render pass. The renderer sets the viewport and
 scissor; draw it last. The host controls clearing, submission and presentation.
 Reuse a prepared UI across draws; submit the previous draw before preparing
-another. See the [launcher host](../apps/retroflux/src/launcher/graphics.rs).
+another. For one pass, `Renderer::render_to_view` handles preparation and
+submission. See the [shared drawing code](../apps/retroflux/src/ui/graphics.rs)
+and the [independent frontend examples](frontends.md).
 Disable default features for layout and input tests without wgpu.
 
 Run `mise exec -- cargo test --locked -p retroflux-ui` for device-free tests.

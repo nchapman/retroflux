@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use blake3::{Hash, Hasher};
 use retroflux_core::MAX_STATE_BYTES;
 
-use crate::storage;
+use crate::{SaveFile, storage};
 
 // V1: magic/version, compatibility digest, checksum of those fields and the
 // payload, then the payload up to EOF. No untrusted length field to allocate from.
@@ -84,7 +84,36 @@ impl StateSlots {
 
     /// Return only a complete, compatible and verified payload.
     pub fn load(&self, slot: u8) -> io::Result<Vec<u8>> {
-        let mut state = self.read_header(slot)?;
+        self.read_payload(&mut self.read_header(slot)?)
+    }
+
+    /// Skip missing states and states older than any supplied battery file.
+    /// Validate even stale states so damage is never mistaken for absence.
+    pub fn load_if_current<'a>(
+        &self,
+        slot: u8,
+        battery: impl IntoIterator<Item = &'a SaveFile>,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let mut state = match self.read_header(slot) {
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            other => other?,
+        };
+        let bytes = self.read_payload(&mut state)?;
+        // A concurrent publish may have replaced the path since we opened it.
+        let modified = state.file.metadata()?.modified()?;
+        for file in battery {
+            let meta = match file.path().metadata() {
+                Err(err) if err.kind() == ErrorKind::NotFound => continue,
+                other => other?,
+            };
+            if meta.modified()? > modified {
+                return Ok(None);
+            }
+        }
+        Ok(Some(bytes))
+    }
+
+    fn read_payload(&self, state: &mut StateFile) -> io::Result<Vec<u8>> {
         let mut bytes = vec![0; state.state_len];
         state.file.read_exact(&mut bytes)?;
         let magic = if state.preview.is_some() {

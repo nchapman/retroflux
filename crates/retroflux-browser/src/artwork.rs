@@ -9,7 +9,8 @@ const DEBOUNCE: Duration = Duration::from_millis(100);
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SIDE: u32 = 2048;
 
-type Image = (u32, u32, Arc<[u8]>);
+/// Cover width, height (at most 512 each), and tightly packed RGBA8 pixels.
+pub type Image = (u32, u32, Arc<[u8]>);
 
 #[derive(Default)]
 pub(super) struct Artwork {

@@ -4,13 +4,10 @@ use std::path::PathBuf;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 
-pub(crate) mod graphics;
 mod host;
 pub(crate) mod menu;
 mod player;
 mod power;
-
-pub(crate) const FONT: &[u8] = include_bytes!("../../../crates/retroflux-ui/fonts/InterTight.ttf");
 
 struct Library {
     root: PathBuf,

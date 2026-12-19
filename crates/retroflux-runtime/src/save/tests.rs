@@ -144,3 +144,112 @@ fn edits_after_a_checkpoint_survive_unchanged_saves_and_conflicting_writes() {
         assert_eq!(fs::read(path).unwrap(), b"edit");
     }
 }
+
+struct Unused;
+
+impl retroflux_core::VideoSink for Unused {
+    fn submit_frame(&mut self, _: retroflux_core::VideoFrame<'_>) {
+        unreachable!()
+    }
+}
+
+impl retroflux_core::AudioSink for Unused {
+    fn write_samples(&mut self, _: &[retroflux_core::StereoSample]) -> usize {
+        unreachable!()
+    }
+}
+
+impl retroflux_core::InputSource for Unused {
+    fn poll(&mut self) {
+        unreachable!()
+    }
+    fn state(&self, _: u32, _: retroflux_core::Control) -> i16 {
+        unreachable!()
+    }
+}
+
+struct Ram(&'static [u8]);
+
+impl retroflux_core::Session for Ram {
+    type Error = &'static str;
+    fn step(&mut self, _: &mut Host<'_>) -> Result<retroflux_core::Step, Self::Error> {
+        unreachable!()
+    }
+}
+
+impl SaveRam for Ram {
+    fn save_ram_size(&mut self, _: &mut Host<'_>) -> Result<usize, Self::Error> {
+        Ok(self.0.len())
+    }
+    fn read_save_ram(&mut self, _: &mut Host<'_>, bytes: &mut [u8]) -> Result<(), Self::Error> {
+        if bytes.len() != self.0.len() {
+            return Err("size changed");
+        }
+        bytes.copy_from_slice(self.0);
+        Ok(())
+    }
+    fn restore_save_ram(&mut self, _: &mut Host<'_>, _: &[u8]) -> Result<(), Self::Error> {
+        unreachable!()
+    }
+}
+
+fn with_ram(test: impl FnOnce(SaveFile, &mut Host<'_>)) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = SaveFile::open(dir.path(), "core", &b"rom"[..], 4).unwrap();
+    test(
+        file,
+        &mut Host {
+            video: &mut Unused,
+            audio: &mut Unused,
+            input: &mut Unused,
+            av: &mut crate::AvHistory::default(),
+        },
+    );
+}
+
+#[test]
+fn prefix_preserves_the_latest_hidden_bytes_across_checkpoints_and_exit() {
+    with_ram(|file, host| {
+        let path = file.path().to_owned();
+        let mut ram = BatteryRam::prefix(file, &[1, 2, 4], &mut Ram(b"abcd"), host).unwrap();
+        ram.autosave(&mut Ram(b"12"), host).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"12cd");
+        ram.autosave(&mut Ram(b""), host).unwrap();
+        let pending = ram.capture(&mut Ram(b"3"), host).unwrap().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"12cd");
+        pending.commit().unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"32cd");
+    });
+}
+
+#[test]
+fn trimmed_ram_only_publishes_empty_images_over_existing_saves() {
+    with_ram(|file, host| {
+        let path = file.path().to_owned();
+        let mut ram = BatteryRam::trimmed(file, 0x55);
+        ram.autosave(&mut Ram(b""), host).unwrap();
+        assert!(!path.exists());
+        ram.autosave(&mut Ram(b"ab"), host).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"abUU");
+        ram.capture(&mut Ram(b""), host)
+            .unwrap()
+            .unwrap()
+            .commit()
+            .unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"UUUU");
+    });
+}
+
+#[test]
+fn unexpected_prefix_lengths_require_exact_full_image_transfers() {
+    for bytes in [b"abc".as_slice(), b"abcde"] {
+        with_ram(|file, host| {
+            let mut ram = BatteryRam::prefix(file, &[2, 4, 5], &mut Ram(b"abcd"), host).unwrap();
+            assert!(matches!(
+                ram.autosave(&mut Ram(bytes), host),
+                Err(AutosaveError::Capture("size changed"))
+            ));
+            assert!(!ram.file().path().exists());
+        });
+    }
+}

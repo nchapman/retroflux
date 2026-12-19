@@ -246,19 +246,15 @@ pub(super) struct Settings {
 impl Settings {
     pub fn new(
         mut files: MenuPreferences,
-        args: &clap::ArgMatches,
+        args: &crate::config::LaunchConfig,
         input: &LiveInput<KeyCode>,
     ) -> Self {
         let defaults = Frontend {
             video: Video {
-                scale: if args.get_flag("integer-scale") {
-                    Scale::Integer
-                } else {
-                    Scale::Fit
-                },
-                scanlines: (!args.contains_id("shader")).then_some(false),
+                scale: args.scale,
+                scanlines: args.shaders.is_empty().then_some(false),
             },
-            sound: (!args.get_flag("mute")).then_some(true),
+            sound: (!args.audio.mute).then_some(true),
             fast: 0,
             pads: std::array::from_fn(|port| *input.pad_bindings(port)),
             shortcuts: Shortcuts::default(),
@@ -270,7 +266,7 @@ impl Settings {
             .collect();
         let mut front = defaults.clone();
         front.load(&files.frontend);
-        if args.get_flag("integer-scale") {
+        if args.scale == Scale::Integer {
             front.video.scale = Scale::Integer;
         }
         Self {
@@ -384,20 +380,12 @@ mod tests {
     #[test]
     fn saving_one_game_does_not_pin_unrelated_defaults() {
         let dir = tempfile::tempdir().unwrap();
-        let args =
-            crate::cli().get_matches_from(["retroflux", "run", "--game-menu", "--core", "example"]);
-        let args = args.subcommand_matches("run").unwrap();
-        let mut input = crate::controls::input(args);
+        let mut input = crate::controls::input(&Default::default());
         let open = |game: &str| {
+            let args = crate::config::test_config(&["--game-menu", game]);
             let file = OptionFile::open(dir.path(), dir.path()).unwrap();
-            let (prefs, _) = Preferences::load(
-                file,
-                Some(std::path::Path::new(game)),
-                args,
-                &BTreeMap::new(),
-            )
-            .unwrap();
-            Settings::new(prefs.menu.unwrap(), args, &input)
+            let (prefs, _) = Preferences::load(file, &args).unwrap();
+            Settings::new(prefs.menu.unwrap(), &args, &input)
         };
         let mut game = open("first");
         game.front.set(Field::Pad(0, Button::A), "B");

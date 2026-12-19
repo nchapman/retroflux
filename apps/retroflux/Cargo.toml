@@ -7,19 +7,20 @@ publish.workspace = true
 
 [dependencies]
 retroflux-library.workspace = true
+retroflux-browser.workspace = true
 retroflux-ui.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 blake3.workspace = true
-png.workspace = true
 tempfile.workspace = true
 clap.workspace = true
 triple_buffer.workspace = true
 retroflux-core.workspace = true
-retroflux-audio.workspace = true
-retroflux-input.workspace = true
+retroflux-audio = { workspace = true, features = ["device"] }
+retroflux-input = { workspace = true, features = ["gamepads"] }
 retroflux-libretro = { workspace = true, features = ["gpu"] }
 retroflux-runtime.workspace = true
+retroflux-player.workspace = true
 retroflux-recording.workspace = true
 retroflux-video = { workspace = true, features = ["gpu"] }
 retroflux-window.workspace = true

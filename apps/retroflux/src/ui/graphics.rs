@@ -31,7 +31,7 @@ impl Graphics {
                 let renderer = self
                     .renderer
                     .get_or_insert_with(|| Renderer::new(device, format));
-                Ok(render(renderer, device, queue, view, ui, frame, load)?)
+                Ok(renderer.render_to_view(device, queue, view, ui, frame, load)?)
             },
             || window.pre_present_notify(),
         )?;
@@ -44,33 +44,4 @@ impl Graphics {
         }
         Ok(())
     }
-}
-
-fn render<M>(
-    renderer: &mut Renderer,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    view: &wgpu::TextureView,
-    ui: &mut Ui,
-    frame: &Frame<M>,
-    load: wgpu::LoadOp<wgpu::Color>,
-) -> Result<(), String> {
-    renderer.prepare(device, queue, ui, frame)?;
-    let mut encoder = device.create_command_encoder(&Default::default());
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load,
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        ..Default::default()
-    });
-    renderer.draw(&mut pass);
-    drop(pass);
-    queue.submit([encoder.finish()]);
-    Ok(())
 }

@@ -13,11 +13,11 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 use super::Library;
-use super::graphics::Graphics;
 use super::menu::{Menu, Message, Movement};
 use super::player::Player;
 use crate::repeat::Held;
 use crate::sound::Warmup;
+use crate::ui::Graphics;
 use crate::windowed::{Game, Notice, SharedPads};
 
 const TITLE: &str = "Retroflux · Library";
@@ -88,7 +88,7 @@ impl Launcher {
             )?,
         );
         let presenter = Presenter::new(window.clone(), Scale::Fit)?;
-        let ui = Ui::with_font("Inter Tight", super::FONT.to_vec());
+        let ui = crate::ui::new();
         let mut launcher = Self {
             window,
             presenter,

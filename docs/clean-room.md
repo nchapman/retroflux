@@ -174,7 +174,7 @@ adapter observed public ABI calls, not internal core state.
 - Can [PipeWire buffering](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/audio/drivers/pipewire.c#L680-L725)
   block? The synchronous path can wait for space. This doesn't establish
   glitch-free audio. Retroflux keeps native pacing and tests bounded waits
-  between steps and [opening bursts](../apps/retroflux/src/sound/tests.rs).
+  between steps and [opening bursts](../crates/retroflux-audio/src/sound/tests.rs).
 
 The [Vulkan header](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro_vulkan.h)
 at the same pin as libretro.h has SHA-256
@@ -231,7 +231,7 @@ These were separate local probes, not additions to the automated oracle.
   physical key events, audio-device buffers or equivalence of frame limits.
   See [pause and step][step] and [paused audio output][audio].
   Retroflux [tests](../apps/retroflux/src/windowed/tests.rs) count one
-  recording input per actual step and [flush queued sound](../apps/retroflux/src/sound/tests.rs).
+  recording input per actual step and [flush queued sound](../crates/retroflux-audio/src/sound/tests.rs).
 - Known differences: the release defaults to pausing when inactive and
   confirming keyboard exit. Retroflux currently clears game input on focus
   loss without pausing and exits on one Esc. Do not infer full frontend

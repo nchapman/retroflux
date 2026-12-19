@@ -3,12 +3,13 @@
 
 use std::path::PathBuf;
 
-use clap::{Arg, ArgGroup, ArgMatches, Command, value_parser};
+use clap::{Arg, ArgGroup, Command, value_parser};
 use retroflux_core::InputSource;
 use retroflux_libretro::LibretroSession;
 pub(super) use retroflux_recording::{Frame, Recording, Replay};
 
 use super::AppResult;
+use crate::config::Recording as Request;
 
 pub(super) fn replay_arg() -> Arg {
     Arg::new("replay-input")
@@ -60,18 +61,18 @@ pub(super) enum RecordingMode {
 }
 
 impl RecordingMode {
-    pub fn start(args: &ArgMatches, session: &LibretroSession) -> AppResult<Self> {
-        if let Some(path) = args.get_one::<PathBuf>("record-input") {
-            Ok(Self::Record(Box::new(Recording::create(
+    pub fn start(request: Option<&Request>, session: &LibretroSession) -> AppResult<Self> {
+        match request {
+            Some(Request::Record(path)) => Ok(Self::Record(Box::new(Recording::create(
                 path,
                 content_id(session)?,
-            )?)))
-        } else if let Some(path) = args.get_one::<PathBuf>("replay-input") {
-            let replay = Replay::open(path)?;
-            replay.check_content(content_id(session)?)?;
-            Ok(Self::Play(Box::new(replay)))
-        } else {
-            Ok(Self::Off)
+            )?))),
+            Some(Request::Replay(path)) => {
+                let replay = Replay::open(path)?;
+                replay.check_content(content_id(session)?)?;
+                Ok(Self::Play(Box::new(replay)))
+            }
+            None => Ok(Self::Off),
         }
     }
 

@@ -109,7 +109,7 @@ fn worker(phase: &str) -> AppResult<()> {
     let args = match phase {
         "fresh" | "cancel-fresh" => player.settings_with_resume(&game, false)?,
         "menu" => {
-            crate::cli()
+            let matches = crate::cli()
                 .try_get_matches_from([
                     "retroflux",
                     "run",
@@ -120,7 +120,8 @@ fn worker(phase: &str) -> AppResult<()> {
                 ])?
                 .remove_subcommand()
                 .unwrap()
-                .1
+                .1;
+            LaunchConfig::from_cli(&matches)?
         }
         _ => player.settings(&game)?,
     };
@@ -130,18 +131,8 @@ fn worker(phase: &str) -> AppResult<()> {
         input: &mut crate::ScriptedInput::default(),
         av: &mut crate::AvHistory::default(),
     };
-    let path = |name| args.get_one::<PathBuf>(name).unwrap();
-    let (mut session, _prefs) = options::start(
-        options::CorePath::Library(path("core")),
-        &mut host,
-        Some(&game.path),
-        crate::Directories {
-            system: path("system-dir").clone(),
-            save: path("save-dir").clone(),
-        },
-        &args,
-    )?;
-    let start = prepare_playback(&mut session, &mut host, &args, None);
+    let (mut session, _prefs) = options::start(&mut host, &args)?;
+    let start = prepare_playback(&mut session, &mut host, &args);
     if phase == "rejected" {
         let error = start.err().expect("rejected state must end the session");
         assert!(error.to_string().contains("automatic resume failed"));

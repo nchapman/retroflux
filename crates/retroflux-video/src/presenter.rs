@@ -86,6 +86,8 @@ impl Presenter {
     }
 
     /// Device, submission queue and RGBA format for producing sampleable frames.
+    /// This is **not** the window format. Create overlay pipelines with the
+    /// target format passed to [Self::draw_composite] or [Self::draw_custom].
     pub fn gpu_context(&self) -> (wgpu::Device, wgpu::Queue, wgpu::TextureFormat) {
         let renderer = &self.renderer;
         (

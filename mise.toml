@@ -28,6 +28,8 @@ run = [
     "python3 -B tools/test_coverage.py",
     "python3 -B -m unittest discover -s tools/gb-investigate",
     "cargo fmt --all --check",
+    "cargo check --locked -p retroflux-player -p retroflux-test-host -p retroflux-browser -p retroflux-ui --no-default-features",
+    "cargo check --locked -p retroflux-audio --no-default-features --features simulation",
     "cargo clippy --locked --workspace --all-targets -- -D warnings",
     { task = "build" },
     { task = "test" },
@@ -92,8 +94,10 @@ run = 'RETROFLUX_GAMBATTE="$PWD/target/compatibility/gambatte/gambatte_libretro.
 [tasks."video:check"]
 description = "Read back GPU pixels and open short-lived Pulse and diagnostic windows"
 run = [
-    "cargo test --locked -p retroflux-video presenter:: -- --ignored",
-    "cargo test --locked -p retroflux --test windowed --test saves --test states -- --ignored",
+    "cargo test --locked -p retroflux-video presenter:: -- --ignored --test-threads=1",
+    "cargo test --locked -p retroflux-ui --test renderer -- --ignored --test-threads=1",
+    "cargo test --locked -p retroflux --test windowed --test saves --test states -- --ignored --test-threads=1",
+    "cargo run --locked -p retroflux-window --example custom_player -- --smoke",
 ]
 
 [tasks."recording:bench"]

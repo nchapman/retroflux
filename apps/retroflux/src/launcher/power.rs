@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use retroflux_ui::{Color, Element, row, text};
 
-use super::menu::{INK, PAPER};
+use crate::ui::{INK, PAPER};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Battery {
@@ -104,9 +104,9 @@ impl Monitor {
 
 #[test]
 fn battery_reserves_separate_space_for_charging_next_to_the_gauge() {
-    use retroflux_ui::{Ui, Viewport, spacer};
+    use retroflux_ui::{Viewport, spacer};
 
-    let mut ui = Ui::with_font("Inter Tight", super::FONT.to_vec());
+    let mut ui = crate::ui::new();
     let viewport = Viewport::new(320, 240, 480.0, 1.0).unwrap();
     let mut width = |charging| {
         let battery = Battery {

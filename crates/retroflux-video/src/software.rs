@@ -37,7 +37,7 @@ impl SoftwareVideo {
 
     /// Consume a newly published GPU image without scheduling a readback.
     #[cfg(feature = "gpu")]
-    pub(crate) fn take_texture(&mut self) -> Option<Arc<wgpu::Texture>> {
+    pub fn take_texture(&mut self) -> Option<Arc<wgpu::Texture>> {
         self.texture.take().map(|frame| frame.texture)
     }
 

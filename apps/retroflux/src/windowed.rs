@@ -8,14 +8,15 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use retroflux_core::{AvInfo, AvSink, Host, RumbleMotor, Session, Step};
+use retroflux_core::{AvInfo, AvSink, Host, RumbleMotor, Session};
 use retroflux_input::{Gamepads, Keyboard, LiveInput};
-use retroflux_libretro::Directories;
-use retroflux_runtime::{PlaybackClock, PlaybackEvent, PlaybackLoop, StopPlayback, command_loop};
-use retroflux_video::{FramePublisher, FrameReceiver, Presenter, Scale, frame_channel};
+use retroflux_player::{Command as Control, Player, State, Stats, Tick};
+use retroflux_runtime::{PlaybackEvent, PlaybackLoop, StopPlayback, command_loop};
+use retroflux_video::{FrameReceiver, Presenter};
 use retroflux_window::{Application, KeyCode, Window};
 use triple_buffer::{Input, Output, TripleBuffer};
 
+use super::config::{LaunchConfig, VideoTransfer};
 use super::controls::{Hotkey, hotkeys};
 use super::persistence::{Pending, Persistence};
 use super::recording::RecordingMode;
@@ -71,27 +72,14 @@ struct DisplayPort {
 
 #[derive(Default)]
 struct Report {
-    steps: usize,
+    stats: Stats,
     presentations: usize,
     audio: AudioCount,
     mode: Option<AvInfo>,
-    stalls: usize,
-    worst_late: Duration,
     pending: Pending,
 }
 
-pub(super) fn run(
-    path: &Path,
-    content: Option<&Path>,
-    directories: Directories,
-    budget: Option<usize>,
-    args: &clap::ArgMatches,
-) -> AppResult<()> {
-    let scale = if args.get_flag("integer-scale") {
-        Scale::Integer
-    } else {
-        Scale::Fit
-    };
+pub(super) fn run(args: &LaunchConfig) -> AppResult<()> {
     let (stop, pacing) = command_loop();
     let (ready, startup) = mpsc::channel();
     let mut presentation = timing::Presentation::default();
@@ -99,20 +87,12 @@ pub(super) fn run(
         let worker = thread::Builder::new()
             .name("retroflux-core".into())
             .spawn_scoped(scope, move || {
-                Playback::run(
-                    options::CorePath::Single(path),
-                    content,
-                    directories,
-                    budget,
-                    args,
-                    pacing,
-                    |port| ready.send(port).is_ok(),
-                )
-                .map_err(|error| describe(error.as_ref()))
+                Playback::run(args, pacing, |port| ready.send(port).is_ok())
+                    .map_err(|error| describe(error.as_ref()))
             })?;
         // Failed loads and zero-step runs never need a window or audio device.
         let display = match startup.recv() {
-            Ok(port) => show(port, scale, args, &mut presentation, stop),
+            Ok(port) => show(port, args, &mut presentation, stop),
             Err(_) => Ok(()),
         };
         let result = worker
@@ -136,7 +116,7 @@ fn finish_window(
         }
         (Err(core), Ok(())) => return Err(core.into()),
         (Ok(report), Err(draw)) => {
-            if report.steps != 0
+            if report.stats.steps != 0
                 && let Err(save) = report.pending.commit()
             {
                 return Err(format!("{draw}; saving also failed: {save}").into());
@@ -147,7 +127,7 @@ fn finish_window(
     };
     report.pending.commit()?;
     summary(
-        report.steps,
+        report.stats.steps,
         report.presentations,
         report.audio,
         report.mode,
@@ -155,23 +135,21 @@ fn finish_window(
     println!("Display: {draws} frames presented");
     println!(
         "Timing: {} resyncs, {:.2} ms worst step lateness (including stalls)",
-        report.stalls,
-        report.worst_late.as_secs_f64() * 1000.0
+        report.stats.stalls,
+        report.stats.worst_late.as_secs_f64() * 1000.0
     );
     Ok(())
 }
 
 #[derive(Default)]
 struct WindowAv {
-    clock: PlaybackClock,
     gamepads_enabled: bool,
     pads: Option<Gamepads>,
-    paused: bool,
 }
 
 impl AvSink for WindowAv {
-    fn configure(&mut self, info: AvInfo) -> bool {
-        self.clock.configure(info)
+    fn configure(&mut self, _: AvInfo) -> bool {
+        true
     }
 
     fn supports_rumble(&self) -> bool {
@@ -192,26 +170,26 @@ struct Playback {
     settings: Option<settings::Settings>,
     saves: Option<Persistence>,
     status: Option<Input<Status>>,
-    video: FramePublisher,
+    player: Player<WindowAv>,
     input: LiveInput<KeyCode>,
     recording: RecordingMode,
     keys: Output<Keyboard<KeyCode>>,
-    av: WindowAv,
     report: Report,
 }
 
 impl Playback {
     fn host(&mut self) -> Host<'_> {
-        Host {
-            video: &mut self.video,
-            audio: &mut self.report.audio,
-            input: &mut self.input,
-            av: &mut self.av,
-        }
+        self.player.host(&mut self.report.audio, &mut self.input)
     }
 
-    fn new(args: &clap::ArgMatches) -> (Self, FrameReceiver, Input<Keyboard<KeyCode>>) {
-        let (video, frames) = frame_channel();
+    fn new(args: &LaunchConfig) -> (Self, FrameReceiver, Input<Keyboard<KeyCode>>) {
+        let (player, frames) = Player::with_feedback(
+            Instant::now(),
+            WindowAv {
+                gamepads_enabled: args.gamepads,
+                ..Default::default()
+            },
+        );
         let (keys, receiver) = TripleBuffer::default().split();
         let playback = Self {
             prepared: None,
@@ -219,32 +197,22 @@ impl Playback {
             settings: None,
             saves: None,
             status: None,
-            video,
-            input: super::controls::input(args),
+            player,
+            input: super::controls::input(&args.bindings),
             recording: RecordingMode::Off,
             keys: receiver,
-            av: WindowAv {
-                gamepads_enabled: !args.get_flag("no-gamepads")
-                    && !args.contains_id("replay-input"),
-                ..Default::default()
-            },
             report: Report::default(),
         };
         (playback, frames, keys)
     }
 
     fn run(
-        path: options::CorePath<'_>,
-        content: Option<&Path>,
-        directories: Directories,
-        budget: Option<usize>,
-        args: &clap::ArgMatches,
+        args: &LaunchConfig,
         pacing: PlaybackLoop<Command>,
         ready: impl FnOnce(DisplayPort) -> bool,
     ) -> AppResult<Report> {
         let (mut playback, frames, keys) = Self::new(args);
-        let (mut session, mut prefs) =
-            options::start(path, &mut playback.host(), content, directories, args)?;
+        let (mut session, mut prefs) = options::start(&mut playback.host(), args)?;
         playback.settings = prefs
             .menu
             .take()
@@ -252,18 +220,20 @@ impl Playback {
         let (begin, start) = mpsc::channel();
         let (messages, status) = TripleBuffer::default().split();
         playback.status = Some(messages);
-        let menu_keys = args.get_flag("game-menu").then(|| {
+        let menu_keys = args.game_menu.then(|| {
             let (pad, keys) = menu::channel();
             playback.menu_pad = Some(pad);
             keys
         });
         let result = (|| -> AppResult<()> {
             let (saves, recording, budget) =
-                super::prepare_playback(&mut session, &mut playback.host(), args, budget)?;
+                super::prepare_playback(&mut session, &mut playback.host(), args)?;
             playback.recording = recording;
             if budget != Some(0)
                 && ready(DisplayPort {
-                    game_title: content
+                    game_title: args
+                        .content
+                        .as_deref()
                         .and_then(Path::file_stem)
                         .map(|stem| retroflux_library::game_title(&stem.to_string_lossy()))
                         .unwrap_or_else(|| session.core_name().to_owned()),
@@ -284,24 +254,25 @@ impl Playback {
                     pads,
                     warmup,
                 } = connection;
-                let transfer = args.get_one::<String>("video-transfer").map(String::as_str);
+                let transfer = args.transfer;
                 #[cfg(target_os = "linux")]
-                if transfer != Some("cpu") {
-                    session.connect_gpu(gpu, transfer == Some("gpu"))?;
+                if transfer != VideoTransfer::Cpu {
+                    session.connect_gpu(gpu, transfer == VideoTransfer::Gpu)?;
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
                     let _ = gpu;
-                    if transfer == Some("gpu") {
+                    if transfer == VideoTransfer::Gpu {
                         return Err("GPU transfer requires Linux".into());
                     }
                 }
                 playback.prepared = warmup;
-                let pads = pads.filter(|_| playback.av.gamepads_enabled);
+                let pads = pads.filter(|_| playback.player.feedback_mut().gamepads_enabled);
                 if let Some(shared) = &pads {
-                    playback.av.pads = shared.lock().ok().and_then(|mut pads| pads.take());
-                } else if playback.av.gamepads_enabled {
-                    playback.av.pads = Gamepads::new()
+                    playback.player.feedback_mut().pads =
+                        shared.lock().ok().and_then(|mut pads| pads.take());
+                } else if playback.player.feedback_mut().gamepads_enabled {
+                    playback.player.feedback_mut().pads = Gamepads::new()
                         .inspect_err(|error| {
                             eprintln!("warning: gamepads unavailable, using keyboard only: {error}")
                         })
@@ -310,19 +281,19 @@ impl Playback {
                 let result = playback.play(&mut session, args, budget, pacing, notify);
                 // Silence effects before save capture and teardown, including on error.
                 if let Some(shared) = pads {
-                    if let Some(pads) = &mut playback.av.pads {
+                    if let Some(pads) = &mut playback.player.feedback_mut().pads {
                         pads.stop_rumble();
                         pads.pause_rumble(false);
                     }
                     if let Ok(mut slot) = shared.lock() {
-                        *slot = playback.av.pads.take();
+                        *slot = playback.player.feedback_mut().pads.take();
                     }
                 } else {
-                    playback.av.pads = None;
+                    playback.player.feedback_mut().pads = None;
                 }
                 result?;
                 if let Some(saves) = playback.saves.take() {
-                    let steps = playback.report.steps;
+                    let steps = playback.player.stats().steps;
                     playback.report.pending =
                         saves.capture(&mut session, &mut playback.host(), steps);
                 }
@@ -333,34 +304,31 @@ impl Playback {
             Ok(())
         })();
         finish(result, session.close(&mut playback.host()))?;
-        playback.recording.finish(playback.report.steps)?;
-        playback.report.presentations = playback.video.presentations();
-        playback.report.mode = playback.av.clock.current();
+        playback.report.stats = playback.player.stats();
+        playback.recording.finish(playback.report.stats.steps)?;
+        playback.report.presentations = playback.player.video().presentations();
+        playback.report.mode = playback.player.mode();
         Ok(playback.report)
     }
 
     fn play(
         &mut self,
         session: &mut impl Interactive<Error: std::fmt::Display>,
-        args: &clap::ArgMatches,
+        args: &LaunchConfig,
         budget: Option<usize>,
         pacing: PlaybackLoop<Command>,
         mut notify: impl FnMut(),
     ) -> AppResult<()> {
-        let mode = self
-            .av
-            .clock
-            .current()
-            .ok_or("missing initial AV settings")?;
+        let mode = self.player.mode().ok_or("missing initial AV settings")?;
         let mut sound = match self.prepared.take() {
             Some(prepared) => prepared.receive().map(|output| Sound::new(output, mode)),
-            None => Sound::open(args, mode)?,
+            None => crate::sound::open(&args.audio, mode)?,
         };
         let directory = self
             .saves
             .as_ref()
             .map(|saves| &saves.directory)
-            .unwrap_or_else(|| args.get_one::<std::path::PathBuf>("save-dir").unwrap())
+            .unwrap_or(&args.directories.save)
             .clone();
         let mut transport = Transport::default();
         if let Some(settings) = &mut self.settings {
@@ -377,20 +345,17 @@ impl Playback {
         let mut last_save = Instant::now();
         let mut last_pads: Option<Instant> = None;
         let mut timing = timing::Timing::default();
-        let mut deadline = Instant::now();
         let mut speed = None;
         loop {
-            let due = if !self.av.paused {
-                Some(deadline)
-            } else if self.menu_pad.is_some() && self.av.pads.is_some() {
-                Some(Instant::now() + Duration::from_millis(16))
-            } else {
-                None
-            };
+            let due = self.player.deadline().or_else(|| {
+                (self.menu_pad.is_some() && self.player.feedback_mut().pads.is_some())
+                    .then(|| Instant::now() + Duration::from_millis(16))
+            });
             let Some(event) = pacing.wait(due) else { break };
             // While paused, a timeout polls only menu input, never the core.
-            if event == PlaybackEvent::Due && self.av.paused {
-                if let (Some(menu), Some(pads)) = (&mut self.menu_pad, &mut self.av.pads)
+            if event == PlaybackEvent::Due && self.player.state() == State::Paused {
+                if let (Some(menu), Some(pads)) =
+                    (&mut self.menu_pad, &mut self.player.feedback_mut().pads)
                     && menu.sample(&mut pads.sample()[0], true)
                 {
                     notify();
@@ -409,16 +374,21 @@ impl Playback {
             );
             match &event {
                 PlaybackEvent::Pause | PlaybackEvent::Advance => {
-                    self.av.paused = true;
+                    self.player.command(
+                        if manual {
+                            Control::Advance
+                        } else {
+                            Control::Pause
+                        },
+                        Instant::now(),
+                    );
                     flush = true;
                 }
                 PlaybackEvent::Resume => {
                     if let Some(menu) = &mut self.menu_pad {
                         menu.resume();
                     }
-                    self.av.paused = false;
-                    self.av.clock.restart();
-                    deadline = Instant::now();
+                    self.player.command(Control::Resume, Instant::now());
                 }
                 PlaybackEvent::Command(Command::Quit) => break,
                 PlaybackEvent::Command(Command::EffectUnavailable) => {
@@ -429,7 +399,7 @@ impl Playback {
                 }
                 PlaybackEvent::Command(Command::Edit(edit)) => {
                     if let Some(mut settings) = self.settings.take() {
-                        if self.av.paused
+                        if self.player.state() == State::Paused
                             && let Some(core) = session.core()
                         {
                             message = match settings.edit(edit.clone(), core, &mut self.host()) {
@@ -460,7 +430,7 @@ impl Playback {
                         session,
                         &directory,
                         sound.is_some(),
-                        self.av.paused,
+                        self.player.state() == State::Paused,
                     );
                     match result {
                         Ok(text) => message = text,
@@ -472,25 +442,25 @@ impl Playback {
                 }
                 PlaybackEvent::Due => {}
             }
-            if let Some(pads) = &mut self.av.pads {
+            let paused = self.player.state() != State::Playing;
+            if let Some(pads) = &mut self.player.feedback_mut().pads {
                 match event {
                     PlaybackEvent::Pause | PlaybackEvent::Advance | PlaybackEvent::Resume => {
-                        pads.pause_rumble(self.av.paused);
+                        pads.pause_rumble(paused);
                     }
                     PlaybackEvent::Command(Command::Reset | Command::Load) => pads.stop_rumble(),
                     _ => {}
                 }
             }
             let previous = transport.indicator;
-            let next_speed = transport.speed(session.speed_request(), self.av.paused);
+            let next_speed = transport.speed(session.speed_request(), paused);
             if speed != next_speed {
                 speed = next_speed;
-                self.av.clock.set_speed(speed);
+                self.player.set_speed(speed, Instant::now());
                 session.apply_speed(speed.is_some());
                 flush = true;
             }
             if flush {
-                self.av.clock.restart();
                 if let Some(active) = &mut sound {
                     // Recording/replay rejects reset with a nonfatal notice.
                     if event == PlaybackEvent::Command(Command::Reset)
@@ -501,7 +471,7 @@ impl Playback {
                         active.pause();
                     }
                 }
-                deadline = Instant::now();
+                self.player.restart(Instant::now());
             }
             if refresh
                 && let Some(settings) = &mut self.settings
@@ -544,7 +514,7 @@ impl Playback {
             }
             // Throttle gamepad polling during fast-forward so gilrs enumeration
             // does not run thousands of times per second.
-            if let Some(pads) = &mut self.av.pads
+            if let Some(pads) = &mut self.player.feedback_mut().pads
                 && (speed.is_none()
                     || last_pads.is_none_or(|t| {
                         now.saturating_duration_since(t) >= Duration::from_millis(4)
@@ -559,39 +529,42 @@ impl Playback {
                 self.input.set_pads(sampled);
                 last_pads = Some(now);
             }
-            let before = self.report.steps;
-            let late = self.av.clock.lateness(now);
-            let mode = self.av.clock.current();
+            let late = self
+                .player
+                .deadline()
+                .map_or(Duration::ZERO, |d| now.saturating_duration_since(d));
+            let mode = self.player.mode();
             // A manual step still produces and counts all core samples, but
             // must neither play a fragment nor queue it for resume.
-            let (next, published) = if manual || transport.muted || speed.is_some() {
+            let tick = if manual || transport.muted || speed.is_some() {
                 self.advance(session, &mut None, budget, now)?
             } else {
                 self.advance(session, &mut sound, budget, now)?
             };
             // Audio pressure can wake the loop without advancing a step.
-            if self.report.steps != before
+            if tick.stepped
                 && !manual
                 && speed.is_none()
                 && let Some(mode) = mode
             {
                 timing.record(
-                    self.report.steps,
+                    self.player.stats().steps,
                     now.elapsed(),
                     late,
                     mode.frames_per_second,
                 );
             }
-            if published {
+            if tick.published {
                 notify();
             }
-            let Some(next) = next else { break };
-            deadline = next;
+            if self.player.state() == State::Finished {
+                break;
+            }
             if interval.is_some_and(|limit| last_save.elapsed() >= limit)
                 && let Some(mut saves) = self.saves.take()
             {
                 if let Err(failure) = saves.autosave(session, &mut self.host()) {
-                    let steps = self.report.steps;
+                    let steps = self.player.stats().steps;
                     self.report.pending =
                         saves.after_failure(session, &mut self.host(), steps, failure);
                     break;
@@ -641,38 +614,37 @@ impl Playback {
         sound: &mut Option<Sound>,
         budget: Option<usize>,
         now: Instant,
-    ) -> AppResult<(Option<Instant>, bool)> {
+    ) -> AppResult<Tick> {
         if let Some(delay) = sound.as_mut().and_then(|s| s.pressure_delay(now)) {
-            self.av.clock.restart();
-            return Ok((Some(now + delay), false));
+            self.player.restart(now + delay);
+            return Ok(Tick::default());
         }
-        let stalled = self.av.clock.stalled(now);
-        self.report.stalls += usize::from(stalled);
-        self.report.worst_late = self.report.worst_late.max(self.av.clock.lateness(now));
-        let mode = self
-            .av
-            .clock
-            .current()
-            .ok_or("missing initial AV settings")?;
-        let mut frame = self.recording.advance(&mut self.input)?;
-        let mut host = self.host();
-        if let Some(frame) = &mut frame {
-            host.input = frame;
+        let tick = self
+            .player
+            .tick_with(
+                now,
+                &mut self.report.audio,
+                &mut self.input,
+                |host, mode, stalled| -> AppResult<_> {
+                    let mut frame = self.recording.advance(host.input)?;
+                    let host = Host {
+                        input: match &mut frame {
+                            Some(frame) => frame,
+                            None => host.input,
+                        },
+                        video: host.video,
+                        audio: host.audio,
+                        av: host.av,
+                    };
+                    Ok(Sound::step(sound, session, host, mode, stalled)
+                        .map_err(|error| error.to_string())?)
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        if budget == Some(self.player.stats().steps) {
+            self.player.command(Control::Stop, now);
         }
-        let state =
-            Sound::step(sound, session, host, mode, stalled).map_err(|error| error.to_string())?;
-        let current = self.av.clock.current().ok_or("missing AV settings")?;
-        let published = self.video.publish_sampled(current.geometry, now)?;
-        self.report.steps += 1;
-        if state == Step::Shutdown || budget == Some(self.report.steps) {
-            return Ok((None, published));
-        }
-        let next = self
-            .av
-            .clock
-            .next_deadline(now)
-            .ok_or("invalid frame deadline")?;
-        Ok((Some(next), published))
+        Ok(tick)
     }
 }
 
@@ -711,19 +683,17 @@ impl DisplayPort {
 
 fn show(
     port: DisplayPort,
-    scale: Scale,
-    args: &clap::ArgMatches,
+    args: &LaunchConfig,
     presentation: &mut timing::Presentation,
     control: StopPlayback<Command>,
 ) -> AppResult<()> {
     let shaders = args
-        .get_many::<std::path::PathBuf>("shader")
-        .into_iter()
-        .flatten()
+        .shaders
+        .iter()
         .map(std::fs::read_to_string)
         .collect::<Result<Vec<_>, _>>()?;
-    retroflux_window::run(args.get_flag("fullscreen"), move |window, wake| {
-        let mut presenter = Presenter::new(window.clone(), scale)?;
+    retroflux_window::run(args.fullscreen, move |window, wake| {
+        let mut presenter = Presenter::new(window.clone(), args.scale)?;
         if !shaders.is_empty() {
             let passes = shaders
                 .iter()
