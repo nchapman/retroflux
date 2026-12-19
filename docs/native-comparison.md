@@ -44,6 +44,27 @@ two arguments are separate reference and candidate option overrides such as
 `&[("pulse_stride", "2")]`; `&[]` selects SDK defaults. The same emulator type
 may be used twice. The comparison neither restores nor persists user saves.
 
+## Supply firmware per side
+
+`compare` supplies no firmware. For cores that [declare firmware](authoring-patterns.md#load-firmware-separately-from-game-content),
+append two slices of `(filename, bytes)` to the same arguments, reference first.
+For example, if only `A` needs `boot.bin` and `boot` is a borrowed `&[u8]`:
+
+```rust
+let result = retroflux_compare::compare_with_firmware::<A, B>(
+    replay, Content::Bytes(rom), &channels, &[], &[],
+    &[("boot.bin", boot)], &[],
+)?;
+```
+
+Neither side inherits the other's files. Pass the same slice twice to share
+inputs. Each SDK load checks exact names and sizes against its own declarations.
+Optional files may be absent. Missing required files, undeclared or duplicate
+names and wrong sizes are `Error::Machine` at frame 0 on the offending side,
+not differences. Validation errors don't dump the supplied bytes. There is no
+file lookup, and the recording's content check doesn't authenticate firmware;
+pin revisions separately and keep private files out of Git.
+
 ## Boundaries and results
 
 - **Frame 0** observes the loaded AV mode and power-on memory, with neutral

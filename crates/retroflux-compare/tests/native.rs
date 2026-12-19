@@ -1,8 +1,8 @@
-use retroflux_compare::{ByteDifference, Channel::*, Error, compare};
+use retroflux_compare::{ByteDifference, Channel::*, Error, compare, compare_with_firmware};
 use retroflux_recording::{Frame, Recording, Replay, content_id};
 use retroflux_sdk::{
-    AvInfo, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator, FrameContext,
-    Geometry, Step,
+    AvInfo, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator, Firmware,
+    FirmwareRequirement, FrameContext, Geometry, Step,
 };
 
 const ALL: &[retroflux_compare::Channel] = &[Video, Audio, Av, System, Vram, Save, Rtc];
@@ -26,7 +26,7 @@ fn replay_with(content: Option<&[u8]>) -> Replay {
 }
 
 // Distinct emulator types use different pixel formats and audio batching.
-struct Machine<const PACKED: bool> {
+struct Machine<const PACKED: bool, const REQUIRED: bool = false> {
     behavior: String,
     ram: [u8; 2],
     fps: f64,
@@ -35,7 +35,25 @@ struct Machine<const PACKED: bool> {
 type Reference = Machine<false>;
 type Candidate = Machine<true>;
 
-impl<const PACKED: bool> Emulator for Machine<PACKED> {
+impl<const PACKED: bool, const REQUIRED: bool> Emulator for Machine<PACKED, REQUIRED> {
+    const FIRMWARE: &'static [FirmwareRequirement] = &[FirmwareRequirement {
+        name: "boot.bin",
+        size: 1,
+        required: REQUIRED,
+    }];
+
+    fn load_with_firmware(
+        content: Content<'_>,
+        options: &[(&str, &str)],
+        firmware: Firmware<'_>,
+    ) -> Result<Self, CoreError> {
+        let mut machine = Self::load_configured(content, options)?;
+        if let Some(bytes) = firmware.get("boot.bin") {
+            machine.ram[1] += bytes[0];
+        }
+        Ok(machine)
+    }
+
     const INFO: CoreInfo = CoreInfo {
         name: "test",
         version: "1",
@@ -351,4 +369,65 @@ fn different_stable_memory_lengths_are_a_difference_not_a_failure() {
     assert_eq!(result.frame, 0);
     assert_eq!(result.differences[0].byte, None);
     assert_eq!(result.differences[0].detail, "2 vs 1 bytes");
+}
+
+#[test]
+fn firmware_and_options_are_independent_at_power_on() -> Result<(), Error> {
+    let result = compare_with_firmware::<Machine<false, true>, Candidate>(
+        replay(),
+        Content::None,
+        &[System],
+        &[("behavior", "initial")],
+        &[],
+        &[("boot.bin", &[2])],
+        &[("boot.bin", &[3])],
+    )?;
+    assert_eq!(result.frame, 0);
+    assert_eq!(
+        result.differences[0].byte,
+        Some(ByteDifference {
+            offset: 1,
+            reference: 9,
+            candidate: 3,
+        })
+    );
+
+    let result = compare_with_firmware::<Machine<false, true>, Candidate>(
+        replay(),
+        Content::None,
+        ALL,
+        &[],
+        &[],
+        &[("boot.bin", &[0])],
+        &[],
+    )?;
+    assert!(result.matched());
+    assert_eq!(result.frame, 3);
+    Ok(())
+}
+
+#[test]
+fn firmware_errors_identify_the_side_without_echoing_inputs() {
+    let missing =
+        compare::<Machine<false, true>, Candidate>(replay(), Content::None, ALL, &[], &[])
+            .unwrap_err();
+    assert_eq!(
+        missing.to_string(),
+        "reference failed at frame 0: missing required firmware: boot.bin"
+    );
+
+    let invalid = compare_with_firmware::<Reference, Candidate>(
+        replay(),
+        Content::None,
+        ALL,
+        &[],
+        &[],
+        &[],
+        &[("private/path", b"secret")],
+    )
+    .unwrap_err();
+    assert_eq!(
+        invalid.to_string(),
+        "candidate failed at frame 0: undeclared firmware filename"
+    );
 }

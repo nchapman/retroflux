@@ -2,18 +2,47 @@ use std::cell::Cell;
 
 use retroflux_recording::FRAME_BYTES;
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, ObservedEmulator, Step,
+    AvInfo, Content, CoreError, CoreInfo, Emulator, Firmware, FirmwareRequirement, FrameContext,
+    Geometry, ObservedEmulator, Step,
 };
 use retroflux_test_host::conformance::{Channel, Checks, Frame, Reset, rejects_corruption};
 
 // Choose faults through content so every load in a check runs the same implementation.
-struct Counter {
+type Counter = TestCounter<false>;
+struct TestCounter<const REQUIRED: bool> {
     fault: Vec<u8>,
     ticks: u8,
     reads: Cell<bool>,
 }
 
-impl Emulator for Counter {
+impl<const REQUIRED: bool> Emulator for TestCounter<REQUIRED> {
+    const FIRMWARE: &'static [FirmwareRequirement] = &[
+        FirmwareRequirement {
+            name: "boot.bin",
+            size: 1,
+            required: REQUIRED,
+        },
+        FirmwareRequirement {
+            name: "extra.bin",
+            size: 1,
+            required: false,
+        },
+    ];
+
+    fn load_with_firmware(
+        content: Content<'_>,
+        _: &[(&str, &str)],
+        firmware: Firmware<'_>,
+    ) -> Result<Self, CoreError> {
+        if REQUIRED {
+            assert_eq!(firmware.get("boot.bin"), Some(&[1][..]));
+            if let Some(extra) = firmware.get("extra.bin") {
+                assert_eq!(extra, &[2]);
+            }
+        }
+        Self::load(content)
+    }
+
     const INFO: CoreInfo = CoreInfo {
         name: "Counter",
         version: "1",
@@ -106,7 +135,7 @@ impl Emulator for Counter {
     }
 }
 
-impl ObservedEmulator<Vec<u16>> for Counter {
+impl<const REQUIRED: bool> ObservedEmulator<Vec<u16>> for TestCounter<REQUIRED> {
     fn run_observed(
         &mut self,
         frame: &mut FrameContext<'_>,
@@ -261,6 +290,28 @@ fn rejection_checks_for_partial_mutation_and_rejects_vacuous_tests() -> Result<(
     fails(
         rejects_corruption(Counter::load(Content::None)?, |_| {}),
         "did not change",
+    );
+    Ok(())
+}
+
+#[test]
+fn firmware_reaches_every_load_including_reset_and_restore() -> Result<(), CoreError> {
+    let route = [Frame::default(); 3];
+    let checks = Checks::<TestCounter<true>>::new(Content::None, &route);
+    assert_eq!(
+        checks.cold().unwrap_err().to_string(),
+        "cold frame 0 reference: missing required firmware: boot.bin"
+    );
+    let checks = checks.firmware(&[("boot.bin", &[1])]);
+    checks.cold()?;
+    let checks = checks.firmware(&[("boot.bin", &[1]), ("extra.bin", &[2])]);
+    checks.reset(1, Reset::KeepPersistence)?;
+    checks.restore(1)?;
+    checks.observed(&mut vec![])?;
+    let invalid = checks.firmware(&[("boot.bin", &[1]), ("extra.bin", b"secret")]);
+    assert_eq!(
+        invalid.restore(1).unwrap_err().to_string(),
+        "restore frame 0 reference: firmware extra.bin: expected 1 bytes, got 6"
     );
     Ok(())
 }

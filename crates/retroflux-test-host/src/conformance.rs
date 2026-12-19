@@ -35,13 +35,14 @@ pub enum Reset {
     Unchanged,
 }
 
-/// Each check starts independent sessions with identical content and startup options.
+/// Each check starts independent sessions with identical content, options and firmware.
 /// Frame zero is load; frame N is the boundary after N inputs. Empty scripts and
 /// shutdown before the last input are errors. Only the first failure is returned.
 pub struct Checks<'a, E> {
     content: Content<'a>,
     frames: &'a [Frame],
     options: &'a [(&'a str, &'a str)],
+    firmware: &'a [(&'a str, &'a [u8])],
     memory: &'a [Channel],
     state: bool,
     emulator: PhantomData<E>,
@@ -53,6 +54,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
             content,
             frames,
             options: &[],
+            firmware: &[],
             memory: &[],
             state: false,
             emulator: PhantomData,
@@ -62,6 +64,13 @@ impl<'a, E: Emulator> Checks<'a, E> {
     /// Validated startup overrides for every load.
     pub fn options(mut self, options: &'a [(&'a str, &'a str)]) -> Self {
         self.options = options;
+        self
+    }
+
+    /// Named files validated by the SDK on every load, including fresh sessions
+    /// for reset and restore. Defaults to no firmware.
+    pub fn firmware(mut self, files: &'a [(&'a str, &'a [u8])]) -> Self {
+        self.firmware = files;
         self
     }
 
@@ -260,7 +269,11 @@ struct Machine<E> {
 
 impl<E: Emulator> Machine<E> {
     fn load(checks: &Checks<'_, E>) -> Result<Self, CoreError> {
-        let session = NativeSession::<E>::load_with_options(checks.content, checks.options)?;
+        let session = NativeSession::<E>::load_with_firmware(
+            checks.content,
+            checks.options,
+            checks.firmware,
+        )?;
         let mut capture = Capture::default();
         let mode = session.av_info();
         if !mode.is_valid() || !capture.host(&mut Frame::default()).av.configure(mode) {

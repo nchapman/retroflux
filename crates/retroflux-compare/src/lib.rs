@@ -70,16 +70,40 @@ pub enum Error {
 }
 
 /// Run two fresh [`NativeSession`]s on the same verified bytes and inputs.
+/// Supplies no firmware; use [`compare_with_firmware`] for named files.
 /// Supply a newly opened, unread replay. Options are validated by each SDK load.
 /// Stops at the first differing boundary, either shutdown or replay end.
 /// Missing selected memory, invalid observations and emulator failures are errors,
 /// never evidence of agreement or divergence.
 pub fn compare<A: Emulator, B: Emulator>(
+    replay: Replay,
+    content: Content<'_>,
+    channels: &[Channel],
+    reference_options: &[(&str, &str)],
+    candidate_options: &[(&str, &str)],
+) -> Result<Comparison, Error> {
+    compare_with_firmware::<A, B>(
+        replay,
+        content,
+        channels,
+        reference_options,
+        candidate_options,
+        &[],
+        &[],
+    )
+}
+
+/// Like [`compare`], with independent named firmware bytes for each side.
+/// Each [`NativeSession::load_with_firmware`] validates only its own files.
+/// Replay content identity does not cover firmware.
+pub fn compare_with_firmware<A: Emulator, B: Emulator>(
     mut replay: Replay,
     content: Content<'_>,
     channels: &[Channel],
     reference_options: &[(&str, &str)],
     candidate_options: &[(&str, &str)],
+    reference_firmware: &[(&str, &[u8])],
+    candidate_firmware: &[(&str, &[u8])],
 ) -> Result<Comparison, Error> {
     if channels.is_empty() {
         return Err(Error::EmptySelection);
@@ -100,8 +124,10 @@ pub fn compare<A: Emulator, B: Emulator>(
         Content::None => None,
         Content::Bytes(bytes) => Some(bytes),
     })?)?;
-    let mut reference = Machine::<A>::load("reference", content, reference_options)?;
-    let mut candidate = Machine::<B>::load("candidate", content, candidate_options)?;
+    let mut reference =
+        Machine::<A>::load("reference", content, reference_options, reference_firmware)?;
+    let mut candidate =
+        Machine::<B>::load("candidate", content, candidate_options, candidate_firmware)?;
     let mut frame = 0;
     let mut input = Frame::default();
     loop {
@@ -147,13 +173,15 @@ impl<E: Emulator> Machine<E> {
         side: &'static str,
         content: Content<'_>,
         options: &[(&str, &str)],
+        firmware: &[(&str, &[u8])],
     ) -> Result<Self, Error> {
         let fail = |source| Error::Machine {
             side,
             frame: 0,
             source,
         };
-        let session = NativeSession::<E>::load_with_options(content, options).map_err(fail)?;
+        let session =
+            NativeSession::<E>::load_with_firmware(content, options, firmware).map_err(fail)?;
         // NativeSession defers negotiation until the first step. Observe the
         // loaded mode now too, before that step can change it.
         let mut capture = Capture::default();

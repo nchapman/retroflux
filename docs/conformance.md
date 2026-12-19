@@ -28,6 +28,27 @@ the slice has no header. Pin startup choices with `.options(&[(key, value)])`,
 control any external time or randomness and use the same content on every run.
 No user save files, clocks or devices are supplied by the kit.
 
+## Supply the same firmware on every load
+
+`Checks` supplies no firmware by default. For a core that [declares firmware](authoring-patterns.md#load-firmware-separately-from-game-content),
+pass borrowed bytes under their exact filenames, not paths:
+
+```rust
+let files: &[(&str, &[u8])] = &[("boot.bin", boot)];
+let checks = Checks::<MyCore>::new(Content::Bytes(rom), &route).firmware(files);
+checks.cold()?;
+checks.restore(30)?;
+```
+
+Both executions use those files and startup options, including fresh loads for
+reset and restore. Omit optional files to test absence; supplied files must
+match the declared sizes. Missing required files and invalid mappings fail at
+load (for example, `cold frame 0 reference: missing required firmware: boot.bin`).
+SDK validation doesn't print file contents. Keep private bytes out of source
+and logs; core errors and observed memory can still reveal sensitive data.
+Use [native comparison](native-comparison.md#supply-firmware-per-side) for
+different firmware on each side.
+
 ## Select contracts
 
 For example, in a test with `rom`, a route of more than 30 inputs, a concrete
