@@ -1,0 +1,214 @@
+//! Exercise wgpu validation, resource lifetimes and submissions without a
+//! surface. Noop stores no texels; pixel assertions belong in the device tests.
+use super::*;
+use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb};
+
+#[test]
+fn software_uploads_reuse_the_binding_until_the_frame_size_changes() -> Result<()> {
+    let mut renderer = noop_renderer(Bgra8UnormSrgb)?;
+    assert_eq!(renderer.source_format, Rgba8UnormSrgb);
+    let mut video = SoftwareVideo::default();
+    let padded = VideoFrame {
+        data: &[0; 14],
+        width: 3,
+        height: 2,
+        pitch: 8,
+        format: PixelFormat::Rgb565,
+    };
+    video.submit_frame(padded);
+    renderer.update(&mut video)?;
+    assert!(video.take_upload()?.is_none());
+    let frame = renderer.frame.as_ref().unwrap();
+    assert!(frame.fresh);
+    assert_eq!(frame.image.size(), (3, 2));
+    assert_eq!(frame.image.view.texture().format(), Rgba8UnormSrgb);
+    let binding = frame.image.binding.clone();
+    draw(&mut renderer, (8, 6))?;
+    assert!(video.repeat_frame());
+    renderer.update(&mut video)?;
+    assert!(!renderer.frame.as_ref().unwrap().fresh);
+    video.submit_frame(VideoFrame {
+        data: &[255; 14],
+        ..padded
+    });
+    renderer.update(&mut video)?;
+    let frame = renderer.frame.as_ref().unwrap();
+    assert!(frame.fresh);
+    assert_eq!(frame.image.binding, binding);
+    renderer.upload((1, 1, &GREEN))?;
+    let image = &renderer.frame.as_ref().unwrap().image;
+    assert_eq!(image.size(), (1, 1));
+    assert_ne!(image.binding, binding);
+    draw(&mut renderer, (8, 6))
+}
+
+#[test]
+fn rejected_inputs_preserve_the_last_presentable_frame() -> Result<()> {
+    let mut renderer = noop_renderer(Bgra8Unorm)?;
+    assert_eq!(renderer.source_format, Rgba8Unorm);
+    renderer.upload((1, 1, &RED))?;
+    let binding = renderer.frame.as_ref().unwrap().image.binding.clone();
+    let limit = renderer.device.limits().max_texture_dimension_2d;
+    renderer.check_size((limit, limit))?;
+    let width = limit + 1;
+    let error = renderer
+        .upload((width, 1, &vec![0; width as usize * 4]))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("{width}x1 exceeds GPU dimension limit {limit}")
+    );
+    let mut video = SoftwareVideo::default();
+    video.submit_frame(VideoFrame {
+        data: &[],
+        width: 1,
+        height: 1,
+        pitch: 2,
+        format: PixelFormat::Rgb565,
+    });
+    assert_eq!(
+        renderer.update(&mut video).unwrap_err().to_string(),
+        "invalid video frame pitch or length"
+    );
+    let target = render_target(&renderer, Bgra8Unorm, 4, 4);
+    let view = target.create_view(&Default::default());
+    let invalid = Geometry { width: 0, ..SQUARE };
+    let error = renderer
+        .render(&view, (4, 4), invalid, Scale::Integer)
+        .unwrap_err();
+    assert_eq!(error.to_string(), "invalid viewport");
+    let frame = renderer.frame.as_ref().unwrap();
+    assert!(frame.fresh);
+    assert_eq!(frame.image.binding, binding);
+    renderer.render(&view, (4, 4), SQUARE, Scale::Integer)?;
+    assert!(!renderer.frame.as_ref().unwrap().fresh);
+    Ok(())
+}
+
+#[test]
+fn failed_submission_does_not_mark_the_frame_displayed() -> Result<()> {
+    let mut renderer = noop_renderer(Bgra8Unorm)?;
+    renderer.upload((1, 1, &BLUE))?;
+    let target = render_target(&renderer, Bgra8Unorm, 4, 4);
+    let view = target.create_view(&Default::default());
+    target.destroy();
+    let scope = renderer
+        .device
+        .push_error_scope(wgpu::ErrorFilter::Validation);
+    let error = renderer
+        .render(&view, (4, 4), SQUARE, Scale::Fit)
+        .unwrap_err();
+    let validation = pollster::block_on(scope.pop()).unwrap();
+    assert!(validation.to_string().contains("destroyed"), "{validation}");
+    assert_eq!(error.to_string(), "GPU submission failed");
+    assert!(renderer.frame.as_ref().unwrap().fresh);
+    draw(&mut renderer, (4, 4))?;
+    assert!(!renderer.frame.as_ref().unwrap().fresh);
+    Ok(())
+}
+
+#[test]
+fn notifications_coalesce_before_upload_and_persist_across_resizes() -> Result<()> {
+    let mut renderer = noop_renderer(Bgra8Unorm)?;
+    renderer.set_notification(Some("obsolete"));
+    let message = format!(
+        "{:★<80}",
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,:!-_+/%()"
+    );
+    renderer.set_notification(Some(&format!("{message}ignored")));
+    assert_eq!(renderer.pending_notification.as_ref(), Some(&message));
+    assert!(renderer.notification.is_none());
+    draw(&mut renderer, (1, 1))?;
+    assert!(renderer.frame.is_none());
+    assert!(renderer.pending_notification.is_none());
+    let overlay = renderer.notification.as_ref().unwrap();
+    assert_eq!(overlay.size(), (483, 11));
+    let binding = overlay.binding.clone();
+    renderer.upload((1, 1, &RED))?;
+    draw(&mut renderer, (640, 480))?;
+    assert_eq!(renderer.notification.as_ref().unwrap().binding, binding);
+    renderer.set_notification(Some(""));
+    assert!(renderer.notification.is_none());
+    renderer.set_notification(Some("cancelled"));
+    renderer.set_notification(None);
+    draw(&mut renderer, (8, 6))?;
+    assert!(renderer.notification.is_none());
+    Ok(())
+}
+
+#[test]
+fn rotating_textures_reuse_bindings_but_only_the_current_slot_is_leased() -> Result<()> {
+    let mut renderer = noop_renderer(Bgra8Unorm)?;
+    let slots: Vec<_> = (0..6)
+        .map(|_| {
+            let image = renderer.upload_image((1, 1), "Producer slot");
+            Arc::new(image.view.texture().clone())
+        })
+        .collect();
+    for texture in &slots[..5] {
+        renderer.set_texture(Arc::clone(texture))?;
+    }
+    let cached = renderer.texture_cache[1].binding.clone();
+    renderer.set_texture(Arc::clone(&slots[1]))?;
+    assert_eq!(renderer.frame.as_ref().unwrap().image.binding, cached);
+    draw(&mut renderer, (4, 4))?;
+    renderer.set_texture(Arc::clone(&slots[5]))?;
+    assert_eq!(renderer.texture_cache.len(), 5);
+    for (image, texture) in renderer.texture_cache.iter().zip(&slots[1..]) {
+        assert_eq!(image.view.texture(), texture.as_ref());
+    }
+    assert!(
+        slots[..5]
+            .iter()
+            .all(|texture| Arc::strong_count(texture) == 1)
+    );
+    assert_eq!(Arc::strong_count(&slots[5]), 2);
+    // Even a same-size upload needs private storage, not a producer's slot.
+    renderer.upload((1, 1, &RED))?;
+    assert_eq!(Arc::strong_count(&slots[5]), 1);
+    let frame = renderer.frame.as_ref().unwrap();
+    assert!(frame.lease.is_none());
+    assert_ne!(frame.image.view.texture(), slots[5].as_ref());
+    draw(&mut renderer, (4, 4))
+}
+
+#[test]
+fn incompatible_producer_textures_never_enter_the_cache() -> Result<()> {
+    use wgpu::{
+        TextureDimension::{D1, D2},
+        TextureUsages as Usage,
+    };
+    let mut renderer = noop_renderer(Bgra8Unorm)?;
+    let sampled = Usage::TEXTURE_BINDING;
+    for (format, usage, dimension, layers, samples) in [
+        (Rgba8UnormSrgb, sampled, D2, 1, 1),
+        (Rgba8Unorm, Usage::COPY_DST, D2, 1, 1),
+        (Rgba8Unorm, sampled, D1, 1, 1),
+        (Rgba8Unorm, sampled, D2, 2, 1),
+        (Rgba8Unorm, sampled | Usage::RENDER_ATTACHMENT, D2, 1, 4),
+    ] {
+        let texture = renderer.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Incompatible producer slot"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: layers,
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension,
+            format,
+            usage,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let error = renderer.set_texture(Arc::new(texture)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "expected a sampleable 2D GPU frame in the presenter format"
+        );
+        assert!(renderer.texture_cache.is_empty());
+        assert!(renderer.frame.is_none());
+    }
+    Ok(())
+}

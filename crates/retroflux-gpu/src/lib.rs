@@ -4,6 +4,8 @@ use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 mod bridge;
+#[cfg(test)]
+mod tests;
 #[cfg(target_os = "linux")]
 pub use bridge::{Bridge, Handles, mailbox_barriers};
 

@@ -354,6 +354,7 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    mod edits;
     use super::*;
     use crate::options::Preferences;
     use retroflux_runtime::OptionFile;

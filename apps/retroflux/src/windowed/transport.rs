@@ -247,6 +247,7 @@ impl Transport {
 
 #[cfg(test)]
 mod tests {
+    mod recovery;
     use super::*;
 
     #[test]

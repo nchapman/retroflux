@@ -17,8 +17,11 @@ fn autosave_and_resume() {
     let build = tempfile::tempdir().unwrap();
     let guest = battery::build_guest(build.path());
     for (fault, code, resumed) in [
+        ("connected", 0, "0 4 6"),
         ("lost-exit", LOST_EXIT, "0 4 6"),
         ("reject-ram", 0, "0 2 6"),
+        ("reject-rtc", 0, "0 4 3"),
+        ("after-ram", 0, "0 4 6"),
         ("interrupt-ram", INTERRUPTED, "0 2 3"),
         ("interrupt-rtc", INTERRUPTED, "0 4 3"),
         ("after-rtc", 0, "0 4 6"),
@@ -45,6 +48,46 @@ fn autosave_and_resume() {
     }
 }
 
+// Connect to the real worker without opening a window. CPU transfer means the
+// placeholder device never needs to present a texture or submit a GPU command.
+fn connected_worker(args: &LaunchConfig) -> AppResult<()> {
+    use settings::{Edit, Field};
+    let (control, pacing) = command_loop();
+    control.set_paused(true);
+    control.command(Command::Edit(Edit::Set(Field::Scale, "Integer".into())));
+    control.command(Command::EffectUnavailable);
+    control.advance();
+    control.command(Command::Quit);
+    let mut connected = None;
+    let report = Playback::run(args, pacing, |port| {
+        assert_eq!(port.game_title, "game");
+        assert!(port.menu_keys.is_some());
+        assert_eq!(port.video_settings.unwrap().scanlines, Some(false));
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        port.begin
+            .send(Connection {
+                gpu: (device, queue, wgpu::TextureFormat::Rgba8Unorm),
+                warmup: None,
+                notify: Box::new(|| {}),
+                pads: None,
+            })
+            .unwrap();
+        connected = Some(port);
+        true
+    })?;
+    // A manual advance must reach the final save, but the queued quit must
+    // stop before the two-frame budget is consumed.
+    assert_eq!(report.stats.steps, 1);
+    let mut port = connected.unwrap();
+    let status = port.status.read();
+    assert_eq!(status.message, "Scanlines unavailable");
+    let front = &status.settings.as_ref().unwrap().front;
+    assert_eq!(front.video.scale, retroflux_video::Scale::Integer);
+    assert_eq!(front.video.scanlines, None);
+    assert_eq!(front.sound, None);
+    finish_window(Ok(()), Ok(report), 0)
+}
+
 fn worker(phase: &str) -> AppResult<()> {
     let guest = env::var_os("RETROFLUX_TEST_SAVE_GUEST").unwrap();
     let headless = matches!(phase, "seed" | "resume");
@@ -68,7 +111,13 @@ fn worker(phase: &str) -> AppResult<()> {
             .chain(["game.diag", "--save-dir", "saves"].map(Into::into))
             .chain(flags.iter().map(Into::into)),
     )?;
-    let config = crate::config::LaunchConfig::from_cli(matches.subcommand_matches("run").unwrap())?;
+    let mut config =
+        crate::config::LaunchConfig::from_cli(matches.subcommand_matches("run").unwrap())?;
+    if phase == "connected" {
+        config.game_menu = true;
+        config.transfer = VideoTransfer::Cpu;
+        return connected_worker(&config);
+    }
     if headless {
         return crate::run(config);
     }
@@ -86,6 +135,8 @@ fn worker(phase: &str) -> AppResult<()> {
             ("interrupt-ram", Some("srm"), PublishStage::Staged)
             | ("interrupt-rtc", Some("rtc"), PublishStage::Staged) => process::exit(INTERRUPTED),
             ("reject-ram", Some("srm"), PublishStage::Staged)
+            | ("reject-rtc", Some("rtc"), PublishStage::Staged)
+            | ("after-ram", Some("srm"), PublishStage::Replaced)
             | ("after-rtc", Some("rtc"), PublishStage::Replaced) => {
                 Err(io::Error::other("simulated storage failure"))
             }
@@ -104,13 +155,17 @@ fn worker(phase: &str) -> AppResult<()> {
     let err = finish_window(Ok(()), Ok(playback.report), 0)
         .unwrap_err()
         .to_string();
-    let region = if phase == "reject-ram" { "RAM" } else { "RTC" };
+    let region = if phase.ends_with("-ram") {
+        "RAM"
+    } else {
+        "RTC"
+    };
     assert!(
         err.contains(&format!("autosaving {region}:")) && err.contains("simulated storage failure")
     );
     assert_eq!(
         err.contains("file replaced but directory sync failed"),
-        phase == "after-rtc"
+        phase.starts_with("after-")
     );
     Ok(())
 }

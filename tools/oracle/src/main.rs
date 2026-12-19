@@ -396,3 +396,7 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "tests/offline.rs"]
+mod offline_tests;

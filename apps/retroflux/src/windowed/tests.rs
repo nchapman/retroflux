@@ -270,6 +270,79 @@ fn manual_steps_publish_and_record_exactly_one_input_each_then_resume_on_a_fresh
 }
 
 #[test]
+fn stalled_display_resumes_with_current_input_and_no_backlog_even_after_device_loss() {
+    use retroflux_core::SaveState;
+
+    let args = &crate::config::test_config(&["--no-gamepads", "--bind", "1:b=space"]);
+    let (mut playback, mut frames, mut keys) = Playback::new(args);
+    let mut core = NativeSession::<Pulse>::load(Content::None).unwrap();
+    let mode = core.av_info();
+    assert!(playback.player.configure(mode));
+    let (output, mut callback) =
+        retroflux_audio::Output::simulated(mode.sample_rate_hz, 48000, 32).unwrap();
+    let mut sound = Some(Sound::new(output, mode));
+    let period = Duration::from_secs_f64(mode.frames_per_second.recip());
+    let mut now = playback.player.deadline().unwrap();
+    let mut block = [0.0; 1600]; // One Pulse frame of stereo output.
+    let mut keyboard = Keyboard::default();
+    // Leave the display receiver unread while playback primes the device.
+    for _ in 0..5 {
+        playback.advance(&mut core, &mut sound, None, now).unwrap();
+        callback(&mut block);
+        now += period;
+    }
+    assert!(block.iter().any(|&sample| sample != 0.0));
+    // The owner misses six deadlines, but the device keeps draining.
+    for _ in 0..6 {
+        callback(&mut block);
+        now += period;
+    }
+    assert_eq!(block, [0.0; 1600]);
+    keyboard.key(KeyCode::Space, true);
+    keys.write(keyboard.clone());
+    playback.sample_keys();
+    assert!(
+        playback
+            .advance(&mut core, &mut sound, None, now)
+            .unwrap()
+            .published
+    );
+    assert_eq!(core.capture_state(&mut playback.host()).unwrap(), [4]);
+    assert_eq!(playback.player.stats().stalls, 1);
+    assert_eq!(playback.player.deadline(), Some(now + period));
+    assert_eq!(
+        playback.advance(&mut core, &mut sound, None, now).unwrap(),
+        Tick::default()
+    );
+    frames.latest().unwrap();
+    assert_eq!(frames.timing().unwrap().sequence, 6);
+
+    keyboard.key(KeyCode::Space, false);
+    keys.write(keyboard);
+    playback.sample_keys();
+    for _ in 0..5 {
+        callback(&mut block);
+        now += period;
+        playback.advance(&mut core, &mut sound, None, now).unwrap();
+    }
+    assert!(block.iter().any(|&sample| sample != 0.0));
+    drop(callback);
+    for _ in 0..2 {
+        now += period;
+        assert!(
+            playback
+                .advance(&mut core, &mut sound, None, now)
+                .unwrap()
+                .published
+        );
+        assert!(sound.is_none());
+        assert_eq!(playback.player.deadline(), Some(now + period));
+    }
+    assert_eq!(core.capture_state(&mut playback.host()).unwrap(), [11]);
+    assert_eq!(playback.report.audio.0, 13 * 800);
+}
+
+#[test]
 fn delayed_first_audio_callback_does_not_lose_the_start_of_the_game() {
     let args = &crate::config::test_config(&[]);
     let (mut playback, _, _) = Playback::new(args);
@@ -711,7 +784,7 @@ fn checkpoint_conflict_stops_play_but_preserves_independent_exit_state() {
 }
 
 #[test]
-fn active_play_checkpoints_battery_before_final_capture() {
+fn stalled_play_checkpoints_battery_before_fast_forward_and_final_capture() {
     let dir = tempfile::tempdir().unwrap();
     let args = &crate::config::test_config(&["--mute", "--no-gamepads"]);
     let (mut playback, _frames, _) = Playback::new(args);
@@ -727,12 +800,26 @@ fn active_play_checkpoints_battery_before_final_capture() {
         rtc: None,
         target: None,
     });
+    // Establish a running timeline whose next deadline is already overdue.
+    let start = Instant::now() - Duration::from_secs(1);
+    playback.player.restart(start);
+    playback.advance(&mut core, &mut None, None, start).unwrap();
     let (control, pacing) = command_loop();
-    control.command(Command::ToggleFast);
+    let mut published = 0;
     playback
-        .play(&mut core, args, Some(3), pacing, || {})
+        .play(&mut core, args, Some(4), pacing, || {
+            published += 1;
+            match published {
+                1 => control.command(Command::ToggleFast),
+                // The overdue frame was checkpointed before the next publication.
+                2 => assert_eq!(std::fs::read(&path).unwrap(), [2]),
+                _ => (),
+            }
+        })
         .unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), [2]);
+    assert_eq!(published, 3);
+    assert_eq!(playback.player.stats().stalls, 1);
+    assert_eq!(std::fs::read(&path).unwrap(), [3]);
     let steps = playback.player.stats().steps;
     let pending = playback
         .saves
@@ -740,7 +827,7 @@ fn active_play_checkpoints_battery_before_final_capture() {
         .unwrap()
         .capture(&mut core, &mut playback.host(), steps);
     pending.commit().unwrap();
-    assert_eq!(std::fs::read(path).unwrap(), [3]);
+    assert_eq!(std::fs::read(path).unwrap(), [4]);
 }
 
 #[test]

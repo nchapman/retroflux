@@ -280,6 +280,39 @@ impl Menu {
         None
     }
 
+    // Only resume and a confirmed reset return control to gameplay.
+    fn dispatch(
+        &mut self,
+        code: KeyCode,
+        repeat: bool,
+        control: &super::StopPlayback<Command>,
+    ) -> bool {
+        let selecting = self.selecting_slot();
+        if selecting && matches!(code, KeyCode::ArrowLeft | KeyCode::ArrowRight) {
+            self.slot.preview = Preview::Pending;
+            control.command(Command::Slot(code == KeyCode::ArrowRight));
+            return false;
+        }
+        match self.key(code, repeat) {
+            Some(Action::Resume) => return true,
+            Some(Action::Reset) => {
+                control.command(Command::Reset);
+                return true;
+            }
+            Some(Action::Save) => control.command(Command::Save),
+            Some(Action::Load) => control.command(Command::Load),
+            Some(Action::Quit) => control.command(Command::Quit),
+            Some(Action::ChangeDisc(index)) => control.command(Command::ChangeDisc(index)),
+            Some(Action::Edit(edit)) => control.command(Command::Edit(edit)),
+            None if !selecting && self.selecting_slot() => {
+                self.slot.preview = Preview::Pending;
+                control.command(Command::Preview);
+            }
+            None => (),
+        }
+        false
+    }
+
     fn selecting_slot(&self) -> bool {
         matches!(
             self.panel.selected().map(|r| &r.target),
@@ -523,30 +556,8 @@ impl Display {
             }
             return;
         };
-        let selecting = menu.selecting_slot();
-        if selecting && matches!(code, KeyCode::ArrowLeft | KeyCode::ArrowRight) {
-            menu.slot.preview = Preview::Pending;
-            return self
-                .control
-                .command(Command::Slot(code == KeyCode::ArrowRight));
-        }
-        match menu.key(code, repeat) {
-            Some(Action::Resume) => (),
-            Some(Action::Reset) => self.control.command(Command::Reset),
-            Some(Action::Save) => return self.control.command(Command::Save),
-            Some(Action::Load) => return self.control.command(Command::Load),
-            Some(Action::Quit) => return self.control.command(Command::Quit),
-            Some(Action::ChangeDisc(index)) => {
-                return self.control.command(Command::ChangeDisc(index));
-            }
-            Some(Action::Edit(edit)) => return self.control.command(Command::Edit(edit)),
-            None => {
-                if !selecting && menu.selecting_slot() {
-                    menu.slot.preview = Preview::Pending;
-                    self.control.command(Command::Preview);
-                }
-                return;
-            }
+        if !menu.dispatch(code, repeat, &self.control) {
+            return;
         }
         self.menu = None;
         self.focus(self.window.has_focus());

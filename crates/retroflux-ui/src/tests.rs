@@ -1,6 +1,6 @@
 use super::*;
 
-fn ui() -> Ui {
+pub(super) fn ui() -> Ui {
     // Don't depend on the workstation's fonts or locale.
     let mut db = cosmic_text::fontdb::Database::new();
     db.load_font_data(include_bytes!("../fonts/InterTight.ttf").to_vec());

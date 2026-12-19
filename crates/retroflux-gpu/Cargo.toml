@@ -12,6 +12,9 @@ pollster.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 ash.workspace = true
 
+[dev-dependencies]
+wgpu = { workspace = true, features = ["noop"] }
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 

@@ -181,3 +181,6 @@ impl Stage {
         input
     }
 }
+
+#[cfg(test)]
+mod tests;

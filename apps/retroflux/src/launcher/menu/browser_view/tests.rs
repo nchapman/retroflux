@@ -454,3 +454,70 @@ fn group_jumps_follow_sorted_display_names_and_remember_the_selected_group() {
     wait_for_page(&mut browser);
     assert_eq!(selection(&mut browser), 5);
 }
+
+#[test]
+fn playlist_with_only_ineligible_paths_can_be_refreshed_and_paged_in_file_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("roms");
+    let lists = temp.path().join("Collections");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&lists).unwrap();
+    let list = lists.join("Picks.txt");
+    std::fs::write(temp.path().join("Outside.gb"), []).unwrap();
+    std::fs::write(&list, "/Roms/../Outside.gb\n/Roms/Missing.gb\n").unwrap();
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    browser.open(0, false);
+    wait_for_page(&mut browser);
+    browser.open(0, false);
+    wait_for_page(&mut browser);
+    let mut view = BrowserView::default();
+    let mut ui = crate::ui::new();
+    let viewport = Viewport::new(400, 480, 480.0, 1.0).unwrap();
+    let (empty, action) = view.view(&mut browser, 400.0, None);
+    assert_eq!(action, Some("Refresh"));
+    assert_eq!(ui.layout(viewport, empty).confirm(), Some(&Message::Retry));
+    assert!(!view.navigate(&mut browser, Movement::NextGroup, false));
+
+    let mut contents = String::new();
+    for i in (0..20).rev() {
+        std::fs::write(root.join(format!("Demo {i}.gb")), []).unwrap();
+        contents.push_str(&format!("/Roms/Demo {i}.gb\n"));
+    }
+    std::fs::write(list, contents).unwrap();
+    browser.reload();
+    wait_for_page(&mut browser);
+    ui.layout(viewport, view.view(&mut browser, 400.0, None).0);
+    let page = view.cursor(&browser).visible().len();
+    assert!(view.navigate(&mut browser, Movement::NextGroup, false));
+    assert_eq!(selected_name(&browser), format!("Demo {}", 19 - page));
+    assert!(view.navigate(&mut browser, Movement::PreviousGroup, false));
+    assert_eq!(selected_name(&browser), "Demo 19");
+}
+
+#[test]
+fn loaded_cover_reserves_space_outside_the_game_hit_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("roms");
+    std::fs::create_dir_all(root.join(".res")).unwrap();
+    std::fs::write(root.join("Blue.gb"), []).unwrap();
+    // A single solid blue pixel, PNG RGB8.
+    let png = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 16, 204, 91, 1, 0,
+        1, 187, 1, 40, 183, 121, 92, 43, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    std::fs::write(root.join(".res/Blue.gb.png"), png).unwrap();
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    let mut view = BrowserView::default();
+    let mut ui = crate::ui::new();
+    let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
+    let before = ui.layout(viewport, view.view(&mut browser, 640.0, None).0);
+    assert_eq!(before.hit_test(550.0, 72.0), Some(&Message::Browse(0)));
+    wait_for_page(&mut browser);
+    let after = ui.layout(viewport, view.view(&mut browser, 640.0, None).0);
+    assert_eq!(after.hit_test(550.0, 72.0), None);
+    assert_eq!(after.hit_test(50.0, 72.0), before.confirm());
+    assert_eq!(after.confirm(), before.confirm());
+}

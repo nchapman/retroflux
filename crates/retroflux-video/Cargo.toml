@@ -16,5 +16,8 @@ pollster = { workspace = true, optional = true }
 triple_buffer.workspace = true
 wgpu = { workspace = true, optional = true }
 
+[dev-dependencies]
+wgpu = { workspace = true, features = ["noop"] }
+
 [lints]
 workspace = true

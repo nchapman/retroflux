@@ -145,3 +145,43 @@ fn battery_ignores_peripherals_and_invalid_levels() {
     set("capacity", "101");
     assert_eq!(read(dir.path()), None);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl Monitor {
+        // Keep the real power supply out of headless menu updates.
+        pub(in crate::launcher) fn simulated() -> Self {
+            Self {
+                battery: Some(Battery {
+                    percent: 10,
+                    charging: false,
+                }),
+                due: Some(Instant::now() + Duration::from_secs(3600)),
+                pending: None,
+            }
+        }
+    }
+
+    #[test]
+    fn pending_power_reads_only_redraw_on_changes_and_clear_stale_values_on_disconnect() {
+        let mut monitor = Monitor::simulated();
+        let due = monitor.deadline().unwrap();
+        let now = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        monitor.pending = Some(rx);
+        assert!(!monitor.update(now));
+        assert!(monitor.deadline().unwrap() < due);
+        tx.send(monitor.battery).unwrap();
+        assert!(!monitor.update(now));
+        assert_eq!(monitor.deadline(), Some(due));
+
+        let (tx, rx) = mpsc::channel();
+        monitor.pending = Some(rx);
+        drop(tx);
+        assert!(monitor.update(now));
+        assert_eq!(monitor.battery, None);
+        assert_eq!(monitor.deadline(), Some(due));
+    }
+}

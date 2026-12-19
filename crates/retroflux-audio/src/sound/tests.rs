@@ -240,6 +240,13 @@ fn pausing_discards_buffered_sound_before_the_next_callback() {
 
 #[test]
 fn closed_loop_recovers_from_starvation_and_keeps_native_time_through_device_loss() {
+    // At ±1000 ppm an uncompensated queue would shift by 50 ms in this run.
+    for device_rate in [7992.0, 8008.0] {
+        run_drifting_device(device_rate);
+    }
+}
+
+fn run_drifting_device(device_rate: f64) {
     let mut clock = PlaybackClock::default();
     assert!(clock.configure(MODE));
     let (output, mut callback) = Output::simulated(MODE.sample_rate_hz, 8000, 32).unwrap();
@@ -267,7 +274,6 @@ fn closed_loop_recovers_from_starvation_and_keeps_native_time_through_device_los
         result.unwrap();
         (clock.next_deadline(now).unwrap(), failure)
     };
-    // A 1000 ppm fast device would drain 40 ms in 40 seconds without feedback.
     for i in 0..2500 {
         let now = if i == 300 {
             deadline + Duration::from_millis(100)
@@ -276,7 +282,7 @@ fn closed_loop_recovers_from_starvation_and_keeps_native_time_through_device_los
         };
         while next_callback < now.duration_since(start).as_secs_f64() {
             callback(&mut block);
-            next_callback += 64.0 / 8008.0;
+            next_callback += 64.0 / device_rate;
         }
         assert!(sound.pressure_delay(now).is_none());
         let (next, failure) = step(&mut clock, &mut sound, now);
@@ -293,7 +299,8 @@ fn closed_loop_recovers_from_starvation_and_keeps_native_time_through_device_los
             assert!(block[0] > 0.12 && block[1] < -0.12);
         }
     }
-    assert!((sound.stats().correction - 0.001).abs() < 0.0003);
+    let drift = device_rate / 8000.0 - 1.0;
+    assert!((sound.stats().correction - drift).abs() < 0.0003);
     drop(callback);
     let (deadline, failure) = step(&mut clock, &mut sound, deadline);
     assert!(matches!(failure, Some(SoundError::Prepare(_))));

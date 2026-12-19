@@ -5,25 +5,61 @@ use retroflux_core::{PixelFormat, VideoFrame, VideoSink};
 
 use super::*;
 
+mod noop;
+
 // Concurrent instance creation can crash the Linux Vulkan loader during
 // extension enumeration. Exercise one GPU lifetime at a time, like the player.
 static GPU: Mutex<()> = Mutex::new(());
 
 // 2x2 source, doubled into a 6x4 target, with one black column on each side.
 const BLACK: [u8; 4] = [0, 0, 0, 255];
-const RED: [u8; 4] = [255, 0, 0, 255];
+pub(super) const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const GREY: [u8; 4] = [128, 128, 128, 255];
-const SWAP: ShaderPass<'static> = ShaderPass {
+pub(super) const SWAP: ShaderPass<'static> = ShaderPass {
     size: PassSize::Source,
     wgsl: "fn effect(uv: vec2f) -> vec4f { return nearest(uv).bgra; }",
 };
-const INVERT: ShaderPass<'static> = ShaderPass {
+pub(super) const INVERT: ShaderPass<'static> = ShaderPass {
     size: PassSize::Viewport,
     wgsl: "fn effect(uv: vec2f) -> vec4f { return vec4f(1.0 - nearest(uv).rgb, 1.0); }",
 };
 const STRIDE: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+
+pub(super) fn noop_renderer(format: wgpu::TextureFormat) -> Result<Renderer> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::NOOP,
+        backend_options: wgpu::BackendOptions {
+            noop: wgpu::NoopBackendOptions {
+                // Noop normally advertises unlimited texture dimensions.
+                limits: Some(wgpu::Limits::default()),
+                ..wgpu::NoopBackendOptions::enabled()
+            },
+            ..Default::default()
+        },
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    assert_eq!(adapter.get_info().backend, wgpu::Backend::Noop);
+    Renderer::new(&adapter, format)
+}
+
+const SQUARE: Geometry = Geometry {
+    width: 1,
+    height: 1,
+    aspect_ratio: None,
+};
+
+pub(super) fn draw(renderer: &mut Renderer, size: (u32, u32)) -> Result<()> {
+    let target = render_target(renderer, renderer.output_format, size.0, size.1);
+    renderer.render(
+        &target.create_view(&Default::default()),
+        size,
+        SQUARE,
+        Scale::Fit,
+    )
+}
 
 #[test]
 fn only_wayland_surfaces_supporting_mailbox_override_auto_vsync() {

@@ -21,6 +21,16 @@ fn rerouted_or_degraded_stream_keeps_playing_until_terminal_device_loss() {
     assert!(output.prepare(60.0, 0.0).is_err());
 }
 
+#[test]
+fn callback_setup_accepts_boundary_settings_but_rejects_out_of_range_requests() {
+    for (latency, volume) in [(16, 0), (128, 100)] {
+        assert!(Output::pair(48000.0, 48000, latency, volume).is_ok());
+    }
+    for (latency, volume) in [(15, 50), (129, 50), (32, 101)] {
+        assert!(Output::pair(48000.0, 48000, latency, volume).is_err());
+    }
+}
+
 const SAMPLE: StereoSample = StereoSample {
     left: 8192,
     right: -16384,

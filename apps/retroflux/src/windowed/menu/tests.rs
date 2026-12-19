@@ -3,7 +3,9 @@ use crate::windowed::settings::{Frontend, Shortcuts, Video};
 use KeyCode::*;
 use retroflux_input::{Button, PLAYERS};
 use retroflux_libretro::{CoreOption, CoreOptionCategory};
+use retroflux_runtime::{PlaybackEvent, command_loop};
 use retroflux_video::Scale;
+use std::time::Instant;
 
 fn option(key: &str, visible: bool) -> CoreOption {
     CoreOption {
@@ -312,4 +314,101 @@ fn disc_picker_pages_large_counts_without_allocating_a_row_per_disc() {
         enter(&mut menu, &[Enter]),
         Some(Action::ChangeDisc(u32::MAX - 1))
     );
+}
+
+#[test]
+fn slot_commands_invalidate_stale_previews_and_reset_requires_confirmation() {
+    let mut menu = Menu::new("Test Game");
+    let snapshot = Arc::new(settings());
+    menu.update(snapshot.clone());
+    layout(&mut menu);
+    let (control, events) = command_loop();
+    let next = || events.wait(Some(Instant::now())).unwrap();
+    for (key, expected) in [
+        (ArrowDown, Some(Command::Preview)),
+        (ArrowLeft, Some(Command::Slot(false))),
+        (ArrowRight, Some(Command::Slot(true))),
+        (Enter, Some(Command::Save)),
+        (ArrowDown, None),
+        (Space, Some(Command::Load)),
+        (End, None),
+        (Enter, Some(Command::Quit)),
+        (Home, None),
+        (ArrowDown, Some(Command::Preview)),
+    ] {
+        menu.slot.preview = Preview::Legacy;
+        assert!(!menu.dispatch(key, false, &control));
+        assert_eq!(
+            matches!(menu.slot.preview, Preview::Pending),
+            matches!(expected, Some(Command::Slot(_) | Command::Preview))
+        );
+        assert_eq!(
+            next(),
+            expected.map_or(PlaybackEvent::Due, PlaybackEvent::Command)
+        );
+        menu.update(snapshot.clone());
+        menu.layout(
+            Viewport::new(640, 480, 480.0, 1.0).unwrap(),
+            Some("Saved state 0"),
+        );
+    }
+    enter(&mut menu, &[End, ArrowUp]);
+    assert!(!menu.dispatch(Enter, false, &control));
+    assert_eq!(next(), PlaybackEvent::Due);
+    assert!(menu.dispatch(Enter, false, &control));
+    assert_eq!(next(), PlaybackEvent::Command(Command::Reset));
+    assert_eq!(next(), PlaybackEvent::Due);
+}
+
+#[test]
+fn held_adjustment_stops_at_both_ends_and_dispatches_raw_values() {
+    let (control, events) = command_loop();
+    let mut menu = options();
+    enter(&mut menu, &[Enter, End]);
+    for (ratio, key, repeat, expected) in [
+        (0, ArrowLeft, true, None),
+        (0, ArrowLeft, false, Some("8")),
+        (8, ArrowRight, true, None),
+        (8, ArrowLeft, true, Some("4")),
+        (4, ArrowRight, true, Some("8")),
+        (8, ArrowRight, false, Some("0")),
+    ] {
+        let mut snapshot = settings();
+        snapshot.front.fast = ratio;
+        menu.update(Arc::new(snapshot));
+        layout(&mut menu);
+        assert!(!menu.dispatch(key, repeat, &control));
+        assert_eq!(
+            events.wait(Some(Instant::now())),
+            Some(
+                expected.map_or(PlaybackEvent::Due, |v| PlaybackEvent::Command(
+                    Command::Edit(Edit::Set(Field::Fast, v.into()))
+                ))
+            )
+        );
+    }
+    assert!(menu.dispatch(F1, false, &control));
+    assert_eq!(events.wait(Some(Instant::now())), Some(PlaybackEvent::Due));
+}
+
+#[test]
+fn paging_the_disc_picker_sends_the_selected_index_without_resuming() {
+    let mut menu = options();
+    let mut snapshot = settings();
+    snapshot.disc = Some(DiscStatus {
+        current: Some(0),
+        count: 32,
+    });
+    menu.update(Arc::new(snapshot));
+    layout(&mut menu);
+    enter(&mut menu, &[End, ArrowUp, Enter, End, PageUp]);
+    let index = menu.panel.cursor.selected().unwrap();
+    assert!((1..31).contains(&index));
+    let (control, events) = command_loop();
+    assert!(!menu.dispatch(Enter, false, &control));
+    assert_eq!(
+        events.wait(Some(Instant::now())),
+        Some(PlaybackEvent::Command(Command::ChangeDisc(index as u32)))
+    );
+    assert_eq!(menu.panel.selected().unwrap().value, "1 of 32");
 }

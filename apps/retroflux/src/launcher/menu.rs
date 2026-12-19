@@ -358,3 +358,6 @@ fn demo_shoulders_page_and_size_navigation_leaves_the_game_cursor_alone() {
     assert_eq!(menu.games.selected(), Some(9999));
     assert_eq!(menu.games.visible(), visible);
 }
+
+#[cfg(test)]
+mod tests;
