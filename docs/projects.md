@@ -217,6 +217,7 @@ lab investigate --case intro              # frozen replay + optional execution e
 lab suite transitions --suite base
 lab suite saves                           # acceptance suites with save targets
 lab suite bench --suite base --trials 3   # candidate export, not a parity test
+lab suite bench --suite base --paired --verify-first --trials 3
 ```
 
 - [Investigate one frozen case](investigate.md) for bounded JSON evidence,
@@ -288,7 +289,10 @@ requirement and the extra `dmg-roms/` link for Yellow.
    use `--suite dmg` for the old single-lock default.
 3. Retire only the dispatch code once the results agree. Keep the port's
    build, audit, native SDK benchmarks and release gates. Project `suite bench`
-   times one candidate export. For two-core timings use [explicit benchmarks](suites.md#benchmark-a-frozen-route).
+   times one candidate export by default. Add `--paired` to include the
+   pinned reference and `--verify-first` to require a complete replay of each
+   selected route before any timing. Both use the project mode's candidate
+   options and the frozen reference options. See [benchmark reports](suites.md#benchmark-a-frozen-route).
 
 This is a migration recipe, not a claim that the [Game Boy project](gambatte.md#compare-a-run)
 has switched tools.

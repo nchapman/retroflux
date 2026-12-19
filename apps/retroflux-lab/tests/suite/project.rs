@@ -321,6 +321,100 @@ fn discovers_project_and_distinguishes_live_observations_from_acceptance() {
         0,
     );
     assert_eq!(bench["cases"].as_array().unwrap().len(), 1);
+    assert!(bench["core_blake3"].get("reference").is_none());
+}
+
+#[test]
+fn paired_bench_verifies_selected_routes_before_timing_shorter_intervals() {
+    let dir = project();
+    let args = [
+        "suite",
+        "bench",
+        "--suite",
+        "one",
+        "--paired",
+        "--verify-first",
+        "--frames",
+        "1",
+        "--trials",
+        "1",
+        "--fast",
+    ];
+    let bench = report(&dir.0, &args, 0);
+    assert_eq!(bench["correctness_checked"], true);
+    assert_eq!(bench["cases"].as_array().unwrap().len(), 1);
+    let row = &bench["cases"][0];
+    assert!(row["verification"]["frames"].as_u64().unwrap() > 1);
+    assert_eq!(row["trials"][0]["side"], "reference");
+    assert_eq!(row["trials"][1]["side"], "candidate");
+    assert_eq!(
+        row["trials"][1]["effective_options"],
+        row["verification"]["candidate_options"]
+    );
+    for side in ["reference", "candidate"] {
+        assert_eq!(bench["aggregate"][side]["frames"], 1);
+    }
+    assert!(bench["comparison"]["speedup"].as_f64().unwrap() > 0.0);
+    assert_eq!(bench["comparison"]["ranked_cases"][0]["id"], row["id"]);
+
+    fs::write(
+        dir.0.join("local.toml"),
+        format!("[paths]\ncandidate={:?}\n", pulse()),
+    )
+    .unwrap();
+    check(lab(&dir.0).args(args), 2);
+    check(
+        lab(&dir.0).args(["suite", "bench", "--suite", "one", "--trials", "1"]),
+        0,
+    );
+}
+
+#[test]
+fn paired_bench_never_times_a_failed_preflight_or_live_suite() {
+    let dir = failing_project();
+    let args = [
+        "suite",
+        "bench",
+        "--suite",
+        "one",
+        "--paired",
+        "--verify-first",
+        "--frames",
+        "1",
+    ];
+    let bench = report(&dir.0, &args, 1);
+    assert_eq!(bench["correctness_checked"], false);
+    assert!(bench["aggregate"].is_null());
+    assert!(bench.get("comparison").is_none());
+    let cases = bench["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 2);
+    assert!(cases.iter().all(|c| c["trials"] == json!([])));
+    assert!(cases.iter().any(|c| {
+        c["verification"]["differences"]
+            .as_array()
+            .is_some_and(|d| !d.is_empty())
+    }));
+    check(
+        lab(&dir.0).args(["suite", "bench", "--suite", "clock", "--paired"]),
+        2,
+    );
+    check(
+        lab(&dir.0).args(["suite", "bench", "--suite", "one", "--verify-first"]),
+        2,
+    );
+    check(
+        lab(&dir.0).args([
+            "suite",
+            "bench",
+            "--suite",
+            "one",
+            "--paired",
+            "--case",
+            "pulse",
+            "--wait-for-profiler",
+        ]),
+        2,
+    );
 }
 
 #[test]

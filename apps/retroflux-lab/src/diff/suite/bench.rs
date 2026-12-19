@@ -1,4 +1,5 @@
 //! Coordinator only: never load a plugin or time a socket round trip here.
+mod comparison;
 mod stats;
 pub(crate) mod worker;
 
@@ -8,7 +9,8 @@ use std::path::{Path, PathBuf};
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
 use serde::Serialize;
 
-use super::{AppResult, Case, Frozen, Pin, digest, parent};
+use super::{AppResult, Case, Core, Difference, Frozen, Pin, digest, evaluate, parent};
+use comparison::Comparison;
 use stats::{Pool, Stats, Window};
 use worker::{Measurement, Request};
 
@@ -26,6 +28,21 @@ pub(super) fn command(cmd: Command) -> Command {
             .multiple(true),
     )
     .mut_arg("candidate-option", |arg| arg.requires("candidate"))
+    .arg(
+        Arg::new("paired")
+            .long("paired")
+            .requires("suite")
+            .conflicts_with("wait-for-profiler")
+            .action(ArgAction::SetTrue)
+            .help("Also time the project's pinned reference (default: candidate only)"),
+    )
+    .arg(
+        Arg::new("verify-first")
+            .long("verify-first")
+            .conflicts_with("wait-for-profiler")
+            .action(ArgAction::SetTrue)
+            .help("Require both cores to match each complete selected route before timing"),
+    )
     .arg(
         Arg::new("trials")
             .long("trials")
@@ -63,11 +80,35 @@ pub(super) fn command(cmd: Command) -> Command {
 
 type Side = &'static str;
 
+pub(crate) struct ProjectBench<'a> {
+    pub lock: &'a Path,
+    pub reference: Option<&'a Path>,
+    pub candidate: &'a Path,
+    pub options: &'a [String],
+}
+
 struct Library<'a> {
     side: Side,
     path: &'a Path,
     options: &'a [String],
     hash: String,
+}
+
+impl Library<'_> {
+    fn checked(&self) -> AppResult<()> {
+        if digest(self.path)? != self.hash {
+            return Err(format!("{} library changed during benchmark", self.side).into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+struct Verification<'a> {
+    compare: &'a str,
+    frames: u64,
+    candidate_options: BTreeMap<String, String>,
+    differences: Vec<Difference>,
 }
 
 #[derive(Serialize)]
@@ -95,6 +136,8 @@ struct CaseReport<'a> {
     id: &'a str,
     from_frame: u64,
     frames: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verification: Option<Verification<'a>>,
     trials: Vec<Trial>,
     summary: BTreeMap<Side, Stats>,
     slowest_window: BTreeMap<Side, Window>,
@@ -155,6 +198,32 @@ struct Bench<'a> {
 }
 
 impl Bench<'_> {
+    fn verify<'a>(&'a self, case: &'a Case, pin: &Pin) -> AppResult<Verification<'a>> {
+        let [reference, candidate] = self.cores.as_slice() else {
+            return Err("--verify-first requires both cores".into());
+        };
+        let core = |library: &'a Library<'a>| Core {
+            path: library.path,
+            options: library.options,
+            firmware: self.firmware,
+        };
+        reference.checked()?;
+        candidate.checked()?;
+        let outcome = evaluate(
+            self.root,
+            case,
+            &core(reference),
+            Some(&core(candidate)),
+            Some(pin),
+        )?;
+        Ok(Verification {
+            compare: &case.compare,
+            frames: outcome.frame,
+            candidate_options: outcome.candidate_options,
+            differences: outcome.differences,
+        })
+    }
+
     fn measure(
         &self,
         case: &Case,
@@ -168,9 +237,7 @@ impl Bench<'_> {
             // AB, BA, AB ...; never overlap two sessions, even for pre-roll.
             for core in &order {
                 let side = core.side;
-                if digest(core.path)? != core.hash {
-                    return Err(format!("{side} library changed before trial {trial}").into());
-                }
+                core.checked()?;
                 let request = Request {
                     core: core.path.to_owned(),
                     options: core.options.to_vec(),
@@ -181,6 +248,8 @@ impl Bench<'_> {
                     content_id: pin.content.clone(),
                     expected_options: if side == "reference" {
                         Some(pin.options.clone())
+                    } else if let Some(verified) = &row.verification {
+                        Some(verified.candidate_options.clone())
                     } else {
                         row.trials
                             .iter()
@@ -227,6 +296,7 @@ fn summarize(pools: BTreeMap<Side, Pool>) -> BTreeMap<Side, Stats> {
 struct Report<'a> {
     version: u8,
     action: &'static str,
+    verification_requested: bool,
     correctness_checked: bool,
     timing_unit: &'static str,
     profiler_wait: bool,
@@ -238,6 +308,8 @@ struct Report<'a> {
     trials_per_core: u32,
     cases: Vec<CaseReport<'a>>,
     aggregate: Option<BTreeMap<Side, Stats>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comparison: Option<Comparison<'a>>,
     exit_code: u8,
 }
 
@@ -276,7 +348,14 @@ fn print_summary(summary: &BTreeMap<Side, Stats>) {
 impl Report<'_> {
     fn print(&self) {
         println!(
-            "Timing only — use suite run for correctness.\nSuite {}",
+            "{}\nSuite {}",
+            if self.correctness_checked {
+                "Parity checked on complete selected routes before timing."
+            } else if self.verification_requested {
+                "Verification failed or blocked — no timings collected."
+            } else {
+                "Timing only — use suite run for correctness."
+            },
             self.lock_checksum
         );
         for (side, hash) in &self.core_blake3 {
@@ -289,7 +368,15 @@ impl Report<'_> {
                 case.from_frame,
                 case.from_frame + (case.frames - 1)
             );
-            print_header();
+            if let Some(check) = &case.verification {
+                println!("  Parity check: frame {} ({})", check.frames, check.compare);
+                for difference in &check.differences {
+                    println!("  DIFFERENCE: {difference}");
+                }
+            }
+            if !case.trials.is_empty() {
+                print_header();
+            }
             for t in &case.trials {
                 if let Some(stats) = &t.stats {
                     print_stats(&format!("#{} {}", t.trial, t.side), stats);
@@ -316,22 +403,25 @@ impl Report<'_> {
             print_header();
             print_summary(totals);
         }
+        if let Some(comparison) = &self.comparison {
+            comparison.print();
+        }
     }
 }
 
 pub(crate) fn run(
     args: &ArgMatches,
-    project: Option<(&Path, &Path, &[String])>,
+    project: Option<ProjectBench<'_>>,
     local: Option<&crate::firmware::Sources>,
 ) -> AppResult<u8> {
-    let path = match project {
-        Some((lock, _, _)) => lock,
+    let path = match &project {
+        Some(project) => project.lock,
         None => args.get_one::<PathBuf>("manifest").unwrap(),
     };
     let frozen = Frozen::load(path)?;
     let firmware = crate::firmware::Firmware::suite(args, local, &frozen.plan.firmware)?;
-    let candidate_options = match project {
-        Some((_, _, options)) => options.to_vec(),
+    let candidate_options = match &project {
+        Some(project) => project.options.to_vec(),
         None => args
             .get_many::<String>("candidate-option")
             .into_iter()
@@ -345,8 +435,9 @@ pub(crate) fn run(
         ("reference", &frozen.plan.reference_options),
         ("candidate", &candidate_options),
     ] {
-        let library = match project {
-            Some((_, candidate, _)) => (side == "candidate").then_some(candidate),
+        let library = match &project {
+            Some(project) if side == "reference" => project.reference,
+            Some(project) => Some(project.candidate),
             None => args.get_one::<PathBuf>(side).map(PathBuf::as_path),
         };
         if let Some(path) = library {
@@ -362,6 +453,10 @@ pub(crate) fn run(
                 options,
             });
         }
+    }
+    let verify = args.get_flag("verify-first");
+    if verify && cores.len() != 2 {
+        return Err("--verify-first requires --paired or both --reference and --candidate".into());
     }
     let wait = args.get_flag("wait-for-profiler");
     let trials = args
@@ -405,27 +500,52 @@ pub(crate) fn run(
     let mut totals = BTreeMap::new();
     let mut cases = Vec::new();
     let mut exit_code = 0;
-    for (case, pin, frames) in selected {
+    for &(case, pin, frames) in &selected {
         let mut row = CaseReport {
             id: &case.id,
             from_frame,
             frames,
+            verification: None,
             trials: Vec::new(),
             summary: BTreeMap::new(),
             slowest_window: BTreeMap::new(),
             error: None,
         };
-        if let Err(error) = bench.measure(case, pin, &mut row, &mut totals) {
-            row.error = Some(error.to_string());
-            exit_code = 2;
+        if verify {
+            match bench.verify(case, pin) {
+                Ok(check) => {
+                    if !check.differences.is_empty() {
+                        exit_code = exit_code.max(1);
+                    }
+                    row.verification = Some(check);
+                }
+                Err(error) => {
+                    row.error = Some(error.to_string());
+                    exit_code = 2;
+                }
+            }
         }
         cases.push(row);
     }
+    let correctness_checked = verify && exit_code == 0;
+    if exit_code == 0 {
+        for ((case, pin, _), row) in selected.into_iter().zip(&mut cases) {
+            if let Err(error) = bench.measure(case, pin, row, &mut totals) {
+                row.error = Some(error.to_string());
+                exit_code = 2;
+            }
+        }
+    }
+    let aggregate = (exit_code == 0).then(|| summarize(totals));
+    let comparison = aggregate
+        .as_ref()
+        .and_then(|all| Comparison::new(all, &cases, trials));
     let report = Report {
         version: 1,
         action: "bench",
         firmware: &firmware.pins,
-        correctness_checked: false,
+        verification_requested: verify,
+        correctness_checked,
         timing_unit: "ns",
         profiler_wait: wait,
         core_log_level: if bench.verbose { "debug" } else { "warn" },
@@ -433,7 +553,8 @@ pub(crate) fn run(
         core_blake3: hashes,
         trials_per_core: trials,
         cases,
-        aggregate: (exit_code == 0).then(|| summarize(totals)),
+        aggregate,
+        comparison,
         exit_code,
     };
     if args.get_flag("json") {

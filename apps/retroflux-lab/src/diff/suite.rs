@@ -141,7 +141,7 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
         )
         .subcommand(bench::command(replay(
             "bench",
-            "Time frozen gameplay without checking parity (use suite run for correctness)",
+            "Time frozen gameplay; optionally compare both cores before timing",
         )))
         .subcommand(crate::project::selection(replay(
             "run",

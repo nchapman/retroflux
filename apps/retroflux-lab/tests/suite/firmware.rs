@@ -202,7 +202,16 @@ candidate={core:?}
         serde_json::from_str(&check(project().args(["verify", "--json"]), 0)).unwrap();
     assert_eq!(report["suites"][0]["report"]["firmware"], pins(BYTES));
     check(
-        project().args(["suite", "bench", "--suite", "boot", "--trials", "1"]),
+        project().args([
+            "suite",
+            "bench",
+            "--suite",
+            "boot",
+            "--trials",
+            "1",
+            "--paired",
+            "--verify-first",
+        ]),
         0,
     );
     fs::remove_file(root.join(FILE)).unwrap();

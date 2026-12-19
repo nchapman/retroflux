@@ -240,11 +240,15 @@ pub fn run(project: &Project, action: &str, args: &ArgMatches) -> AppResult<u8> 
         project.check_pins(suite)?;
         return suite::bench::run(
             args,
-            Some((
-                &project.workspace(suite).join("lock.json"),
-                project.candidate()?,
-                &project.modes[&suite.mode].candidate_options,
-            )),
+            Some(suite::bench::ProjectBench {
+                lock: &project.workspace(suite).join("lock.json"),
+                candidate: project.candidate()?,
+                options: &project.modes[&suite.mode].candidate_options,
+                reference: args
+                    .get_flag("paired")
+                    .then(|| project.reference())
+                    .transpose()?,
+            }),
             Some(&project.paths.firmware),
         );
     }

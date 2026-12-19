@@ -322,8 +322,8 @@ as an invalid lock can exit before a report; check the exit code and stderr.
 
 ## Benchmark a frozen route
 
-Use `suite run` to establish parity first. **`suite bench` measures speed, not
-correctness.** It doesn't compare output or change the lock's channels. Use a
+**Timing alone does not establish parity.** Run `suite run` separately or
+add `--verify-first` when benchmarking both cores. Use a
 release build of the host and the exact pinned reference library. Keep the
 machine otherwise quiet and compare runs on the same hardware.
 
@@ -331,8 +331,8 @@ machine otherwise quiet and compare runs on the same hardware.
 mise exec -- cargo build --locked --release -p retroflux-lab
 lab=target/release/retroflux-lab
 
-# Compare all cases; redirect stdout for a machine-readable report.
-"$lab" suite bench "$LOCK" --reference "$ORACLE" --candidate "$PORT" --trials 5
+# Compare all cases before timing; redirect stdout for a machine-readable report.
+"$lab" suite bench "$LOCK" --reference "$ORACLE" --candidate "$PORT" --verify-first --trials 5
 "$lab" suite bench "$LOCK" --reference "$ORACLE" --candidate "$PORT" \
   --fast --json > bench.json
 
@@ -341,11 +341,23 @@ lab=target/release/retroflux-lab
   --from-frame 4500 --frames 1000 --trials 10 --json --per-frame > segment.json
 ```
 
-Supply either core or both. `--reference` always checks the pinned build and
+For a project, use `--local retroflux.local.toml suite bench --suite NAME --paired`
+instead of passing the lock and core paths. Omit `--paired` for candidate only.
+
+With `--verify-first`, Lab first compares both cores on **every frame** of
+each selected recording, even for a short timing interval. It uses the same
+lock, libraries, firmware, content, inputs and configured options as the timed
+runs. Timed workers check effective options against verification. A difference
+exits 1; a blocked check exits 2. Either skips **all** timing. See
+`cases[].verification` for the channels, frame reached, candidate settings
+and differences. `correctness_checked: true` means the selected routes matched
+in the untimed preflight, not that timed output was checked or other cases passed.
+
+With an explicit lock, supply either core or both. `--reference` always checks the pinned build and
 uses the lock's reference options. `--candidate` uses the candidate defaults
 plus any `--candidate-option KEY=VALUE` overrides. Each trial checks the
 recording and loaded content against the lock, starts from power-on in a new
-process with isolated directories and any pinned firmware, and uses the original inputs. Cores never
+process with isolated directories and any pinned firmware, and uses the original inputs. Timed trials never
 run concurrently. Each case starts reference first, then alternates order
 on successive paired trials. The default is five trials per core per case.
 
@@ -394,7 +406,10 @@ alone. Profiler overhead affects timings; use a separate run for comparisons.
   `cases[].trials[]` is in execution order; `--per-frame` adds `samples`
   with one-based `frame` and `ns`. `slowest_window` is keyed by side.
   `aggregate` includes repeated frames from all selected cases.
-- Exit 0 means timing completed, even for cores with different output. A
+- For successful paired runs, `comparison.speedup` is candidate fps divided
+  by reference fps. `comparison.ranked_cases` sorts by extra candidate
+  milliseconds per trial, largest first. Negative means time saved.
+- Exit 0 means timing completed; without `--verify-first` outputs may differ. A
   short replay reports actual counts. A failed case stops its remaining
   trials, suppresses the suite aggregate and exits 2 after the other cases.
   A silent worker times out after five minutes plus one second per ten

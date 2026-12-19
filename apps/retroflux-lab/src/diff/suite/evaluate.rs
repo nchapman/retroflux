@@ -89,6 +89,7 @@ pub(super) struct Outcome {
     pub differences: Vec<Difference>,
     pub views: Option<Views>,
     pub pin: Pin,
+    pub candidate_options: std::collections::BTreeMap<String, String>,
 }
 
 pub(crate) fn open_recording(
@@ -151,6 +152,7 @@ pub(super) fn evaluate(
         )
     };
     let mut observations = Observations::new(&channels, recording_checksum, frames);
+    let mut candidate_options = Default::default();
     let result = compare_frames(
         (
             launch("reference", reference)?,
@@ -168,6 +170,9 @@ pub(super) fn evaluate(
                     blake3::Hash::from(summary.content.ok_or("missing content identity")?)
                         .to_string();
                 pin.options = left.options()?;
+                if candidate.is_some() {
+                    candidate_options = right.options()?;
+                }
                 if let Some(expected) = expected {
                     if expected.content != pin.content || expected.options != pin.options {
                         return Err("reference content or options changed since freeze".into());
@@ -195,5 +200,6 @@ pub(super) fn evaluate(
             unchanged_tail: result.frame - observations.last_change,
         }),
         pin: observations.pin,
+        candidate_options,
     })
 }

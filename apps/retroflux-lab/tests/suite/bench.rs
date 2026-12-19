@@ -252,6 +252,40 @@ fn invalid_selections_and_profiler_combinations_do_not_start_trials() {
 }
 
 #[test]
+fn ranking_uses_pooled_throughput_and_signed_extra_time_per_trial() {
+    let dir = frozen();
+    let report = read(
+        bench(&dir.0)
+            .arg("--reference")
+            .arg(pulse())
+            .arg("--candidate")
+            .arg(pulse())
+            .args(["--trials", "2", "--verify-first"]),
+        0,
+    );
+    let totals = &report["aggregate"];
+    let ratio =
+        totals["candidate"]["fps"].as_f64().unwrap() / totals["reference"]["fps"].as_f64().unwrap();
+    assert!((report["comparison"]["speedup"].as_f64().unwrap() - ratio).abs() < 1e-9);
+    let rows = report["comparison"]["ranked_cases"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let mut previous = f64::INFINITY;
+    for row in rows {
+        let case = report["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == row["id"])
+            .unwrap();
+        let time = |side: &str| case["summary"][side]["elapsed_ns"].as_f64().unwrap();
+        let extra = row["extra_ms_per_trial"].as_f64().unwrap();
+        assert!((extra - (time("candidate") - time("reference")) / 2e6).abs() < 1e-9);
+        assert!(extra <= previous);
+        previous = extra;
+    }
+}
+
+#[test]
 fn paired_text_report_distinguishes_trial_counts_from_frame_weighted_totals() {
     let dir = frozen();
     let text = check(
@@ -267,6 +301,7 @@ fn paired_text_report_distinguishes_trial_counts_from_frame_weighted_totals() {
         text.contains("Timing only — use suite run for correctness."),
         "{text}"
     );
+    assert!(text.contains("Candidate throughput:"));
     let (cases, totals) = text
         .split_once("All selected cases (frame-weighted)")
         .unwrap();
@@ -294,6 +329,41 @@ fn paired_text_report_distinguishes_trial_counts_from_frame_weighted_totals() {
     assert!(
         totals.contains("median µs") && totals.contains("p99 µs"),
         "{text}"
+    );
+}
+
+#[test]
+fn blocked_verification_suppresses_every_trial_even_when_another_case_matches() {
+    let dir = frozen();
+    fs::copy(
+        dir.0.join("routes/reverse.rfr"),
+        dir.0.join("routes/pulse.rfr"),
+    )
+    .unwrap();
+    let report = read(
+        bench(&dir.0)
+            .arg("--reference")
+            .arg(pulse())
+            .arg("--candidate")
+            .arg(pulse())
+            .arg("--verify-first"),
+        2,
+    );
+    assert_eq!(report["verification_requested"], true);
+    assert_eq!(report["correctness_checked"], false);
+    assert!(
+        report["cases"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("recording differs")
+    );
+    assert_eq!(report["cases"][1]["verification"]["frames"], 9);
+    assert!(
+        report["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["trials"] == json!([]))
     );
 }
 
