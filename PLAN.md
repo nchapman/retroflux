@@ -1,9 +1,10 @@
 # Retroflux roadmap
 
-**Next: measure what the replay suites exercise.** The first native port,
-[Retroflux GB](https://github.com/nchapman/retroflux-gb), has frozen DMG and
-CGB acceptance routes and separate long-form diagnostics. Keep exact replay
-as the correctness check. Use coverage to decide what to test next.
+**Accuracy work paused.** GB, GBA, NES and SNES now report register
+accesses during frozen replay. The last verified baselines matched all 168
+acceptance routes (11 GB, 50 GBA, 57 NES, 50 SNES). This is not release
+qualification. See [next steps](#next-steps-when-accuracy-work-resumes)
+and each port’s `ROADMAP.md` before resuming.
 
 See [architecture](docs/architecture.md) for current workspace boundaries,
 [compatibility](docs/compatibility.md) for tested builds and [milestone history](#milestone-history)
@@ -12,6 +13,20 @@ for the original phases. Phase numbers are not the order of remaining work.
 **Starting another port?** Follow the [port checklist](docs/port-verification.md)
 and [generate a pilot](docs/suites.md#record-a-new-route) before implementing
 the machine. Each port owns its presets, approved inputs and results.
+
+## Next steps when accuracy work resumes
+
+1. [Replay the frozen routes](docs/execution-coverage.md#replay-frozen-routes)
+   with `mise run coverage:registers` in the relevant port. The reports
+   count candidate bus accesses, not device effects or reference agreement.
+2. Start with small, original test programs: CGB HDMA status, GBA keypad
+   interrupts, NES OAM readback and SNES OAM and palette readback. Compare
+   against the pinned reference before changing behavior. Preserve each
+   confirmed difference as a regression test and rerun exact acceptance.
+3. Decide separately how to handle the GBA reference’s header-dependent
+   idle policy. Five F-Zero recordings outside acceptance still differ in
+   audio. Keep existing defaults and frozen inputs unchanged pending that
+   decision.
 
 ## Console-first roadmap
 
@@ -43,19 +58,6 @@ representative low-end ARM handhelds. Report defects and missing evidence
 separately. Before starting the next port, hand off a pinned reference, agreed
 scope and runnable suite. Validate the process on a second console before
 generalizing it.
-
-#### Future work: register coverage
-
-[Execution coverage](docs/execution-coverage.md) reports reads, writes and
-observed bit values for selected addresses in compatible timeline captures.
-It doesn't replay suites or read native Game Boy bus traces.
-
-Next, collect the same observations per frozen GB/CGB route during replay
-without saving a full bus trace. Track actual behavior separately:
-writing a DMA control register isn't evidence that a transfer completed.
-Keep reference and candidate observations distinct, identify the hardware
-model and report unsupported observations as unknown. Use gaps to guide
-new routes, never to replace parity checks or silently drop existing cases.
 
 ### 2. Finish everyday playback
 
