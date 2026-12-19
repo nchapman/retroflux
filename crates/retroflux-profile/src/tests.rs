@@ -1,4 +1,17 @@
 use super::*;
+use serde_json::json;
+
+#[test]
+fn direct_render_matches_public_analysis_and_escapes_inline_data() {
+    let mut input = profile();
+    input["cases"][0]["stacks"][0]["frames"][0] = json!("λ<script>&");
+    let bytes = serde_json::to_vec(&input).unwrap();
+    let (json, page) = render(&bytes, None).unwrap();
+    let report = analyze(&bytes, None).unwrap();
+    assert_eq!(json, report.to_string());
+    assert_eq!(page, html(&report));
+    assert!(page.contains(r"λ\u003cscript\u003e\u0026"));
+}
 
 fn profile() -> Value {
     json!({

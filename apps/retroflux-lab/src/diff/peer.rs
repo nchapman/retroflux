@@ -1,7 +1,7 @@
 //! Private same-executable protocol on an anonymous socket. Child stdin is
 //! duplex, so a plugin printing to stdout cannot corrupt observations.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -44,10 +44,36 @@ pub(super) enum SaveCheck {
 const INVALID_MEMORY: u8 = 2;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+// Read a whole step or summary in one syscall when available. Keep the
+// reader across commands: it may also have prefetched e.g. a RAM payload.
+// Writes must reach the other process immediately to preserve lockstep.
+struct Socket(BufReader<UnixStream>);
+
+impl Socket {
+    fn new(stream: UnixStream) -> Self {
+        Self(BufReader::new(stream))
+    }
+
+    fn read_exact(&mut self, bytes: &mut [u8]) -> io::Result<()> {
+        self.0.read_exact(bytes)
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.0.get_mut().write_all(bytes)
+    }
+
+    fn step(&mut self, input: Frame) -> io::Result<()> {
+        let mut request = [0; 3 + retroflux_recording::FRAME_BYTES];
+        request[0] = STEP;
+        request[3..].copy_from_slice(&input.0);
+        self.write_all(&request)
+    }
+}
+
 pub(super) struct Peer {
     side: &'static str,
     child: Child,
-    socket: UnixStream,
+    socket: Socket,
     count: usize,
     _directory: tempfile::TempDir,
 }
@@ -153,7 +179,7 @@ impl Peer {
         Ok(Self {
             side,
             child,
-            socket,
+            socket: Socket::new(socket),
             count: channels.len(),
             _directory: directory,
         })
@@ -204,8 +230,7 @@ impl Peer {
     }
 
     pub fn step(&mut self, input: Frame) -> AppResult<()> {
-        self.socket.write_all(&[STEP, 0, 0])?;
-        self.socket.write_all(&input.0)?;
+        self.socket.step(input)?;
         Ok(())
     }
 
@@ -346,7 +371,7 @@ impl Drop for Peer {
 }
 
 pub(crate) fn worker(path: &Path, args: &ArgMatches) -> AppResult<()> {
-    let mut socket = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let mut socket = Socket::new(UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?));
     let work = args.get_one::<PathBuf>("work").unwrap();
     let dirs = Directories {
         system: work.join("system"),
@@ -480,7 +505,7 @@ impl Checkpoint {
 }
 
 fn battery(
-    socket: &mut UnixStream,
+    socket: &mut Socket,
     session: &mut LibretroSession,
     capture: &mut Capture,
     restore: bool,
@@ -513,7 +538,7 @@ fn battery(
 }
 
 fn serve(
-    socket: &mut UnixStream,
+    socket: &mut Socket,
     session: &mut LibretroSession,
     capture: &mut Capture,
     channels: &[Channel],
@@ -653,5 +678,41 @@ fn serve(
         socket.read_exact(&mut input.0)?;
         capture.begin(input);
         step = session.step(&mut capture.host())?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_preserves_every_frame_byte_and_the_following_command() {
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        let mut sender = Socket::new(sender);
+        let mut receiver = Socket::new(receiver);
+        let frame = Frame(std::array::from_fn(|i| i as u8));
+        sender.step(frame).unwrap();
+        sender.write_all(&[CLOSE, 0, 0]).unwrap();
+        drop(sender);
+
+        let mut command = [0; 3];
+        receiver.read_exact(&mut command).unwrap();
+        assert_eq!(command, [STEP, 0, 0]);
+        let mut input = Frame::default();
+        receiver.read_exact(&mut input.0).unwrap();
+        assert_eq!(input.0, frame.0);
+        receiver.read_exact(&mut command).unwrap();
+        assert_eq!(command, [CLOSE, 0, 0]);
+    }
+
+    #[test]
+    fn truncated_summary_is_not_a_complete_hash() {
+        let (mut sender, receiver) = UnixStream::pair().unwrap();
+        let mut receiver = Socket::new(receiver);
+        sender.write_all(&[0; 2 + 31]).unwrap();
+        drop(sender);
+        receiver.read_exact(&mut [0; 2]).unwrap();
+        let error = receiver.read_exact(&mut [0; 32]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     }
 }

@@ -108,6 +108,22 @@ pub fn run<E: Emulator>(
     Ok(summarize(name, &mut times, digest))
 }
 
+/// Digest a full replay on a fresh machine, without running a timing trial.
+/// This is the same verification pass used by [`run`], for callers that
+/// already measured a custom window or collected work counters.
+pub fn replay_digest<E: Emulator>(
+    name: &str,
+    content: Content<'_>,
+    frames: &[Frame],
+) -> Result<String, CoreError> {
+    if name.trim().is_empty() || frames.is_empty() {
+        return Err("verification requires a name and at least one frame".into());
+    }
+    Ok(verify::<E>(name, content, frames.iter().copied())?
+        .to_hex()
+        .to_string())
+}
+
 fn verify<E: Emulator>(
     name: &str,
     content: Content<'_>,
@@ -347,6 +363,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report.digest, replay.digest);
+        assert_eq!(
+            replay_digest::<Probe>("replay", Content::None, &[Frame::default(); 2]).unwrap(),
+            replay.digest
+        );
+        assert!(replay_digest::<Probe>("replay", Content::None, &[]).is_err());
         assert_eq!(report.frames, 1);
         assert_eq!(replay.frames, 2);
         assert_eq!(

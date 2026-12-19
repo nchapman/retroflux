@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize, de};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 mod stats;
 #[cfg(test)]
@@ -25,7 +25,7 @@ struct Profile {
     cases: Vec<Case>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Case {
     name: String,
@@ -33,7 +33,6 @@ struct Case {
     recording_checksum: String,
     digest: String,
     first: u64,
-    #[serde(skip_serializing)]
     trials: Vec<Vec<u64>>,
     #[serde(default, deserialize_with = "counters")]
     counters: Counters,
@@ -69,8 +68,37 @@ fn counters<'de, D: de::Deserializer<'de>>(input: D) -> Result<Counters, D::Erro
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Stack {
-    frames: Vec<String>,
     count: u64,
+    frames: Vec<String>,
+}
+
+// Keep the large counter matrices as packed integers through serialization.
+// Field order mirrors the original sorted JSON objects for byte-stable output.
+#[derive(Serialize)]
+struct Report {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
+    cases: Vec<CaseReport>,
+    project: String,
+    revision: String,
+    schema: &'static str,
+    toolchain: String,
+}
+
+#[derive(Serialize)]
+struct CaseReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comparison: Option<Value>,
+    content_id: String,
+    counters: Counters,
+    digest: String,
+    first: u64,
+    name: String,
+    ns: Value,
+    recording_checksum: String,
+    stacks: Vec<Stack>,
+    stats: Value,
+    trial_count: usize,
 }
 
 /// Analyze a v1 profile (up to 32 MiB per revision). Compare only explicitly
@@ -85,14 +113,21 @@ struct Stack {
 /// the exact 95% sign-test interval entirely beyond ±2%. Below six pairs,
 /// bounds show the observed range only and the verdict is inconclusive.
 pub fn analyze(input: &[u8], base: Option<&[u8]>) -> Result<Value, String> {
+    serde_json::to_value(build(input, base)?).map_err(|err| err.to_string())
+}
+
+/// Produce both Lab artifacts without expanding each counter into a JSON
+/// value or serializing the same report twice.
+pub fn render(input: &[u8], base: Option<&[u8]>) -> Result<(String, String), String> {
+    let json = serde_json::to_string(&build(input, base)?).map_err(|err| err.to_string())?;
+    let page = embed(&json);
+    Ok((json, page))
+}
+
+fn build(input: &[u8], base: Option<&[u8]>) -> Result<Report, String> {
     let profile = parse(input)?;
     let base = base.map(parse).transpose()?;
-    let mut report = json!({
-        "schema": "retroflux.profile-report.v1",
-        "project": profile.project,
-        "revision": profile.revision,
-        "toolchain": profile.toolchain,
-    });
+
     if let Some(base) = &base {
         if profile.pairing.is_none()
             || profile.pair_id.is_none()
@@ -109,14 +144,11 @@ pub fn analyze(input: &[u8], base: Option<&[u8]>) -> Result<Value, String> {
         {
             return Err("project, toolchain and case list must match".into());
         }
-        report["base"] = json!(base.revision);
     }
-    let mut cases = Vec::new();
-    for (i, case) in profile.cases.iter().enumerate() {
-        let mut output = json!(case);
-        output["trial_count"] = json!(case.trials.len());
-        (output["ns"], output["stats"]) = stats::timeline(case)?;
-        if let Some(base) = &base {
+    let mut cases = Vec::with_capacity(profile.cases.len());
+    for (i, case) in profile.cases.into_iter().enumerate() {
+        let (ns, stats) = stats::timeline(&case)?;
+        let comparison = if let Some(base) = &base {
             let other = &base.cases[i];
             if case.name != other.name
                 || case.content_id != other.content_id
@@ -135,26 +167,61 @@ pub fn analyze(input: &[u8], base: Option<&[u8]>) -> Result<Value, String> {
                     i + 1
                 ));
             }
-            let mut comparison = stats::compare(case, other)?;
+            let mut comparison = stats::compare(&case, other)?;
             (comparison["base_ns"], comparison["base_stats"]) = stats::timeline(other)?;
-            output["comparison"] = comparison;
-        }
-        cases.push(output);
+            Some(comparison)
+        } else {
+            None
+        };
+        cases.push(CaseReport {
+            comparison,
+            content_id: case.content_id,
+            counters: case.counters,
+            digest: case.digest,
+            first: case.first,
+            name: case.name,
+            ns,
+            recording_checksum: case.recording_checksum,
+            stacks: case.stacks,
+            stats,
+            trial_count: case.trials.len(),
+        });
     }
-    report["cases"] = Value::Array(cases);
-    Ok(report)
+    Ok(Report {
+        base: base.map(|b| b.revision),
+        cases,
+        project: profile.project,
+        revision: profile.revision,
+        schema: "retroflux.profile-report.v1",
+        toolchain: profile.toolchain,
+    })
 }
 
 /// Render a report returned by [`analyze`] for offline inspection.
 pub fn html(report: &Value) -> String {
-    let json = report.to_string();
+    embed(&report.to_string())
+}
+
+fn embed(json: &str) -> String {
     // Script elements use raw text even with application/json. Never let a
     // symbol, compiler string or case name close the inline data element.
-    let safe = json
-        .replace('&', "\\u0026")
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e");
-    include_str!("report.html").replacen("__PROFILE_DATA__", &safe, 1)
+    let template = include_str!("report.html");
+    let (head, tail) = template.split_once("__PROFILE_DATA__").unwrap();
+    let mut page = String::with_capacity(template.len() + json.len());
+    page.push_str(head);
+    let mut start = 0;
+    for (i, ch) in json.match_indices(['&', '<', '>']) {
+        page.push_str(&json[start..i]);
+        page.push_str(match ch {
+            "&" => "\\u0026",
+            "<" => "\\u003c",
+            _ => "\\u003e",
+        });
+        start = i + 1;
+    }
+    page.push_str(&json[start..]);
+    page.push_str(tail);
+    page
 }
 
 fn hash(value: &str) -> bool {

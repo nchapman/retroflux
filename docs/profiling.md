@@ -57,6 +57,22 @@ without content paths they identify routes and can include symbols. Do not
 publish raw samples or commit capture files. The report embeds its own data,
 CSS and scripts. As with other active documents, open only trusted HTML.
 
+## Measuring tool overhead
+
+Measure the wall time of the command, not the frame times it reports. For
+example, run `time retroflux-lab profile compare …` on the same large capture
+pair with fresh destinations, alternating release builds after one warm-up.
+Compare median elapsed time and peak resident memory, and use `cmp` on both
+outputs. For live captures, compare the same window, trial count and feature
+set; check the route digests and counters rather than the timing samples.
+Separate cold builds from repeated runs.
+
+A port that already timed a window can call
+`retroflux_test_host::bench::replay_digest` on the **whole** recording. This
+performs the same fresh verification as `bench::run` without a redundant
+full timing trial. Never cache a previous trial's digest or use a counter
+build to measure speed.
+
 ## Capture contract for ports
 
 `retroflux_profile::analyze` accepts UTF-8 JSON, at most 32 MiB per side.

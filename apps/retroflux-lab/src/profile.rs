@@ -68,14 +68,12 @@ pub fn run(args: &ArgMatches) -> AppResult<()> {
     let base = (mode == "compare")
         .then(|| read(path("base")))
         .transpose()?;
-    let report = retroflux_profile::analyze(&input, base.as_deref())?;
+    let (json, page) = retroflux_profile::render(&input, base.as_deref())?;
     let output = path("output");
     let html = path("html");
     if output.file_name() == html.file_name() && directory(output)? == directory(html)? {
         return Err("use separate report and HTML destinations".into());
     }
-    let json = serde_json::to_string(&report)?;
-    let page = retroflux_profile::html(&report);
     let data_file = pending(output, &json)?;
     let page_file = pending(html, &page)?;
     data_file.persist_noclobber(output)?;
