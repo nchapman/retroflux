@@ -59,7 +59,7 @@ fn enter(menu: &mut Menu, keys: &[KeyCode]) -> Option<Action> {
 }
 
 fn options() -> Menu {
-    let mut menu = Menu::new();
+    let mut menu = Menu::new("Test Game");
     menu.update(Arc::new(settings()));
     layout(&mut menu);
     enter(&mut menu, &[ArrowDown, ArrowDown, ArrowDown, Enter]);
@@ -105,10 +105,9 @@ fn nested_picker_keeps_parent_selection_and_returns_the_raw_core_value() {
     assert_eq!(menu.panel.selected().unwrap().label, "color");
     enter(&mut menu, &[Backspace, Backspace]);
     assert_eq!(menu.panel.selected().unwrap().label, "Emulator");
-    assert_eq!(
-        enter(&mut menu, &[Backspace, Backspace]),
-        Some(Action::Resume)
-    );
+    enter(&mut menu, &[Backspace]);
+    assert_eq!(menu.panel.name, "Test Game");
+    assert_eq!(enter(&mut menu, &[Backspace]), Some(Action::Resume));
 }
 
 #[test]

@@ -133,9 +133,9 @@ impl Launcher {
             } else {
                 player.settings(&game)
             };
-            match settings
-                .and_then(|args| Game::start(args, self.proxy.clone()).map_err(|e| e.to_string()))
-            {
+            match settings.and_then(|args| {
+                Game::start(args, game.name, self.proxy.clone()).map_err(|e| e.to_string())
+            }) {
                 Ok(game) => {
                     Warmup::prepare(&mut self.warmup);
                     self.game = Some(game);

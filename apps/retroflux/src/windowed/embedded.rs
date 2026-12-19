@@ -37,7 +37,11 @@ pub(crate) struct Game {
 }
 
 impl Game {
-    pub fn start(args: clap::ArgMatches, proxy: EventLoopProxy<Notice>) -> AppResult<Self> {
+    pub fn start(
+        args: clap::ArgMatches,
+        title: String,
+        proxy: EventLoopProxy<Notice>,
+    ) -> AppResult<Self> {
         let (ready, startup) = mpsc::channel();
         let (stop, pacing) = command_loop();
         let worker = thread::Builder::new()
@@ -56,7 +60,11 @@ impl Game {
                     None,
                     &args,
                     pacing,
-                    |port| ready.send(port).is_ok() && exit.0.send_event(Notice::Ready).is_ok(),
+                    |mut port| {
+                        // Keep the library's label, including any disambiguating tags.
+                        port.game_title = title;
+                        ready.send(port).is_ok() && exit.0.send_event(Notice::Ready).is_ok()
+                    },
                 )
                 .and_then(|report| report.pending.commit())
                 .map_err(|error| describe(error.as_ref()))

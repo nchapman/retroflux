@@ -76,12 +76,12 @@ pub(super) struct Menu {
 }
 
 impl Menu {
-    fn new() -> Self {
+    fn new(game_title: &str) -> Self {
         Self {
             ui: Ui::with_font("Inter Tight", FONT.to_vec()),
             graphics: Graphics::default(),
             panel: Panel {
-                name: "Paused".into(),
+                name: game_title.into(),
                 page: Page::Pause,
                 rows: pages::rows(&Page::Pause, None, 0),
                 cursor: ListState::default(),
@@ -250,7 +250,18 @@ impl Menu {
             .selecting_slot()
             .then(|| self.preview((width - 260.0).min(304.0)));
         let panel = &mut self.panel;
-        let mut footer = vec![spacer()];
+        let notice = status.filter(|label| *label != "Paused");
+        let mut footer = Vec::new();
+        if paused && let Some(message) = notice {
+            footer.push(
+                text(message, 18.0)
+                    .padding_x(16.0)
+                    .padding_y(8.0)
+                    .background(Color::BLACK)
+                    .pill(),
+            );
+        }
+        footer.push(spacer());
         let selected = panel.selected();
         let help = selected.map_or(String::new(), |r| r.help.clone());
         let mut confirm = if self.confirming { "Confirm" } else { "Select" };
@@ -298,11 +309,14 @@ impl Menu {
             }
             row([line.grow()])
         });
-        let header = status
-            .filter(|label| *label != "Paused")
-            .unwrap_or(&panel.name);
-        let mut body = vec![title(header).color(PAPER)];
+        let mut body = Vec::new();
         if paused {
+            let game = row([text(&panel.name, 32.0)])
+                .height(60.0)
+                .padding_x(24.0)
+                .background(Color::BLACK)
+                .pill();
+            body.push(row([game, spacer()]));
             let height = rows.len() as f32 * 48.0;
             let mut middle = vec![column([actions]).width(224.0).height(height), spacer()];
             if let Some(preview) = preview {
@@ -310,6 +324,7 @@ impl Menu {
             }
             body.extend([spacer(), row(middle).height(height), spacer()]);
         } else {
+            body.push(title(notice.unwrap_or(&panel.name)).color(PAPER));
             body.push(actions);
             body.push(
                 paragraph(
@@ -368,7 +383,7 @@ impl Display {
                 self.focus(false);
                 self.paused = true;
                 self.control.set_paused(true);
-                self.menu = Some(Menu::new());
+                self.menu = Some(Menu::new(&self.game_title));
             }
             return;
         };

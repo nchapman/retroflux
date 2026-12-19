@@ -43,6 +43,11 @@ at list ends. These are source observations, not binary verification or ABI
 requirements. Retroflux independently builds [its menus](ui.md) from its
 own list state, core metadata and playback commands.
 
+How is the game identified while paused? LessUI’s [short title](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/docs/images/screenshots/minui-menu-md.png)
+and [long title](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/docs/images/screenshots/minui-menu-sfc.png)
+screenshots show a black pill at the upper left that fits the game name
+and ellipsizes when space runs out.
+
 ## Provenance log
 
 The native SDK and Pulse use original Rust code. The public Rust core-authoring

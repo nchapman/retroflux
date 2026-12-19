@@ -59,6 +59,7 @@ struct Connection {
 /// Sent only after successful core initialization. Dropping `begin` cancels
 /// startup if the window or GPU cannot be created.
 struct DisplayPort {
+    game_title: String,
     menu_keys: Option<mpsc::Receiver<menu::Input>>,
     video_settings: Option<settings::Video>,
     status: Output<Status>,
@@ -262,6 +263,10 @@ impl Playback {
             playback.recording = recording;
             if budget != Some(0)
                 && ready(DisplayPort {
+                    game_title: content
+                        .and_then(Path::file_stem)
+                        .map(|stem| stem.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| session.core_name().to_owned()),
                     menu_keys,
                     video_settings: playback.settings.as_ref().map(|s| s.front.video),
                     status,
@@ -666,6 +671,7 @@ impl DisplayPort {
         connection: Connection,
     ) -> AppResult<Display> {
         let mut display = Display {
+            game_title: self.game_title,
             menu: None,
             menu_keys: self.menu_keys,
             video_settings: self.video_settings,
@@ -803,6 +809,7 @@ impl Overlay {
 }
 
 struct Display {
+    game_title: String,
     applied_video: Option<settings::Video>,
     menu: Option<menu::Menu>,
     menu_keys: Option<mpsc::Receiver<menu::Input>>,
