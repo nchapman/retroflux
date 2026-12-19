@@ -25,6 +25,7 @@ run = [
 [tasks.check]
 run = [
     { task = "docs:check" },
+    "python3 -B tools/test_native_bench.py",
     "python3 -B tools/test_coverage.py",
     "python3 -B tools/test_package_core.py",
     "python3 -B tools/test_build_binaries.py",

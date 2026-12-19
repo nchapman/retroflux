@@ -3,6 +3,9 @@ members = ["libretro"]
 resolver = "3"
 
 [workspace.dependencies]
+retroflux-core = { git = "https://github.com/nchapman/retroflux.git", rev = "{{retroflux_rev}}" }
+retroflux-state = { git = "https://github.com/nchapman/retroflux.git", rev = "{{retroflux_rev}}" }
+retroflux-trace = { git = "https://github.com/nchapman/retroflux.git", rev = "{{retroflux_rev}}" }
 retroflux-libretro-export = { git = "https://github.com/nchapman/retroflux.git", rev = "{{retroflux_rev}}" }
 retroflux-sdk = { git = "https://github.com/nchapman/retroflux.git", rev = "{{retroflux_rev}}" }
 retroflux-test-host = { git = "https://github.com/nchapman/retroflux.git", rev = "{{retroflux_rev}}" }
@@ -21,10 +24,16 @@ publish.workspace = true
 [lib]
 name = "native_{{crate}}"
 
+[features]
+diagnostics = ["dep:retroflux-trace"]
+
 [dependencies]
+retroflux-state.workspace = true
+retroflux-trace = { workspace = true, optional = true }
 retroflux-sdk.workspace = true
 
 [dev-dependencies]
+retroflux-core.workspace = true
 retroflux-test-host.workspace = true
 
 [lints]

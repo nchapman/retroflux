@@ -46,7 +46,17 @@ scaffolding. Set `RETROFLUX_LAB` only to override this with a trusted binary.
 
 CI runs both build checks and reports native test coverage. The generated
 [quality guide](../templates/emulator/docs/quality.md) covers the local audit
-and paired benchmark. Replace the synthetic probe when replacing the machine.
+and paired benchmark. Run `mise run bench:native` for one [native SDK trial](native-bench.md)
+or `mise run bench:compare -- HEAD --pairs 4` for a [revision comparison](bench-compare.md).
+Replace the synthetic probe when replacing the machine. The starter has no
+cartridge loader; add [validated workloads](native-workloads.md) with it.
+
+The starter tests an exact one-byte [snapshot](state-codecs.md) and rejects
+out-of-range positions. Its optional `diagnostics` feature demonstrates
+[physical write observation](timelines.md#physical-byte-watch) without a
+trace dependency in the normal export. `mise run test` exercises the feature.
+When adding hardware, keep address mapping and register access rules local;
+use [shared register counters](execution-coverage.md) for reporting.
 Once `retroflux.toml` declares suites, it also
 runs `mise run doctor:public` with the pinned Lab to check **all** public
 plans and pin manifests. With no suites, CI marks that step skipped; running
