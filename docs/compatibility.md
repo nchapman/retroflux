@@ -169,8 +169,12 @@ correct pixels or sound, persistence across launches, or interactive rendering.
 Gambatte is the first real-core target for the phase 1 `info` command. On macOS
 ARM64, run `mise run gambatte:fetch` to download the [official nightly](https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/gambatte_libretro.dylib.zip)
 to `target/compatibility/gambatte/gambatte_libretro.dylib`. The task reuses a
-matching local copy. It checks the extracted SHA-256, architecture and signature
-before installing a download. It never executes the core or runs during `mise run check`.
+matching local copy and caches it under `.retroflux/cores/<sha256>/` outside
+Cargo’s build tree. Run the fetch task once **before** cleaning `target/` to
+preserve an existing build. After a clean it restores the cached core before
+trying the network. Both cached copies and downloads must pass the same SHA-256,
+architecture and signature checks. The task never executes the core. `mise run check`
+tests the installer with local text fixtures, not native libraries.
 
 A standalone probe using the [public header](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h)
 queried `retro_api_version` and `retro_get_system_info` without initialization
@@ -189,7 +193,10 @@ CLI process. No ROM or firmware is needed.
 | `need_fullpath` / `block_extract` | `false` / `false` |
 
 The nightly URL moves. If the hash changes, the task fails without replacing
-the local file. To adopt a new build, review the artifact from the official
+the local file. To recover the pinned build, place a trusted backup of the
+extracted `.dylib` in the cache directory printed by the task and rerun it.
+Do not change a gameplay pin to accommodate a newer download.
+To adopt a new build, review the artifact from the official
 server separately, verify its provenance and metadata, then update both the
 [fetch script](../tools/fetch-core.sh) pin and this table. The signature is ad hoc, not proof of publisher
 identity. Gameplay testing requires a separate, legally distributable test ROM.
