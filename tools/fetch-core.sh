@@ -6,7 +6,7 @@ if [ "$(uname -sm)" != "Darwin arm64" ]; then
     exit 1
 fi
 case ${1-} in
-    gambatte) expected=89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7 ;;
+    gambatte) expected=fd398a8f88e35a5bc6a0e1067c4650e69dfbeeb0baf7a7b08ae0de07bb14cdb1 ;;
     nestopia) expected=337260e23ec6b19485e3a0ba9d1f4d502a37b76ce29b0b3f7ca79a18707a9342 ;;
     snes9x) expected=f8176c8eb3df1a3bf7a537413e16f13d812227af4bfc8107f7868e427330293a ;;
     mesen2) expected=8bab1981853e9049b128414949a847158744ccfda609406f45b421c0fedfa60f ;;

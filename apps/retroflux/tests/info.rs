@@ -101,7 +101,7 @@ fn gambatte() {
         output,
         [
             "Gambatte",
-            "v0.5.0-netlink c29be25",
+            "v0.5.0-netlink c0d68b5",
             "1",
             "gb, gbc, dmg",
             "No",

@@ -176,21 +176,26 @@ trying the network. Both cached copies and downloads must pass the same SHA-256,
 architecture and signature checks. The task never executes the core. `mise run check`
 tests the installer with local text fixtures, not native libraries.
 
-A standalone probe using the [public header](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h)
+The original standalone probe using the [public header](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h)
 queried `retro_api_version` and `retro_get_system_info` without initialization
 or content. Retroflux's `info` command matched all of these observations
-on the same build. To repeat the check, run `mise run gambatte:check`. It
+on that build. The current `info` test checks the December 19 build below.
+To repeat the check, run `mise run gambatte:check`. It
 runs the fetch and hash check first, then executes native code in a fresh
 CLI process. No ROM or firmware is needed.
 
 | Field | Observed value |
 | --- | --- |
-| Buildbot nightly | 2026-12-15, macOS ARM64 |
-| Extracted dylib SHA-256 | `89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7` |
-| Name and version | `Gambatte` / `v0.5.0-netlink c29be25` |
+| Buildbot nightly | 2026-12-19, macOS ARM64 |
+| Extracted dylib SHA-256 | `fd398a8f88e35a5bc6a0e1067c4650e69dfbeeb0baf7a7b08ae0de07bb14cdb1` |
+| Name and version | `Gambatte` / `v0.5.0-netlink c0d68b5` |
 | API version | `1` |
 | Extensions | `gb\|gbc\|dmg` |
 | `need_fullpath` / `block_extract` | `false` / `false` |
+
+The [upstream revision](https://github.com/libretro/gambatte-libretro/commit/c0d68b5558324305da54bd5d1a31af66c4b0bf5a)
+updates translations since `c29be25`. The historical compatibility survey
+and separately built trace adapter still identify their original builds.
 
 The nightly URL moves. If the hash changes, the task fails without replacing
 the local file. To recover the pinned build, place a trusted backup of the
