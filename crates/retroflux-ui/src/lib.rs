@@ -12,7 +12,7 @@ mod list;
 #[cfg(feature = "gpu")]
 mod render;
 
-pub use element::{Color, Element, column, image, row, spacer, text};
+pub use element::{Color, Element, column, image, paragraph, row, spacer, text};
 pub use frame::{Frame, Press, Viewport};
 pub use layout::Ui;
 pub use list::{ListState, Navigation, list};

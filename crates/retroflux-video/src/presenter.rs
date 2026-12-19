@@ -95,6 +95,11 @@ impl Presenter {
         )
     }
 
+    /// Change the viewport on the next draw, including redraws of a paused frame.
+    pub fn set_scale(&mut self, scale: Scale) {
+        self.scale = scale;
+    }
+
     /// Replace the effects applied before notifications and application graphics.
     /// Source passes precede viewport passes. An empty slice restores nearest
     /// presentation. Compilation errors leave the current chain intact.

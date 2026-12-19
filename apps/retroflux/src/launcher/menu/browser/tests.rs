@@ -1,4 +1,4 @@
-use retroflux_ui::{Ui, Viewport};
+use retroflux_ui::{Navigation, Ui, Viewport};
 
 use super::*;
 
@@ -31,8 +31,8 @@ fn back_restores_selection_and_scroll_from_the_cached_listing() {
     let mut ui = Ui::with_font("Inter Tight", crate::launcher::FONT.to_vec());
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     ui.layout(viewport, browser.view().0);
-    browser.navigate(Navigation::Last);
-    browser.navigate(Navigation::Up);
+    browser.navigate(Movement::List(Navigation::Last), false);
+    browser.navigate(Movement::List(Navigation::Up), false);
     let visible = browser.page.cursor.visible();
     let frame = ui.layout(viewport, browser.view().0);
     let Some(&Message::Browse(index)) = frame.confirm() else {
@@ -47,7 +47,7 @@ fn back_restores_selection_and_scroll_from_the_cached_listing() {
     );
     browser.open(index, false);
     assert!(browser.can_go_back());
-    assert!(!browser.navigate(Navigation::First));
+    assert!(!browser.navigate(Movement::List(Navigation::First), false));
     browser.back();
     let restored = ui.layout(viewport, browser.view().0);
     assert!(restored.confirm() == frame.confirm());
@@ -230,7 +230,7 @@ fn navigation_survives_restart_but_corrupt_state_and_other_roots_are_ignored() {
     let mut browser = start(base);
     wait_for_page(&mut browser);
     assert_eq!(selection(&mut browser), 0);
-    assert!(browser.navigate(Navigation::Last));
+    assert!(browser.navigate(Movement::List(Navigation::Last), false));
     drop(browser);
     let mut browser = start(base);
     wait_for_page(&mut browser);
@@ -303,4 +303,39 @@ fn back_cancels_the_remaining_restore_even_if_the_same_folder_is_reopened() {
     wait_for_page(&mut browser);
     assert!(!browser.loading());
     assert_eq!(browser.parents.len(), 1);
+}
+
+#[test]
+fn group_jumps_follow_sorted_display_names_and_remember_the_selected_group() {
+    use Movement::{List, NextGroup, PreviousGroup};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("roms");
+    std::fs::create_dir_all(root.join("2 systems")).unwrap();
+    for name in ["10", "2", "Alpha", "arcade", "Beta", "Αλφα", "αρκούδα"] {
+        std::fs::write(root.join(format!("{name}.gb")), []).unwrap();
+    }
+    let mut browser = start(temp.path());
+    assert!(!browser.navigate(NextGroup, false));
+    wait_for_page(&mut browser);
+    assert_eq!(selection(&mut browser), 0);
+    assert!(!browser.navigate(PreviousGroup, false));
+    for expected in ["2", "Alpha", "Beta", "Αλφα"] {
+        assert!(browser.navigate(NextGroup, false));
+        assert_eq!(browser.page.selected().unwrap().name(), expected);
+    }
+    assert!(!browser.navigate(NextGroup, false));
+    assert!(browser.navigate(List(Navigation::Down), false));
+    assert!(!browser.navigate(List(Navigation::Down), true));
+    for expected in ["Αλφα", "Beta", "Alpha"] {
+        assert!(browser.navigate(PreviousGroup, false));
+        assert_eq!(browser.page.selected().unwrap().name(), expected);
+    }
+    browser.open(3, false);
+    assert!(!browser.navigate(PreviousGroup, false));
+    browser.back();
+    assert!(browser.navigate(NextGroup, false));
+    drop(browser);
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    assert_eq!(selection(&mut browser), 5);
 }

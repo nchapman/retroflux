@@ -106,11 +106,15 @@ impl<M> Layout<'_, M> {
                 tree.new_with_children(style, &ids)
             }
             Content::List(_) | Content::Image(_) => tree.new_leaf(style),
-            Content::Label { text, size } => {
+            Content::Label { text, size, lines } => {
                 let mut buffer = Buffer::new_empty(Metrics::new(*size, size * 1.25));
                 let weight = if bold { Weight::BOLD } else { Weight::NORMAL };
-                buffer.set_wrap(Wrap::None);
-                buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
+                buffer.set_wrap(if *lines == 1 {
+                    Wrap::None
+                } else {
+                    Wrap::WordOrGlyph
+                });
+                buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(*lines)));
                 buffer.set_text(
                     text.lines().next().unwrap_or_default(),
                     &Attrs::new().weight(weight),
@@ -221,8 +225,9 @@ impl<M> Layout<'_, M> {
         };
         buffer.set_size(Some(content.width), None);
         buffer.shape_until_scroll(self.fonts, false);
-        if let Some(run) = buffer.layout_runs().next() {
-            let baseline = content.y + (content.height - run.line_height) / 2.0 + run.line_y;
+        let height: f32 = buffer.layout_runs().map(|run| run.line_height).sum();
+        for run in buffer.layout_runs() {
+            let baseline = content.y + (content.height - height) / 2.0 + run.line_y;
             let origin = (
                 content.x * viewport.scale,
                 (baseline * viewport.scale).round(),

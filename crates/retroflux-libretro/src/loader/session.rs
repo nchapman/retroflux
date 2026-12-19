@@ -353,6 +353,16 @@ impl LibretroSession {
         self.env.options.set(key, value)
     }
 
+    /// After [`Self::set_option`], ask the core to refresh visibility without stepping.
+    /// Returns the core's change flag, or `false` if it registered no callback.
+    pub fn refresh_option_visibility(&mut self, host: &mut Host<'_>) -> Result<bool, CoreError> {
+        self.begin_operation()?;
+        let changed = super::options::refresh_visibility(&mut self.env, Some(host))?;
+        self.check_shutdown()?;
+        self.state = State::Active;
+        Ok(changed)
+    }
+
     /// The name reported during registration, independent of the library path.
     pub fn core_name(&self) -> &str {
         &self.core_name

@@ -39,7 +39,9 @@ modes preserve the core's display aspect. Add `--frames N` for a bounded run.
 
 With `--game-menu`, press **F1** or click both sticks together to pause
 and open the game menu. Navigate with Up/Down or the D-pad. Enter, Space
-or A selects; Backspace, B or F1 resumes. The game stays visible behind
+or A selects. B or Backspace goes back one level or resumes at the top.
+F1 resumes from any screen. See [in-game options](ui.md#in-game-options)
+for settings, remapping and saving overrides. The game stays visible behind
 the menu. On Save State or Load State, use Left/Right to change slots (0–9)
 and see the saved frame, when available. Saving stays paused; a successful
 menu load resumes play. Select Reset twice to confirm and resume. Quit Game, Esc
@@ -48,7 +50,7 @@ or closing the player window exits through normal save handling.
 | Key | Action |
 | --- | --- |
 | H twice within three seconds | Soft reset without unloading the game |
-| Space / hold L | Toggle / temporarily enable uncapped fast-forward |
+| Space / hold L | Toggle / temporarily enable fast-forward (uncapped by default) |
 | F9 | Toggle mute on an open audio device |
 | F6 / F7 | Previous / next slot, wrapping from 0 to 9 and back |
 | F2 / F4 | Save immediately / load the selected trusted state |

@@ -49,6 +49,18 @@ impl ListState {
             .min(self.count.saturating_sub(self.page));
     }
 
+    /// Wrap single-row moves at either end. Pages and jumps still clamp.
+    pub fn navigate_wrapping(&mut self, movement: Navigation) -> bool {
+        if self.count == 0 {
+            return false;
+        }
+        self.navigate(match movement {
+            Navigation::Up if self.selected == 0 => Navigation::Last,
+            Navigation::Down if self.selected == self.count - 1 => Navigation::First,
+            other => other,
+        })
+    }
+
     /// Returns whether the host needs to redraw.
     pub fn navigate(&mut self, movement: Navigation) -> bool {
         let before = self.selected;
@@ -100,4 +112,23 @@ pub fn list<'a, M>(
     .focused(true);
     element.style.align_self = Some(taffy::AlignSelf::STRETCH);
     element
+}
+
+#[test]
+fn wrapping_is_opt_in_and_only_for_row_moves() {
+    let mut cursor = ListState::default();
+    for count in [0, 1] {
+        cursor.fit(count, 3);
+        assert!(!cursor.navigate_wrapping(Navigation::Up));
+        assert!(!cursor.navigate_wrapping(Navigation::Down));
+    }
+    cursor.fit(10, 3);
+    assert!(!cursor.navigate(Navigation::Up));
+    assert!(cursor.navigate_wrapping(Navigation::Up));
+    assert_eq!(cursor.visible(), 7..10);
+    assert!(!cursor.navigate(Navigation::Down));
+    assert!(!cursor.navigate_wrapping(Navigation::PageDown));
+    assert!(cursor.navigate_wrapping(Navigation::Down));
+    assert_eq!(cursor.visible(), 0..3);
+    assert!(!cursor.navigate_wrapping(Navigation::PageUp));
 }

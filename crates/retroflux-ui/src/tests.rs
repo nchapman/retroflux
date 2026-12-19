@@ -15,6 +15,27 @@ fn viewport(zoom: f32) -> Viewport {
 }
 
 #[test]
+fn paragraph_wraps_without_displacing_the_next_row() {
+    let mut ui = ui();
+    let frame = ui.layout(
+        viewport(1.0),
+        column([
+            paragraph("Test\nTest Test Test Test", 20.0, 2).width(56.0),
+            row([]).height(32.0).on_click(1),
+        ]),
+    );
+    assert_eq!(frame.hit_test(8.0, 49.0), None);
+    assert_eq!(frame.hit_test(8.0, 51.0), Some(&1));
+    let mut lines = std::collections::BTreeSet::new();
+    for primitive in frame.paint {
+        if let Primitive::Glyph { y, .. } = primitive {
+            lines.insert(y);
+        }
+    }
+    assert_eq!(lines.len(), 2);
+}
+
+#[test]
 fn density_and_aspect_do_not_distort_the_design() {
     assert_eq!(viewport(1.25).logical_size(), (512.0, 384.0));
     for (w, h) in [(320, 240), (640, 480), (1280, 960)] {

@@ -298,7 +298,10 @@ US definitions. The session exposes choices, labels, descriptions, categories
 and visibility to other frontends. `set_option` and core `SET_VARIABLE`
 requests validate choices. After a change, `GET_VARIABLE_UPDATE` remains true
 until `GET_VARIABLE`, not merely until the next poll. Previously returned
-strings remain valid even across registration changes.
+strings remain valid even across registration changes. After a menu edit,
+the owner thread can ask the core to refresh option visibility without
+stepping it. Reads inside that callback do not consume the game's update.
+Only owned snapshots of the settings cross to the display.
 
 The [CLI](../apps/retroflux/src/options.rs) loads preferences before callback
 registration. Precedence is explicit `--set-option`, saved choice, then declared
@@ -312,6 +315,13 @@ pairs in a TOML file under `--save-dir`. Its filename hashes the canonical
 library path, available before registration without a second metadata call.
 Moving the library starts a fresh profile. Updates use sibling locking,
 conflict detection and atomic replacement. Untouched defaults aren't pinned.
+
+[Game menu preferences](../apps/retroflux/src/options/menu.rs) use a separate
+sibling file per emulator. Game overrides are keyed by the absolute content
+path, without another ROM read. One atomic save covers both scopes. Menu
+options layer over the CLI preference file before registration; explicit
+`--set-option` wins. Restoring menu defaults returns to that CLI baseline.
+Ordinary runs without `--game-menu` ignore the menu file.
 Save states don't capture frontend preferences; use compatible settings when
 restoring a slot.
 

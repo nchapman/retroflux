@@ -14,8 +14,9 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use super::graphics::Graphics;
-use super::menu::{Menu, Message};
+use super::menu::{Menu, Message, Movement};
 use super::player::Player;
+use crate::repeat::Held;
 use crate::sound::Warmup;
 use crate::windowed::{Game, Notice, SharedPads};
 
@@ -60,7 +61,7 @@ struct Launcher {
     cursor: Option<(f32, f32)>,
     pressed: Option<Press<Message>>,
     pads: SharedPads,
-    held: Option<(Button, Instant)>,
+    held: Option<Held<Button>>,
 }
 
 impl Launcher {
@@ -188,8 +189,8 @@ impl Launcher {
         Ok(())
     }
 
-    fn navigate(&mut self, direction: Navigation) {
-        if self.menu.navigate(direction) {
+    fn navigate(&mut self, direction: Movement, repeat: bool) {
+        if self.menu.navigate(direction, repeat) {
             self.refresh();
         }
     }
@@ -206,12 +207,14 @@ impl Launcher {
     fn key(&mut self, key: KeyCode, repeat: bool) {
         use KeyCode::*;
         match key {
-            ArrowUp => self.navigate(Navigation::Up),
-            ArrowDown => self.navigate(Navigation::Down),
-            PageUp => self.navigate(Navigation::PageUp),
-            PageDown => self.navigate(Navigation::PageDown),
-            Home => self.navigate(Navigation::First),
-            End => self.navigate(Navigation::Last),
+            ArrowUp => self.navigate(Movement::List(Navigation::Up), repeat),
+            ArrowDown => self.navigate(Movement::List(Navigation::Down), repeat),
+            ArrowLeft | PageUp => self.navigate(Movement::List(Navigation::PageUp), repeat),
+            ArrowRight | PageDown => self.navigate(Movement::List(Navigation::PageDown), repeat),
+            Home => self.navigate(Movement::List(Navigation::First), repeat),
+            End => self.navigate(Movement::List(Navigation::Last), repeat),
+            KeyQ => self.navigate(Movement::PreviousGroup, repeat),
+            KeyE => self.navigate(Movement::NextGroup, repeat),
             Equal | NumpadAdd => self.activate(Message::Zoom(self.menu.percent() + 5)),
             Minus | NumpadSubtract => self.activate(Message::Zoom(self.menu.percent() - 5)),
             Digit0 => self.activate(Message::Zoom(100)),
@@ -248,8 +251,12 @@ impl Launcher {
         let Some(button) = [
             Button::Up,
             Button::Down,
+            Button::Left,
+            Button::Right,
             Button::L,
             Button::R,
+            Button::L2,
+            Button::R2,
             Button::A,
             Button::X,
             Button::B,
@@ -260,19 +267,26 @@ impl Launcher {
             self.held = None;
             return;
         };
-        let repeat = self.held.is_some_and(|(old, _)| old == button);
-        if repeat && self.held.is_some_and(|(_, next)| now < next) {
-            return;
-        }
-        self.held = Some((
-            button,
-            now + Duration::from_millis(if repeat { 70 } else { 350 }),
-        ));
+        let repeat = if let Some(held) = &mut self.held
+            && held.button == button
+        {
+            if !held.repeat(now) {
+                return;
+            }
+            true
+        } else {
+            self.held = Some(Held::new(button, now));
+            false
+        };
         match button {
-            Button::Up => self.navigate(Navigation::Up),
-            Button::Down => self.navigate(Navigation::Down),
-            Button::L => self.navigate(Navigation::PageUp),
-            Button::R => self.navigate(Navigation::PageDown),
+            Button::Up => self.navigate(Movement::List(Navigation::Up), repeat),
+            Button::Down => self.navigate(Movement::List(Navigation::Down), repeat),
+            Button::Left | Button::L2 => self.navigate(Movement::List(Navigation::PageUp), repeat),
+            Button::Right | Button::R2 => {
+                self.navigate(Movement::List(Navigation::PageDown), repeat)
+            }
+            Button::L => self.navigate(Movement::PreviousGroup, repeat),
+            Button::R => self.navigate(Movement::NextGroup, repeat),
             Button::A if !repeat => self.activate(Message::Confirm),
             Button::X if !repeat && self.menu.playable() => self.activate(Message::Fresh),
             Button::B if !repeat => self.activate(Message::Back),

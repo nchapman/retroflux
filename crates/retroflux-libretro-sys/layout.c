@@ -18,6 +18,8 @@ int main(void) {
     LAYOUT(retro_core_option_display);
     FIELD(retro_core_option_display, key);
     FIELD(retro_core_option_display, visible);
+    LAYOUT(retro_core_options_update_display_callback);
+    FIELD(retro_core_options_update_display_callback, callback);
     LAYOUT(retro_core_option_value);
     FIELD(retro_core_option_value, value);
     FIELD(retro_core_option_value, label);

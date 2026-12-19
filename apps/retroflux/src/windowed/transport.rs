@@ -5,8 +5,10 @@ use retroflux_core::{Rtc, SaveRam, SaveState};
 use retroflux_libretro::{FastForwardOverride, LibretroSession};
 use retroflux_runtime::StateSlots;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Command {
+    Edit(settings::Edit),
+    EffectUnavailable,
     Quit,
     Reset,
     Save,
@@ -19,6 +21,9 @@ pub(super) enum Command {
 }
 
 pub(super) trait Interactive: SaveState + SaveRam + Rtc {
+    fn core(&mut self) -> Option<&mut LibretroSession> {
+        None
+    }
     fn command_error(error: Self::Error) -> Box<dyn std::error::Error>;
     fn soft_reset(&mut self, host: &mut Host<'_>) -> AppResult<()>;
     fn slots(&self, directory: &Path) -> AppResult<StateSlots>;
@@ -28,6 +33,9 @@ pub(super) trait Interactive: SaveState + SaveRam + Rtc {
 }
 
 impl Interactive for LibretroSession {
+    fn core(&mut self) -> Option<&mut LibretroSession> {
+        Some(self)
+    }
     fn command_error(error: Self::Error) -> Box<dyn std::error::Error> {
         Box::new(error)
     }
@@ -61,6 +69,7 @@ pub(super) struct Transport {
     toggled: bool,
     held: bool,
     pub muted: bool,
+    pub fast_ratio: f32,
     pub indicator: Option<&'static str>,
 }
 
@@ -78,7 +87,7 @@ impl Transport {
         } else {
             None
         };
-        active.then(|| forced.map_or(0.0, |r| r.ratio.max(0.0)))
+        active.then(|| forced.map_or(self.fast_ratio, |r| r.ratio.max(0.0)))
     }
 
     pub fn execute(
@@ -95,6 +104,9 @@ impl Transport {
             return Ok("Unavailable during recording or replay".into());
         }
         match action {
+            Command::EffectUnavailable | Command::Edit(_) => {
+                unreachable!("settings handled before transport")
+            }
             Command::Quit => unreachable!("quit stops the playback loop before dispatch"),
             Command::Reset => {
                 session.soft_reset(&mut playback.host())?;

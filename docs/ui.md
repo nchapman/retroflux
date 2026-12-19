@@ -8,18 +8,52 @@ files, or add `--emulators DIR` to [launch games](library.md#launch-games).
 | Action | Keyboard | Controller |
 | --- | --- | --- |
 | Move | Up / Down | D-pad up / down |
-| Page | Page Up / Page Down | L / R |
+| Page | Left / Right or Page Up / Page Down | D-pad left / right or L2 / R2 |
+| Previous / next initial | Q / E | L / R |
 | First / last | Home / End | — |
 | Open, play, toggle favorite or apply | Enter or Space | A (east) |
 | Launch fresh (skip automatic resume) | X | X |
 | Back | Escape or Backspace | B (south) |
 | UI size | S | Start |
 
+Tap past either end to wrap. Hold to scroll faster and stop at the boundary.
+In a real folder, L goes to the start of the current initial group, then
+the previous group. R goes to the start of the next. The demo and size
+picker use those buttons for paging instead.
+
 Click or tap a row or footer hint to activate it. Use `-`, `+` or `0` to
 change or reset zoom. F1–F8 request physical window sizes from 320×240 to
 3840×2160, including square and widescreen layouts. The window manager may
 constrain the size. During playback the same window shows the game.
 **F1** or **L3 + R3** opens the [game menu](cli.md#windowed-shortcuts).
+
+## In-game options
+
+Open **Options** from the pause menu. A or Enter opens a section or a list
+of choices. Left and Right change a value directly; X restores one default
+or clears a binding. Page with the shoulders or Page Up / Page Down.
+B or Backspace returns one level; F1 or both stick clicks return directly
+to play. The library and menu keep using the original controller layout.
+
+- **Frontend** — aspect or integer scaling, scanlines, sound and a speed
+  limit for user fast-forward. A custom shader chain replaces the effect
+  setting. Sound requires an open output device.
+- **Emulator** — visible options from this core. Open a category if the core
+  supplies one. Open a value picker to see more of a long explanation.
+  Save before relaunching for settings marked as requiring a restart.
+- **Controls** — choose a player's gamepad mapping. Pick a physical button
+  for a virtual control; choosing one already in use swaps assignments.
+  This doesn't connect additional players or change keyboard bindings.
+- **Shortcuts** — optionally enable Start + Select for the menu. Assign
+  Select combinations on player one for states, slots, fast-forward or mute.
+- **Save Changes** — **Save for Game** remembers differences for this path;
+  **Save for System** uses this configuration for the emulator and removes
+  this game's overrides. **Restore Defaults** requires confirmation and
+  only affects this session until you save again.
+
+Changes take effect for this session without saving. Saving progress or
+quitting does **not** automatically save menu settings. Input recording
+and replay omit Options and don't load menu preferences.
 
 ## Compose an interface
 

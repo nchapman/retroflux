@@ -26,6 +26,7 @@ mod embedded;
 pub(super) use embedded::{Game, Notice};
 mod menu;
 mod preview;
+mod settings;
 mod timing;
 mod transport;
 use transport::{Command, Interactive, Transport};
@@ -35,6 +36,7 @@ mod tests;
 
 #[derive(Clone, Default)]
 struct Status {
+    settings: Option<Arc<settings::Snapshot>>,
     slot: preview::Slot,
     loaded: bool,
     indicator: Option<&'static str>,
@@ -57,7 +59,8 @@ struct Connection {
 /// Sent only after successful core initialization. Dropping `begin` cancels
 /// startup if the window or GPU cannot be created.
 struct DisplayPort {
-    menu_keys: Option<mpsc::Receiver<KeyCode>>,
+    menu_keys: Option<mpsc::Receiver<menu::Input>>,
+    video_settings: Option<settings::Video>,
     status: Output<Status>,
     hotkeys: BTreeMap<KeyCode, Hotkey>,
     frames: FrameReceiver,
@@ -185,6 +188,7 @@ impl AvSink for WindowAv {
 struct Playback {
     prepared: Option<Prepared>,
     menu_pad: Option<menu::MenuPad>,
+    settings: Option<settings::Settings>,
     saves: Option<Persistence>,
     status: Option<Input<Status>>,
     video: FramePublisher,
@@ -211,6 +215,7 @@ impl Playback {
         let playback = Self {
             prepared: None,
             menu_pad: None,
+            settings: None,
             saves: None,
             status: None,
             video,
@@ -237,8 +242,12 @@ impl Playback {
         ready: impl FnOnce(DisplayPort) -> bool,
     ) -> AppResult<Report> {
         let (mut playback, frames, keys) = Self::new(args);
-        let (mut session, prefs) =
+        let (mut session, mut prefs) =
             options::start(path, &mut playback.host(), content, directories, args)?;
+        playback.settings = prefs
+            .menu
+            .take()
+            .map(|files| settings::Settings::new(files, args, &playback.input));
         let (begin, start) = mpsc::channel();
         let (messages, status) = TripleBuffer::default().split();
         playback.status = Some(messages);
@@ -254,6 +263,7 @@ impl Playback {
             if budget != Some(0)
                 && ready(DisplayPort {
                     menu_keys,
+                    video_settings: playback.settings.as_ref().map(|s| s.front.video),
                     status,
                     hotkeys: hotkeys(&playback.input),
                     frames,
@@ -343,6 +353,16 @@ impl Playback {
         };
         let directory = args.get_one::<std::path::PathBuf>("save-dir").unwrap();
         let mut transport = Transport::default();
+        if let Some(settings) = &mut self.settings {
+            if sound.is_none() {
+                settings.front.sound = None;
+            }
+            settings.front.apply(&mut self.input, &mut transport);
+            if let Some(menu) = &mut self.menu_pad {
+                menu.shortcuts = settings.front.shortcuts;
+            }
+        }
+        let mut snapshot = None;
         let interval = self.saves.as_ref().and_then(Persistence::autosave_interval);
         let mut last_save = Instant::now();
         let mut last_pads: Option<Instant> = None;
@@ -370,7 +390,12 @@ impl Playback {
             let manual = event == PlaybackEvent::Advance;
             let mut message = String::new();
             let mut flush = false;
-            match event {
+            let refresh = matches!(
+                event,
+                PlaybackEvent::Pause
+                    | PlaybackEvent::Command(Command::Edit(_) | Command::EffectUnavailable)
+            );
+            match &event {
                 PlaybackEvent::Pause | PlaybackEvent::Advance => {
                     self.av.paused = true;
                     flush = true;
@@ -384,10 +409,41 @@ impl Playback {
                     deadline = Instant::now();
                 }
                 PlaybackEvent::Command(Command::Quit) => break,
+                PlaybackEvent::Command(Command::EffectUnavailable) => {
+                    if let Some(settings) = &mut self.settings {
+                        settings.disable_effect();
+                        message = "Scanlines unavailable".into();
+                    }
+                }
+                PlaybackEvent::Command(Command::Edit(edit)) => {
+                    if let Some(mut settings) = self.settings.take() {
+                        if self.av.paused
+                            && let Some(core) = session.core()
+                        {
+                            message = match settings.edit(edit.clone(), core, &mut self.host()) {
+                                Ok(text) => text,
+                                Err(error) if matches!(error.downcast_ref::<retroflux_libretro::CoreError>(), Some(e) if !matches!(e, retroflux_libretro::CoreError::Option { .. })) =>
+                                {
+                                    self.end_command(Command::Edit(edit.clone()), error);
+                                    break;
+                                }
+                                Err(error) => {
+                                    eprintln!("Unable to update settings: {error}");
+                                    "Could not apply changes".into()
+                                }
+                            };
+                            settings.front.apply(&mut self.input, &mut transport);
+                            if let Some(menu) = &mut self.menu_pad {
+                                menu.shortcuts = settings.front.shortcuts;
+                            }
+                        }
+                        self.settings = Some(settings);
+                    }
+                }
                 PlaybackEvent::Command(action) => {
                     flush = matches!(action, Command::Load | Command::Reset | Command::Mute);
                     let result = transport.execute(
-                        action,
+                        action.clone(),
                         self,
                         session,
                         directory,
@@ -397,7 +453,7 @@ impl Playback {
                     match result {
                         Ok(text) => message = text,
                         Err(error) => {
-                            self.end_command(action, error);
+                            self.end_command(action.clone(), error);
                             break;
                         }
                     }
@@ -435,7 +491,15 @@ impl Playback {
                 }
                 deadline = Instant::now();
             }
-            if (previous != transport.indicator
+            if refresh
+                && let Some(settings) = &mut self.settings
+                && let Some(core) = session.core()
+            {
+                settings.front.sound = sound.as_ref().map(|_| !transport.muted);
+                snapshot = Some(settings.snapshot(core));
+            }
+            if (refresh
+                || previous != transport.indicator
                 || !message.is_empty()
                 || matches!(
                     event,
@@ -444,6 +508,7 @@ impl Playback {
                 && let Some(status) = &mut self.status
             {
                 status.write(Status {
+                    settings: snapshot.clone(),
                     slot: transport.slot.clone(),
                     loaded: transport.loaded
                         && matches!(event, PlaybackEvent::Command(Command::Load)),
@@ -517,6 +582,7 @@ impl Playback {
                 last_save = Instant::now();
                 if let Some(status) = &mut self.status {
                     status.write(Status {
+                        settings: snapshot.clone(),
                         indicator: transport.indicator,
                         message: "Autosaved".into(),
                         ..Status::default()
@@ -602,6 +668,8 @@ impl DisplayPort {
         let mut display = Display {
             menu: None,
             menu_keys: self.menu_keys,
+            video_settings: self.video_settings,
+            applied_video: None,
             window,
             control,
             paused: false,
@@ -735,8 +803,10 @@ impl Overlay {
 }
 
 struct Display {
+    applied_video: Option<settings::Video>,
     menu: Option<menu::Menu>,
-    menu_keys: Option<mpsc::Receiver<KeyCode>>,
+    menu_keys: Option<mpsc::Receiver<menu::Input>>,
+    video_settings: Option<settings::Video>,
     window: Arc<Window>,
     control: StopPlayback<Command>,
     status: Output<Status>,
@@ -822,12 +892,24 @@ impl Display {
     ) -> AppResult<()> {
         while let Some(key) = self.menu_keys.as_ref().and_then(|rx| rx.try_recv().ok()) {
             if window.has_focus() {
-                self.menu_key(key);
+                match key {
+                    menu::Input::Key(code, repeat) => self.menu_input(code, repeat),
+                    menu::Input::Shortcut(action) if self.menu.is_none() => {
+                        self.control.command(action)
+                    }
+                    _ => (),
+                }
             }
         }
         let now = Instant::now();
         if self.status.update() {
             let status = std::mem::take(self.status.output_buffer_mut());
+            if let Some(settings) = &status.settings {
+                self.video_settings = Some(settings.front.video);
+                if let Some(menu) = &mut self.menu {
+                    menu.update(settings.clone());
+                }
+            }
             if let Some(menu) = &mut self.menu {
                 menu.slot = status.slot.clone();
                 if status.loaded {
@@ -835,6 +917,19 @@ impl Display {
                 }
             }
             self.overlay.apply_status(status, now);
+        }
+        if self.video_settings != self.applied_video
+            && let Some(next) = self.video_settings
+        {
+            if let Err(error) = next.apply(presenter, self.applied_video) {
+                eprintln!("Unable to apply screen effect: {error}");
+                self.control.command(Command::EffectUnavailable);
+                self.video_settings = Some(settings::Video {
+                    scanlines: None,
+                    ..next
+                });
+            }
+            self.applied_video = self.video_settings;
         }
         let label = self.overlay.label(now);
         if let Some(menu) = &mut self.menu {

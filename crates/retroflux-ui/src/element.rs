@@ -28,7 +28,11 @@ pub(crate) struct Image {
 
 pub(crate) enum Content<'a, M> {
     Group(Vec<Element<'a, M>>),
-    Label { text: Cow<'a, str>, size: f32 },
+    Label {
+        text: Cow<'a, str>,
+        size: f32,
+        lines: usize,
+    },
     Image(Image),
     List(List<'a, M>),
 }
@@ -97,7 +101,24 @@ pub fn text<'a, M>(value: impl Into<Cow<'a, str>>, size: f32) -> Element<'a, M> 
     Element::new(Content::Label {
         text: value.into(),
         size,
+        lines: 1,
     })
+}
+
+/// A single paragraph with a fixed line budget. Wrap to the available width
+/// and ellipsize the last line if necessary. Flatten embedded line breaks.
+pub fn paragraph<'a, M>(value: impl Into<Cow<'a, str>>, size: f32, lines: usize) -> Element<'a, M> {
+    assert!(lines > 0 && size.is_finite() && size > 0.0);
+    let mut value = value.into();
+    if value.contains(['\n', '\r']) {
+        value = value.replace(['\n', '\r'], " ").into();
+    }
+    Element::new(Content::Label {
+        text: value,
+        size,
+        lines,
+    })
+    .height(lines as f32 * size * 1.25)
 }
 
 #[track_caller]

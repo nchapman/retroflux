@@ -4,9 +4,9 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 use retroflux_library::{Entry, Folder, Game, read_root};
-use retroflux_ui::{ListState, Navigation, column, list, text};
+use retroflux_ui::{ListState, column, list, text};
 
-use super::{MUTED, Message, View, item, title};
+use super::{MUTED, Message, Movement, View, item, title};
 
 mod history;
 use history::History;
@@ -67,6 +67,18 @@ impl Page {
             self.cursor.select(index);
         }
     }
+}
+
+// Folders and games are sorted independently. Adjacent non-letter initials
+// (including naturally sorted numbers) share a group within each section.
+fn group(entry: &Entry) -> (bool, Option<char>) {
+    let letter = entry
+        .name()
+        .chars()
+        .next()
+        .filter(|c| c.is_alphabetic())
+        .and_then(|c| c.to_lowercase().next());
+    (matches!(entry, Entry::Folder(_)), letter)
 }
 
 type ReadResult = io::Result<(Vec<Entry>, Option<History>)>;
@@ -180,11 +192,42 @@ impl Browser {
         }
     }
 
-    pub fn navigate(&mut self, movement: Navigation) -> bool {
-        if self.details.is_some()
-            || self.page.cursor.selected().is_none()
-            || !self.page.cursor.navigate(movement)
-        {
+    pub fn navigate(&mut self, movement: Movement, repeat: bool) -> bool {
+        let Listing::Ready(entries) = &self.page.listing else {
+            return false;
+        };
+        let cursor = &mut self.page.cursor;
+        let Some(index) = cursor.selected() else {
+            return false;
+        };
+        if self.details.is_some() {
+            return false;
+        }
+        match movement {
+            Movement::List(_) => {
+                movement.apply(cursor, repeat);
+            }
+            Movement::PreviousGroup if index > 0 => {
+                // The previous row belongs to the group we want in both cases:
+                // inside a group and already at its first row.
+                let key = group(&entries[index - 1]);
+                let first = entries[..index]
+                    .iter()
+                    .rposition(|e| group(e) != key)
+                    .map_or(0, |i| i + 1);
+                cursor.select(first);
+            }
+            Movement::PreviousGroup => return false,
+            Movement::NextGroup => {
+                let key = group(&entries[index]);
+                let Some(next) = (index + 1..entries.len()).find(|&i| group(&entries[i]) != key)
+                else {
+                    return false;
+                };
+                cursor.select(next);
+            }
+        }
+        if cursor.selected() == Some(index) {
             return false;
         }
         self.remember();

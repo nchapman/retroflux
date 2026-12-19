@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr;
 
+use retroflux_core::Host;
 use retroflux_libretro_sys::*;
+
+use super::{callbacks, environment::Environment};
 
 use crate::CoreError;
 
@@ -44,6 +47,25 @@ pub(super) struct Options {
     // Separate from definitions: old results survive edits, resets and re-registration.
     responses: HashSet<CString>,
     updated: bool,
+    refreshing_display: bool,
+    display_callback: retro_core_options_update_display_callback_t,
+}
+
+pub(super) fn refresh_visibility(
+    env: &mut Environment,
+    host: Option<&mut Host<'_>>,
+) -> Result<bool, CoreError> {
+    let Some(callback) = env.options.display_callback else {
+        return Ok(false);
+    };
+    env.options.refreshing_display = true;
+    let result = callbacks::invoke(env, host, false, || {
+        // SAFETY: The core registered this callback for the active session;
+        // invoke routes its environment calls without running a frame.
+        unsafe { callback() }
+    });
+    env.options.refreshing_display = false;
+    result
 }
 
 impl Options {
@@ -53,6 +75,8 @@ impl Options {
             preferences,
             responses: HashSet::new(),
             updated: false,
+            refreshing_display: false,
+            display_callback: None,
         }
     }
 
@@ -105,6 +129,15 @@ impl Options {
 
     /// The caller guarantees the header's pointer contract for this command.
     pub(super) unsafe fn command(&mut self, cmd: u32, data: *mut c_void) -> bool {
+        if cmd == RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK {
+            // SAFETY: The core supplies a readable descriptor or null to unregister.
+            let registration = unsafe {
+                data.cast::<retro_core_options_update_display_callback>()
+                    .as_ref()
+            };
+            self.display_callback = registration.and_then(|r| r.callback);
+            return true;
+        }
         if data.is_null() {
             return match cmd {
                 RETRO_ENVIRONMENT_GET_VARIABLE
@@ -129,7 +162,10 @@ impl Options {
                 RETRO_ENVIRONMENT_GET_VARIABLE => {
                     let query = data.cast::<retro_variable>();
                     (*query).value = text((*query).key).map_or(ptr::null(), |k| self.response(&k));
-                    self.updated = false;
+                    // Menu reads must not acknowledge changes on behalf of the game.
+                    if !self.refreshing_display {
+                        self.updated = false;
+                    }
                     return true;
                 }
                 RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE => {

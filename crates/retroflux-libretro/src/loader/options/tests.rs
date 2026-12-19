@@ -339,3 +339,66 @@ fn v2_copies_us_metadata_resolves_categories_and_keeps_hidden_values_available()
     assert!(!updated(&mut env));
     assert!(!query(&mut env, KEY).is_null());
 }
+
+#[test]
+fn display_refresh_reads_edits_without_consuming_the_games_update() {
+    unsafe extern "C" fn refresh() -> bool {
+        let mut query = retro_variable {
+            key: KEY.as_ptr(),
+            value: ptr::null(),
+        };
+        // SAFETY: Both descriptors live through their synchronous calls. A non-null
+        // query result is a terminated string owned by the active environment.
+        unsafe {
+            if !callbacks::environment(RETRO_ENVIRONMENT_GET_VARIABLE, (&raw mut query).cast())
+                || query.value.is_null()
+            {
+                return false;
+            }
+            let mut display = retro_core_option_display {
+                key: c"detail".as_ptr(),
+                visible: CStr::from_ptr(query.value) != c"fast",
+            };
+            callbacks::environment(
+                RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY,
+                (&raw mut display).cast(),
+            )
+        }
+    }
+
+    let mut env = environment(&[]);
+    assert!(!refresh_visibility(&mut env, None).unwrap());
+    let mut registration = retro_core_options_update_display_callback {
+        callback: Some(refresh),
+    };
+    assert!(request!(
+        env,
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK,
+        registration
+    ));
+    let mut definitions = [
+        retro_variable {
+            key: KEY.as_ptr(),
+            value: c"Speed; slow|fast".as_ptr(),
+        },
+        retro_variable {
+            key: c"detail".as_ptr(),
+            value: c"Detail; low|high".as_ptr(),
+        },
+        END,
+    ];
+    assert!(request!(env, RETRO_ENVIRONMENT_SET_VARIABLES, definitions));
+    env.options.set("mode", "fast").unwrap();
+    assert!(refresh_visibility(&mut env, None).unwrap());
+    assert!(!env.options.entries()[1].visible);
+    assert!(updated(&mut env));
+    assert!(!query(&mut env, KEY).is_null());
+    assert!(!updated(&mut env));
+    assert!(null(
+        &mut env,
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK
+    ));
+    env.options.set("mode", "slow").unwrap();
+    assert!(!refresh_visibility(&mut env, None).unwrap());
+    assert!(!env.options.entries()[1].visible);
+}

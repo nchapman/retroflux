@@ -11,6 +11,9 @@ use retroflux_runtime::OptionFile;
 
 use super::{AppResult, controls, finish, open};
 
+mod menu;
+pub(super) use menu::MenuPreferences;
+
 type Choices = BTreeMap<String, String>;
 
 pub(super) fn arguments(run: Command) -> Command {
@@ -57,7 +60,12 @@ pub(super) fn arguments(run: Command) -> Command {
     )
 }
 
-pub(super) struct Preferences(OptionFile);
+pub(super) struct Preferences {
+    file: OptionFile,
+    pub(super) menu: Option<MenuPreferences>,
+    // The window takes `menu` before capture. Retain only CLI choices for exit.
+    cli: Option<Choices>,
+}
 
 pub(super) enum CorePath<'a> {
     Single(&'a Path),
@@ -105,12 +113,7 @@ pub(super) fn start(
         core.on_compatibility_report(|report| eprint!("{report}"));
     }
     let file = OptionFile::open(&directories.save, path)?;
-    let mut choices = if args.get_flag("reset-options") {
-        Choices::new()
-    } else {
-        file.values().clone()
-    };
-    choices.extend(requested.clone());
+    let (preferences, choices) = Preferences::load(file, content, args, &requested)?;
     let mut session = core.start_with_options(host, content, directories, choices)?;
     if let Err(error) = session.validate_options(&requested) {
         return finish(Err(error.into()), session.close(host));
@@ -140,12 +143,44 @@ pub(super) fn start(
             return finish(Err(reason.into()), session.close(host));
         }
     }
-    Ok((session, Preferences(file)))
+    Ok((session, preferences))
 }
 
 impl Preferences {
+    pub(super) fn load(
+        file: OptionFile,
+        content: Option<&Path>,
+        args: &ArgMatches,
+        requested: &Choices,
+    ) -> std::io::Result<(Self, Choices)> {
+        let reset = args.get_flag("reset-options");
+        let mut choices = if reset {
+            Choices::new()
+        } else {
+            file.values().clone()
+        };
+        choices.extend(requested.clone());
+        let mut prefs = Self {
+            file,
+            menu: None,
+            cli: None,
+        };
+        if args.get_flag("game-menu") && !args.contains_id("recording") {
+            let mut menu =
+                MenuPreferences::open(prefs.file.open_menu()?, content, choices.clone())?;
+            if reset {
+                menu.core.clear();
+            }
+            menu.core.extend(requested.clone());
+            prefs.cli = Some(choices);
+            choices = menu.core.clone();
+            prefs.menu = Some(menu);
+        }
+        Ok((prefs, choices))
+    }
+
     pub(super) fn list(&self, session: &LibretroSession) {
-        println!("Core preferences: {}", self.0.path().display());
+        println!("Core preferences: {}", self.file.path().display());
         if session.options().is_empty() {
             println!("No core options registered.");
         }
@@ -167,7 +202,11 @@ impl Preferences {
     }
 
     pub(super) fn capture(self, session: &LibretroSession) -> PendingOptions {
-        PendingOptions(self.0, session.option_preferences().clone())
+        PendingOptions(
+            self.file,
+            self.cli
+                .unwrap_or_else(|| session.option_preferences().clone()),
+        )
     }
 }
 

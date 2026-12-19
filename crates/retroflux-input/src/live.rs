@@ -125,6 +125,15 @@ impl<K: Eq + Hash> LiveInput<K> {
         }
     }
 
+    /// Read the gameplay map independently of the host's menu controls.
+    pub fn pad_bindings(&self, port: usize) -> &[Option<Button>; 16] {
+        &self.bindings[port].buttons
+    }
+
+    pub fn bind_pad(&mut self, port: usize, target: Button, source: Option<Button>) {
+        self.bindings[port].bind_pad(target, source);
+    }
+
     pub fn set_pads(&mut self, pads: [Pad; PLAYERS]) {
         if self.keyboard.focused {
             self.pads = pads;

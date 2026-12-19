@@ -1,98 +1,76 @@
-//! The display owns the menu. The session owner only forwards button edges
-//! and executes ordinary playback commands, even when no frames are due.
-
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+//! Controller-first pause screens. Each level keeps its own viewport and cursor.
+mod pad;
+mod pages;
+#[cfg(test)]
+mod tests;
 
 use super::preview::{Preview, Slot};
-use retroflux_input::{Button, Pad};
-use retroflux_ui::{
-    Color, Element, ListState, Navigation, Ui, Viewport, column, image, list, row, spacer, text,
-};
-
+use super::settings::{Edit, Field, Snapshot};
 use super::{AppResult, Command, Display, KeyCode, Presenter, Window};
 use crate::launcher::{
     FONT,
     graphics::Graphics,
     menu::{PAPER, hint, item, title},
 };
+pub(super) use pad::{Input, MenuPad, channel};
+use pages::{Page, Row, Target};
+use retroflux_ui::{
+    Color, Element, ListState, Navigation, Ui, Viewport, column, image, list, paragraph, row,
+    spacer, text,
+};
+use std::sync::Arc;
 
-pub(super) fn channel() -> (MenuPad, Receiver<KeyCode>) {
-    let (tx, rx) = sync_channel(8);
-    (
-        MenuPad {
-            tx,
-            last: None,
-            wait_release: true,
-        },
-        rx,
-    )
-}
-
-pub(super) struct MenuPad {
-    tx: SyncSender<KeyCode>,
-    last: Option<KeyCode>,
-    wait_release: bool,
-}
-
-impl MenuPad {
-    pub fn resume(&mut self) {
-        self.wait_release = true;
-    }
-
-    pub fn sample(&mut self, pad: &mut Pad, paused: bool) -> bool {
-        // Don't pass the button used to start or resume a game to the core.
-        if self.wait_release {
-            self.wait_release = pad.buttons.iter().any(|&down| down);
-            *pad = Pad::default();
-            self.last = None;
-            return false;
-        }
-        let down = |button: Button| pad.buttons[button as usize];
-        let key = if down(Button::L3) && down(Button::R3) {
-            *pad = Pad::default();
-            Some(KeyCode::F1)
-        } else if paused {
-            [
-                (Button::Up, KeyCode::ArrowUp),
-                (Button::Down, KeyCode::ArrowDown),
-                (Button::Left, KeyCode::ArrowLeft),
-                (Button::Right, KeyCode::ArrowRight),
-                (Button::A, KeyCode::Enter),
-                (Button::B, KeyCode::Backspace),
-            ]
-            .into_iter()
-            .find(|(button, _)| down(*button))
-            .map(|(_, key)| key)
-        } else {
-            None
-        };
-        let changed = self.last != key;
-        self.last = key;
-        changed && key.is_some_and(|key| self.tx.try_send(key).is_ok())
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 enum Action {
     Resume,
     Save,
     Load,
     Reset,
     Quit,
+    Edit(Edit),
 }
 
-const ITEMS: [(Action, &str); 5] = [
-    (Action::Resume, "Resume"),
-    (Action::Save, "Save State"),
-    (Action::Load, "Load State"),
-    (Action::Reset, "Reset"),
-    (Action::Quit, "Quit Game"),
-];
+struct Panel {
+    name: String,
+    page: Page,
+    rows: Vec<Row>,
+    cursor: ListState,
+}
+
+impl Panel {
+    fn selected(&self) -> Option<&Row> {
+        let index = self.cursor.selected().unwrap_or(0);
+        self.rows.get(index)
+    }
+
+    fn rebuild(&mut self, settings: &Snapshot, player: usize) {
+        let rows = pages::rows(&self.page, Some(settings), player);
+        // Dependencies may insert or hide rows above the setting that changed.
+        if let Some(selected) = self.selected() {
+            let index = rows
+                .iter()
+                .position(|r| match (&r.target, &selected.target) {
+                    (Target::Choose(a), Target::Choose(b)) => a.field == b.field,
+                    (Target::Open(a), Target::Open(b)) => a == b,
+                    _ => r.label == selected.label,
+                });
+            if let Some(index) = index
+                && Some(index) != self.cursor.selected()
+            {
+                self.cursor = ListState::new(index);
+            }
+        }
+        self.rows = rows;
+    }
+}
 
 pub(super) struct Menu {
     ui: Ui,
     graphics: Graphics,
-    cursor: ListState,
+    panel: Panel,
+    parents: Vec<Panel>,
+    settings: Option<Arc<Snapshot>>,
+    player: usize,
     confirming: bool,
     pub slot: Slot,
 }
@@ -102,35 +80,139 @@ impl Menu {
         Self {
             ui: Ui::with_font("Inter Tight", FONT.to_vec()),
             graphics: Graphics::default(),
-            cursor: ListState::default(),
+            panel: Panel {
+                name: "Paused".into(),
+                page: Page::Pause,
+                rows: pages::rows(&Page::Pause, None, 0),
+                cursor: ListState::default(),
+            },
+            parents: Vec::new(),
+            settings: None,
+            player: 0,
             confirming: false,
             slot: Slot::default(),
         }
     }
 
-    fn key(&mut self, code: KeyCode) -> Option<Action> {
-        match code {
-            KeyCode::F1 | KeyCode::Backspace => return Some(Action::Resume),
-            KeyCode::Enter | KeyCode::Space => {
-                let action = ITEMS[self.cursor.selected()?].0;
-                if action == Action::Reset && !self.confirming {
+    pub fn update(&mut self, settings: Arc<Snapshot>) {
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|s| Arc::ptr_eq(s, &settings))
+        {
+            return;
+        }
+        for panel in self.parents.iter_mut().chain([&mut self.panel]) {
+            if !matches!(panel.page, Page::Values(_)) {
+                panel.rebuild(&settings, self.player);
+            }
+        }
+        if self.panel.rows.is_empty() {
+            self.back();
+        }
+        self.settings = Some(settings);
+    }
+
+    fn back(&mut self) -> Option<Action> {
+        if let Some(parent) = self.parents.pop() {
+            self.panel = parent;
+            None
+        } else {
+            Some(Action::Resume)
+        }
+    }
+
+    fn open(&mut self, page: Page, rows: Vec<Row>, selected: usize) {
+        let name = self.panel.selected().unwrap().label.clone();
+        let next = Panel {
+            name,
+            page,
+            rows,
+            cursor: ListState::new(selected),
+        };
+        self.parents.push(std::mem::replace(&mut self.panel, next));
+    }
+
+    fn key(&mut self, code: KeyCode, repeat: bool) -> Option<Action> {
+        use KeyCode::*;
+        let confirming = std::mem::take(&mut self.confirming);
+        let movement = match code {
+            F1 => return Some(Action::Resume),
+            Backspace if confirming => return None,
+            Backspace => return self.back(),
+            ArrowUp => Some(Navigation::Up),
+            ArrowDown => Some(Navigation::Down),
+            PageUp | KeyQ => Some(Navigation::PageUp),
+            PageDown | KeyE => Some(Navigation::PageDown),
+            Home => Some(Navigation::First),
+            End => Some(Navigation::Last),
+            _ => None,
+        };
+        if let Some(movement) = movement {
+            if repeat {
+                self.panel.cursor.navigate(movement);
+            } else {
+                self.panel.cursor.navigate_wrapping(movement);
+            }
+            return None;
+        }
+        let accept = matches!(code, Enter | Space);
+        let adjust = matches!(code, ArrowLeft | ArrowRight);
+        let forward = code != ArrowLeft;
+        let row = self.panel.selected()?;
+        match &row.target {
+            Target::Open(page) if accept => {
+                let rows = pages::rows(page, self.settings.as_deref(), self.player);
+                self.open(page.clone(), rows, 0);
+            }
+            Target::Choose(c) if accept => {
+                self.open(
+                    Page::Values(c.field.clone()),
+                    pages::picker(row, c),
+                    c.current,
+                );
+            }
+            Target::Choose(c) if code == KeyX => {
+                return Some(Action::Edit(Edit::Set(c.field.clone(), c.reset.clone())));
+            }
+            Target::Choose(c) if adjust => {
+                let count = c.values.len();
+                let next = (c.current + if forward { 1 } else { count - 1 }) % count;
+                if !repeat
+                    || (if forward {
+                        next > c.current
+                    } else {
+                        next < c.current
+                    })
+                {
+                    return Some(c.set(next));
+                }
+            }
+            Target::Player if adjust || accept => {
+                self.player = pages::next_player(self.player, forward);
+                self.panel.rebuild(self.settings.as_ref()?, self.player);
+            }
+            Target::Run(action) if accept => {
+                if matches!(action, Action::Reset | Action::Edit(Edit::Restore)) && !confirming {
                     self.confirming = true;
                     return None;
                 }
+                let action = action.clone();
+                if matches!(self.panel.page, Page::Values(_)) {
+                    self.back();
+                }
                 return Some(action);
             }
-            KeyCode::ArrowUp => self.cursor.navigate(Navigation::Up),
-            KeyCode::ArrowDown => self.cursor.navigate(Navigation::Down),
-            _ => return None,
-        };
-        self.confirming = false;
+            _ => (),
+        }
         None
     }
 
     fn selecting_slot(&self) -> bool {
-        self.cursor
-            .selected()
-            .is_some_and(|i| matches!(ITEMS[i].0, Action::Save | Action::Load))
+        matches!(
+            self.panel.selected().map(|r| &r.target),
+            Some(Target::Run(Action::Save | Action::Load))
+        )
     }
 
     fn preview<'a>(&self, width: f32) -> Element<'a, Action> {
@@ -161,6 +243,97 @@ impl Menu {
         .radius(18.0)
     }
 
+    fn layout(&mut self, viewport: Viewport, status: Option<&str>) -> retroflux_ui::Frame<Action> {
+        let width = viewport.logical_size().0;
+        let paused = self.panel.page == Page::Pause;
+        let preview = self
+            .selecting_slot()
+            .then(|| self.preview((width - 260.0).min(304.0)));
+        let panel = &mut self.panel;
+        let mut footer = vec![spacer()];
+        let selected = panel.selected();
+        let help = selected.map_or(String::new(), |r| r.help.clone());
+        let mut confirm = if self.confirming { "Confirm" } else { "Select" };
+        if let Some(Target::Choose(choice)) = selected.map(|r| &r.target) {
+            let clear = matches!(choice.field, Field::Pad(..) | Field::Shortcut(_));
+            footer.push(hint("X", if clear { "Clear" } else { "Reset" }));
+            confirm = "Choose";
+        }
+        footer.push(hint(
+            "B",
+            if self.confirming {
+                "Cancel"
+            } else if paused {
+                "Resume"
+            } else {
+                "Back"
+            },
+        ));
+        if !matches!(selected.map(|r| &r.target), Some(Target::Empty)) {
+            footer.push(hint("A", confirm));
+        }
+        let confirming = self.confirming;
+        let rows = &panel.rows;
+        let actions = list(&mut panel.cursor, rows.len(), 48.0, move |i, selected| {
+            let entry = &rows[i];
+            let label = if confirming && selected {
+                format!("Confirm {}", entry.label)
+            } else {
+                entry.label.clone()
+            };
+            if entry.value.is_empty() {
+                return item(label, selected, "");
+            }
+            let value = if selected {
+                format!("‹  {}  ›", entry.value)
+            } else {
+                entry.value.clone()
+            };
+            let mut line = row([text(label, 23.0), spacer(), text(value, 21.0)])
+                .padding_x(16.0)
+                .height(41.0)
+                .gap(8.0);
+            if selected {
+                line = line.background(PAPER).color(Color::BLACK).pill();
+            }
+            row([line.grow()])
+        });
+        let header = status
+            .filter(|label| *label != "Paused")
+            .unwrap_or(&panel.name);
+        let mut body = vec![title(header).color(PAPER)];
+        if paused {
+            let height = rows.len() as f32 * 48.0;
+            let mut middle = vec![column([actions]).width(224.0).height(height), spacer()];
+            if let Some(preview) = preview {
+                middle.push(preview);
+            }
+            body.extend([spacer(), row(middle).height(height), spacer()]);
+        } else {
+            body.push(actions);
+            body.push(
+                paragraph(
+                    help,
+                    18.0,
+                    if matches!(panel.page, Page::Values(Field::Core(_))) {
+                        5
+                    } else {
+                        2
+                    },
+                )
+                .padding_x(16.0)
+                .color(Color::rgb(205, 211, 206)),
+            );
+        }
+        body.push(row(footer).gap(8.0).height(48.0));
+        let body = column(body)
+            .padding(20.0)
+            .color(PAPER)
+            .bold()
+            .background(Color([0, 0, 0, if paused { 224 } else { 239 }]));
+        self.ui.layout(viewport, body)
+    }
+
     pub fn draw(
         &mut self,
         presenter: &mut Presenter,
@@ -173,38 +346,7 @@ impl Menu {
         let Some(viewport) = Viewport::new(size.width, size.height, height, 1.0) else {
             return Ok(());
         };
-        let confirming = self.confirming;
-        let width = viewport.logical_size().0;
-        let preview = self
-            .selecting_slot()
-            .then(|| self.preview((width - 260.0).min(304.0)));
-        let actions = list(&mut self.cursor, ITEMS.len(), 48.0, move |i, selected| {
-            let (action, label) = ITEMS[i];
-            let label = if action == Action::Reset && confirming {
-                "Confirm Reset"
-            } else {
-                label
-            };
-            item(label, selected, "").on_click(action)
-        });
-        let mut middle = vec![column([actions]).width(216.0).height(240.0), spacer()];
-        if let Some(preview) = preview {
-            middle.push(preview);
-        }
-        let body = column([
-            title(status.unwrap_or("Paused")).color(PAPER),
-            spacer(),
-            row(middle).height(240.0),
-            spacer(),
-            row([spacer(), hint("B", "Resume"), hint("A", "Select")])
-                .gap(8.0)
-                .height(48.0),
-        ])
-        .padding(20.0)
-        .color(PAPER)
-        .bold()
-        .background(Color([0, 0, 0, 224]));
-        let frame = self.ui.layout(viewport, body);
+        let frame = self.layout(viewport, status);
         self.graphics
             .draw(presenter, window, &mut self.ui, &frame, frames.latest())
     }
@@ -212,6 +354,10 @@ impl Menu {
 
 impl Display {
     pub(super) fn menu_key(&mut self, code: KeyCode) {
+        self.menu_input(code, false);
+    }
+
+    pub(super) fn menu_input(&mut self, code: KeyCode, repeat: bool) {
         self.window.request_redraw();
         let Some(menu) = &mut self.menu else {
             if code == KeyCode::F1 {
@@ -229,12 +375,13 @@ impl Display {
                 .control
                 .command(Command::Slot(code == KeyCode::ArrowRight));
         }
-        match menu.key(code) {
+        match menu.key(code, repeat) {
             Some(Action::Resume) => (),
             Some(Action::Reset) => self.control.command(Command::Reset),
             Some(Action::Save) => return self.control.command(Command::Save),
             Some(Action::Load) => return self.control.command(Command::Load),
             Some(Action::Quit) => return self.control.command(Command::Quit),
+            Some(Action::Edit(edit)) => return self.control.command(Command::Edit(edit)),
             None => {
                 if !selecting && menu.selecting_slot() {
                     menu.slot.preview = Preview::Pending;
@@ -247,55 +394,5 @@ impl Display {
         self.focus(self.window.has_focus());
         self.paused = false;
         self.control.set_paused(false);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn buttons(held: &[Button]) -> Pad {
-        let mut pad = Pad::default();
-        for button in held {
-            pad.buttons[*button as usize] = true;
-        }
-        pad
-    }
-
-    #[test]
-    fn menu_consumes_the_chord_and_held_confirm_until_release() {
-        let (mut pad, keys) = channel();
-        let mut launch = buttons(&[Button::A]);
-        assert!(!pad.sample(&mut launch, false));
-        assert_eq!(launch, Pad::default());
-        pad.sample(&mut Pad::default(), false);
-        let mut game = buttons(&[Button::A]);
-        assert!(!pad.sample(&mut game, false));
-        assert_eq!(game, buttons(&[Button::A]));
-        let mut chord = buttons(&[Button::L3, Button::R3]);
-        let mut opening = chord;
-        assert!(pad.sample(&mut opening, false));
-        assert_eq!(opening, Pad::default());
-        assert_eq!(keys.try_recv().unwrap(), KeyCode::F1);
-        assert!(!pad.sample(&mut chord, true));
-        pad.sample(&mut Pad::default(), true);
-        assert!(pad.sample(&mut buttons(&[Button::Down]), true));
-        assert!(!pad.sample(&mut buttons(&[Button::Down]), true));
-        assert!(pad.sample(&mut buttons(&[Button::Left]), true));
-        assert!(pad.sample(&mut buttons(&[Button::Right]), true));
-        assert!(pad.sample(&mut buttons(&[Button::A]), true));
-        assert_eq!(
-            keys.try_iter().collect::<Vec<_>>(),
-            [
-                KeyCode::ArrowDown,
-                KeyCode::ArrowLeft,
-                KeyCode::ArrowRight,
-                KeyCode::Enter
-            ]
-        );
-        pad.resume();
-        let mut held = buttons(&[Button::A]);
-        assert!(!pad.sample(&mut held, false));
-        assert_eq!(held, Pad::default());
     }
 }

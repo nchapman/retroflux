@@ -428,6 +428,13 @@ pub struct retro_core_options_v2_intl {
     pub us: *mut retro_core_options_v2,
     pub local: *mut retro_core_options_v2,
 }
+pub type retro_core_options_update_display_callback_t =
+    ::std::option::Option<unsafe extern "C" fn() -> bool>;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_core_options_update_display_callback {
+    pub callback: retro_core_options_update_display_callback_t,
+}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct retro_game_info {

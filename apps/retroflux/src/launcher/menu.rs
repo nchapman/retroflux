@@ -37,6 +37,29 @@ pub enum Message {
     Fresh,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Movement {
+    List(Navigation),
+    PreviousGroup,
+    NextGroup,
+}
+
+impl Movement {
+    fn apply(self, state: &mut ListState, repeat: bool) -> bool {
+        // The demo and size picker have no alphabetic index. Keep shoulder paging.
+        let direction = match self {
+            Self::List(direction) => direction,
+            Self::PreviousGroup => Navigation::PageUp,
+            Self::NextGroup => Navigation::PageDown,
+        };
+        if repeat {
+            state.navigate(direction)
+        } else {
+            state.navigate_wrapping(direction)
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Menu {
     browser: Option<Browser>,
@@ -78,17 +101,17 @@ impl Menu {
         (100 + self.zoom_steps * 5) as u16
     }
 
-    pub fn navigate(&mut self, movement: Navigation) -> bool {
+    pub(super) fn navigate(&mut self, movement: Movement, repeat: bool) -> bool {
         if self.error.is_some() {
             return false;
         }
         let state = match (&mut self.sizes, &mut self.browser, self.system) {
             (Some(sizes), _, _) => sizes,
-            (_, Some(browser), _) => return browser.navigate(movement),
+            (_, Some(browser), _) => return browser.navigate(movement, repeat),
             (_, _, Some(_)) => &mut self.games,
             _ => &mut self.systems,
         };
-        state.navigate(movement)
+        movement.apply(state, repeat)
     }
 
     pub fn failed(&mut self, message: String) {
@@ -272,4 +295,30 @@ pub(crate) fn hint<'a, M>(key: &'static str, label: &str) -> Element<'a, M> {
         .padding(8.0)
         .background(INK)
         .pill()
+}
+
+#[test]
+fn demo_shoulders_page_and_size_navigation_leaves_the_game_cursor_alone() {
+    use Movement::{List, NextGroup, PreviousGroup};
+    use retroflux_ui::{Ui, Viewport};
+
+    let mut menu = Menu::default();
+    let mut ui = Ui::with_font("Inter Tight", super::FONT.to_vec());
+    let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
+    menu.apply(Message::Open(0));
+    ui.layout(viewport, menu.view());
+    let page = menu.games.visible().len();
+    assert!(menu.navigate(NextGroup, false));
+    assert_eq!(menu.games.selected(), Some(page));
+    assert!(menu.navigate(PreviousGroup, false));
+    assert!(!menu.navigate(List(Navigation::Up), true));
+    assert!(menu.navigate(List(Navigation::Up), false));
+    let visible = menu.games.visible();
+    menu.apply(Message::Sizes);
+    ui.layout(viewport, menu.view());
+    assert!(menu.navigate(List(Navigation::First), false));
+    menu.apply(Message::Back);
+    ui.layout(viewport, menu.view());
+    assert_eq!(menu.games.selected(), Some(9999));
+    assert_eq!(menu.games.visible(), visible);
 }

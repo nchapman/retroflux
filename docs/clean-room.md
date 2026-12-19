@@ -31,6 +31,18 @@ This is not a claim of strict clean-room development.
 - **Differences:** link a regression test and explain why a compatibility
   exception is needed. A reference trace alone is not a specification.
 
+## Frontend interaction references
+
+Which order and controls make the game settings familiar on a small pad?
+The [LessUI player at 0a55d5c](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/player/player.c#L5523-L5568)
+and [Pastime at 1350fa0](https://github.com/nchapman/Pastime/blob/1350fa06ef939fcfdf76e6a48b1344e5b6a35317/menu/drivers/pastime.c#L4744-L4763)
+both group frontend, emulator, controls, shortcuts and saving in that order.
+The [LessUI launcher](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/launcher.c#L1869-L1958)
+uses horizontal paging, shoulder letter jumps and distinct tap/hold behavior
+at list ends. These are source observations, not binary verification or ABI
+requirements. Retroflux independently builds [its menus](ui.md) from its
+own list state, core metadata and playback commands.
+
 ## Provenance log
 
 The native SDK and Pulse use original Rust code. The public Rust core-authoring
@@ -47,7 +59,8 @@ as an ABI specification or a source of frontend behavior.
   in the header. Retain that notice when redistributing the declarations.
 - Run `mise run bindings:generate` with libclang installed. The
   [script](../tools/bindings.sh) verifies the hash, runs bindgen-cli 0.72.1 on
-  `retro_.*` functions, their referenced types, legacy and modern core option types,
+  `retro_.*` functions, their referenced types, legacy and modern core option types
+  (including `retro_core_options_update_display_callback` and its callback typedef),
   pixel formats, save/system/video RAM and RTC, serialization quirks, region, language, messages, log,
   timing, input, the rumble interface and its effect enum, content-info types,
   `retro_hw_render_callback` and its callback typedefs and `retro_hw_context_type` constants,
