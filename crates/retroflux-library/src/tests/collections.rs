@@ -111,6 +111,57 @@ fn favorites_use_library_labels_without_consulting_collection_aliases() {
 }
 
 #[test]
+fn listed_games_snapshot_visible_system_aliases_for_merged_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Roms");
+    let paths = [
+        "02) Pocket (first)/Sub/Zoo.gb",
+        "Other (second)/Ant.gb",
+        "03) Private (third)/Bee.gb",
+    ];
+    files(&root, &paths);
+    fs::write(
+        root.join("map.txt"),
+        "02) Pocket (first)\t10) Handheld (Classic)\nOther (second)\t1) Handheld (Classic)\n03) Private (third)\t.hide",
+    )
+    .unwrap();
+    let entries = crate::read_root(&root, &[]).unwrap();
+    let [crate::Entry::Folder(folder)] = entries.as_slice() else {
+        panic!("expected one merged folder");
+    };
+    assert_eq!(folder.name, "Handheld (Classic)");
+    assert_eq!(folder.sources.len(), 2);
+    let lists = dir.path().join("Collections");
+    files(&lists, &["Mix.txt"]);
+    fs::write(
+        lists.join("Mix.txt"),
+        paths.map(|p| format!("/Roms/{p}\n")).concat(),
+    )
+    .unwrap();
+    let list = discover(&root).unwrap().pop().unwrap();
+    let targets = paths.map(PathBuf::from);
+    let recent = recent(&root, &targets, &["gb"]).unwrap();
+    let favorites = favorites(&root, &targets, &["gb"]).unwrap();
+    let collection = list.read(&root, &["gb"]).unwrap();
+    fs::remove_file(root.join("map.txt")).unwrap();
+
+    assert_eq!(collection, recent);
+    assert_eq!(
+        favorites,
+        [recent[1].clone(), recent[2].clone(), recent[0].clone()]
+    );
+    for ((game, path), (hint, label)) in recent.iter().zip(paths).zip([
+        ("first", folder.name.as_str()),
+        ("second", folder.name.as_str()),
+        ("third", "Private"),
+    ]) {
+        assert_eq!(game.path, root.join(path));
+        assert_eq!(game.emulator.as_deref(), Some(hint));
+        assert_eq!(system_label(&root, game), label);
+    }
+}
+
+#[test]
 fn both_views_skip_invalid_or_ineligible_targets() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("Roms");

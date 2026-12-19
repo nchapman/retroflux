@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use retroflux_input::{Button, LiveInput, PLAYERS};
-use retroflux_libretro::{CoreOption, CoreOptionCategory, InputDescriptor, LibretroSession};
+use retroflux_libretro::{
+    CoreOption, CoreOptionCategory, DiscStatus, InputDescriptor, LibretroSession,
+};
 use retroflux_video::{PassSize, Presenter, Scale, ShaderPass};
 
 use super::{AppResult, Command, Host, KeyCode, Transport};
@@ -219,12 +221,19 @@ impl Frontend {
 }
 
 pub(super) struct Snapshot {
-    pub disc: Option<(u32, u32)>,
+    pub disc: Option<DiscStatus>,
     pub front: Frontend,
     pub game: bool,
     pub options: Vec<CoreOption>,
     pub categories: Vec<CoreOptionCategory>,
     pub descriptors: Vec<InputDescriptor>,
+}
+
+impl Snapshot {
+    pub fn disc_picker(&self) -> Option<DiscStatus> {
+        self.disc
+            .filter(|d| d.count > 1 || (d.count == 1 && d.current.is_none()))
+    }
 }
 
 pub(super) struct Settings {
@@ -277,15 +286,15 @@ impl Settings {
         self.defaults.video.scanlines = None;
     }
 
-    pub fn snapshot(&self, session: &mut LibretroSession) -> Arc<Snapshot> {
-        Arc::new(Snapshot {
-            disc: session.disc_status(),
+    pub fn snapshot(&self, session: &mut LibretroSession) -> AppResult<Arc<Snapshot>> {
+        Ok(Arc::new(Snapshot {
+            disc: session.disc_status()?,
             front: self.front.clone(),
             game: self.files.has_game(),
             options: session.options().to_vec(),
             categories: session.option_categories().to_vec(),
             descriptors: session.input_descriptors().to_vec(),
-        })
+        }))
     }
 
     fn save(&mut self, game: bool) -> AppResult<()> {

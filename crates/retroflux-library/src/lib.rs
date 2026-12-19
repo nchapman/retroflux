@@ -37,6 +37,8 @@ pub struct Game {
     pub name: String,
     pub path: PathBuf,
     pub emulator: Option<String>,
+    /// Visible root folder alias captured when resolving a cross-system list.
+    pub system_alias: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,22 +60,44 @@ impl Entry {
 /// `System (identifier)` supply an emulator hint. Pass extensions without a
 /// leading dot; an empty allowlist returns directories only.
 pub fn read_root(root: impl AsRef<Path>, extensions: &[&str]) -> io::Result<Vec<Entry>> {
-    let source = Source {
-        path: root.as_ref().to_owned(),
-        emulator: None,
-    };
-    read(&[source], extensions, true)
+    ListingOptions::default().read_root(root.as_ref(), extensions)
 }
 
 impl Folder {
     /// Read one level, inheriting each source's emulator through subfolders.
     /// A failed source fails the listing rather than silently omitting games.
     pub fn read(&self, extensions: &[&str]) -> io::Result<Vec<Entry>> {
-        read(&self.sources, extensions, false)
+        ListingOptions::default().read_folder(self, extensions)
     }
 }
 
-fn read(sources: &[Source], extensions: &[&str], root: bool) -> io::Result<Vec<Entry>> {
+/// Options for physical folder listings. Explicit lists always keep their own targets.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ListingOptions {
+    /// Keep individual disc images alongside M3U playlists.
+    pub show_discs: bool,
+}
+
+impl ListingOptions {
+    pub fn read_root(self, root: &Path, extensions: &[&str]) -> io::Result<Vec<Entry>> {
+        let source = Source {
+            path: root.to_owned(),
+            emulator: None,
+        };
+        read(&[source], extensions, true, self)
+    }
+
+    pub fn read_folder(self, folder: &Folder, extensions: &[&str]) -> io::Result<Vec<Entry>> {
+        read(&folder.sources, extensions, false, self)
+    }
+}
+
+fn read(
+    sources: &[Source],
+    extensions: &[&str],
+    root: bool,
+    options: ListingOptions,
+) -> io::Result<Vec<Entry>> {
     let mut folders = BTreeMap::new();
     let mut games = Vec::new();
     for source in sources {
@@ -118,7 +142,9 @@ fn read(sources: &[Source], extensions: &[&str], root: bool) -> io::Result<Vec<E
                 ));
             }
         }
-        playlists::group(&mut siblings);
+        if !options.show_discs {
+            playlists::group(&mut siblings);
+        }
         games.extend(siblings);
     }
 
@@ -159,6 +185,7 @@ fn game(path: PathBuf, emulator: Option<String>) -> Game {
             .into_owned(),
         path,
         emulator,
+        system_alias: None,
     }
 }
 

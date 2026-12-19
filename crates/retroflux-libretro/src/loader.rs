@@ -25,6 +25,7 @@ mod session;
 #[cfg(target_os = "linux")]
 mod vulkan;
 
+pub use disc::DiscStatus;
 pub use environment::FastForwardOverride;
 pub use input::{ControllerType, InputDescriptor};
 pub use options::{CoreOption, CoreOptionCategory};

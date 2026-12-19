@@ -9,6 +9,25 @@ use crate::battery;
 
 const PHASE: &str = "RETROFLUX_TEST_UI_PHASE";
 
+fn launch(root: &Path, file: &str, phase: &str, expected: &str) {
+    let output = process::Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "launcher::player::resume::launcher_only_resume",
+            "--nocapture",
+        ])
+        .current_dir(root)
+        .env(PHASE, phase)
+        .env("RETROFLUX_TEST_UI_FILE", file)
+        .output()
+        .unwrap();
+    if expected.is_empty() {
+        assert!(output.status.success(), "{phase}: worker failed");
+    } else {
+        battery::check(phase, output, 0, expected);
+    }
+}
+
 #[test]
 fn launcher_only_resume() {
     if let Ok(phase) = env::var(PHASE) {
@@ -19,23 +38,7 @@ fn launcher_only_resume() {
     let guest = battery::build_guest(root);
     fs::copy(guest, root.join(format!("guest_libretro{DLL_SUFFIX}"))).unwrap();
     fs::write(root.join("game.diag"), b"test").unwrap();
-    let run = |phase: &str, expected: &str| {
-        let output = process::Command::new(env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "launcher::player::resume::launcher_only_resume",
-                "--nocapture",
-            ])
-            .current_dir(root)
-            .env(PHASE, phase)
-            .output()
-            .unwrap();
-        if expected.is_empty() {
-            assert!(output.status.success(), "{phase}: worker failed");
-        } else {
-            battery::check(phase, output, 0, expected);
-        }
-    };
+    let run = |phase, expected| launch(root, "game.diag", phase, expected);
     run("seed", "0 0 0");
     let slots = StateSlots::new(
         &root.join(".retroflux/saves"),
@@ -72,11 +75,35 @@ fn launcher_only_resume() {
     assert_eq!(slots.load(0).unwrap(), [99]);
 }
 
+#[test]
+fn playlists_with_identical_text_never_share_battery_or_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let guest = battery::build_guest(root);
+    fs::copy(guest, root.join(format!("guest_libretro{DLL_SUFFIX}"))).unwrap();
+    let playlist = b"Disc 1.chd\nDisc 2.chd\n";
+    // Reproduce the old, unscoped playlist key without relying on a path hash.
+    fs::write(root.join("game.diag"), playlist).unwrap();
+    for name in ["A", "B"] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join(name).join("Set.M3U"), playlist).unwrap();
+    }
+    let run = |file, expected| launch(root, file, "resume", expected);
+    run("A/Set.M3U", "0 0 0");
+    run("B/Set.M3U", "0 0 0");
+    run("./A/Set.M3U", "1 2 3");
+    run("game.diag", "0 0 0");
+    run("game.diag", "1 2 3");
+    run("B/Set.M3U", "1 2 3");
+    run("game.diag", "2 4 6");
+}
+
 fn worker(phase: &str) -> AppResult<()> {
     let game = Game {
         name: "Test".into(),
         emulator: Some("guest".into()),
-        path: "game.diag".into(),
+        system_alias: None,
+        path: env::var_os("RETROFLUX_TEST_UI_FILE").unwrap().into(),
     };
     let player = Player::new(Path::new("."))?;
     let args = match phase {

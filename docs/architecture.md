@@ -396,6 +396,12 @@ one. Neither exception applies to RTC or other cores.
 of the UTF-8 core name length (u64 little-endian), core name and selected
 content bytes, plus the region extension. This excludes core version, paths and any ZIP wrapper
 decoded by the frontend. Full-path games require a streaming read per identity at startup.
+For M3U launches the frontend scopes RAM, RTC and all state slots to a
+[playlist-specific subdirectory](library.md#recover-multi-disc-progress)
+of the save directory. The directory name hashes the canonical parent plus
+the supplied filename. The content-only filenames and state headers stay
+unchanged. Core-managed files, profiles and recordings are not redirected.
+
 The CLI prints each path. A sibling `.srm.lock` or `.rtc.lock` file stays on disk; the OS lock
 is held only during the run. Use a trusted local directory and don't move or
 edit saves or lock files during play.

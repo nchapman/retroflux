@@ -1,6 +1,6 @@
 //! Construct the menu from capabilities of this session, not emulator names.
 use retroflux_input::{Button, PLAYERS};
-use retroflux_libretro::CoreOption;
+use retroflux_libretro::{CoreOption, DiscStatus};
 use retroflux_video::Scale;
 
 use super::super::settings::{Edit, Field, SHORTCUTS, Snapshot, button_name};
@@ -219,9 +219,12 @@ pub(super) fn rows(page: &Page, settings: Option<&Snapshot>, player: usize) -> V
                     Shortcuts,
                 ),
             ];
-            if let Some((current, count)) = settings.disc.filter(|&(_, count)| count > 1) {
+            if let Some(DiscStatus { current, count }) = settings.disc_picker() {
                 let mut disc = Row::open("Disc", "Choose a disc for this session.", Discs);
-                disc.value = format!("{} of {count}", current + 1);
+                disc.value = match current {
+                    Some(index) => format!("{} of {count}", index + 1),
+                    None => format!("None of {count}"),
+                };
                 rows.push(disc);
             }
             rows.push(Row::open(

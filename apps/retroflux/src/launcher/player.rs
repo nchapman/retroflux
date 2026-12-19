@@ -133,6 +133,7 @@ mod tests {
         let rejected = |id: Option<&str>| {
             let game = Game {
                 emulator: id.map(String::from),
+                system_alias: None,
                 name: "Game".into(),
                 path: "test.gb".into(),
             };

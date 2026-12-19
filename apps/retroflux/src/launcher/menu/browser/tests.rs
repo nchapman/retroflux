@@ -30,6 +30,7 @@ fn grouped_hints_keep_separate_click_targets_at_handheld_sizes() {
         name: "Example".into(),
         path: "example.gb".into(),
         emulator: None,
+        system_alias: None,
     };
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("roms");
@@ -83,6 +84,7 @@ fn back_restores_selection_and_scroll_from_the_cached_listing() {
                 name: format!("Example {i}"),
                 path: format!("example{i}.gb").into(),
                 emulator: None,
+                system_alias: None,
             })
         })
         .collect();
@@ -201,6 +203,108 @@ fn selection(browser: &mut Browser) -> usize {
         panic!("expected a selected row");
     };
     index
+}
+
+#[test]
+fn show_discs_keeps_direct_launch_and_favorites_available_beside_the_playlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let system = dir.path().join("roms/Console (test)");
+    std::fs::create_dir_all(&system).unwrap();
+    std::fs::write(system.join("A.chd"), []).unwrap();
+    std::fs::write(system.join("B.chd"), []).unwrap();
+    std::fs::write(system.join("Set.m3u"), "A.chd\nB.chd\n").unwrap();
+
+    let mut browser = start(dir.path());
+    browser.options.show_discs = true;
+    wait_for_page(&mut browser);
+    browser.open(0, false);
+    wait_for_page(&mut browser);
+    let disc = browser.open(0, true).unwrap();
+    assert_eq!(disc.path, system.join("A.chd"));
+    assert_eq!(disc.emulator.as_deref(), Some("test"));
+    browser.toggle_favorite();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.open(2, true).unwrap().path, system.join("Set.m3u"));
+    drop(browser);
+
+    let mut browser = start(dir.path());
+    wait_for_page(&mut browser);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.open(0, true).unwrap().path, system.join("Set.m3u"));
+    assert!(browser.open(1, true).is_none());
+    browser.back();
+    browser.open(0, false);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.open(0, true).unwrap().path, disc.path);
+}
+
+#[test]
+fn startup_saved_zoom_does_not_resize_an_open_picker() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let root = base.join("roms");
+    std::fs::create_dir(&root).unwrap();
+    History::load(&root, base).unwrap().set_zoom(80);
+    let mut menu = super::super::Menu {
+        browser: Some(start(base)),
+        ..Default::default()
+    };
+    menu.apply(Message::Sizes);
+    wait_for_page(menu.browser.as_mut().unwrap());
+    assert_eq!(menu.percent(), 100);
+    menu.apply(Message::Back);
+    assert_eq!(menu.percent(), 80);
+}
+
+#[test]
+fn startup_zoom_overrides_saved_size_and_survives_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let root = base.join("roms");
+    std::fs::create_dir(&root).unwrap();
+    History::load(&root, base).unwrap().set_zoom(80);
+    let mut menu = super::super::Menu {
+        browser: Some(start(base)),
+        ..Default::default()
+    };
+    menu.apply(Message::Zoom(105));
+    assert!(!menu.browser.as_mut().unwrap().update());
+    menu.apply(Message::Zoom(110));
+    assert_eq!(menu.layout_percent(), 100);
+    assert_eq!(menu.percent(), 110);
+    wait_for_page(menu.browser.as_mut().unwrap());
+    assert_eq!(menu.layout_percent(), 110);
+    drop(menu);
+    assert_eq!(History::load(&root, base).unwrap().zoom, Some(110));
+}
+
+#[test]
+fn startup_unavailable_storage_warns_about_history_without_blocking_browsing() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let root = base.join("roms");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("A.gb"), []).unwrap();
+    std::fs::write(base.join(".retroflux"), []).unwrap();
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    assert!(browser.notice.unwrap().to_lowercase().contains("history"));
+    assert_eq!(browser.open(0, true).unwrap().name, "A");
+}
+
+#[test]
+fn startup_history_writer_reports_failure_without_losing_zoom() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    std::fs::create_dir(base.join("roms")).unwrap();
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    std::fs::write(base.join(".retroflux"), []).unwrap();
+    browser.set_zoom(120);
+    assert!(browser.polling_history());
+    wait_for_page(&mut browser);
+    assert_eq!(browser.notice, Some("Could not save UI size"));
+    assert_eq!(browser.zoom(), Some(120));
 }
 
 #[test]

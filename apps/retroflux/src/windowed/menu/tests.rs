@@ -212,12 +212,18 @@ fn preview_states_keep_all_six_actions_visible_at_compact_widths() {
 fn disc_switch_requires_an_explicit_pick_and_reflects_the_core_not_the_request() {
     let mut menu = options();
     let mut snapshot = settings();
-    snapshot.disc = Some((0, 1));
+    snapshot.disc = Some(DiscStatus {
+        current: Some(0),
+        count: 1,
+    });
     menu.update(Arc::new(snapshot));
     assert!(!menu.panel.rows.iter().any(|r| r.label == "Disc"));
 
     let mut snapshot = settings();
-    snapshot.disc = Some((1, 3));
+    snapshot.disc = Some(DiscStatus {
+        current: Some(1),
+        count: 3,
+    });
     menu.update(Arc::new(snapshot));
     layout(&mut menu);
     assert_eq!(enter(&mut menu, &[End, ArrowUp, ArrowRight, KeyX]), None);
@@ -236,7 +242,10 @@ fn disc_switch_requires_an_explicit_pick_and_reflects_the_core_not_the_request()
     );
     assert_eq!(menu.panel.selected().unwrap().value, "2 of 3");
     let mut snapshot = settings();
-    snapshot.disc = Some((2, 3));
+    snapshot.disc = Some(DiscStatus {
+        current: Some(2),
+        count: 3,
+    });
     menu.update(Arc::new(snapshot));
     layout(&mut menu);
     assert_eq!(menu.panel.selected().unwrap().value, "3 of 3");
@@ -248,10 +257,53 @@ fn disc_switch_requires_an_explicit_pick_and_reflects_the_core_not_the_request()
 }
 
 #[test]
+fn disc_picker_can_retry_without_a_current_disc() {
+    for count in [1, u32::MAX] {
+        let mut menu = options();
+        let mut snapshot = settings();
+        snapshot.disc = Some(DiscStatus {
+            current: None,
+            count,
+        });
+        menu.update(Arc::new(snapshot));
+        layout(&mut menu);
+        enter(&mut menu, &[End, ArrowUp]);
+        assert_eq!(
+            menu.panel.selected().unwrap().value,
+            format!("None of {count}")
+        );
+        assert_eq!(menu.key(Enter, false), None);
+        assert_eq!(menu.key(Enter, false), None);
+        layout(&mut menu);
+        assert_eq!(menu.panel.cursor.selected(), Some(0));
+        assert!(menu.panel.cursor.visible().len() < 12);
+        assert_eq!(menu.key(Enter, true), None);
+        assert_eq!(enter(&mut menu, &[Backspace]), None);
+        for _ in 0..2 {
+            assert_eq!(
+                enter(&mut menu, &[Enter, Enter]),
+                Some(Action::ChangeDisc(0))
+            );
+            // A refused close refreshes the menu with the tray still open.
+            let mut snapshot = settings();
+            snapshot.disc = Some(DiscStatus {
+                current: None,
+                count,
+            });
+            menu.update(Arc::new(snapshot));
+            layout(&mut menu);
+        }
+    }
+}
+
+#[test]
 fn disc_picker_pages_large_counts_without_allocating_a_row_per_disc() {
     let mut menu = options();
     let mut snapshot = settings();
-    snapshot.disc = Some((0, u32::MAX));
+    snapshot.disc = Some(DiscStatus {
+        current: Some(0),
+        count: u32::MAX,
+    });
     menu.update(Arc::new(snapshot));
     layout(&mut menu);
     enter(&mut menu, &[End, ArrowUp, Enter, End]);

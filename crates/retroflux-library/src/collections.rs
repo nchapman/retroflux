@@ -129,18 +129,30 @@ fn resolve<'a>(
             && !supported(relative, &["so", "dll", "dylib"])
             && let Some(path) = regular_file(root, relative)?
         {
-            let emulator = system(relative).and_then(|s| names::system(&s).1.map(str::to_owned));
+            let mut game = game(path, None);
+            if let Some(folder) = system(relative) {
+                game.emulator = names::system(&folder.to_string_lossy())
+                    .1
+                    .map(str::to_owned);
+                // A hidden folder stays accessible by explicit path, without its hide marker.
+                game.system_alias = maps
+                    .entry(root.to_owned())
+                    .or_insert_with(|| Aliases::read(root).unwrap_or_default())
+                    .get(folder)
+                    .filter(|label| !label.starts_with('.'))
+                    .map(str::to_owned);
+            }
             let aliases = match collection {
                 Some(shared) => shared,
                 None => {
-                    let dir = path.parent().unwrap();
+                    let dir = game.path.parent().unwrap();
                     maps.entry(dir.to_owned())
                         .or_insert_with(|| Aliases::read(dir).unwrap_or_default())
                 }
             };
-            let alias = aliases.get(&path);
+            let alias = aliases.get(&game.path);
             if !alias.is_some_and(|s| s.starts_with('.')) {
-                games.push(Candidate::new(game(path, emulator), alias));
+                games.push(Candidate::new(game, alias));
             }
         }
     }
@@ -179,21 +191,28 @@ fn regular_file(root: &Path, relative: &Path) -> io::Result<Option<PathBuf>> {
     Ok(None)
 }
 
-fn system(relative: &Path) -> Option<std::borrow::Cow<'_, str>> {
+fn system(relative: &Path) -> Option<&Path> {
     let mut parts = relative.components();
     let Component::Normal(first) = parts.next()? else {
         return None;
     };
     parts.next()?;
-    Some(first.to_string_lossy())
+    Some(Path::new(first))
 }
 
-/// The top-level system name without its emulator hint, or empty for loose files.
+/// The visible system name, or empty for loose files. Uses only listing data.
 pub fn system_label(root: &Path, game: &Game) -> String {
     game.path
         .strip_prefix(root)
         .ok()
         .and_then(system)
-        .map(|s| names::unprefixed(names::system(&s).0).to_owned())
+        .map(|folder| {
+            let name = folder.to_string_lossy();
+            let label = game
+                .system_alias
+                .as_deref()
+                .unwrap_or_else(|| names::system(&name).0);
+            names::unprefixed(label).to_owned()
+        })
         .unwrap_or_default()
 }

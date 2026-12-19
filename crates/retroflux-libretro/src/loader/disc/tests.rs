@@ -131,36 +131,101 @@ fn both_interfaces_copy_hooks_and_switch_existing_images_only() {
             )
         });
         assert_eq!(version, 1);
-        assert_eq!(status(&mut env).unwrap(), (0, 3));
+        assert_eq!(
+            status(&mut env).unwrap(),
+            Some(DiscStatus {
+                current: Some(0),
+                count: 3
+            })
+        );
         change(&mut env, 0).unwrap();
         assert!(change(&mut env, 3).is_err());
         assert!(actions().is_empty());
         change(&mut env, 2).unwrap();
         assert_eq!(actions(), [Tray(true), Insert(2), Tray(false)]);
-        assert_eq!(status(&mut env).unwrap(), (2, 3));
+        assert_eq!(
+            status(&mut env).unwrap(),
+            Some(DiscStatus {
+                current: Some(2),
+                count: 3
+            })
+        );
         DRIVE.with_borrow_mut(|d| {
             d.open = true;
             d.current = u32::MAX;
         });
-        assert!(status(&mut env).is_err());
+        assert_eq!(
+            status(&mut env).unwrap(),
+            Some(DiscStatus {
+                current: None,
+                count: 3
+            })
+        );
         change(&mut env, 1).unwrap();
         assert_eq!(actions(), [Insert(1), Tray(false)]);
         // SAFETY: Null deregisters the interface.
         assert!(unsafe { env.command(None, false, cmd, ptr::null_mut()) });
-        assert!(status(&mut env).is_err());
+        assert_eq!(status(&mut env).unwrap(), None);
         assert!(change(&mut env, 2).is_err());
         assert!(actions().is_empty());
     }
 }
 
 #[test]
+fn disc_status_keeps_images_available_without_a_mounted_disc() {
+    let mut env = register(EXT);
+    for index in [3, u32::MAX] {
+        DRIVE.with_borrow_mut(|d| d.current = index);
+        assert_eq!(
+            status(&mut env).unwrap(),
+            Some(DiscStatus {
+                current: None,
+                count: 3
+            })
+        );
+        assert!(actions().is_empty());
+        change(&mut env, 0).unwrap();
+        assert_eq!(
+            actions(),
+            [Action::Tray(true), Action::Insert(0), Action::Tray(false)]
+        );
+    }
+}
+
+#[test]
+fn disc_status_treats_deregistration_during_query_as_unavailable() {
+    let mut env = register(EXT);
+    DRIVE.with_borrow_mut(|d| d.on_count = Some(LEGACY));
+    assert_eq!(status(&mut env).unwrap(), None);
+    assert!(actions().is_empty());
+}
+
+#[test]
+fn disc_status_propagates_shutdown_and_callback_failures() {
+    let mut env = register(EXT);
+    DRIVE.with_borrow_mut(|d| d.on_count = Some(RETRO_ENVIRONMENT_SHUTDOWN));
+    assert!(matches!(status(&mut env), Err(CoreError::Shutdown)));
+    let mut outer = register(LEGACY);
+    let mut inner = register(EXT);
+    let result = invoke(&mut outer, None, false, || status(&mut inner)).unwrap();
+    assert!(matches!(result, Err(CoreError::Callback(_))));
+    assert!(actions().is_empty());
+}
+
+#[test]
 fn empty_and_single_image_drives_need_no_tray_operations() {
     let mut env = register(LEGACY);
     DRIVE.with_borrow_mut(|d| d.images = 0);
-    assert!(status(&mut env).is_err());
+    assert_eq!(status(&mut env).unwrap(), None);
     assert!(change(&mut env, 0).is_err());
     DRIVE.with_borrow_mut(|d| d.images = 1);
-    assert_eq!(status(&mut env).unwrap(), (0, 1));
+    assert_eq!(
+        status(&mut env).unwrap(),
+        Some(DiscStatus {
+            current: Some(0),
+            count: 1
+        })
+    );
     change(&mut env, 0).unwrap();
     assert!(change(&mut env, 1).is_err());
     assert!(actions().is_empty());
@@ -180,7 +245,7 @@ fn incomplete_registration_disables_previous_hooks() {
     };
     // SAFETY: The command receives the corresponding live table.
     assert!(unsafe { env.command(None, false, LEGACY, (&raw mut incomplete).cast()) });
-    assert!(status(&mut env).is_err());
+    assert_eq!(status(&mut env).unwrap(), None);
     assert!(change(&mut env, 1).is_err());
     assert!(actions().is_empty());
 }
@@ -195,14 +260,33 @@ fn tray_refusals_allow_recovery_without_reopening_the_drive() {
     DRIVE.with_borrow_mut(|d| d.refuse = Some(Insert(1)));
     assert!(change(&mut env, 1).is_err());
     assert_eq!(actions(), [Tray(true), Insert(1), Insert(0), Tray(false)]);
-    assert_eq!(status(&mut env).unwrap(), (0, 3));
+    assert_eq!(
+        status(&mut env).unwrap(),
+        Some(DiscStatus {
+            current: Some(0),
+            count: 3
+        })
+    );
     DRIVE.with_borrow_mut(|d| d.refuse = Some(Tray(false)));
     assert!(change(&mut env, 1).is_err());
     assert_eq!(actions(), [Tray(true), Insert(1), Tray(false)]);
+    assert_eq!(
+        status(&mut env).unwrap(),
+        Some(DiscStatus {
+            current: None,
+            count: 3
+        })
+    );
     DRIVE.with_borrow_mut(|d| d.refuse = None);
     change(&mut env, 1).unwrap();
     assert_eq!(actions(), [Tray(false)]);
-    assert_eq!(status(&mut env).unwrap(), (1, 3));
+    assert_eq!(
+        status(&mut env).unwrap(),
+        Some(DiscStatus {
+            current: Some(1),
+            count: 3
+        })
+    );
 }
 
 #[test]

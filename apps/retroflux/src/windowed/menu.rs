@@ -14,6 +14,7 @@ use crate::launcher::{
 };
 pub(super) use pad::{Input, MenuPad, channel};
 use pages::{Page, Row, Target};
+use retroflux_libretro::DiscStatus;
 use retroflux_ui::{
     Color, Element, ListState, Navigation, Ui, Viewport, column, image, paragraph, row, spacer,
     text,
@@ -170,11 +171,11 @@ impl Menu {
         }
     }
 
-    fn disc_picker(&self) -> Option<(u32, u32)> {
+    fn disc_picker(&self) -> Option<DiscStatus> {
         if self.panel.page != Page::Discs {
             return None;
         }
-        self.settings.as_ref()?.disc.filter(|&(_, count)| count > 1)
+        self.settings.as_ref()?.disc_picker()
     }
 
     fn back(&mut self) -> Option<Action> {
@@ -234,7 +235,7 @@ impl Menu {
             Target::Open(page) if accept => {
                 let rows = pages::rows(page, self.settings.as_deref(), self.player);
                 let selected = if *page == Page::Discs {
-                    self.settings.as_ref()?.disc?.0 as usize
+                    self.settings.as_ref()?.disc_picker()?.current.unwrap_or(0) as usize
                 } else {
                     0
                 };
@@ -373,10 +374,14 @@ impl Menu {
                     + PAD * 2.0
             });
         let rows = &panel.rows;
-        let count = discs.map_or(rows.len(), |(_, count)| count as usize);
+        let count = discs.map_or(rows.len(), |d| d.count as usize);
         let actions = menu_list(&mut panel.cursor, count, row_height, move |i, selected| {
-            if let Some((current, _)) = discs {
-                let value = if i == current as usize { "Current" } else { "" };
+            if let Some(DiscStatus { current, .. }) = discs {
+                let value = if Some(i as u32) == current {
+                    "Current"
+                } else {
+                    ""
+                };
                 return option_row(format!("Disc {}", i + 1), value, selected);
             }
             let entry = &rows[i];

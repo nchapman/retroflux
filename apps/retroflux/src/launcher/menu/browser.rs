@@ -4,9 +4,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 use retroflux_library::{
-    Folder, Game,
+    Folder, Game, ListingOptions,
     collections::{self, Collection},
-    read_root,
 };
 use retroflux_ui::{ListState, column, image, row, spacer, text};
 
@@ -81,10 +80,16 @@ impl Location {
         }
     }
 
-    fn read(self, root: &Path, base: &Path, paths: Vec<PathBuf>) -> ReadResult {
+    fn read(
+        self,
+        root: &Path,
+        base: &Path,
+        paths: Vec<PathBuf>,
+        options: ListingOptions,
+    ) -> ReadResult {
         let entries = match self {
             Self::Root => {
-                let files = read_root(root, EXTENSIONS)?;
+                let files = options.read_root(root, EXTENSIONS)?;
                 let history = History::load(root, base).ok();
                 let favorites = Favorites::load(root, base).ok();
                 let mut entries = Vec::new();
@@ -100,8 +105,8 @@ impl Location {
                 entries.extend(files.into_iter().map(Entry::from));
                 return Ok((entries, Some(Local { history, favorites })));
             }
-            Self::Folder(folder) => folder
-                .read(EXTENSIONS)?
+            Self::Folder(folder) => options
+                .read_folder(&folder, EXTENSIONS)?
                 .into_iter()
                 .map(Entry::from)
                 .collect(),
@@ -195,6 +200,8 @@ pub(super) struct Browser {
     base: PathBuf,
     root: PathBuf,
     history: Option<History>,
+    pending_zoom: Option<u16>,
+    pub(super) options: ListingOptions,
     restoring: bool,
     favorites: Option<Favorites>,
     saving: Option<PendingSave>,
@@ -212,12 +219,24 @@ impl Browser {
             pending: None,
             base: PathBuf::from("."),
             history: None,
+            pending_zoom: None,
+            options: ListingOptions::default(),
             restoring: false,
             favorites: None,
             saving: None,
             notice: None,
             artwork: Artwork::default(),
         }
+    }
+
+    pub fn starting(&self) -> bool {
+        self.history.is_none()
+            && matches!(self.page.location, Location::Root)
+            && matches!(self.page.listing, Listing::Queued | Listing::Reading)
+    }
+
+    pub fn polling_history(&self) -> bool {
+        self.history.as_ref().is_some_and(History::needs_poll)
     }
 
     pub fn loading(&self) -> bool {
@@ -227,6 +246,14 @@ impl Browser {
     }
 
     pub fn update(&mut self) -> bool {
+        if let Some(file) = self.history.as_ref().and_then(History::take_failure) {
+            self.notice = Some(match file {
+                history::File::Navigation => "Could not save library position",
+                history::File::Recent => "Could not save recent games",
+                history::File::Zoom => "Could not save UI size",
+            });
+            return true;
+        }
         if self.artwork.update() {
             return true;
         }
@@ -256,10 +283,16 @@ impl Browser {
                         if let Some(local) = local {
                             self.history = local.history;
                             self.favorites = local.favorites;
-                            self.notice = self
-                                .favorites
-                                .is_none()
-                                .then_some("Could not load favorites");
+                            self.notice = match (&mut self.history, &self.favorites) {
+                                (None, None) => Some("History and favorites unavailable"),
+                                (None, _) => Some("History and UI size won't save"),
+                                (Some(history), favorites) => {
+                                    if let Some(percent) = self.pending_zoom.take() {
+                                        history.set_zoom(percent);
+                                    }
+                                    favorites.is_none().then_some("Could not load favorites")
+                                }
+                            };
                         }
                         self.loaded(entries);
                     }
@@ -287,8 +320,9 @@ impl Browser {
             } else {
                 Vec::new()
             };
+            let options = self.options;
             let worker = thread::Builder::new().spawn(move || {
-                let _ = tx.send(request.read(&root, &base, paths));
+                let _ = tx.send(request.read(&root, &base, paths, options));
             });
             if let Err(error) = worker {
                 self.failed(error.kind());
@@ -409,10 +443,12 @@ impl Browser {
     }
 
     pub fn back(&mut self) {
+        if self.details.take().is_some() {
+            // A save warning may have arrived while the header was hidden.
+            return;
+        }
         self.notice = None;
-        if self.details.take().is_none()
-            && let Some(page) = self.parents.pop()
-        {
+        if let Some(page) = self.parents.pop() {
             self.restoring = false;
             if let Some(history) = &mut self.history {
                 history.cancel();
@@ -461,6 +497,11 @@ impl Browser {
     pub fn set_zoom(&mut self, percent: u16) {
         if let Some(history) = &mut self.history {
             history.set_zoom(percent);
+        } else {
+            self.pending_zoom = Some(percent);
+            if !self.starting() {
+                self.notice = Some("History and UI size won't save");
+            }
         }
     }
 

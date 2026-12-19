@@ -69,7 +69,23 @@ impl DiscControl {
     }
 }
 
-pub(super) fn status(env: &mut Environment) -> Result<(u32, u32), CoreError> {
+/// Available images in a loaded core's drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiscStatus {
+    /// Zero-based mounted image, absent when the tray is open or empty.
+    pub current: Option<u32>,
+    pub count: u32,
+}
+
+pub(super) fn status(env: &mut Environment) -> Result<Option<DiscStatus>, CoreError> {
+    match read_status(env) {
+        Ok(status) => Ok(Some(status)),
+        Err(CoreError::Disc(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn read_status(env: &mut Environment) -> Result<DiscStatus, CoreError> {
     let disc = DiscControl::registered(env)?;
     // SAFETY: Active loaded session; call routes each registered hook and
     // checks that the registration survives before the next call.
@@ -78,11 +94,15 @@ pub(super) fn status(env: &mut Environment) -> Result<(u32, u32), CoreError> {
         if count == 0 {
             return Err(CoreError::Disc("no images available"));
         }
-        let index = disc.call(env, || (disc.index)())?;
-        if index >= count {
-            return Err(CoreError::Disc("no image selected"));
-        }
-        Ok((index, count))
+        // An open tray can still report the last selected image, including
+        // after a refused close. Keep the picker available for a retry.
+        let current = if disc.call(env, || (disc.ejected)())? {
+            None
+        } else {
+            let index = disc.call(env, || (disc.index)())?;
+            (index < count).then_some(index)
+        };
+        Ok(DiscStatus { current, count })
     }
 }
 

@@ -82,6 +82,51 @@ fn restore_controls_next_frame_and_shutdown_and_can_branch_to_another_slot() {
 }
 
 #[test]
+fn playlist_slots_are_isolated_and_legacy_states_require_an_explicit_copy() {
+    let game = Game::new();
+    for path in ["legacy.diag", "A.m3u", "B.m3u"] {
+        fs::write(game.dir.0.join(path), b"One.chd\nTwo.chd\n").unwrap();
+    }
+    let save = |file| {
+        game.run(
+            "observe-memory",
+            &[file, "--frames", "1", "--save-state", "3"],
+            0,
+        )
+    };
+    let load = |file, code| {
+        game.run(
+            "observe-memory",
+            &[file, "--frames", "1", "--load-state", "3"],
+            code,
+        )
+    };
+    save("legacy.diag");
+    assert!(!load("A.m3u", 1).0.contains("restore size="));
+    save("A.m3u");
+    assert!(load("./A.m3u", 0).0.contains("restore size="));
+    let (events, output) = load("B.m3u", 1);
+    assert!(!events.contains("restore size="));
+
+    // A user can still recover a trusted old slot without rewriting its header.
+    let dir = game.dir.0.join("slots");
+    let legacy = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "state3"))
+        .unwrap();
+    let folder = output
+        .lines()
+        .find_map(|s| s.strip_prefix("Playlist saves: "))
+        .unwrap();
+    let destination = game.dir.0.join(folder).join(legacy.file_name().unwrap());
+    assert!(!destination.exists());
+    fs::copy(&legacy, destination).unwrap();
+    assert!(load("B.m3u", 0).0.contains("restore size="));
+    assert!(load("legacy.diag", 0).0.contains("restore size="));
+}
+
+#[test]
 fn a_state_saved_after_size_decreases_restores_on_a_fresh_core() {
     let game = Game::new();
     game.run("state-shrink", SAVE, 0);

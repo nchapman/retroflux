@@ -26,7 +26,7 @@ pub use content::read_zip_member;
 mod loader;
 
 pub use loader::{
-    CompatibilityReport, ControllerType, CoreOption, CoreOptionCategory, Directories,
+    CompatibilityReport, ControllerType, CoreOption, CoreOptionCategory, Directories, DiscStatus,
     FastForwardOverride, HardwareApi, InputDescriptor, LibretroCore, LibretroSession, MemoryRegion,
 };
 

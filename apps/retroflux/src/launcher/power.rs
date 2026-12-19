@@ -15,19 +15,15 @@ pub(super) struct Battery {
 
 impl Battery {
     pub fn badge<'a, M>(self) -> Element<'a, M> {
-        let fill = if self.charging {
-            text("+", 17.0).center_text().width(22.0).color(PAPER)
+        let color = if self.percent <= 10 {
+            Color::rgb(241, 117, 104)
         } else {
-            let color = if self.percent <= 10 {
-                Color::rgb(241, 117, 104)
-            } else {
-                PAPER
-            };
-            row([])
-                .width(22.0 * f32::from(self.percent) / 100.0)
-                .height(10.0)
-                .background(color)
+            PAPER
         };
+        let fill = row([])
+            .width(22.0 * f32::from(self.percent) / 100.0)
+            .height(10.0)
+            .background(color);
         let level = row([fill])
             .width(26.0)
             .height(14.0)
@@ -35,9 +31,11 @@ impl Battery {
             .background(INK);
         let body = row([level]).padding(2.0).background(PAPER).radius(3.0);
         let tip = row([]).width(2.0).height(8.0).background(PAPER);
-        row([body, tip])
+        let charging = self.charging.then(|| text("+", 23.0).color(PAPER));
+        row(charging.into_iter().chain([row([body, tip])]))
+            .gap(4.0)
             .padding_x(10.0)
-            .height(48.0)
+            .height(34.0)
             .background(INK)
             .pill()
     }
@@ -102,6 +100,27 @@ impl Monitor {
             self.due
         }
     }
+}
+
+#[test]
+fn battery_reserves_separate_space_for_charging_next_to_the_gauge() {
+    use retroflux_ui::{Ui, Viewport, spacer};
+
+    let mut ui = Ui::with_font("Inter Tight", super::FONT.to_vec());
+    let viewport = Viewport::new(320, 240, 480.0, 1.0).unwrap();
+    let mut width = |charging| {
+        let battery = Battery {
+            percent: 50,
+            charging,
+        };
+        let frame = ui.layout(viewport, row([spacer(), battery.badge().on_click(())]));
+        (0..320)
+            .filter(|&x| frame.hit_test(x as f32, 120.0).is_some())
+            .count()
+    };
+    let gauge = width(false);
+    let charging = width(true);
+    assert!(gauge >= 20 && charging >= gauge + 7 && charging <= 40);
 }
 
 #[test]

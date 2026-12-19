@@ -18,10 +18,17 @@ const MAX_BYTES: u64 = 16 * 1024;
 const MAX_RECENT: usize = 24;
 
 #[derive(Ord, PartialOrd, Eq, PartialEq)]
-enum File {
+pub(super) enum File {
     Navigation,
     Recent,
     Zoom,
+}
+
+#[derive(Default)]
+struct Writes {
+    latest: BTreeMap<File, String>,
+    active: bool,
+    failure: Option<File>,
 }
 
 pub(super) struct History {
@@ -30,7 +37,7 @@ pub(super) struct History {
     cursor: Option<Hash>,
     pub recent: Vec<PathBuf>,
     pub zoom: Option<u16>,
-    latest: Arc<Mutex<BTreeMap<File, String>>>,
+    writes: Arc<Mutex<Writes>>,
     wake: Option<mpsc::SyncSender<()>>,
     finished: mpsc::Receiver<()>,
 }
@@ -76,8 +83,8 @@ impl History {
                 }
             }
         }
-        let latest = Arc::new(Mutex::new(BTreeMap::<File, String>::new()));
-        let pending = latest.clone();
+        let writes = Arc::new(Mutex::new(Writes::default()));
+        let pending = writes.clone();
         let (wake, rx) = mpsc::sync_channel(1);
         let (done, finished) = mpsc::channel();
         thread::Builder::new()
@@ -85,7 +92,11 @@ impl History {
             .spawn(move || {
                 while rx.recv().is_ok() {
                     // Release the lock before touching the filesystem.
-                    let batch = std::mem::take(&mut *pending.lock().unwrap());
+                    let batch = {
+                        let mut writes = pending.lock().unwrap();
+                        writes.active = true;
+                        std::mem::take(&mut writes.latest)
+                    };
                     for (file, text) in batch {
                         let path = match file {
                             File::Navigation => &navigation,
@@ -94,8 +105,10 @@ impl History {
                         };
                         if let Err(error) = write(&dir, path, &text) {
                             eprintln!("Could not save launcher history: {}", error.kind());
+                            pending.lock().unwrap().failure = Some(file);
                         }
                     }
+                    pending.lock().unwrap().active = false;
                 }
                 let _ = done.send(());
             })?;
@@ -105,7 +118,7 @@ impl History {
             cursor,
             recent,
             zoom,
-            latest,
+            writes,
             wake: Some(wake),
             finished,
         })
@@ -180,8 +193,17 @@ impl History {
         self.enqueue(File::Recent, text);
     }
 
+    pub fn needs_poll(&self) -> bool {
+        let writes = self.writes.lock().unwrap();
+        writes.active || !writes.latest.is_empty() || writes.failure.is_some()
+    }
+
+    pub fn take_failure(&self) -> Option<File> {
+        self.writes.lock().unwrap().failure.take()
+    }
+
     fn enqueue(&self, file: File, state: String) {
-        self.latest.lock().unwrap().insert(file, state);
+        self.writes.lock().unwrap().latest.insert(file, state);
         let _ = self.wake.as_ref().unwrap().try_send(());
     }
 }
@@ -206,7 +228,7 @@ fn shutdown_does_not_wait_forever_for_history_storage() {
             cursor: None,
             recent: Vec::new(),
             zoom: None,
-            latest: Arc::default(),
+            writes: Arc::default(),
             wake: Some(wake),
             finished: wait,
         });

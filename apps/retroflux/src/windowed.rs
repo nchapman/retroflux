@@ -356,7 +356,12 @@ impl Playback {
             Some(prepared) => prepared.receive().map(|output| Sound::new(output, mode)),
             None => Sound::open(args, mode)?,
         };
-        let directory = args.get_one::<std::path::PathBuf>("save-dir").unwrap();
+        let directory = self
+            .saves
+            .as_ref()
+            .map(|saves| &saves.directory)
+            .unwrap_or_else(|| args.get_one::<std::path::PathBuf>("save-dir").unwrap())
+            .clone();
         let mut transport = Transport::default();
         if let Some(settings) = &mut self.settings {
             if sound.is_none() {
@@ -453,7 +458,7 @@ impl Playback {
                         action.clone(),
                         self,
                         session,
-                        directory,
+                        &directory,
                         sound.is_some(),
                         self.av.paused,
                     );
@@ -503,7 +508,13 @@ impl Playback {
                 && let Some(core) = session.core()
             {
                 settings.front.sound = sound.as_ref().map(|_| !transport.muted);
-                snapshot = Some(settings.snapshot(core));
+                match settings.snapshot(core) {
+                    Ok(updated) => snapshot = Some(updated),
+                    Err(error) => {
+                        self.end_command(event, error);
+                        break;
+                    }
+                }
             }
             if (refresh
                 || previous != transport.indicator
@@ -605,7 +616,7 @@ impl Playback {
         Ok(())
     }
 
-    fn end_command(&mut self, action: Command, error: Box<dyn std::error::Error>) {
+    fn end_command(&mut self, action: impl std::fmt::Debug, error: Box<dyn std::error::Error>) {
         if matches!(
             error.downcast_ref::<retroflux_libretro::CoreError>(),
             Some(retroflux_libretro::CoreError::Shutdown)

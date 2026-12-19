@@ -1,5 +1,5 @@
+use super::Library;
 use std::collections::HashSet;
-use std::path::PathBuf;
 
 mod browser;
 use browser::Browser;
@@ -72,15 +72,19 @@ pub struct Menu {
     games: ListState,
     system: Option<usize>,
     favorites: HashSet<(usize, usize)>,
-    sizes: Option<ListState>,
+    sizes: Option<(ListState, u16)>,
     zoom: Option<u16>,
     power: super::power::Monitor,
 }
 
 impl Menu {
-    pub fn new(root: Option<PathBuf>, play: bool) -> Self {
+    pub(super) fn new(library: Option<Library>, play: bool) -> Self {
         Self {
-            browser: root.map(Browser::new),
+            browser: library.map(|library| {
+                let mut browser = Browser::new(library.root);
+                browser.options = library.options;
+                browser
+            }),
             play,
             ..Self::default()
         }
@@ -94,7 +98,9 @@ impl Menu {
     }
 
     pub fn loading(&self) -> bool {
-        self.browser.as_ref().is_some_and(Browser::loading)
+        self.browser
+            .as_ref()
+            .is_some_and(|browser| browser.loading() || browser.polling_history())
     }
 
     pub fn update(&mut self) -> bool {
@@ -109,8 +115,20 @@ impl Menu {
         self.power.deadline()
     }
 
+    fn starting(&self) -> bool {
+        self.sizes.is_none() && self.browser.as_ref().is_some_and(Browser::starting)
+    }
+
+    pub fn layout_percent(&self) -> u16 {
+        if self.starting() { 100 } else { self.percent() }
+    }
+
     pub fn percent(&self) -> u16 {
-        self.zoom
+        // Keep an already open picker stable if discovery returns a saved size.
+        self.sizes
+            .as_ref()
+            .map(|(_, percent)| *percent)
+            .or(self.zoom)
             .or_else(|| self.browser.as_ref().and_then(Browser::zoom))
             .unwrap_or(100)
     }
@@ -126,7 +144,7 @@ impl Menu {
             return false;
         }
         let state = match (&mut self.sizes, &mut self.browser, self.system) {
-            (Some(sizes), _, _) => sizes,
+            (Some((sizes, _)), _, _) => sizes,
             (_, Some(browser), _) => return browser.navigate(movement, repeat),
             (_, _, Some(_)) => &mut self.games,
             _ => &mut self.systems,
@@ -166,7 +184,8 @@ impl Menu {
                 }
             }
             Message::Sizes => {
-                self.sizes = Some(ListState::new(usize::from((self.percent() - 75) / 5)));
+                let percent = self.percent();
+                self.sizes = Some((ListState::new(usize::from((percent - 75) / 5)), percent));
             }
             Message::Zoom(percent) => {
                 let percent = percent.clamp(75, 125) / 5 * 5;
@@ -194,6 +213,16 @@ impl Menu {
     }
 
     pub fn view(&mut self, width: f32) -> View<'_> {
+        if self.starting() {
+            return column([
+                spacer(),
+                text("Loading library…", 26.0).center_text(),
+                spacer(),
+            ])
+            .color(PAPER)
+            .bold()
+            .background(Color::BLACK);
+        }
         let favorite = if self.sizes.is_none() {
             self.browser.as_ref().and_then(Browser::favorite_selected)
         } else {
@@ -226,7 +255,7 @@ impl Menu {
             || self.browser.as_ref().is_some_and(Browser::can_go_back);
         let mut body = Vec::new();
         let action;
-        if let Some(sizes) = &mut self.sizes {
+        if let Some((sizes, _)) = &mut self.sizes {
             body.push(title("UI Size"));
             body.push(menu_list(sizes, 11, 42.0, move |i, selected| {
                 let value = 75 + i as u16 * 5;

@@ -145,7 +145,9 @@ core and loads them before the first step. It saves on clean exit only if at
 least one step ran. [Recording sessions](recordings.md), `--frames 0` and
 `--no-save-ram` skip both loading and saving battery data.
 
-Save files follow the core name and game bytes, even if you rename the game.
+Save files normally follow the core name and game bytes, even if you rename
+the game. [M3U playlists](library.md#recover-multi-disc-progress) also use
+a per-path directory so identical lists of relative names don't share saves.
 [Save RAM](architecture.md#save-ram) is not a save state;
 force-quitting loses changes since the last successful save. In a window,
 use [`--autosave-interval 60`](autosaves.md) to checkpoint RAM and RTC

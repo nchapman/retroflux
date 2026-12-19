@@ -1,5 +1,4 @@
 use std::error::Error;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,6 +12,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+use super::Library;
 use super::graphics::Graphics;
 use super::menu::{Menu, Message, Movement};
 use super::player::Player;
@@ -23,13 +23,13 @@ use crate::windowed::{Game, Notice, SharedPads};
 const TITLE: &str = "Retroflux · Library";
 
 pub fn run(
-    root: Option<PathBuf>,
+    library: Option<Library>,
     player: Option<Player>,
     fullscreen: bool,
 ) -> Result<(), Box<dyn Error>> {
     let events = EventLoop::<Notice>::with_user_event().build()?;
     let mut app = App {
-        root,
+        library,
         player,
         fullscreen,
         proxy: events.create_proxy(),
@@ -45,7 +45,7 @@ pub fn run(
 
 struct App {
     proxy: EventLoopProxy<Notice>,
-    root: Option<PathBuf>,
+    library: Option<Library>,
     player: Option<Player>,
     fullscreen: bool,
     launcher: Option<Launcher>,
@@ -75,7 +75,7 @@ impl Launcher {
     fn new(
         events: &ActiveEventLoop,
         proxy: EventLoopProxy<Notice>,
-        root: Option<PathBuf>,
+        library: Option<Library>,
         player: Option<Player>,
         fullscreen: bool,
     ) -> Result<Self, Box<dyn Error>> {
@@ -94,7 +94,7 @@ impl Launcher {
             presenter,
             graphics: Graphics::default(),
             ui,
-            menu: Menu::new(root, player.is_some()),
+            menu: Menu::new(library, player.is_some()),
             player,
             game: None,
             awaiting_frame: false,
@@ -120,7 +120,7 @@ impl Launcher {
             Warmup::prepare(&mut self.warmup);
         }
         let size = self.window.inner_size();
-        let zoom = f32::from(self.menu.percent()) / 100.0;
+        let zoom = f32::from(self.menu.layout_percent()) / 100.0;
         self.frame = Viewport::new(size.width, size.height, 480.0, zoom).map(|viewport| {
             self.ui
                 .layout(viewport, self.menu.view(viewport.logical_size().0))
@@ -332,7 +332,7 @@ impl ApplicationHandler<Notice> for App {
             match Launcher::new(
                 events,
                 self.proxy.clone(),
-                self.root.take(),
+                self.library.take(),
                 self.player.take(),
                 self.fullscreen,
             ) {

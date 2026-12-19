@@ -17,6 +17,8 @@ On restart the launcher reopens the last folder and highlights the last
 selection, without starting a game. It matches opaque IDs from a local
 `.retroflux/library-*.txt` file against discovered entries. A missing folder
 stops restoration at its parent. Delete the file to forget this position.
+If local storage is unavailable or a write fails, the launcher warns in the
+header. You can still browse and adjust UI size for the current session.
 
 ## Recently Played
 
@@ -109,11 +111,13 @@ intact. Flycast's default shared memory card for player one lives under
 `.retroflux/system/dc/`, not beside the game.
 
 For multi-disc games, launch an existing `.m3u` supported by your core.
-If the core reports multiple images and an active disc, use **Options →
-Disc** in the game menu. Highlight the new disc and confirm with **A**.
+If the core reports multiple images, use **Options → Disc** in the game
+menu. Highlight the new disc and confirm with **A**.
 **B** cancels. The menu numbers discs from 1 in the order reported by
 the core. A change affects this session, not the playlist or preferences.
 If the core refuses a change, check the current disc before retrying.
+When the tray is open or empty, the picker stays available as long as the
+core offers at least one image. Highlighting an image doesn't insert it.
 
 Press **F1** or **L3 + R3** in the player for the [game menu](cli.md#windowed-shortcuts),
 or **Esc** to quit directly. The game, menu and library share one window.
@@ -134,7 +138,41 @@ snapshots are skipped and preserved until you launch fresh. If the core itself
 rejects a restore, the launch stops rather than continuing with partially
 restored memory. Use Fresh to recover. Standalone `run` never auto-resumes.
 
-Try it on Linux with the repository's Pulse test core and a one-byte file:
+### Recover multi-disc progress
+
+**Previously launched a disc directly?** Launch that same image to use its
+existing saves and resume point. A playlist is a different launch target.
+To see individual images alongside their playlists without editing the library:
+
+```sh
+mise run ui -- "/path/to/Roms" --emulators "/path/to/Emulators" --show-discs
+```
+
+Star the disc with **Y** to keep it accessible from Favorites when you go
+back to the default grouped view. Explicit lists still launch the exact file.
+
+**Previously launched a playlist?** Two games can have identical playlist
+text. Retroflux now keeps frontend saves for each M3U path in a separate
+`playlist-*` directory under the save directory. Moving or renaming a
+playlist changes that directory; editing its contents changes the filenames.
+The old files are left alone. Retroflux never guesses which game owns them.
+
+To recover a **trusted** set for the same game, core and unchanged playlist:
+
+1. Back up your local saves. Launch the playlist and note the **Playlist
+   saves** directory printed in the terminal. Quit Retroflux.
+2. Look for the corresponding filenames in the old save directory. Older
+   versions stored them directly in `.retroflux/saves`. If the playlist
+   moved, look in its previous `playlist-*` directory instead.
+3. Only if you know the files belong to this game, copy the matching
+   `.srm`, `.rtc` and `.stateN` files you want to recover into the new
+   directory, keeping their names. Back up any progress there first. Don't
+   copy lock files or rename a direct-disc save to match a playlist. A newer
+   battery save still takes precedence over automatic resume.
+
+### Try the Pulse test core
+
+On Linux, use the repository's diagnostic core and a one-byte file:
 
 ```sh
 mise exec -- cargo build --locked --release -p retroflux-pulse-libretro
@@ -182,7 +220,8 @@ Roms/
   hint. A label beginning with a dot hides that child. Use UTF-8 up to 1 MiB
   and labels up to 1,024 bytes. Unreadable folder maps are ignored. Favorites
   and recent games use the game's own directory map. Collections use their
-  [separate map](#collections).
+  [separate map](#collections). All three show the visible root alias as
+  the system label; hiding a folder doesn't hide explicit paths in lists.
 - Start a folder, game or collection name with digits, `)` and a space to
   control the order: `02) Zoo` sorts before `10) Arcade` but displays as
   **Zoo**. An alias replaces the entire name, including any ordering prefix.

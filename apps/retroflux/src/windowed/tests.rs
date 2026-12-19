@@ -140,6 +140,7 @@ fn capture(dir: &Path, steps: usize) -> (Report, std::path::PathBuf) {
     let ram = SaveFile::open(dir, "Pulse", &[7][..], 1).unwrap();
     let path = ram.path().to_owned();
     let saves = Persistence {
+        directory: dir.to_owned(),
         autosave_interval: None,
         ram: Some(ram.into()),
         rtc: None,
@@ -593,6 +594,40 @@ fn reset_confirmation_prompt_survives_worker_notices_until_expiry() {
 }
 
 #[test]
+fn disc_status_shutdown_allows_exit_capture_but_callback_failure_skips_it() {
+    use retroflux_libretro::CoreError;
+
+    let args = crate::cli().get_matches_from(["retroflux", "run", "--core", "unused"]);
+    for error in [
+        CoreError::Shutdown,
+        CoreError::Callback("disc status failed"),
+    ] {
+        let (mut playback, _, _) = Playback::new(args.subcommand_matches("run").unwrap());
+        playback.saves = Some(Persistence {
+            directory: Default::default(),
+            autosave_interval: None,
+            ram: None,
+            rtc: None,
+            target: None,
+        });
+        let shutdown = matches!(error, CoreError::Shutdown);
+        playback.end_command(PlaybackEvent::<Command>::Pause, error.into());
+        assert_eq!(playback.saves.is_some(), shutdown);
+        let result = playback.report.pending.commit();
+        if shutdown {
+            result.unwrap();
+        } else {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("disc status failed")
+            );
+        }
+    }
+}
+
+#[test]
 fn clean_reset_shutdown_keeps_final_battery_capture() {
     let dir = tempfile::tempdir().unwrap();
     let args = crate::cli().get_matches_from(["retroflux", "run", "--core", "unused"]);
@@ -603,6 +638,7 @@ fn clean_reset_shutdown_keeps_final_battery_capture() {
     let ram = SaveFile::open(dir.path(), "Pulse", &[7][..], 1).unwrap();
     let path = ram.path().to_owned();
     playback.saves = Some(Persistence {
+        directory: dir.path().to_owned(),
         autosave_interval: None,
         ram: Some(ram.into()),
         rtc: None,
@@ -640,6 +676,7 @@ fn rejected_state_ends_play_and_reports_failure_at_commit_without_recapturing() 
     // The container is valid but the column is outside Pulse's display.
     slots(dir.path()).save(0, &[99]).unwrap();
     playback.saves = Some(Persistence {
+        directory: dir.path().to_owned(),
         autosave_interval: None,
         ram: None,
         rtc: None,
@@ -681,6 +718,7 @@ fn checkpoint_conflict_stops_play_but_preserves_independent_exit_state() {
     let path = ram.path().to_owned();
     std::fs::write(&path, [99]).unwrap();
     playback.saves = Some(Persistence {
+        directory: dir.path().to_owned(),
         autosave_interval: Some(Duration::ZERO),
         ram: Some(ram.into()),
         rtc: None,
@@ -715,6 +753,7 @@ fn active_play_checkpoints_battery_before_final_capture() {
     let ram = SaveFile::open(dir.path(), "Pulse", &[7][..], 1).unwrap();
     let path = ram.path().to_owned();
     playback.saves = Some(Persistence {
+        directory: dir.path().to_owned(),
         // Every non-final step is due without a wall-clock dependency.
         autosave_interval: Some(Duration::ZERO),
         ram: Some(ram.into()),

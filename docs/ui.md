@@ -40,7 +40,7 @@ as the startup command in a graphical session. Add `--emulators DIR` only
 for trusted local cores, and set a writable local working directory outside
 the ROM tree. This doesn't install a login service or change power settings.
 On Linux, the library shows a battery gauge when a system battery exposes
-capacity through sysfs. A plus means charging.
+capacity through sysfs. A plus beside the gauge means charging.
 
 While **Save State** or **Load State** is highlighted, use Left and Right
 to choose a slot. The strip below the thumbnail shows the selected number.
@@ -61,7 +61,7 @@ to play. The library and menu keep using the original controller layout.
   supplies one. Open a value picker to see more of a long explanation.
   Save before relaunching for settings marked as requiring a restart.
 - **[Disc](library.md#launch-games)** — switch images when a core reports
-  multiple discs. Selecting a disc requires confirmation with A or Enter.
+  multiple discs or offers an image for an empty tray. Confirm with A or Enter.
 - **Controls** — choose a player's gamepad mapping. Pick a physical button
   for a virtual control; choosing one already in use swaps assignments.
   This doesn't connect additional players or change keyboard bindings.

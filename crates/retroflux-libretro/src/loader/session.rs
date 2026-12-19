@@ -330,10 +330,10 @@ impl LibretroSession {
         Ok(())
     }
 
-    /// Current zero-based disc index and image count, or `None` if switching is
-    /// unavailable, no image is selected, or the session has ended.
-    pub fn disc_status(&mut self) -> Option<(u32, u32)> {
-        self.disc_operation(disc::status).ok()
+    /// Mounted zero-based index and image count, or `Ok(None)` if no images
+    /// are available. The index is `None` for an open tray or no selection.
+    pub fn disc_status(&mut self) -> Result<Option<disc::DiscStatus>, CoreError> {
+        self.disc_operation(disc::status)
     }
 
     /// Select a zero-based image between steps and close the tray. Rejections

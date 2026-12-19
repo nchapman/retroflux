@@ -187,7 +187,48 @@ fn resume_target(
     Ok(Some((slots, RESUME_SLOT)))
 }
 
+// A playlist identifies media relative to its own directory. Two unrelated
+// games may both contain exactly "Disc 1.chd\nDisc 2.chd". Scope frontend
+// storage without changing content IDs, state headers or core-owned paths.
+fn save_directory(args: &ArgMatches) -> io::Result<PathBuf> {
+    let base = args.get_one::<PathBuf>("save-dir").unwrap();
+    let Some(content) = args.get_one::<PathBuf>("content") else {
+        return Ok(base.clone());
+    };
+    if !content
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u"))
+        || args.contains_id("recording")
+        || args.get_one::<usize>("frames") == Some(&0)
+        || (args.get_flag("headless")
+            && args.get_flag("no-save-ram")
+            && !args.contains_id("load-state")
+            && !args.contains_id("save-state"))
+    {
+        return Ok(base.clone());
+    }
+    // Resolve the directory, not a final symlink: cores see the supplied
+    // filename and may resolve sibling paths relative to that name.
+    let absolute = std::path::absolute(content)?;
+    let parent = absolute
+        .parent()
+        .ok_or_else(|| io::Error::other("invalid playlist path"))?;
+    let path = parent.canonicalize()?.join(absolute.file_name().unwrap());
+    let id = blake3::hash(path.as_os_str().as_encoded_bytes());
+    let directory = base.join(format!("playlist-{id}"));
+    match std::fs::create_dir(&directory) {
+        Ok(()) => (),
+        Err(e)
+            if e.kind() == io::ErrorKind::AlreadyExists
+                && directory.symlink_metadata()?.is_dir() => {}
+        Err(e) => return Err(e),
+    }
+    println!("Playlist saves: {}", directory.display());
+    Ok(directory)
+}
+
 pub(super) struct Persistence {
+    pub(super) directory: PathBuf,
     pub(super) autosave_interval: Option<Duration>,
     pub(super) ram: Option<BatteryRam>,
     pub(super) rtc: Option<SaveFile>,
@@ -202,7 +243,8 @@ impl Persistence {
         host: &mut Host<'_>,
         args: &ArgMatches,
     ) -> AppResult<Self> {
-        let directory = args.get_one::<PathBuf>("save-dir").unwrap();
+        let storage = save_directory(args).map_err(|e| format!("opening save directory: {e}"))?;
+        let directory = storage.as_path();
         let battery = !args.contains_id("recording")
             && !args.get_flag("no-save-ram")
             && args.contains_id("content")
@@ -280,6 +322,7 @@ impl Persistence {
             .get_one::<u32>("autosave-interval")
             .map(|&seconds| Duration::from_secs(seconds.into()));
         Ok(Self {
+            directory: storage,
             ram,
             rtc,
             target,
@@ -505,6 +548,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let interval = Some(Duration::from_secs(10));
         let mut saves = Persistence {
+            directory: dir.path().to_owned(),
             autosave_interval: interval,
             ram: None,
             rtc: None,
