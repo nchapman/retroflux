@@ -196,6 +196,29 @@ fn generated_recordings_and_lock_are_relative_to_the_plan_and_replay_without_it(
 }
 
 #[test]
+fn parallel_replay_preserves_manifest_order_and_duplicate_ownership() {
+    let dir = setup(&plan());
+    check(&mut suite(&dir.0, "generate", pulse()), 0);
+    fs::copy(
+        dir.0.join("routes/pulse.rfr"),
+        dir.0.join("routes/reverse.rfr"),
+    )
+    .unwrap();
+    inspect(&dir.0);
+    check(&mut suite(&dir.0, "freeze", pulse()), 0);
+    let serial = report(&dir.0, &[], 0);
+    assert_eq!(serial["cases"][1]["duplicate_of"], "pulse");
+    assert_eq!(report(&dir.0, &["--jobs", "2"], 0), serial);
+    assert_eq!(
+        report(&dir.0, &["-j32", "--fast"], 0),
+        report(&dir.0, &["--fast"], 0)
+    );
+    for n in ["0", "33", "many"] {
+        check(suite(&dir.0, "run", pulse()).args(["--jobs", n]), 2);
+    }
+}
+
+#[test]
 fn passing_fast_report_is_explicitly_partial_when_other_recording_is_missing() {
     let dir = frozen();
     fs::remove_file(dir.0.join("routes/reverse.rfr")).unwrap();
@@ -210,6 +233,14 @@ fn passing_fast_report_is_explicitly_partial_when_other_recording_is_missing() {
     assert_eq!(all["full_suite"], true);
     case(&all, "pulse", "fail");
     case(&all, "reverse", "blocked");
+    assert_eq!(
+        report(
+            &dir.0,
+            &["--jobs", "2", "--candidate-option", "pulse_stride=2"],
+            2
+        ),
+        all
+    );
 }
 
 #[test]

@@ -301,6 +301,26 @@ lab=target/debug/retroflux-lab
 "$lab" suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" --json
 ```
 
+### Parallel verification
+
+Use `--jobs N` (or `-j N`) on `verify`, `suite run`, `suite transitions` or
+`suite saves` to run independent cases concurrently. The default is 1; the
+range is 1–32. Start with 2 or 4. Each case may run multiple native core
+processes, with independent work directories and firmware copies. Choose a
+limit that fits available CPU and memory. Use serial execution for cores
+that access shared external resources, or to diagnose timeouts.
+
+```sh
+retroflux-lab --local retroflux.local.toml verify --jobs 4
+retroflux-lab suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" -j 4
+```
+
+Suites still run one after another. Each route replays in frame order and
+the report follows manifest order. Worker logs on stderr can interleave.
+Lifecycle operation durations depend on machine load; do not use them for
+speed comparisons. Generation, inspection, freezing and benchmarking
+(including `bench --verify-first`) stay serial.
+
 Frozen `suite run`, `verify`, `suite transitions` and `suite saves` runs
 show only warnings and errors from the libretro log callback, even with
 `RETROFLUX_CORE_DEBUG=1`. Add `--verbose-core-logs` to include DEBUG and

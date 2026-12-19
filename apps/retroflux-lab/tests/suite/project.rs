@@ -767,6 +767,43 @@ fn investigate_blocks_wrong_requests_and_invalid_tails_even_after_a_difference()
 }
 
 #[test]
+fn parallel_project_reports_match_serial_replay_and_lifecycle_coverage() {
+    fn stable(mut report: Value) -> Value {
+        // Lifecycle probes report real durations. Compare operation names,
+        // coverage and outcomes, not the clock readings.
+        for suite in report["suites"].as_array_mut().unwrap() {
+            for case in suite["report"]["cases"].as_array_mut().unwrap() {
+                if let Some(probes) = case.get_mut("transitions") {
+                    for probe in probes.as_array_mut().unwrap() {
+                        for ns in probe["timings_ns"].as_object_mut().unwrap().values_mut() {
+                            assert!(ns.is_u64());
+                            *ns = Value::Null;
+                        }
+                    }
+                }
+            }
+        }
+        report
+    }
+    let dir = project();
+    for (args, code) in [
+        (&["verify"][..], 0),
+        (&["suite", "run", "--all"], 0),
+        (&["suite", "transitions"], 2),
+        (&["suite", "saves"], 2),
+    ] {
+        let expected = report(&dir.0, args, code);
+        let mut parallel = args.to_vec();
+        parallel.extend(["--jobs", "2"]);
+        assert_eq!(stable(report(&dir.0, &parallel, code)), stable(expected));
+    }
+    check(
+        lab(&dir.0).args(["suite", "bench", "--suite", "one", "--jobs", "2"]),
+        2,
+    );
+}
+
+#[test]
 fn lifecycle_reports_require_exercised_routes() {
     let dir = project();
     let root = &dir.0;
