@@ -75,8 +75,15 @@ ARM64 device before distribution.
 The manual [binary workflow](../.github/workflows/binary-candidates.yml)
 runs the same recipe on three hosted desktops, adding Android on Linux.
 Windows and Linux also run [paired save and reload checks](../tools/desktop_smoke.py)
-with pinned RetroArch 1.22.2 builds and the generated probes. Linux uses Xvfb,
-X11 input, 128-bit Mesa llvmpipe and PulseAudio. First, the Linux check runs
+with pinned RetroArch 1.22.2 builds and the generated probes. Linux runs the
+windowed checks in an [offline Ubuntu 24.04 container](../tools/linux-smoke.Dockerfile)
+with Xvfb, X11 input, 128-bit Mesa llvmpipe and PulseAudio. Only the listed
+inputs enter the container. The AppImage crashed before saving on the bare
+[hosted runner](https://github.com/nchapman/retroflux/actions/runs/50535100064)
+even without the SDK. The cause remains unknown; the container check does not
+establish support for that environment.
+
+First, the Linux check runs
 the [independent diagnostic](../tests/test-core/src/lib.rs) without the SDK.
 It must reach three frames, request shutdown, save a state and unload. A
 failure here helps distinguish host issues from release-core regressions.

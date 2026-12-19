@@ -42,10 +42,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang pkg-config libudev-dev libasound2-dev xvfb xauth pulseaudio \
-            mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgl1 libglx-mesa0 libvulkan1 \
-            libxkbcommon-x11-0 libpulse0 libxinerama1 libxv1 libxrandr2 libxxf86vm1 libxi6 \
-            libx11-xcb1 libwayland-egl1 libxss1 libxcursor1 libsdl2-2.0-0 libjack-jackd2-0 libv4l-0
+          sudo apt-get install -y clang pkg-config libudev-dev libasound2-dev
           rustup target add aarch64-linux-android
 
       # The checkout provides the recipe only. Build payloads come exclusively
@@ -92,19 +89,19 @@ jobs:
 
       - name: Check Linux windowed save and reload under Xvfb
         if: runner.os == 'Linux'
+        timeout-minutes: 12
         run: |
           curl -qfsSL --proto '=https' --max-time 180 -o RetroArch.7z https://buildbot.libretro.com/stable/1.22.2/linux/x86_64/RetroArch.7z
           echo '7d62da9a21397d6e1b9490785cedbeafd262781b50115076736fbe8a77ef30e9  RetroArch.7z' | sha256sum -c -
           7z x -y -bso0 RetroArch.7z 'RetroArch-Linux-x86_64/RetroArch-Linux-x86_64.AppImage'
           chmod +x RetroArch-Linux-x86_64/*.AppImage
-          RetroArch-Linux-x86_64/RetroArch-Linux-x86_64.AppImage --appimage-extract >/dev/null
-          pulseaudio --start
           # Keep the diagnostic independent of the release SDK and outside the artifact.
           rustc --edition=2024 --crate-type cdylib -O tests/test-core/src/lib.rs -o target/control_libretro.so
-          # Match the Ubuntu container's graphics path and avoid toolcache libraries in AppRun.
-          env -u LD_LIBRARY_PATH GALLIUM_DRIVER=llvmpipe LP_NATIVE_VECTOR_WIDTH=128 \
-            xvfb-run -a /usr/bin/python3 -B tools/desktop_smoke.py target/candidates/linux-x86_64 \
-            target/probes squashfs-root/AppRun --control target/control_libretro.so
+          docker build -t retroflux-linux-smoke - < tools/linux-smoke.Dockerfile
+          set -o pipefail
+          tar cf - tools/{build_binaries,desktop_smoke,package_core}.py tests/compatibility/retroarch.cfg \
+            RetroArch-Linux-x86_64/RetroArch-Linux-x86_64.AppImage target/control_libretro.so \
+            target/candidates/linux-x86_64 target/probes | docker run --rm --init -i --network none retroflux-linux-smoke
 
       - name: Check Windows save and reload with RetroArch 1.22.2
         if: runner.os == 'Windows'
