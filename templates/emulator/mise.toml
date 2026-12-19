@@ -41,6 +41,20 @@ run = "sh tools/lab.sh --local retroflux.local.toml verify"
 depends = ["lock"]
 run = "cargo test --locked --workspace"
 
+[tasks.audit]
+depends = ["lock"]
+description = "Check locked dependencies, advisory data, sources and licenses"
+run = "cargo deny --locked --workspace --all-features check"
+
+[tasks.coverage]
+depends = ["lock"]
+description = "Report native library and integration coverage (requires cargo-llvm-cov)"
+run = "cargo llvm-cov --locked -p {{name}} --lib --tests"
+
+[tasks."bench:compare"]
+description = "Compare synthetic native frames against a trusted local Git revision"
+run = "python3 -B tools/bench_compare.py"
+
 [tasks.lint]
 depends = ["lock"]
 description = "Require the shared emulator lints on all targets and features"

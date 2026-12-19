@@ -22,7 +22,8 @@ install or sibling checkout is needed. For a trusted development build, set
 `RETROFLUX_LAB` to its executable path.
 
 The first check resolves dependencies. Commit the resulting `Cargo.lock`.
-`mise run lint:complexity` and `mise run lint:strict` are advisory reviews.
+See [quality checks](docs/quality.md) for coverage, dependency audits,
+advisory lints and ROM-free benchmark comparisons.
 `mise run build:export` builds the locked workspace in release mode. Try the
 export with the Retroflux frontend on PATH (Linux: use `.so`):
 

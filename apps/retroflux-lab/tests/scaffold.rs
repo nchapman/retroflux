@@ -93,6 +93,10 @@ fn creates_an_independent_project_without_running_tools() {
     assert!(!manifest.contains("license ="));
     assert!(read("libretro/src/lib.rs").contains("export_core!"));
     assert!(read("tests/headless.rs").contains("native_test_port2"));
+    assert!(read("examples/bench.rs").contains("native_test_port2"));
+    assert!(root.join("tools/bench_compare.py").is_file());
+    let policy: toml::Table = toml::from_str(&read("deny.toml")).unwrap();
+    assert_eq!(policy["sources"]["required-git-spec"].as_str(), Some("rev"));
     for path in [".git", "target", "retroflux.local.toml"] {
         assert!(!root.join(path).exists());
     }

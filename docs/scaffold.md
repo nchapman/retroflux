@@ -44,7 +44,10 @@ offline. Treat the user cache as executable code; never restore it from an
 untrusted source. No sibling checkout or global installation is required after
 scaffolding. Set `RETROFLUX_LAB` only to override this with a trusted binary.
 
-CI runs both build checks. Once `retroflux.toml` declares suites, it also
+CI runs both build checks and reports native test coverage. The generated
+[quality guide](../templates/emulator/docs/quality.md) covers the local audit
+and paired benchmark. Replace the synthetic probe when replacing the machine.
+Once `retroflux.toml` declares suites, it also
 runs `mise run doctor:public` with the pinned Lab to check **all** public
 plans and pin manifests. With no suites, CI marks that step skipped; running
 it directly still fails. [Public doctor](doctor.md) checks neither private

@@ -26,6 +26,9 @@ const FILES: &[(&str, &str)] = templates![
     "README.md",
     "ROADMAP.md",
     "clippy.toml",
+    "deny.toml",
+    "docs/quality.md",
+    "examples/bench.rs",
     "libretro/Cargo.toml.in",
     "libretro/src/lib.rs",
     "mise.toml",
@@ -35,6 +38,7 @@ const FILES: &[(&str, &str)] = templates![
     "src/machine.rs",
     "suites/gameplay/README.md",
     "tests/headless.rs",
+    "tools/bench_compare.py",
     "tools/complexity/clippy.toml",
     "tools/lab.sh",
 ];
@@ -115,6 +119,8 @@ fn create(root: &Path, files: &[(&str, &str)], render: impl Fn(&str) -> String) 
     let dirs = [
         ".github",
         ".github/workflows",
+        "docs",
+        "examples",
         "libretro",
         "libretro/src",
         "src",
