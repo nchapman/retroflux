@@ -42,7 +42,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang pkg-config libudev-dev libasound2-dev xvfb xauth pulseaudio mesa-vulkan-drivers libgl1-mesa-dri libpulse0 libxinerama1 libxv1 libxkbcommon0 libxrandr2 libxxf86vm1 libxi6
+          sudo apt-get install -y clang pkg-config libudev-dev libasound2-dev xvfb xauth pulseaudio \
+            mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgl1 libglx-mesa0 libvulkan1 \
+            libxkbcommon-x11-0 libpulse0 libxinerama1 libxv1 libxrandr2 libxxf86vm1 libxi6 \
+            libx11-xcb1 libwayland-egl1 libxss1 libxcursor1 libsdl2-2.0-0 libjack-jackd2-0 libv4l-0
           rustup target add aarch64-linux-android
 
       # The checkout provides the recipe only. Build payloads come exclusively
