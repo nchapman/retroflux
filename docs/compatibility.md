@@ -34,12 +34,24 @@ On Intel Mesa 26.3.2 it used OpenGL 4.6 Core and reported 640×480 at
 59.83 Hz with 44.1 kHz audio. In a virtual Mutter/XWayland session the
 game showed a controller and a new VMU with 200 free blocks in A1.
 Quitting, reopening and switching to Gambatte worked in the same window.
-Previously cold startup dropped samples. In separate 420-step window tests
-with the bounded burst reserve, GL Core and Vulkan each reported zero dropped
-frames and zero transfer readbacks. Startup still had underruns (two on GL,
-one on Vulkan) and clock resyncs. A Vulkan 1.4 run also showed the A1 screen.
-This checks startup, not gameplay, physical input, in-game saves or sustained
-performance. See [provenance](clean-room.md#linux-hardware-playback).
+A Vulkan 1.4 run also showed the A1 screen. See
+[provenance](clean-room.md#linux-hardware-playback).
+
+Flycast sent a burst of digital silence before several roughly 100 ms
+steps with no new image or sound. With the bounded reserve alone, 420-step
+runs had two queue underruns on GL and one on Vulkan. After leaving silent
+opening steps out of the queue, two 420-step runs per API had zero underruns,
+drops or device xruns at the same 32 ms target. Pressure waits took 0–2 ms
+total. The slow loading steps remain: removing the audio waits exposed more
+clock resyncs (nine rather than six or seven).
+
+In separate 3,600-step runs with the scanline shader and zero gain, both
+APIs had zero queue underruns, drops, device xruns and frame readbacks.
+Ten steps exceeded the native ~16.7 ms budget in each run, the last at
+step 11 on GL and 10 on Vulkan. In the last 600 steps the p99 owner work
+time was 4.63 ms on GL and 4.55 ms on Vulkan; p99 start lateness was under
+0.24 ms on both. These are local observations with neutral input, not
+measurements of GPU time or tests of gameplay, physical input or in-game saves.
 
 The [Linux GL path](architecture.md) requires EGL 1.5 with
 `EGL_MESA_platform_surfaceless` and desktop GL 3.3 or newer, even headless.

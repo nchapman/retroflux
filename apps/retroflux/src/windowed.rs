@@ -26,6 +26,7 @@ mod embedded;
 pub(super) use embedded::{Game, Notice};
 mod menu;
 mod preview;
+mod timing;
 mod transport;
 use transport::{Command, Interactive, Transport};
 
@@ -344,6 +345,7 @@ impl Playback {
         let interval = self.saves.as_ref().and_then(Persistence::autosave_interval);
         let mut last_save = Instant::now();
         let mut last_pads: Option<Instant> = None;
+        let mut timing = timing::Timing::new();
         let mut deadline = Instant::now();
         let mut speed = None;
         loop {
@@ -466,6 +468,9 @@ impl Playback {
                 self.input.set_pads(sampled);
                 last_pads = Some(now);
             }
+            let before = self.report.steps;
+            let late = self.av.clock.lateness(now);
+            let mode = self.av.clock.current();
             // A manual step still produces and counts all core samples, but
             // must neither play a fragment nor queue it for resume.
             let (next, published) = if manual || transport.muted || speed.is_some() {
@@ -473,6 +478,19 @@ impl Playback {
             } else {
                 self.advance(session, &mut sound, budget, now)?
             };
+            // Audio pressure can wake the loop without advancing a step.
+            if self.report.steps != before
+                && !manual
+                && speed.is_none()
+                && let Some(mode) = mode
+            {
+                timing.record(
+                    self.report.steps,
+                    now.elapsed(),
+                    late,
+                    mode.frames_per_second,
+                );
+            }
             if published {
                 notify();
             }
@@ -499,6 +517,7 @@ impl Playback {
                 }
             }
         }
+        timing.report();
         if let Some(sound) = sound {
             sound.report();
         }
@@ -531,9 +550,9 @@ impl Playback {
         budget: Option<usize>,
         now: Instant,
     ) -> AppResult<(Option<Instant>, bool)> {
-        if sound.as_mut().is_some_and(|s| s.backpressured(now)) {
+        if let Some(delay) = sound.as_mut().and_then(|s| s.pressure_delay(now)) {
             self.av.clock.restart();
-            return Ok((Some(now + Duration::from_millis(2)), false));
+            return Ok((Some(now + delay), false));
         }
         let stalled = self.av.clock.stalled(now);
         self.report.stalls += usize::from(stalled);

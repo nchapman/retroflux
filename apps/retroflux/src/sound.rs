@@ -105,6 +105,7 @@ pub(super) struct Sound {
     mode: AvInfo,
     correction: f64,
     pressure: Pressure,
+    opening: Opening,
 }
 
 #[derive(Default)]
@@ -154,18 +155,19 @@ impl Sound {
             mode,
             correction: 0.0,
             pressure: Pressure::default(),
+            opening: Opening::default(),
         }
     }
 
     // Poll from the interruptible owner loop, never from a core write or the
     // device callback. Charge only time actually under pressure: loading a
     // game or running a silent intro can take longer than opening the stream.
-    pub(super) fn backpressured(&mut self, now: Instant) -> bool {
+    pub(super) fn pressure_delay(&mut self, now: Instant) -> Option<Duration> {
         let stats = self.output.stats();
         let pressure = &mut self.pressure;
         if let Some(played) = pressure.timed_out_at {
             if played == stats.played {
-                return false;
+                return None;
             }
             pressure.timed_out_at = None;
             self.output.set_paced(true);
@@ -182,7 +184,7 @@ impl Sound {
             if let Some((start, _)) = pressure.waiting.take() {
                 pressure.waited += now.saturating_duration_since(start);
             }
-            return false;
+            return None;
         }
         let (start, budget) = *pressure.waiting.get_or_insert_with(|| {
             pressure.waits += 1;
@@ -197,7 +199,14 @@ impl Sound {
         });
         let elapsed = now.saturating_duration_since(start);
         if elapsed < budget {
-            return true;
+            // Far above target, avoid waking the owner every 2 ms. Leave a
+            // callback of margin for its unknown phase, and recheck within
+            // one 60 Hz frame even if the device changes its request size.
+            let excess = (stats.queued + stats.overflow - stats.target)
+                .saturating_sub(stats.largest_request);
+            let delay = Duration::from_secs_f64(excess as f64 / f64::from(stats.rate))
+                .clamp(Duration::from_millis(2), Duration::from_millis(16));
+            return Some(delay.min(budget - elapsed));
         }
         // A dead stream must not cost another timeout on every frame.
         pressure.waited += elapsed;
@@ -205,7 +214,7 @@ impl Sound {
         pressure.timeouts += 1;
         pressure.timed_out_at = Some(stats.played);
         self.output.set_paced(false);
-        false
+        None
     }
 
     pub(super) fn pause(&mut self) {
@@ -265,6 +274,7 @@ impl Sound {
             rate: &rate,
             count: host.audio,
             output: &mut active.output,
+            opening: &mut active.opening,
             error: None,
         };
         let result = session.step(&mut Host {
@@ -276,6 +286,7 @@ impl Sound {
             },
             audio: &mut audio,
         });
+        audio.opening.finish_step();
         if let Some(error) = audio.error {
             eprintln!("warning: audio conversion failed, continuing muted: {error}");
             *sound = None;
@@ -309,6 +320,12 @@ impl Sound {
             self.pressure.waited.as_millis(),
             self.pressure.timeouts
         );
+        if self.opening.silent != 0 {
+            println!(
+                "Audio startup: {} silent source frames served by device silence",
+                self.opening.silent
+            );
+        }
         if s.overflow != 0 {
             println!(
                 "Audio burst reserve: {} additional frames queued",
@@ -345,7 +362,48 @@ impl AvSink for Modes<'_> {
     }
 }
 
+// The device already emits silence while priming. Some cores send hundreds
+// of milliseconds of zeros and then block loading. Only elide wholly silent
+// opening steps, never the lead-in to a signal within a step at this rate.
+#[derive(Default)]
+struct Opening {
+    silent: u64,
+    started: bool,
+    deferred: usize,
+    rate: f64,
+}
+
+impl Opening {
+    fn finish_step(&mut self) {
+        self.silent += std::mem::take(&mut self.deferred) as u64;
+    }
+
+    fn write(&mut self, output: &mut Output, rate: f64, samples: &[StereoSample]) -> AppResult<()> {
+        if self.started {
+            return output.write(rate, samples);
+        }
+        if self.rate != rate {
+            self.finish_step();
+            self.rate = rate;
+        }
+        if samples.iter().all(|s| s.left == 0 && s.right == 0) {
+            self.deferred += samples.len();
+            return Ok(());
+        }
+        self.started = true;
+        // Restore the entire first active step regardless of callback sizes.
+        const ZEROS: [StereoSample; 512] = [StereoSample { left: 0, right: 0 }; 512];
+        while self.deferred != 0 {
+            let n = self.deferred.min(ZEROS.len());
+            output.write(rate, &ZEROS[..n])?;
+            self.deferred -= n;
+        }
+        output.write(rate, samples)
+    }
+}
+
 struct Samples<'a> {
+    opening: &'a mut Opening,
     rate: &'a Cell<f64>,
     count: &'a mut dyn AudioSink,
     output: &'a mut Output,
@@ -368,7 +426,10 @@ impl AudioSink for Samples<'_> {
 
     fn write_samples(&mut self, samples: &[StereoSample]) -> usize {
         if self.rate.get() != 0.0 && self.error.is_none() {
-            self.error = self.output.write(self.rate.get(), samples).err();
+            self.error = self
+                .opening
+                .write(self.output, self.rate.get(), samples)
+                .err();
         }
         self.count.write_samples(samples)
     }

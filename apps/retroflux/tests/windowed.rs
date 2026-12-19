@@ -102,6 +102,14 @@ fn present_until_budget_or_core_shutdown() {
             "{summary}"
         );
         assert!(summary.contains(av), "{summary}");
+        assert!(
+            summary.contains(&format!("/{frames} normal steps over budget")),
+            "{summary}"
+        );
+        assert!(
+            summary.contains(&format!("Recent {frames} steps (p50/p95/p99 ms)")),
+            "{summary}"
+        );
         // Exposure and occlusion can change the number of redraws independently.
         assert!(
             summary.contains("Display: ") && !summary.contains("Display: 0 "),

@@ -487,6 +487,14 @@ If presentation lags, only the latest image is kept. `Frames` counts steps,
 `Video` counts core submissions including repeats, and `Display` counts window
 presents with an image, not physical display refreshes.
 
+[Owner timing](../apps/retroflux/src/windowed/timing.rs) compares work from
+input sampling through frame publication with the frame period at step start.
+It counts over-budget steps across the session and records the last affected
+step. A fixed window of the latest 600 normal-speed steps retains work and
+start lateness separately; nearest-rank percentiles are computed only on exit.
+Manual advances, fast-forward and wakes that only check audio pressure do not
+enter this window. These are neither GPU timings nor display intervals.
+
 ### Using another display
 
 Use `retroflux-video` with `default-features = false` for software frames
@@ -558,12 +566,19 @@ muted if device setup hasn't completed within 200 ms of the display handshake.
 If the device is slow to start, the first frames still publish immediately.
 When the queue fills, the owner can wait interruptibly between steps, up to
 500 ms for initial playback or one queue capacity plus queued reserve later.
-Timeout disables waiting until consumption progresses. Fast-forward bypasses
+The owner estimates drain time from frames above target, leaving one device
+request of margin. It checks again in 2–16 ms or at timeout, whichever comes
+first. Timeout disables waiting until consumption progresses. Fast-forward bypasses
 the gate. Neither the core audio callback nor the device callback waits.
 
 The [windowed host](../apps/retroflux/src/sound.rs) applies accepted sample-rate
-changes in callback order, including between writes within one step. Single and
-batch writes fill the same preallocated ~3 ms stereo block. On the emulation
+changes in callback order, including between writes within one step.
+While the device is priming, the host counts but does not enqueue wholly
+silent opening steps. It defers exact stereo zeros by count until the first
+nonzero sample, restoring the lead-in from that step at the same source rate.
+An all-zero step or a change of source rate ends the deferred span. After
+the first signal, even long silences go through the converter normally.
+Single and batch writes fill the same preallocated ~3 ms stereo block. On the emulation
 thread, a [streaming sinc converter](../crates/retroflux-audio/src/resample.rs)
 maps signed 16-bit samples to the device rate (8–192 kHz supported at each end).
 A source-rate change discards the partial input block and filter state, not

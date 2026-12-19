@@ -187,6 +187,15 @@ the core's native speed, not the monitor refresh rate. See
 [audio and timing checks](compatibility.md#phase-6-audio-and-timing)
 for device tests and Pulse's mono limitation.
 
+On exit, `Pacing` reports normal-speed steps whose work took longer than one
+core frame, including the last such step. `Recent` gives median, 95th and
+99th percentiles for the latest 600 normal-speed steps, including those
+within budget, or fewer on short runs. Compare work time with start
+lateness to distinguish a slow step from a late wakeup. Neither measures
+physical display latency. `Audio startup` counts leading silent source
+frames that didn't need to enter the device queue. They're still included
+in the core's `Audio` total.
+
 ## Video output
 
 Normal playback negotiates the core API and frame transfer automatically.

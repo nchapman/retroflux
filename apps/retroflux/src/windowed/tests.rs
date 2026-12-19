@@ -299,6 +299,53 @@ fn delayed_first_audio_callback_does_not_lose_the_start_of_the_game() {
 }
 
 #[test]
+fn a_long_burst_sleeps_until_near_target_then_resumes_promptly() {
+    let args = crate::cli().get_matches_from(["retroflux", "run", "--core", "unused"]);
+    let (mut playback, _, _) = Playback::new(args.subcommand_matches("run").unwrap());
+    let mut core = NativeSession::<Pulse>::load(Content::None).unwrap();
+    let mode = core.av_info();
+    assert!(playback.av.configure(mode));
+    let (mut output, mut callback) =
+        retroflux_audio::Output::simulated(mode.sample_rate_hz, 48000, 32).unwrap();
+    output.set_paced(true);
+    output.prepare(60.0, 0.0).unwrap();
+    let batch = [retroflux_core::StereoSample {
+        left: 4096,
+        right: -4096,
+    }; 12000];
+    output.write(mode.sample_rate_hz, &batch).unwrap();
+    let mut sound = Some(Sound::new(output, mode));
+    let start = Instant::now();
+    let mut now = start;
+    let mut due = start;
+    let mut polls = 0;
+    while playback.report.steps == 0 {
+        while due <= now {
+            let mut block = [0.0; 960];
+            callback(&mut block);
+            assert!(block[958] > 0.1);
+            due += Duration::from_millis(10);
+        }
+        let next = playback
+            .advance(&mut core, &mut sound, None, now)
+            .unwrap()
+            .0
+            .unwrap();
+        polls += 1;
+        assert!(next > now);
+        if playback.report.steps == 0 {
+            now = next;
+        }
+    }
+    // 250 ms of audio falls below the 32 ms target on callback 22 (t=210 ms).
+    assert!((210..=212).contains(&now.duration_since(start).as_millis()));
+    assert!(
+        polls <= 24,
+        "{polls} wakeups while draining a quarter-second burst"
+    );
+}
+
+#[test]
 fn menu_commands_run_in_order_and_quit_without_advancing_the_paused_game() {
     let dir = tempfile::tempdir().unwrap();
     let args = crate::cli().get_matches_from([

@@ -84,6 +84,7 @@ fn video_only_intervals_do_not_disable_later_audio() {
     let (mut output, _callback) = Output::simulated(48000.0, 8000, 32).unwrap();
     let mut count = AudioCount::default();
     let mut samples = Samples {
+        opening: &mut Opening::default(),
         rate: &rate,
         count: &mut count,
         output: &mut output,
@@ -254,7 +255,7 @@ fn closed_loop_recovers_from_starvation_and_keeps_native_time_through_device_los
             callback(&mut block);
             next_callback += 64.0 / 8008.0;
         }
-        assert!(!sound.as_mut().unwrap().backpressured(now));
+        assert!(sound.as_mut().unwrap().pressure_delay(now).is_none());
         deadline = step(&mut clock, &mut sound, now);
         let audio = sound.as_ref().unwrap();
         let stats = audio.output.stats();
@@ -295,6 +296,105 @@ fn audio_rate_tracking_forwards_rumble_to_the_host() {
 }
 
 #[test]
+fn opening_silence_does_not_prime_or_delay_the_first_signal() {
+    const ZERO: StereoSample = StereoSample { left: 0, right: 0 };
+    struct Audio<'a>(&'a [StereoSample]);
+    impl Session for Audio<'_> {
+        type Error = ();
+        fn step(&mut self, host: &mut Host<'_>) -> Result<Step, ()> {
+            for chunk in self.0.chunks(512) {
+                assert_eq!(host.audio.write_samples(chunk), chunk.len());
+            }
+            Ok(Step::Continue)
+        }
+    }
+    let (output, mut callback) = Output::simulated(48000.0, 48000, 32).unwrap();
+    let mode = AvInfo {
+        sample_rate_hz: 48000.0,
+        frames_per_second: 60.0,
+        ..MODE
+    };
+    let mut sound = Some(Sound::new(output, mode));
+    let mut count = AudioCount::default();
+    let mut run = |sound: &mut Option<Sound>, samples: &[StereoSample]| {
+        Sound::step(
+            sound,
+            &mut Audio(samples),
+            Host {
+                video: &mut FrameRecorder::default(),
+                audio: &mut count,
+                input: &mut ScriptedInput::default(),
+                av: &mut PlaybackClock::default(),
+            },
+            mode,
+            false,
+        )
+        .unwrap();
+    };
+    // A burst followed by several long, video-only boot steps.
+    run(&mut sound, &[ZERO; 12000]);
+    assert!(
+        sound
+            .as_mut()
+            .unwrap()
+            .pressure_delay(Instant::now())
+            .is_none()
+    );
+    let mut block = [1.0; 1024];
+    for _ in 0..60 {
+        callback(&mut block);
+        assert_eq!(block, [0.0; 1024]);
+    }
+    // Don't lose even a single quiet sample on just one channel, or trim
+    // subsequent silence between sounds. Both must reach the converter.
+    let mut opening = [ZERO; 2048];
+    opening[1535].right = 1;
+    run(&mut sound, &opening);
+    // Even a short signal at the end of an otherwise silent step must
+    // prime the stream, with its timing intact across write boundaries.
+    assert!(sound.as_ref().unwrap().output.stats().queued >= 1800);
+    callback(&mut block);
+    assert_eq!(block, [0.0; 1024]);
+    run(&mut sound, &[ZERO; 1600]);
+    let stats = sound.as_ref().unwrap().output.stats();
+    assert_eq!(count.0, 12000 + 2048 + 1600);
+    assert_eq!((stats.played, stats.underruns, stats.dropped), (512, 0, 0));
+    assert!((2900..=3136).contains(&stats.queued), "{stats:?}");
+    callback(&mut block);
+    assert_eq!(block, [0.0; 1024]);
+    let mut tail = [0.0; 2048];
+    callback(&mut tail);
+    assert!(tail.as_chunks::<2>().0.iter().any(|pair| pair[1] != 0.0));
+}
+
+#[test]
+fn opening_silence_is_not_replayed_at_a_new_sample_rate() {
+    let (mut output, mut callback) = Output::simulated(8000.0, 48000, 32).unwrap();
+    let mut opening = Opening::default();
+    opening
+        .write(
+            &mut output,
+            8000.0,
+            &[StereoSample { left: 0, right: 0 }; 1200],
+        )
+        .unwrap();
+    opening
+        .write(
+            &mut output,
+            48000.0,
+            &[StereoSample {
+                left: 4096,
+                right: 0,
+            }; 2048],
+        )
+        .unwrap();
+    let mut block = [0.0; 1024];
+    callback(&mut block);
+    assert!(block[510] > 0.1, "signal delayed by old-rate samples");
+    assert_eq!(opening.silent, 1200);
+}
+
+#[test]
 fn late_first_audio_and_a_second_device_gap_do_not_lose_the_opening() {
     let (output, mut callback) = Output::simulated(48000.0, 48000, 32).unwrap();
     let mode = AvInfo {
@@ -305,7 +405,7 @@ fn late_first_audio_and_a_second_device_gap_do_not_lose_the_opening() {
     let mut sound = Sound::new(output, mode);
     // Loading and silent intro frames must not spend the device wait budget.
     let now = Instant::now() + Duration::from_secs(1);
-    assert!(!sound.backpressured(now));
+    assert!(sound.pressure_delay(now).is_none());
     let write = |sound: &mut Sound| {
         sound.prepare(mode, false).unwrap();
         sound
@@ -316,14 +416,17 @@ fn late_first_audio_and_a_second_device_gap_do_not_lose_the_opening() {
     for _ in 0..3 {
         write(&mut sound);
     }
-    assert!(sound.backpressured(now));
+    assert!(sound.pressure_delay(now).is_some());
     for _ in 0..3 {
         callback(&mut [0.0; 512]);
     }
-    assert!(!sound.backpressured(now));
+    assert!(sound.pressure_delay(now).is_none());
     // A few callbacks aren't evidence the device is draining continuously.
     for i in 1..=5 {
-        if !sound.backpressured(now + Duration::from_millis(17 * i)) {
+        if sound
+            .pressure_delay(now + Duration::from_millis(17 * i))
+            .is_none()
+        {
             write(&mut sound);
         }
     }
@@ -350,10 +453,13 @@ fn a_single_opening_burst_can_drain_without_reader_trimming() {
     // A single step can exceed the trim threshold before the host can wait.
     callback(&mut [0.0; 512]);
     assert_eq!(sound.output.stats().dropped, 0);
-    assert!(sound.backpressured(now));
+    assert!(sound.pressure_delay(now).is_some());
     for i in 1..20 {
         callback(&mut [0.0; 512]);
-        if !sound.backpressured(now + Duration::from_millis(i * 6)) {
+        if sound
+            .pressure_delay(now + Duration::from_millis(i * 6))
+            .is_none()
+        {
             break;
         }
     }
@@ -370,12 +476,19 @@ fn timeout_restores_trimming_and_only_playback_rearms_pressure() {
     let burst = [StereoSample { left: 1, right: 1 }; 800];
     sound.output.write(MODE.sample_rate_hz, &burst).unwrap();
     let now = Instant::now();
-    assert!(sound.backpressured(now));
-    assert!(sound.backpressured(now + Duration::from_millis(499)));
+    assert!(sound.pressure_delay(now).is_some());
+    assert_eq!(
+        sound.pressure_delay(now + Duration::from_millis(499)),
+        Some(Duration::from_millis(1))
+    );
     let timeout = now + Duration::from_millis(500);
-    assert!(!sound.backpressured(timeout));
+    assert!(sound.pressure_delay(timeout).is_none());
     sound.output.write(MODE.sample_rate_hz, &burst).unwrap();
-    assert!(!sound.backpressured(timeout + Duration::from_secs(1)));
+    assert!(
+        sound
+            .pressure_delay(timeout + Duration::from_secs(1))
+            .is_none()
+    );
     assert_eq!(sound.pressure.timeouts, 1);
     callback(&mut [0.0; 128]);
     let stats = sound.output.stats();
@@ -384,10 +497,14 @@ fn timeout_restores_trimming_and_only_playback_rearms_pressure() {
     assert_eq!(stats.startup_dropped, stats.dropped);
     assert_eq!(stats.first_drop_after, Some(0));
     let recovered = timeout + Duration::from_secs(2);
-    assert!(!sound.backpressured(recovered));
+    assert!(sound.pressure_delay(recovered).is_none());
     sound.output.write(MODE.sample_rate_hz, &burst).unwrap();
-    assert!(sound.backpressured(recovered));
-    assert!(!sound.backpressured(recovered + Duration::from_millis(125)));
+    assert!(sound.pressure_delay(recovered).is_some());
+    assert!(
+        sound
+            .pressure_delay(recovered + Duration::from_millis(125))
+            .is_none()
+    );
     assert_eq!(sound.pressure.timeouts, 2);
 }
 
@@ -399,17 +516,17 @@ fn a_silent_first_callback_can_release_a_primed_producer_for_more_input() {
     let batch = [StereoSample { left: 1, right: 1 }; 800];
     sound.output.write(MODE.sample_rate_hz, &batch).unwrap();
     let now = Instant::now();
-    assert!(sound.backpressured(now));
+    assert!(sound.pressure_delay(now).is_some());
     let mut block = [1.0; 640];
     callback(&mut block);
     assert_eq!(block, [0.0; 640]);
-    assert!(!sound.backpressured(now));
+    assert!(sound.pressure_delay(now).is_none());
     let stats = sound.output.stats();
     assert_eq!((stats.callbacks, stats.played, stats.target), (1, 0, 480));
     sound.output.write(MODE.sample_rate_hz, &batch).unwrap();
-    assert!(sound.backpressured(now));
+    assert!(sound.pressure_delay(now).is_some());
     drop(callback);
-    assert!(!sound.backpressured(now));
+    assert!(sound.pressure_delay(now).is_none());
     assert!(sound.prepare(MODE, false).is_err());
 }
 
@@ -433,7 +550,7 @@ fn oversized_step_after_playback_drains_at_device_speed_without_timing_out() {
     let mut block = [0.0; 960];
     callback(&mut block);
     let now = Instant::now();
-    assert!(!sound.backpressured(now));
+    assert!(sound.pressure_delay(now).is_none());
     // Many writes in one step: no opportunity for the host to wait between them.
     sound.prepare(mode, false).unwrap();
     for _ in 0..16 {
@@ -441,7 +558,10 @@ fn oversized_step_after_playback_drains_at_device_speed_without_timing_out() {
     }
     assert_eq!(sound.output.stats().dropped, 0);
     for i in 0..=32 {
-        if !sound.backpressured(now + Duration::from_millis(i * 10)) {
+        if sound
+            .pressure_delay(now + Duration::from_millis(i * 10))
+            .is_none()
+        {
             break;
         }
         callback(&mut block);
