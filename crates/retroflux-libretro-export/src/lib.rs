@@ -34,6 +34,9 @@
 
 #[allow(unsafe_code)]
 mod ffi;
+mod geometry;
+
+pub use geometry::VideoGeometry;
 
 #[doc(hidden)]
 pub use ffi::{Callback, Export, State};
@@ -45,9 +48,14 @@ pub use retroflux_libretro_sys as sys;
 /// Invoke once at crate scope in a dedicated `cdylib` with no other provider
 /// of `retro_*` symbols. The format must match every frame submitted by the
 /// emulator (`Rgb565`, `Xrgb1555` or `Xrgb8888`). See the crate safety contract.
+///
+/// Optionally pass a constant [`VideoGeometry`] to reserve a larger framebuffer:
+/// `export_core!(MyCore, Rgb565, geometry = VideoGeometry::bounded(512, 239).with_base_width(256));`.
+/// The emulator must still configure each new frame size before submitting it.
+/// Only changes to the advertised geometry, aspect or timing reach the frontend.
 #[macro_export]
 macro_rules! export_core {
-    ($emulator:ty, $format:ident) => {
+    ($emulator:ty, $format:ident $(, geometry = $geometry:expr)? $(,)?) => {
         const _: () = {
             use $crate::{sys, Callback};
             use std::ffi::{c_char, c_void};
@@ -57,7 +65,8 @@ macro_rules! export_core {
             // SAFETY: STATE is private to this one static export instance.
             #[allow(unsafe_code)]
             static CORE: $crate::Export<$emulator> =
-                unsafe { $crate::Export::new(&STATE, $crate::PixelFormat::$format) };
+                unsafe { $crate::Export::new(&STATE, $crate::PixelFormat::$format) }
+                    $(.with_geometry($geometry))?;
 
             $crate::libretro_symbols! {
                 retro_api_version() -> u32 { sys::RETRO_API_VERSION }

@@ -9,7 +9,7 @@ use std::thread::{self, LocalKey, ThreadId};
 use retroflux_core::{Host, PixelFormat, Session, Step};
 use retroflux_sdk::{AvInfo, Content, Emulator, NativeSession, Region};
 
-use crate::sys;
+use crate::{VideoGeometry, sys};
 
 #[cfg(feature = "oracle")]
 mod oracle;
@@ -33,23 +33,6 @@ pub enum Callback {
     Batch(sys::retro_audio_sample_batch_t),
     Poll(sys::retro_input_poll_t),
     Input(sys::retro_input_state_t),
-}
-
-fn system_av_info(av: AvInfo) -> sys::retro_system_av_info {
-    let g = av.geometry;
-    sys::retro_system_av_info {
-        geometry: sys::retro_game_geometry {
-            base_width: g.width,
-            base_height: g.height,
-            max_width: g.width,
-            max_height: g.height,
-            aspect_ratio: g.aspect_ratio.unwrap_or_default(),
-        },
-        timing: sys::retro_system_timing {
-            fps: av.frames_per_second,
-            sample_rate: av.sample_rate_hz,
-        },
-    }
 }
 
 // Never expose a mutable C pointer into a safe emulator's shared slice.
@@ -88,7 +71,7 @@ struct Machine<E> {
 }
 
 impl<E: Emulator> Machine<E> {
-    fn load(content: Content<'_>, callbacks: &Callbacks) -> Option<Self> {
+    fn load(content: Content<'_>, callbacks: &Callbacks, geometry: VideoGeometry) -> Option<Self> {
         let mut choices = Vec::new();
         callbacks
             .read_options::<E>(|key, value| {
@@ -98,7 +81,7 @@ impl<E: Emulator> Machine<E> {
             .ok()?;
         let session = callbacks.load_session::<E>(content, &choices)?;
         let av = session.av_info();
-        if !av.is_valid() {
+        if !geometry.accepts(av) {
             return None;
         }
         Some(Self {
@@ -136,6 +119,7 @@ impl<E> Default for State<E> {
 pub struct Export<E: 'static> {
     state: &'static LocalKey<RefCell<State<E>>>,
     format: PixelFormat,
+    geometry: VideoGeometry,
     metadata: OnceLock<[CString; 3]>,
     owner: Mutex<Option<ThreadId>>,
     failed: AtomicBool,
@@ -160,10 +144,16 @@ impl<E: Emulator> Export<E> {
         Self {
             state,
             format,
+            geometry: VideoGeometry::EXACT,
             metadata: OnceLock::new(),
             owner: Mutex::new(None),
             failed: AtomicBool::new(false),
         }
+    }
+
+    pub const fn with_geometry(mut self, geometry: VideoGeometry) -> Self {
+        self.geometry = geometry;
+        self
     }
 
     fn contain<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
@@ -259,7 +249,7 @@ impl<E: Emulator> Export<E> {
             state.machine.as_ref().map(|machine| machine.av.get())
         });
         let info = if let Some(av) = av {
-            system_av_info(av)
+            self.geometry.system_av_info(av)
         } else {
             // SAFETY: all fields are integer or floating point. Zero dimensions
             // signal failure rather than leaving caller memory uninitialized.
@@ -355,7 +345,7 @@ impl<E: Emulator> Export<E> {
                 }
                 _ => return false,
             };
-            let Some(machine) = Machine::load(content, &state.callbacks) else {
+            let Some(machine) = Machine::load(content, &state.callbacks, self.geometry) else {
                 return false;
             };
             if !state.callbacks.negotiate(self.format) || self.failed.load(Relaxed) {
@@ -551,6 +541,7 @@ impl<E: Emulator> Export<E> {
             let bridge = callbacks::Bridge {
                 cb: &state.callbacks,
                 av: &machine.av,
+                geometry: self.geometry,
                 last_pitch: &machine.last_pitch,
                 can_dupe: Default::default(),
                 format: self.format,

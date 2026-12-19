@@ -274,3 +274,39 @@ loading or hardware rendering.
 Keep [the independent diagnostic core](tests/test-core) separate from this SDK
 and exporter: otherwise a shared ABI error could hide a frontend bug. See the
 [oracle procedure](docs/compatibility.md).
+
+### Export variable video geometry
+
+By default, libretro's base and maximum dimensions both follow the exact SDK
+mode. If a machine can change its dot count without changing the nominal
+picture size, reserve the largest framebuffer and fix just the relevant base
+axis. For example, once the SNES workspace pins the SDK, exporter and test
+host to a revision with this API, replace its hand-written symbols and AV
+callback in `libretro/src/lib.rs` with:
+
+```rust
+use retroflux_libretro_export::{VideoGeometry, export_core};
+
+export_core!(
+    native_core::ExportCore,
+    Rgb565,
+    geometry = VideoGeometry::bounded(512, 239).with_base_width(256),
+);
+```
+
+Use `ExportCore`, not the native `Core` alias: it calls `frame.configure`
+with the **actual** width before presenting 256 or 512 dots. Width alone
+needs no frontend callback. The base height still follows the accepted
+224- or 239-line mode. Request width first and overscan separately so a
+frontend rejecting overscan can still receive 512×224 pixels. The emulator
+must crop or pad to the last accepted height; the exporter never resizes.
+Changes to base dimensions, aspect ratio, frame rate or sample rate still
+require `SET_SYSTEM_AV_INFO` acceptance, even within the reserved bounds.
+Rejection leaves the whole previous mode in force.
+
+`with_base_height` fixes the other axis when needed. Bounds must be nonzero
+and cover the base dimensions. An oversized initial mode fails load; an
+oversized `configure` returns false. Every frame must match the accepted
+SDK size and format, not just fit the framebuffer. Keep ABI tests, but call
+the generated symbols through `unsafe extern "C"` declarations rather than
+`super::retro_*` Rust paths, as in `crates/retroflux-libretro-export/tests/geometry.rs`.

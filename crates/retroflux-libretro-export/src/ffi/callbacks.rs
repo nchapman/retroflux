@@ -10,7 +10,7 @@ use retroflux_core::{
 };
 use retroflux_sdk::{CoreError, CoreOption, Emulator};
 
-use crate::sys;
+use crate::{VideoGeometry, sys};
 
 // Populated during registration and load. All calls below are synchronous on
 // the registering thread and use callbacks that remain live through deinit.
@@ -205,6 +205,7 @@ pub(super) struct Bridge<'a> {
     pub cb: &'a Callbacks,
     pub format: PixelFormat,
     pub av: &'a Cell<AvInfo>,
+    pub geometry: VideoGeometry,
     pub last_pitch: &'a Cell<Option<usize>>,
     pub can_dupe: OnceCell<bool>,
     pub disconnected: &'a HashSet<u32>,
@@ -248,28 +249,31 @@ impl AvSink for &Bridge<'_> {
             return false;
         }
         // The frontend obtains the initial configuration via get_system_av_info.
-        if self.av.get() == info {
+        let current = self.av.get();
+        if current == info {
             return true;
         }
-        let Some(env) = self.cb.environment else {
-            return false;
-        };
-        if !info.is_valid() {
+        if !self.geometry.accepts(info) {
             return false;
         }
-        let mut mode = super::system_av_info(info);
-        // SAFETY: SET_SYSTEM_AV_INFO reads one live AV struct synchronously.
-        let accepted = unsafe {
-            env(
-                sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO,
-                ptr::from_mut(&mut mode).cast(),
-            )
-        };
-        if !accepted || self.failed.load(Relaxed) {
-            return false;
+        if self.geometry.nominal(current) != self.geometry.nominal(info) {
+            let Some(env) = self.cb.environment else {
+                return false;
+            };
+            let mut mode = self.geometry.system_av_info(info);
+            // SAFETY: SET_SYSTEM_AV_INFO reads one live AV struct synchronously.
+            let accepted = unsafe {
+                env(
+                    sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO,
+                    ptr::from_mut(&mut mode).cast(),
+                )
+            };
+            if !accepted || self.failed.load(Relaxed) {
+                return false;
+            }
         }
+        // Even a local raster change needs new pixels at the exact accepted size.
         self.av.set(info);
-        // The frontend can reinitialize its video driver on a mode change.
         self.last_pitch.set(None);
         true
     }
