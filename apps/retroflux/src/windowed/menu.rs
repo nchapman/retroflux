@@ -326,11 +326,10 @@ impl Menu {
             );
         }
         body.push(row(footer).gap(8.0).height(48.0));
-        let body = column(body)
-            .padding(20.0)
-            .color(PAPER)
-            .bold()
-            .background(Color([0, 0, 0, if paused { 224 } else { 239 }]));
+        let mut body = column(body).padding(20.0).color(PAPER).bold();
+        if paused {
+            body = body.background(Color([0, 0, 0, 224]));
+        }
         self.ui.layout(viewport, body)
     }
 
@@ -347,8 +346,13 @@ impl Menu {
             return Ok(());
         };
         let frame = self.layout(viewport, status);
+        let background = if self.panel.page == Page::Pause {
+            frames.latest()
+        } else {
+            None
+        };
         self.graphics
-            .draw(presenter, window, &mut self.ui, &frame, frames.latest())
+            .draw(presenter, window, &mut self.ui, &frame, background)
     }
 }
 
