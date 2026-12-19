@@ -1,0 +1,51 @@
+name: Binary candidates
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: '1.99.0'
+
+jobs:
+  candidates:
+    name: Build and run v0.1.0 (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, ubuntu-24.04, macos-15]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Prepare toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      - name: Install Linux device dependencies and Android target
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang pkg-config libudev-dev libasound2-dev
+          rustup target add aarch64-linux-android
+
+      # The checkout provides the recipe only. Build payloads come exclusively
+      # from the five hash-pinned source releases. No artifact or release upload.
+      - name: Build, run desktop probes and inspect Android exports
+        run: |
+          args=()
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            args+=(--android-ndk "${ANDROID_NDK_HOME:?}")
+          fi
+          python -B tools/build_binaries.py --output target/candidates "${args[@]}"

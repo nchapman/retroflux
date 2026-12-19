@@ -27,6 +27,7 @@ run = [
     { task = "docs:check" },
     "python3 -B tools/test_coverage.py",
     "python3 -B tools/test_package_core.py",
+    "python3 -B tools/test_build_binaries.py",
     "sh tools/test-fetch-core.sh",
     "python3 -B -m unittest discover -s tools/gb-investigate",
     "cargo fmt --all --check",
@@ -37,6 +38,10 @@ run = [
     { task = "test" },
     "cargo test --locked -p retroflux-libretro-export --features oracle --test export",
 ]
+
+[tasks."build:candidates"]
+description = "Build private v0.1.0 binaries from pinned source archives and run desktop probes"
+run = "python3 -B tools/build_binaries.py"
 
 [tasks."package:core"]
 description = "Stage one reviewed libretro core as a local ZIP with SHA-256 checksums"

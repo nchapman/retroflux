@@ -28,6 +28,52 @@ binaries, checks Pulse with Lab and runs it in the headless frontend. It
 doesn't upload binaries, sign anything or publish a release. The independent
 ports' manual export workflows check architecture and ABI symbols only.
 
+## Build v0.1.0 binary candidates
+
+Use the [candidate builder](../tools/build_binaries.py) on one of the three
+native desktop targets above. It builds the frontend, Lab, Pulse and all four
+core exports from the **published v0.1.0 source archives**, not the current
+working trees. It checks each archive against a pinned SHA-256 before
+extracting it. This executes native code: use a trusted Rust 1.99.0 toolchain,
+Cargo configuration, environment and private output location. Install the
+[desktop build dependencies](../README.md#quick-start), Python 3.12+, curl,
+Git and Clang with ARMv4T support for the GBA test cartridge. On Windows use
+the MSVC toolchain and put LLVM's `clang` on `PATH`.
+
+```sh
+mise run build:candidates -- --output target/candidates
+# Or with an existing directory containing all five named *-source.tar.gz assets:
+python3 -B tools/build_binaries.py --sources downloads --output target/local
+```
+
+Use a new output directory for every run. `--sources` skips the archive
+downloads, not Cargo dependency resolution. From the resulting platform
+directory, verify `SHA256SUMS` and check `BUILD.json` for the five source
+commits. The staged frontend and Lab run each staged library with an original
+probe (no content for Pulse). Lab checks serialization, save RAM, reset and
+reload; the frontend must complete 60 headless frames. On macOS the libraries
+use `@rpath` IDs and ad hoc signatures, not Developer ID or notarization.
+
+On Linux or macOS, install the Android NDK and run:
+
+```sh
+rustup target add aarch64-linux-android
+mise run build:candidates -- --android-ndk "$ANDROID_NDK_HOME" --output target/with-android
+```
+
+This also produces `android-arm64/` with API 24 cores, no frontend. Checks
+cover ELF headers and required exported functions. The `.info` files come
+from the paired desktop libraries, not Android execution. Test on a real
+ARM64 device before distribution.
+
+The manual [binary workflow](../.github/workflows/binary-candidates.yml)
+runs the same recipe on three hosted desktops, adding Android on Linux.
+It prints checksums and discards the binaries; it never uploads artifacts or
+changes GitHub releases. **Keep these test directories private.** They aren't
+installers or distribution archives and do not contain the required notices
+and corresponding source. Follow the [packaging steps](core-packaging.md)
+and the release gates below before shipping any binaries.
+
 ## Before tagging Retroflux
 
 1. From a clean candidate run `mise run check`, `mise run coverage` and
