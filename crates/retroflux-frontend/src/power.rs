@@ -152,7 +152,7 @@ mod tests {
 
     impl Monitor {
         // Keep the real power supply out of headless menu updates.
-        pub(in crate::launcher) fn simulated() -> Self {
+        pub(crate) fn simulated() -> Self {
             Self {
                 battery: Some(Battery {
                     percent: 10,

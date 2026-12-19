@@ -39,6 +39,25 @@ run = [
     "cargo test --locked -p retroflux-libretro-export --features oracle --test export",
 ]
 
+[tasks."android:build"]
+description = "Build a locally signed ARM64 Android APK"
+tools = { android-sdk = "9.0", java = "temurin-11" }
+run = "sh apps/retroflux-android/build.sh"
+
+[tasks."android:check"]
+description = "Lint the ARM64 Android host and shared dependencies"
+tools = { android-sdk = "9.0", java = "temurin-11" }
+run = "sh apps/retroflux-android/build.sh check"
+
+[tasks."android:run"]
+description = "Build, install and launch Retroflux on the single USB Android device"
+tools = { android-sdk = "9.0" }
+depends = ["android:build"]
+run = [
+    "adb -d install -r target/android/retroflux.apk",
+    "adb -d shell am start -W -n org.retroflux.handheld/android.app.NativeActivity",
+]
+
 [tasks."build:candidates"]
 description = "Build private v0.1.0 binaries from pinned source archives and run desktop probes"
 run = "python3 -B tools/build_binaries.py"

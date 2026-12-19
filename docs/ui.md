@@ -115,7 +115,7 @@ fn browser<'a>(cursor: &'a mut ListState, names: &'a [String]) -> Element<'a, Ac
   the last layout's item count and visible range. Rebuild on changes before
   handling confirm. Layout clamps the cursor when the collection shrinks and
   calls the row builder only for the current page. See the [three list
-  examples](../apps/retroflux/src/launcher/menu.rs). Use
+  examples](../crates/retroflux-frontend/src/menu.rs). Use
   `.scroll_indicators(height, above, below)` to reserve two bands on an
   overflowing list. Layout shows each indicator only when rows are hidden
   on its side and omits both if a full row would no longer fit.
@@ -159,7 +159,7 @@ matching single-sample render pass. The renderer sets the viewport and
 scissor; draw it last. The host controls clearing, submission and presentation.
 Reuse a prepared UI across draws; submit the previous draw before preparing
 another. For one pass, `Renderer::render_to_view` handles preparation and
-submission. See the [shared drawing code](../apps/retroflux/src/ui/graphics.rs)
+submission. See the [shared drawing code](../crates/retroflux-frontend/src/ui/graphics.rs)
 and the [independent frontend examples](frontends.md).
 Disable default features for layout and input tests without wgpu.
 

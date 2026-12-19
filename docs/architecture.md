@@ -1,8 +1,9 @@
 # Architecture
 
-Retroflux has two independent applications. [Playback](../apps/retroflux/src/main.rs)
-composes a loaded core with runtime and device services. [Lab](../apps/retroflux-lab/src/main.rs)
-compares runs and analyzes traces. Neither application launches the other.
+[Desktop playback](../apps/retroflux/src/main.rs) and the [Android app](android.md)
+compose a core with runtime and device services. They share a launcher and
+player. [Lab](../apps/retroflux-lab/src/main.rs) runs independently to compare
+runs and analyze traces.
 The native SDK is a library path into the same session contract, not a second
 plugin ABI. See the [roadmap](../PLAN.md) for planned work and the
 [Mesen research note](mesen.md) for open SDK and Lab design questions.
@@ -34,6 +35,7 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-library](library.md) | Read-only, on-demand folder discovery, emulator hints and game labels; no UI or player dependency |
 | [retroflux-browser](../crates/retroflux-browser/src/lib.rs) | Asynchronous library navigation, local history, favorites and artwork without a UI or player |
 | [retroflux-ui](ui.md) | Scalable controller-first elements, virtual lists, activation and optional GPU drawing; no window or core dependency |
+| [retroflux-frontend](../crates/retroflux-frontend/src/lib.rs) | Shared library menu, visual style and GPU drawing; hosts own windows, input and launch policy |
 | [retroflux-window](../crates/retroflux-window/src/lib.rs) | `winit` event loop, native window, redraw notifications and controls; no core dependency |
 | [retroflux-recording](../crates/retroflux-recording/src/lib.rs) | Shared [`.rfr` format](recordings.md), controller `Frame`, recording and replay |
 | [retroflux-trace](../crates/retroflux-trace/src/lib.rs) | [Ordered hardware, mapping and coverage events](timelines.md) and [SM83 instruction and CPU bus traces](traces.md) |
@@ -56,6 +58,9 @@ The runtime can drive either session without knowing the adapter or devices.
   [windowed worker](#windowed-playback) thread in the same process.
   Native Pulse and the SDK are test
   dependencies, not built-in playback choices.
+- **`retroflux-android`** hosts the [Android app](android.md). NativeActivity
+  owns the window and event loop. A worker drives the bundled Pulse session,
+  samples the latest pad state and wakes the activity on frame publication.
 - **`retroflux-lab`** owns [diff](diff.md), [suite](suites.md),
   [playtest](playtest.md), `trace`, `diff-trace`, `inspect-trace`, `investigate`,
   [timeline](timelines.md), [coverage](execution-coverage.md) and [minimize](minimize.md). It

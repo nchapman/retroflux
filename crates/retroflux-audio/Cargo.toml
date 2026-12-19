@@ -18,5 +18,10 @@ retroflux-runtime = { workspace = true, optional = true }
 rtrb = { workspace = true, optional = true }
 rubato = { workspace = true, optional = true }
 
+# Request AAudio's low-latency path instead of the power-saving mixer,
+# whose callback size can exceed the bounded playback queue.
+[target.'cfg(target_os = "android")'.dependencies]
+cpal = { workspace = true, optional = true, features = ["realtime"] }
+
 [lints]
 workspace = true

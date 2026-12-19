@@ -1,0 +1,20 @@
+[package]
+name = "retroflux-frontend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+retroflux-browser.workspace = true
+retroflux-core.workspace = true
+retroflux-library.workspace = true
+retroflux-ui.workspace = true
+retroflux-video = { workspace = true, features = ["gpu"] }
+wgpu.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

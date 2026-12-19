@@ -276,6 +276,9 @@ impl Renderer {
             adapter,
             &wgpu::DeviceDescriptor {
                 required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+                // Mobile GPUs share system RAM. Avoid desktop-sized Vulkan allocation pools.
+                #[cfg(target_os = "android")]
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
                 ..Default::default()
             },
         )?;

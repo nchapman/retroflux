@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 retroflux-library.workspace = true
-retroflux-browser.workspace = true
+retroflux-frontend = { path = "../../crates/retroflux-frontend" }
 retroflux-ui.workspace = true
 wgpu.workspace = true
 winit.workspace = true

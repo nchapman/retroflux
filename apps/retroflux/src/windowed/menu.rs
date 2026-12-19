@@ -7,9 +7,11 @@ mod tests;
 use super::preview::{Preview, SLOT_COUNT, Slot};
 use super::settings::{Edit, Field, Snapshot};
 use super::{AppResult, Command, Display, KeyCode, Presenter, Window};
-use crate::ui::{Graphics, HINT_HEIGHT, INK, PAPER, hint, hint_group, menu_list};
 pub(super) use pad::{Input, MenuPad, channel};
 use pages::{Page, Row, Target};
+use retroflux_frontend::ui::{
+    self, Graphics, HINT_HEIGHT, INK, PAPER, hint, hint_group, menu_list,
+};
 use retroflux_libretro::DiscStatus;
 use retroflux_ui::{
     Color, Element, ListState, Navigation, Ui, Viewport, column, image, paragraph, row, spacer,
@@ -131,7 +133,7 @@ fn option_row(label: String, value: &str, selected: bool) -> Element<'_, Action>
 impl Menu {
     fn new(game_title: &str) -> Self {
         Self {
-            ui: crate::ui::new(),
+            ui: ui::new(),
             graphics: Graphics::default(),
             panel: Panel {
                 name: game_title.into(),
@@ -535,8 +537,17 @@ impl Menu {
         } else {
             None
         };
-        self.graphics
-            .draw(presenter, window, &mut self.ui, &frame, background)
+        if self.graphics.draw(
+            presenter,
+            size.into(),
+            &mut self.ui,
+            &frame,
+            background,
+            || window.pre_present_notify(),
+        )? {
+            window.request_redraw();
+        }
+        Ok(())
     }
 }
 

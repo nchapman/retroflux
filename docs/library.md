@@ -230,7 +230,7 @@ Roms/
 - Discovery skips dot names, `__MACOSX`, `.disabled` suffixes, symlink entries
   and special files. It doesn't look inside directories to predict whether
   they'll be empty. Choose a trusted root; directory filtering isn't a sandbox.
-- The caller chooses file extensions. The [launcher allowlist](../apps/retroflux/src/launcher/menu.rs)
+- The caller chooses file extensions. The [launcher allowlist](../crates/retroflux-frontend/src/menu.rs)
   includes ZIP for per-game archives. An entire system in a ZIP will also
   appear as one file, not a browsable directory.
 - In folder listings, an existing visible `.m3u` stands in for its discs

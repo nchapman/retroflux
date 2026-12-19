@@ -2,6 +2,9 @@ use std::error::Error;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use retroflux_frontend::Library;
+use retroflux_frontend::menu::{Menu, Message, Movement};
+use retroflux_frontend::ui::{self, Graphics};
 use retroflux_input::{Button, Gamepads, Pad};
 use retroflux_ui::{Frame, Navigation, Press, Ui, Viewport};
 use retroflux_video::{Presenter, Scale};
@@ -12,12 +15,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
-use super::Library;
-use super::menu::{Menu, Message, Movement};
 use super::player::Player;
 use crate::repeat::Held;
 use crate::sound::Warmup;
-use crate::ui::Graphics;
 use crate::windowed::{Game, Notice, SharedPads};
 
 const TITLE: &str = "Retroflux · Library";
@@ -88,7 +88,7 @@ impl Launcher {
             )?,
         );
         let presenter = Presenter::new(window.clone(), Scale::Fit)?;
-        let ui = crate::ui::new();
+        let ui = ui::new();
         let mut launcher = Self {
             window,
             presenter,
@@ -199,9 +199,17 @@ impl Launcher {
                 self.awaiting_frame = false;
                 self.menu.played();
             }
-        } else if let Some(frame) = &self.frame {
-            self.graphics
-                .draw(&mut self.presenter, &self.window, &mut self.ui, frame, None)?;
+        } else if let Some(frame) = &self.frame
+            && self.graphics.draw(
+                &mut self.presenter,
+                self.window.inner_size().into(),
+                &mut self.ui,
+                frame,
+                None,
+                || self.window.pre_present_notify(),
+            )?
+        {
+            self.window.request_redraw();
         }
         Ok(())
     }

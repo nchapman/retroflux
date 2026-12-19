@@ -1,0 +1,34 @@
+[package]
+name = "retroflux-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+retroflux-audio = { workspace = true, features = ["device"] }
+retroflux-core.workspace = true
+retroflux-input.workspace = true
+retroflux-frontend = { path = "../../crates/retroflux-frontend" }
+retroflux-player.workspace = true
+retroflux-pulse = { path = "../../cores/pulse" }
+retroflux-sdk.workspace = true
+retroflux-video = { workspace = true, features = ["gpu"] }
+retroflux-ui.workspace = true
+wgpu.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6.1", features = ["native-activity"] }
+ndk = { version = "0.9", features = ["rwh_06"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

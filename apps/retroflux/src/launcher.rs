@@ -3,16 +3,10 @@
 use std::path::PathBuf;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
+use retroflux_frontend::Library;
 
 mod host;
-pub(crate) mod menu;
 mod player;
-mod power;
-
-struct Library {
-    root: PathBuf,
-    options: retroflux_library::ListingOptions,
-}
 
 pub fn command() -> Command {
     Command::new("ui")
