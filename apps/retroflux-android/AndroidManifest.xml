@@ -5,7 +5,9 @@
     <application android:label="Retroflux" android:icon="@drawable/icon"
         android:hasCode="false" android:extractNativeLibs="true" android:allowBackup="false"
         android:appCategory="game" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <!-- A launcher intent must return to the session that owns the cartridge saves. -->
         <activity android:name="android.app.NativeActivity" android:exported="true"
+            android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|uiMode">
             <meta-data android:name="android.app.lib_name" android:value="retroflux_android" />

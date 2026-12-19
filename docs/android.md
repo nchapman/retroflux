@@ -44,7 +44,8 @@ use, such as Tangram Games' [Tobu Tobu Girl](https://tangramgames.itch.io/tobuto
 
 ```sh
 adb -d push "Tobu Tobu Girl.gb" /sdcard/Android/data/org.retroflux.handheld/files/Library/
-adb -d shell am start -S -W -n org.retroflux.handheld/android.app.NativeActivity
+adb -d shell am start -S -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+    -n org.retroflux.handheld/android.app.NativeActivity
 ```
 
 If the external directory is unavailable, the app opens its internal Pulse
@@ -72,6 +73,25 @@ originals elsewhere.
   resumes the same session if the activity survived. Process death starts a
   fresh session; history, favorites, UI size, explicitly saved settings and
   manual states persist. Use **Load State** to resume a manual snapshot.
+
+## Check launcher re-entry
+
+With no game running, start the installed app by component to exercise a
+launch intent different from the one the home screen sends:
+
+```sh
+adb -d shell am start -S -W -n org.retroflux.handheld/android.app.NativeActivity
+```
+
+Start Pulse, open its pause menu, press Home, then tap the Retroflux icon
+(not Recents). With the process still alive, expect the same pause menu,
+not a second library. Check that only one Retroflux activity is in the stack:
+
+```sh
+adb -d shell dumpsys activity activities | awk '
+    /Hist #[0-9]+:.*org\.retroflux\.handheld\/android\.app\.NativeActivity/ { count++; print }
+    END { exit count != 1 }'
+```
 
 ## Check performance
 
