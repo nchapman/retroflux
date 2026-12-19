@@ -394,8 +394,13 @@ impl Menu {
                 .width
                 .get_or_insert_with(|| option_width(&mut self.ui, rows));
             let inset = ((width - 40.0 - group_width.max(confirm_width)) / 2.0).max(0.0);
+            let heading = if panel.page == Page::Options {
+                ""
+            } else {
+                &panel.name
+            };
             body.push(
-                text(notice.unwrap_or(&panel.name), 22.0)
+                text(notice.unwrap_or(heading), 22.0)
                     .center_text()
                     .height(48.0),
             );
