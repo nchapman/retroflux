@@ -47,6 +47,7 @@ pub(super) struct Environment {
     pub(super) options: Options,
     pub(super) quirks: SerializationQuirks,
     pub(super) allow_override: bool,
+    pub(super) log_level: super::CoreLogLevel,
     pub(super) fast_forwarding: bool,
     pub(super) fast_forward_override: Option<FastForwardOverride>,
     pub(super) no_game: bool,
@@ -104,6 +105,7 @@ impl Environment {
             options: Options::new(options),
             quirks: SerializationQuirks::default(),
             allow_override: false,
+            log_level: super::CoreLogLevel::Info,
             fast_forwarding: false,
             fast_forward_override: None,
             no_game: false,
@@ -237,7 +239,9 @@ impl Environment {
                 RETRO_ENVIRONMENT_GET_LOG_INTERFACE
                 | RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION
                 | RETRO_ENVIRONMENT_SET_MESSAGE
-                | RETRO_ENVIRONMENT_SET_MESSAGE_EXT => return diagnostics::command(cmd, data),
+                | RETRO_ENVIRONMENT_SET_MESSAGE_EXT => {
+                    return diagnostics::command(self.log_level, cmd, data);
+                }
                 RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE if self.allow_override => {
                     if let Some(request) = data.cast::<FastForwardOverride>().as_ref() {
                         if !request.ratio.is_finite() {

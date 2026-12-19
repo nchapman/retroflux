@@ -43,6 +43,16 @@ void RETRO_CALLCONV retroflux_log(enum retro_log_level level, const char *fmt, .
     va_end(args);
 }
 
+void RETRO_CALLCONV retroflux_log_warn(enum retro_log_level level, const char *fmt, ...)
+{
+    if (level == RETRO_LOG_DEBUG || level == RETRO_LOG_INFO)
+        return;
+    va_list args;
+    va_start(args, fmt);
+    log_message(level, fmt, args);
+    va_end(args);
+}
+
 void RETRO_CALLCONV retroflux_log_verbose(enum retro_log_level level, const char *fmt, ...)
 {
     va_list args;

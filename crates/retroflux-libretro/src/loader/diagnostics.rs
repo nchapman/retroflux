@@ -1,15 +1,17 @@
 use std::ffi::{c_char, c_uint, c_void};
 
+use super::CoreLogLevel;
 use retroflux_libretro_sys::*;
 
 unsafe extern "C" {
+    fn retroflux_log_warn(level: retro_log_level, fmt: *const c_char, ...);
     fn retroflux_log_verbose(level: retro_log_level, fmt: *const c_char, ...);
     fn retroflux_log(level: retro_log_level, fmt: *const c_char, ...);
     fn retroflux_message(level: retro_log_level, text: *const c_char);
 }
 
 /// The caller guarantees the public header's pointer contract for this command.
-pub(super) unsafe fn command(cmd: u32, data: *mut c_void) -> bool {
+pub(super) unsafe fn command(level: CoreLogLevel, cmd: u32, data: *mut c_void) -> bool {
     if data.is_null() {
         return false;
     }
@@ -18,12 +20,11 @@ pub(super) unsafe fn command(cmd: u32, data: *mut c_void) -> bool {
     unsafe {
         match cmd {
             RETRO_ENVIRONMENT_GET_LOG_INTERFACE => {
-                let debug = std::env::var("RETROFLUX_CORE_DEBUG").as_deref() == Ok("1");
                 data.cast::<retro_log_callback>().write(retro_log_callback {
-                    log: Some(if debug {
-                        retroflux_log_verbose
-                    } else {
-                        retroflux_log
+                    log: Some(match level {
+                        CoreLogLevel::Debug => retroflux_log_verbose,
+                        CoreLogLevel::Info => retroflux_log,
+                        CoreLogLevel::Warn => retroflux_log_warn,
                     }),
                 })
             }
@@ -106,10 +107,12 @@ mod tests {
         // arguments match the promoted C types required by each format.
         unsafe {
             assert!(!command(
+                CoreLogLevel::default(),
                 RETRO_ENVIRONMENT_GET_LOG_INTERFACE,
                 ptr::null_mut()
             ));
             assert!(command(
+                CoreLogLevel::default(),
                 RETRO_ENVIRONMENT_GET_LOG_INTERFACE,
                 (&raw mut callback).cast()
             ));
@@ -123,25 +126,30 @@ mod tests {
             );
             log(RETRO_LOG_INFO, c"ready".as_ptr());
             assert!(command(
+                CoreLogLevel::default(),
                 RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION,
                 (&raw mut version).cast()
             ));
             assert_eq!(version, 1);
             assert!(command(
+                CoreLogLevel::default(),
                 RETRO_ENVIRONMENT_SET_MESSAGE,
                 (&raw mut legacy).cast()
             ));
             legacy.msg = ptr::null();
             assert!(command(
+                CoreLogLevel::default(),
                 RETRO_ENVIRONMENT_SET_MESSAGE,
                 (&raw mut legacy).cast()
             ));
             assert!(command(
+                CoreLogLevel::default(),
                 RETRO_ENVIRONMENT_SET_MESSAGE_EXT,
                 (&raw mut extended).cast()
             ));
             extended.msg = ptr::null();
             assert!(!command(
+                CoreLogLevel::default(),
                 RETRO_ENVIRONMENT_SET_MESSAGE_EXT,
                 (&raw mut extended).cast()
             ));

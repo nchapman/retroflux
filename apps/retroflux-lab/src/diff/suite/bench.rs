@@ -47,6 +47,12 @@ pub(super) fn command(cmd: Command) -> Command {
             .help("Include individual recording frame numbers and timings in JSON"),
     )
     .arg(
+        Arg::new("verbose-core-logs")
+            .long("verbose-core-logs")
+            .action(ArgAction::SetTrue)
+            .help("Include DEBUG and INFO core logs in workers (can distort timings)"),
+    )
+    .arg(
         Arg::new("wait-for-profiler")
             .long("wait-for-profiler")
             .requires("case")
@@ -144,6 +150,7 @@ struct Bench<'a> {
     trials: u32,
     wait: bool,
     raw: bool,
+    verbose: bool,
 }
 
 impl Bench<'_> {
@@ -182,7 +189,7 @@ impl Bench<'_> {
                     from_frame: row.from_frame,
                     frames: row.frames,
                 };
-                let measurement = worker::measure(&request, self.wait)
+                let measurement = worker::measure(&request, self.wait, self.verbose)
                     .map_err(|e| format!("{side} trial {trial}: {e}"))?;
                 row.record(trial, side, &measurement, self.raw)
                     .map_err(|e| format!("{side} trial {trial}: {e}"))?;
@@ -222,6 +229,7 @@ struct Report<'a> {
     correctness_checked: bool,
     timing_unit: &'static str,
     profiler_wait: bool,
+    core_log_level: &'static str,
     lock_checksum: &'a str,
     core_blake3: BTreeMap<Side, String>,
     trials_per_core: u32,
@@ -361,6 +369,7 @@ pub(crate) fn run(args: &ArgMatches, project: Option<(&Path, &Path, &[String])>)
         trials,
         wait,
         raw: args.get_flag("per-frame"),
+        verbose: args.get_flag("verbose-core-logs"),
     };
     let from_frame = *args.get_one::<u64>("from-frame").unwrap();
     let single = args.get_one::<String>("case");
@@ -409,6 +418,7 @@ pub(crate) fn run(args: &ArgMatches, project: Option<(&Path, &Path, &[String])>)
         correctness_checked: false,
         timing_unit: "ns",
         profiler_wait: wait,
+        core_log_level: if bench.verbose { "debug" } else { "warn" },
         lock_checksum: &frozen.checksum,
         core_blake3: hashes,
         trials_per_core: trials,

@@ -53,11 +53,30 @@ pub enum HardwareApi {
     Vulkan,
 }
 
+/// Minimum severity for GET_LOG_INTERFACE, independent of frontend messages.
+#[derive(Clone, Copy)]
+pub enum CoreLogLevel {
+    Debug,
+    Info,
+    Warn,
+}
+
+impl Default for CoreLogLevel {
+    fn default() -> Self {
+        if std::env::var("RETROFLUX_CORE_DEBUG").as_deref() == Ok("1") {
+            Self::Debug
+        } else {
+            Self::Info
+        }
+    }
+}
+
 /// One owner-thread handle. Dropping it does not unload the native library.
 pub struct LibretroCore {
     exports: Exports,
     path: Option<CString>,
     realtime: bool,
+    log_level: CoreLogLevel,
     api: HardwareApi,
     observer: Option<fn(&CompatibilityReport)>,
     _lease: MutexGuard<'static, Libraries>,
@@ -65,6 +84,11 @@ pub struct LibretroCore {
 }
 
 impl LibretroCore {
+    /// Select the callback before the core can cache it during startup.
+    pub fn set_log_level(&mut self, level: CoreLogLevel) {
+        self.log_level = level;
+    }
+
     /// Open an explicit filesystem path, validate all required symbols and check the API.
     /// After a successful OS load, even a rejected core remains mapped until process exit.
     ///
@@ -152,6 +176,7 @@ impl LibretroCore {
             exports,
             path: path.to_str().and_then(|s| CString::new(s).ok()),
             realtime: false,
+            log_level: CoreLogLevel::default(),
             api: HardwareApi::Auto,
             observer: None,
             _lease: lease,

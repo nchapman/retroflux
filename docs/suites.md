@@ -315,6 +315,12 @@ process with empty directories, and uses the original inputs. Cores never
 run concurrently. Each case starts reference first, then alternates order
 on successive paired trials. The default is five trials per core per case.
 
+Benchmark workers discard DEBUG and INFO from the libretro log callback
+before formatting, even with `RETROFLUX_CORE_DEBUG=1`. Warnings, errors,
+frontend messages and direct writes to stderr are unaffected. Use
+`--verbose-core-logs` for diagnostics, not speed comparisons: logging I/O
+can dominate the timed step. JSON records `core_log_level` (warn or debug).
+
 Choose `--case ID`, `--fast` or all cases. `--from-frame` starts at 1 by
 default, `--frames` defaults to the remainder. An explicit interval must fit
 every selected recording; the command never silently shortens it.

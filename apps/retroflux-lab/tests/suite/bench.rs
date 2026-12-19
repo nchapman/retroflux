@@ -21,6 +21,48 @@ fn read(cmd: &mut Command, code: i32) -> Value {
 }
 
 #[test]
+fn benchmark_filters_low_priority_logs_unless_verbose() {
+    let core = diagnostic();
+    let mut plan = plan();
+    plan["cases"][0]["decisions"] = json!(1);
+    let dir = fixture(plan, core, "log-steps");
+    for verbose in [false, true] {
+        let mut cmd = bench(&dir.0);
+        cmd.arg("--reference")
+            .arg(core)
+            .args(["--trials", "1", "--frames", "3"])
+            .env("RETROFLUX_SCENARIO", "log-steps")
+            .env("RETROFLUX_CORE_DEBUG", "1");
+        if verbose {
+            cmd.arg("--verbose-core-logs");
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        for level in ["DEBUG", "INFO", "WARN", "ERROR"] {
+            let expected = if verbose || matches!(level, "WARN" | "ERROR") {
+                3
+            } else {
+                0
+            };
+            assert_eq!(
+                stderr
+                    .matches(&format!("[core {level}] diagnostic step"))
+                    .count(),
+                expected,
+                "{stderr}"
+            );
+        }
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            report["core_log_level"],
+            if verbose { "debug" } else { "warn" }
+        );
+        assert_eq!(report["aggregate"]["reference"]["frames"], 3);
+    }
+}
+
+#[test]
 fn paired_trials_alternate_and_time_different_outputs_without_claiming_parity() {
     let mut plan = plan();
     plan["reference_options"] = json!(["pulse_stride=2"]);

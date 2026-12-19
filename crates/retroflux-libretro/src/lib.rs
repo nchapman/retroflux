@@ -26,8 +26,9 @@ pub use content::read_zip_member;
 mod loader;
 
 pub use loader::{
-    CompatibilityReport, ControllerType, CoreOption, CoreOptionCategory, Directories, DiscStatus,
-    FastForwardOverride, HardwareApi, InputDescriptor, LibretroCore, LibretroSession, MemoryRegion,
+    CompatibilityReport, ControllerType, CoreLogLevel, CoreOption, CoreOptionCategory, Directories,
+    DiscStatus, FastForwardOverride, HardwareApi, InputDescriptor, LibretroCore, LibretroSession,
+    MemoryRegion,
 };
 
 /// An owned snapshot; no strings or slices borrow memory from the core.

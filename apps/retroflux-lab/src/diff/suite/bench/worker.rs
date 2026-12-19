@@ -73,6 +73,11 @@ pub(crate) fn command() -> Command {
                 .long("set-option")
                 .action(ArgAction::Append),
         )
+        .arg(
+            Arg::new("verbose-core-logs")
+                .long("verbose-core-logs")
+                .action(ArgAction::SetTrue),
+        )
         .arg(Arg::new("wait").long("wait").action(ArgAction::SetTrue))
 }
 
@@ -94,7 +99,7 @@ fn silent_worker_cannot_stall_the_batch() {
     ));
 }
 
-pub(super) fn measure(request: &Request, wait: bool) -> AppResult<Measurement> {
+pub(super) fn measure(request: &Request, wait: bool, verbose: bool) -> AppResult<Measurement> {
     let directory = tempfile::tempdir()?;
     // Unlike diff, the worker is silent for the entire replay. Allow five
     // minutes plus one second per ten steps, including untimed pre-roll.
@@ -116,6 +121,9 @@ pub(super) fn measure(request: &Request, wait: bool) -> AppResult<Measurement> {
     }
     for value in &request.options {
         command.arg("--set-option").arg(value);
+    }
+    if verbose {
+        command.arg("--verbose-core-logs");
     }
     if wait {
         command.arg("--wait");
@@ -254,8 +262,13 @@ fn replay(
             .map(String::as_str),
     )?;
     let content = args.get_one::<PathBuf>("content").map(PathBuf::as_path);
-    let mut session =
-        open(path("core"))?.start_with_options(&mut host, content, dirs, requested.clone())?;
+    let mut core = open(path("core"))?;
+    core.set_log_level(if args.get_flag("verbose-core-logs") {
+        retroflux_libretro::CoreLogLevel::Debug
+    } else {
+        retroflux_libretro::CoreLogLevel::Warn
+    });
+    let mut session = core.start_with_options(&mut host, content, dirs, requested.clone())?;
     let result = (|| -> AppResult<_> {
         session.validate_options(&requested)?;
         let id = recording::content_id(&session)?;

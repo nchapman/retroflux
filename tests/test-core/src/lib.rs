@@ -444,6 +444,15 @@ extern "C" fn retro_run() {
         if matches!(core.scenario.as_str(), "gl-core" | "gl-rejected") {
             return core.hardware_frame();
         }
+        if core.scenario == "log-steps" {
+            let mut callback = LogCallback { log: None };
+            assert!(core.request(GET_LOG_INTERFACE, &mut callback));
+            let log = callback.log.unwrap();
+            for level in 0..=3 {
+                // SAFETY: The frontend supplied this logger; the format takes no arguments.
+                unsafe { log(level, c"diagnostic step".as_ptr()) };
+            }
+        }
         if core.scenario == "flycast-pad" {
             let mut updated = false;
             assert!(core.request(GET_VARIABLE_UPDATE, &mut updated));

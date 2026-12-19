@@ -88,6 +88,7 @@ impl LibretroCore {
             env.api = self.api;
         }
         env.allow_override = self.realtime;
+        env.log_level = self.log_level;
         env.report = self.observer.map(|_| Default::default());
         let mut session = LibretroSession {
             core: self,
