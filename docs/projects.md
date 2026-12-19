@@ -110,7 +110,7 @@ retroflux-lab suite workload --group compatibility --fast --json
 retroflux-lab suite workload --case intro --json
 ```
 
-Pipe stdout directly to the native benchmark or [register coverage runner](execution-coverage.md#replay-frozen-game-boy-routes).
+Pipe stdout directly to the native benchmark or [register coverage runner](execution-coverage.md#replay-frozen-routes).
 **Keep the output private**: it
 contains absolute local paths. No local configuration, emulator or adapter
 is required. The selectors follow `suite run` (default: acceptance). Selecting
