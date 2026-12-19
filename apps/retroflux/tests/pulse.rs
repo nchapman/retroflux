@@ -3,34 +3,10 @@ mod support;
 
 use std::fs;
 
-use retroflux_audio::AudioRecorder;
-use retroflux_core::{Host, SaveRam, SaveState, Step};
-use retroflux_input::ScriptedInput;
-use retroflux_libretro::{Directories, LibretroCore};
-use retroflux_pulse::{Pulse, REVERSE};
-use retroflux_runtime::{AvHistory, run_steps};
-use retroflux_sdk::Content;
-use retroflux_test_host::TestHost;
-use retroflux_video::FrameRecorder;
-
-#[derive(Default)]
-struct Capture {
-    video: FrameRecorder,
-    audio: AudioRecorder,
-    input: ScriptedInput,
-    av: AvHistory,
-}
-
-impl Capture {
-    fn host(&mut self) -> Host<'_> {
-        Host {
-            video: &mut self.video,
-            audio: &mut self.audio,
-            input: &mut self.input,
-            av: &mut self.av,
-        }
-    }
-}
+use retroflux_compare::parity::{Frame, Parity, buttons};
+use retroflux_libretro::{Directories, LibretroCore, LibretroSession};
+use retroflux_pulse::Pulse;
+use retroflux_sdk::{Button, Content, CoreError, NativeSession};
 
 #[test]
 fn exported_pulse_keeps_machine_state_battery_and_preferences_independent() {
@@ -74,7 +50,7 @@ fn exported_pulse_keeps_machine_state_battery_and_preferences_independent() {
 }
 
 #[test]
-fn exported_pulse_matches_native_frame_by_frame() {
+fn exported_pulse_matches_native_frame_by_frame() -> Result<(), CoreError> {
     let library = support::build_core("retroflux-pulse-libretro");
     let temp = support::TestDir::new("pulse-comparison");
     let dir = &temp.0;
@@ -85,100 +61,64 @@ fn exported_pulse_matches_native_frame_by_frame() {
         save: dir.join("save"),
     };
 
-    let mut native = TestHost::<Pulse>::load(Content::Bytes(&[7])).unwrap();
-    let mut exported = Capture::default();
+    let native = NativeSession::<Pulse>::load(Content::Bytes(&[7]))?;
     #[allow(unsafe_code)]
     // SAFETY: The only plugin in this process is the trusted workspace Pulse
     // export, built against the libretro ABI with synchronous callbacks.
-    let core = unsafe { LibretroCore::open(library) }.unwrap();
-    let mut session = core
-        .start(&mut exported.host(), Some(&content), directories)
-        .unwrap();
-    assert_eq!(exported.av.changes().len(), 1);
+    let core = unsafe { LibretroCore::open(library) }?;
+    let mut pair = Parity::start(native, |host| core.start(host, Some(&content), directories))?;
+    assert_eq!(pair.battery()?, [0]);
 
     // The first pass ends away from the starting column so reset is observable.
-    let script = [(0, 7), (1, 8), (1, 7), (1, 6), (0, 5)];
+    let script = [(false, 7), (true, 8), (true, 7), (true, 6), (false, 5)];
     for pass in 0..2 {
         if pass == 1 {
-            native.reset().unwrap();
-            session.reset(&mut exported.host()).unwrap();
-            assert_eq!(exported.av.changes().len(), 2);
+            pair.reset(LibretroSession::reset)?;
+            assert_eq!(pair.battery()?, [5]);
         }
         for (reverse, column) in script {
-            native.input.push([((0, REVERSE), reverse)].into());
-            exported.input.push([((0, REVERSE), reverse)].into());
-            let start = native.audio.samples().len();
-            assert_eq!(native.run_frames(1).unwrap(), Step::Continue);
-            assert_eq!(
-                run_steps(&mut session, &mut exported.host(), 1).unwrap(),
-                Step::Continue
-            );
-
-            assert_eq!(exported.av.changes(), native.av.changes());
-            assert_eq!(exported.video.presentations(), native.video.presentations());
-            let frame = exported.video.last_frame().unwrap();
-            assert_eq!(frame, native.video.last_frame().unwrap());
-            let color: u16 = if reverse == 1 { 0xf800 } else { 0x07e0 };
-            assert_eq!(frame.data[2 * column..2 * column + 2], color.to_ne_bytes());
-            assert_eq!(exported.audio.samples().len(), start + 800);
-            assert_eq!(
-                exported.audio.samples()[start..],
-                native.audio.samples()[start..]
-            );
+            let input = if reverse {
+                buttons(&[(0, Button::B)])
+            } else {
+                Frame::default()
+            };
+            let output = pair.step(input)?;
+            assert_eq!(output.configurations, pass + 1);
+            assert_eq!(output.audio.len(), 800 * 4);
+            // One presentation of a 16x8 RGBA image, after the capture header.
+            assert_eq!(&output.video[..12], &[16, 0, 0, 0, 8, 0, 0, 0, 1, 0, 0, 0]);
+            let color = if reverse {
+                [255, 0, 0, 255]
+            } else {
+                [0, 255, 0, 255]
+            };
+            let start = 12 + 4 * column;
+            assert_eq!(output.video[start..start + 4], color);
         }
     }
-    // Both resets retained the separate battery-backed frame count.
-    assert_eq!(native.session().battery()[0].get(), 10);
-    assert_eq!(session.save_ram_size(&mut exported.host()).unwrap(), 1);
-    let mut counter = [0];
-    session
-        .read_save_ram(&mut exported.host(), &mut counter)
-        .unwrap();
-    assert_eq!(counter, [10]);
-    session
-        .restore_save_ram(&mut exported.host(), &[254])
-        .unwrap();
-    native.session().battery()[0].set(254);
-
-    let mut checkpoint = [0];
-    native.session().serialize(&mut checkpoint).unwrap();
+    assert_eq!(pair.battery()?, [10]);
+    let checkpoint = pair.checkpoint()?;
     assert_eq!(checkpoint, [6]);
-    assert_eq!(
-        session.capture_state(&mut exported.host()).unwrap(),
-        checkpoint
-    );
-    assert_eq!(session.options()[0].key, "pulse_stride");
-    assert!(session.set_option("pulse_stride", "3").is_err());
-    assert!(native.session().set_option("pulse_stride", "3").is_err());
-    session.set_option("pulse_stride", "2").unwrap();
-    native.session().set_option("pulse_stride", "2").unwrap();
+    pair.restore_battery(&[254])?;
+    assert_eq!(pair.export.options()[0].key, "pulse_stride");
+    assert!(pair.export.set_option("pulse_stride", "3").is_err());
+    assert!(pair.native.set_option("pulse_stride", "3").is_err());
+    pair.export.set_option("pulse_stride", "2")?;
+    pair.native.set_option("pulse_stride", "2")?;
 
     for (i, column) in [6, 8, 6].into_iter().enumerate() {
         if i == 2 {
-            session
-                .restore_state(&mut exported.host(), &checkpoint)
-                .unwrap();
-            native.session().unserialize(&checkpoint).unwrap();
+            pair.restore(&checkpoint)?;
+            // The live host counter wrapped and must not rewind with the column.
+            assert_eq!(pair.battery()?, [0]);
         }
-        assert_eq!(native.run_frames(1).unwrap(), Step::Continue);
-        assert_eq!(
-            run_steps(&mut session, &mut exported.host(), 1).unwrap(),
-            Step::Continue
-        );
-        assert_eq!(exported.video.last_frame(), native.video.last_frame());
-        let frame = exported.video.last_frame().unwrap();
-        assert_eq!(
-            frame.data[2 * column..2 * column + 2],
-            0x07e0u16.to_ne_bytes()
-        );
-        assert_eq!(exported.audio.samples(), native.audio.samples());
-        session
-            .read_save_ram(&mut exported.host(), &mut counter)
-            .unwrap();
-        assert_eq!(counter, [native.session().battery()[0].get()]);
+        let output = pair.step(Frame::default())?;
+        let start = 12 + 4 * column;
+        assert_eq!(output.video[start..start + 4], [0, 255, 0, 255]);
+        assert_eq!(pair.battery()?, [255u8.wrapping_add(i as u8)]);
     }
-    assert_eq!(counter, [1]);
-    // Settings and battery RAM are not rewound with the saved column.
-    assert_eq!(session.capture_state(&mut exported.host()).unwrap(), [8]);
-    session.close(&mut exported.host()).unwrap();
+    // The stride setting also survived the restore.
+    assert_eq!(pair.checkpoint()?, [8]);
+    pair.close(LibretroSession::close)?;
+    Ok(())
 }

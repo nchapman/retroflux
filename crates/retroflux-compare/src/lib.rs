@@ -1,8 +1,9 @@
-//! First-divergence comparison of two trusted native emulators from power-on.
+//! First-divergence comparison of trusted native emulators and [export parity](parity) tests.
 //! See `docs/native-comparison.md` for the replay and observation contracts.
 
 pub mod capture;
 mod difference;
+pub mod parity;
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -228,34 +229,51 @@ struct Observation<'a, E> {
 
 impl<E: Emulator> Observation<'_, E> {
     fn bytes(&mut self, channel: Channel) -> Result<Cow<'_, [u8]>, Error> {
-        let invalid = |reason| Error::Memory {
-            side: self.side,
-            frame: self.frame,
-            channel,
-            reason,
-        };
-        let bytes = match channel {
-            Channel::Video => return Ok(Cow::Borrowed(self.output.video)),
-            Channel::Audio => return Ok(Cow::Borrowed(self.output.audio)),
-            Channel::Av => return Ok(Cow::Borrowed(self.output.av.expect("configured at load"))),
-            Channel::System => Cow::Borrowed(self.session.system_ram()),
-            Channel::Vram => Cow::Borrowed(self.session.video_ram()),
-            Channel::Save => Cow::Owned(self.session.battery().iter().map(Cell::get).collect()),
-            Channel::Rtc => Cow::Owned(self.session.rtc().iter().map(Cell::get).collect()),
-        };
-        if bytes.is_empty() {
-            return Err(invalid("unavailable"));
+        match channel {
+            Channel::Video => Ok(Cow::Borrowed(self.output.video)),
+            Channel::Audio => Ok(Cow::Borrowed(self.output.audio)),
+            Channel::Av => Ok(Cow::Borrowed(self.output.av.expect("configured at load"))),
+            _ => native_memory(self.session, channel, self.ram_sizes).map_err(|reason| {
+                Error::Memory {
+                    side: self.side,
+                    frame: self.frame,
+                    channel,
+                    reason,
+                }
+            }),
         }
-        if bytes.len() > 16 * 1024 * 1024 {
-            return Err(invalid("exceeds 16 MiB"));
-        }
-        // The SDK already fixes the battery and RTC allocation at load.
-        if matches!(channel, Channel::System | Channel::Vram) {
-            let size = &mut self.ram_sizes[usize::from(channel == Channel::Vram)];
-            if *size.get_or_insert(bytes.len()) != bytes.len() {
-                return Err(invalid("length changed since load"));
-            }
-        }
-        Ok(bytes)
     }
+}
+
+fn native_memory<'a, E: Emulator>(
+    session: &'a NativeSession<E>,
+    channel: Channel,
+    ram_sizes: &mut [Option<usize>; 2],
+) -> Result<Cow<'a, [u8]>, &'static str> {
+    let bytes = match channel {
+        Channel::System => Cow::Borrowed(session.system_ram()),
+        Channel::Vram => Cow::Borrowed(session.video_ram()),
+        Channel::Save => Cow::Owned(session.battery().iter().map(Cell::get).collect()),
+        Channel::Rtc => Cow::Owned(session.rtc().iter().map(Cell::get).collect()),
+        _ => return Err("not a memory channel"),
+    };
+    check_memory_size(bytes.len())?;
+    // The SDK already fixes the battery and RTC allocation at load.
+    if matches!(channel, Channel::System | Channel::Vram) {
+        let size = &mut ram_sizes[usize::from(channel == Channel::Vram)];
+        if *size.get_or_insert(bytes.len()) != bytes.len() {
+            return Err("length changed since load");
+        }
+    }
+    Ok(bytes)
+}
+
+fn check_memory_size(size: usize) -> Result<(), &'static str> {
+    if size == 0 {
+        return Err("unavailable");
+    }
+    if size > 16 * 1024 * 1024 {
+        return Err("exceeds 16 MiB");
+    }
+    Ok(())
 }

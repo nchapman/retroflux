@@ -121,6 +121,18 @@ impl<const PACKED: bool, const REQUIRED: bool> Emulator for Machine<PACKED, REQU
         self.system_ram()
     }
 
+    const STATE_BYTES: usize = 2;
+
+    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        bytes.copy_from_slice(&self.ram);
+        Ok(())
+    }
+
+    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        self.ram.copy_from_slice(bytes);
+        Ok(())
+    }
+
     fn save_ram_bytes(&self) -> usize {
         usize::from(self.behavior != "absent")
     }
@@ -430,4 +442,141 @@ fn firmware_errors_identify_the_side_without_echoing_inputs() {
         invalid.to_string(),
         "candidate failed at frame 0: undeclared firmware filename"
     );
+}
+
+mod parity {
+    use super::{Candidate, Reference};
+    use retroflux_compare::parity::{Error, Frame, Parity, buttons};
+    use retroflux_compare::{ByteDifference, Channel};
+    use retroflux_sdk::{Button, Content, NativeSession, Step};
+
+    // Stand in for the loader with a second SDK session. As with libretro,
+    // negotiate AV on the supplied host before returning the loaded session.
+    fn pair(
+        behavior: &str,
+        boot: u8,
+    ) -> Result<Parity<Reference, NativeSession<Candidate>>, Error> {
+        let native = NativeSession::load(Content::None).unwrap();
+        Parity::start(native, |host| {
+            let export = NativeSession::<Candidate>::load_with_firmware(
+                Content::None,
+                &[("behavior", behavior)],
+                &[("boot.bin", &[boot])],
+            )?;
+            assert!(host.av.configure(export.av_info()));
+            Ok(export)
+        })
+    }
+
+    fn input(n: u8) -> Frame {
+        let mut input = buttons(&[
+            (0, Button::A),
+            (3, if n == 1 { Button::B } else { Button::Y }),
+        ]);
+        input.0[38..40].copy_from_slice(&(-1000 * i16::from(n)).to_le_bytes());
+        input
+    }
+
+    #[test]
+    fn steps_full_input_and_reacquires_memory_after_cross_restore() -> Result<(), Error> {
+        let mut pair = pair("normal", 0)?;
+        let state = pair.checkpoint()?;
+        for n in 1..=2 {
+            let output = pair.step(input(n))?;
+            assert!(!output.video.is_empty());
+            assert_eq!(output.audio.len(), 8);
+            let bytes = pair.memory(Channel::System, |s, _| Ok(s.system_ram().to_vec()))?;
+            assert_eq!(bytes, [n, 0]);
+        }
+        pair.restore_battery(&[42])?;
+        pair.restore(&state)?;
+        assert_eq!(pair.battery()?, [42]);
+        let bytes = pair.memory(Channel::Vram, |s, _| Ok(s.video_ram().to_vec()))?;
+        assert_eq!(bytes, [0, 0]);
+        pair.step(input(1))?;
+        assert_eq!(pair.frame(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn first_output_difference_identifies_boundary_and_channel() {
+        for (behavior, frame, channel, detail) in [
+            ("initial", 0, Channel::Av, "50.0"),
+            ("short", 1, Channel::Audio, "2 vs 1 stereo samples"),
+            ("change", 2, Channel::Video, "pixel (0, 1)"),
+        ] {
+            let run = || -> Result<(), Error> {
+                let mut pair = pair(behavior, 0)?;
+                pair.step(input(1))?;
+                pair.step(input(2))?;
+                Ok(())
+            };
+            let error = run().unwrap_err();
+            assert!(error.to_string().contains(detail));
+            assert!(
+                matches!(error, Error::Divergence { frame: f, difference } if f == frame && difference.channel == channel)
+            );
+        }
+    }
+
+    #[test]
+    fn checkpoint_and_live_battery_locate_the_first_unequal_byte() {
+        let mut state = pair("normal", 9).unwrap();
+        assert!(matches!(
+            state.checkpoint(),
+            Err(Error::State {
+                frame: 0,
+                offset: 1,
+                ..
+            })
+        ));
+        let mut battery = pair("normal", 9).unwrap();
+        let Error::Divergence { frame, difference } = battery.battery().unwrap_err() else {
+            panic!()
+        };
+        assert_eq!((frame, difference.channel), (0, Channel::Save));
+        assert_eq!(
+            difference.byte,
+            Some(ByteDifference {
+                offset: 0,
+                reference: 0,
+                candidate: 9
+            })
+        );
+    }
+
+    #[test]
+    fn missing_memory_shutdown_and_session_failure_are_not_matches() {
+        let mut missing = pair("absent", 0).unwrap();
+        let error = missing
+            .memory(Channel::System, |s, _| Ok(s.system_ram().to_vec()))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Machine {
+                frame: 0,
+                side: "export",
+                ..
+            }
+        ));
+        let mut stop = pair("stop", 0).unwrap();
+        assert!(matches!(
+            stop.step(input(1)),
+            Err(Error::Shutdown {
+                frame: 1,
+                native: Step::Continue,
+                export: Step::Shutdown,
+            })
+        ));
+        let mut fail = pair("fail", 0).unwrap();
+        assert!(matches!(
+            fail.step(input(1)),
+            Err(Error::Machine {
+                frame: 1,
+                side: "export",
+                operation: "step",
+                ..
+            })
+        ));
+    }
 }

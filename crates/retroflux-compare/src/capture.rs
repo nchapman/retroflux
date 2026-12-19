@@ -25,11 +25,15 @@ impl AudioSink for Audio {
 }
 
 #[derive(Clone, Default)]
-struct Mode(Option<Vec<u8>>);
+struct Mode {
+    current: Option<Vec<u8>>,
+    configurations: usize,
+}
 
 impl AvSink for Mode {
     fn configure(&mut self, info: AvInfo) -> bool {
-        self.0 = Some(format!("{info:?}").into_bytes());
+        self.current = Some(format!("{info:?}").into_bytes());
+        self.configurations += 1;
         true
     }
 }
@@ -53,6 +57,8 @@ pub struct Output<'a> {
     /// Interleaved signed little-endian stereo samples.
     pub audio: &'a [u8],
     pub av: Option<&'a [u8]>,
+    /// Total AV configurations received, including the initial mode.
+    pub configurations: usize,
 }
 
 impl Capture {
@@ -101,7 +107,8 @@ impl Capture {
             video: if count > 0 { &self.image } else { &[] },
             screen: &self.image,
             audio: &self.audio.bytes,
-            av: self.av.0.as_deref(),
+            av: self.av.current.as_deref(),
+            configurations: self.av.configurations,
         })
     }
 }

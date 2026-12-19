@@ -30,7 +30,7 @@ retroflux-runtime = { workspace = true, features = ["storage-simulation"] }
 retroflux-audio = { workspace = true, features = ["simulation"] }
 retroflux-pulse = { path = "../../cores/pulse" }
 retroflux-sdk.workspace = true
-retroflux-test-host.workspace = true
+retroflux-compare.workspace = true
 zip.workspace = true
 
 # Only explicit --core and --emulators trust decisions may invoke the unsafe loader.

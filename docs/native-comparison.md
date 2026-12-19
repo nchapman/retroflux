@@ -6,6 +6,8 @@ this runs **trusted** SDK emulators in the same process. It needs no libretro
 export, window, device, save directory or child process. There is no sandbox,
 timeout or protection against a core that panics or corrupts shared state.
 
+To test the ABI of one core instead, [compare its native and exported sessions](#test-a-native-core-against-its-export).
+
 Add `retroflux-compare`, `retroflux-recording` and `retroflux-sdk` as workspace
 dependencies of the caller. With `A` as the reference and `B` as the candidate:
 
@@ -94,3 +96,71 @@ pin revisions separately and keep private files out of Git.
   return `Err`, never a match or divergence. Machine and memory errors identify
   the side and frame. Reports contain no recording or content paths; treat
   emulator-supplied error text and recorded inputs as potentially sensitive.
+
+## Test a native core against its export
+
+Use `retroflux_compare::parity::Parity` as a **test dependency** to check that
+input, output and state survive the export boundary. This tests the adapter,
+not emulation accuracy. No recording is required. For a runnable, ROM-free
+example see the [Pulse test](../apps/retroflux/tests/pulse.rs):
+
+```sh
+cargo test --locked -p retroflux --test pulse exported_pulse_matches_native_frame_by_frame
+```
+
+The harness pairs a fresh SDK `NativeSession` with any `retroflux_core::Session`
+that configures AV on the supplied host at startup. It never loads a library.
+The caller must open **only a trusted build**, respect the loader's one-core
+per process rule, keep temporary directories alive, and supply the same
+content, options and firmware on both sides. Unlike `compare`, this API cannot
+verify their identity. For example, given an already opened `LibretroCore`, a
+probe exposing system RAM, battery and deterministic save states can use:
+
+```rust
+use std::path::Path;
+use retroflux_compare::{Channel, parity::{Frame, Parity, buttons}};
+use retroflux_libretro::{Directories, LibretroCore, LibretroSession, MemoryRegion};
+use retroflux_sdk::{Button, Content, CoreError, Emulator, NativeSession};
+
+fn check_export<E: Emulator>(
+    core: LibretroCore, probe: &Path, dirs: Directories,
+) -> Result<(), CoreError> {
+    let native = NativeSession::<E>::load(Content::Bytes(&std::fs::read(probe)?))?;
+    let mut pair = Parity::start(native, |host| core.start(host, Some(probe), dirs))?;
+    pair.battery()?; // compare power-on values
+    pair.step(buttons(&[(0, Button::A), (1, Button::Start)]))?;
+    pair.memory(Channel::System, |s, h| s.read_memory(h, MemoryRegion::SystemRam))?;
+    let checkpoint = pair.checkpoint()?;
+    pair.step(Frame::default())?;
+    let live = pair.battery()?;
+    pair.restore(&checkpoint)?;
+    assert_eq!(pair.battery()?, live); // machine state must not rewind the battery
+    pair.step(Frame::default())?;
+    pair.reset(LibretroSession::reset)?;
+    pair.step(Frame::default())?;
+    pair.close(LibretroSession::close)?;
+    Ok(())
+}
+```
+
+- `step` gives each side an independent copy of one four-player `Frame`. It
+  requires both to continue. Load, step, reset and restore compare normalized
+  video, audio and current AV exactly, in that order, as [above](#boundaries-and-results).
+  A match can include two skipped presentations or two empty audio batches.
+  Use the returned export `Output` to require specific pixels, sample counts or
+  AV configuration counts. `pair.native` and `pair.export` allow direct option
+  changes and probe-specific assertions.
+- Memory checks are explicit: call `memory` at each boundary you care about,
+  pairing `System`, `Vram`, `Save` or `Rtc` with the corresponding export read.
+  Both views must be nonempty and at most 16 MiB. `battery()` uses `SaveRam`
+  directly; `restore_battery(bytes)` installs the same host bytes on both sides
+  and checks readback. Omit these calls on machines without those regions.
+- `checkpoint()` compares both `SaveState` images byte for byte and keeps one
+  copy. `restore()` sends those identical bytes through both restore paths,
+  not a battery or clock snapshot. To check exact continuation, also restore
+  any required host state. Use only compatible checkpoints from this pair.
+- Propagate the first `parity::Error` and stop. `Divergence` includes the frame
+  and `Difference` (native is reference); `State` reports the first differing
+  offset and lengths. `Shutdown` identifies both step results and `Machine`
+  identifies the side and operation. Frame 0 is load. `pair.frame()` counts
+  inputs across resets and restores, not the machine's internal time.
