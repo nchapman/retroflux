@@ -1,8 +1,9 @@
 # v0.1 release qualification
 
 **[Download v0.1.0](https://github.com/nchapman/retroflux/releases/tag/v0.1.0).**
-Choose the ZIP for your operating system and CPU. Verify its SHA-256 against
-`SHA256SUMS-binaries` on the release page and extract it into a new folder.
+Choose the ZIP for your operating system and CPU. Verify its SHA-256 using
+`SHA256SUMS-linux` for Linux or `SHA256SUMS-binaries` for macOS and Windows.
+Extract it into a new folder.
 Keep the executables and Pulse together and follow `INSTALL.md` inside the
 archive. Download emulator cores separately.
 
@@ -75,22 +76,24 @@ ARM64 device before distribution.
 The manual [binary workflow](../.github/workflows/binary-candidates.yml)
 runs the same recipe on three hosted desktops, adding Android on Linux.
 Windows and Linux also run [paired save and reload checks](../tools/desktop_smoke.py)
-with pinned RetroArch 1.22.2 builds and the generated probes. Linux runs the
-windowed checks in an [offline Ubuntu 24.04 container](../tools/linux-smoke.Dockerfile)
-with Xvfb, X11 input, 128-bit Mesa llvmpipe and PulseAudio. Only the listed
-inputs enter the container. The AppImage crashed before saving on the bare
-[hosted runner](https://github.com/nchapman/retroflux/actions/runs/50535100064)
-even without the SDK. The cause remains unknown; the container check does not
-establish support for that environment.
+with pinned RetroArch 1.22.2 builds and the generated probes. Ubuntu 24.04's
+archive has 1.18.0, so CI verifies and installs the 1.22.2 `.deb` from
+[Libretro’s stable PPA](https://launchpad.net/~libretro/+archive/ubuntu/stable)
+without adding the PPA. It runs the checks directly under Xvfb with PulseAudio.
 
-First, the Linux check runs
-the [independent diagnostic](../tests/test-core/src/lib.rs) without the SDK.
+**Linux AppImage issue:** The 1.22.2 AppImage crashed before the first
+diagnostic frame on the [hosted runner](https://github.com/nchapman/retroflux/actions/runs/50535100064)
+and a physical Intel laptop. It also crashed with Gambatte, mGBA, Nestopia and
+Snes9x on the laptop. Arch’s signed 1.22.2-6 package saved and reloaded all four
+third-party cores and all four Retroflux cores there. The fault is unresolved;
+use a native package instead of that AppImage for these checks.
+
+The Linux check first runs the [independent diagnostic](../tests/test-core/src/lib.rs) without the SDK.
 It must reach three frames, request shutdown, save a state and unload. A
 failure here helps distinguish host issues from release-core regressions.
 The four release probes must still complete without requesting shutdown.
 
-RetroArch on Windows uses GDI with
-audio disabled. Only in that mode, the exact `[ERROR] failed_to_start_audio_driver`
+RetroArch on Windows uses GDI with audio disabled. Only in that mode, the exact `[ERROR] failed_to_start_audio_driver`
 message is logged but does not fail the state test. Other errors, shutdowns
 and missing save or restore evidence still fail it. Review the logs for audio
 drops and fallback drivers. Neither setup verifies physical controllers or speakers.

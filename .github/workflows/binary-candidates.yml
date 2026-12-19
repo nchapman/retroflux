@@ -91,17 +91,20 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 12
         run: |
-          curl -qfsSL --proto '=https' --max-time 180 -o RetroArch.7z https://buildbot.libretro.com/stable/1.22.2/linux/x86_64/RetroArch.7z
-          echo '7d62da9a21397d6e1b9490785cedbeafd262781b50115076736fbe8a77ef30e9  RetroArch.7z' | sha256sum -c -
-          7z x -y -bso0 RetroArch.7z 'RetroArch-Linux-x86_64/RetroArch-Linux-x86_64.AppImage'
-          chmod +x RetroArch-Linux-x86_64/*.AppImage
+          # Pin the single Noble package from Libretro's signed stable PPA index.
+          curl -qfsSL --proto '=https' --max-time 180 -o retroarch.deb \
+            'https://ppa.launchpadcontent.net/libretro/stable/ubuntu/pool/main/r/retroarch/retroarch_1.22.2+ppa1.1-1~ubuntu24.04.1_amd64.deb'
+          echo '44bf0da82afb609d2f8631d3cabf3298ddccb060456987f31c4a9265d8d15774  retroarch.deb' | sha256sum -c -
+          sudo apt-get install -y --no-install-recommends ./retroarch.deb xvfb xauth pulseaudio \
+            mesa-vulkan-drivers libgl1-mesa-dri libegl-mesa0 libxkbcommon-x11-0
           # Keep the diagnostic independent of the release SDK and outside the artifact.
           rustc --edition=2024 --crate-type cdylib -O tests/test-core/src/lib.rs -o target/control_libretro.so
-          docker build -t retroflux-linux-smoke - < tools/linux-smoke.Dockerfile
-          set -o pipefail
-          tar cf - tools/{build_binaries,desktop_smoke,package_core}.py tests/compatibility/retroarch.cfg \
-            RetroArch-Linux-x86_64/RetroArch-Linux-x86_64.AppImage target/control_libretro.so \
-            target/candidates/linux-x86_64 target/probes | docker run --rm --init -i --network none retroflux-linux-smoke
+          # The probes use separate homes but need the same PulseAudio socket.
+          XDG_RUNTIME_DIR=$(mktemp -d)
+          export XDG_RUNTIME_DIR
+          pulseaudio --start
+          xvfb-run -a python -B tools/desktop_smoke.py target/candidates/linux-x86_64 target/probes \
+            /usr/bin/retroarch --control target/control_libretro.so
 
       - name: Check Windows save and reload with RetroArch 1.22.2
         if: runner.os == 'Windows'

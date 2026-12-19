@@ -91,6 +91,8 @@ class PlaybackTests(unittest.TestCase):
             cfg = desktop_smoke.settings(Path('home'), False)
             self.assertIn('input_driver = "x"', cfg.splitlines())
             self.assertIn('audio_enable = "true"', cfg.splitlines())
+            self.assertIn('suspend_screensaver_enable = "false"', cfg.splitlines())
+            self.assertIn('desktop_menu_enable = "false"', cfg.splitlines())
 
     def test_retroflux_requires_requested_phase_and_frame_count(self):
         log = 'Saved state 0: test\nFrames: 120\n'

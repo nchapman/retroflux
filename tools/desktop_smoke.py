@@ -26,7 +26,10 @@ def settings(home, load):
         cfg = cfg.replace('savestate_auto_load = "false"', 'savestate_auto_load = "true"')
     cfg += '\nmidi_driver = "null"\n'
     if not WINDOWS:
-        cfg += 'video_context_driver = "x"\n'
+        # Xvfb has no desktop services. The PPA build can abort on diagnostic
+        # teardown with the optional desktop menu enabled.
+        cfg += ('video_context_driver = "x"\nsuspend_screensaver_enable = "false"\n'
+                'desktop_menu_enable = "false"\n')
         cfg = (cfg.replace('input_driver = "null"', 'input_driver = "x"')
                .replace('audio_driver = "null"', 'audio_driver = "pulse"')
                .replace('audio_enable = "false"', 'audio_enable = "true"'))
