@@ -31,14 +31,13 @@ export with the Retroflux frontend on PATH (Linux: use `.so`):
 retroflux run --core target/release/lib{{crate}}_libretro.dylib --headless --frames 60
 ```
 
-With a trusted newer `RETROFLUX_LAB` that provides `conformance` and
-`core-info` (not the starter's current pin), exercise the built library
-and generate its RetroArch metadata:
+Exercise the built library and generate its RetroArch metadata with the
+pinned Lab (Linux: use `.so`):
 
 ```sh
 core=target/release/lib{{crate}}_libretro.dylib
-"$RETROFLUX_LAB" conformance --core "$core"
-"$RETROFLUX_LAB" core-info --core "$core" --metadata libretro/core-info.toml --output-dir target
+mise run lab -- conformance --core "$core"
+mise run lab -- core-info --core "$core" --metadata libretro/core-info.toml --output-dir target
 ```
 
 Update the declarations as your core changes. These commands execute native

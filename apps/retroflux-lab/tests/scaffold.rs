@@ -76,7 +76,7 @@ fn creates_an_independent_project_without_running_tools() {
     assert!(manifest.contains("name = \"test-port2\""));
     assert!(read("libretro/Cargo.toml").contains("name = \"test-port2-libretro\""));
     let cargo: toml::Table = toml::from_str(&manifest).unwrap();
-    let rev = "5d6e7f2be989b924834b4b35845e7ab20bca9784";
+    let rev = "e8c98aa305e39868ea3544d657259e9fe623817a";
     for name in [
         "retroflux-sdk",
         "retroflux-libretro-export",
@@ -244,7 +244,7 @@ fn check_generated_workspace(use_checkout: bool) {
         assert!(target.join(profile).join(&library).is_file());
     }
     // Exercise the actual release artifact with this Lab, including when the
-    // starter itself uses the older published SDK and Lab pin.
+    // starter itself uses the published SDK and Lab pin.
     let export = target.join("release").join(library);
     let path = export.to_str().unwrap();
     let result = lab(&root, &["conformance", "--core", path]);
@@ -267,6 +267,27 @@ fn check_generated_workspace(use_checkout: bool) {
     assert!(info.contains("supports_no_game = \"true\""));
     if !use_checkout {
         check_published_lab(&root);
+        for args in [
+            vec!["conformance", "--core", path],
+            vec![
+                "core-info",
+                "--core",
+                path,
+                "--metadata",
+                "libretro/core-info.toml",
+                "--output-dir",
+                ".",
+            ],
+        ] {
+            let output = Command::new("sh")
+                .current_dir(&root)
+                .env_remove("RETROFLUX_LAB")
+                .arg("tools/lab.sh")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
     }
 }
 

@@ -86,8 +86,8 @@ run Clippy on all targets and features with warnings denied, build docs with
 warnings and missing documentation denied, then build and test the workspace
 and verify both debug and release libretro libraries exist. The checkout's
 Lab also [exercises the release export](export-conformance.md) and generates
-RetroArch metadata from `libretro/core-info.toml` in both cases. The older
-pinned Lab isn't expected to provide these two commands.
+RetroArch metadata from `libretro/core-info.toml` in both cases. The published-pin
+check runs these commands again using the starter's own Lab launcher.
 
 Before release, run the same checks from the **Retroflux checkout** with the
 generated manifest unchanged, so Cargo uses the published Git revision.
