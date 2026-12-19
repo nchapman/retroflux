@@ -67,6 +67,16 @@ fn options() -> Menu {
 }
 
 #[test]
+fn pause_actions_fit_on_one_screen_with_the_slot_preview() {
+    let mut menu = Menu::new("Test Game");
+    menu.update(Arc::new(settings()));
+    layout(&mut menu);
+    enter(&mut menu, &[ArrowDown]);
+    assert!(menu.selecting_slot());
+    assert_eq!(menu.panel.cursor.visible(), 0..menu.panel.rows.len());
+}
+
+#[test]
 fn nested_picker_keeps_parent_selection_and_returns_the_raw_core_value() {
     let mut menu = options();
     assert_eq!(

@@ -75,6 +75,16 @@ pub(super) struct Menu {
     pub slot: Slot,
 }
 
+// Six actions, a title and a footer leave two 12-unit gaps at 480p.
+const PAUSE_HEIGHT: f32 = 52.0;
+
+fn pause_label<'a>(label: impl Into<std::borrow::Cow<'a, str>>) -> Element<'a, Action> {
+    text(label, 30.0)
+        .height(PAUSE_HEIGHT)
+        .padding_x(20.0)
+        .pill()
+}
+
 impl Menu {
     fn new(game_title: &str) -> Self {
         Self {
@@ -250,27 +260,36 @@ impl Menu {
             .selecting_slot()
             .then(|| self.preview((width - 260.0).min(304.0)));
         let panel = &mut self.panel;
+        let row_height = if paused { PAUSE_HEIGHT } else { 48.0 };
         let notice = status.filter(|label| *label != "Paused");
         let mut footer = Vec::new();
         if paused && let Some(message) = notice {
             footer.push(
                 text(message, 18.0)
                     .padding_x(16.0)
-                    .padding_y(8.0)
+                    .height(PAUSE_HEIGHT)
                     .background(Color::BLACK)
                     .pill(),
             );
         }
         footer.push(spacer());
+        let button = |key, label: &str| {
+            let pill = hint(key, label);
+            if paused {
+                pill.height(PAUSE_HEIGHT)
+            } else {
+                pill
+            }
+        };
         let selected = panel.selected();
         let help = selected.map_or(String::new(), |r| r.help.clone());
         let mut confirm = if self.confirming { "Confirm" } else { "Select" };
         if let Some(Target::Choose(choice)) = selected.map(|r| &r.target) {
             let clear = matches!(choice.field, Field::Pad(..) | Field::Shortcut(_));
-            footer.push(hint("X", if clear { "Clear" } else { "Reset" }));
+            footer.push(button("X", if clear { "Clear" } else { "Reset" }));
             confirm = "Choose";
         }
-        footer.push(hint(
+        footer.push(button(
             "B",
             if self.confirming {
                 "Cancel"
@@ -281,44 +300,52 @@ impl Menu {
             },
         ));
         if !matches!(selected.map(|r| &r.target), Some(Target::Empty)) {
-            footer.push(hint("A", confirm));
+            footer.push(button("A", confirm));
         }
         let confirming = self.confirming;
         let rows = &panel.rows;
-        let actions = list(&mut panel.cursor, rows.len(), 48.0, move |i, selected| {
-            let entry = &rows[i];
-            let label = if confirming && selected {
-                format!("Confirm {}", entry.label)
-            } else {
-                entry.label.clone()
-            };
-            if entry.value.is_empty() {
-                return item(label, selected, "");
-            }
-            let value = if selected {
-                format!("‹  {}  ›", entry.value)
-            } else {
-                entry.value.clone()
-            };
-            let mut line = row([text(label, 23.0), spacer(), text(value, 21.0)])
-                .padding_x(16.0)
-                .height(41.0)
-                .gap(8.0);
-            if selected {
-                line = line.background(PAPER).color(Color::BLACK).pill();
-            }
-            row([line.grow()])
-        });
+        let actions = list(
+            &mut panel.cursor,
+            rows.len(),
+            row_height,
+            move |i, selected| {
+                let entry = &rows[i];
+                let label = if confirming && selected {
+                    format!("Confirm {}", entry.label)
+                } else {
+                    entry.label.clone()
+                };
+                if paused {
+                    let mut action = pause_label(label);
+                    if selected {
+                        action = action.background(PAPER).color(Color::BLACK);
+                    }
+                    return row([action, spacer()]);
+                }
+                if entry.value.is_empty() {
+                    return item(label, selected, "");
+                }
+                let value = if selected {
+                    format!("‹  {}  ›", entry.value)
+                } else {
+                    entry.value.clone()
+                };
+                let mut line = row([text(label, 23.0), spacer(), text(value, 21.0)])
+                    .padding_x(16.0)
+                    .height(41.0)
+                    .gap(8.0);
+                if selected {
+                    line = line.background(PAPER).color(Color::BLACK).pill();
+                }
+                row([line.grow()])
+            },
+        );
         let mut body = Vec::new();
         if paused {
-            let game = row([text(&panel.name, 32.0)])
-                .height(60.0)
-                .padding_x(24.0)
-                .background(Color::BLACK)
-                .pill();
+            let game = pause_label(&panel.name).background(Color::BLACK);
             body.push(row([game, spacer()]));
-            let height = rows.len() as f32 * 48.0;
-            let mut middle = vec![column([actions]).width(224.0).height(height), spacer()];
+            let height = rows.len() as f32 * row_height;
+            let mut middle = vec![column([actions]).grow().height(height)];
             if let Some(preview) = preview {
                 middle.push(preview);
             }
@@ -340,7 +367,7 @@ impl Menu {
                 .color(Color::rgb(205, 211, 206)),
             );
         }
-        body.push(row(footer).gap(8.0).height(48.0));
+        body.push(row(footer).gap(8.0).height(row_height));
         let mut body = column(body).padding(20.0).color(PAPER).bold();
         if paused {
             body = body.background(Color([0, 0, 0, 224]));

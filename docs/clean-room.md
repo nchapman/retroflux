@@ -46,7 +46,9 @@ own list state, core metadata and playback commands.
 How is the game identified while paused? LessUI’s [short title](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/docs/images/screenshots/minui-menu-md.png)
 and [long title](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/docs/images/screenshots/minui-menu-sfc.png)
 screenshots show a black pill at the upper left that fits the game name
-and ellipsizes when space runs out.
+and ellipsizes when space runs out. The title, highlighted action and footer
+share a 60-pixel height at 640×480. Retroflux uses the same proportions
+with shorter pills to fit six actions instead of five.
 
 ## Provenance log
 
