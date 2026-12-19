@@ -1,11 +1,17 @@
 # v0.1 release qualification
 
-**[v0.1.0](https://github.com/nchapman/retroflux/releases/tag/v0.1.0) is a source release.**
-Download `retroflux-0.1.0-source.tar.gz` and `SHA256SUMS` into the same
+**[Download v0.1.0](https://github.com/nchapman/retroflux/releases/tag/v0.1.0).**
+Choose the ZIP for your operating system and CPU. Verify its SHA-256 against
+`SHA256SUMS-binaries` on the release page and extract it into a new folder.
+Keep the executables and Pulse together and follow `INSTALL.md` inside the
+archive. Download emulator cores separately.
+
+To build from the original source, download
+`retroflux-0.1.0-source.tar.gz` and `SHA256SUMS` into the same
 directory. Verify the archive with `shasum -a 256 -c SHA256SUMS` or
 `sha256sum -c SHA256SUMS` before extracting it. Follow the
 [build instructions](../README.md) from the extracted directory. Cargo fetches
-the locked dependencies on the first build. No prebuilt executables are included.
+the locked dependencies on the first build.
 
 Retroflux versions the frontend, Lab and SDK together. Each
 emulator is a separate product with its own version, changelog and release
