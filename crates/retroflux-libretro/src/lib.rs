@@ -27,7 +27,7 @@ mod loader;
 
 pub use loader::{
     CompatibilityReport, ControllerType, CoreOption, CoreOptionCategory, Directories,
-    FastForwardOverride, InputDescriptor, LibretroCore, LibretroSession, MemoryRegion,
+    FastForwardOverride, HardwareApi, InputDescriptor, LibretroCore, LibretroSession, MemoryRegion,
 };
 
 /// An owned snapshot; no strings or slices borrow memory from the core.

@@ -1,4 +1,4 @@
-//! Offscreen desktop GL for Linux. The core owns GL state, not the window.
+//! Offscreen hardware contexts for Linux. The core owns GL state, not the window.
 
 use std::ffi::{CStr, c_void};
 use std::sync::LazyLock;
@@ -7,8 +7,13 @@ use glow::HasContext;
 use khronos_egl as egl;
 use retroflux_libretro_sys::*;
 
-use super::callbacks;
+use super::{HardwareApi, callbacks, vulkan::Vulkan};
 use crate::CoreError;
+
+#[cfg(feature = "gpu")]
+mod interop;
+#[cfg(feature = "gpu")]
+mod transfer;
 
 // Like the native cores, keep the dynamically loaded driver mapped. EGL displays
 // are shared by platform, not owned by a session: don't terminate another user's
@@ -19,12 +24,23 @@ static EGL: LazyLock<Result<egl::DynamicInstance, String>> = LazyLock::new(|| {
         .map_err(|e| e.to_string())
 });
 
-pub(super) struct Hardware {
+pub(super) enum Hardware {
+    Gl(Box<Gl>),
+    Vulkan {
+        backend: Box<Vulkan>,
+        request: retro_hw_render_callback,
+        ready: bool,
+    },
+}
+
+pub(super) struct Gl {
     egl: &'static egl::DynamicInstance,
     display: egl::Display,
     context: egl::Context,
     request: retro_hw_render_callback,
     target: Option<Box<Target>>,
+    #[cfg(feature = "gpu")]
+    transfer: Option<transfer::Transfer>,
 }
 
 struct Target {
@@ -35,15 +51,16 @@ struct Target {
 }
 
 /// `data` follows the in/out contract for SET_HW_RENDER.
-pub(super) unsafe fn negotiate(slot: &mut Option<Hardware>, data: *mut c_void) -> bool {
+pub(super) unsafe fn negotiate(
+    slot: &mut Option<Hardware>,
+    api: HardwareApi,
+    data: *mut c_void,
+) -> bool {
     let descriptor = data.cast::<retro_hw_render_callback>();
     // SAFETY: A non-null descriptor has initialized input fields. The two
     // frontend output slots may be uninitialized; never read them as pointers.
     let request = unsafe {
-        if descriptor.is_null()
-            || (*descriptor).context_type != RETRO_HW_CONTEXT_OPENGL_CORE
-            || (*descriptor).context_reset.is_none()
-        {
+        if descriptor.is_null() || (*descriptor).context_reset.is_none() {
             return false;
         }
         let mut copy = std::mem::MaybeUninit::uninit();
@@ -53,7 +70,20 @@ pub(super) unsafe fn negotiate(slot: &mut Option<Hardware>, data: *mut c_void) -
         (&raw mut (*ptr).get_proc_address).write(Some(callbacks::proc_address));
         copy.assume_init()
     };
-    match Hardware::create(request) {
+    let result = match request.context_type {
+        RETRO_HW_CONTEXT_OPENGL_CORE if api != HardwareApi::Vulkan => {
+            Gl::create(request).map(|gl| Hardware::Gl(Box::new(gl)))
+        }
+        RETRO_HW_CONTEXT_VULKAN if api != HardwareApi::GlCore => {
+            Vulkan::new().map(|v| Hardware::Vulkan {
+                backend: Box::new(v),
+                request,
+                ready: false,
+            })
+        }
+        _ => return false,
+    };
+    match result {
         Ok(hw) => {
             *slot = Some(hw);
             // SAFETY: Only return the completed descriptor on success.
@@ -61,7 +91,7 @@ pub(super) unsafe fn negotiate(slot: &mut Option<Hardware>, data: *mut c_void) -
             true
         }
         Err(error) => {
-            eprintln!("OpenGL context unavailable: {error}");
+            eprintln!("Hardware context unavailable: {error}");
             false
         }
     }
@@ -82,14 +112,156 @@ impl Drop for Current {
     }
 }
 
-impl Drop for Hardware {
+impl Drop for Gl {
     fn drop(&mut self) {
-        // No shared objects: destroying the context releases the attachments too.
+        #[cfg(feature = "gpu")]
+        if self.transfer.is_some()
+            && let Ok(_current) = self.bind()
+        {
+            self.disconnect();
+        }
+        // Destroying the context releases the remaining attachments.
         let _ = self.egl.destroy_context(self.display, self.context);
     }
 }
 
 impl Hardware {
+    pub(super) unsafe fn interface(&self, data: *mut c_void) -> bool {
+        match self {
+            Self::Vulkan {
+                backend,
+                ready: true,
+                ..
+            } => {
+                // SAFETY: The core supplied the interface output slot.
+                unsafe { backend.interface(data) }
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn bind(&self) -> Result<Option<Current>, CoreError> {
+        match self {
+            Self::Gl(gl) => gl.bind().map(Some),
+            Self::Vulkan { .. } => Ok(None),
+        }
+    }
+
+    pub(super) fn fits(&self, width: u32, height: u32) -> bool {
+        width > 0
+            && height > 0
+            && u64::from(width) * u64::from(height) <= 64 * 1024 * 1024
+            && match self {
+                Self::Gl(gl) => gl
+                    .target
+                    .as_ref()
+                    .is_none_or(|t| width <= t.width && height <= t.height),
+                Self::Vulkan { .. } => true,
+            }
+    }
+
+    pub(super) fn prepare(
+        &mut self,
+        width: u32,
+        height: u32,
+        negotiation: super::vulkan::Negotiation,
+    ) -> Result<unsafe extern "C" fn(), CoreError> {
+        match self {
+            Self::Gl(gl) => gl.prepare(width, height),
+            Self::Vulkan {
+                backend,
+                request,
+                ready,
+            } => {
+                backend.prepare(negotiation).map_err(CoreError::Hardware)?;
+                *ready = true;
+                Ok(request.context_reset.expect("checked on negotiation"))
+            }
+        }
+    }
+
+    pub(super) fn destroy_callback(&self) -> retro_hw_context_reset_t {
+        match self {
+            Self::Gl(gl) => gl.target.as_ref().and(gl.request.context_destroy),
+            Self::Vulkan { request, ready, .. } => {
+                ready.then_some(request.context_destroy).flatten()
+            }
+        }
+    }
+
+    pub(super) fn framebuffer(&self) -> usize {
+        match self {
+            Self::Gl(gl) => gl
+                .target
+                .as_ref()
+                .map_or(0, |t| t.framebuffer.0.get() as usize),
+            _ => 0,
+        }
+    }
+
+    pub(super) fn proc_address(&self, symbol: &CStr) -> retro_proc_address_t {
+        match self {
+            Self::Gl(gl) => gl.proc_address(symbol),
+            _ => None,
+        }
+    }
+
+    pub(super) fn repeat(&self) -> Result<(), &'static str> {
+        if let Self::Vulkan {
+            backend,
+            ready: true,
+            ..
+        } = self
+        {
+            backend.repeat()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn read(
+        &self,
+        width: u32,
+        height: u32,
+        pixels: &mut Vec<u8>,
+    ) -> Result<(), &'static str> {
+        if !self.fits(width, height) {
+            return Err("invalid hardware frame dimensions");
+        }
+        let pitch = width as usize * 4;
+        pixels.resize(pitch * height as usize, 0);
+        let flip = match self {
+            Self::Gl(gl) => {
+                let target = gl.target.as_ref().ok_or("hardware frame before reset")?;
+                if gl.egl.get_current_context() != Some(gl.context) {
+                    return Err("invalid GL context");
+                }
+                target.read(width, height, pixels)?;
+                gl.request.bottom_left_origin
+            }
+            Self::Vulkan {
+                backend,
+                request,
+                ready: true,
+            } => {
+                backend.read(width, height, pixels)?;
+                request.bottom_left_origin
+            }
+            _ => return Err("hardware frame before reset"),
+        };
+        if flip {
+            let (top, bottom) = pixels.split_at_mut(height as usize / 2 * pitch);
+            for (a, b) in top
+                .chunks_exact_mut(pitch)
+                .zip(bottom.rchunks_exact_mut(pitch))
+            {
+                a.swap_with_slice(b);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Gl {
     fn create(request: retro_hw_render_callback) -> Result<Self, String> {
         let egl = EGL.as_ref().map_err(Clone::clone)?;
         let extensions = egl
@@ -145,6 +317,8 @@ impl Hardware {
             context: context.map_err(|e| e.to_string())?,
             request,
             target: None,
+            #[cfg(feature = "gpu")]
+            transfer: None,
         })
     }
 
@@ -169,16 +343,6 @@ impl Hardware {
         Ok(current)
     }
 
-    pub(super) fn fits(&self, width: u32, height: u32) -> bool {
-        width > 0
-            && height > 0
-            && u64::from(width) * u64::from(height) <= 64 * 1024 * 1024
-            && self
-                .target
-                .as_ref()
-                .is_none_or(|t| width <= t.width && height <= t.height)
-    }
-
     pub(super) fn prepare(
         &mut self,
         width: u32,
@@ -200,16 +364,6 @@ impl Hardware {
         Ok(self.request.context_reset.expect("checked on negotiation"))
     }
 
-    pub(super) fn destroy_callback(&self) -> retro_hw_context_reset_t {
-        self.target.as_ref().and(self.request.context_destroy)
-    }
-
-    pub(super) fn framebuffer(&self) -> usize {
-        self.target
-            .as_ref()
-            .map_or(0, |t| t.framebuffer.0.get() as usize)
-    }
-
     pub(super) fn proc_address(&self, symbol: &CStr) -> retro_proc_address_t {
         let function = self.egl.get_proc_address(symbol.to_str().ok()?)?;
         // SAFETY: On Linux the system and C calling conventions are identical.
@@ -217,31 +371,6 @@ impl Hardware {
         Some(unsafe {
             std::mem::transmute::<extern "system" fn(), unsafe extern "C" fn()>(function)
         })
-    }
-
-    pub(super) fn read(
-        &self,
-        width: u32,
-        height: u32,
-        pixels: &mut Vec<u8>,
-    ) -> Result<(), &'static str> {
-        let target = self.target.as_ref().ok_or("hardware frame before reset")?;
-        if !self.fits(width, height) || self.egl.get_current_context() != Some(self.context) {
-            return Err("invalid hardware frame or context");
-        }
-        let pitch = width as usize * 4;
-        pixels.resize(pitch * height as usize, 0);
-        target.read(width, height, pixels);
-        if self.request.bottom_left_origin {
-            let (top, bottom) = pixels.split_at_mut(height as usize / 2 * pitch);
-            for (a, b) in top
-                .chunks_exact_mut(pitch)
-                .zip(bottom.rchunks_exact_mut(pitch))
-            {
-                a.swap_with_slice(b);
-            }
-        }
-        Ok(())
     }
 }
 
@@ -297,7 +426,20 @@ impl Target {
         })
     }
 
-    fn read(&self, width: u32, height: u32, pixels: &mut [u8]) {
+    fn clear_errors(&self) -> Result<(), &'static str> {
+        // GL errors are sticky. Ignore stale errors from the core, but
+        // bound the drain in case the context itself was lost.
+        for _ in 0..8 {
+            // SAFETY: Both transfer paths have checked the current GL context.
+            if unsafe { self.gl.get_error() } == glow::NO_ERROR {
+                return Ok(());
+            }
+        }
+        Err("persistent GL error before frame transfer")
+    }
+
+    fn read(&self, width: u32, height: u32, pixels: &mut [u8]) -> Result<(), &'static str> {
+        self.clear_errors()?;
         let gl = &self.gl;
         // SAFETY: The context and dimensions were checked by read(). Unbind
         // any pixel pack buffer and override all relevant pack parameters so
@@ -335,6 +477,10 @@ impl Target {
             }
             gl.bind_buffer(glow::PIXEL_PACK_BUFFER, pack);
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, fbo);
+            if gl.get_error() != glow::NO_ERROR {
+                return Err("GL frame readback failed");
+            }
         }
+        Ok(())
     }
 }

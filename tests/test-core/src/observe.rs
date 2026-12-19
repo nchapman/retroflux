@@ -299,7 +299,12 @@ impl Core {
 #[unsafe(no_mangle)]
 extern "C" fn retro_set_controller_port_device(port: u32, device: u32) {
     let scenario = super::scenario();
-    if enabled(&scenario) || matches!(scenario.as_str(), "capabilities" | "flycast-pad") {
+    if enabled(&scenario)
+        || matches!(
+            scenario.as_str(),
+            "capabilities" | "four-pads" | "flycast-pad"
+        )
+    {
         trace(&format!("controller port={port} device={device}"));
     }
 }

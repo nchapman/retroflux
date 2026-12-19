@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use retroflux_core::{Control, Device, Host, PixelFormat, RumbleMotor, StereoSample, VideoFrame};
 use retroflux_libretro_sys::*;
 
-use super::environment::Environment;
+use super::{environment::Environment, rumble};
 use crate::CoreError;
 
 // Only the thread executing a core call can see its stack-local route. Other
-// threads, including workers started by the core, can only signal failure.
+// threads can only signal failure, except for scalar rumble mailbox writes.
 thread_local! {
     static ACTIVE: Cell<*mut ()> = const { Cell::new(ptr::null_mut()) };
 }
@@ -64,6 +64,13 @@ pub(super) fn invoke<T>(
     ACTIVE.set((&raw mut route).cast());
     let guard = ClearRoute;
     let result = call();
+    // Use the same panic and reentrancy boundary as synchronous callbacks.
+    dispatch((), |r| {
+        if let (Some(mailbox), Some(host)) = (&r.env.input.rumble, &mut r.host) {
+            mailbox.drain(host.av);
+        }
+        Ok(())
+    });
     drop(guard);
     check_thread()?;
     match route.failure {
@@ -148,6 +155,10 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             return Ok(());
         };
         if data.is_null() {
+            #[cfg(target_os = "linux")]
+            if let Some(hw) = &r.env.hardware {
+                hw.repeat()?;
+            }
             // Some cores send NULL while booting, even before GET_CAN_DUPE.
             // With no pixels on this timeline this is a skipped update, not
             // permission to present an old image retained by the sink.
@@ -165,7 +176,7 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
         }
         #[cfg(target_os = "linux")]
         if data.addr() == usize::MAX
-            && let Some(hw) = &r.env.hardware
+            && let Some(hw) = &mut r.env.hardware
         {
             if !r.running
                 || r.env.av.is_none_or(|av| {
@@ -174,15 +185,51 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             {
                 return Err("invalid hardware frame");
             }
-            hw.read(width, height, &mut r.env.video_scratch)?;
-            host.video.submit_frame(VideoFrame {
-                data: &r.env.video_scratch,
-                width,
-                height,
-                pitch: width as usize * 4,
-                format: PixelFormat::Xrgb8888,
+            let start = r.env.report.as_ref().map(|_| std::time::Instant::now());
+            #[cfg(feature = "gpu")]
+            let external = hw.render(width, height).unwrap_or_else(|error| {
+                eprintln!("Hardware video: {error}");
+                None
             });
+            #[cfg(feature = "gpu")]
+            let shared = external
+                .as_ref()
+                .is_some_and(|frame| host.video.submit_external(frame));
+            #[cfg(not(feature = "gpu"))]
+            let shared = false;
+            #[cfg(feature = "gpu")]
+            if !shared && r.env.require_gpu {
+                return Err("required GPU frame transfer unavailable");
+            }
+            if !shared {
+                let scratch = &mut r.env.video_scratch;
+                #[cfg(feature = "gpu")]
+                if let Some(frame) = external {
+                    // The Vulkan source may have returned to the core already.
+                    // A declining sink must read the display lease, not the source.
+                    let rgba = frame.pixels().ok_or("GPU capture failed")?;
+                    scratch.clear();
+                    for &[r, g, b, _] in rgba.as_chunks::<4>().0 {
+                        scratch
+                            .extend_from_slice(&u32::from_be_bytes([255, r, g, b]).to_ne_bytes());
+                    }
+                } else {
+                    hw.read(width, height, scratch)?;
+                }
+                #[cfg(not(feature = "gpu"))]
+                hw.read(width, height, scratch)?;
+                host.video.submit_frame(VideoFrame {
+                    data: &r.env.video_scratch,
+                    width,
+                    height,
+                    pitch: width as usize * 4,
+                    format: PixelFormat::Xrgb8888,
+                });
+            }
             if let Some(report) = &mut r.env.report {
+                report.transfer_time += start.expect("timed hardware frame").elapsed();
+                report.gpu_frames += u64::from(shared);
+                report.readbacks += u64::from(!shared);
                 report.video += 1;
             }
             r.env.has_video = true;
@@ -304,15 +351,23 @@ pub(super) unsafe extern "C" fn set_rumble_state(
     effect: retro_rumble_effect,
     strength: u16,
 ) -> bool {
+    let motor = match effect {
+        RETRO_RUMBLE_STRONG => RumbleMotor::Strong,
+        RETRO_RUMBLE_WEAK => RumbleMotor::Weak,
+        _ => return false,
+    };
+    if ACTIVE.get().is_null() {
+        rumble::publish(port, motor, strength);
+        // The ABI asks whether the device honored the request. A queued
+        // change cannot confirm that, even when the host supports rumble.
+        return false;
+    }
     dispatch(false, |r| {
-        let motor = match effect {
-            RETRO_RUMBLE_STRONG => RumbleMotor::Strong,
-            RETRO_RUMBLE_WEAK => RumbleMotor::Weak,
-            _ => return Ok(false),
+        let (Some(mailbox), Some(host)) = (&r.env.input.rumble, &mut r.host) else {
+            return Ok(false);
         };
-        Ok(r.host
-            .as_mut()
-            .is_some_and(|host| host.av.set_rumble(port, motor, strength)))
+        mailbox.supersede(port, motor);
+        Ok(host.av.set_rumble(port, motor, strength))
     })
 }
 

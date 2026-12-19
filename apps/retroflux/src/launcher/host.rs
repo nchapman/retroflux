@@ -158,6 +158,7 @@ impl Launcher {
                 self.window.set_title("Retroflux");
                 game.connect(
                     self.window.clone(),
+                    self.presenter.gpu_context(),
                     self.pads.clone(),
                     Warmup::claim(&mut self.warmup),
                     self.proxy.clone(),

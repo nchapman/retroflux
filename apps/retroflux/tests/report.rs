@@ -159,34 +159,57 @@ fn controller_listing_does_not_step() {
 }
 
 #[test]
-fn flycast_gets_a_player_one_pad_unless_explicitly_disconnected() {
-    for (args, device) in [(&[][..], 1), (&["--controller", "1=0"][..], 0)] {
-        let result = run("flycast-pad", args, 0);
-        let selections: Vec<_> = result
+fn advertised_joypads_are_initialized_once_between_load_and_first_run() {
+    for (args, first, third) in [
+        (&[][..], 1, 0),
+        (&["--controller", "1=0", "--controller", "3=1"][..], 0, 1),
+        (&["--controller", "1=257"][..], 257, 0),
+    ] {
+        let result = run("four-pads", args, 0);
+        let events: Vec<_> = result
             .trace
             .lines()
-            .filter(|s| s.starts_with("controller "))
+            .filter(|line| matches!(*line, "load" | "run") || line.starts_with("controller "))
             .collect();
-        assert_eq!(selections, [format!("controller port=0 device={device}")]);
+        assert_eq!(
+            events,
+            [
+                "load",
+                &format!("controller port=0 device={first}"),
+                "controller port=1 device=0",
+                &format!("controller port=2 device={third}"),
+                "controller port=3 device=0",
+                "run",
+                "run",
+                "run",
+            ]
+        );
     }
 }
 
 #[test]
-fn flycast_can_discover_expansion_slots_after_connecting_the_pad() {
+fn inspection_special_devices_and_recordings_keep_core_defaults() {
+    for (scenario, args) in [
+        ("four-pads", &["--list-controllers"][..]),
+        ("capabilities", &[][..]),
+        ("observe", &[][..]),
+        ("four-pads", &["--record-input", "test.rfr"][..]),
+    ] {
+        let result = run(scenario, args, 0);
+        assert!(!result.trace.contains("controller "), "{}", result.trace);
+    }
+}
+
+#[test]
+fn connecting_controllers_does_not_signal_a_core_option_change() {
     let result = run("flycast-pad", &[], 0);
+    assert!(result.trace.contains("controller port=0 device=1"));
     let updates: Vec<_> = result
         .trace
         .lines()
         .filter(|s| s.starts_with("expansion "))
         .collect();
-    assert_eq!(
-        updates,
-        [
-            "expansion refresh=true",
-            "expansion refresh=false",
-            "expansion refresh=false"
-        ]
-    );
+    assert_eq!(updates, ["expansion refresh=false"; 3]);
 }
 
 #[test]

@@ -256,7 +256,7 @@ extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
             "diff-channels" | "diff-null" | "diff-missing" => {
                 SAVE_RAM.with(|ram| ram[0].set(u8::from(!core.check_option(None))))
             }
-            "capabilities" | "flycast-pad" => core.register_capabilities(),
+            "capabilities" | "four-pads" | "flycast-pad" => core.register_capabilities(),
             "gl-core" | "gl-rejected" => return core.request_render(),
             "path" | "memory" | "save-path" => {
                 assert!(!game.is_null());

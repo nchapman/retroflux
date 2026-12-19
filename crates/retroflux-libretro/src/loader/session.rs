@@ -82,6 +82,10 @@ impl LibretroCore {
     ) -> Result<LibretroSession, CoreError> {
         let mut env = Environment::new(directories, options)?;
         env.path = self.path.clone();
+        #[cfg(target_os = "linux")]
+        {
+            env.api = self.api;
+        }
         env.allow_override = self.realtime;
         env.report = self.observer.map(|_| Default::default());
         let mut session = LibretroSession {
@@ -104,6 +108,36 @@ impl LibretroCore {
 }
 
 impl LibretroSession {
+    /// Attach the presentation device after window creation, before stepping.
+    /// A required transfer fails rather than silently benchmarking readback.
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn connect_gpu(
+        &mut self,
+        context: (wgpu::Device, wgpu::Queue, wgpu::TextureFormat),
+        required: bool,
+    ) -> Result<(), CoreError> {
+        let Some(hardware) = &mut self.env.hardware else {
+            return if required {
+                Err(CoreError::Hardware(
+                    "GPU transfer requires hardware rendering".into(),
+                ))
+            } else {
+                Ok(())
+            };
+        };
+        self.env.require_gpu = required;
+        let (device, queue, format) = context;
+        let output =
+            retroflux_gpu::Output::new(device, queue, format).map_err(CoreError::Hardware)?;
+        if let Err(reason) = hardware.connect(output) {
+            if required {
+                return Err(CoreError::Hardware(reason));
+            }
+            eprintln!("Hardware video: {reason}; using readback");
+        }
+        Ok(())
+    }
+
     fn initialize(&mut self, host: &mut Host<'_>, path: Option<&Path>) -> Result<(), CoreError> {
         // The environment setter can make requests immediately. Check for failure
         // and shutdown between exports, not just at the end of initialization.
@@ -121,7 +155,6 @@ impl LibretroSession {
         let info = invoke(&mut self.env, Some(host), false, || self.core.system_info())??;
         self.check_shutdown()?;
 
-        self.env.flycast = info.name == "Flycast";
         register!(retro_set_environment, environment);
         invoke(&mut self.env, Some(host), false, || {
             // SAFETY: The environment is registered and this is the first init.
@@ -164,7 +197,11 @@ impl LibretroSession {
         #[cfg(target_os = "linux")]
         if let Some(hardware) = &mut self.env.hardware {
             let geometry = self.env.av.expect("configured AV").geometry;
-            let reset = hardware.prepare(geometry.max_width, geometry.max_height)?;
+            let reset = hardware.prepare(
+                geometry.max_width,
+                geometry.max_height,
+                self.env.negotiation,
+            )?;
             invoke(&mut self.env, Some(host), false, || {
                 // SAFETY: The loaded core supplied this callback, and invoke
                 // binds its context with a complete framebuffer.
@@ -270,11 +307,6 @@ impl LibretroSession {
             unsafe { (self.core.exports.retro_set_controller_port_device)(port, device) }
         })?;
         self.check_shutdown()?;
-        // Flycast only queries the newly connected pad's expansion slots
-        // (including its VMU) when it sees a variable update.
-        if self.env.flycast {
-            self.env.options.notify_update();
-        }
         self.state = State::Active;
         Ok(())
     }

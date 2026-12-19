@@ -104,6 +104,10 @@ run = 'cargo run --locked --release -p retroflux-recording --example encodings'
 description = "Measure software conversion and cross-thread frame publication without a GPU"
 run = 'cargo test --locked --release -p retroflux-video --no-default-features benchmark_frame_channel -- --ignored --nocapture'
 
+[tasks."hardware:bench"]
+description = "Measure release CLI GL readback and windowed CPU/GPU transfer (Linux)"
+run = 'cargo test --locked --release -p retroflux --test hardware_bench -- --ignored --nocapture'
+
 [tasks."audio:bench"]
 description = "Measure streaming resampler and stereo queue throughput without an audio device"
 run = 'cargo test --locked --release -p retroflux-audio benchmark_stereo_pipeline -- --ignored --nocapture'

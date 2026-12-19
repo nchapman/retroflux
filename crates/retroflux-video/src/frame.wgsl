@@ -11,8 +11,13 @@ struct Vertex {
 
 @group(0) @binding(0) var pixels: texture_2d<f32>;
 
-@fragment fn fragment(input: Vertex) -> @location(0) vec4f {
+fn nearest(uv: vec2f) -> vec4f {
     let size = textureDimensions(pixels);
-    let texel = min(vec2u(input.uv * vec2f(size)), size - vec2u(1));
+    let texel = min(vec2u(uv * vec2f(size)), size - vec2u(1));
     return textureLoad(pixels, texel, 0);
+}
+
+// Each pipeline supplies its own effect function, including the plain blit.
+@fragment fn fragment(input: Vertex) -> @location(0) vec4f {
+    return effect(input.uv);
 }

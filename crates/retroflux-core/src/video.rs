@@ -27,6 +27,14 @@ pub trait VideoSink {
     /// Consume the pixels now or copy them before returning.
     fn submit_frame(&mut self, frame: VideoFrame<'_>);
 
+    /// Offer an owned resource from a mutually supported graphics backend.
+    /// Clone the resource before returning true. A sink that needs CPU pixels
+    /// returns false and receives `submit_frame` instead. Keeping this boundary
+    /// opaque lets the SDK and headless sinks stay graphics-API independent.
+    fn submit_external(&mut self, _resource: &dyn std::any::Any) -> bool {
+        false
+    }
+
     /// Advertise only when the previous frame can be presented again.
     fn supports_repeat(&self) -> bool {
         false

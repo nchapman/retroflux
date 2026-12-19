@@ -60,6 +60,49 @@ as an ABI specification or a source of frontend behavior.
   to compare sizes, alignments and field offsets with Rust. Review any ABI update
   alongside the header, hash, probe, loader and independent C fixture.
 
+### Linux hardware playback
+
+Targeted comparison: RetroArch 1.22.2, commit
+[`69a4f0e`](https://github.com/libretro/RetroArch/tree/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576),
+signature-verified Arch Linux x86-64 package 1.22.2-6. Isolated profiles,
+one player, Intel Mesa, Flycast `fbe185a` (SHA-256
+`98e2c354ce31af14f745d851785bdcd17c8d1950080e0e08f18e0ff8c90cd92d`),
+Crazy Taxi 2 (USA) CHD, built-in REIOS, neutral startup only. A temporary
+adapter observed public ABI calls, not internal core state.
+
+- What triggers VMU discovery? [Device selection](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/command.c#L1220-L1275)
+  and [startup order](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/retroarch.c#L8068-L8091)
+  suggested checking every port. The trace showed joypad, none, none, none;
+  Flycast queried expansion settings during the fourth assignment before
+  frame one. Omitting D or B+C prevented discovery. The
+  [player tests](../apps/retroflux/tests/report.rs) check default assignment,
+  overrides and no synthetic option update. This policy is not an ABI rule.
+- Can hardware output stay on the GPU? The [GL target](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl3.c#L1707-L1785)
+  and [texture presentation](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl3.c#L3779-L3855)
+  show direct sampling is possible. The binary used shared EGL contexts.
+  Both Intel GL Core and Vulkan reached the VMU screen. With [API switching](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L2226-L2336)
+  enabled, Flycast honored the GL preference; a false preference result
+  still led to a Vulkan attempt. Retroflux uses an independent
+  [offscreen transfer](architecture.md#hardware-transfer-and-effects).
+- Are [rumble requests](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/input/input_driver.c#L4568-L4588)
+  owner-only? In 420 frames the adapter saw 8 owner calls and 409 worker
+  calls, all zero strength. [Tests](../crates/retroflux-libretro/src/loader/input.rs)
+  check worker delivery without sharing host pointers. No physical feedback verified.
+- Can [PipeWire buffering](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/audio/drivers/pipewire.c#L680-L725)
+  block? The synchronous path can wait for space. This doesn't establish
+  glitch-free audio. Retroflux keeps native pacing and tests bounded waits
+  between steps and [opening bursts](../apps/retroflux/src/sound/tests.rs).
+
+The [Vulkan header](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro_vulkan.h)
+at the same pin as libretro.h has SHA-256
+`8c17fe6647069e22779cc5126cef43f8f5f0c83debf2ca2726385b5c8f493f9d`,
+MIT, copyright (C) 2010–2020 The RetroArch team. The Linux
+[ABI subset](../crates/retroflux-libretro/src/loader/vulkan/abi.rs) is
+handwritten, not generated or vendored. [LP64 assertions and device tests](../crates/retroflux-libretro/src/loader/vulkan/tests.rs)
+cover the negotiation prefixes and render interface. A temporary C layout
+probe used the public header with LP64 Vulkan handle/structure stand-ins,
+not an installed Vulkan SDK. No frontend implementation code was imported.
+
 ### RetroArch 1.22.2, macOS ARM64
 
 The [release pin and commands](compatibility.md#phase-3-retroarch-oracle) and

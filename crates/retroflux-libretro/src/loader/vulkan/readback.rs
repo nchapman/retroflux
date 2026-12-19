@@ -1,0 +1,496 @@
+//! One bounded, reusable transfer target. The source stays core-owned; only
+//! the selected mip and array layer are touched, and its layout is preserved.
+
+use ash::{Device, vk};
+
+use super::context::Context;
+use super::frame::{Frame, Shared, Source};
+
+enum Destination {
+    Host(vk::Buffer),
+    #[cfg(feature = "gpu")]
+    External {
+        image: vk::Image,
+        family: u32,
+        flip_y: bool,
+    },
+}
+
+pub(super) struct Readback {
+    device: Device,
+    pool: vk::CommandPool,
+    command: vk::CommandBuffer,
+    fence: vk::Fence,
+    staging: Option<Staging>,
+}
+
+struct Staging {
+    device: Device,
+    buffer: vk::Buffer,
+    size: usize,
+    memory: vk::DeviceMemory,
+    mapped: *mut u8,
+}
+
+impl Drop for Readback {
+    fn drop(&mut self) {
+        // SAFETY: All submissions finish synchronously. The pool owns our
+        // command buffer. Vulkan permits null handles on partial construction.
+        unsafe {
+            self.device.destroy_fence(self.fence, None);
+            self.device.destroy_command_pool(self.pool, None);
+        }
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        // SAFETY: No pending GPU access or outstanding host references. Only
+        // the successfully mapped allocation needs unmapping.
+        unsafe {
+            if !self.mapped.is_null() {
+                self.device.unmap_memory(self.memory);
+            }
+            self.device.destroy_buffer(self.buffer, None);
+            self.device.free_memory(self.memory, None);
+        }
+    }
+}
+
+impl Staging {
+    fn new(ctx: &Context, size: usize) -> Result<Self, &'static str> {
+        let device = &ctx.device;
+        let info = vk::BufferCreateInfo::default()
+            .size(size as u64)
+            .usage(vk::BufferUsageFlags::TRANSFER_DST);
+        // SAFETY: The device and physical device belong to this context. The
+        // buffer has a nonzero, bounded size and will only use our one queue.
+        unsafe {
+            let mut staging = Self {
+                device: device.clone(),
+                buffer: device
+                    .create_buffer(&info, None)
+                    .map_err(|_| "creating Vulkan readback buffer")?,
+                size,
+                memory: vk::DeviceMemory::null(),
+                mapped: std::ptr::null_mut(),
+            };
+            let requirements = device.get_buffer_memory_requirements(staging.buffer);
+            let properties = ctx
+                .instance()
+                .get_physical_device_memory_properties(ctx.gpu);
+            let visible =
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+            let (index, _) = properties.memory_types[..properties.memory_type_count as usize]
+                .iter()
+                .enumerate()
+                .filter(|(i, ty)| {
+                    requirements.memory_type_bits & (1 << i) != 0
+                        && ty.property_flags.contains(visible)
+                })
+                .max_by_key(|(_, ty)| {
+                    ty.property_flags
+                        .contains(vk::MemoryPropertyFlags::HOST_CACHED)
+                })
+                .ok_or("no coherent Vulkan readback memory")?;
+            let alloc = vk::MemoryAllocateInfo::default()
+                .allocation_size(requirements.size)
+                .memory_type_index(index as u32);
+            staging.memory = device
+                .allocate_memory(&alloc, None)
+                .map_err(|_| "allocating Vulkan readback memory")?;
+            device
+                .bind_buffer_memory(staging.buffer, staging.memory, 0)
+                .map_err(|_| "binding Vulkan readback memory")?;
+            staging.mapped = device
+                .map_memory(
+                    staging.memory,
+                    0,
+                    vk::WHOLE_SIZE,
+                    vk::MemoryMapFlags::empty(),
+                )
+                .map_err(|_| "mapping Vulkan readback memory")?
+                .cast();
+            Ok(staging)
+        }
+    }
+}
+
+impl Readback {
+    pub fn new(ctx: &Context) -> Result<Self, String> {
+        let pool = vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family);
+        let device = &ctx.device;
+        // SAFETY: Only the owner thread records into this dedicated pool for
+        // the negotiated family. The guard cleans up on any intermediate error.
+        unsafe {
+            let mut target = Self {
+                device: device.clone(),
+                pool: device
+                    .create_command_pool(&pool, None)
+                    .map_err(|e| format!("creating Vulkan command pool: {e}"))?,
+                command: vk::CommandBuffer::null(),
+                fence: vk::Fence::null(),
+                staging: None,
+            };
+            let alloc = vk::CommandBufferAllocateInfo::default()
+                .command_pool(target.pool)
+                .level(vk::CommandBufferLevel::PRIMARY)
+                .command_buffer_count(1);
+            target.command = device
+                .allocate_command_buffers(&alloc)
+                .map_err(|e| format!("allocating Vulkan command buffer: {e}"))?[0];
+            target.fence = device
+                .create_fence(&vk::FenceCreateInfo::default(), None)
+                .map_err(|e| format!("creating Vulkan fence: {e}"))?;
+            Ok(target)
+        }
+    }
+
+    pub fn read(
+        &mut self,
+        ctx: &Context,
+        shared: &Shared,
+        mut frame: Frame,
+        width: u32,
+        height: u32,
+        pixels: &mut Vec<u8>,
+    ) -> Result<(), &'static str> {
+        let size = width as usize * height as usize * 4;
+        let transfer = (|| {
+            let source = frame.source.ok_or("Vulkan frame without set_image")?;
+            let order = source.validate(ctx.family)?;
+            if self
+                .staging
+                .as_ref()
+                .is_none_or(|buffer| buffer.size < size)
+            {
+                self.staging = Some(Staging::new(ctx, size)?);
+            }
+            let buffer = self.staging.as_ref().unwrap().buffer;
+            self.record(source, width, height, Destination::Host(buffer))?;
+            frame.commands.push(self.command);
+            Ok::<_, &'static str>(order)
+        })();
+        // Even on an unsupported image, finish valid core work and signal its
+        // semaphore. Otherwise a core waiting for reuse can hang in teardown.
+        self.submit(ctx, shared, frame)?;
+        let order = transfer?;
+        let staging = self.staging.as_ref().unwrap();
+        pixels.resize(size, 0);
+        // SAFETY: The transfer wrote exactly size bytes into coherent mapped
+        // memory. The host barrier and fence completed before this read, and
+        // the next transfer cannot start until this owner-thread call returns.
+        unsafe {
+            staging
+                .mapped
+                .copy_to_nonoverlapping(pixels.as_mut_ptr(), size)
+        };
+        order.convert(pixels);
+        Ok(())
+    }
+
+    pub fn submit(&self, ctx: &Context, shared: &Shared, frame: Frame) -> Result<(), &'static str> {
+        self.submit_signaling(ctx, shared, frame, None)
+    }
+
+    #[cfg(feature = "gpu")]
+    pub fn blit(
+        &self,
+        ctx: &Context,
+        shared: &Shared,
+        target: &super::gpu::Target,
+        flip_y: bool,
+        consumed: &mut bool,
+    ) -> Result<(), &'static str> {
+        shared.refresh_checked(
+            false,
+            |source| {
+                let source = source.ok_or("Vulkan frame without set_image")?;
+                source.validate(ctx.family)?;
+                // Blitting sRGB into UNORM would decode the core's stored bytes.
+                if !matches!(
+                    source.format,
+                    vk::Format::R8G8B8A8_UNORM
+                        | vk::Format::B8G8R8A8_UNORM
+                        | vk::Format::A8B8G8R8_UNORM_PACK32
+                ) {
+                    return Err("Vulkan blit requires a linear UNORM source");
+                }
+                // SAFETY: The core supplies an optimal-tiling image on this GPU.
+                let properties = unsafe {
+                    ctx.instance()
+                        .get_physical_device_format_properties(ctx.gpu, source.format)
+                };
+                if !properties
+                    .optimal_tiling_features
+                    .contains(vk::FormatFeatureFlags::BLIT_SRC)
+                {
+                    return Err("Vulkan image cannot be a blit source");
+                }
+                self.record(
+                    source,
+                    target.width,
+                    target.height,
+                    Destination::External {
+                        image: target.image,
+                        family: ctx.family,
+                        flip_y,
+                    },
+                )?;
+                *consumed = true;
+                Ok(())
+            },
+            |mut frame| {
+                frame.commands.push(self.command);
+                frame.waits.push(target.ready);
+                self.submit_signaling(ctx, shared, frame, Some(target.done))
+            },
+        )
+    }
+
+    fn submit_signaling(
+        &self,
+        ctx: &Context,
+        shared: &Shared,
+        frame: Frame,
+        done: Option<vk::Semaphore>,
+    ) -> Result<(), &'static str> {
+        let signals = [frame.signal, done.unwrap_or_default()];
+        let signals = match (frame.signal == vk::Semaphore::null(), done.is_some()) {
+            (false, true) => &signals[..],
+            (false, false) => &signals[..1],
+            (true, true) => &signals[1..],
+            (true, false) => &[],
+        };
+        if frame.commands.is_empty() && signals.is_empty() && frame.waits.is_empty() {
+            return Ok(());
+        }
+        let stages = vec![vk::PipelineStageFlags::ALL_COMMANDS; frame.waits.len()];
+        let submit = vk::SubmitInfo::default()
+            .wait_semaphores(&frame.waits)
+            .wait_dst_stage_mask(&stages)
+            .command_buffers(&frame.commands)
+            .signal_semaphores(signals);
+        // SAFETY: The core guarantees live, submit-ready commands and binary
+        // semaphores. Submission is externally synchronized with core threads;
+        // don't hold the queue lock while waiting for the GPU.
+        unsafe {
+            self.device
+                .reset_fences(&[self.fence])
+                .map_err(|_| "resetting Vulkan fence")?;
+            shared
+                .with_queue(|| self.device.queue_submit(ctx.queue, &[submit], self.fence))
+                .map_err(|_| "submitting Vulkan frame")?;
+            if self
+                .device
+                .wait_for_fences(&[self.fence], true, u64::MAX)
+                .is_err()
+            {
+                // Never return a submitted image to the core while it may be
+                // in use, even if the host-side fence wait itself failed.
+                let _ = shared.with_queue(|| self.device.queue_wait_idle(ctx.queue));
+                return Err("waiting for Vulkan frame");
+            }
+        }
+        Ok(())
+    }
+
+    fn record(
+        &self,
+        source: Source,
+        width: u32,
+        height: u32,
+        destination: Destination,
+    ) -> Result<(), &'static str> {
+        let device = &self.device;
+        let command = self.command;
+        let range = source.range.level_count(1).layer_count(1);
+        // In GENERAL the core may concurrently read this image. Even a
+        // temporary change to TRANSFER_SRC_OPTIMAL would violate its contract.
+        let layout = if source.layout == vk::ImageLayout::GENERAL {
+            source.layout
+        } else {
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL
+        };
+        let image = vk::ImageMemoryBarrier::default()
+            .image(source.image)
+            .subresource_range(range)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
+        let before = image
+            .old_layout(source.layout)
+            .new_layout(layout)
+            .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
+            .dst_access_mask(vk::AccessFlags::TRANSFER_READ);
+        let copy = vk::BufferImageCopy::default()
+            .image_subresource(
+                vk::ImageSubresourceLayers::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .mip_level(range.base_mip_level)
+                    .base_array_layer(range.base_array_layer)
+                    .layer_count(1),
+            )
+            .image_extent(vk::Extent3D {
+                width,
+                height,
+                depth: 1,
+            });
+        let after = image
+            .old_layout(layout)
+            .new_layout(source.layout)
+            .src_access_mask(vk::AccessFlags::TRANSFER_READ)
+            .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE);
+        let host = vk::MemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .dst_access_mask(vk::AccessFlags::HOST_READ);
+        // SAFETY: The core supplies a single-sampled TRANSFER_SRC image covering
+        // the reported dimensions and retains it through sync. We validated the
+        // format, family and layout, and allocated enough tightly packed storage.
+        unsafe {
+            device
+                .reset_command_pool(self.pool, vk::CommandPoolResetFlags::empty())
+                .map_err(|_| "resetting Vulkan command pool")?;
+            let begin = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            device
+                .begin_command_buffer(command, &begin)
+                .map_err(|_| "beginning Vulkan readback")?;
+            device.cmd_pipeline_barrier(
+                command,
+                vk::PipelineStageFlags::ALL_COMMANDS,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[before],
+            );
+            match destination {
+                Destination::Host(buffer) => {
+                    device.cmd_copy_image_to_buffer(command, source.image, layout, buffer, &[copy])
+                }
+                #[cfg(feature = "gpu")]
+                Destination::External {
+                    image,
+                    family,
+                    flip_y,
+                } => {
+                    super::gpu::blit(
+                        device,
+                        command,
+                        (source.image, layout),
+                        copy,
+                        image,
+                        family,
+                        flip_y,
+                    );
+                }
+            }
+            device.cmd_pipeline_barrier(
+                command,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::ALL_COMMANDS | vk::PipelineStageFlags::HOST,
+                vk::DependencyFlags::empty(),
+                if matches!(destination, Destination::Host(_)) {
+                    std::slice::from_ref(&host)
+                } else {
+                    &[]
+                },
+                &[],
+                &[after],
+            );
+            device
+                .end_command_buffer(command)
+                .map_err(|_| "ending Vulkan readback")?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Order {
+    Rgba,
+    Bgra,
+}
+
+impl Source {
+    fn validate(self, family: u32) -> Result<Order, &'static str> {
+        if self.family != vk::QUEUE_FAMILY_IGNORED && self.family != family {
+            return Err("Vulkan queue family ownership transfer unsupported");
+        }
+        if self.image == vk::Image::null()
+            || !matches!(
+                self.layout,
+                vk::ImageLayout::GENERAL | vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+            )
+            || self.range.aspect_mask != vk::ImageAspectFlags::COLOR
+            || self.range.level_count == 0
+            || self.range.layer_count == 0
+        {
+            return Err("invalid Vulkan image or layout");
+        }
+        let map = self.components;
+        use vk::ComponentSwizzle as Swizzle;
+        if !matches!(map.r, Swizzle::IDENTITY | Swizzle::R)
+            || !matches!(map.g, Swizzle::IDENTITY | Swizzle::G)
+            || !matches!(map.b, Swizzle::IDENTITY | Swizzle::B)
+        {
+            return Err("unsupported Vulkan image component swizzle");
+        }
+        match self.format {
+            vk::Format::R8G8B8A8_UNORM | vk::Format::R8G8B8A8_SRGB => Ok(Order::Rgba),
+            vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB => Ok(Order::Bgra),
+            #[cfg(target_endian = "little")]
+            vk::Format::A8B8G8R8_UNORM_PACK32 | vk::Format::A8B8G8R8_SRGB_PACK32 => Ok(Order::Rgba),
+            _ => Err("unsupported Vulkan image format"),
+        }
+    }
+}
+
+impl Order {
+    fn convert(self, pixels: &mut [u8]) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            if matches!(self, Self::Rgba) {
+                pixel.swap(0, 2);
+            }
+            pixel[3] = 0xff;
+            #[cfg(target_endian = "big")]
+            pixel.reverse();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ash::vk::Handle;
+
+    #[test]
+    fn readback_validates_source_and_produces_native_xrgb() {
+        let mut source = Source {
+            image: vk::Image::from_raw(1),
+            layout: vk::ImageLayout::GENERAL,
+            format: vk::Format::R8G8B8A8_SRGB,
+            components: vk::ComponentMapping::default(),
+            range: vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .level_count(1)
+                .layer_count(1),
+            family: vk::QUEUE_FAMILY_IGNORED,
+        };
+        let mut pixel = [1, 2, 3, 4];
+        source.validate(1).unwrap().convert(&mut pixel);
+        assert_eq!(pixel, 0xff010203_u32.to_ne_bytes());
+        source.format = vk::Format::B8G8R8A8_UNORM;
+        source.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        source.family = 1;
+        let mut pixel = [1, 2, 3, 4];
+        source.validate(1).unwrap().convert(&mut pixel);
+        assert_eq!(pixel, 0xff030201_u32.to_ne_bytes());
+        assert!(source.validate(2).is_err());
+        source.layout = vk::ImageLayout::UNDEFINED;
+        assert!(source.validate(1).is_err());
+        source.layout = vk::ImageLayout::GENERAL;
+        source.format = vk::Format::R16G16B16A16_SFLOAT;
+        assert!(source.validate(1).is_err());
+    }
+}

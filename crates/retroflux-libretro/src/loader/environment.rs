@@ -56,8 +56,13 @@ pub(super) struct Environment {
     pub(super) video_scratch: Vec<u8>,
     #[cfg(target_os = "linux")]
     pub(super) hardware: Option<super::hardware::Hardware>,
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) require_gpu: bool,
+    #[cfg(target_os = "linux")]
+    pub(super) api: super::HardwareApi,
+    #[cfg(target_os = "linux")]
+    pub(super) negotiation: super::vulkan::Negotiation,
     pub(super) loading: bool,
-    pub(super) flycast: bool,
 }
 
 fn directory(path: PathBuf) -> Result<CString, CoreError> {
@@ -79,8 +84,13 @@ impl Environment {
             path: None,
             #[cfg(target_os = "linux")]
             hardware: None,
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            require_gpu: false,
+            #[cfg(target_os = "linux")]
+            api: super::HardwareApi::Auto,
+            #[cfg(target_os = "linux")]
+            negotiation: Default::default(),
             loading: false,
-            flycast: false,
             input: InputInfo::default(),
             report: None,
             frame_time: None,
@@ -152,8 +162,51 @@ impl Environment {
         unsafe {
             match cmd {
                 #[cfg(target_os = "linux")]
+                RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER if !data.is_null() => {
+                    data.cast::<u32>().write(match self.api {
+                        super::HardwareApi::Vulkan => RETRO_HW_CONTEXT_VULKAN,
+                        _ => RETRO_HW_CONTEXT_OPENGL_CORE,
+                    });
+                    return self.api == super::HardwareApi::Auto;
+                }
+                #[cfg(target_os = "linux")]
+                RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT
+                    if !data.is_null() =>
+                {
+                    // The common interface header is two unsigned 32-bit fields.
+                    let kind = data.cast::<u32>();
+                    let version = if kind.read() == 0 && self.api != super::HardwareApi::GlCore {
+                        2
+                    } else {
+                        0
+                    };
+                    kind.add(1).write(version);
+                    return true;
+                }
+                #[cfg(target_os = "linux")]
+                RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE
+                    if self.loading && !data.is_null() =>
+                {
+                    // Either ordering relative to SET_HW_RENDER is valid.
+                    // Copy the known prefix now; callbacks live until teardown.
+                    if matches!(self.hardware, Some(super::hardware::Hardware::Gl(_))) {
+                        return true;
+                    }
+                    if self.api != super::HardwareApi::GlCore
+                        && let Some(hooks) = super::vulkan::Negotiation::read(data)
+                    {
+                        self.negotiation = hooks;
+                        return true;
+                    }
+                    return false;
+                }
+                #[cfg(target_os = "linux")]
+                RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE if !data.is_null() => {
+                    return self.hardware.as_ref().is_some_and(|hw| hw.interface(data));
+                }
+                #[cfg(target_os = "linux")]
                 RETRO_ENVIRONMENT_SET_HW_RENDER if self.loading && self.hardware.is_none() => {
-                    let accepted = super::hardware::negotiate(&mut self.hardware, data);
+                    let accepted = super::hardware::negotiate(&mut self.hardware, self.api, data);
                     if accepted {
                         // Flycast sends null between hardware frames without first
                         // querying GET_CAN_DUPE. Still require a repeat-capable sink.
@@ -165,9 +218,6 @@ impl Environment {
                     self.shutdown = true;
                     return true;
                 }
-                // Flycast invokes rumble from a worker when the expansion
-                // pack connects. Don't offer it the synchronous host callback.
-                RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE if self.flycast => return false,
                 RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE
                 | RETRO_ENVIRONMENT_GET_INPUT_DEVICE_CAPABILITIES
                 | RETRO_ENVIRONMENT_GET_INPUT_MAX_USERS

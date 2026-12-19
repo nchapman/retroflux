@@ -34,16 +34,30 @@ On Intel Mesa 26.3.2 it used OpenGL 4.6 Core and reported 640×480 at
 59.83 Hz with 44.1 kHz audio. In a virtual Mutter/XWayland session the
 game showed a controller and a new VMU with 200 free blocks in A1.
 Quitting, reopening and switching to Gambatte worked in the same window.
-Cold startup had audio drops. This checks startup, not gameplay, physical
-input, in-game saves or sustained performance.
+Previously cold startup dropped samples. In separate 420-step window tests
+with the bounded burst reserve, GL Core and Vulkan each reported zero dropped
+frames and zero transfer readbacks. Startup still had underruns (two on GL,
+one on Vulkan) and clock resyncs. A Vulkan 1.4 run also showed the A1 screen.
+This checks startup, not gameplay, physical input, in-game saves or sustained
+performance. See [provenance](clean-room.md#linux-hardware-playback).
 
 The [Linux GL path](architecture.md) requires EGL 1.5 with
 `EGL_MESA_platform_surfaceless` and desktop GL 3.3 or newer, even headless.
-It does not provide Vulkan, GLES or compatibility-profile contexts to cores.
-To check context lifetime, colors, orientation and repeats without a game:
+Linux also supports native libretro Vulkan with a graphics/compute queue.
+Neither GLES nor compatibility profiles are offered. Automatic selection
+prefers GL Core. For [GPU transfer](architecture.md#hardware-transfer-and-effects)
+the display must use Vulkan 1.1+ with external memory and semaphore FD
+extensions on the same device and driver as the core. GL also requires the
+corresponding EXT memory object and semaphore extensions, including FD import,
+and a renderable linear RGBA8 image. Otherwise use CPU readback.
+
+To check context lifetime, colors, orientation and repeats without a game,
+run the GPU tests **serially**. The second command requires sharing support
+on the default device; see also the [benchmark](hardware-bench.md).
 
 ```sh
 mise exec -- cargo test --locked -p retroflux --test diagnostic -- --ignored --exact offscreen_gl
+mise exec -- cargo test --locked -p retroflux-libretro --features gpu -- --ignored --test-threads=1
 ```
 
 ### Release observations

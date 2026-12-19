@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use retroflux_core::{Device, Host};
 use retroflux_libretro_sys::*;
 
-use super::{callbacks, copy_text};
+use super::{callbacks, copy_text, rumble::Mailbox};
 
 /// Core-provided label for one control. Device and control IDs are raw ABI values.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +25,7 @@ pub struct ControllerType {
 
 #[derive(Default)]
 pub(super) struct InputInfo {
+    pub(super) rumble: Option<Mailbox>,
     descriptors: Vec<InputDescriptor>,
     controllers: Vec<ControllerType>,
 }
@@ -56,9 +57,11 @@ impl InputInfo {
         unsafe {
             match cmd {
                 RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE => {
-                    if !host.is_some_and(|h| h.av.supports_rumble()) {
+                    let Some(host) = host.filter(|h| h.av.supports_rumble()) else {
                         return false;
-                    }
+                    };
+                    self.rumble
+                        .get_or_insert_with(|| Mailbox::new(host.input.max_users()));
                     data.cast::<retro_rumble_interface>()
                         .write(retro_rumble_interface {
                             set_rumble_state: Some(callbacks::set_rumble_state),
@@ -222,16 +225,34 @@ mod tests {
         }
     }
 
+    fn negotiate() -> retro_set_rumble_state_t {
+        let mut interface = retro_rumble_interface {
+            set_rumble_state: None,
+        };
+        // SAFETY: The command receives a writable interface during invoke.
+        let accepted = unsafe {
+            callbacks::environment(
+                RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE,
+                (&raw mut interface).cast(),
+            )
+        };
+        assert_eq!(accepted, interface.set_rumble_state.is_some());
+        interface.set_rumble_state
+    }
+
     #[test]
     fn rumble_is_optional_and_routes_to_the_current_host() {
-        let mut env = Environment::new(
-            Directories {
-                system: ".".into(),
-                save: ".".into(),
-            },
-            Default::default(),
-        )
-        .unwrap();
+        let new_session = || {
+            Environment::new(
+                Directories {
+                    system: ".".into(),
+                    save: ".".into(),
+                },
+                Default::default(),
+            )
+            .unwrap()
+        };
+        let mut env = new_session();
         let mut init = RumbleSink::default();
         let mut run = RumbleSink::default();
         let mut host = Host {
@@ -240,27 +261,49 @@ mod tests {
             av: &mut Sink,
             input: &mut Sink,
         };
-        let mut interface = retro_rumble_interface {
-            set_rumble_state: None,
-        };
-        let mut negotiate = || {
-            // SAFETY: The command receives a writable interface during invoke.
-            unsafe {
-                callbacks::environment(
-                    RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE,
-                    (&raw mut interface).cast(),
-                )
-            }
-        };
-        assert!(!callbacks::invoke(&mut env, Some(&mut host), false, &mut negotiate).unwrap());
+        assert!(
+            callbacks::invoke(&mut env, Some(&mut host), false, negotiate)
+                .unwrap()
+                .is_none()
+        );
         host.av = &mut init;
-        env.flycast = true;
-        assert!(!callbacks::invoke(&mut env, Some(&mut host), false, &mut negotiate).unwrap());
-        env.flycast = false;
-        assert!(callbacks::invoke(&mut env, Some(&mut host), false, negotiate).unwrap());
-        let rumble = interface.set_rumble_state.unwrap();
+        let rumble = callbacks::invoke(&mut env, Some(&mut host), false, negotiate)
+            .unwrap()
+            .unwrap();
         host.av = &mut run;
+        // The worker can run even between exports. Queuing cannot confirm
+        // device support, so it must not report success.
+        std::thread::spawn(move || {
+            // SAFETY: The negotiated callback takes scalars and the session is live.
+            unsafe {
+                for strength in 1..=1000 {
+                    assert!(!rumble(2, RETRO_RUMBLE_STRONG, strength));
+                }
+                assert!(!rumble(2, RETRO_RUMBLE_WEAK, 17));
+                assert!(!rumble(2, RETRO_RUMBLE_WEAK, 0));
+                assert!(!rumble(1, RETRO_RUMBLE_STRONG, u16::MAX));
+                assert!(!rumble(2, RETRO_RUMBLE_DUMMY, 3));
+                assert!(!rumble(3, RETRO_RUMBLE_WEAK, 1));
+                assert!(!rumble(u32::MAX, RETRO_RUMBLE_WEAK, 1));
+            }
+        })
+        .join()
+        .unwrap();
+        // Repeated negotiation must not clear pending updates.
+        callbacks::invoke(&mut env, Some(&mut host), false, negotiate)
+            .unwrap()
+            .unwrap();
         callbacks::invoke(&mut env, Some(&mut host), true, || {
+            std::thread::spawn(move || {
+                // SAFETY: The worker joins before this export returns.
+                unsafe {
+                    rumble(2, RETRO_RUMBLE_WEAK, 88);
+                    rumble(1, RETRO_RUMBLE_STRONG, 0);
+                }
+            })
+            .join()
+            .unwrap();
+            // A synchronous stop supersedes the worker's pending start.
             // SAFETY: These synchronous calls take only ABI scalars.
             unsafe {
                 assert!(rumble(2, RETRO_RUMBLE_STRONG, u16::MAX));
@@ -275,13 +318,28 @@ mod tests {
             assert!(!unsafe { rumble(2, RETRO_RUMBLE_STRONG, 0) });
         })
         .unwrap();
+        // A final worker write without a host must not reach the next session.
+        std::thread::spawn(move || {
+            // SAFETY: The callback is still live until deinit.
+            unsafe { rumble(2, RETRO_RUMBLE_STRONG, 999) };
+        })
+        .join()
+        .unwrap();
+        drop(env);
+        callbacks::invoke(&mut new_session(), Some(&mut host), false, negotiate)
+            .unwrap()
+            .unwrap();
         assert!(init.0.is_empty());
         assert_eq!(
             run.0,
             [
+                (1, RumbleMotor::Strong, u16::MAX),
+                (2, RumbleMotor::Strong, 1000),
+                (2, RumbleMotor::Weak, 0),
                 (2, RumbleMotor::Strong, u16::MAX),
                 (2, RumbleMotor::Weak, 0),
                 (3, RumbleMotor::Weak, 1234),
+                (1, RumbleMotor::Strong, 0),
             ]
         );
     }

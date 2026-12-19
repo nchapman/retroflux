@@ -61,10 +61,15 @@ impl FramePublisher {
     pub fn publish(&mut self, geometry: Geometry) -> Result<bool, &'static str> {
         let latest = &self.latest;
         latest.check()?;
-        if latest.pending.is_none() || (!self.dirty && self.geometry == Some(geometry)) {
+        let empty = latest.pending.is_none();
+        #[cfg(feature = "gpu")]
+        let empty = empty && latest.texture.is_none();
+        if empty || (!self.dirty && self.geometry == Some(geometry)) {
             return Ok(false);
         }
         let video = SoftwareVideo {
+            #[cfg(feature = "gpu")]
+            texture: latest.texture.clone(),
             rgba: Arc::clone(&latest.rgba),
             pending: latest.pending,
             presentations: latest.presentations,
@@ -85,6 +90,17 @@ impl FramePublisher {
     pub fn snapshot(&self) -> Option<(Upload<'_>, Geometry)> {
         if self.dirty {
             return None;
+        }
+        #[cfg(feature = "gpu")]
+        if let Some(frame) = &self.latest.texture {
+            return Some((
+                (
+                    frame.texture.width(),
+                    frame.texture.height(),
+                    frame.pixels()?,
+                ),
+                self.geometry?,
+            ));
         }
         let (width, height) = self.latest.pending?;
         Some(((width, height, &self.latest.rgba), self.geometry?))
@@ -112,11 +128,28 @@ impl VideoSink for FramePublisher {
         self.dirty = true;
     }
 
+    #[cfg(feature = "gpu")]
+    fn submit_external(&mut self, resource: &dyn std::any::Any) -> bool {
+        let Some(frame) = resource.downcast_ref::<retroflux_gpu::Frame>() else {
+            return false;
+        };
+        self.latest.texture = Some(frame.clone());
+        self.latest.pending = None;
+        self.latest.presentations += 1;
+        self.dirty = true;
+        true
+    }
+
     fn supports_repeat(&self) -> bool {
         true
     }
 
     fn repeat_frame(&mut self) -> bool {
+        #[cfg(feature = "gpu")]
+        if self.latest.texture.is_some() {
+            self.latest.presentations += 1;
+            return true;
+        }
         self.latest.repeat_frame()
     }
 }

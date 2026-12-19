@@ -19,7 +19,10 @@ mod hardware;
 mod input;
 mod options;
 mod report;
+mod rumble;
 mod session;
+#[cfg(target_os = "linux")]
+mod vulkan;
 
 pub use environment::FastForwardOverride;
 pub use input::{ControllerType, InputDescriptor};
@@ -38,11 +41,22 @@ struct Libraries {
 
 static LIBRARIES: LazyLock<Mutex<Libraries>> = LazyLock::new(Mutex::default);
 
+/// Automatic selection prefers desktop GL while accepting Vulkan-only cores.
+/// Explicit selections restrict hardware negotiation, not software rendering.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HardwareApi {
+    #[default]
+    Auto,
+    GlCore,
+    Vulkan,
+}
+
 /// One owner-thread handle. Dropping it does not unload the native library.
 pub struct LibretroCore {
     exports: Exports,
     path: Option<CString>,
     realtime: bool,
+    api: HardwareApi,
     observer: Option<fn(&CompatibilityReport)>,
     _lease: MutexGuard<'static, Libraries>,
     _owner_thread: PhantomData<Rc<()>>,
@@ -136,10 +150,16 @@ impl LibretroCore {
             exports,
             path: path.to_str().and_then(|s| CString::new(s).ok()),
             realtime: false,
+            api: HardwareApi::Auto,
             observer: None,
             _lease: lease,
             _owner_thread: PhantomData,
         })
+    }
+
+    /// Select which hardware API to offer during content loading.
+    pub fn set_hardware_api(&mut self, api: HardwareApi) {
+        self.api = api;
     }
 
     /// Use elapsed wall time for frame-time callbacks. By default, unpaced

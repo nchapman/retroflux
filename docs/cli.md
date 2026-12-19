@@ -187,6 +187,25 @@ the core's native speed, not the monitor refresh rate. See
 [audio and timing checks](compatibility.md#phase-6-audio-and-timing)
 for device tests and Pulse's mono limitation.
 
+## Video output
+
+Normal playback negotiates the core API and frame transfer automatically.
+On Linux, `run --hw-render glcore|vulkan` restricts the offered hardware API
+without disabling software rendering. `--video-transfer cpu` forces windowed
+readback; `--video-transfer gpu` requires shared hardware frames and fails if
+unavailable. Use `--compatibility-report` to check the actual transfer counts.
+See [requirements](compatibility.md#flycast-on-linux) and the
+[hardware benchmark](hardware-bench.md).
+
+Append `--shader examples/shaders/scanlines.wgsl` to a windowed `run`
+command to try the [scanline effect](../examples/shaders/scanlines.wgsl).
+Repeat the option to chain trusted local WGSL files in order. Each defines
+`fn effect(uv: vec2f) -> vec4f`. Coordinates run from top left to bottom
+right. Use `nearest(uv)` for a clamped sample or `textureLoad` on `pixels`
+for individual texels. Samples are linear on sRGB surfaces. Each CLI pass
+renders at the fitted viewport size, without the black bars. Notifications
+and menus come afterwards. Effects don't change saved previews or core data.
+
 ## Controls
 
 Use `--list-controllers` to inspect the core's controller IDs and control
@@ -194,10 +213,12 @@ labels without playing. For a listed port, `--controller PLAYER=ID` selects
 a controller for this run (players start at 1; ID 0 disconnects). Repeat for
 other players. Cores with labels but no controller choices use their defaults.
 
-For Flycast, the player connects the advertised player-one joypad unless
-overridden. It signals an option update after connecting a controller so
-Flycast reads the expansion slots, including the VMU. Rumble is disabled
-for this core because it can call the frontend from a worker thread.
+For ordinary play, Retroflux initializes advertised standard joypad ports in
+order, connecting player one and disconnecting unused players. Explicit
+choices win; use `--controller 2=1` to connect a second advertised pad.
+Special-only ports and recording/replay keep core defaults. This lets Flycast
+discover VMUs without a synthetic option change. Worker-thread rumble updates
+are coalesced and applied on the session owner.
 
 Hold **Z** or the bottom face button in Pulse: the green bar turns red and
 moves left. Release it to resume moving right. These are the default bindings:

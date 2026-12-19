@@ -56,10 +56,6 @@ impl Options {
         }
     }
 
-    pub(super) fn notify_update(&mut self) {
-        self.updated = true;
-    }
-
     pub(super) fn preferences(&self) -> &BTreeMap<String, String> {
         &self.preferences
     }

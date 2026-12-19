@@ -5,7 +5,9 @@ mod presenter;
 mod software;
 
 #[cfg(feature = "gpu")]
-pub use presenter::Presenter;
+pub use presenter::{PassSize, Presenter, ShaderPass};
+#[cfg(feature = "gpu")]
+use retroflux_gpu::open_device;
 pub use software::channel::{FramePublisher, FrameReceiver, frame_channel};
 pub use software::{Scale, SoftwareVideo, Upload, Viewport};
 

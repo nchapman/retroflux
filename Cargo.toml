@@ -9,6 +9,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+ash = "0.38"
 audioadapter-buffers = "5.1"
 base64 = "0.23"
 blake3 = "1.8"
@@ -47,6 +48,7 @@ retroflux-state = { path = "crates/retroflux-state" }
 retroflux-time = { path = "crates/retroflux-time" }
 retroflux-signal = { path = "crates/retroflux-signal" }
 retroflux-test-host = { path = "crates/retroflux-test-host" }
+retroflux-gpu = { path = "crates/retroflux-gpu" }
 retroflux-core = { path = "crates/retroflux-core" }
 retroflux-libretro-sys = { path = "crates/retroflux-libretro-sys" }
 retroflux-libretro = { path = "crates/retroflux-libretro" }

@@ -71,6 +71,7 @@ impl Game {
     pub fn connect(
         &mut self,
         window: Arc<Window>,
+        gpu: super::GpuContext,
         pads: SharedPads,
         warmup: super::Prepared,
         proxy: EventLoopProxy<Notice>,
@@ -85,6 +86,7 @@ impl Game {
             window,
             stop,
             Connection {
+                gpu,
                 notify: Box::new(move || {
                     if pending.try_queue_notice() {
                         let _ = proxy.send_event(Notice::Frame);

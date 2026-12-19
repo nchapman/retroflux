@@ -35,21 +35,26 @@ extern "C" fn buffer_status(active: bool, occupancy: u32, likely: bool) {
 
 impl Core {
     pub(super) fn register_capabilities(&self) {
-        let pad = ControllerDescription {
-            desc: c"Test Pad".as_ptr(),
-            id: if self.scenario == "flycast-pad" {
-                JOYPAD
-            } else {
-                TEST_PAD
+        let pads = [
+            ControllerDescription {
+                desc: c"Test Pad".as_ptr(),
+                id: TEST_PAD,
             },
-        };
-        let mut ports = [
-            ControllerInfo {
-                types: &raw const pad,
-                num_types: 1,
+            ControllerDescription {
+                desc: c"Joypad".as_ptr(),
+                id: JOYPAD,
             },
-            ControllerInfo::default(),
         ];
+        let mut ports: [ControllerInfo; 5] = Default::default();
+        let (port_count, num_types) = if self.scenario == "capabilities" {
+            (1, 1)
+        } else {
+            (4, 2)
+        };
+        for port in &mut ports[..port_count] {
+            port.types = pads.as_ptr();
+            port.num_types = num_types;
+        }
         let mut buttons = [
             InputDescriptor {
                 port: 0,

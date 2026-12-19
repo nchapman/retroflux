@@ -12,6 +12,8 @@ pub type Upload<'a> = (u32, u32, &'a [u8]);
 /// Converts borrowed software frames immediately, retaining only the latest upload.
 #[derive(Clone, Default)]
 pub struct SoftwareVideo {
+    #[cfg(feature = "gpu")]
+    texture: Option<retroflux_gpu::Frame>,
     rgba: Arc<Vec<u8>>,
     pending: Option<(u32, u32)>,
     presentations: usize,
@@ -31,6 +33,12 @@ impl SoftwareVideo {
             .pending
             .take()
             .map(|(w, h)| (w, h, self.rgba.as_slice())))
+    }
+
+    /// Consume a newly published GPU image without scheduling a readback.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn take_texture(&mut self) -> Option<Arc<wgpu::Texture>> {
+        self.texture.take().map(|frame| frame.texture)
     }
 
     pub fn presentations(&self) -> usize {
@@ -113,6 +121,10 @@ fn expand5(value: u16) -> u8 {
 
 impl VideoSink for SoftwareVideo {
     fn submit_frame(&mut self, frame: VideoFrame<'_>) {
+        #[cfg(feature = "gpu")]
+        {
+            self.texture = None;
+        }
         self.presentations += 1;
         if self.error.is_none() {
             self.error = self.convert(frame).err();

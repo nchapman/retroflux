@@ -83,6 +83,18 @@ impl Output {
         self.writer.stats()
     }
 
+    /// Preserve bursts while the host gates production at `Stats::high_water`.
+    /// Turn this off when the wait expires to resume stale-backlog trimming.
+    /// The queue is still bounded and writes never block.
+    pub fn set_paced(&mut self, paced: bool) {
+        self.writer.set_paced(paced);
+    }
+
+    /// A failed stream cannot make progress while the producer waits.
+    pub fn failed(&self) -> bool {
+        self.writer.failed()
+    }
+
     /// Apply feedback once per emulation step. Positive correction produces more audio.
     pub fn prepare(&mut self, fps: f64, correction: f64) -> Result<()> {
         if self.writer.failed() {

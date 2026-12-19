@@ -7,10 +7,11 @@ publish.workspace = true
 
 [features]
 default = ["gpu"]
-gpu = ["dep:pollster", "dep:wgpu"]
+gpu = ["dep:retroflux-gpu", "dep:pollster", "dep:wgpu"]
 
 [dependencies]
 retroflux-core.workspace = true
+retroflux-gpu = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 triple_buffer.workspace = true
 wgpu = { workspace = true, optional = true }

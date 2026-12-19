@@ -111,7 +111,7 @@ data queries. Those views are not saves. The host chooses persistence policy.
 ## Feature selection and platforms
 
 - The [video crate](../crates/retroflux-video/Cargo.toml) defaults to `gpu`
-  (`wgpu` and `pollster`). The workspace dependency disables defaults;
+  (`wgpu`, `pollster` and [frame transport](../crates/retroflux-gpu/src/lib.rs)). The workspace dependency disables defaults;
   [playback](../apps/retroflux/Cargo.toml) explicitly enables `gpu`.
   [Lab](../apps/retroflux-lab/Cargo.toml) and the test host need only software
   video. Build them separately to omit GPU dependencies: Cargo can unify
@@ -224,7 +224,7 @@ cleans up, but has no borrowed AV or input services.
 
 Each synchronous call installs a [thread-local route](../crates/retroflux-libretro/src/loader/callbacks.rs)
 to the current host and environment. A callback removes that route while
-borrowing it. Nested or off-thread callbacks get fallback values and signal a
+borrowing it. Nested or off-thread calls through this route get fallback values and signal a
 terminal error without touching the host. Unwinding host panics are caught
 inside the callback boundary, not after returning through C. The loader does
 not support asynchronous playback callbacks. A small
@@ -268,11 +268,24 @@ thread. After AV configuration the frontend allocates a framebuffer at the
 maximum geometry, then calls the core's context reset. Larger maxima require
 a new session. Context destruction precedes unload.
 
-Hardware submissions read pixels back into the same XRGB8888 path as software
-frames, flipping rows for bottom-left origins. This is not zero-copy. Hardware
-negotiation also enables repeats on capable sinks, since Flycast sends null
-frames without asking `GET_CAN_DUPE` first. The window and its presentation
-backend are independent of the core's GL context.
+The [Vulkan backend](../crates/retroflux-libretro/src/loader/vulkan.rs)
+supports v1/v2 device negotiation and render interface v5. The core and
+display have separate logical devices. The frontend owns the negotiated
+instance and device; the interface and worker handle stay stable through
+cleanup. A queue lock serializes core and frontend submits. One fenced
+transfer completes before returning the image to the core. This conservative
+wait also makes sync-index reuse safe. Only supported 8-bit color views on
+the same queue family are accepted. Legacy device dispatch adds advertised
+FD extensions during creation if a v1 core omits the requested names.
+
+Hardware negotiation enables repeats on capable sinks, since Flycast sends
+null frames without asking `GET_CAN_DUPE` first. Headless hosts and unsupported
+sharing configurations use native XRGB8888 readback, flipping bottom-left
+images. Worker rumble uses [atomic per-motor slots](../crates/retroflux-libretro/src/loader/rumble.rs),
+not the owner thread's borrowed callback route. Workers return false because
+delivery cannot be confirmed synchronously. The owner drains the latest values;
+ordinary off-thread callbacks remain errors.
+
 Geometry and timing changes are applied synchronously to the current host.
 `SET_GEOMETRY` cannot increase the existing maximum dimensions. Retroflux
 returns false for invalid or rejected changes and retains the old settings.
@@ -503,7 +516,32 @@ sampling and centers the declared aspect (otherwise base width / height) inside
 the current physical window. Integer mode uses whole multiples of the submitted
 frame height with aspect-corrected width, falling back to fractional fit if
 necessary. Empty or occluded surfaces can skip a draw. A lost surface ends the
-run. Hardware-rendered cores remain unsupported.
+run.
+
+### Hardware transfer and effects
+
+The window hands its device, queue and source format to the loaded session
+before the first step. On matching Linux Vulkan and GL/Vulkan drivers,
+[a dedicated image](../crates/retroflux-gpu/src/bridge.rs) and two binary
+semaphores cross the API/device boundary using opaque FDs. Verify device and
+driver UUIDs, wait for ownership, blit, then signal completion. GL uses linear
+layout because matching UUIDs didn't guarantee matching optimal tiling. Vulkan
+uses optimal tiling on both sides. Copy into a pooled, independently leased
+display texture before returning ownership. This is GPU-resident, **not**
+zero-copy. The extra copy decouples core reuse from a skipped or held display
+frame. The publisher, receiver and presenter retain leases, not raw core
+handles. Explicit preview capture maps unfiltered pixels once per lease.
+A failed import can fall back before consuming a frame; a submitted Vulkan
+frame must never be consumed twice.
+
+Both software uploads and hardware textures enter the same
+[effect chain](../crates/retroflux-video/src/presenter/shader.rs).
+`Presenter::set_shader_passes` accepts stateless WGSL effects at source size
+followed by viewport size. Each stage reuses at most two intermediate images
+and skips unchanged intermediates on repeats. The final viewport effect draws
+directly to the output. An empty chain uses just the normal scaling draw.
+Effects and notifications share one submission; application overlays remain
+outside the chain. See [video output](cli.md#video-output).
 
 ## Audio and clock drift
 
@@ -517,10 +555,11 @@ When a game is selected in a playable library, the launcher prepares one
 default output in the background. Unless claimed it expires after five
 seconds. No ROM or core is opened speculatively. The launcher proceeds
 muted if device setup hasn't completed within 200 ms of the display handshake.
-If the device is slow to
-start, the first frames still publish immediately. Once primed, the owner
-uses interruptible deadlines to avoid overflowing the queue until the first
-audio consumption, for at most 300 ms from playback startup.
+If the device is slow to start, the first frames still publish immediately.
+When the queue fills, the owner can wait interruptibly between steps, up to
+500 ms for initial playback or one queue capacity plus queued reserve later.
+Timeout disables waiting until consumption progresses. Fast-forward bypasses
+the gate. Neither the core audio callback nor the device callback waits.
 
 The [windowed host](../apps/retroflux/src/sound.rs) applies accepted sample-rate
 changes in callback order, including between writes within one step. Single and
@@ -531,7 +570,9 @@ A source-rate change discards the partial input block and filter state, not
 already converted audio. Geometry changes do neither.
 
 The [SPSC queue](../crates/retroflux-audio/src/queue.rs) stores stereo frames.
-Capacity is three times the requested latency or 125 ms, whichever is larger.
+Normal capacity is three times the requested latency or 125 ms, whichever is
+larger. A 250 ms reserve absorbs bursts within a paced step without increasing
+the normal target.
 The target allows for a core period plus the largest observed device request,
 up to half capacity. On return from a device stall the reader trims excess
 backlog to the target if it exceeds the target by more than two core periods,

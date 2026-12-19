@@ -1,19 +1,24 @@
 use std::error::Error;
+use std::sync::Arc;
 
 use retroflux_core::Geometry;
 use wgpu::CurrentSurfaceTexture;
 
 use crate::{Scale, SoftwareVideo, Upload, Viewport};
 
+mod image;
 mod notification;
+mod shader;
+
+use image::{Image, render_pass};
+pub use shader::{PassSize, ShaderPass};
 
 #[cfg(test)]
 mod tests;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-/// A window surface and its most recent software frame. No graphics handles
-/// cross into the core or its callbacks.
+/// A window surface and its most recent software or GPU frame.
 pub struct Presenter {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
@@ -43,6 +48,23 @@ impl Presenter {
         })
     }
 
+    /// Device, submission queue and RGBA format for producing sampleable frames.
+    pub fn gpu_context(&self) -> (wgpu::Device, wgpu::Queue, wgpu::TextureFormat) {
+        let renderer = &self.renderer;
+        (
+            renderer.device.clone(),
+            renderer.queue.clone(),
+            renderer.source_format,
+        )
+    }
+
+    /// Replace the effects applied before notifications and application graphics.
+    /// Source passes precede viewport passes. An empty slice restores nearest
+    /// presentation. Compilation errors leave the current chain intact.
+    pub fn set_shader_passes(&mut self, passes: &[ShaderPass<'_>]) -> Result<()> {
+        self.renderer.set_shader_passes(passes)
+    }
+
     /// Show the first 80 characters as a single line of uppercase ASCII on
     /// subsequent draws. Unsupported characters appear as `?`. Pass `None`
     /// or an empty string to clear it. The caller handles redraws and expiry.
@@ -53,7 +75,9 @@ impl Presenter {
     /// Release the previous session's image and overlays without recreating
     /// the surface, device or pipelines.
     pub fn clear_frame(&mut self) {
-        self.renderer.image = None;
+        self.renderer.frame = None;
+        self.renderer.texture_cache.clear();
+        self.renderer.shaders.clear_targets();
         self.set_notification(None);
     }
 
@@ -70,14 +94,12 @@ impl Presenter {
         let Some(output) = self.acquire(size)? else {
             return Ok(false);
         };
-        if let Some(upload) = video.take_upload()? {
-            self.renderer.upload(upload)?;
-        }
+        self.renderer.update(video)?;
         let view = output.texture.create_view(&Default::default());
         self.renderer.render(&view, size, geometry, self.scale)?;
         pre_present();
         self.renderer.queue.present(output);
-        Ok(self.renderer.image.is_some())
+        Ok(self.renderer.frame.is_some())
     }
 
     /// Present application graphics instead of a video frame on the same
@@ -96,7 +118,7 @@ impl Presenter {
         self.draw_composite(size, None, render, pre_present)
     }
 
-    /// Submit an optional software frame first so the caller can composite
+    /// Submit an optional video frame first so the caller can composite
     /// translucent controls over it using a load pass on the same drawable.
     pub fn draw_composite(
         &mut self,
@@ -115,9 +137,7 @@ impl Presenter {
         };
         let view = output.texture.create_view(&Default::default());
         if let Some((video, geometry)) = background {
-            if let Some(upload) = video.take_upload()? {
-                self.renderer.upload(upload)?;
-            }
+            self.renderer.update(video)?;
             self.renderer.render(&view, size, geometry, self.scale)?;
         }
         render(
@@ -158,50 +178,44 @@ impl Presenter {
     }
 }
 
-struct Image {
-    texture: wgpu::Texture,
-    binding: wgpu::BindGroup,
+struct Frame {
+    image: Image,
+    // Only the displayed hardware frame pins a producer slot. Cached views
+    // keep wgpu handles alive but not the producer's Arc.
+    lease: Option<Arc<wgpu::Texture>>,
+    fresh: bool,
 }
 
 struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipeline: wgpu::RenderPipeline,
     source_format: wgpu::TextureFormat,
-    image: Option<Image>,
+    output_format: wgpu::TextureFormat,
+    image_layout: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
+    blit: wgpu::RenderPipeline,
+    shaders: shader::Chain,
+    frame: Option<Frame>,
+    texture_cache: Vec<Image>,
     notification: Option<Image>,
     pending_notification: Option<String>,
 }
 
 impl Renderer {
     fn new(adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> Result<Self> {
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let (device, queue) = crate::open_device(
+            adapter,
+            &wgpu::DeviceDescriptor {
                 required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
                 ..Default::default()
-            }))?;
-        let shader = device.create_shader_module(wgpu::include_wgsl!("frame.wgsl"));
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Software frame"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: None,
-                compilation_options: Default::default(),
-                buffers: &[],
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: None,
-                compilation_options: Default::default(),
-                targets: &[Some(format.into())],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
+        )?;
+        let image_layout = Image::layout(&device);
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            bind_group_layouts: &[Some(&image_layout)],
+            ..Default::default()
         });
+        let blit = shader::pipeline(&device, &pipeline_layout, format, shader::NEAREST)?;
         // Match the surface transfer function so sRGB output doesn't apply
         // a second gamma correction to the core's already encoded colors.
         let source_format = if format.has_srgb_suffix() {
@@ -212,9 +226,14 @@ impl Renderer {
         Ok(Self {
             device,
             queue,
-            pipeline,
             source_format,
-            image: None,
+            output_format: format,
+            image_layout,
+            pipeline_layout,
+            blit,
+            shaders: shader::Chain::default(),
+            frame: None,
+            texture_cache: Vec::new(),
             notification: None,
             pending_notification: None,
         })
@@ -236,46 +255,80 @@ impl Renderer {
             .map(|text| text.chars().take(80).collect());
     }
 
-    fn create_image(&self, width: u32, height: u32, label: &str) -> Image {
-        let size = wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
+    fn update(&mut self, video: &mut SoftwareVideo) -> Result<()> {
+        if let Some(upload) = video.take_upload()? {
+            self.upload(upload)?;
+        } else if let Some(texture) = video.take_texture() {
+            self.set_texture(texture)?;
+        }
+        Ok(())
+    }
+
+    fn set_texture(&mut self, texture: Arc<wgpu::Texture>) -> Result<()> {
+        if texture.format() != self.source_format
+            || !texture
+                .usage()
+                .contains(wgpu::TextureUsages::TEXTURE_BINDING)
+            || texture.dimension() != wgpu::TextureDimension::D2
+            || texture.depth_or_array_layers() != 1
+            || texture.sample_count() != 1
+        {
+            return Err("expected a sampleable 2D GPU frame in the presenter format".into());
+        }
+        // Cover the bridge's full rotating pool, but bound retained views
+        // when a mode change replaces the pool.
+        let image = match self
+            .texture_cache
+            .iter()
+            .find(|i| i.view.texture() == texture.as_ref())
+        {
+            Some(image) => image.clone(),
+            None => {
+                let image = Image::bind(&self.device, &self.image_layout, &texture);
+                if self.texture_cache.len() == 5 {
+                    self.texture_cache.remove(0);
+                }
+                self.texture_cache.push(image.clone());
+                image
+            }
         };
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.source_format,
-            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
+        self.frame = Some(Frame {
+            image,
+            lease: Some(texture),
+            fresh: true,
         });
-        let view = texture.create_view(&Default::default());
-        let binding = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
-            }],
-        });
-        Image { texture, binding }
+        Ok(())
     }
 
     fn upload(&mut self, (width, height, pixels): Upload<'_>) -> Result<()> {
+        let size = (width, height);
         if self
-            .image
+            .frame
             .as_ref()
-            .is_none_or(|image| image.size() != (width, height))
+            .is_none_or(|frame| frame.lease.is_some() || frame.image.size() != size)
         {
-            self.check_size((width, height))?;
-            self.image = Some(self.create_image(width, height, "Core pixels"));
+            self.check_size(size)?;
+            self.frame = Some(Frame {
+                image: self.upload_image(size, "Core pixels"),
+                lease: None,
+                fresh: true,
+            });
         }
-        self.image.as_ref().unwrap().write(&self.queue, pixels);
+        let frame = self.frame.as_mut().unwrap();
+        frame.image.write(&self.queue, pixels);
+        frame.fresh = true;
         Ok(())
+    }
+
+    fn upload_image(&self, size: (u32, u32), label: &str) -> Image {
+        Image::new(
+            &self.device,
+            &self.image_layout,
+            self.source_format,
+            size,
+            label,
+            wgpu::TextureUsages::COPY_DST,
+        )
     }
 
     fn render(
@@ -287,68 +340,47 @@ impl Renderer {
     ) -> Result<()> {
         if let Some(message) = self.pending_notification.take() {
             let (width, height, pixels) = notification::rasterize(&message);
-            let image = self.create_image(width, height, "Notification");
+            let image = self.upload_image((width, height), "Notification");
             image.write(&self.queue, pixels.as_flattened());
             self.notification = Some(image);
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipeline);
-            if let Some(image) = &self.image {
-                let rect =
-                    Viewport::fit(size, image.size(), geometry, scale).ok_or("invalid viewport")?;
-                image.draw(&mut pass, rect);
+            let output = if let Some(frame) = &self.frame {
+                let rect = Viewport::fit(size, frame.image.size(), geometry, scale)
+                    .ok_or("invalid viewport")?;
+                let (image, pipeline) = self.shaders.apply(&mut encoder, frame, rect, |size| {
+                    Image::new(
+                        &self.device,
+                        &self.image_layout,
+                        self.source_format,
+                        size,
+                        "Shader target",
+                        wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    )
+                });
+                Some((image, pipeline.unwrap_or(&self.blit), rect))
+            } else {
+                None
+            };
+            let mut pass = render_pass(&mut encoder, target);
+            if let Some((image, pipeline, rect)) = output {
+                image.draw(&mut pass, pipeline, rect);
             }
             if let Some(image) = &self.notification {
-                image.draw(&mut pass, notification::viewport(size, image.size()));
+                image.draw(
+                    &mut pass,
+                    &self.blit,
+                    notification::viewport(size, image.size()),
+                );
             }
         }
         self.queue
             .submit([encoder.finish()])
             .ok_or("GPU submission failed")?;
+        if let Some(frame) = &mut self.frame {
+            frame.fresh = false;
+        }
         Ok(())
-    }
-}
-
-impl Image {
-    fn size(&self) -> (u32, u32) {
-        (self.texture.width(), self.texture.height())
-    }
-
-    fn write(&self, queue: &wgpu::Queue, pixels: &[u8]) {
-        queue.write_texture(
-            self.texture.as_image_copy(),
-            pixels,
-            wgpu::TexelCopyBufferLayout {
-                bytes_per_row: Some(self.texture.width() * 4),
-                ..Default::default()
-            },
-            self.texture.size(),
-        );
-    }
-
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, rect: Viewport) {
-        pass.set_viewport(
-            rect.x as f32,
-            rect.y as f32,
-            rect.width as f32,
-            rect.height as f32,
-            0.0,
-            1.0,
-        );
-        pass.set_bind_group(0, &self.binding, &[]);
-        pass.draw(0..3, 0..1);
     }
 }

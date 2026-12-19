@@ -15,6 +15,28 @@ type Choices = BTreeMap<String, String>;
 
 pub(super) fn arguments(run: Command) -> Command {
     run.arg(
+        Arg::new("hw-render")
+            .long("hw-render")
+            .value_parser(["auto", "glcore", "vulkan"])
+            .help("Limit the graphics API offered to hardware cores (Linux; default: auto)"),
+    )
+    .arg(
+        Arg::new("shader")
+            .long("shader")
+            .action(ArgAction::Append)
+            .value_name("FILE")
+            .value_parser(clap::value_parser!(std::path::PathBuf))
+            .conflicts_with("headless")
+            .help("Apply a trusted WGSL viewport effect before overlays (repeatable, in order)"),
+    )
+    .arg(
+        Arg::new("video-transfer")
+            .long("video-transfer")
+            .value_parser(["auto", "cpu", "gpu"])
+            .conflicts_with("headless")
+            .help("Windowed hardware frame transfer: auto, force readback, or require GPU sharing"),
+    )
+    .arg(
         Arg::new("list-options")
             .long("list-options")
             .action(ArgAction::SetTrue)
@@ -66,6 +88,14 @@ pub(super) fn start(
             (path, core)
         }
     };
+    use retroflux_libretro::HardwareApi;
+    core.set_hardware_api(
+        match args.get_one::<String>("hw-render").map(String::as_str) {
+            Some("glcore") => HardwareApi::GlCore,
+            Some("vulkan") => HardwareApi::Vulkan,
+            _ => HardwareApi::Auto,
+        },
+    );
     core.set_realtime(
         !args.get_flag("headless")
             && !args.contains_id("inspection")
@@ -85,16 +115,21 @@ pub(super) fn start(
     if let Err(error) = session.validate_options(&requested) {
         return finish(Err(error.into()), session.close(host));
     }
-    // Flycast polls but reads no input until a controller is connected.
-    const JOYPAD: u32 = 1;
-    if session.core_name() == "Flycast"
-        && !args.contains_id("inspection")
-        && session
-            .controllers()
-            .iter()
-            .any(|c| c.port == 0 && c.id == JOYPAD)
-    {
-        controllers.entry(0).or_insert(JOYPAD);
+    // Four input slots are capacity, not four connected players. Initialize
+    // every supported standard pad port, with additional players opting in
+    // via --controller. Leave special peripherals and deterministic recording
+    // sessions (which cannot store device selections) at core defaults.
+    if !args.contains_id("inspection") && !args.contains_id("recording") {
+        const JOYPAD: u32 = 1;
+        const NONE: u32 = 0;
+        let users = host.input.max_users();
+        for choice in session.controllers() {
+            if choice.id == JOYPAD && users.is_none_or(|n| choice.port < n) {
+                controllers
+                    .entry(choice.port)
+                    .or_insert(if choice.port == 0 { JOYPAD } else { NONE });
+            }
+        }
     }
     for (port, device) in controllers {
         if let Err(error) = session.set_controller(host, port, device) {

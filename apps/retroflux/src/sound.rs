@@ -104,7 +104,16 @@ pub(super) struct Sound {
     previous: Stats,
     mode: AvInfo,
     correction: f64,
-    starting: Option<Instant>,
+    pressure: Pressure,
+}
+
+#[derive(Default)]
+struct Pressure {
+    waiting: Option<(Instant, Duration)>,
+    timed_out_at: Option<u64>,
+    waits: usize,
+    timeouts: usize,
+    waited: Duration,
 }
 
 impl Sound {
@@ -136,33 +145,71 @@ impl Sound {
         Ok(Some(Self::new(output, mode)))
     }
 
-    pub(super) fn new(output: Output, mode: AvInfo) -> Self {
+    pub(super) fn new(mut output: Output, mode: AvInfo) -> Self {
+        output.set_paced(true);
         Self {
             previous: output.stats(),
             output,
             drift: DriftControl::default(),
             mode,
             correction: 0.0,
-            starting: Some(Instant::now()),
+            pressure: Pressure::default(),
         }
     }
 
-    // Some devices take hundreds of milliseconds to issue the first callback.
-    // Show the first frames immediately, but don't run past priming and discard
-    // the opening audio. Never wait indefinitely for a broken device.
-    pub(super) fn priming(&mut self, now: Instant) -> bool {
-        let Some(start) = self.starting else {
-            return false;
-        };
+    // Poll from the interruptible owner loop, never from a core write or the
+    // device callback. Charge only time actually under pressure: loading a
+    // game or running a silent intro can take longer than opening the stream.
+    pub(super) fn backpressured(&mut self, now: Instant) -> bool {
         let stats = self.output.stats();
-        if stats.played != 0 || now.saturating_duration_since(start) >= Duration::from_millis(300) {
-            self.starting = None;
+        let pressure = &mut self.pressure;
+        if let Some(played) = pressure.timed_out_at {
+            if played == stats.played {
+                return false;
+            }
+            pressure.timed_out_at = None;
+            self.output.set_paced(true);
+        }
+        // Ordinary jitter and oscillator drift belong to the resampler. Once
+        // a burst hits high water, drain to target rather than repeatedly
+        // restarting the clock a callback at a time.
+        let limit = if stats.running && pressure.waiting.is_none() {
+            stats.high_water
+        } else {
+            stats.target
+        };
+        if stats.queued < limit || self.output.failed() {
+            if let Some((start, _)) = pressure.waiting.take() {
+                pressure.waited += now.saturating_duration_since(start);
+            }
             return false;
         }
-        stats.queued >= stats.target
+        let (start, budget) = *pressure.waiting.get_or_insert_with(|| {
+            pressure.waits += 1;
+            // Only extend the normal wait for burst frames actually queued.
+            let mut budget = Duration::from_secs_f64(
+                (stats.capacity + stats.overflow) as f64 / f64::from(stats.rate),
+            );
+            if stats.played == 0 {
+                budget = budget.max(Duration::from_millis(500));
+            }
+            (now, budget)
+        });
+        let elapsed = now.saturating_duration_since(start);
+        if elapsed < budget {
+            return true;
+        }
+        // A dead stream must not cost another timeout on every frame.
+        pressure.waited += elapsed;
+        pressure.waiting = None;
+        pressure.timeouts += 1;
+        pressure.timed_out_at = Some(stats.played);
+        self.output.set_paced(false);
+        false
     }
 
     pub(super) fn pause(&mut self) {
+        self.pressure.waiting = None;
         self.output.reset();
         self.drift = DriftControl::default();
         self.correction = 0.0;
@@ -251,6 +298,26 @@ impl Sound {
             s.xruns,
             self.correction * 1e6
         );
+        println!(
+            "Audio queue: {} callbacks (max {} frames), {} trimmed, {} rejected, {} dropped before first playback; {} waits ({} ms, {} timeouts)",
+            s.callbacks,
+            s.largest_request,
+            s.skipped,
+            s.dropped - s.skipped,
+            s.startup_dropped,
+            self.pressure.waits,
+            self.pressure.waited.as_millis(),
+            self.pressure.timeouts
+        );
+        if s.overflow != 0 {
+            println!(
+                "Audio burst reserve: {} additional frames queued",
+                s.overflow
+            );
+        }
+        if let Some(played) = s.first_drop_after {
+            println!("First audio drop after {played} device frames played");
+        }
     }
 }
 

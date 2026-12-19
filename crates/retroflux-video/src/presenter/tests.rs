@@ -1,6 +1,8 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
+use retroflux_core::{PixelFormat, VideoFrame, VideoSink};
+
 use super::*;
 
 // Concurrent instance creation can crash the Linux Vulkan loader during
@@ -13,6 +15,14 @@ const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const GREY: [u8; 4] = [128, 128, 128, 255];
+const SWAP: ShaderPass<'static> = ShaderPass {
+    size: PassSize::Source,
+    wgsl: "fn effect(uv: vec2f) -> vec4f { return nearest(uv).bgra; }",
+};
+const INVERT: ShaderPass<'static> = ShaderPass {
+    size: PassSize::Viewport,
+    wgsl: "fn effect(uv: vec2f) -> vec4f { return vec4f(1.0 - nearest(uv).rgb, 1.0); }",
+};
 const STRIDE: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 
 #[test]
@@ -95,10 +105,11 @@ fn gpu_notification_changes_without_replacing_the_frame() -> Result<()> {
         let pixels = buffer.slice(..).get_mapped_range()?;
         Ok(pixels.as_chunks::<4>().0.to_vec())
     };
+    renderer.set_shader_passes(&[INVERT])?;
     let original = draw(&mut renderer)?;
     renderer.set_notification(Some("l"));
     let overlay = draw(&mut renderer)?;
-    assert_eq!(overlay[0], RED);
+    assert_eq!(overlay[0], [0, 255, 255, 255]);
     assert_eq!(overlay[34 * 64 + 8], BLACK);
     // First ink pixel of the L, after the doubled padding.
     assert_eq!(overlay[38 * 64 + 12], [255; 4]);
@@ -107,6 +118,169 @@ fn gpu_notification_changes_without_replacing_the_frame() -> Result<()> {
     assert_eq!(draw(&mut renderer)?[38 * 64 + 12], BLACK);
     renderer.set_notification(None);
     assert_eq!(draw(&mut renderer)?, original);
+    Ok(())
+}
+
+// Fit a square image with one black column at either edge. Read back the
+// top row including the bars, but not the buffer's alignment padding.
+fn draw_row(renderer: &mut Renderer, side: u32) -> Result<Vec<[u8; 4]>> {
+    let width = side + 2;
+    let target = render_target(renderer, renderer.output_format, width, side);
+    renderer.render(
+        &target.create_view(&Default::default()),
+        (width, side),
+        Geometry {
+            width: 1,
+            height: 1,
+            aspect_ratio: None,
+        },
+        Scale::Fit,
+    )?;
+    let buffer = readback(renderer, &target)?;
+    let pixels = buffer.slice(..).get_mapped_range()?;
+    Ok(pixels.as_chunks::<4>().0[..width as usize].to_vec())
+}
+
+#[test]
+#[ignore = "requires a GPU; run mise run video:check"]
+fn gpu_passes_use_source_then_fitted_viewport_and_resize_on_repeats() -> Result<()> {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let mut renderer = Renderer::new(&adapter, wgpu::TextureFormat::Rgba8UnormSrgb)?;
+    let mask = ShaderPass {
+        size: PassSize::Source,
+        wgsl: "fn effect(uv: vec2f) -> vec4f {
+            return select(vec4f(0, 0, 0, 1), nearest(uv), uv.x < 0.3);
+        }",
+    };
+    let edge = ShaderPass {
+        size: PassSize::Viewport,
+        wgsl: "fn effect(uv: vec2f) -> vec4f {
+            return select(nearest(uv), vec4f(0, 1, 0, 1), uv.x > 0.8);
+        }",
+    };
+    let output = ShaderPass {
+        size: PassSize::Viewport,
+        wgsl: "fn effect(uv: vec2f) -> vec4f {
+            let color = nearest(uv);
+            return select(color, color.bgra, textureDimensions(pixels).x == 4u);
+        }",
+    };
+    // Three source passes exercise target reuse. Mask one of two source
+    // columns, then paint only the rightmost *viewport* column green.
+    renderer.set_shader_passes(&[SWAP, SWAP, mask, edge, output])?;
+    renderer.upload((2, 2, [RED; 4].as_flattened()))?;
+    let small = [BLACK, BLUE, BLUE, BLACK, GREEN, BLACK];
+    assert_eq!(draw_row(&mut renderer, 4)?, small);
+    assert_eq!(draw_row(&mut renderer, 4)?, small);
+    assert_eq!(
+        draw_row(&mut renderer, 6)?,
+        [BLACK, RED, RED, RED, BLACK, BLACK, GREEN, BLACK]
+    );
+    renderer.upload((2, 2, [GREY; 4].as_flattened()))?;
+    assert_eq!(
+        draw_row(&mut renderer, 4)?,
+        [BLACK, GREY, GREY, BLACK, GREEN, BLACK]
+    );
+    renderer.upload((1, 1, &RED))?;
+    assert_eq!(
+        draw_row(&mut renderer, 4)?,
+        [BLACK, BLACK, BLACK, BLACK, GREEN, BLACK]
+    );
+    renderer.set_shader_passes(&[])?;
+    assert_eq!(
+        draw_row(&mut renderer, 4)?,
+        [BLACK, RED, RED, RED, RED, BLACK]
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU; run mise run video:check"]
+fn gpu_pooled_frames_keep_only_the_current_lease_and_never_receive_uploads() -> Result<()> {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let mut renderer = Renderer::new(&adapter, wgpu::TextureFormat::Rgba8Unorm)?;
+    renderer.set_shader_passes(&[SWAP])?;
+    let textures = [RED, GREEN, BLUE, BLACK, GREY].map(|color| {
+        let image = renderer.upload_image((1, 1), "Producer slot");
+        image.write(&renderer.queue, &color);
+        Arc::new(image.view.texture().clone())
+    });
+    let mut bindings = Vec::new();
+    for round in 0..2 {
+        for (index, color) in [BLUE, GREEN, RED, BLACK, GREY].into_iter().enumerate() {
+            renderer.set_texture(Arc::clone(&textures[index]))?;
+            assert_eq!(draw_row(&mut renderer, 1)?, [BLACK, color, BLACK]);
+            for (slot, texture) in textures.iter().enumerate() {
+                assert_eq!(
+                    Arc::strong_count(texture),
+                    if slot == index { 2 } else { 1 }
+                );
+            }
+            let binding = &renderer.frame.as_ref().unwrap().image.binding;
+            if round == 0 {
+                bindings.push(binding.clone());
+            } else {
+                assert_eq!(binding, &bindings[index]);
+            }
+        }
+    }
+    let mut video = SoftwareVideo::default();
+    renderer.update(&mut video)?;
+    assert_eq!(Arc::strong_count(&textures[4]), 2);
+    assert_eq!(draw_row(&mut renderer, 1)?, [BLACK, GREY, BLACK]);
+
+    // Switch to a same-sized software upload, then display the original slot again.
+    video.submit_frame(VideoFrame {
+        data: &0x001f_u16.to_ne_bytes(),
+        width: 1,
+        height: 1,
+        pitch: 2,
+        format: PixelFormat::Rgb565,
+    });
+    renderer.update(&mut video)?;
+    assert_eq!(draw_row(&mut renderer, 1)?, [BLACK, RED, BLACK]);
+    assert_eq!(Arc::strong_count(&textures[4]), 1);
+    renderer.set_texture(Arc::clone(&textures[4]))?;
+    assert_eq!(draw_row(&mut renderer, 1)?, [BLACK, GREY, BLACK]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU; run mise run video:check"]
+fn gpu_rejected_shaders_leave_the_active_chain_usable() -> Result<()> {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    // Common window format: RGBA intermediates, BGRA on the surface.
+    let mut renderer = Renderer::new(&adapter, wgpu::TextureFormat::Bgra8Unorm)?;
+    renderer.upload((1, 1, &RED))?;
+    renderer.set_shader_passes(&[SWAP, INVERT])?;
+    for wgsl in [
+        "not WGSL",
+        "@group(0) @binding(1) var<uniform> extra: vec4f;
+         fn effect(uv: vec2f) -> vec4f { return extra; }",
+    ] {
+        let error = renderer
+            .set_shader_passes(&[
+                SWAP,
+                ShaderPass {
+                    size: PassSize::Viewport,
+                    wgsl,
+                },
+            ])
+            .unwrap_err();
+        assert!(error.to_string().contains("shader pass 2"), "{error}");
+    }
+    assert!(renderer.set_shader_passes(&[INVERT, SWAP]).is_err());
+    // Red -> blue -> yellow, read back as BGRA bytes.
+    assert_eq!(
+        draw_row(&mut renderer, 1)?,
+        [BLACK, [0, 255, 255, 255], BLACK]
+    );
     Ok(())
 }
 

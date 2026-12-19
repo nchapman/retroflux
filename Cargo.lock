@@ -2149,6 +2149,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "retroflux-gpu"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
 name = "retroflux-input"
 version = "0.1.0"
 dependencies = [
@@ -2191,13 +2200,17 @@ dependencies = [
 name = "retroflux-libretro"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "cc",
  "glow",
  "khronos-egl",
  "libloading 0.9.1",
+ "pollster",
  "retroflux-core",
+ "retroflux-gpu",
  "retroflux-libretro-sys",
  "thiserror 2.0.21",
+ "wgpu",
  "zip",
 ]
 
@@ -2343,6 +2356,7 @@ version = "0.1.0"
 dependencies = [
  "pollster",
  "retroflux-core",
+ "retroflux-gpu",
  "triple_buffer",
  "wgpu",
 ]

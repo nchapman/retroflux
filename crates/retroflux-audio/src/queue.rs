@@ -10,8 +10,14 @@ type Frame = [f32; 2];
 
 #[derive(Default)]
 pub(super) struct Shared {
-    prime: AtomicUsize,
-    slack: AtomicUsize,
+    requested: usize,
+    rate: u32,
+    capacity: usize,
+    period: AtomicUsize,
+    callbacks: AtomicU64,
+    paced: AtomicBool,
+    startup_dropped: AtomicU64,
+    first_drop_after: AtomicU64,
     skipped: AtomicU64,
     discard_through: AtomicU64,
     largest_request: AtomicUsize,
@@ -22,12 +28,53 @@ pub(super) struct Shared {
     pub(super) failed: AtomicBool,
 }
 
+impl Shared {
+    // Both ends must see a new quantum immediately: the producer may be
+    // waiting for playback, and a silent callback may need more input.
+    fn thresholds(&self, quantum: usize) -> (usize, usize) {
+        let period = self.period.load(Ordering::Relaxed);
+        if period == 0 {
+            return (self.requested, self.capacity);
+        }
+        let target = self
+            .requested
+            .max(period.saturating_add(quantum))
+            .min(self.capacity / 2);
+        let slack = period
+            .max(quantum)
+            .saturating_mul(2)
+            .max(self.rate as usize / 25);
+        (target, slack)
+    }
+
+    fn record_drop(&self, count: usize) {
+        let played = self.played.load(Ordering::Relaxed);
+        self.first_drop_after.fetch_min(played, Ordering::Relaxed);
+        if played == 0 {
+            self.startup_dropped
+                .fetch_add(count as u64, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Approximate point-in-time counters. Lengths are stereo frames, not samples.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Stats {
     pub rate: u32,
     pub target: usize,
+    /// Producer pressure threshold, leaving at least half the trim margin.
+    pub high_water: usize,
+    pub callbacks: u64,
+    pub largest_request: usize,
+    /// Subset of drops observed before the first audio was played.
+    pub startup_dropped: u64,
+    /// Device frames played when the first trim or rejection was observed.
+    pub first_drop_after: Option<u64>,
+    /// Subset of drops trimmed by the reader rather than rejected on write.
+    pub skipped: u64,
+    /// Frames in the normal queue, excluding the paced burst reserve.
     pub queued: usize,
+    pub overflow: usize,
     pub capacity: usize,
     pub running: bool,
     pub played: u64,
@@ -39,15 +86,13 @@ pub struct Stats {
 pub(super) struct Writer {
     tx: Producer<Frame>,
     shared: Arc<Shared>,
-    requested: usize,
     written: u64,
-    stats: Stats,
+    rejected: u64,
 }
 
 pub(super) struct Reader {
     rx: Consumer<Frame>,
     pub(super) shared: Arc<Shared>,
-    capacity: usize,
     volume: f32,
     consumed: u64,
     discard_through: u64,
@@ -58,28 +103,26 @@ pub(super) fn queue(rate: u32, latency_ms: u32, volume: f32) -> (Writer, Reader)
     let requested = (rate * latency_ms).div_ceil(1000) as usize;
     // Leave headroom for bursty producers and unexpectedly large OS requests.
     let capacity = (requested * 3).max(rate as usize / 8);
-    let (tx, rx) = RingBuffer::new(capacity);
+    // A core can emit more than a queue in one step, before the owner can
+    // wait. Keep 250 ms of paced-only headroom in the same FIFO so playback
+    // never depends on the owner waking up to transfer an overflow buffer.
+    let (tx, rx) = RingBuffer::new(capacity + rate as usize / 4);
     let shared = Arc::new(Shared {
-        prime: AtomicUsize::new(requested),
-        slack: AtomicUsize::new(capacity),
+        requested,
+        rate,
+        capacity,
+        first_drop_after: AtomicU64::new(u64::MAX),
         ..Shared::default()
     });
     let writer = Writer {
         tx,
         shared: shared.clone(),
-        requested,
         written: 0,
-        stats: Stats {
-            rate,
-            capacity,
-            target: requested,
-            ..Stats::default()
-        },
+        rejected: 0,
     };
     let reader = Reader {
         rx,
         shared,
-        capacity,
         volume,
         consumed: 0,
         discard_through: 0,
@@ -90,43 +133,61 @@ pub(super) fn queue(rate: u32, latency_ms: u32, volume: f32) -> (Writer, Reader)
 
 impl Writer {
     pub(super) fn write(&mut self, frames: &[Frame]) {
-        let (accepted, dropped) = self.tx.push_partial_slice(frames);
+        let limit = if self.shared.paced.load(Ordering::Relaxed) {
+            frames.len()
+        } else {
+            self.shared
+                .capacity
+                .saturating_sub(self.queued())
+                .min(frames.len())
+        };
+        let (accepted, _) = self.tx.push_partial_slice(&frames[..limit]);
         self.written += accepted.len() as u64;
-        if !dropped.is_empty() {
+        let dropped = frames.len() - accepted.len();
+        if dropped != 0 {
             // The newest audio no longer fits. Everything before this gap
             // will be stale when the device returns; re-prime after it.
-            self.stats.dropped += dropped.len() as u64;
+            self.shared.record_drop(dropped);
+            self.rejected += dropped as u64;
             self.flush();
         }
     }
 
+    pub(super) fn set_paced(&self, paced: bool) {
+        self.shared.paced.store(paced, Ordering::Relaxed);
+    }
+
     pub(super) fn set_period(&mut self, period: usize) {
-        let quantum = self.shared.largest_request.load(Ordering::Relaxed);
-        let target = self
-            .requested
-            .max(period.saturating_add(quantum))
-            .min(self.stats.capacity / 2);
-        // Allow normal burstiness, including a catch-up step and callback jitter.
-        let slack = period
-            .max(quantum)
-            .saturating_mul(2)
-            .max(self.stats.rate as usize / 25);
-        self.shared.slack.store(slack, Ordering::Relaxed);
-        if self.stats.target != target {
-            self.stats.target = target;
-            self.shared.prime.store(target, Ordering::Relaxed);
-        }
+        self.shared.period.store(period, Ordering::Relaxed);
+    }
+
+    fn queued(&self) -> usize {
+        self.tx.buffer().capacity() - self.tx.slots()
     }
 
     pub(super) fn stats(&self) -> Stats {
+        let queued = self.queued();
+        let largest_request = self.shared.largest_request.load(Ordering::Relaxed);
+        let (target, slack) = self.shared.thresholds(largest_request);
+        let skipped = self.shared.skipped.load(Ordering::Relaxed);
+        let first = self.shared.first_drop_after.load(Ordering::Relaxed);
         Stats {
-            dropped: self.stats.dropped + self.shared.skipped.load(Ordering::Relaxed),
-            queued: self.stats.capacity - self.tx.slots(),
+            target,
+            high_water: target + (slack / 2).min((self.shared.capacity - target) / 2),
+            callbacks: self.shared.callbacks.load(Ordering::Relaxed),
+            largest_request,
+            startup_dropped: self.shared.startup_dropped.load(Ordering::Relaxed),
+            first_drop_after: (first != u64::MAX).then_some(first),
+            skipped,
+            dropped: self.rejected + skipped,
+            queued: queued.min(self.shared.capacity),
+            overflow: queued.saturating_sub(self.shared.capacity),
             played: self.shared.played.load(Ordering::Relaxed),
             running: self.shared.running.load(Ordering::Relaxed),
             underruns: self.shared.underruns.load(Ordering::Relaxed),
             xruns: self.shared.xruns.load(Ordering::Relaxed),
-            ..self.stats
+            rate: self.shared.rate,
+            capacity: self.shared.capacity,
         }
     }
 
@@ -155,11 +216,13 @@ impl Reader {
         if requested == 0 {
             return;
         }
-        if requested > self.capacity / 2 {
+        if requested > self.shared.capacity / 2 {
             self.shared.failed.store(true, Ordering::Relaxed);
             return;
         }
-        self.shared
+        self.shared.callbacks.fetch_add(1, Ordering::Relaxed);
+        let previous = self
+            .shared
             .largest_request
             .fetch_max(requested, Ordering::Relaxed);
         let watermark = self.shared.discard_through.load(Ordering::Acquire);
@@ -177,22 +240,24 @@ impl Reader {
             self.shared.running.store(false, Ordering::Relaxed);
         }
         let mut available = self.rx.slots();
-        let target = requested.max(self.shared.prime.load(Ordering::Relaxed));
-        // A stalled device can leave a large backlog even without overflow.
-        // Only the reader may advance this cursor. Keep the latest target
-        // rather than spending seconds correcting a discontinuity as drift.
+        let (target, slack) = self.shared.thresholds(previous.max(requested));
+        // A paced producer will let even a single large batch drain before
+        // advancing again. Only trim when that commitment expires or when
+        // the producer isn't using back-pressure at all.
         let excess = available.saturating_sub(target);
-        if excess > self.shared.slack.load(Ordering::Relaxed)
+        if excess > slack
+            && !self.shared.paced.load(Ordering::Relaxed)
             && let Ok(chunk) = self.rx.read_chunk(excess)
         {
             chunk.commit_all();
             self.consumed += excess as u64;
+            self.shared.record_drop(excess);
             self.shared
                 .skipped
                 .fetch_add(excess as u64, Ordering::Relaxed);
             available -= excess;
         }
-        if !self.running && available < target {
+        if !self.running && available < target.max(requested) {
             return;
         }
         let take = requested.min(available);
@@ -229,6 +294,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn first_large_callback_reserves_a_core_period_before_starting() {
+        let (mut tx, mut rx) = queue(48_000, 32, 1.0);
+        tx.set_period(800);
+        tx.write(&[[0.25; 2]; 2200]);
+        let mut block = [1.0f32; 4096];
+        rx.render(&mut block, 2);
+        assert_eq!(tx.stats().played, 0);
+        assert_eq!(tx.stats().target, 2848);
+        tx.write(&[[0.25; 2]; 800]);
+        rx.render(&mut block, 2);
+        assert_eq!(block, [0.25; 4096]);
+        assert_eq!(tx.stats().queued, 952);
+    }
+
+    #[test]
     fn primes_then_zero_fills_a_short_callback_and_reprimes() {
         let (mut tx, mut rx) = queue(8_000, 16, 0.5);
         tx.write(&[[0.4, -0.5]; 127]);
@@ -249,13 +329,49 @@ mod tests {
     }
 
     #[test]
+    fn paced_reserve_is_bounded_and_flushes_with_the_queue() {
+        let (mut tx, mut rx) = queue(8_000, 32, 1.0);
+        tx.set_period(160);
+        tx.set_paced(true);
+        tx.write(&[[0.25; 2]; 2500]);
+        let stats = tx.stats();
+        assert_eq!(
+            (stats.capacity, stats.queued, stats.overflow),
+            (1000, 1000, 1500)
+        );
+        assert_eq!(
+            (stats.target, stats.high_water, stats.dropped),
+            (256, 416, 0)
+        );
+        tx.flush();
+        tx.write(&[[0.5; 2]; 256]);
+        let mut block = [0.0f32; 128];
+        for _ in 0..4 {
+            rx.render(&mut block, 2);
+            assert_eq!(block, [0.5; 128]);
+        }
+        assert_eq!(tx.stats().overflow, 0);
+
+        tx.write(&[[0.25; 2]; 3001]);
+        assert_eq!(tx.stats().dropped, 1);
+        rx.render(&mut block, 2);
+        assert_eq!(block, [0.0; 128]);
+        assert_eq!(tx.stats().queued, 0);
+    }
+
+    #[test]
     fn overflow_silences_stale_audio_and_reprimes_with_new_samples() {
         let (mut tx, mut rx) = queue(8_000, 16, 1.0);
         // Start with both cursors away from zero so the discard wraps.
         tx.write(&[[0.1, 0.2]; 200]);
         rx.render(&mut [0.0f32; 400], 2);
         tx.write(&[[0.1, 0.2]; 1020]);
-        assert_eq!(tx.stats().dropped, 20);
+        let stats = tx.stats();
+        assert_eq!(
+            (stats.dropped, stats.skipped, stats.startup_dropped),
+            (20, 0, 0)
+        );
+        assert_eq!(stats.first_drop_after, Some(200));
         let mut silence = [1.0f32; 400];
         rx.render(&mut silence, 2);
         assert_eq!(silence, [0.0; 400]);

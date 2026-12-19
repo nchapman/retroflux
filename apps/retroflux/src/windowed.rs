@@ -44,7 +44,10 @@ struct Status {
 // Lock only for the handoff, never on the frame path.
 pub(super) type SharedPads = Arc<Mutex<Option<Gamepads>>>;
 
+type GpuContext = (wgpu::Device, wgpu::Queue, wgpu::TextureFormat);
+
 struct Connection {
+    gpu: GpuContext,
     warmup: Option<Prepared>,
     notify: Box<dyn Fn() + Send>,
     pads: Option<SharedPads>,
@@ -104,7 +107,7 @@ pub(super) fn run(
             })?;
         // Failed loads and zero-step runs never need a window or audio device.
         let display = match startup.recv() {
-            Ok(port) => show(port, scale, args.get_flag("fullscreen"), &mut draws, stop),
+            Ok(port) => show(port, scale, args, &mut draws, stop),
             Err(_) => Ok(()),
         };
         let result = worker
@@ -259,10 +262,23 @@ impl Playback {
             {
                 playback.saves = Some(saves);
                 let Connection {
+                    gpu,
                     notify,
                     pads,
                     warmup,
                 } = connection;
+                let transfer = args.get_one::<String>("video-transfer").map(String::as_str);
+                #[cfg(target_os = "linux")]
+                if transfer != Some("cpu") {
+                    session.connect_gpu(gpu, transfer == Some("gpu"))?;
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = gpu;
+                    if transfer == Some("gpu") {
+                        return Err("GPU transfer requires Linux".into());
+                    }
+                }
                 playback.prepared = warmup;
                 let pads = pads.filter(|_| playback.av.gamepads_enabled);
                 if let Some(shared) = &pads {
@@ -515,7 +531,7 @@ impl Playback {
         budget: Option<usize>,
         now: Instant,
     ) -> AppResult<(Option<Instant>, bool)> {
-        if sound.as_mut().is_some_and(|s| s.priming(now)) {
+        if sound.as_mut().is_some_and(|s| s.backpressured(now)) {
             self.av.clock.restart();
             return Ok((Some(now + Duration::from_millis(2)), false));
         }
@@ -583,16 +599,33 @@ impl DisplayPort {
 fn show(
     port: DisplayPort,
     scale: Scale,
-    fullscreen: bool,
+    args: &clap::ArgMatches,
     draws: &mut usize,
     control: StopPlayback<Command>,
 ) -> AppResult<()> {
-    retroflux_window::run(fullscreen, move |window, wake| {
-        let presenter = Presenter::new(window.clone(), scale)?;
+    let shaders = args
+        .get_many::<std::path::PathBuf>("shader")
+        .into_iter()
+        .flatten()
+        .map(std::fs::read_to_string)
+        .collect::<Result<Vec<_>, _>>()?;
+    retroflux_window::run(args.get_flag("fullscreen"), move |window, wake| {
+        let mut presenter = Presenter::new(window.clone(), scale)?;
+        if !shaders.is_empty() {
+            let passes = shaders
+                .iter()
+                .map(|wgsl| retroflux_video::ShaderPass {
+                    size: retroflux_video::PassSize::Viewport,
+                    wgsl,
+                })
+                .collect::<Vec<_>>();
+            presenter.set_shader_passes(&passes)?;
+        }
         let display = port.connect(
             window,
             control,
             Connection {
+                gpu: presenter.gpu_context(),
                 warmup: None,
                 notify: Box::new(move || wake.frame_ready()),
                 pads: None,

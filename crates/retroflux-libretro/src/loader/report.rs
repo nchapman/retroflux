@@ -16,6 +16,9 @@ pub struct CompatibilityReport {
     pub(super) av: Option<(AvInfo, PixelFormat)>,
     pub(super) video: u64,
     pub(super) repeats: u64,
+    pub(super) gpu_frames: u64,
+    pub(super) transfer_time: std::time::Duration,
+    pub(super) readbacks: u64,
     pub(super) samples: u64,
     pub(super) polls: u64,
     queries: u64,
@@ -70,6 +73,16 @@ impl Display for CompatibilityReport {
             "  Output: {} frames, {} repeats, {} stereo samples",
             self.video, self.repeats, self.samples
         )?;
+        if self.gpu_frames + self.readbacks > 0 {
+            writeln!(
+                f,
+                "  Transfer: {} GPU frames, {} readbacks, {:.3} ms/callback",
+                self.gpu_frames,
+                self.readbacks,
+                self.transfer_time.as_secs_f64() * 1000.0
+                    / (self.gpu_frames + self.readbacks) as f64
+            )?;
+        }
         writeln!(
             f,
             "  Input: {} polls, {} queries, {} joypad masks",
