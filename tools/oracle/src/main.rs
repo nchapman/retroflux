@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use retroflux_oracle::{Frontend, SCENARIOS, Scenario};
 
+mod playback;
+
 const ROOT: &str = "target/oracle";
 const APP: &str = "RetroArch.app";
 const EXE: &str = "RetroArch.app/Contents/MacOS/RetroArch";
@@ -75,6 +77,10 @@ fn execute(command: &mut Command, timeout: Duration) -> io::Result<i32> {
 }
 
 fn config(home: &Path, scenario: Scenario) -> io::Result<String> {
+    retroarch_config(home, scenario == Scenario::Memory)
+}
+
+fn retroarch_config(home: &Path, save: bool) -> io::Result<String> {
     let path = home
         .to_str()
         .filter(|s| !s.contains(['"', '\n', '\r', '\\']))
@@ -82,14 +88,7 @@ fn config(home: &Path, scenario: Scenario) -> io::Result<String> {
             Error::other("workspace path cannot be represented in a RetroArch config")
         })?;
     Ok(CONFIG
-        .replace(
-            "@SAVE@",
-            if scenario == Scenario::Memory {
-                "true"
-            } else {
-                "false"
-            },
-        )
+        .replace("@SAVE@", if save { "true" } else { "false" })
         .replace("@HOME@", path))
 }
 
@@ -187,7 +186,7 @@ fn manifest(dir: &Path) -> io::Result<String> {
     Ok(records)
 }
 
-fn capture(root: &Path) -> io::Result<()> {
+fn start_capture(root: &Path) -> io::Result<(String, PathBuf)> {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return Err(Error::other("capture requires macOS ARM64"));
     }
@@ -219,6 +218,11 @@ fn capture(root: &Path) -> io::Result<()> {
     {
         return Err(Error::other("unexpected RetroArch version"));
     }
+    Ok((id, dir))
+}
+
+fn capture(root: &Path) -> io::Result<()> {
+    let (id, dir) = start_capture(root)?;
     for name in ["retroflux", DIAGNOSTIC, PULSE] {
         fs::copy(root.join("build/debug").join(name), dir.join(name))?;
     }
@@ -315,7 +319,12 @@ fn cli() -> io::Result<()> {
     match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [cmd] if cmd == "capture" => capture(&root),
         [cmd] if cmd == "compare" => compare(&latest(&root)?),
-        _ => Err(Error::other("usage: retroflux-oracle capture|compare")),
+        [cmd, core, content] if cmd == "playback" => {
+            playback::run(&root, Path::new(core), Path::new(content))
+        }
+        _ => Err(Error::other(
+            "usage: retroflux-oracle capture|compare|playback CORE FIXTURE",
+        )),
     }
 }
 

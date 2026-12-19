@@ -336,6 +336,43 @@ Keep those local directories private. Delete old captures to reclaim space.
 `mise exec -- cargo test --locked -p retroflux-oracle` tests the checker and
 watchdog offline. Use `mise run pulse:check` separately for pixel and sample parity.
 
+### Paired core playback
+
+On macOS ARM64, use an original conformance cartridge and a trusted release
+library with save states. This runs native code and opens four windows with
+muted audio. Leave the keyboard alone during the check. For example, from
+this checkout, after building a sibling NES port:
+
+```sh
+mkdir -p target/fixtures
+cargo run --manifest-path ../retroflux-nes/Cargo.toml --locked --release \
+  --example conformance -- "$PWD/target/fixtures/probe.nes"
+mise run oracle:playback -- ../retroflux-nes/target/release/libretroflux_nes_libretro.dylib \
+  target/fixtures/probe.nes
+```
+
+The [runner](../tools/oracle/src/playback.rs) uses the same library and
+fixture in both hosts. Each saves, exits, then loads its own state in a new
+process. It requests 120 frames per run. Retroflux reports an exact frame
+count. RetroArch's limit isn't proof of an equal number of core calls:
+the runner checks its Metal and CoreAudio startup, nonzero reported runtime,
+auto-state file, save/load messages, errors and early shutdown instead.
+This is a smoke test, not pixel, sample or input parity. Inspect audio queue
+statistics separately; the NES probe intentionally produces silence.
+
+The printed capture directory under `target/oracle` contains hashes and
+`playback/{retroflux,retroarch}/{save,load}.{stdout,stderr}`. It does not
+replace the latest v1 capture. Keep the directory private.
+
+**On a failure**, inspect both logs even if only one host failed. Compare
+the same core, settings and fixture, then run the independent diagnostic
+and SDK Pulse controls with `oracle:capture` and `oracle:compare`. Check
+callback order, negotiated geometry and timing before blaming either host.
+For example, a viewport change via a full AV reset can prompt nested
+frontend registrations in RetroArch that Retroflux doesn't issue. Conversely,
+long runs with null drivers have stalled even with the independent diagnostic
+on macOS; keep those controls separate from windowed verification.
+
 ## Phase 4: Windowed video
 
 `mise run video:check` requires a desktop session and GPU. It reads back a

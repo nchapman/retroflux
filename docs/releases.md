@@ -51,7 +51,13 @@ ARM64 device in RetroArch. Include reviewed `.info` metadata, license texts,
 notices and complete corresponding source including dependencies and build
 instructions for each GPL binary. Validate source rebuilds independently.
 An individual core can remain unreleased without holding back another.
-Official Core Downloader onboarding is separate from downloadable archives.
+On macOS ARM64, run the [paired windowed check](compatibility.md#paired-core-playback)
+on the extracted library. Investigate a RetroArch failure as a possible SDK
+or frontend defect even if the Retroflux run passed.
+
+Use the [local packager](core-packaging.md) to assemble and verify a ZIP from
+explicitly reviewed inputs. Official Core Downloader onboarding is separate
+from downloadable archives.
 
 ## Rehearse an offline core build
 

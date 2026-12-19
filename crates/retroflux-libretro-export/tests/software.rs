@@ -69,7 +69,11 @@ impl Emulator for Port {
                 height: 1,
                 aspect_ratio: None,
             },
-            frames_per_second: if self.wide { 50. } else { 60. },
+            frames_per_second: if self.wide && !LOG.with_borrow(|log| log.fixed_rate) {
+                50.
+            } else {
+                60.
+            },
             sample_rate_hz: 44100.,
         }
     }
@@ -146,6 +150,8 @@ thread_local! { static LOG: RefCell<Log> = RefCell::default(); }
 #[derive(Default)]
 struct Log {
     accept: bool,
+    fixed_rate: bool,
+    viewports: usize,
     probes: usize,
     pads: Vec<u16>,
     bitmasks: bool,
@@ -164,6 +170,7 @@ unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
             match cmd {
                 sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => return true,
                 sys::RETRO_ENVIRONMENT_GET_INPUT_BITMASKS => return log.bitmasks,
+                sys::RETRO_ENVIRONMENT_SET_GEOMETRY => log.viewports += 1,
                 sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO => {
                     let info = &*data.cast::<sys::retro_system_av_info>();
                     log.modes.push((info.geometry.base_width, info.timing.fps));
@@ -221,6 +228,27 @@ fn start() {
         retro_init();
         assert!(retro_load_game(ptr::null()));
     }
+}
+
+#[test]
+fn increasing_maximum_width_requires_full_av_even_at_constant_timing() {
+    let _guard = SERIAL.lock().unwrap();
+    start();
+    LOG.with_borrow_mut(|log| {
+        log.fixed_rate = true;
+        log.accept = true;
+    });
+    // SAFETY: the owner thread holds SERIAL for the loaded session.
+    unsafe {
+        retro_run();
+        retro_unload_game();
+        retro_deinit();
+    }
+    let log = LOG.take();
+    assert!(!log.shutdown);
+    assert_eq!(log.viewports, 0);
+    assert_eq!(log.modes, [(2, 60.)]);
+    assert_eq!(log.video, [(false, 2, 1, 4)]);
 }
 
 #[test]

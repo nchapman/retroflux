@@ -306,9 +306,11 @@ needs no frontend callback. The base height still follows the accepted
 224- or 239-line mode. Request width first and overscan separately so a
 frontend rejecting overscan can still receive 512×224 pixels. The emulator
 must crop or pad to the last accepted height; the exporter never resizes.
-Changes to base dimensions, aspect ratio, frame rate or sample rate still
-require `SET_SYSTEM_AV_INFO` acceptance, even within the reserved bounds.
-Rejection leaves the whole previous mode in force.
+Changes only to base dimensions or aspect ratio use `SET_GEOMETRY` so the
+frontend can adjust its viewport without restarting its drivers during
+`retro_run`. Changes to maximum dimensions, frame rate or sample rate require
+`SET_SYSTEM_AV_INFO`. Rejection leaves the whole previous mode in force;
+the exporter does not retry a rejected viewport as a full driver reset.
 
 `with_base_height` fixes the other axis when needed. Bounds must be nonzero
 and cover the base dimensions. An oversized initial mode fails load; an

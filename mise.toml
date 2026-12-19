@@ -26,6 +26,7 @@ run = [
 run = [
     { task = "docs:check" },
     "python3 -B tools/test_coverage.py",
+    "python3 -B tools/test_package_core.py",
     "sh tools/test-fetch-core.sh",
     "python3 -B -m unittest discover -s tools/gb-investigate",
     "cargo fmt --all --check",
@@ -36,6 +37,10 @@ run = [
     { task = "test" },
     "cargo test --locked -p retroflux-libretro-export --features oracle --test export",
 ]
+
+[tasks."package:core"]
+description = "Stage one reviewed libretro core as a local ZIP with SHA-256 checksums"
+run = "python3 -B tools/package_core.py"
 
 [tasks.run]
 run = "cargo run --locked --release -p retroflux --"
@@ -142,6 +147,14 @@ depends = ["oracle:fetch"]
 run = [
     "cargo build --locked --target-dir target/oracle/build -p retroflux -p retroflux-test-core -p retroflux-pulse-libretro --features retroflux-pulse-libretro/oracle",
     "cargo run --locked -p retroflux-oracle -- capture",
+]
+
+[tasks."oracle:playback"]
+description = "Exercise a trusted release core and original fixture in both windowed frontends on macOS ARM64"
+depends = ["oracle:fetch"]
+run = [
+    "cargo build --locked --release --target-dir target/oracle/build -p retroflux",
+    "cargo run --locked --release -p retroflux-oracle -- playback",
 ]
 
 [tasks."oracle:compare"]

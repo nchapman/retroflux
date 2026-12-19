@@ -87,6 +87,7 @@ thread_local! {
     static RESULTS: RefCell<Vec<bool>> = RefCell::default();
     static ACCEPT: Cell<bool> = const { Cell::new(false) };
     static UPDATES: RefCell<Vec<sys::retro_system_av_info>> = RefCell::default();
+    static VIEWPORTS: RefCell<Vec<sys::retro_game_geometry>> = RefCell::default();
     static VIDEO: RefCell<Vec<(bool, u32, u32, usize)>> = RefCell::default();
     static SHUTDOWN: Cell<bool> = const { Cell::new(false) };
 }
@@ -95,6 +96,12 @@ unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
     match cmd {
         sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME | sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT => {
             true
+        }
+        sys::RETRO_ENVIRONMENT_SET_GEOMETRY => {
+            // SAFETY: SET_GEOMETRY supplies one live geometry structure.
+            let geometry = unsafe { *data.cast::<sys::retro_game_geometry>() };
+            VIEWPORTS.with_borrow_mut(|updates| updates.push(geometry));
+            ACCEPT.get()
         }
         sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO => {
             // SAFETY: the exporter supplies a live AV structure for this command.
@@ -125,6 +132,7 @@ fn init() {
     ACCEPT.set(false);
     SHUTDOWN.set(false);
     UPDATES.take();
+    VIEWPORTS.take();
     VIDEO.take();
     // SAFETY: SERIAL grants exclusive use; callbacks are static and run synchronously.
     unsafe {
@@ -157,7 +165,12 @@ fn run(requests: &[AvInfo], expected: &[bool]) {
 }
 
 fn check_av(info: sys::retro_system_av_info, expected: AvInfo) {
-    let g = info.geometry;
+    check_geometry(info.geometry, expected);
+    assert_eq!(info.timing.fps, expected.frames_per_second);
+    assert_eq!(info.timing.sample_rate, expected.sample_rate_hz);
+}
+
+fn check_geometry(g: sys::retro_game_geometry, expected: AvInfo) {
     assert_eq!(
         (g.base_width, g.base_height),
         (256, expected.geometry.height)
@@ -167,8 +180,6 @@ fn check_av(info: sys::retro_system_av_info, expected: AvInfo) {
         g.aspect_ratio,
         expected.geometry.aspect_ratio.unwrap_or_default()
     );
-    assert_eq!(info.timing.fps, expected.frames_per_second);
-    assert_eq!(info.timing.sample_rate, expected.sample_rate_hz);
 }
 
 fn current() -> sys::retro_system_av_info {
@@ -198,10 +209,12 @@ fn width_changes_are_local_even_when_the_frontend_rejects_overscan() {
     run(&[mode(256, 224)], &[true]);
     check_av(current(), mode(256, 224));
     stop();
-    let updates = UPDATES.take();
+    // Overscan must not cause a driver restart during retro_run.
+    assert!(UPDATES.take().is_empty());
+    let updates = VIEWPORTS.take();
     assert_eq!(updates.len(), 4);
     for (update, height) in updates.into_iter().zip([239, 239, 239, 224]) {
-        check_av(update, mode(256, height));
+        check_geometry(update, mode(256, height));
     }
     assert_eq!(
         VIDEO.take(),
@@ -239,8 +252,10 @@ fn timing_and_aspect_changes_are_atomic_with_the_exact_raster() {
     check_av(current(), aspect);
     stop();
     let updates = UPDATES.take();
-    assert_eq!(updates.len(), 4);
-    for (update, expected) in updates.into_iter().zip([next, next, audio, aspect]) {
+    let [viewport] = VIEWPORTS.take().try_into().unwrap();
+    check_geometry(viewport, aspect);
+    assert_eq!(updates.len(), 3);
+    for (update, expected) in updates.into_iter().zip([next, next, audio]) {
         check_av(update, expected);
     }
 }
@@ -272,6 +287,7 @@ fn bounds_apply_at_load_and_before_local_or_frontend_negotiation() {
     check_av(current(), mode(256, 224));
     stop();
     assert!(UPDATES.take().is_empty());
+    assert!(VIEWPORTS.take().is_empty());
     assert_eq!(
         VIDEO.take(),
         [(false, 512, 239, 1032), (false, 256, 224, 520)]

@@ -261,13 +261,26 @@ impl AvSink for &Bridge<'_> {
                 return false;
             };
             let mut mode = self.geometry.system_av_info(info);
-            // SAFETY: SET_SYSTEM_AV_INFO reads one live AV struct synchronously.
-            let accepted = unsafe {
-                env(
+            let previous = self.geometry.system_av_info(current);
+            // A full AV update can restart RetroArch's drivers and reenter the
+            // export mid-frame. Only request it when the viewport cannot suffice.
+            let viewport_only = previous.geometry.max_width == mode.geometry.max_width
+                && previous.geometry.max_height == mode.geometry.max_height
+                && previous.timing.fps == mode.timing.fps
+                && previous.timing.sample_rate == mode.timing.sample_rate;
+            let (command, payload) = if viewport_only {
+                (
+                    sys::RETRO_ENVIRONMENT_SET_GEOMETRY,
+                    ptr::from_mut(&mut mode.geometry).cast(),
+                )
+            } else {
+                (
                     sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO,
                     ptr::from_mut(&mut mode).cast(),
                 )
             };
+            // SAFETY: each command reads its corresponding live struct synchronously.
+            let accepted = unsafe { env(command, payload) };
             if !accepted || self.failed.load(Relaxed) {
                 return false;
             }
