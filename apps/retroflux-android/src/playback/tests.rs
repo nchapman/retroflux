@@ -39,20 +39,20 @@ fn game_boy_publishes_native_frames_and_checkpoints_on_pause() {
         move || {
             let _ = wake.send(());
         },
-        move |mode| {
-            open.send(mode.sample_rate_hz).unwrap();
+        move |mode, volume| {
+            open.send((mode.sample_rate_hz, volume)).unwrap();
             None
         },
     )
     .unwrap();
     playback.send(Command::Resume);
-    assert_eq!(opens.recv_timeout(TIMEOUT).unwrap(), 32768.0);
+    assert_eq!(opens.recv_timeout(TIMEOUT).unwrap(), (32768.0, 100));
     wakes.recv_timeout(TIMEOUT).unwrap();
     let (_, size) = frames.latest().unwrap();
     assert_eq!((size.width, size.height), (160, 144));
     playback.send(Command::Pause);
     playback.send(Command::Resume);
-    opens.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(opens.recv_timeout(TIMEOUT).unwrap(), (32768.0, 100));
     let files: Vec<_> = dir
         .path()
         .read_dir()
@@ -115,7 +115,7 @@ fn transient_save_conflict_on_pause_keeps_session_and_retries_on_exit() {
     let (playback, _frames) = Playback::spawn(
         cart,
         || {},
-        move |_| {
+        move |_, _| {
             open.send(()).unwrap();
             None
         },
@@ -171,7 +171,8 @@ fn muted_playback_samples_latest_pad_and_resets_it_across_focus_loss() {
         move || {
             let _ = wake.send(());
         },
-        move |_| {
+        move |_, volume| {
+            assert_eq!(volume, 10, "keep the Pulse square wave quiet");
             // Hold device setup while the event thread changes input.
             opened.send(()).unwrap();
             ready.recv_timeout(TIMEOUT).unwrap();

@@ -41,7 +41,7 @@ impl Playback {
     fn spawn(
         cartridge: Cartridge,
         wake: impl Fn() + Send + 'static,
-        open: impl Fn(AvInfo) -> Option<Sound> + Send + 'static,
+        open: impl Fn(AvInfo, u8) -> Option<Sound> + Send + 'static,
     ) -> std::io::Result<(Self, FrameReceiver)> {
         let (player, frames) = Player::new(Instant::now());
         let controls = Arc::new(Controls::default());
@@ -163,9 +163,8 @@ impl Controls {
     }
 }
 
-fn open_sound(mode: AvInfo) -> Option<Sound> {
-    // Pulse emits a continuous square wave. Start at a quiet demo level.
-    match Output::open(None, mode.sample_rate_hz, 32, 10) {
+fn open_sound(mode: AvInfo, volume: u8) -> Option<Sound> {
+    match Output::open(None, mode.sample_rate_hz, 32, volume) {
         Ok(output) => Some(Sound::new(output, mode)),
         Err(error) => {
             eprintln!("Retroflux: audio unavailable, continuing muted: {error}");
@@ -188,13 +187,18 @@ fn play<E: Emulator>(
     cartridge: Cartridge,
     mut player: Player,
     controls: &Controls,
-    open: impl Fn(AvInfo) -> Option<Sound>,
+    open: impl Fn(AvInfo, u8) -> Option<Sound>,
     wake: impl Fn(),
 ) -> Result<(), String> {
     let bytes = cartridge.read().map_err(|e| e.to_string())?;
     let mut session =
         NativeSession::<E>::load(Content::Bytes(&bytes)).map_err(|e| e.to_string())?;
     let name = E::INFO.name;
+    // Android controls media volume. Only attenuate Pulse's continuous test tone.
+    let volume = match cartridge {
+        Cartridge::Pulse(_) => 10,
+        Cartridge::GameBoy { .. } => 100,
+    };
     let mode = session.av_info();
     if !player.configure(mode) {
         return Err(format!("Invalid {name} mode"));
@@ -237,7 +241,7 @@ fn play<E: Emulator>(
                 }
             }
             Command::Resume => {
-                sound = open(mode);
+                sound = open(mode, volume);
                 let now = Instant::now();
                 started = Some((now, player.stats()));
                 player.command(Transport::Resume, now);
