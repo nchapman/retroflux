@@ -362,6 +362,16 @@ impl Playback {
                 }
                 continue;
             }
+            // Paused and muted playback can process commands for a long time
+            // without stepping the stream. Don't offer to unmute a lost device.
+            if event != PlaybackEvent::Due && sound.as_ref().is_some_and(Sound::failed) {
+                eprintln!("warning: audio output lost, continuing muted");
+                sound = None;
+                transport.muted = false;
+                if let Some(settings) = &mut self.settings {
+                    settings.front.sound = None;
+                }
+            }
             let manual = event == PlaybackEvent::Advance;
             let mut message = String::new();
             let mut flush = false;

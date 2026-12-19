@@ -83,6 +83,13 @@ impl Warmup {
 pub(crate) struct Prepared(mpsc::Receiver<Option<Output>>);
 
 impl Prepared {
+    #[cfg(test)]
+    pub fn ready(output: Output) -> Self {
+        let (reply, result) = mpsc::channel();
+        reply.send(Some(output)).unwrap();
+        Self(result)
+    }
+
     pub fn receive(self) -> Option<Output> {
         let output = self
             .0
@@ -143,6 +150,10 @@ pub(super) struct Sound(retroflux_audio::Sound);
 impl Sound {
     pub(super) fn new(output: Output, mode: AvInfo) -> Self {
         Self(retroflux_audio::Sound::new(output, mode))
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        self.0.failed()
     }
 
     pub(super) fn pressure_delay(&mut self, now: Instant) -> Option<Duration> {

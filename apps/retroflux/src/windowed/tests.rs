@@ -454,6 +454,51 @@ fn menu_commands_run_in_order_and_quit_without_advancing_the_paused_game() {
 }
 
 #[test]
+fn device_lost_while_muted_cannot_be_unmuted_before_the_next_step() {
+    let args = &crate::config::test_config(&["--no-gamepads", "--game-menu"]);
+    let (mut playback, mut frames, _) = Playback::new(args);
+    let dir = tempfile::tempdir().unwrap();
+    let file = retroflux_runtime::OptionFile::open(dir.path(), dir.path()).unwrap();
+    let (prefs, _) = options::Preferences::load(file, args).unwrap();
+    let settings = settings::Settings::new(prefs.menu.unwrap(), args, &playback.input);
+    assert_eq!(settings.front.sound, Some(true));
+    playback.settings = Some(settings);
+    let mut core = NativeSession::<Pulse>::load(Content::None).unwrap();
+    let mode = core.av_info();
+    assert!(playback.player.configure(mode));
+    let (output, callback) =
+        retroflux_audio::Output::simulated(mode.sample_rate_hz, 48000, 32).unwrap();
+    playback.prepared = Some(Prepared::ready(output));
+    let mut device = Some(callback);
+    let (messages, mut status) = TripleBuffer::default().split();
+    playback.status = Some(messages);
+    let (control, pacing) = command_loop();
+    control.command(Command::Mute);
+    control.command(Command::Mute);
+    let mut notices = Vec::new();
+    playback
+        .play(&mut core, args, Some(1), pacing, || {
+            if status.update() {
+                let notice = std::mem::take(status.output_buffer_mut());
+                notices.push((notice.indicator, notice.message));
+                drop(device.take());
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        notices,
+        [
+            (Some("Muted"), "Muted".into()),
+            (None, "Audio disabled".into()),
+        ]
+    );
+    assert_eq!(playback.settings.unwrap().front.sound, None);
+    frames.latest().unwrap();
+    assert_eq!(frames.timing().unwrap().sequence, 1);
+    assert_eq!(playback.report.audio.0, 800);
+}
+
+#[test]
 fn disabled_audio_and_paused_speed_toggle_leave_no_indicator_on_resume() {
     let args = &crate::config::test_config(&["--mute", "--no-gamepads"]);
     let (mut playback, _frames, _) = Playback::new(args);

@@ -247,14 +247,12 @@ where
         if events.exiting() {
             return;
         }
-        match notice {
-            Notice::Frame => {
-                self.pending.notice_received();
-                window.request_redraw();
-            }
-            Notice::Finished => {
-                // A minimized window may never receive another redraw event.
-                self.result = app.draw(window);
+        let result = dispatch_notice(&self.pending, notice, || app.draw(window));
+        match result {
+            Ok(Action::Redraw) => window.request_redraw(),
+            Ok(Action::Continue) => (),
+            exit => {
+                self.result = exit.map(|_| ());
                 events.exit();
             }
         }
@@ -302,6 +300,24 @@ where
     }
 }
 
+fn dispatch_notice(
+    pending: &PendingFrame,
+    notice: Notice,
+    draw: impl FnOnce() -> Result<()>,
+) -> Result<Action> {
+    match notice {
+        Notice::Frame => {
+            pending.notice_received();
+            Ok(Action::Redraw)
+        }
+        Notice::Finished => {
+            // A minimized window may never receive another redraw event.
+            draw()?;
+            Ok(Action::Exit)
+        }
+    }
+}
+
 fn dispatch(app: &mut impl Application, event: &WindowEvent) -> Action {
     if matches!(event, WindowEvent::CloseRequested | WindowEvent::Destroyed) {
         return Action::Exit;
@@ -336,6 +352,7 @@ mod tests {
                 }
             }
         }
+        assert_eq!(dispatch(&mut Ui, &WindowEvent::Destroyed), Action::Exit);
         let moved = WindowEvent::CursorMoved {
             device_id: winit::event::DeviceId::dummy(),
             position: (42.0, 10.0).into(),
@@ -353,6 +370,48 @@ mod tests {
             dispatch(&mut Ui, &WindowEvent::CloseRequested),
             Action::Exit
         );
+    }
+
+    #[test]
+    fn standalone_focus_and_resize_reach_the_default_event_policy() {
+        #[derive(Default)]
+        struct Player(Vec<bool>);
+        impl Application for Player {
+            fn draw(&mut self, _: &Window) -> Result<()> {
+                unreachable!()
+            }
+
+            fn focus(&mut self, focused: bool) {
+                self.0.push(focused);
+            }
+        }
+        let mut player = Player::default();
+        for focused in [false, true] {
+            assert_eq!(
+                dispatch(&mut player, &WindowEvent::Focused(focused)),
+                Action::Continue
+            );
+        }
+        assert_eq!(player.0, [false, true]);
+        assert_eq!(
+            dispatch(&mut player, &WindowEvent::Resized((640, 480).into())),
+            Action::Redraw
+        );
+    }
+
+    #[test]
+    fn finish_draws_synchronously_even_with_a_pending_frame_and_propagates_errors() {
+        let pending = PendingFrame::default();
+        assert!(pending.try_queue_notice());
+        let mut drawn = false;
+        let action = dispatch_notice(&pending, Notice::Finished, || {
+            drawn = true;
+            Ok(())
+        });
+        assert!(drawn);
+        assert_eq!(action.unwrap(), Action::Exit);
+        let error = dispatch_notice(&pending, Notice::Finished, || Err("draw failed".into()));
+        assert_eq!(error.unwrap_err().to_string(), "draw failed");
     }
 
     #[test]
@@ -409,7 +468,10 @@ mod tests {
         assert!(pending.try_queue_notice());
         assert!(!pending.try_queue_notice());
         assert!(!pending.try_queue_notice());
-        pending.notice_received();
+        assert_eq!(
+            dispatch_notice(&pending, Notice::Frame, || unreachable!()).unwrap(),
+            Action::Redraw
+        );
         assert!(pending.try_queue_notice());
     }
 

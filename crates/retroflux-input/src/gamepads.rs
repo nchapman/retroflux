@@ -28,22 +28,16 @@ impl Gamepads {
         // next_event updates gilrs' cached buttons and axes, including D-pad
         // conversion, trigger thresholds and device-specific stick dead zones.
         while let Some(event) = self.devices.next_event() {
-            // A reconnect can reuse the same ID within this poll.
-            if matches!(event.event, EventType::Disconnected)
-                && let Some(port) = self.slots.iter().position(|id| *id == Some(event.id))
-            {
-                self.motors[port] = Default::default();
-            }
+            route_event(&self.slots, &mut self.motors, event.id, event.event);
         }
         self.devices.inc();
         self.connected.clear();
         self.connected
             .extend(self.devices.gamepads().map(|(id, _)| id));
-        assign(&mut self.slots, &self.connected);
-        self.slots.map(|slot| {
-            slot.and_then(|id| self.devices.connected_gamepad(id))
+        sample_ports(&mut self.slots, &self.connected, |id| {
+            self.devices
+                .connected_gamepad(id)
                 .map(|pad| read_pad(|button| pad.is_pressed(button), |axis| pad.value(axis)))
-                .unwrap_or_default()
         })
     }
 
@@ -144,6 +138,30 @@ impl Drop for Motor {
     }
 }
 
+// A reconnect can reuse the same ID within one poll. Enumeration alone
+// cannot tell us that both effects belong to a now-disconnected device.
+fn route_event<T: Eq, M>(
+    slots: &[Option<T>; PLAYERS],
+    motors: &mut [[Option<M>; 2]; PLAYERS],
+    id: T,
+    event: EventType,
+) {
+    if matches!(event, EventType::Disconnected)
+        && let Some(port) = slots.iter().position(|slot| slot.as_ref() == Some(&id))
+    {
+        motors[port] = [None, None];
+    }
+}
+
+fn sample_ports<T: Eq + Copy>(
+    slots: &mut [Option<T>; PLAYERS],
+    connected: &[T],
+    read: impl Fn(T) -> Option<Pad>,
+) -> [Pad; PLAYERS] {
+    assign(slots, connected);
+    slots.map(|slot| slot.and_then(&read).unwrap_or_default())
+}
+
 // Preserve surviving players even when the OS reorders its enumeration.
 fn assign<T: Eq + Copy>(slots: &mut [Option<T>; PLAYERS], connected: &[T]) {
     for slot in slots.iter_mut() {
@@ -221,6 +239,61 @@ mod tests {
                 magnitude: u16::MAX
             }
         );
+    }
+
+    #[test]
+    fn reconnect_in_one_poll_keeps_the_port_but_drops_both_old_effects() {
+        let mut slots = [None; PLAYERS];
+        assign(&mut slots, &[11, 22]);
+        let mut motors = [[None; 2]; PLAYERS];
+        motors[0] = [Some(10), Some(20)];
+        motors[1] = [Some(30), Some(40)];
+
+        route_event(&slots, &mut motors, 99, EventType::Disconnected);
+        route_event(&slots, &mut motors, 22, EventType::Disconnected);
+        route_event(&slots, &mut motors, 22, EventType::Connected);
+        assign(&mut slots, &[22, 11]);
+        assert_eq!(slots, [Some(11), Some(22), None, None]);
+        assert_eq!(motors[0], [Some(10), Some(20)]);
+        assert_eq!(motors[1], [None, None]);
+    }
+
+    #[test]
+    fn reconnect_samples_fresh_controls_without_moving_the_surviving_player() {
+        use crate::{Bindings, LiveInput};
+        use retroflux_core::{Control, Device, InputSource};
+
+        let mut slots = [None; PLAYERS];
+        let mut input = LiveInput::<char>::new(std::array::from_fn(|_| Bindings::default()));
+        input.bind_pad(0, Button::A, Some(Button::B));
+        let mut poll = |connected: &[u8], first: Option<Physical>| {
+            input.set_pads(sample_ports(&mut slots, connected, |id| {
+                let down = if id == 11 { first? } else { Physical::South };
+                Some(read_pad(|button| button == down, |_| 0.0))
+            }));
+            input.poll();
+            let pressed = |port, button: Button| {
+                input.state(
+                    port,
+                    Control {
+                        device: Device::Joypad,
+                        index: 0,
+                        id: button as u32,
+                    },
+                )
+            };
+            [
+                pressed(0, Button::A),
+                pressed(0, Button::X),
+                pressed(1, Button::B),
+            ]
+        };
+        assert_eq!(poll(&[11, 22], Some(Physical::South)), [1, 0, 1]);
+        // The device can disappear between enumeration and the state read.
+        assert_eq!(poll(&[11, 22], None), [0, 0, 1]);
+        assert_eq!(poll(&[22], None), [0, 0, 1]);
+        assert_eq!(poll(&[22, 11], Some(Physical::North)), [0, 1, 1]);
+        assert_eq!(poll(&[22, 11], Some(Physical::South)), [1, 0, 1]);
     }
 
     #[test]

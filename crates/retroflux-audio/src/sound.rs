@@ -64,6 +64,11 @@ impl Sound {
         }
     }
 
+    /// Check for terminal output loss even when playback is paused or muted.
+    pub fn failed(&self) -> bool {
+        self.output.failed()
+    }
+
     // Poll from the interruptible owner loop, never from a core write or the
     // device callback. Charge only time actually under pressure: loading a
     // game or running a silent intro can take longer than opening the stream.
