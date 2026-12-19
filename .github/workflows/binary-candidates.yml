@@ -74,7 +74,11 @@ jobs:
           esac
           curl -qfsSL --proto '=https' --max-time 90 -o "$asset" "https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-$asset"
           python -c 'import hashlib,sys; sys.exit(hashlib.file_digest(open(sys.argv[1], "rb"), "sha256").hexdigest() != sys.argv[2])' "$asset" "$sha"
-          if [[ "$RUNNER_OS" == Windows ]]; then unzip -q "$asset"; else tar xzf "$asset"; fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -m zipfile -e "$asset" .
+          else
+            tar xzf "$asset"
+          fi
           tar czf - -C target/candidates . | "$age_bin" -r "$RECIPIENT" -o target/candidates.tar.gz.age
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
