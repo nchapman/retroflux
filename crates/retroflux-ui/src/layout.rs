@@ -1,5 +1,6 @@
 use cosmic_text::{
-    Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, FontSystem, Metrics, Shaping, Weight, Wrap,
+    Align, Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, FontSystem, Metrics, Shaping, Weight,
+    Wrap,
 };
 use taffy::{compute_leaf_layout, prelude::*};
 
@@ -28,6 +29,18 @@ impl Ui {
         ui
     }
 
+    /// Natural width of one line in logical units, before padding or ellipsis.
+    pub fn text_width(&mut self, text: &str, size: f32, bold: bool) -> f32 {
+        assert!(
+            size.is_finite() && size > 0.0,
+            "expected a positive font size"
+        );
+        shape(&mut self.fonts, text, size, 1, bold, false)
+            .layout_runs()
+            .next()
+            .map_or(0.0, |run| run.line_w)
+    }
+
     /// Fill the viewport with `root` and prepare activation targets and paint data.
     pub fn layout<M>(&mut self, viewport: Viewport, root: Element<'_, M>) -> Frame<M> {
         let mut frame = Frame {
@@ -49,6 +62,32 @@ impl Ui {
         layout.subtree(root, area, viewport.pixels(area), Color::WHITE, false);
         frame
     }
+}
+
+fn shape(
+    fonts: &mut FontSystem,
+    text: &str,
+    size: f32,
+    lines: usize,
+    bold: bool,
+    centered: bool,
+) -> Buffer {
+    let mut buffer = Buffer::new_empty(Metrics::new(size, size * 1.25));
+    let weight = if bold { Weight::BOLD } else { Weight::NORMAL };
+    buffer.set_wrap(if lines == 1 {
+        Wrap::None
+    } else {
+        Wrap::WordOrGlyph
+    });
+    buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(lines)));
+    buffer.set_text(
+        text.lines().next().unwrap_or_default(),
+        &Attrs::new().weight(weight),
+        Shaping::Advanced,
+        centered.then_some(Align::Center),
+    );
+    buffer.shape_until_scroll(fonts, false);
+    buffer
 }
 
 struct Layout<'a, M> {
@@ -106,22 +145,13 @@ impl<M> Layout<'_, M> {
                 tree.new_with_children(style, &ids)
             }
             Content::List(_) | Content::Image(_) => tree.new_leaf(style),
-            Content::Label { text, size, lines } => {
-                let mut buffer = Buffer::new_empty(Metrics::new(*size, size * 1.25));
-                let weight = if bold { Weight::BOLD } else { Weight::NORMAL };
-                buffer.set_wrap(if *lines == 1 {
-                    Wrap::None
-                } else {
-                    Wrap::WordOrGlyph
-                });
-                buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(*lines)));
-                buffer.set_text(
-                    text.lines().next().unwrap_or_default(),
-                    &Attrs::new().weight(weight),
-                    Shaping::Advanced,
-                    None,
-                );
-                buffer.shape_until_scroll(self.fonts, false);
+            Content::Label {
+                text,
+                size,
+                lines,
+                centered,
+            } => {
+                let buffer = shape(self.fonts, text, *size, *lines, bold, *centered);
                 tree.new_leaf_with_context(style, buffer)
             }
         }

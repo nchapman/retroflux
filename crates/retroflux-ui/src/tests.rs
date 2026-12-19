@@ -15,6 +15,23 @@ fn viewport(zoom: f32) -> Viewport {
 }
 
 #[test]
+fn centered_text_uses_the_same_metrics_as_natural_width() {
+    let mut ui = ui();
+    let width = ui.text_width("Test", 26.0, true);
+    assert!(width > 20.0 && width < 100.0);
+    let frame = ui.layout(viewport(1.0), text::<()>("Test", 26.0).bold().center_text());
+    let first = frame
+        .paint
+        .iter()
+        .find_map(|p| match p {
+            Primitive::Glyph { x, .. } => Some(*x as f32),
+            _ => None,
+        })
+        .unwrap();
+    assert!((first - (640.0 - width) / 2.0).abs() < 2.0);
+}
+
+#[test]
 fn paragraph_wraps_without_displacing_the_next_row() {
     let mut ui = ui();
     let frame = ui.layout(

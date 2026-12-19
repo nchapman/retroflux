@@ -10,7 +10,7 @@ use super::{AppResult, Command, Display, KeyCode, Presenter, Window};
 use crate::launcher::{
     FONT,
     graphics::Graphics,
-    menu::{PAPER, hint, item, title},
+    menu::{INK, PAPER, hint},
 };
 pub(super) use pad::{Input, MenuPad, channel};
 use pages::{Page, Row, Target};
@@ -35,6 +35,7 @@ struct Panel {
     page: Page,
     rows: Vec<Row>,
     cursor: ListState,
+    width: Option<f32>,
 }
 
 impl Panel {
@@ -61,6 +62,7 @@ impl Panel {
             }
         }
         self.rows = rows;
+        self.width = None;
     }
 }
 
@@ -85,6 +87,49 @@ fn pause_label<'a>(label: impl Into<std::borrow::Cow<'a, str>>) -> Element<'a, A
         .pill()
 }
 
+const OPTION_HEIGHT: f32 = 40.0;
+const LABEL: f32 = 26.0;
+const VALUE: f32 = 22.0;
+const PAD: f32 = 16.0;
+
+// Size the whole group, not the current selection. Changing a value or
+// scrolling past the widest label shouldn't shift the columns.
+fn option_width(ui: &mut Ui, rows: &[Row]) -> f32 {
+    let mut label = 0.0_f32;
+    let mut values = std::collections::BTreeSet::new();
+    for entry in rows {
+        if let Target::Choose(choice) = &entry.target {
+            if matches!(choice.field, Field::Core(_)) {
+                return f32::INFINITY;
+            }
+            values.extend(choice.values.iter().map(|(_, v)| v.as_str()));
+        } else if !entry.value.is_empty() {
+            values.insert(entry.value.as_str());
+        }
+        label = label.max(ui.text_width(&entry.label, LABEL, true));
+    }
+    let value = values
+        .into_iter()
+        .map(|v| ui.text_width(v, VALUE, true) + PAD * 2.0)
+        .fold(0.0, f32::max);
+    (label + PAD * 2.0 + value).ceil()
+}
+
+fn option_row(label: String, value: &str, selected: bool) -> Element<'_, Action> {
+    let mut name = text(label, LABEL).padding_x(PAD).height(OPTION_HEIGHT);
+    if selected {
+        name = name.background(PAPER).color(Color::BLACK).pill();
+    }
+    if value.is_empty() {
+        return row([name, spacer()]);
+    }
+    let mut line = row([name, spacer(), text(value, VALUE).padding_x(PAD)]);
+    if selected {
+        line = line.background(INK).pill();
+    }
+    line
+}
+
 impl Menu {
     fn new(game_title: &str) -> Self {
         Self {
@@ -95,6 +140,7 @@ impl Menu {
                 page: Page::Pause,
                 rows: pages::rows(&Page::Pause, None, 0),
                 cursor: ListState::default(),
+                width: None,
             },
             parents: Vec::new(),
             settings: None,
@@ -139,6 +185,7 @@ impl Menu {
             page,
             rows,
             cursor: ListState::new(selected),
+            width: None,
         };
         self.parents.push(std::mem::replace(&mut self.panel, next));
     }
@@ -260,7 +307,7 @@ impl Menu {
             .selecting_slot()
             .then(|| self.preview((width - 260.0).min(304.0)));
         let panel = &mut self.panel;
-        let row_height = if paused { PAUSE_HEIGHT } else { 48.0 };
+        let row_height = if paused { PAUSE_HEIGHT } else { OPTION_HEIGHT };
         let notice = status.filter(|label| *label != "Paused");
         let mut footer = Vec::new();
         if paused && let Some(message) = notice {
@@ -303,6 +350,13 @@ impl Menu {
             footer.push(button("A", confirm));
         }
         let confirming = self.confirming;
+        let confirm_width = selected
+            .filter(|_| confirming && !paused)
+            .map_or(0.0, |entry| {
+                self.ui
+                    .text_width(&format!("Confirm {}", entry.label), LABEL, true)
+                    + PAD * 2.0
+            });
         let rows = &panel.rows;
         let actions = list(
             &mut panel.cursor,
@@ -322,22 +376,7 @@ impl Menu {
                     }
                     return row([action, spacer()]);
                 }
-                if entry.value.is_empty() {
-                    return item(label, selected, "");
-                }
-                let value = if selected {
-                    format!("‹  {}  ›", entry.value)
-                } else {
-                    entry.value.clone()
-                };
-                let mut line = row([text(label, 23.0), spacer(), text(value, 21.0)])
-                    .padding_x(16.0)
-                    .height(41.0)
-                    .gap(8.0);
-                if selected {
-                    line = line.background(PAPER).color(Color::BLACK).pill();
-                }
-                row([line.grow()])
+                option_row(label, &entry.value, selected)
             },
         );
         let mut body = Vec::new();
@@ -351,23 +390,44 @@ impl Menu {
             }
             body.extend([spacer(), row(middle).height(height), spacer()]);
         } else {
-            body.push(title(notice.unwrap_or(&panel.name)).color(PAPER));
-            body.push(actions);
+            let group_width = *panel
+                .width
+                .get_or_insert_with(|| option_width(&mut self.ui, rows));
+            let inset = ((width - 40.0 - group_width.max(confirm_width)) / 2.0).max(0.0);
+            body.push(
+                text(notice.unwrap_or(&panel.name), 22.0)
+                    .center_text()
+                    .height(48.0),
+            );
+            body.push(
+                column([
+                    spacer(),
+                    column([actions])
+                        .padding_x(inset)
+                        .height(rows.len() as f32 * row_height),
+                    spacer(),
+                ])
+                .grow(),
+            );
             body.push(
                 paragraph(
                     help,
-                    18.0,
+                    19.0,
                     if matches!(panel.page, Page::Values(Field::Core(_))) {
                         5
                     } else {
                         2
                     },
                 )
-                .padding_x(16.0)
+                .center_text()
                 .color(Color::rgb(205, 211, 206)),
             );
         }
-        body.push(row(footer).gap(8.0).height(row_height));
+        body.push(
+            row(footer)
+                .gap(8.0)
+                .height(if paused { PAUSE_HEIGHT } else { 48.0 }),
+        );
         let mut body = column(body).padding(20.0).color(PAPER).bold();
         if paused {
             body = body.background(Color([0, 0, 0, 224]));

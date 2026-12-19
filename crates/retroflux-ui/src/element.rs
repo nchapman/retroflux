@@ -32,6 +32,7 @@ pub(crate) enum Content<'a, M> {
         text: Cow<'a, str>,
         size: f32,
         lines: usize,
+        centered: bool,
     },
     Image(Image),
     List(List<'a, M>),
@@ -102,6 +103,7 @@ pub fn text<'a, M>(value: impl Into<Cow<'a, str>>, size: f32) -> Element<'a, M> 
         text: value.into(),
         size,
         lines: 1,
+        centered: false,
     })
 }
 
@@ -117,6 +119,7 @@ pub fn paragraph<'a, M>(value: impl Into<Cow<'a, str>>, size: f32, lines: usize)
         text: value,
         size,
         lines,
+        centered: false,
     })
     .height(lines as f32 * size * 1.25)
 }
@@ -217,6 +220,14 @@ impl<'a, M> Element<'a, M> {
     /// Text color inherited by descendants unless overridden.
     pub fn color(mut self, color: Color) -> Self {
         self.color = Some(color);
+        self
+    }
+
+    /// Center each line within a label or paragraph's content box.
+    pub fn center_text(mut self) -> Self {
+        if let Content::Label { centered, .. } = &mut self.content {
+            *centered = true;
+        }
         self
     }
 

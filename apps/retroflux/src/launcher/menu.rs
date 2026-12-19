@@ -18,7 +18,7 @@ const SYSTEMS: [&str; 10] = [
     "TurboGrafx-16",
     "WonderSwan",
 ];
-const INK: Color = Color::rgb(30, 33, 31);
+pub(crate) const INK: Color = Color::rgb(30, 33, 31);
 pub(crate) const PAPER: Color = Color::rgb(247, 249, 246);
 const MUTED: Color = Color::rgb(156, 161, 157);
 

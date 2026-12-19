@@ -50,6 +50,17 @@ and ellipsizes when space runs out. The title, highlighted action and footer
 share a 60-pixel height at 640×480. Retroflux uses the same proportions
 with shorter pills to fit six actions instead of five.
 
+How do the settings differ from the pause screen? At the same revision,
+LessUI’s [font scale](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/common/defines.h#L199-L202)
+uses 16:14:12:10 for pause, option label, value and help. Its
+[option rows](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/common/ui_layout.c#L241-L246)
+are roughly three quarters of a main pill. The
+[settings screens](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/player/player.c#L5852-L6076)
+center compact lists horizontally as a group, use the full inner width
+for core settings and highlight the label separately from its value.
+The source starts rows below the header. Retroflux also centers short
+lists vertically between its heading and help, retaining controller hints.
+
 ## Provenance log
 
 The native SDK and Pulse use original Rust code. The public Rust core-authoring
