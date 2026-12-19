@@ -2190,6 +2190,7 @@ dependencies = [
  "retroflux-compare",
  "retroflux-core",
  "retroflux-libretro",
+ "retroflux-profile",
  "retroflux-recording",
  "retroflux-sdk",
  "retroflux-trace",
@@ -2259,6 +2260,14 @@ dependencies = [
  "retroflux-sdk",
  "retroflux-video",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "retroflux-profile"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

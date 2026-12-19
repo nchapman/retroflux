@@ -78,6 +78,10 @@ Each call loads two independent native sessions:
 
 ## Investigate a slow window
 
+For instrumented ports use the [interactive frame profiler](profiling.md) to
+line up frame medians, work counters and scoped call stacks. The manual
+procedure below also works for a benchmark without sampling integration.
+
 1. Keep the suite, case, input digest, toolchain, SDK and core revisions with
    the measurement. Repeat on an idle host before treating a change as real.
 2. Select that route with Lab. Replay from power-on, not from the beginning

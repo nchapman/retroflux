@@ -1,0 +1,601 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Retroflux · Frame profiler</title>
+<style>
+:root {
+  --bg:#0b1016; --panel:#111922; --raised:#192532; --line:#293745;
+  --ink:#eef5fb; --muted:#a1b3c5; --mint:#56e1cc; --gold:#ffbe67; --blue:#9db6ff;
+  --mono:ui-monospace, 'SF Mono', Consolas, monospace;
+  background:var(--bg); color:var(--ink); font:14px/1.5 system-ui,sans-serif;
+  font-variant-numeric:tabular-nums;
+}
+* { box-sizing:border-box }
+body { margin:0; border-top:3px solid var(--mint) }
+main { max-width:1480px; margin:auto; padding:26px clamp(12px,3vw,46px) 64px }
+h1,h2,h3,p { margin:0; overflow-wrap:anywhere }
+h1 { font-size:clamp(24px,3vw,34px); letter-spacing:-.04em }
+h2 { font-size:21px; letter-spacing:-.025em }
+h3 { font-size:15px; font-weight:630 }
+small,.hint { color:var(--muted); font-size:12px }
+.row { display:flex; align-items:center; flex-wrap:wrap; gap:10px 16px; justify-content:space-between }
+.group { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; max-width:100% }
+.eyebrow { font:600 11px var(--mono); letter-spacing:.13em; text-transform:uppercase; color:var(--mint); margin-bottom:6px }
+.meta { font:12px/1.8 var(--mono); color:var(--muted); overflow-wrap:anywhere; max-width:100% }
+.meta strong { color:var(--ink) }
+.summary { display:flex; flex-wrap:wrap; gap:14px 32px; margin:20px 0 }
+.metric { display:grid; gap:2px; font-size:19px; font-weight:600 }
+.metric small { font-weight:450 }
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; overflow:hidden; margin-top:14px }
+.pad { padding:16px 18px }
+button,input,select { color:var(--ink); background:var(--raised); border:1px solid #37495b; font:inherit; font-size:13px; border-radius:6px; padding:7px 10px; max-width:100%; min-width:0 }
+input,select { background:#0c141d }
+input::placeholder { color:var(--muted) }
+button,select,summary { cursor:pointer }
+button:hover:not(:disabled) { border-color:var(--mint); color:var(--mint) }
+button:disabled { opacity:.5; cursor:default }
+:focus-visible { outline:2px solid var(--blue); outline-offset:2px }
+.primary { color:var(--mint); background:#153636; border-color:#21625e }
+.scroll { max-height:320px; overflow:auto }
+table { border-collapse:separate; border-spacing:0; text-align:right; white-space:nowrap; width:100%; font:12px/1.55 var(--mono) }
+th,td { padding:9px 14px; border-top:1px solid var(--line) }
+th { position:sticky; top:0; background:#16212d; font:500 12px system-ui; color:var(--muted); z-index:1 }
+th button,.link { background:none; border:none; color:inherit; padding:1px 0; font:inherit }
+th:first-child,td:first-child { text-align:left }
+th[aria-sort]:not([aria-sort=none]),.link { color:var(--mint) }
+#games tbody tr { cursor:pointer }
+tbody tr:hover { background:var(--raised) }
+tr.active { background:#123033; box-shadow:inset 3px 0 var(--mint) }
+.empty { color:var(--muted); text-align:center; padding:24px; font:14px system-ui }
+.improved,.current { color:var(--mint) }
+.regressed,.base { color:var(--gold) }
+.inconclusive { color:var(--muted) }
+.count { color:var(--blue) }
+#detail { margin-top:28px }
+#identity { overflow-wrap:anywhere; margin-top:6px; font:12px/1.8 var(--mono); color:var(--muted) }
+#result { font:13px/1.6 var(--mono); max-width:590px }
+.legend span::before { content:''; display:inline-block; width:13px; height:3px; margin:0 5px 3px 0; background:currentColor }
+#plot { position:relative; margin:0 16px 8px }
+canvas { width:100%; display:block }
+#timeline { cursor:crosshair; touch-action:pan-y; height:265px }
+#crosshair,#brush { pointer-events:none; position:absolute; top:0; bottom:20px; width:1px; background:var(--muted) }
+#brush { background:#9db6ff38 }
+#tip { pointer-events:none; position:absolute; background:#080e16f5; border:1px solid #455663; border-radius:7px; padding:9px; white-space:pre-wrap; max-width:90%; overflow-wrap:anywhere; font:12px/1.65 var(--mono) }
+#range { border-top:1px solid var(--line); padding:12px 18px }
+#range input { width:9ch; font:12px var(--mono) }
+#range label { color:var(--muted); font-size:12px }
+#selection { margin-top:22px }
+.split { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px }
+#hist { height:108px; margin-top:10px }
+#times { margin-top:10px }
+#times th,#times td { padding:6px 9px }
+#samples { margin-top:26px }
+#flame { position:relative; overflow:hidden; margin:0 18px; font:12px var(--mono) }
+#flame button { position:absolute; height:23px; padding:0 5px; border:1px solid var(--panel); border-radius:3px; text-overflow:ellipsis; overflow:hidden; text-align:left; white-space:nowrap; font:inherit; color:#0b171d }
+#flame button:hover,#flame button:focus-visible { border-color:white; outline-offset:-2px; filter:brightness(1.15) }
+#flame button.dim { opacity:.36 }
+#stackInfo { font:12px/1.6 var(--mono); overflow-wrap:anywhere; min-height:3.5em }
+[hidden] { display:none !important }
+@media(max-width:840px) {
+  .split { grid-template-columns:minmax(0,1fr); gap:0 }
+  .pad { padding:14px 12px }
+  #plot,#flame { margin-inline:10px }
+  .summary { gap:12px 20px }
+  th,td { padding:9px }
+}
+</style>
+</head>
+<body>
+<main>
+<header class="row">
+  <div><div class="eyebrow">Retroflux / Frame profiler</div><h1 id="project"></h1></div>
+  <div class="meta" id="meta"></div>
+</header>
+<noscript>This interactive report requires JavaScript.</noscript>
+<div class="summary" id="overview"></div>
+<section class="panel" aria-label="Game results">
+  <div class="row pad">
+    <div class="group"><h3>Games</h3><small id="matches" aria-live="polite"></small></div>
+    <div class="group">
+      <input id="filter" type="search" aria-label="Filter games" placeholder="Filter games…">
+      <select id="verdict" aria-label="Filter verdict"><option value="">All verdicts</option><option>improved</option><option>regressed</option><option>inconclusive</option></select>
+    </div>
+  </div>
+  <div class="scroll"><table id="games" aria-label="Full interval timings by game"></table></div>
+</section>
+<section id="detail" hidden>
+  <div class="row">
+    <div><div class="eyebrow">Frame inspector</div><h2 id="name"></h2></div>
+    <div id="result"></div>
+  </div>
+  <p class="hint" id="method" hidden>Change is the median of paired trial-total changes, not the difference of frame means. Bounds show the 95% confidence interval (observed range below six pairs). A verdict requires at least six pairs and bounds entirely beyond ±2%.</p>
+  <details id="identity"><summary>Route identifiers</summary><div id="hashes"></div></details>
+  <div class="panel">
+    <div class="row pad">
+      <div><h3>Frame step time</h3><p class="hint">Median across trials · Drag to zoom, or use the frame fields.</p></div>
+      <div class="group legend hint">
+        <span class="base" id="baseLabel">Base</span><span class="current" id="currentLabel">Current</span>
+        <span class="count" id="counterLabel"><label for="counter">Counter</label></span>
+        <select id="counter" aria-label="Timeline counter"></select>
+      </div>
+    </div>
+    <div id="plot"><canvas id="timeline" role="img" aria-label="Step time by frame"></canvas><div id="brush" hidden></div><div id="crosshair" hidden></div><div id="tip" hidden></div></div>
+    <form id="range" class="row">
+      <div class="group"><label>First <input id="first" type="number" required></label><label>Last <input id="last" type="number" required></label><button class="primary">Zoom</button><button type="button" id="reset">Full range</button></div>
+      <div class="group"><small id="cursor"></small><button id="slowest" type="button"></button></div>
+    </form>
+  </div>
+  <div class="row" id="selection"><h3>Selection</h3><small id="scope" aria-live="polite"></small></div>
+  <div class="split">
+    <section class="panel pad">
+      <h3>Timing distribution</h3>
+      <canvas id="hist" role="img" aria-label="Frame counts by step time, equal-width bins"></canvas>
+      <div class="scroll"><table id="times" aria-label="Selection step time statistics"></table></div>
+    </section>
+    <section class="panel">
+      <div class="pad"><h3>Frame counters</h3><p class="hint">Current build · Change is last minus first. Select a counter to plot.</p></div>
+      <div class="scroll"><table id="counters" aria-label="Counter changes across selection"></table></div>
+    </section>
+  </div>
+  <section id="samples">
+    <div class="row">
+      <div><h2>Stack samples</h2><p class="hint" id="sampleScope"></p></div>
+      <div class="group" id="stackControls"><input id="search" type="search" placeholder="Find a function…" aria-label="Search flame graph and hotspots"><button id="up">Up one level</button><button id="root">Show all</button></div>
+    </div>
+    <div id="stackBody">
+      <div class="panel">
+        <div class="pad"><h3>Flame graph</h3><p class="hint">Width represents sample count, not elapsed time. Select a frame to focus its subtree. Branches narrower than one pixel are hidden.</p></div>
+        <div id="flame" role="group" aria-label="Sampled call stacks"></div>
+        <div class="pad" id="stackInfo"></div>
+      </div>
+      <div class="panel">
+        <div class="pad"><h3>Hotspots</h3><p class="hint">All stacks · Inclusive counts each sample once per function. Self counts only leaves.</p></div>
+        <div class="scroll"><table id="hotspots" aria-label="Sample counts by function"></table></div>
+      </div>
+    </div>
+  </section>
+</section>
+</main>
+<script type="application/json" id="profile">__PROFILE_DATA__</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const report = JSON.parse($('profile').textContent);
+const comparing = report.base !== undefined;
+const integer = n => n.toLocaleString('en-US');
+const signed = n => (n > 0 ? '+' : '') + integer(n);
+const percent = n => (n > 0 ? '+' : '') + n.toFixed(2) + '%';
+const time = n => n >= 1e6 ? (n / 1e6).toFixed(3) + ' ms' : n >= 1e3 ? (n / 1e3).toFixed(2) + ' µs' : integer(n) + ' ns';
+const matches = (name, field) => name.toLowerCase().includes($(field).value.trim().toLowerCase());
+function element(tag, text, className = '') {
+  const node = document.createElement(tag);
+  node.className = className;
+  node.textContent = text;
+  return node;
+}
+function link(text, action) {
+  const button = element('button', text, 'link');
+  button.onclick = action;
+  return button;
+}
+function metric(label, value, color) {
+  const node = element('div', value, 'metric ' + (color || ''));
+  node.prepend(element('small', label));
+  $('overview').append(node);
+}
+function row(table, values, tag = 'td') {
+  const tr = table.insertRow();
+  for (const value of values) {
+    const cell = document.createElement(tag);
+    cell.append(value);
+    tr.append(cell);
+  }
+  return tr;
+}
+function empty(table, columns, text) {
+  const cell = row(table, [text]).cells[0];
+  cell.colSpan = columns;
+  cell.className = 'empty';
+}
+// Keep header buttons mounted to preserve keyboard focus during sorting.
+function sortable(id, columns, initial, render, message) {
+  const table = $(id);
+  const head = table.createTHead().insertRow();
+  const body = table.createTBody();
+  let index = initial, direction = initial ? -1 : 1, rows = [];
+  columns.forEach(([label], i) => {
+    const th = element('th', '');
+    th.append(link(label, () => {
+      direction = index === i ? -direction : 1;
+      index = i;
+      draw(rows);
+    }));
+    head.append(th);
+  });
+  function draw(items) {
+    rows = items;
+    columns.forEach(([label], i) => {
+      const th = head.cells[i];
+      th.setAttribute('aria-sort', i !== index ? 'none' : direction > 0 ? 'ascending' : 'descending');
+      th.firstChild.textContent = label + (i !== index ? '' : direction > 0 ? ' ↑' : ' ↓');
+    });
+    const key = columns[index][1];
+    body.replaceChildren();
+    if (!items.length) empty(body, columns.length, message);
+    for (const item of [...items].sort((a,b) => {
+      const x = key(a), y = key(b);
+      return direction * (typeof x === 'string' ? x.localeCompare(y) : x - y);
+    })) render(body, item);
+  }
+  return draw;
+}
+$('project').textContent = report.project;
+document.title = report.project + ' · Frame profiler';
+$('meta').append('Revision ', element('strong', report.revision));
+if (comparing) $('meta').append('  /  Base ', element('strong', report.base));
+$('meta').append(element('div', report.toolchain));
+metric('Games', integer(report.cases.length));
+metric('Frames', integer(report.cases.reduce((total,c) => total + BigInt(c.ns.length), 0n)));
+if (comparing) {
+  for (const verdict of ['improved','regressed','inconclusive']) {
+    metric(verdict[0].toUpperCase() + verdict.slice(1), report.cases.filter(c => c.comparison.verdict === verdict).length, verdict);
+  }
+} else {
+  metric('Games with counters', report.cases.filter(c => Object.keys(c.counters).length).length);
+  metric('Games with samples', report.cases.filter(c => c.stacks.length).length);
+}
+$('method').hidden = $('verdict').hidden = $('baseLabel').hidden = !comparing;
+let game, start, end, hover, anchor, geometry;
+const columns = [['Game',c=>c.name], ['Frames',c=>c.ns.length], ['Mean',c=>c.stats.mean_ns], ['P50',c=>c.stats.p50_ns], ['P95',c=>c.stats.p95_ns], ['P99',c=>c.stats.p99_ns]];
+if (comparing) columns.push(['Base mean',c=>c.comparison.base_stats.mean_ns], ['Change',c=>c.comparison.change_pct], ['Verdict',c=>c.comparison.verdict]);
+const games = sortable('games', columns, 0, (body,c) => {
+  const s = c.stats, b = c.comparison;
+  const cells = [link(c.name, () => choose(c,tr)), integer(c.ns.length), ...[s.mean_ns,s.p50_ns,s.p95_ns,s.p99_ns].map(time)];
+  if (b) cells.push(time(b.base_stats.mean_ns), percent(b.change_pct), element('span', b.verdict, b.verdict));
+  const tr = row(body, cells);
+  tr.onclick = event => { if (!event.target.closest('button')) choose(c,tr); };
+  tr.classList.toggle('active', c === game);
+  tr.cells[0].firstChild.setAttribute('aria-pressed', c === game);
+}, 'No games match these filters.');
+function filter() {
+  const verdict = $('verdict').value;
+  const visible = report.cases.filter(c => matches(c.name,'filter') && (!verdict || c.comparison.verdict === verdict));
+  $('matches').textContent = `${visible.length} of ${report.cases.length}`;
+  games(visible);
+}
+$('filter').oninput = $('verdict').onchange = filter;
+function choose(c, selectedRow) {
+  if (selectedRow) {
+    for (const tr of selectedRow.parentNode.rows) {
+      tr.classList.toggle('active', tr === selectedRow);
+      tr.cells[0].firstChild.setAttribute('aria-pressed', tr === selectedRow);
+    }
+  }
+  game = c;
+  $('detail').hidden = false;
+  $('name').textContent = c.name;
+  const b = c.comparison;
+  if (b) {
+    $('result').replaceChildren(element('strong', `${b.verdict}  ${percent(b.change_pct)}`, b.verdict),
+      element('div', `Full interval · ${game.trial_count} pairs · ${game.trial_count < 6 ? "Observed range" : "95% median interval"} ${percent(b.low_pct)} to ${percent(b.high_pct)}`, 'hint'));
+  }
+  const width = Math.min(60,c.ns.length);
+  $('slowest').textContent = `Slowest ${width} ${width === 1 ? 'frame' : 'frames'} · ${time(c.stats.slowest_ns)} total`;
+  const offset = c.stats.slowest_start-c.first;
+  $('slowest').onclick = () => select(offset,offset+width-1);
+  $('hashes').replaceChildren(...['content_id','recording_checksum','digest'].map(k => element('div', k + ': ' + c[k])));
+  const keys = Object.keys(c.counters).sort();
+  $('counter').replaceChildren(...keys.map(k => new Option(k,k)));
+  $('counter').hidden = $('counterLabel').hidden = !keys.length;
+  for (const input of [$('first'),$('last')]) {
+    input.min = c.first;
+    input.max = c.first + (c.ns.length - 1);
+  }
+  select(0,c.ns.length - 1);
+  samples(c.stacks);
+}
+function select(a,b) {
+  start = a;
+  end = b;
+  anchor = hover = null;
+  $('first').value = game.first + a;
+  $('last').value = game.first + b;
+  $('last').setCustomValidity('');
+  $('reset').disabled = !a && b === game.ns.length - 1;
+  $('scope').textContent = `Frames ${integer(game.first+a)} – ${integer(game.first+b)} · ${integer(b-a+1)} selected`;
+  const counters = $('counters');
+  counters.replaceChildren();
+  row(counters,['Counter','First','Last','Change','Min','Max'],'th');
+  for (const [name, series] of Object.entries(game.counters)) {
+    const button = link(name, () => { $('counter').value = name; drawTimeline(); });
+    const [low,high] = extent(series);
+    row(counters,[button,integer(series[a]),integer(series[b]),signed(series[b]-series[a]),integer(low),integer(high)]);
+  }
+  if (counters.rows.length === 1) empty(counters,6,'No frame counters recorded.');
+  distribution();
+  drawTimeline();
+}
+$('last').oninput = $('first').oninput = () => $('last').setCustomValidity('');
+$('range').onsubmit = event => {
+  event.preventDefault();
+  const a = $('first').valueAsNumber, b = $('last').valueAsNumber;
+  if (a <= b) select(a-game.first,b-game.first);
+  else {
+    $('last').setCustomValidity('Last frame must not precede first frame.');
+    $('last').reportValidity();
+  }
+};
+$('reset').onclick = () => select(0,game.ns.length-1);
+$('counter').onchange = drawTimeline;
+function extent(series) {
+  let low = Infinity, high = -Infinity;
+  for (let i=start; i<=end; i++) {
+    low = Math.min(low,series[i]);
+    high = Math.max(high,series[i]);
+  }
+  return [low,high];
+}
+function canvas(id) {
+  const node = $(id), w = node.clientWidth, h = node.clientHeight;
+  node.width = w * devicePixelRatio;
+  node.height = h * devicePixelRatio;
+  const ctx = node.getContext('2d');
+  ctx.scale(devicePixelRatio,devicePixelRatio);
+  ctx.font = '11px ui-monospace, monospace';
+  return {ctx,w,h};
+}
+const teal = '#56e1cc', amber = '#ffbe67', blue = '#9db6ff', gray = '#a1b3c5';
+function drawTimeline() {
+  const {ctx,w,h} = canvas('timeline');
+  const counter = game.counters[$('counter').value];
+  const base = game.comparison?.base_ns;
+  const top = Math.max(extent(game.ns)[1],base ? extent(base)[1] : 0);
+  const countTop = counter && extent(counter)[1];
+  const left = Math.ceil(Math.max(ctx.measureText(time(top)).width, counter ? ctx.measureText(integer(countTop)).width : 0))+12;
+  const width = Math.max(1,w-left-6);
+  const step = width/(end-start+1);
+  const x = i => left + step*(i-start+.5);
+  geometry = {left,step};
+  function grid(y,height,max,format,divisions) {
+    ctx.textAlign = 'right';
+    for (let j=0; j<=divisions; j++) {
+      const pos = y+height*(1-j/divisions);
+      ctx.fillStyle = '#293745';
+      ctx.fillRect(left,pos,width,1);
+      ctx.fillStyle = gray;
+      ctx.fillText(format(max*j/divisions),left-9,pos+4);
+    }
+  }
+  function trace(series,color,y,height,max) {
+    const py = n => y+height*(1-n/(max || 1));
+    ctx.strokeStyle = ctx.fillStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    // Retain narrow spikes when many frames share one screen pixel.
+    for (let i=start; i<=end;) {
+      const px = x(i);
+      let low = series[i], high = low;
+      ctx.lineTo(px,py(low));
+      i++;
+      while (i<=end && Math.floor(x(i)) === Math.floor(px)) {
+        low = Math.min(low,series[i]);
+        high = Math.max(high,series[i++]);
+      }
+      if (low !== high) {
+        ctx.lineTo(px,py(low));
+        ctx.lineTo(px,py(high));
+        ctx.lineTo(px,py(series[i-1]));
+      }
+    }
+    ctx.stroke();
+    if (start === end) ctx.fillRect(x(start)-3,py(series[start])-3,6,6);
+    if (color === teal) {
+      ctx.lineTo(x(end),y+height);
+      ctx.lineTo(x(start),y+height);
+      const fade = ctx.createLinearGradient(0,y,0,y+height);
+      fade.addColorStop(0,'#56e1cc42');
+      fade.addColorStop(1,'#56e1cc04');
+      ctx.fillStyle = fade;
+      ctx.fill();
+    }
+  }
+  const height = h-(counter ? 116 : 40);
+  grid(12,height,top,time,4);
+  if (base) trace(base,amber,12,height,top);
+  trace(game.ns,teal,12,height,top);
+  if (counter) {
+    grid(h-80,52,countTop,integer,1);
+    trace(counter,blue,h-80,52,countTop);
+  }
+  ctx.fillStyle = gray;
+  ctx.textAlign = 'left';
+  ctx.fillText('#'+integer(game.first+start),left,h-5);
+  if (start !== end) {
+    ctx.textAlign = 'right';
+    ctx.fillText('#'+integer(game.first+end),w-5,h-5);
+  }
+  $('cursor').textContent = $('reset').disabled ? 'Full interval' : 'Zoomed selection';
+  drawPointer();
+}
+// Pointer updates do not rescan the frame series.
+function drawPointer() {
+  $('brush').hidden = anchor === null;
+  $('crosshair').hidden = $('tip').hidden = hover === null;
+  if (hover === null) return;
+  const {left,step} = geometry;
+  const w = $('timeline').clientWidth;
+  const counter = game.counters[$('counter').value];
+  const base = game.comparison?.base_ns;
+  if (anchor !== null) {
+    $('brush').style.left = left+step*(Math.min(anchor,hover)-start)+'px';
+    $('brush').style.width = (Math.abs(hover-anchor)+1)*step+'px';
+  }
+  const px = left+step*(hover-start+.5);
+  $('crosshair').style.left = px+'px';
+  const lines = ['Frame '+integer(game.first+hover),'Current  '+integer(game.ns[hover])+' ns'];
+  if (base) lines.push('Base     '+integer(base[hover])+' ns','Change   '+signed(game.ns[hover]-base[hover])+' ns');
+  if (counter) lines.push($('counter').value+'  '+integer(counter[hover]));
+  const tip = $('tip');
+  tip.textContent = lines.join('\n');
+  tip.style.top = '8px';
+  tip.style.left = Math.max(0,px+tip.offsetWidth+12 < w ? px+12 : px-tip.offsetWidth-12)+'px';
+}
+const timeline = $('timeline');
+function frame(event) {
+  const x = event.clientX-timeline.getBoundingClientRect().left-geometry.left;
+  return Math.max(start,Math.min(end,start+Math.floor(x/geometry.step)));
+}
+timeline.onpointerdown = event => {
+  if (!event.isPrimary || event.button !== 0) return;
+  timeline.setPointerCapture(event.pointerId);
+  anchor = hover = frame(event);
+  drawPointer();
+};
+timeline.onpointermove = event => {
+  if (!event.isPrimary || hover === frame(event)) return;
+  hover = frame(event);
+  drawPointer();
+};
+timeline.onpointerup = event => {
+  if (!event.isPrimary || anchor === null) return;
+  const b = frame(event);
+  if (b !== anchor) select(Math.min(anchor,b),Math.max(anchor,b));
+  else { anchor = null; drawPointer(); }
+};
+timeline.onpointercancel = () => { anchor = hover = null; drawPointer(); };
+timeline.onpointerleave = () => { if (anchor === null) { hover = null; drawPointer(); } };
+function distribution() {
+  const {ctx,w,h} = canvas('hist');
+  const groups = [['Current',game.ns,teal]];
+  if (game.comparison) groups.push(['Base',game.comparison.base_ns,amber]);
+  const min = Math.min(...groups.map(g => extent(g[1])[0]));
+  const max = Math.max(...groups.map(g => extent(g[1])[1]));
+  const bins = min === max ? 1 : Math.max(2,Math.min(40,Math.floor(w/9),end-start+1));
+  const table = $('times');
+  table.replaceChildren();
+  row(table,['Build','Mean','Min','P50','P95','Max'],'th');
+  let peak = 0;
+  const counts = groups.map(([label,series]) => {
+    const values = series.slice(start,end+1).sort((a,b)=>a-b);
+    const n = values.length;
+    const percentile = p => values[Math.ceil(n*p/100)-1];
+    const mean = values.reduce((sum,v)=>sum+v,0)/n;
+    row(table,[element('span',label,label.toLowerCase()), ...[mean,values[0],percentile(50),percentile(95),values[n-1]].map(time)]);
+    const bars = Array(bins).fill(0);
+    for (const value of values) {
+      const i = Math.min(bins-1,Math.floor((value-min)/(max-min || 1)*bins));
+      peak = Math.max(peak,++bars[i]);
+    }
+    return bars;
+  });
+  const size = w/bins, bar = (size-2)/groups.length;
+  counts.forEach((bars,j) => {
+    ctx.fillStyle = groups[j][2];
+    bars.forEach((count,i) => {
+      const height = count ? Math.max(1,(h-40)*count/peak) : 0;
+      ctx.fillRect(i*size+j*bar,h-20-height,bar,height);
+    });
+  });
+  ctx.fillStyle = gray;
+  ctx.fillText('Peak bin: '+integer(peak)+' frames',0,12);
+  ctx.fillText(time(min),0,h-3);
+  ctx.textAlign = 'right';
+  if (min !== max) ctx.fillText(time(max),w,h-3);
+}
+let root, focusNode, functions;
+const share = n => (100*n/root.total).toFixed(2)+'%';
+const hotspots = sortable('hotspots', [['Function',f=>f.name],['Inclusive',f=>f.total],['Inclusive %',f=>f.total],['Self',f=>f.self],['Self %',f=>f.self]],1,
+  (body,f) => row(body,[f.name,integer(f.total),share(f.total),integer(f.self),share(f.self)]),'No matching functions.');
+function branch(name,parent) {
+  return {name,parent,total:0,children:new Map()};
+}
+function samples(stacks) {
+  root = focusNode = branch('All samples',null);
+  functions = new Map();
+  for (const {frames,count} of stacks) {
+    let node = root;
+    root.total += count;
+    for (const name of frames) {
+      if (!node.children.has(name)) node.children.set(name,branch(name,node));
+      node = node.children.get(name);
+      node.total += count;
+    }
+    for (const name of new Set(frames)) {
+      if (!functions.has(name)) functions.set(name,{name,total:0,self:0});
+      functions.get(name).total += count;
+    }
+    if (frames.length) functions.get(node.name).self += count;
+  }
+  $('stackBody').hidden = $('stackControls').hidden = !root.total;
+  $('sampleScope').textContent = root.total ? `${integer(root.total)} samples · Current build, full interval (frames ${integer(game.first)} – ${integer(game.first+(game.ns.length-1))}). Frame zoom does not filter samples.` : 'No stack samples recorded for this game.';
+  $('search').value = '';
+  if (root.total) search();
+}
+function describe(node) {
+  return `${node.name} · ${integer(node.total)} samples · ${share(node.total)} of all`;
+}
+function flame() {
+  const chart = $('flame');
+  chart.replaceChildren();
+  $('up').disabled = $('root').disabled = focusNode === root;
+  const info = node => { $('stackInfo').textContent = describe(node); };
+  info(focusNode);
+  const pixels = chart.clientWidth;
+  const pending = [[focusNode,0,0]];
+  let height = 0;
+  while (pending.length) {
+    const [node,left,level] = pending.pop();
+    const width = 100*node.total/focusNode.total;
+    // Subpixel branches remain searchable in the full hotspot table.
+    if (width*pixels < 100) continue;
+    const button = element('button',node.name);
+    button.style.left = left+'%';
+    button.style.width = width+'%';
+    button.style.bottom = level*24+'px';
+    height = Math.max(height,(level+1)*24);
+    button.style.backgroundColor = `hsl(${29+level*9%32} 85% ${65+level%4*4}%)`;
+    if (width*pixels < 2400) button.style.padding = '0';
+    if ($('search').value.trim()) {
+      if (node !== root && matches(node.name,'search')) button.style.backgroundColor = teal;
+      else button.className = 'dim';
+    }
+    button.title = describe(node);
+    button.setAttribute('aria-label',button.title);
+    button.onmouseenter = button.onfocus = () => info(node);
+    button.onmouseleave = button.onblur = () => info(focusNode);
+    button.onclick = () => {
+      focusNode = node;
+      flame();
+      chart.firstChild.focus({preventScroll:true});
+    };
+    chart.append(button);
+    let offset = left;
+    for (const child of node.children.values()) {
+      pending.push([child,offset,level+1]);
+      offset += 100*child.total/focusNode.total;
+    }
+  }
+  chart.style.height = height+'px';
+}
+function search() {
+  flame();
+  hotspots([...functions.values()].filter(f => matches(f.name,'search')));
+}
+$('search').oninput = search;
+$('root').onclick = () => { focusNode = root; flame(); };
+$('up').onclick = () => { focusNode = focusNode.parent; flame(); };
+if (report.cases.length) choose(report.cases[0]);
+filter();
+new ResizeObserver(() => {
+  if (!game) return;
+  drawTimeline();
+  distribution();
+  if (root.total) flame();
+}).observe($('plot'));
+</script>
+</body>
+</html>
