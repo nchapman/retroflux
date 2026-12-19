@@ -152,11 +152,16 @@ hardware, third-party and provenance work:
   compares native and loaded Pulse AV settings, pixels and ordered samples
   under the same input, including reset. Equality checks the bridge, not
   the correctness of a shared machine implementation.
-- For optional Rust line coverage, install `llvm-tools-preview` for the pinned
+- To run the [coverage gate](../.github/workflows/coverage.yml) locally,
+  install `llvm-tools-preview` for the pinned
   toolchain (`rustup component add llvm-tools-preview`) and `cargo-llvm-cov`
   (tested with 0.9.1). Run `mise run coverage` for routine tests or
   `mise run coverage:devices` to run them and then add GPU, window and audio
-  checks. Don't run the tasks concurrently: each clears workspace coverage
+  checks. Both require **90% routine production line coverage** across the
+  workspace before any device runs. The gate uses exact counts, not rounded
+  percentages or individual package scores. CI runs on macOS ARM64; other
+  targets can compile different platform-specific paths.
+  Don't run the tasks concurrently: each clears workspace coverage
   artifacts first. Neither runs external cores, benchmarks or RetroArch.
   [The runner](../tools/coverage.py) writes `html/index.html` and `coverage.lcov`
   under `target/coverage/routine/` and, with devices, `target/coverage/combined/`.

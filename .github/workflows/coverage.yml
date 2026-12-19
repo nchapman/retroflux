@@ -1,0 +1,33 @@
+name: Coverage
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  routine:
+    name: Routine production lines (macOS ARM64)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: '2026.10.11'
+          cache: false
+
+      - name: Install coverage tools for the project toolchain
+        run: |
+          mise exec -- rustup component add llvm-tools-preview
+          mise exec -- cargo install --locked --version 0.9.1 cargo-llvm-cov
+
+      - name: Require 90% production line coverage
+        run: |
+          python3 -B tools/test_coverage.py
+          mise run coverage

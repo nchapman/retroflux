@@ -8,7 +8,7 @@ run = "cargo build --locked --workspace"
 run = "cargo test --locked --workspace"
 
 [tasks.coverage]
-description = "Measure Rust line coverage without external cores or devices"
+description = "Require 90% routine Rust production line coverage without external cores or devices"
 run = "python3 tools/coverage.py"
 
 [tasks."coverage:devices"]

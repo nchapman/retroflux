@@ -64,6 +64,12 @@ def summarize(lcov):
     return {name: (hits[name], total[name]) for name in total}
 
 
+def require_minimum(counts):
+    hits, total = counts["Total"]
+    if hits * 100 < total * 90:
+        raise SystemExit(f"Routine production line coverage {hits}/{total} is below 90%")
+
+
 def report(name):
     dest = ROOT / "target" / "coverage" / name
     dest.mkdir(parents=True, exist_ok=True)
@@ -71,8 +77,10 @@ def report(name):
     cov("report", "--lcov", "--output-path", lcov)
     cov("report", "--html", "--output-dir", dest)
     print(f"{name} production line coverage: {dest / 'html/index.html'}")
-    for package, (hits, total) in summarize(lcov.read_text(encoding="utf-8")).items():
+    counts = summarize(lcov.read_text(encoding="utf-8"))
+    for package, (hits, total) in counts.items():
         print(f"{package:28} {hits:5}/{total:5} {hits/total:7.1%}")
+    return counts
 
 
 def main():
@@ -83,7 +91,7 @@ def main():
     test("--workspace", *(f"--exclude={p}" for p in EXPORTS))
     test(*(f"--package={p}" for p in EXPORTS), exports=True)
     test("-p", "retroflux-libretro-export", "--features", "oracle", "--test", "export", exports=True)
-    report("routine")
+    require_minimum(report("routine"))
     if args.devices:
         test("-p", "retroflux-video", "--", "--ignored", "presenter::")
         test("-p", "retroflux", "--test", "windowed", "--test", "saves", "--test", "states", "--", "--ignored")

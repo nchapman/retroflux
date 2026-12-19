@@ -25,6 +25,11 @@ class CoverageSummary(unittest.TestCase):
                 counts = coverage.summarize("\nend_of_record\n".join(records))
             self.assertEqual(counts, {"demo": (1, 2), "Total": (1, 2)})
 
+    def test_floor_uses_unrounded_workspace_total_not_individual_packages(self):
+        coverage.require_minimum({"a": (0, 1), "b": (9, 9), "Total": (9, 10)})
+        with self.assertRaisesRegex(SystemExit, "8999/10000.*90%"):
+            coverage.require_minimum({"Total": (8999, 10000)})
+
     def test_empty_report_cannot_claim_a_percentage(self):
         with self.assertRaisesRegex(ValueError, "no instrumented"):
             coverage.summarize("")
