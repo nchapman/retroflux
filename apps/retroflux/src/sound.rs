@@ -111,10 +111,15 @@ pub(super) struct Sound {
 #[derive(Default)]
 struct Pressure {
     waiting: Option<(Instant, Duration)>,
-    timed_out_at: Option<u64>,
+    resume_after: Option<ResumeAfter>,
     waits: usize,
     timeouts: usize,
     waited: Duration,
+}
+
+enum ResumeAfter {
+    Playback(u64),
+    Callback(u64),
 }
 
 impl Sound {
@@ -165,11 +170,17 @@ impl Sound {
     pub(super) fn pressure_delay(&mut self, now: Instant) -> Option<Duration> {
         let stats = self.output.stats();
         let pressure = &mut self.pressure;
-        if let Some(played) = pressure.timed_out_at {
-            if played == stats.played {
+        if let Some(resume) = &pressure.resume_after {
+            // A callback can acknowledge a flush without playing anything.
+            // On the original timeline only actual playback proves recovery.
+            let progressed = match resume {
+                ResumeAfter::Playback(played) => stats.played != *played,
+                ResumeAfter::Callback(callbacks) => stats.callbacks != *callbacks,
+            };
+            if !progressed {
                 return None;
             }
-            pressure.timed_out_at = None;
+            pressure.resume_after = None;
             self.output.set_paced(true);
         }
         // Ordinary jitter and oscillator drift belong to the resampler. Once
@@ -212,14 +223,30 @@ impl Sound {
         pressure.waited += elapsed;
         pressure.waiting = None;
         pressure.timeouts += 1;
-        pressure.timed_out_at = Some(stats.played);
+        pressure.resume_after = Some(ResumeAfter::Playback(stats.played));
         self.output.set_paced(false);
         None
     }
 
-    pub(super) fn pause(&mut self) {
+    pub(super) fn soft_reset(&mut self) {
+        self.pause();
+        self.opening.started = false;
+    }
+
+    fn flush(&mut self) {
         self.pressure.waiting = None;
         self.output.reset();
+        if self.pressure.resume_after.is_some() {
+            // Protect the first new burst even if the callback returns during
+            // its write. The FIFO remains bounded; don't wait again until
+            // there's evidence the device has actually made progress.
+            self.output.set_paced(true);
+            self.pressure.resume_after = Some(ResumeAfter::Callback(self.output.stats().callbacks));
+        }
+    }
+
+    pub(super) fn pause(&mut self) {
+        self.flush();
         self.drift = DriftControl::default();
         self.correction = 0.0;
         self.previous = self.output.stats();
@@ -228,7 +255,7 @@ impl Sound {
     fn prepare(&mut self, mode: AvInfo, stalled: bool) -> AppResult<()> {
         let stats = self.output.stats();
         if stalled {
-            self.output.reset();
+            self.flush();
         }
         if stalled
             || !stats.running

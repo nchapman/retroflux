@@ -574,3 +574,123 @@ fn oversized_step_after_playback_drains_at_device_speed_without_timing_out() {
         (0, 0, 0)
     );
 }
+
+const BURST: [StereoSample; 1600] = [StereoSample { left: 1, right: 1 }; 1600];
+
+fn timed_out_sound() -> (Sound, impl FnMut(&mut [f32]), Instant) {
+    let (output, callback) = Output::simulated(MODE.sample_rate_hz, 8000, 32).unwrap();
+    let mut sound = Sound::new(output, MODE);
+    let start = Instant::now();
+    let timeout = start + Duration::from_millis(500);
+    sound.prepare(MODE, false).unwrap();
+    sound.output.write(MODE.sample_rate_hz, &BURST).unwrap();
+    assert!(sound.pressure_delay(start).is_some());
+    assert!(sound.pressure_delay(timeout).is_none());
+    (sound, callback, timeout)
+}
+
+#[test]
+fn a_silent_callback_after_a_flush_rearms_pressure() {
+    let (mut sound, mut callback, timeout) = timed_out_sound();
+    sound.pause();
+    callback(&mut [0.0; 128]);
+    assert_eq!(sound.output.stats().played, 0);
+    assert!(sound.pressure_delay(timeout).is_none());
+    sound.prepare(MODE, false).unwrap();
+    sound.output.write(MODE.sample_rate_hz, &BURST).unwrap();
+    assert!(sound.pressure_delay(timeout).is_some());
+    callback(&mut [0.0; 128]);
+    let stats = sound.output.stats();
+    assert_eq!((stats.played, stats.dropped), (64, 0));
+    assert_eq!((sound.pressure.waits, sound.pressure.timeouts), (2, 1));
+}
+
+#[test]
+fn a_callback_returning_during_the_first_fresh_burst_does_not_trim_it() {
+    let (mut sound, mut callback, timeout) = timed_out_sound();
+    sound.pause();
+    assert!(sound.pressure_delay(timeout).is_none());
+    sound.prepare(MODE, false).unwrap();
+    sound.output.write(MODE.sample_rate_hz, &BURST).unwrap();
+    callback(&mut [0.0; 128]);
+    let stats = sound.output.stats();
+    assert_eq!((stats.played, stats.dropped), (64, 0));
+}
+
+#[test]
+fn a_callback_on_an_earlier_timeline_does_not_rearm_waits_after_a_flush() {
+    let (mut sound, mut callback, timeout) = timed_out_sound();
+    sound.pause();
+    callback(&mut [0.0; 128]);
+    // The stream stops before the next reset. The old acknowledgement
+    // must not cause another startup wait on the new timeline.
+    sound.soft_reset();
+    sound.prepare(MODE, false).unwrap();
+    sound.output.write(MODE.sample_rate_hz, &BURST).unwrap();
+    assert!(sound.pressure_delay(timeout).is_none());
+    assert_eq!(sound.pressure.waits, 1);
+}
+
+#[test]
+fn repeated_flushes_on_a_dead_device_neither_wait_nor_exceed_the_reserve() {
+    let (mut sound, _callback, timeout) = timed_out_sound();
+    for i in 1..=10 {
+        sound.pause();
+        assert!(
+            sound
+                .pressure_delay(timeout + Duration::from_secs(i))
+                .is_none()
+        );
+        sound.prepare(MODE, false).unwrap();
+        sound.output.write(MODE.sample_rate_hz, &BURST).unwrap();
+    }
+    let stats = sound.output.stats();
+    assert!(stats.dropped > 0);
+    assert!(stats.queued <= stats.capacity && stats.overflow <= stats.rate as usize / 4);
+    assert_eq!((sound.pressure.waits, sound.pressure.timeouts), (1, 1));
+}
+
+#[test]
+fn only_soft_reset_reopens_silence_elision_and_preserves_the_signal_lead_in() {
+    let (output, mut callback) = Output::simulated(16000.0, 16000, 32).unwrap();
+    let mut sound = Sound::new(output, MODE);
+    let silence = [StereoSample { left: 0, right: 0 }; 1200];
+    let tone = [StereoSample {
+        left: 4096,
+        right: 0,
+    }; 1200];
+    let write = |s: &mut Sound, samples: &[StereoSample]| {
+        s.opening.write(&mut s.output, 16000.0, samples).unwrap();
+    };
+    sound.prepare(MODE, false).unwrap();
+    write(&mut sound, &silence);
+    sound.opening.finish_step();
+    write(&mut sound, &tone);
+    sound.opening.finish_step();
+    sound.pause();
+    callback(&mut [0.0; 128]);
+    write(&mut sound, &silence);
+    sound.opening.finish_step();
+    assert!(sound.output.stats().queued > 0);
+    sound.soft_reset();
+    callback(&mut [0.0; 128]);
+    write(&mut sound, &silence);
+    sound.opening.finish_step();
+    assert_eq!(sound.output.stats().queued, 0);
+    assert_eq!(sound.opening.silent, 2400);
+    write(&mut sound, &silence[..700]);
+    write(&mut sound, &tone);
+    sound.opening.finish_step();
+    let mut actual = [0.0; 1600];
+    callback(&mut actual);
+    let (mut reference, mut render) = Output::simulated(16000.0, 16000, 32).unwrap();
+    reference.set_paced(true);
+    reference.prepare(MODE.frames_per_second, 0.0).unwrap();
+    reference.write(16000.0, &silence[..700]).unwrap();
+    reference.write(16000.0, &tone).unwrap();
+    let mut expected = [0.0; 1600];
+    render(&mut expected);
+    assert!(expected.iter().any(|&sample| sample > 0.1));
+    assert_eq!(actual, expected);
+    assert_eq!(sound.opening.silent, 2400);
+}

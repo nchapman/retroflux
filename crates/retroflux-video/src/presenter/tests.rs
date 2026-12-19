@@ -201,6 +201,10 @@ fn gpu_passes_use_source_then_fitted_viewport_and_resize_on_repeats() -> Result<
             return select(nearest(uv), vec4f(0, 1, 0, 1), uv.x > 0.8);
         }",
     };
+    let swap_green_blue = ShaderPass {
+        size: PassSize::Viewport,
+        wgsl: "fn effect(uv: vec2f) -> vec4f { return nearest(uv).rbga; }",
+    };
     let output = ShaderPass {
         size: PassSize::Viewport,
         wgsl: "fn effect(uv: vec2f) -> vec4f {
@@ -209,25 +213,25 @@ fn gpu_passes_use_source_then_fitted_viewport_and_resize_on_repeats() -> Result<
         }",
     };
     // Three source passes exercise target reuse. Mask one of two source
-    // columns, then paint only the rightmost *viewport* column green.
-    renderer.set_shader_passes(&[SWAP, SWAP, mask, edge, output])?;
+    // columns. The viewport intermediates paint the last column green,
+    // then swap green and blue. Direct output swaps red and blue at width 4.
+    renderer.set_shader_passes(&[SWAP, SWAP, mask, edge, swap_green_blue, output])?;
     renderer.upload((2, 2, [RED; 4].as_flattened()))?;
-    let small = [BLACK, BLUE, BLUE, BLACK, GREEN, BLACK];
+    let small = [BLACK, BLUE, BLUE, BLACK, RED, BLACK];
     assert_eq!(draw_row(&mut renderer, 4)?, small);
     assert_eq!(draw_row(&mut renderer, 4)?, small);
-    assert_eq!(
-        draw_row(&mut renderer, 6)?,
-        [BLACK, RED, RED, RED, BLACK, BLACK, GREEN, BLACK]
-    );
+    let large = [BLACK, RED, RED, RED, BLACK, BLACK, BLUE, BLACK];
+    assert_eq!(draw_row(&mut renderer, 6)?, large);
+    assert_eq!(draw_row(&mut renderer, 6)?, large);
     renderer.upload((2, 2, [GREY; 4].as_flattened()))?;
     assert_eq!(
         draw_row(&mut renderer, 4)?,
-        [BLACK, GREY, GREY, BLACK, GREEN, BLACK]
+        [BLACK, GREY, GREY, BLACK, RED, BLACK]
     );
     renderer.upload((1, 1, &RED))?;
     assert_eq!(
         draw_row(&mut renderer, 4)?,
-        [BLACK, BLACK, BLACK, BLACK, GREEN, BLACK]
+        [BLACK, BLACK, BLACK, BLACK, RED, BLACK]
     );
     renderer.set_shader_passes(&[])?;
     assert_eq!(

@@ -5,7 +5,7 @@ use std::time::Duration;
 #[cfg(target_os = "linux")]
 mod bridge;
 #[cfg(target_os = "linux")]
-pub use bridge::{Bridge, Handles};
+pub use bridge::{Bridge, Handles, mailbox_barriers};
 
 #[cfg(target_os = "linux")]
 /// Destination for the hardware producer. Queue and device must be paired.

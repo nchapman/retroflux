@@ -108,6 +108,44 @@ impl Output {
     }
 }
 
+/// Acquire and release the shared image on either Vulkan device. The
+/// producer writes, the display reads, and the initial release has no access.
+/// Keep both layout fields identical across the ownership transfer, including
+/// the GL handoff, where the semaphore calls specify only GENERAL.
+pub fn mailbox_barriers(
+    image: vk::Image,
+    family: u32,
+    access: vk::AccessFlags,
+) -> [vk::ImageMemoryBarrier<'static>; 2] {
+    let range = vk::ImageSubresourceRange::default()
+        .aspect_mask(vk::ImageAspectFlags::COLOR)
+        .level_count(1)
+        .layer_count(1);
+    let base = vk::ImageMemoryBarrier::default()
+        .image(image)
+        .subresource_range(range)
+        .old_layout(vk::ImageLayout::GENERAL)
+        .new_layout(vk::ImageLayout::GENERAL);
+    [
+        base.src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+            .dst_queue_family_index(family)
+            .dst_access_mask(access),
+        base.src_queue_family_index(family)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+            .src_access_mask(access),
+    ]
+}
+
+// Initialize locally before the first release, never on the ownership pair.
+fn initial_barriers(image: vk::Image, family: u32) -> [vk::ImageMemoryBarrier<'static>; 2] {
+    let [_, release] = mailbox_barriers(image, family, vk::AccessFlags::empty());
+    let initialize = release
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .old_layout(vk::ImageLayout::UNDEFINED);
+    [initialize, release]
+}
+
 impl Bridge {
     fn allocate(
         &mut self,
@@ -342,21 +380,14 @@ impl Bridge {
             .output
             .device
             .create_command_encoder(&Default::default());
-        let range = vk::ImageSubresourceRange::default()
-            .aspect_mask(vk::ImageAspectFlags::COLOR)
-            .level_count(1)
-            .layer_count(1);
+        let [begin, release] = if destination.is_some() {
+            mailbox_barriers(self.image, self.family, vk::AccessFlags::TRANSFER_READ)
+        } else {
+            initial_barriers(self.image, self.family)
+        };
         let layers = vk::ImageSubresourceLayers::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .layer_count(1);
-        let base = vk::ImageMemoryBarrier::default()
-            .image(self.image)
-            .subresource_range(range);
-        let mut release = base
-            .src_queue_family_index(self.family)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
-            .old_layout(vk::ImageLayout::UNDEFINED)
-            .new_layout(vk::ImageLayout::GENERAL);
         // SAFETY: Raw encoding has a dedicated encoder. The preceding wgpu
         // command buffer transitions the pooled destination to COPY_DST; the
         // raw copy preserves that layout. Bridge owns both images until idle.
@@ -370,22 +401,16 @@ impl Bridge {
                 .transpose()?;
             encoder.as_hal_mut::<Vulkan, _, _>(|raw| -> Result<(), String> {
                 let command = raw.ok_or("missing Vulkan command encoder")?.raw_handle();
+                self.device.cmd_pipeline_barrier(
+                    command,
+                    vk::PipelineStageFlags::TOP_OF_PIPE,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[begin],
+                );
                 if let Some(dst) = dst {
-                    let acquire = base
-                        .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
-                        .dst_queue_family_index(self.family)
-                        .old_layout(vk::ImageLayout::GENERAL)
-                        .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-                        .dst_access_mask(vk::AccessFlags::TRANSFER_READ);
-                    self.device.cmd_pipeline_barrier(
-                        command,
-                        vk::PipelineStageFlags::TOP_OF_PIPE,
-                        vk::PipelineStageFlags::TRANSFER,
-                        vk::DependencyFlags::empty(),
-                        &[],
-                        &[],
-                        &[acquire],
-                    );
                     let copy = vk::ImageCopy::default()
                         .src_subresource(layers)
                         .dst_subresource(layers)
@@ -393,14 +418,11 @@ impl Bridge {
                     self.device.cmd_copy_image(
                         command,
                         self.image,
-                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                        begin.new_layout,
                         dst,
                         vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                         &[copy],
                     );
-                    release = release
-                        .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-                        .src_access_mask(vk::AccessFlags::TRANSFER_READ);
                 }
                 self.device.cmd_pipeline_barrier(
                     command,
@@ -415,6 +437,33 @@ impl Bridge {
             })?;
         }
         Ok(encoder.finish())
+    }
+}
+
+#[test]
+fn mailbox_ownership_transfers_preserve_the_external_layout() {
+    let [initialize, first_release] = initial_barriers(vk::Image::null(), 3);
+    assert_eq!(initialize.src_queue_family_index, vk::QUEUE_FAMILY_IGNORED);
+    assert_eq!(initialize.dst_queue_family_index, vk::QUEUE_FAMILY_IGNORED);
+    assert_eq!(initialize.old_layout, vk::ImageLayout::UNDEFINED);
+    assert_eq!(initialize.new_layout, vk::ImageLayout::GENERAL);
+    assert_eq!(first_release.old_layout, vk::ImageLayout::GENERAL);
+    assert_eq!(first_release.new_layout, vk::ImageLayout::GENERAL);
+    for access in [
+        vk::AccessFlags::TRANSFER_READ,
+        vk::AccessFlags::TRANSFER_WRITE,
+    ] {
+        let [acquire, release] = mailbox_barriers(vk::Image::null(), 3, access);
+        for barrier in [acquire, release] {
+            assert_eq!(barrier.old_layout, vk::ImageLayout::GENERAL);
+            assert_eq!(barrier.new_layout, vk::ImageLayout::GENERAL);
+        }
+        assert_eq!(acquire.src_queue_family_index, vk::QUEUE_FAMILY_EXTERNAL);
+        assert_eq!(acquire.dst_queue_family_index, 3);
+        assert_eq!(acquire.dst_access_mask, access);
+        assert_eq!(release.src_queue_family_index, 3);
+        assert_eq!(release.dst_queue_family_index, vk::QUEUE_FAMILY_EXTERNAL);
+        assert_eq!(release.src_access_mask, access);
     }
 }
 

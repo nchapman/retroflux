@@ -424,7 +424,14 @@ impl Playback {
             if flush {
                 self.av.clock.restart();
                 if let Some(active) = &mut sound {
-                    active.pause();
+                    // Recording/replay rejects reset with a nonfatal notice.
+                    if event == PlaybackEvent::Command(Command::Reset)
+                        && matches!(self.recording, RecordingMode::Off)
+                    {
+                        active.soft_reset();
+                    } else {
+                        active.pause();
+                    }
                 }
                 deadline = Instant::now();
             }

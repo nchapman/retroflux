@@ -546,9 +546,11 @@ The window hands its device, queue and source format to the loaded session
 before the first step. On matching Linux Vulkan and GL/Vulkan drivers,
 [a dedicated image](../crates/retroflux-gpu/src/bridge.rs) and two binary
 semaphores cross the API/device boundary using opaque FDs. Verify device and
-driver UUIDs, wait for ownership, blit, then signal completion. GL uses linear
-layout because matching UUIDs didn't guarantee matching optimal tiling. Vulkan
-uses optimal tiling on both sides. Copy into a pooled, independently leased
+driver UUIDs, wait for ownership, blit, then signal completion. The display
+transitions the shared image to `GENERAL` before the initial release. Both
+devices keep that layout for ownership transfers, blits and copies. GL uses
+linear tiling because matching UUIDs didn't guarantee matching optimal tiling.
+Vulkan uses optimal tiling on both sides. Copy into a pooled, independently leased
 display texture before returning ownership. This is GPU-resident, **not**
 zero-copy. The extra copy decouples core reuse from a skipped or held display
 frame. The publisher, receiver and presenter retain leases, not raw core
@@ -582,8 +584,11 @@ When the queue fills, the owner can wait interruptibly between steps, up to
 500 ms for initial playback or one queue capacity plus queued reserve later.
 The owner estimates drain time from frames above target, leaving one device
 request of margin. It checks again in 2–16 ms or at timeout, whichever comes
-first. Timeout disables waiting until consumption progresses. Fast-forward bypasses
-the gate. Neither the core audio callback nor the device callback waits.
+first. A timeout disables waiting until playback progresses. If the queue is
+flushed in the meantime, protect the new audio from trimming immediately,
+but wait for a new device callback before gating the producer again. This
+callback may return silence while priming. Fast-forward bypasses the gate.
+Neither the core audio callback nor the device callback waits.
 
 The [windowed host](../apps/retroflux/src/sound.rs) applies accepted sample-rate
 changes in callback order, including between writes within one step.
@@ -592,6 +597,7 @@ silent opening steps. It defers exact stereo zeros by count until the first
 nonzero sample, restoring the lead-in from that step at the same source rate.
 An all-zero step or a change of source rate ends the deferred span. After
 the first signal, even long silences go through the converter normally.
+A successful soft reset starts a new opening; pause and state load do not.
 Single and batch writes fill the same preallocated ~3 ms stereo block. On the emulation
 thread, a [streaming sinc converter](../crates/retroflux-audio/src/resample.rs)
 maps signed 16-bit samples to the device rate (8–192 kHz supported at each end).

@@ -193,8 +193,8 @@ core frame, including the last such step. `Recent` gives median, 95th and
 within budget, or fewer on short runs. Compare work time with start
 lateness to distinguish a slow step from a late wakeup. Neither measures
 physical display latency. `Audio startup` counts leading silent source
-frames that didn't need to enter the device queue. They're still included
-in the core's `Audio` total.
+frames skipped at launch and after soft resets. They're still included in
+the core's `Audio` total.
 
 ## Video output
 

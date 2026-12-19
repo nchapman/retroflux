@@ -268,26 +268,8 @@ pub(super) unsafe fn blit(
     family: u32,
     flip_y: bool,
 ) {
-    let range = vk::ImageSubresourceRange::default()
-        .aspect_mask(vk::ImageAspectFlags::COLOR)
-        .level_count(1)
-        .layer_count(1);
-    let barrier = vk::ImageMemoryBarrier::default()
-        .image(image)
-        .subresource_range(range);
-    let layout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
-    let acquire = barrier
-        .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
-        .dst_queue_family_index(family)
-        .old_layout(vk::ImageLayout::GENERAL)
-        .new_layout(layout)
-        .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
-    let release = barrier
-        .src_queue_family_index(family)
-        .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
-        .old_layout(layout)
-        .new_layout(vk::ImageLayout::GENERAL)
-        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+    let [acquire, release] =
+        retroflux_gpu::mailbox_barriers(image, family, vk::AccessFlags::TRANSFER_WRITE);
     let region = blit_region(copy, flip_y);
     // SAFETY: The caller records the source transitions and submits with the
     // matching ready wait and done signal. Both images cover this exact region.
@@ -306,7 +288,7 @@ pub(super) unsafe fn blit(
             source.0,
             source.1,
             image,
-            layout,
+            acquire.new_layout,
             &[region],
             vk::Filter::NEAREST,
         );
