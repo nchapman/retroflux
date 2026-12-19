@@ -78,7 +78,42 @@ def play(home, exe, core, rom, reference, load):
         raise ValueError(f'exit={result.returncode}, state={state}, log check failed')
     print('\n'.join(line for line in log.splitlines() if line.startswith(
         ('Audio queue:', 'Output:', 'warning: audio', '[WARN]', '[ERROR]',
-         '[INFO] [Display]', '[INFO] [Audio]', '[INFO] [State]'))))
+         '[INFO] [Display]', '[INFO] [Audio]', '[INFO] [State]', '[INFO] [GL] Vendor:'))))
+
+
+def control_finished(trace):
+    events = [line for line in trace if line.startswith(('run frame=', 'shutdown '))
+              or line in ('poll', 'unload', 'deinit')]
+    return events == ['run frame=0', 'poll', 'run frame=1', 'poll', 'run frame=2', 'poll',
+                      'shutdown accepted=true', 'unload', 'deinit']
+
+
+def control(exe, diagnostic):
+    # Unlike the release probes, observe-memory requests shutdown after frame 3.
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        for directory in ('save', 'states', 'system'):
+            (home / directory).mkdir()
+        trace = home / 'trace'
+        cfg = home / 'retroarch.cfg'
+        cfg.write_text(settings(home, False), encoding='utf-8')
+        rom = home / 'control.diag'
+        rom.write_bytes(b'test\0data')
+        env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp, RETROFLUX_SCENARIO='observe-memory',
+                   RETROFLUX_TRACE=str(trace))
+        result = subprocess.run([exe, '--verbose', '--config', cfg, '-L', diagnostic,
+                                 '--max-frames', '120', rom], cwd=home, env=env, timeout=60,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        events = trace.read_text().splitlines() if trace.is_file() else []
+        state = any(f.stat().st_size for f in (home / 'states').rglob('*.auto'))
+        log = result.stdout.decode(errors='replace')
+        if result.returncode or not state or not control_finished(events) or '[ERROR]' in log:
+            print(log[-5000:])
+            print(f'FAIL independent control exit={result.returncode}, state={state}, '
+                  f'last events={events[-6:]}', flush=True)
+            return False
+        print('PASS independent control: three frames, shutdown, state and teardown', flush=True)
+        return True
 
 
 def main():
@@ -86,14 +121,24 @@ def main():
     parser.add_argument('desktop', type=Path)
     parser.add_argument('probes', type=Path)
     parser.add_argument('retroarch', type=Path)
+    parser.add_argument('--control', type=Path, help='independent Linux diagnostic library')
     args = parser.parse_args()
     desktop = args.desktop.resolve(strict=True)
     cli = desktop / ('retroflux.exe' if WINDOWS else 'retroflux')
+    retroarch = args.retroarch.resolve()
     failed = False
+    if args.control is not None:
+        try:
+            failed = not control(retroarch, args.control.resolve(strict=True))
+        except (ValueError, subprocess.TimeoutExpired, OSError) as error:
+            if isinstance(error, subprocess.TimeoutExpired) and error.stdout:
+                print(error.stdout[-5000:].decode(errors='replace'))
+            print('FAIL independent control', error, flush=True)
+            failed = True
     for port in ('gb', 'gba', 'nes', 'snes'):
         core = desktop / (f'retroflux_{port}_libretro' + ('.dll' if WINDOWS else '.so'))
         rom = (args.probes / probe_name(port)).resolve(strict=True)
-        for exe, reference in ((cli, False), (args.retroarch.resolve(strict=True), True)):
+        for exe, reference in ((cli, False), (retroarch, True)):
             with tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp)
                 for directory in ('save', 'states', 'system'):

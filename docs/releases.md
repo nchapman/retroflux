@@ -76,7 +76,13 @@ The manual [binary workflow](../.github/workflows/binary-candidates.yml)
 runs the same recipe on three hosted desktops, adding Android on Linux.
 Windows and Linux also run [paired save and reload checks](../tools/desktop_smoke.py)
 with pinned RetroArch 1.22.2 builds and the generated probes. Linux uses Xvfb,
-X11 input, Mesa softpipe and PulseAudio. RetroArch on Windows uses GDI with
+X11 input, 128-bit Mesa llvmpipe and PulseAudio. First, the Linux check runs
+the [independent diagnostic](../tests/test-core/src/lib.rs) without the SDK.
+It must reach three frames, request shutdown, save a state and unload. A
+failure here helps distinguish host issues from release-core regressions.
+The four release probes must still complete without requesting shutdown.
+
+RetroArch on Windows uses GDI with
 audio disabled. Only in that mode, the exact `[ERROR] failed_to_start_audio_driver`
 message is logged but does not fail the state test. Other errors, shutdowns
 and missing save or restore evidence still fail it. Review the logs for audio

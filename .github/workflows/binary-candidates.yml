@@ -99,8 +99,12 @@ jobs:
           chmod +x RetroArch-Linux-x86_64/*.AppImage
           RetroArch-Linux-x86_64/RetroArch-Linux-x86_64.AppImage --appimage-extract >/dev/null
           pulseaudio --start
-          # Use a fixed software rasterizer rather than host-specific llvmpipe JIT paths.
-          GALLIUM_DRIVER=softpipe xvfb-run -a python -B tools/desktop_smoke.py target/candidates/linux-x86_64 target/probes squashfs-root/AppRun
+          # Keep the diagnostic independent of the release SDK and outside the artifact.
+          rustc --edition=2024 --crate-type cdylib -O tests/test-core/src/lib.rs -o target/control_libretro.so
+          # Match the Ubuntu container's graphics path and avoid toolcache libraries in AppRun.
+          env -u LD_LIBRARY_PATH GALLIUM_DRIVER=llvmpipe LP_NATIVE_VECTOR_WIDTH=128 \
+            xvfb-run -a /usr/bin/python3 -B tools/desktop_smoke.py target/candidates/linux-x86_64 \
+            target/probes squashfs-root/AppRun --control target/control_libretro.so
 
       - name: Check Windows save and reload with RetroArch 1.22.2
         if: runner.os == 'Windows'

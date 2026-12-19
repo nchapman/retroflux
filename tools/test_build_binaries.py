@@ -98,6 +98,27 @@ class PlaybackTests(unittest.TestCase):
         self.assertFalse(desktop_smoke.validate(log, reference=False, load=True))
         self.assertFalse(desktop_smoke.validate(log.replace('120', '12'), False, False))
 
+    def test_independent_control_requires_three_frames_and_an_accepted_shutdown(self):
+        trace = ['run frame=0', 'poll', 'run frame=1', 'poll', 'run frame=2', 'poll',
+                 'shutdown accepted=true', 'unload', 'deinit']
+        self.assertTrue(desktop_smoke.control_finished(trace))
+        for incomplete in (trace[:6], trace[2:], trace[:-1], trace + ['run frame=3']):
+            self.assertFalse(desktop_smoke.control_finished(incomplete))
+
+    def test_missing_control_does_not_skip_the_release_probes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for port in ('gb', 'gba', 'nes', 'snes'):
+                (root / builder.probe_name(port)).touch()
+            # No executables: each attempt should report a launch error, not abort the matrix.
+            result = subprocess.run([sys.executable, '-B', desktop_smoke.__file__, root, root,
+                                     root / 'retroarch', '--control', root / 'missing.so'],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('FAIL independent control', result.stdout)
+            self.assertIn('FAIL snes retroflux', result.stdout)
+            self.assertIn('FAIL snes retroarch', result.stdout)
+
     def test_config_uses_isolated_saves_and_one_phase_at_a_time(self):
         for load in (True, False):
             cfg = desktop_smoke.settings(Path('test directory'), load)
