@@ -171,6 +171,7 @@ impl Route<'_> {
             self.content.as_ref(),
             channels,
             true,
+            core.firmware,
         )?;
         let initial = peer.receive(0)?;
         if blake3::Hash::from(initial.content.ok_or("missing content identity")?).to_string()

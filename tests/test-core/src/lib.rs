@@ -29,6 +29,7 @@ struct Core {
     system: *const c_char,
     save: *const c_char,
     frame: u32,
+    firmware_color: u16,
 }
 
 fn scenario() -> String {
@@ -253,6 +254,30 @@ extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
         assert!(POLL.get().is_some() && INPUT.get().is_some());
         assert!(core.request(SET_PERFORMANCE_LEVEL, &mut 2u32));
         match core.scenario.as_str() {
+            "firmware" | "firmware-free" => {
+                // SAFETY: The system directory string remains valid through load.
+                let root = unsafe { CStr::from_ptr(core.system) }.to_str().unwrap();
+                let root = std::path::Path::new(root);
+                let count = std::fs::read_dir(root).unwrap().count();
+                if core.scenario == "firmware-free" {
+                    return count == 0;
+                }
+                let path = root.join("gba_bios.bin");
+                if count != 1 || path.is_symlink() {
+                    return false;
+                }
+                let Ok(bytes) = std::fs::read(path) else {
+                    return false;
+                };
+                if bytes.len() != 16 * 1024 {
+                    return false;
+                }
+                core.firmware_color = bytes
+                    .iter()
+                    .fold(0u16, |acc, &b| acc.wrapping_add(u16::from(b)))
+                    & 0x7fff;
+                trace("firmware loaded");
+            }
             "diff-channels" | "diff-null" | "diff-missing" => {
                 SAVE_RAM.with(|ram| ram[0].set(u8::from(!core.check_option(None))))
             }
@@ -524,6 +549,10 @@ extern "C" fn retro_run() {
             return;
         }
         match core.scenario.as_str() {
+            "firmware" | "firmware-free" => {
+                video([core.firmware_color; 4].as_ptr().cast(), 2, 2, 4);
+                return;
+            }
             "silent" => {
                 video(pixels.as_ptr().cast(), 2, 2, 6);
                 return;

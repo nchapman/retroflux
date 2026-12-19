@@ -5,12 +5,20 @@
 //! query or null result leaves the current selection unchanged. Errors from the
 //! emulator's option hook still fail the load or stop the running session.
 //!
+//! Cores declaring [`retroflux_sdk::Emulator::FIRMWARE`] query `GET_SYSTEM_DIRECTORY`
+//! once per load. Supply a trusted, stable, absolute UTF-8 directory containing
+//! the exact declared filenames (regular files only, no symlinks). No other
+//! directory is searched. An unsupported query, null or empty path means no
+//! firmware. Absent optional files are skipped; malformed files and missing
+//! required files fail load and report through `GET_LOG_INTERFACE` or stderr.
+//!
 //! # Safety contract for the frontend
 //! Follow the pinned libretro ABI. Make stateful calls serially on one thread
 //! from callback registration through deinit, without reentry. Callbacks must
 //! remain callable through deinit, not unwind, and consume borrowed data before
 //! returning. Supply writable aligned output structs and readable game info
-//! with immutable bytes valid for the load call. GET_VARIABLE must return null
+//! with immutable bytes valid for the load call. GET_VARIABLE and
+//! GET_SYSTEM_DIRECTORY must return null
 //! or a readable, NUL-terminated string valid until the next environment call.
 //! State buffers need only byte alignment. Supply one disjoint allocation range
 //! of the declared length, exclusively writable for serialize or initialized and

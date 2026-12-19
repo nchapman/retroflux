@@ -6,6 +6,12 @@ on either side. A worker is not a sandbox. Each gets fresh temporary save and
 system directories, no frontend restore or persistence, default core options
 unless overridden, no device output, and reference-interval frame timing.
 
+To stage firmware on both sides, repeat `--firmware NAME=FILE` for each
+trusted file, e.g. `--firmware "gba_bios.bin=$BIOS"`. Lab prints each
+filename, size and BLAKE3 digest, not its source path. No other files from
+the source directory are copied. To enforce an expected digest on replay,
+[pin firmware in a suite](suites.md#pin-firmware).
+
 ## Establish port parity
 
 For a [new port](design.md#match-the-oracle-first), the reference is the

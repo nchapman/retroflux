@@ -3,7 +3,7 @@ use std::cell::Cell;
 use retroflux_core::{AvInfo, Host, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session};
 
 use crate::{
-    Content, CoreError, Emulator, FrameContext, InspectMemory, Location, LogicalAddress,
+    Content, CoreError, Emulator, Firmware, FrameContext, InspectMemory, Location, LogicalAddress,
     MemoryRegion, Region, Step,
 };
 
@@ -90,12 +90,32 @@ impl<E: Emulator> NativeSession<E> {
         content: Content<'_>,
         choices: &[(&str, &str)],
     ) -> Result<Self, CoreError> {
+        Self::load_with_firmware(content, choices, &[])
+    }
+
+    /// Supply startup overrides and borrowed `(filename, bytes)` pairs in any order.
+    /// Reject unknown, repeated, incorrectly sized or missing required files before
+    /// calling the emulator. Other load methods supply no firmware.
+    ///
+    /// ```
+    /// use retroflux_sdk::{Content, CoreError, Emulator, NativeSession};
+    ///
+    /// fn boot<E: Emulator>(game: &[u8], boot: &[u8]) -> Result<NativeSession<E>, CoreError> {
+    ///     NativeSession::load_with_firmware(Content::Bytes(game), &[], &[("boot.bin", boot)])
+    /// }
+    /// ```
+    pub fn load_with_firmware(
+        content: Content<'_>,
+        choices: &[(&str, &str)],
+        files: &[(&str, &[u8])],
+    ) -> Result<Self, CoreError> {
         if matches!(content, Content::None) && !E::INFO.supports_no_content {
             return Err(format!("{} requires content", E::INFO.name).into());
         }
         crate::options::validate_definitions::<E>()?;
         let options = crate::options::resolve::<E>(choices)?;
-        let emulator = E::load_configured(content, &options)?;
+        let firmware = Firmware::validate(E::FIRMWARE, files)?;
+        let emulator = E::load_with_firmware(content, &options, firmware)?;
         let mode = emulator.av_info();
         let save_ram_bytes = emulator.save_ram_bytes();
         let rtc_bytes = emulator.rtc_bytes();

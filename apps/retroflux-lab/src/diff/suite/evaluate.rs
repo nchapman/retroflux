@@ -13,6 +13,7 @@ use super::manifest::{Case, Pin};
 pub(crate) struct Core<'a> {
     pub path: &'a Path,
     pub options: &'a [String],
+    pub firmware: &'a crate::firmware::Firmware,
 }
 
 #[derive(Default, Serialize)]
@@ -146,6 +147,7 @@ pub(super) fn evaluate(
             content.as_ref(),
             &channels,
             true,
+            core.firmware,
         )
     };
     let mut observations = Observations::new(&channels, recording_checksum, frames);

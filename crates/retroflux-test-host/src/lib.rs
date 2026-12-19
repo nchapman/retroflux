@@ -49,8 +49,18 @@ impl<E: Emulator> TestHost<E> {
         content: Content<'_>,
         choices: &[(&str, &str)],
     ) -> Result<Self, CoreError> {
+        Self::load_with_firmware(content, choices, &[])
+    }
+
+    /// Record a machine with explicit startup choices and firmware. For custom
+    /// sinks, pass [`NativeSession::load_with_firmware`]'s result to [`Self::from_session`].
+    pub fn load_with_firmware(
+        content: Content<'_>,
+        choices: &[(&str, &str)],
+        files: &[(&str, &[u8])],
+    ) -> Result<Self, CoreError> {
         Ok(Self::from_session(
-            NativeSession::load_with_options(content, choices)?,
+            NativeSession::load_with_firmware(content, choices, files)?,
             FrameRecorder::default(),
             AudioRecorder::default(),
             AvHistory::with_rumble(),

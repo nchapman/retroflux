@@ -201,7 +201,12 @@ impl Replay<'_> {
             .unwrap()
             .subcommand_matches(action)
             .unwrap();
-        suite::batch(action, args, live.then_some(dir.as_path()))
+        suite::batch(
+            action,
+            args,
+            live.then_some(dir.as_path()),
+            Some(&self.project.paths.firmware),
+        )
     }
 }
 
@@ -240,6 +245,7 @@ pub fn run(project: &Project, action: &str, args: &ArgMatches) -> AppResult<u8> 
                 project.candidate()?,
                 &project.modes[&suite.mode].candidate_options,
             )),
+            Some(&project.paths.firmware),
         );
     }
     let replay = Replay {

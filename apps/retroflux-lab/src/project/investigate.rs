@@ -96,9 +96,16 @@ fn investigate(args: &ArgMatches, out: &mut Value) -> AppResult<u8> {
         "reference_blake3":replay["reference_blake3"], "candidate_blake3":replay["candidate_blake3"],
         "lock_checksum":replay["lock_checksum"],
     });
+    if let Some(pins) = replay.get("firmware") {
+        out["replay"]["firmware"] = pins.clone();
+    }
     if code != 1 {
         out["execution"] = json!({"status":"not_requested"});
         return Ok(code);
+    }
+    if replay.get("firmware").is_some() {
+        out["execution"] = json!({"status":"unavailable", "reason":"trace adapters cannot receive pinned firmware"});
+        return Ok(1);
     }
     let frame = row["frame"].as_u64().ok_or("missing divergent frame")?;
     let paths = &project.paths;

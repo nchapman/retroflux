@@ -1,6 +1,7 @@
 //! Safe Rust authoring API for native Retroflux emulators.
 //! Implement [`Emulator`] and use [`NativeSession`] to run on any Retroflux host.
 
+mod firmware;
 mod frame;
 #[cfg(feature = "inspection")]
 pub mod inspection;
@@ -8,6 +9,7 @@ mod memory;
 mod options;
 mod session;
 
+pub use firmware::{Firmware, FirmwareRequirement, MAX_FIRMWARE_BYTES, valid_firmware_name};
 pub use frame::{FrameContext, Pixels};
 pub use memory::{BankWindow, InspectMemory, LogicalAddress, MemoryRegion};
 pub use options::{CoreOption, InputDescriptor, OptionCategory, OptionMetadata};
@@ -62,6 +64,9 @@ pub trait Emulator: Sized {
     const RTC_BYTES: usize = 0;
     /// Machine snapshot size, excluding battery RAM and RTC. Zero disables snapshots.
     const STATE_BYTES: usize = 0;
+    /// Named files for [`Self::load_with_firmware`]. Names must be unique even
+    /// ignoring ASCII case. Hosts supply bytes explicitly; there is no SDK search path.
+    const FIRMWARE: &'static [FirmwareRequirement] = &[];
     /// Startup choices for [`Self::load_configured`]. Unspecified choices use their defaults.
     const OPTIONS: &'static [CoreOption] = &[];
 
@@ -75,6 +80,23 @@ pub trait Emulator: Sized {
     const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &[];
 
     fn load(content: Content<'_>) -> Result<Self, CoreError>;
+
+    /// Configured construction with all required firmware present and all supplied
+    /// lengths checked. Options are resolved as for [`Self::load_configured`].
+    /// Override to consume [`Firmware::get`] or reject an unrecognized revision.
+    /// Cores declaring firmware must override this method; the default refuses
+    /// to silently ignore a declaration. Firmware-free cores continue through
+    /// their existing configured load hook.
+    fn load_with_firmware(
+        content: Content<'_>,
+        options: &[(&str, &str)],
+        _firmware: Firmware<'_>,
+    ) -> Result<Self, CoreError> {
+        if !Self::FIRMWARE.is_empty() {
+            return Err("core declares firmware but does not implement load_with_firmware".into());
+        }
+        Self::load_configured(content, options)
+    }
 
     /// Construct the machine before the session samples AV and storage sizes.
     /// `options` contains one validated choice per declaration, in declaration order.

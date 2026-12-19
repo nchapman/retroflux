@@ -99,8 +99,13 @@ fn silent_worker_cannot_stall_the_batch() {
     ));
 }
 
-pub(super) fn measure(request: &Request, wait: bool, verbose: bool) -> AppResult<Measurement> {
-    let directory = tempfile::tempdir()?;
+pub(super) fn measure(
+    request: &Request,
+    wait: bool,
+    verbose: bool,
+    firmware: &crate::firmware::Firmware,
+) -> AppResult<Measurement> {
+    let directory = firmware.worker_dir()?;
     // Unlike diff, the worker is silent for the entire replay. Allow five
     // minutes plus one second per ten steps, including untimed pre-roll.
     let timeout = Duration::from_secs(300 + (request.from_frame - 1 + request.frames) / 10);

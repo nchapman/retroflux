@@ -18,6 +18,7 @@ use super::{
     capture::{Capture, Snapshot},
     recording,
 };
+use crate::firmware::Firmware;
 
 const STEP: u8 = 1;
 const INSPECT: u8 = 2;
@@ -64,7 +65,7 @@ pub(super) struct Summary {
 }
 
 impl Peer {
-    pub fn spawn(args: &ArgMatches, side: &'static str) -> AppResult<Self> {
+    pub fn spawn(args: &ArgMatches, side: &'static str, firmware: &Firmware) -> AppResult<Self> {
         Self::launch(
             side,
             args.get_one::<PathBuf>(side).unwrap(),
@@ -74,10 +75,11 @@ impl Peer {
             args.get_one::<PathBuf>("content"),
             args.get_one::<Vec<Channel>>("compare").unwrap(),
             args.contains_id("replay-input"),
+            firmware,
         )
     }
 
-    pub fn oracle(args: &ArgMatches, label: &'static str) -> AppResult<Self> {
+    pub fn oracle(args: &ArgMatches, label: &'static str, firmware: &Firmware) -> AppResult<Self> {
         // Video first: playtest uses observation 0 for novelty.
         Self::launch(
             label,
@@ -86,6 +88,7 @@ impl Peer {
             args.get_one::<PathBuf>("content"),
             &[Channel::Video, Channel::Audio, Channel::Av],
             true,
+            firmware,
         )
     }
 
@@ -96,11 +99,12 @@ impl Peer {
         content: Option<&PathBuf>,
         channels: &[Channel],
         recording: bool,
+        firmware: &Firmware,
     ) -> AppResult<Self> {
         let (socket, remote) = UnixStream::pair()?;
         socket.set_read_timeout(Some(TIMEOUT))?;
         socket.set_write_timeout(Some(TIMEOUT))?;
-        let directory = tempfile::tempdir()?;
+        let directory = firmware.worker_dir()?;
         let mut command = Command::new(std::env::current_exe()?);
         command
             .arg("diff-worker")

@@ -142,6 +142,9 @@ An invalid reply or request failure aborts the run; there's no fallback move.
   both), 1–128 decisions and 1–60 steps per hold (default 3). The core can
   stop early. Pass content as a positional path and repeat
   `--set-option KEY=VALUE` as needed. Keep core, options and content fixed for replay.
+- Repeat `--firmware NAME=FILE` to supply trusted firmware to every worker,
+  including previews and the final verifier. Keep these files fixed separately
+  or [pin them in a suite](suites.md#pin-firmware).
 - The live core pauses during scoring. By default (`--preview auto`), a
   separate worker checkpoints the core and visible screen once per decision,
   tries each hold and restores after each one. It then follows the selected

@@ -151,6 +151,7 @@ struct Bench<'a> {
     wait: bool,
     raw: bool,
     verbose: bool,
+    firmware: &'a crate::firmware::Firmware,
 }
 
 impl Bench<'_> {
@@ -189,7 +190,7 @@ impl Bench<'_> {
                     from_frame: row.from_frame,
                     frames: row.frames,
                 };
-                let measurement = worker::measure(&request, self.wait, self.verbose)
+                let measurement = worker::measure(&request, self.wait, self.verbose, self.firmware)
                     .map_err(|e| format!("{side} trial {trial}: {e}"))?;
                 row.record(trial, side, &measurement, self.raw)
                     .map_err(|e| format!("{side} trial {trial}: {e}"))?;
@@ -230,6 +231,8 @@ struct Report<'a> {
     timing_unit: &'static str,
     profiler_wait: bool,
     core_log_level: &'static str,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    firmware: &'a crate::firmware::Pins,
     lock_checksum: &'a str,
     core_blake3: BTreeMap<Side, String>,
     trials_per_core: u32,
@@ -316,12 +319,17 @@ impl Report<'_> {
     }
 }
 
-pub(crate) fn run(args: &ArgMatches, project: Option<(&Path, &Path, &[String])>) -> AppResult<u8> {
+pub(crate) fn run(
+    args: &ArgMatches,
+    project: Option<(&Path, &Path, &[String])>,
+    local: Option<&crate::firmware::Sources>,
+) -> AppResult<u8> {
     let path = match project {
         Some((lock, _, _)) => lock,
         None => args.get_one::<PathBuf>("manifest").unwrap(),
     };
     let frozen = Frozen::load(path)?;
+    let firmware = crate::firmware::Firmware::suite(args, local, &frozen.plan.firmware)?;
     let candidate_options = match project {
         Some((_, _, options)) => options.to_vec(),
         None => args
@@ -364,6 +372,7 @@ pub(crate) fn run(args: &ArgMatches, project: Option<(&Path, &Path, &[String])>)
         return Err("--wait-for-profiler requires one core and one trial".into());
     }
     let bench = Bench {
+        firmware: &firmware,
         root: parent(path),
         cores,
         trials,
@@ -415,6 +424,7 @@ pub(crate) fn run(args: &ArgMatches, project: Option<(&Path, &Path, &[String])>)
     let report = Report {
         version: 1,
         action: "bench",
+        firmware: &firmware.pins,
         correctness_checked: false,
         timing_unit: "ns",
         profiler_wait: wait,
@@ -430,6 +440,7 @@ pub(crate) fn run(args: &ArgMatches, project: Option<(&Path, &Path, &[String])>)
         serde_json::to_writer(std::io::stdout().lock(), &report)?;
         println!();
     } else {
+        crate::firmware::print(&firmware.pins);
         report.print();
     }
     Ok(exit_code)

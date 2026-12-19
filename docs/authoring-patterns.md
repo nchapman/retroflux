@@ -37,6 +37,26 @@ require the SDK. Normal playback never requests a diagnostic capture. Use
 [native comparison](native-comparison.md) for two implementations, not a
 conformance check. None of these replaces a frozen compatibility run.
 
+## Load firmware separately from game content
+
+Declare `Emulator::FIRMWARE` as a slice of `FirmwareRequirement` values
+with an exact filename, byte `size` and `required` flag. The combined size
+of required and optional declarations cannot exceed 64 MiB. Implement
+`load_with_firmware(content, options, firmware)` to use the resolved startup
+options and borrow bytes with `firmware.get("boot.bin")`. Copy any bytes
+needed after load. Optional absence returns `None`; missing required files
+and wrong lengths fail before construction. Check accepted revisions in the
+core if size alone is insufficient. Firmware-free cores need no changes.
+
+Native callers use `NativeSession::<MyCore>::load_with_firmware(content,
+&choices, &[("boot.bin", bytes)])`, or the same constructor on `TestHost`.
+The [test host example](../crates/retroflux-test-host/tests/firmware.rs)
+shows startup choices and per-machine isolation. The libretro export asks
+the frontend for its [system directory](../crates/retroflux-libretro-sys/libretro.h#L866)
+on each load. Provide a stable absolute UTF-8 path with regular files
+under their exact declared names, not links. No working-directory fallback
+is used. [Lab suites](suites.md#pin-firmware) verify and stage those files.
+
 ## Discover and inspect a loaded machine
 
 Enable `features = ["inspection"]` on `retroflux-sdk` in the native

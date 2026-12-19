@@ -22,6 +22,7 @@ macro_rules! trace {
 }
 
 mod callbacks;
+mod firmware;
 mod metadata;
 use callbacks::Callbacks;
 
@@ -95,7 +96,7 @@ impl<E: Emulator> Machine<E> {
                 Ok(())
             })
             .ok()?;
-        let session = NativeSession::<E>::load_with_options(content, &choices).ok()?;
+        let session = callbacks.load_session::<E>(content, &choices)?;
         let av = session.av_info();
         if !av.is_valid() {
             return None;

@@ -80,7 +80,19 @@ supply paths only, not options, checksums, endpoints or coverage overrides.
 reference = "/trusted/cores/upstream.so"
 candidate = "target/release/libmy_port_libretro.so"
 content = "/private/collections" # optional, used when preparing plans
+
+[paths.firmware] # optional; quote filenames containing dots
+"gba_bios.bin" = "/private/firmware/boot.bin"
 ```
+
+Only files named in the [plan's firmware pins](suites.md#pin-firmware) are
+read and staged, even if the local catalog lists other systems. No mapping
+is inferred from a core option. Full `doctor` verifies the selected files;
+`doctor --public` checks the plan without reading private firmware.
+Project trials, `verify`, replay, lifecycle probes, minimization and bench
+use the same selection. Native workload v1 and execution trace adapters
+cannot convey firmware: Lab blocks those exports rather than silently
+replaying a different boot.
 
 `doctor` checks paths, reference digest, pins and presence of inputs without
 loading a library. `suite list` also works before private inputs are installed;

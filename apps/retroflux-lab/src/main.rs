@@ -2,6 +2,8 @@
 mod coverage;
 #[cfg(unix)]
 mod diff;
+#[cfg(unix)]
+mod firmware;
 mod inspection;
 #[cfg(unix)]
 mod project;
@@ -28,6 +30,7 @@ fn cli() -> Command {
         .about("Compare, benchmark and inspect emulator behavior");
     #[cfg(unix)]
     let cli = project::commands(diff::commands(cli))
+        .subcommand(firmware::command())
         .subcommand(scaffold::command())
         .subcommand(project::minimize::command());
     recording::commands(trace::commands(cli))
@@ -63,6 +66,8 @@ fn main() -> ExitCode {
         "doctor" | "verify" => project::exit(project::run(command, args)),
         #[cfg(unix)]
         "suite" => diff::suite::run(args),
+        #[cfg(unix)]
+        "firmware" => project::exit(firmware::describe(args)),
         #[cfg(unix)]
         "diff" => diff::run(args),
         #[cfg(unix)]

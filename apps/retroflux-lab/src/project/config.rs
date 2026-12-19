@@ -116,6 +116,8 @@ pub struct Paths {
     pub reference_adapter: Option<PathBuf>,
     pub candidate_adapter: Option<PathBuf>,
     pub content: Option<PathBuf>,
+    #[serde(default)]
+    pub firmware: crate::firmware::Sources,
 }
 
 pub fn valid_name(name: &str) -> bool {
@@ -192,6 +194,13 @@ impl Project {
             {
                 if path.as_os_str().is_empty() {
                     return Err(format!("{}: empty local path", local.display()).into());
+                }
+                *path = project.root.join(&*path);
+            }
+            crate::firmware::validate_names(paths.firmware.keys())?;
+            for path in paths.firmware.values_mut() {
+                if path.as_os_str().is_empty() {
+                    return Err("empty local firmware path".into());
                 }
                 *path = project.root.join(&*path);
             }

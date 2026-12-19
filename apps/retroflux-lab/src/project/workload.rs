@@ -108,6 +108,9 @@ pub(super) fn run(project: &Project, args: &ArgMatches) -> AppResult<u8> {
             .verified_suite(suite)
             .map_err(|e| format!("{name}: {e}"))?;
         let lock = lock.ok_or("missing frozen suite")?;
+        if !lock.plan.firmware.is_empty() {
+            return Err("native workload v1 cannot represent pinned firmware".into());
+        }
         let start = cases.len();
         for case in &lock.plan.cases {
             if (fast && !case.fast) || single.is_some_and(|id| id != &case.id) {

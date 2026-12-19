@@ -36,6 +36,7 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
         Command::new(name)
             .about(about)
             .arg(crate::project::suite_arg())
+            .arg(crate::firmware::argument().requires("manifest"))
             .arg(
                 manifest
                     .help(if matches!(name, "run" | "transitions" | "bench") {
@@ -228,9 +229,9 @@ pub(crate) fn run(args: &ArgMatches) -> ExitCode {
         return crate::project::exit(crate::project::run(action, args));
     }
     if action == "bench" {
-        return crate::project::exit(bench::run(args, None));
+        return crate::project::exit(bench::run(args, None, None));
     }
-    crate::project::exit(batch(action, args, None).map(|(code, report)| {
+    crate::project::exit(batch(action, args, None, None).map(|(code, report)| {
         if let Some(report) = report {
             println!("{report}");
         }
@@ -319,7 +320,7 @@ fn generate(
         .unwrap()
         .clone()
         .try_get_matches_from(argv)?;
-    playtest::run(&matches)
+    playtest::run_with_firmware(&matches, core.firmware)
 }
 
 #[derive(Serialize)]
@@ -467,16 +468,17 @@ impl Batch<'_> {
                     .reviewed
                     .get(&case.id)
                     .ok_or("case not in successful inspections")?;
-                if *approved != outcome.pin.review_id(case)? {
+                if *approved != outcome.pin.review_id(case, &self.reference.firmware.pins)? {
                     return Err(
                         "recording, settings or observations changed since inspection".into(),
                     );
                 }
                 results.pins.insert(case.id.clone(), outcome.pin);
             } else if self.action == "inspect" {
-                results
-                    .reviewed
-                    .insert(case.id.clone(), outcome.pin.review_id(case)?);
+                results.reviewed.insert(
+                    case.id.clone(),
+                    outcome.pin.review_id(case, &self.reference.firmware.pins)?,
+                );
             }
             checksum
         };
@@ -494,6 +496,7 @@ pub(crate) fn batch(
     action: &str,
     args: &ArgMatches,
     live_root: Option<&Path>,
+    local: Option<&crate::firmware::Sources>,
 ) -> AppResult<(u8, Option<serde_json::Value>)> {
     let path = args.get_one::<PathBuf>("manifest").unwrap();
     let root = live_root.unwrap_or_else(|| parent(path));
@@ -509,6 +512,7 @@ pub(crate) fn batch(
     } else {
         (Plan::load(path)?, BTreeMap::new(), None)
     };
+    let firmware = crate::firmware::Firmware::suite(args, local, &plan.firmware)?;
     let output = (action == "freeze").then(|| args.get_one::<PathBuf>("output").unwrap());
     if let Some(output) = output
         && (parent(output).canonicalize()? != root.canonicalize()? || output.try_exists()?)
@@ -531,6 +535,7 @@ pub(crate) fn batch(
         vec![]
     };
     let candidate = replay.then(|| Core {
+        firmware: &firmware,
         path: args.get_one::<PathBuf>("candidate").unwrap(),
         options: &options,
     });
@@ -549,6 +554,7 @@ pub(crate) fn batch(
         args,
         root,
         reference: Core {
+            firmware: &firmware,
             path: reference,
             options: &plan.reference_options,
         },
@@ -635,6 +641,9 @@ pub(crate) fn batch(
             "covered_tags": results.covered, "missing_tags": missing,
             "exit_code": code,
         });
+        if !plan.firmware.is_empty() {
+            report["firmware"] = json!(plan.firmware);
+        }
         if let Some(summary) = coverage {
             report["transition_coverage"] = serde_json::to_value(summary)?;
             report["replay_memory"] = json!(
@@ -647,6 +656,7 @@ pub(crate) fn batch(
         }
         return Ok((code, Some(report)));
     } else {
+        crate::firmware::print(&plan.firmware);
         let verbose = coverage.is_some() && args.get_flag("verbose");
         let compact = coverage.is_some() && !verbose;
         if compact {

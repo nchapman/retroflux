@@ -15,6 +15,8 @@ pub(crate) struct Plan {
     version: u32,
     #[serde(default)]
     pub reference_options: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub firmware: crate::firmware::Pins,
     #[serde(default)]
     pub required_tags: BTreeSet<String>,
     pub cases: Vec<Case>,
@@ -90,6 +92,7 @@ impl Plan {
         if self.version != 1 || self.cases.is_empty() {
             return Err("expected suite version 1 with at least one case".into());
         }
+        crate::firmware::validate(&self.firmware)?;
         let mut ids = BTreeSet::new();
         for case in &self.cases {
             let id = &case.id;
@@ -208,9 +211,14 @@ impl Pin {
         }
     }
 
-    pub fn review_id(&self, case: &Case) -> AppResult<String> {
+    pub fn review_id(&self, case: &Case, firmware: &crate::firmware::Pins) -> AppResult<String> {
         // Keep inspection evidence valid across the field rename.
-        let bytes = serde_json::to_vec(&(&case.id, &case.compare, self.legacy()))?;
+        let evidence = (&case.id, &case.compare, self.legacy());
+        let bytes = if firmware.is_empty() {
+            serde_json::to_vec(&evidence)?
+        } else {
+            serde_json::to_vec(&(evidence, firmware))?
+        };
         Ok(blake3::hash(&bytes).to_string())
     }
 }
@@ -224,6 +232,13 @@ impl Frozen {
     }
 
     fn legacy(&self) -> AppResult<LegacyFrozen<'_>> {
+        // Legacy encoding has no firmware field. Never let it validate or
+        // publish a lock whose checksum would silently omit the pins.
+        if !self.plan.firmware.is_empty() {
+            return Err(
+                "cannot encode firmware pins in a legacy lock; check the lock checksum".into(),
+            );
+        }
         let plan = LegacyPlan {
             version: self.plan.version,
             reference_options: &self.plan.reference_options,
@@ -360,6 +375,11 @@ mod tests {
         );
         std::fs::write(file.path(), canonical.to_string()).unwrap();
         Frozen::load(file.path()).unwrap();
+        let mut injected = canonical.clone();
+        injected["plan"]["firmware"] =
+            serde_json::json!({"boot.bin": {"size": 1, "blake3": blake3::hash(&[1]).to_string()}});
+        std::fs::write(file.path(), injected.to_string()).unwrap();
+        assert!(Frozen::load(file.path()).is_err());
         canonical["expected"]["recording"]["recording_checksum"] = "xyz".into();
         std::fs::write(file.path(), canonical.to_string()).unwrap();
         assert!(Frozen::load(file.path()).is_err());

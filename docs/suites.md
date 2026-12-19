@@ -139,8 +139,8 @@ For example, after reviewing a recording you already have:
   a no-game core. Relative asset paths resolve beside the plan and lock.
 - `reference_options` is a list of `KEY=VALUE` overrides, applied to every
   reference session. The candidate uses **its own defaults** unless given
-  repeated `--candidate-option KEY=VALUE` arguments. Workers use fresh, empty
-  system and save directories; this workflow doesn't supply external firmware.
+  repeated `--candidate-option KEY=VALUE` arguments. Workers get fresh save
+  and system directories. Both start empty unless you pin firmware below.
 - `compare` defaults to `video,audio,av`. Use the same exact channels and
   semantics as [diff](diff.md). Include `system`, `vram`, `save` or `rtc`
   only when available and deterministic. These comparisons don't inform the
@@ -148,6 +148,39 @@ For example, after reviewing a recording you already have:
 - `fast` defaults to false. `tags` describe observed coverage. List the tags
   you require across the whole suite in `required_tags`. These are **reviewer
   labels**, not measurements of branches, hardware features or player success.
+
+### Pin firmware
+
+For a firmware-enabled suite, choose the exact filenames the cores request.
+Generate a JSON fragment **locally**; this reads files without running a core:
+
+```sh
+retroflux-lab firmware --firmware "gba_bios.bin=$BIOS"
+```
+
+Merge the resulting top-level `firmware` object into the plan, beside
+`reference_options`. Each filename maps to its byte `size` and lowercase
+`blake3` digest. Use simple ASCII filenames, not paths (64 MiB total).
+The private path is **not** part of the plan. Repeat the same mapping on
+each explicit `suite generate`, `inspect`, `freeze`, `run`, `transitions`
+and `bench` command, or use [project mappings](projects.md#two-files-two-responsibilities).
+
+```sh
+retroflux-lab suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" \
+  --firmware "gba_bios.bin=$BIOS" --json
+```
+
+Lab checks all pins before launching workers. Missing, changed or extra
+explicit mappings block the run. Each worker gets its own copy of just the
+selected files, including during preview, verification and timed trials.
+Inspection evidence, the lock checksum and reports bind the same identities.
+Only trusted cores should run: a private system directory is not a sandbox.
+
+Provisioning proves which bytes were available, **not** that a third-party
+core used them. Check the observed boot behavior separately. Use distinct
+plans and locks for full boot, skipping an intro via options, and the original
+no-firmware baseline. Omit `firmware` for the baseline; old locks need no
+changes. A recording alone does not pin firmware.
 
 ### Use existing recordings
 
@@ -205,8 +238,9 @@ review hints, not automatic reasons to accept or discard a case.
 Save the inspection with `--json` as above. To watch each recording, build
 the frontend separately and use the same reference core. This example uses
 **default core options**. For each entry in `reference_options`, add a matching
-`--set-option KEY=VALUE`. The empty system directory keeps optional firmware
-in your normal directory from changing the boot:
+`--set-option KEY=VALUE`. For a firmware-enabled plan, populate a separate
+system directory with only the verified files and pass it to `--system-dir`.
+For the no-firmware baseline, keep the directory empty:
 
 ```sh
 mise exec -- cargo build --locked -p retroflux
@@ -311,7 +345,7 @@ Supply either core or both. `--reference` always checks the pinned build and
 uses the lock's reference options. `--candidate` uses the candidate defaults
 plus any `--candidate-option KEY=VALUE` overrides. Each trial checks the
 recording and loaded content against the lock, starts from power-on in a new
-process with empty directories, and uses the original inputs. Cores never
+process with isolated directories and any pinned firmware, and uses the original inputs. Cores never
 run concurrently. Each case starts reference first, then alternates order
 on successive paired trials. The default is five trials per core per case.
 

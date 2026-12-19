@@ -117,6 +117,7 @@ pub(super) fn commands(cli: Command) -> Command {
     .subcommand(
         Command::new("diff")
             .about("Compare two trusted software cores headlessly until their first difference")
+            .arg(crate::firmware::argument())
             .arg(library("reference"))
             .arg(library("candidate"))
             .arg(option("reference-option"))
@@ -281,6 +282,8 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
     if presses.iter().any(|p| p.last > limit) {
         return Err("--press extends beyond --frames".into());
     }
+    let firmware = crate::firmware::Firmware::standalone(args)?;
+    crate::firmware::print(&firmware.pins);
     let first_per_channel = args.get_flag("first-per-channel");
     let Comparison {
         frame,
@@ -290,8 +293,8 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
         differences,
     } = compare_frames(
         (
-            Peer::spawn(args, "reference")?,
-            Peer::spawn(args, "candidate")?,
+            Peer::spawn(args, "reference", &firmware)?,
+            Peer::spawn(args, "candidate", &firmware)?,
         ),
         channels,
         limit,

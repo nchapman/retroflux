@@ -199,6 +199,11 @@ fn inventory(project: &Project, scope: Inventory, args: &ArgMatches) -> AppResul
             if let Some(error) = &issue {
                 problems.push(format!("{name}: {error}"));
             } else if !public {
+                if let Err(error) =
+                    crate::firmware::Firmware::verified(&project.paths.firmware, &plan.firmware)
+                {
+                    problems.push(format!("{name}: {error}"));
+                }
                 let root = project.workspace(suite);
                 for case in &plan.cases {
                     for path in case.content.iter().chain([&case.recording]) {

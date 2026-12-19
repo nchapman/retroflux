@@ -116,11 +116,10 @@ fn preset(source: &Path, selected: Option<&str>) -> AppResult<Vec<u8>> {
 
 fn prepare_assets(
     dir: &Path,
-    data: &[u8],
+    assets: Plan,
     collection: Option<&Path>,
     generate: bool,
 ) -> AppResult<()> {
-    let assets: Plan = serde_json::from_slice(data)?;
     for case in &assets.cases {
         relative(&case.recording)?;
         if ["plan.json", "review.json", "lock.json"]
@@ -262,6 +261,18 @@ pub fn run(project: &Project, action: &str, args: &ArgMatches) -> AppResult<u8> 
     } else {
         fs::read(&plan).map_err(|e| format!("{}: {e}", plan.display()))?
     };
+    let selection: Plan = serde_json::from_slice(&data)?;
+    crate::firmware::validate(&selection.firmware)?;
+    for name in selection.firmware.keys() {
+        let path = project
+            .paths
+            .firmware
+            .get(name)
+            .ok_or_else(|| format!("missing firmware mapping for {name}"))?;
+        let mut mapping = std::ffi::OsString::from(format!("{name}="));
+        mapping.push(path);
+        command.arg("--firmware").arg(mapping);
+    }
     fs::create_dir_all(&dir)?;
     let collection =
         project
@@ -272,7 +283,7 @@ pub fn run(project: &Project, action: &str, args: &ArgMatches) -> AppResult<u8> 
                 Some(path) => root.join(path),
                 None => root.clone(),
             });
-    prepare_assets(&dir, &data, collection.as_deref(), generate)?;
+    prepare_assets(&dir, selection, collection.as_deref(), generate)?;
     if generate || !plan.try_exists()? {
         publish(&plan, &data)?;
     }
@@ -350,7 +361,7 @@ mod tests {
         let assets: Plan = serde_json::from_slice(&data).unwrap();
         assert_eq!(assets.cases.len(), 1);
         assert_eq!(assets.required_tags, ["a".to_owned()].into());
-        prepare_assets(dir.path(), &data, None, true).unwrap();
+        prepare_assets(dir.path(), assets, None, true).unwrap();
         assert!(dir.path().join("a/b").is_dir());
         assert!(preset(&path, Some("absent")).is_err());
         assert_eq!(fs::read(path).unwrap(), original);
@@ -363,8 +374,9 @@ mod tests {
         fs::write(games.path().join("game.zip"), b"game").unwrap();
         symlink(games.path(), dir.path().join("other")).unwrap();
         let data = br#"{"version":1,"cases":[{"id":"a","goal":"a","recording":"a.rfr","content":"roms/game.zip"},{"id":"b","goal":"b","recording":"b.rfr","content":"other/game.zip"}]}"#;
-        prepare_assets(dir.path(), data, Some(games.path()), true).unwrap();
-        prepare_assets(dir.path(), data, None, false).unwrap();
+        let assets: Plan = serde_json::from_slice(data).unwrap();
+        prepare_assets(dir.path(), assets.clone(), Some(games.path()), true).unwrap();
+        prepare_assets(dir.path(), assets, None, false).unwrap();
         for path in [
             "/absolute",
             "../escape",
@@ -376,7 +388,10 @@ mod tests {
             let plan =
                 serde_json::json!({"version":1,"cases":[{"id":"a","goal":"a","recording": path}]})
                     .to_string();
-            assert!(prepare_assets(dir.path(), plan.as_bytes(), None, true).is_err());
+            assert!(
+                prepare_assets(dir.path(), serde_json::from_str(&plan).unwrap(), None, true)
+                    .is_err()
+            );
         }
         assert!(!games.path().join("new").exists());
     }

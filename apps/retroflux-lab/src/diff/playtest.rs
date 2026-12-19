@@ -12,6 +12,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 
 use super::peer::{Peer, Summary};
 use super::{AppResult, Frame, Replay, recording::Recording};
+use crate::firmware::Firmware;
 use player::{Choice, Decision, Filmstrip, Player, Screen};
 
 pub(super) fn endpoint_args() -> [Arg; 2] {
@@ -33,6 +34,7 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
     Command::new("playtest")
         .about("Prototype: choose among simulated inputs and verify a new recording from power-on")
         .arg(core)
+        .arg(crate::firmware::argument())
         .arg(content)
         .arg(
             Arg::new("record-input")
@@ -135,13 +137,14 @@ fn actions(args: &ArgMatches) -> AppResult<Vec<(&str, Frame)>> {
     Ok(actions)
 }
 
-struct Route {
+struct Route<'a> {
+    firmware: &'a Firmware,
     start: Summary,
     steps: Vec<(Frame, Summary)>,
     deadline: Instant,
 }
 
-impl Route {
+impl Route<'_> {
     fn advance(&self, core: &mut Peer, frame: usize, input: Frame) -> AppResult<Summary> {
         if Instant::now() >= self.deadline {
             return Err("playtest exceeded ten minutes".into());
@@ -184,7 +187,7 @@ impl Route {
         } else {
             "preview"
         };
-        let mut core = Peer::oracle(args, label)?;
+        let mut core = Peer::oracle(args, label, self.firmware)?;
         check(label, 0, &self.start, &core.receive(0)?)?;
         for (i, &(input, ref expected)) in self.steps.iter().enumerate() {
             if let Some(file) = &mut recording
@@ -303,14 +306,21 @@ impl Checkpoints {
 }
 
 pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
+    let firmware = Firmware::standalone(args)?;
+    crate::firmware::print(&firmware.pins);
+    run_with_firmware(args, &firmware)
+}
+
+pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppResult<()> {
     let actions = actions(args)?;
     let path = args.get_one::<PathBuf>("record-input").unwrap();
     let hold = *args.get_one::<u32>("hold").unwrap();
     let decisions = *args.get_one::<u32>("decisions").unwrap();
     let player = Player::new(args)?;
     let started = Instant::now();
-    let mut live = Peer::oracle(args, "live")?;
+    let mut live = Peer::oracle(args, "live", firmware)?;
     let mut route = Route {
+        firmware,
         start: live.receive(0)?,
         steps: Vec::new(),
         deadline: started + Duration::from_secs(600),

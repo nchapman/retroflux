@@ -173,6 +173,9 @@ fn minimize(args: &ArgMatches, out: &mut Value) -> Result<(), &'static str> {
         "channels":row["compare"], "differences":row["differences"],
         "lock_checksum":report["lock_checksum"], "reference_blake3":report["reference_blake3"],
         "candidate_blake3":report["candidate_blake3"]});
+    if let Some(pins) = report.get("firmware") {
+        out["original"]["firmware"] = pins.clone();
+    }
     if code == 0 {
         return Err("original case passed");
     }
@@ -211,11 +214,16 @@ fn minimize(args: &ArgMatches, out: &mut Value) -> Result<(), &'static str> {
         .map(|_| source.read_frame().map(Frame))
         .collect::<io::Result<Vec<_>>>()
         .map_err(|_| blocked)?;
+    let firmware =
+        crate::firmware::Firmware::verified(&project.paths.firmware, &lock.plan.firmware)
+            .map_err(|_| blocked)?;
     let reference = Core {
+        firmware: &firmware,
         path: project.reference().map_err(|_| blocked)?,
         options: &lock.plan.reference_options,
     };
     let candidate = Core {
+        firmware: &firmware,
         path: project.candidate().map_err(|_| blocked)?,
         options: &project.modes[&suite.mode].candidate_options,
     };
