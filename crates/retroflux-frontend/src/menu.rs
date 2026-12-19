@@ -86,7 +86,7 @@ pub struct Menu {
 impl Menu {
     pub fn new(library: Option<Library>, play: bool) -> Self {
         match library {
-            Some(library) => Self::with_storage(library, ".".into(), play),
+            Some(library) => Self::with_storage(library, ".".into(), play, EXTENSIONS),
             None => Self {
                 play,
                 ..Self::default()
@@ -96,12 +96,17 @@ impl Menu {
 
     /// Store history, favorites and UI size in `storage/.retroflux`.
     /// Pass an existing directory outside the ROM library.
-    pub fn with_storage(library: Library, storage: PathBuf, play: bool) -> Self {
+    pub fn with_storage(
+        library: Library,
+        storage: PathBuf,
+        play: bool,
+        extensions: &[&str],
+    ) -> Self {
         Self {
             browser: Some(Browser::new(
                 library.root,
                 storage,
-                EXTENSIONS,
+                extensions,
                 library.options,
             )),
             play,

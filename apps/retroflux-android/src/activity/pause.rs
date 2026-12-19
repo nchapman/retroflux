@@ -38,12 +38,19 @@ impl Pause {
         }
     }
 
-    pub fn draw(&mut self, surface: &mut Surface, size: (u32, u32), ui: &mut Ui) -> Result<bool> {
+    pub fn draw(
+        &mut self,
+        surface: &mut Surface,
+        size: (u32, u32),
+        ui: &mut Ui,
+        title: &str,
+        core: &str,
+    ) -> Result<bool> {
         let Some(viewport) = Viewport::new(size.0, size.1, 480.0, 1.0) else {
             return Ok(false);
         };
         let view = column([
-            ui::title("Pulse"),
+            ui::title(title),
             ui::menu_list(&mut self.list, 2, 48.0, |index, selected| {
                 let (label, action) = if index == 0 {
                     ("Resume", Action::Resume)
@@ -53,7 +60,11 @@ impl Pause {
                 ui::item(label, selected, "").on_click(action)
             }),
             text(
-                "Hold B to reverse the bar. Tap the screen or press Back to pause.",
+                if core == "Pulse" {
+                    "Hold B to reverse the bar. Tap the screen or press Back to pause."
+                } else {
+                    "Retroflux GB · D-pad, A, B, Start, Select. Press both sticks to pause."
+                },
                 16.0,
             )
             .color(ui::MUTED),

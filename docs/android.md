@@ -1,10 +1,16 @@
 # Retroflux on Android
 
-The ARM64 app runs the SDK's [Pulse](../cores/pulse/src/lib.rs) diagnostic
-machine in the same library UI as desktop Retroflux. It installs its own
-one-byte cartridge in app-private storage. No storage permission, network,
-external cores or ROMs are needed. This version does not import games or
-load Libretro libraries. The app is separate from the [core packages](releases.md).
+The ARM64 app runs Game Boy and Game Boy Color cartridges with the native
+[Retroflux GB v0.1.0](https://github.com/nchapman/retroflux-gb/releases/tag/v0.1.0)
+core. It also includes the SDK's [Pulse](../cores/pulse/src/lib.rs) diagnostic
+machine. Both use the desktop library UI and player. The app needs no boot
+ROM, network access or shared storage permissions. It does not load native
+code from the library or use the separate [Libretro packages](releases.md).
+
+These instructions are for local builds. The APK links the pinned
+[GPL-2.0-only core](https://github.com/nchapman/retroflux-gb/blob/22183bd6cbc928ba6d6f135fee3adbd8fea24615/LICENSE)
+against this checkout's SDK. Do not distribute the combined APK as MIT-only;
+review licensing, notices and corresponding source requirements first.
 
 ## Build and install
 
@@ -30,11 +36,32 @@ Enable USB debugging and authorize this computer on **one** USB device.
 `mise run android:run` builds, installs with `adb -d install -r` and launches
 `org.retroflux.handheld`. You can also open **Retroflux** from the app drawer.
 
+## Add a game
+
+Launch the app once to create its library. Quit any running game before
+restarting. With `adb` on your path, copy a cartridge you have permission to
+use, such as Tangram Games' [Tobu Tobu Girl](https://tangramgames.itch.io/tobutobugirl):
+
+```sh
+adb -d push "Tobu Tobu Girl.gb" /sdcard/Android/data/org.retroflux.handheld/files/Library/
+adb -d shell am start -S -W -n org.retroflux.handheld/android.app.NativeActivity
+```
+
+If the external directory is unavailable, the app opens its internal Pulse
+library instead. Restore external storage and restart to see your games.
+
+Use uncompressed `.gb` or `.gbc` files up to 8 MiB. No Game Boy game is
+included in the APK. The app saves battery RAM and cartridge clocks in
+internal storage on pause and clean exit, keyed by cartridge contents.
+These are in-game saves, not snapshots. Uninstalling deletes the app's
+library and saves; keep your originals elsewhere.
+
 ## Try it
 
-- Use the D-pad and A to open Pulse, or tap its row. Y toggles a favorite;
+- Use the D-pad and A to open a game, or tap its row. Y toggles a favorite;
   Start opens the UI size selector. B goes back in the library.
-- During playback, hold B to reverse the moving bar. Tap the screen, press
+- Use the D-pad, A, B, Start and Select in Game Boy games. In Pulse, hold B
+  to reverse the moving bar. To pause, tap the screen, press
   Android Back or click both sticks together to pause. Choose **Resume** or
   **Quit Game**. Touch controls are for menus, not a virtual gamepad.
 - Press Home and reopen the app. The player pauses on focus loss, closes
@@ -44,16 +71,17 @@ Enable USB debugging and authorize this computer on **one** USB device.
 
 ## Check performance
 
-Run Pulse for at least 30 seconds, then pause. With `adb` on your path:
+Run a game for at least 30 seconds, then pause. With `adb` on your path:
 
 ```sh
 adb -d logcat -d --pid="$(adb -d shell pidof org.retroflux.handheld)" -s RustStdoutStderr
 adb -d shell dumpsys meminfo org.retroflux.handheld
 ```
 
-Compare the logged core rate with Pulse's 60 Hz target and check stalls and
+Compare the logged rate with the core's target (59.728 Hz for Game Boy,
+60 Hz for Pulse). Check stalls and
 48 kHz audio underruns. Core steps are not display presents. To check actual
 presentation timing, use `dumpsys SurfaceFlinger --list` on the device and
 `dumpsys SurfaceFlinger --latency` with the current activity layer name while
-Pulse is running. Compare total PSS and Graphics during playback and after
-Home. These numbers characterize the frontend with Pulse, not heavier cores.
+the game is running. Compare total PSS and Graphics during playback and after
+Home.

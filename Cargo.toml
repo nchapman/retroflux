@@ -63,6 +63,11 @@ retroflux-browser = { path = "crates/retroflux-browser" }
 retroflux-ui = { path = "crates/retroflux-ui" }
 retroflux-window = { path = "crates/retroflux-window" }
 
+# The pinned GB core must use the same SDK types as the local player.
+[patch."https://github.com/nchapman/retroflux.git"]
+retroflux-sdk = { path = "crates/retroflux-sdk" }
+retroflux-state = { path = "crates/retroflux-state" }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

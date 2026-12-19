@@ -2153,9 +2153,11 @@ dependencies = [
  "retroflux-audio",
  "retroflux-core",
  "retroflux-frontend",
+ "retroflux-gb",
  "retroflux-input",
  "retroflux-player",
  "retroflux-pulse",
+ "retroflux-runtime",
  "retroflux-sdk",
  "retroflux-ui",
  "retroflux-video",
@@ -2215,6 +2217,16 @@ dependencies = [
  "retroflux-video",
  "tempfile",
  "wgpu",
+]
+
+[[package]]
+name = "retroflux-gb"
+version = "0.1.0"
+source = "git+https://github.com/nchapman/retroflux-gb.git?rev=22183bd6cbc928ba6d6f135fee3adbd8fea24615#22183bd6cbc928ba6d6f135fee3adbd8fea24615"
+dependencies = [
+ "blake3",
+ "retroflux-sdk",
+ "retroflux-state",
 ]
 
 [[package]]

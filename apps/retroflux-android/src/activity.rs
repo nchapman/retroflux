@@ -12,7 +12,7 @@ use retroflux_ui::{Frame, Press, Ui, Viewport};
 use retroflux_video::{FrameReceiver, Presenter, Scale};
 
 use crate::controls::Controls;
-use crate::playback::{Command, Playback};
+use crate::playback::{Cartridge, Command, Playback};
 use pause::Pause;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -43,6 +43,8 @@ struct Surface {
 }
 
 struct Game {
+    title: String,
+    core: &'static str,
     player: Playback,
     frames: FrameReceiver,
     presented: u64,
@@ -53,6 +55,7 @@ struct Game {
 
 struct Host {
     menu: Menu,
+    saves: PathBuf,
     ui: Ui,
     frame: Option<Frame<Message>>,
     press: Option<Press<Message>>,
@@ -65,21 +68,17 @@ struct Host {
 }
 
 impl Host {
-    fn new(storage: PathBuf) -> Result<Self> {
-        // Keep the demo separate from browser preferences. Never scan shared
-        // storage or load code from the selected game path.
-        let root = storage.join("Library");
-        std::fs::create_dir_all(&root)?;
-        let pulse = root.join("Pulse.pulse");
-        if !pulse.exists() {
-            std::fs::write(pulse, [0])?;
-        }
+    fn new(storage: PathBuf, external: Option<PathBuf>) -> Result<Self> {
+        // Only cartridges live in the app-specific USB-accessible directory.
+        // History, preferences and saves remain in private internal storage.
+        let root = crate::library_root(&storage, external.as_deref())?;
         let library = Library {
             root,
             options: Default::default(),
         };
         Ok(Self {
-            menu: Menu::with_storage(library, storage, true),
+            saves: storage.join("Saves"),
+            menu: Menu::with_storage(library, storage, true, &["gb", "gbc", "pulse"]),
             ui: ui::new(),
             frame: None,
             press: None,
@@ -101,21 +100,19 @@ impl Host {
         }
         self.dirty = true;
         if let Some(game) = self.menu.apply(action) {
-            if game
-                .path
-                .file_name()
-                .is_none_or(|name| name != "Pulse.pulse")
-            {
-                self.menu
-                    .failed("Only the bundled Pulse demo is available".into());
-                return;
-            }
+            let cartridge = match Cartridge::new(game.path, &self.saves) {
+                Ok(cartridge) => cartridge,
+                Err(error) => return self.menu.failed(error),
+            };
+            let core = cartridge.name();
             let waker = app.create_waker();
-            match Playback::start(game.path, move || waker.wake()) {
+            match Playback::start(cartridge, move || waker.wake()) {
                 Ok((player, frames)) => {
                     self.frame = None;
                     self.press = None;
                     self.game = Some(Game {
+                        title: game.name,
+                        core,
                         player,
                         frames,
                         presented: 0,
@@ -192,14 +189,14 @@ impl Host {
         self.dirty = false;
         if let Some(game) = &mut self.game {
             if let Some(pause) = &mut game.pause {
-                self.dirty = pause.draw(surface, size, &mut self.ui)?;
+                self.dirty = pause.draw(surface, size, &mut self.ui, &game.title, game.core)?;
             } else if surface
                 .presenter
                 .draw_latest(size, &mut game.frames, || {})?
             {
                 if game.presented == 0 {
                     self.menu.played();
-                    eprintln!("Retroflux: Pulse first present");
+                    eprintln!("Retroflux: {} first present", game.core);
                 }
                 game.presented += 1;
             }
@@ -232,7 +229,10 @@ impl Host {
 }
 
 pub fn run(app: AndroidApp) -> Result<()> {
-    let mut host = Host::new(app.internal_data_path().ok_or("missing app storage")?)?;
+    let mut host = Host::new(
+        app.internal_data_path().ok_or("missing app storage")?,
+        app.external_data_path(),
+    )?;
     let mut visible = false;
     let mut destroyed = false;
     let mut retrying = false;

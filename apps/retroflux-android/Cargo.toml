@@ -11,7 +11,9 @@ crate-type = ["cdylib"]
 [dependencies]
 retroflux-audio = { workspace = true, features = ["device"] }
 retroflux-core.workspace = true
+retroflux-gb = { git = "https://github.com/nchapman/retroflux-gb.git", rev = "22183bd6cbc928ba6d6f135fee3adbd8fea24615" }
 retroflux-input.workspace = true
+retroflux-runtime.workspace = true
 retroflux-frontend = { path = "../../crates/retroflux-frontend" }
 retroflux-player.workspace = true
 retroflux-pulse = { path = "../../cores/pulse" }

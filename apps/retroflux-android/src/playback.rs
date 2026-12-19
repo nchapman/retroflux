@@ -1,14 +1,19 @@
-use std::path::PathBuf;
+mod cartridge;
+
+pub use cartridge::Cartridge;
+use cartridge::Saves;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use retroflux_audio::{Output, Sound};
 use retroflux_core::{AudioSink, AvInfo, Session, StereoSample};
+use retroflux_gb::GameBoy;
 use retroflux_input::{LiveInput, PLAYERS, Pad};
 use retroflux_player::{Command as Transport, Player, State, Stats};
 use retroflux_pulse::Pulse;
-use retroflux_sdk::{Content, NativeSession};
+use retroflux_runtime::AutosaveError;
+use retroflux_sdk::{Content, Emulator, NativeSession};
 use retroflux_video::FrameReceiver;
 
 pub enum Command {
@@ -27,14 +32,14 @@ impl Playback {
     /// Starts paused. Resume when the activity can present frames and has focus.
     /// `wake` runs on the worker after publication and once more on exit.
     pub fn start(
-        path: PathBuf,
+        cartridge: Cartridge,
         wake: impl Fn() + Send + 'static,
     ) -> std::io::Result<(Self, FrameReceiver)> {
-        Self::spawn(path, wake, open_sound)
+        Self::spawn(cartridge, wake, open_sound)
     }
 
     fn spawn(
-        path: PathBuf,
+        cartridge: Cartridge,
         wake: impl Fn() + Send + 'static,
         open: impl Fn(AvInfo) -> Option<Sound> + Send + 'static,
     ) -> std::io::Result<(Self, FrameReceiver)> {
@@ -42,9 +47,14 @@ impl Playback {
         let controls = Arc::new(Controls::default());
         let pending = Arc::clone(&controls);
         let worker = thread::Builder::new()
-            .name("retroflux-pulse".into())
+            .name("retroflux-play".into())
             .spawn(move || {
-                let result = play(path, player, &pending, open, &wake);
+                let result = match cartridge {
+                    Cartridge::Pulse(_) => play::<Pulse>(cartridge, player, &pending, open, &wake),
+                    Cartridge::GameBoy { .. } => {
+                        play::<GameBoy>(cartridge, player, &pending, open, &wake)
+                    }
+                };
                 // Publish completion before waking a sleeping event loop. The
                 // JoinHandle itself won't be finished until after the wake.
                 pending.state.lock().unwrap().finished = true;
@@ -93,7 +103,7 @@ impl Playback {
             .take()
             .unwrap()
             .join()
-            .map_err(|_| "Pulse playback worker panicked".to_owned())?
+            .map_err(|_| "Playback worker panicked".to_owned())?
     }
 }
 
@@ -158,7 +168,7 @@ fn open_sound(mode: AvInfo) -> Option<Sound> {
     match Output::open(None, mode.sample_rate_hz, 32, 10) {
         Ok(output) => Some(Sound::new(output, mode)),
         Err(error) => {
-            eprintln!("Pulse: audio unavailable, continuing muted: {error}");
+            eprintln!("Retroflux: audio unavailable, continuing muted: {error}");
             None
         }
     }
@@ -174,30 +184,39 @@ impl AudioSink for Discard {
     }
 }
 
-fn play(
-    path: PathBuf,
+fn play<E: Emulator>(
+    cartridge: Cartridge,
     mut player: Player,
     controls: &Controls,
     open: impl Fn(AvInfo) -> Option<Sound>,
     wake: impl Fn(),
 ) -> Result<(), String> {
-    // Pulse uses a one-byte cartridge. Reject bad files without allocating
-    // based on their size, and keep file I/O off the activity thread.
-    use std::io::Read;
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut bytes = [0; 1];
-    if file.metadata().map_err(|e| e.to_string())?.len() != 1 {
-        return Err("Expected a one-byte Pulse cartridge".into());
-    }
-    file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+    let bytes = cartridge.read().map_err(|e| e.to_string())?;
     let mut session =
-        NativeSession::<Pulse>::load(Content::Bytes(&bytes)).map_err(|e| e.to_string())?;
+        NativeSession::<E>::load(Content::Bytes(&bytes)).map_err(|e| e.to_string())?;
+    let name = E::INFO.name;
     let mode = session.av_info();
     if !player.configure(mode) {
-        return Err("invalid Pulse mode".into());
+        return Err(format!("Invalid {name} mode"));
     }
     player.command(Transport::Pause, Instant::now());
     let mut input = LiveInput::<()>::new(Default::default());
+    let mut saves = Saves::restore(
+        &cartridge,
+        &bytes,
+        &mut session,
+        &mut player.host(&mut Discard, &mut input),
+    )
+    .map_err(|e| format!("Opening saves: {e}"))?;
+    drop(bytes);
+    eprintln!(
+        "{name} {}: {}x{} at {:.3} Hz, {} Hz audio",
+        E::INFO.version,
+        mode.geometry.width,
+        mode.geometry.height,
+        mode.frames_per_second,
+        mode.sample_rate_hz
+    );
     let mut sound = None;
     let mut started = None;
     while player.state() != State::Finished {
@@ -206,9 +225,16 @@ fn play(
             Command::Pause => {
                 player.command(Transport::Pause, Instant::now());
                 if let Some((start, before)) = started.take() {
-                    report(start, before, player.stats(), sound.as_ref());
+                    report(name, start, before, player.stats(), sound.as_ref());
                 }
                 sound = None;
+                match saves.checkpoint(&mut session, &mut player.host(&mut Discard, &mut input)) {
+                    Ok(()) => (),
+                    Err(AutosaveError::Capture(e)) => return Err(format!("Reading save: {e}")),
+                    Err(AutosaveError::Publish(e)) => {
+                        eprintln!("{name}: save failed, will retry: {e}")
+                    }
+                }
             }
             Command::Resume => {
                 sound = open(mode);
@@ -232,7 +258,7 @@ fn play(
                         };
                         let (result, failure) = active.step(&mut session, host, mode, stalled);
                         if let Some(error) = failure {
-                            eprintln!("Pulse: audio failed, continuing muted: {error:?}");
+                            eprintln!("Retroflux: audio failed, continuing muted: {error:?}");
                             sound = None;
                         }
                         result
@@ -245,24 +271,26 @@ fn play(
         }
     }
     if let Some((start, before)) = started {
-        report(start, before, player.stats(), sound.as_ref());
+        report(name, start, before, player.stats(), sound.as_ref());
     }
-    Ok(())
+    saves
+        .checkpoint(&mut session, &mut player.host(&mut Discard, &mut input))
+        .map_err(|e| format!("Saving {name}: {e:?}"))
 }
 
-fn report(start: Instant, before: Stats, after: Stats, sound: Option<&Sound>) {
+fn report(name: &str, start: Instant, before: Stats, after: Stats, sound: Option<&Sound>) {
     let seconds = start.elapsed().as_secs_f64();
     let frames = after.steps - before.steps;
     let fps = frames as f64 / seconds.max(f64::EPSILON);
     eprintln!(
-        "Pulse: {frames} frames in {seconds:.2}s, {fps:.1} fps, {} stalls",
+        "{name}: {frames} frames in {seconds:.2}s, {fps:.1} fps, {} stalls",
         after.stalls - before.stalls
     );
     if let Some(sound) = sound {
         let stats = sound.stats();
         let output = stats.output;
         eprintln!(
-            "Pulse audio: {} Hz, {} played, {} underruns, {} dropped, {} xruns, {} waits, {} timeouts",
+            "{name} audio: {} Hz, {} played, {} underruns, {} dropped, {} xruns, {} waits, {} timeouts",
             output.rate,
             output.played,
             output.underruns,

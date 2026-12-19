@@ -59,7 +59,7 @@ The runtime can drive either session without knowing the adapter or devices.
   Native Pulse and the SDK are test
   dependencies, not built-in playback choices.
 - **`retroflux-android`** hosts the [Android app](android.md). NativeActivity
-  owns the window and event loop. A worker drives the bundled Pulse session,
+  owns the window and event loop. A worker drives the selected native SDK core (Pulse or Retroflux GB),
   samples the latest pad state and wakes the activity on frame publication.
 - **`retroflux-lab`** owns [diff](diff.md), [suite](suites.md),
   [playtest](playtest.md), `trace`, `diff-trace`, `inspect-trace`, `investigate`,

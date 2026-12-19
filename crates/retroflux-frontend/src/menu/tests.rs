@@ -22,6 +22,7 @@ fn library(base: &std::path::Path, play: bool) -> Menu {
             },
             base.to_owned(),
             play,
+            EXTENSIONS,
         )
     }
 }
@@ -45,7 +46,7 @@ fn ui_size_is_scoped_to_the_storage_directory_for_the_same_library() {
             root: roms.path().to_owned(),
             options: Default::default(),
         };
-        let mut menu = Menu::with_storage(library, storage.to_owned(), false);
+        let mut menu = Menu::with_storage(library, storage.to_owned(), false, EXTENSIONS);
         settle(&mut menu);
         menu
     };
