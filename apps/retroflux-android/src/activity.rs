@@ -1,19 +1,15 @@
 //! NativeActivity owns the looper. A window can disappear while the session lives on.
 mod input;
-mod pause;
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use android_activity::{AndroidApp, MainEvent, PollEvent, WindowManagerFlags};
-use retroflux_frontend::menu::{Menu, Message};
-use retroflux_frontend::{Library, ui};
-use retroflux_ui::{Frame, Press, Ui, Viewport};
-use retroflux_video::{FrameReceiver, Presenter, Scale};
+use retroflux_frontend::{Application, Event, Library, Platform, menu::Menu};
+use retroflux_native::{EXTENSIONS, Game};
+use retroflux_video::{Presenter, Scale};
 
 use crate::controls::Controls;
-use crate::playback::{Cartridge, Command, Playback};
-use pause::Pause;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -37,40 +33,19 @@ impl wgpu::rwh::HasDisplayHandle for Window {
     }
 }
 
-struct Surface {
-    presenter: Presenter,
-    graphics: ui::Graphics,
-}
-
-struct Game {
-    title: String,
-    core: &'static str,
-    player: Playback,
-    frames: FrameReceiver,
-    presented: u64,
-    pause: Option<Pause>,
-    stopping: bool,
-    running: bool,
-}
-
 struct Host {
-    menu: Menu,
+    frontend: Application<Game>,
     saves: PathBuf,
-    ui: Ui,
-    frame: Option<Frame<Message>>,
-    press: Option<Press<Message>>,
     controls: Controls,
-    game: Option<Game>,
-    surface: Option<Surface>,
+    surface: Option<Presenter>,
     resumed: bool,
     focused: bool,
     dirty: bool,
+    keep_awake: bool,
 }
 
 impl Host {
     fn new(storage: PathBuf, external: Option<PathBuf>) -> Result<Self> {
-        // Only cartridges live in the app-specific USB-accessible directory.
-        // History, preferences and saves remain in private internal storage.
         let root = crate::library_root(&storage, external.as_deref())?;
         let library = Library {
             root,
@@ -78,96 +53,67 @@ impl Host {
         };
         Ok(Self {
             saves: storage.join("Saves"),
-            menu: Menu::with_storage(library, storage, true, &["gb", "gbc", "pulse"]),
-            ui: ui::new(),
-            frame: None,
-            press: None,
+            frontend: Application::new(
+                Platform::Android,
+                Menu::with_storage(library, storage, true, EXTENSIONS),
+            ),
             controls: Controls::default(),
-            game: None,
             surface: None,
             resumed: false,
             focused: false,
             dirty: true,
+            keep_awake: false,
         })
     }
 
-    fn activate(&mut self, app: &AndroidApp, mut action: Message) {
-        if matches!(action, Message::Confirm | Message::Fresh) {
-            let Some(&selected) = self.frame.as_ref().and_then(Frame::confirm) else {
-                return;
-            };
-            action = selected;
-        }
-        self.dirty = true;
-        if let Some(game) = self.menu.apply(action) {
-            let cartridge = match Cartridge::new(game.path, &self.saves) {
-                Ok(cartridge) => cartridge,
-                Err(error) => return self.menu.failed(error),
-            };
-            let core = cartridge.name();
+    fn dispatch(&mut self, app: &AndroidApp, event: Event) {
+        if let Some(launch) = self.frontend.input(event) {
             let waker = app.create_waker();
-            match Playback::start(cartridge, move || waker.wake()) {
-                Ok((player, frames)) => {
-                    self.frame = None;
-                    self.press = None;
-                    self.game = Some(Game {
-                        title: game.name,
-                        core,
-                        player,
-                        frames,
-                        presented: 0,
-                        pause: None,
-                        stopping: false,
-                        running: false,
-                    });
-                }
-                Err(error) => self.menu.failed(error.to_string()),
+            self.frontend
+                .start(Game::start(launch, &self.saves, move || waker.wake()));
+            if let Some(game) = self.frontend.game() {
+                game.pad(self.controls.pad);
             }
         }
+        self.dirty = true;
     }
 
     fn sync_player(&mut self, app: &AndroidApp) {
-        let Some(game) = &mut self.game else { return };
-        let running = self.resumed
-            && self.focused
-            && self.surface.is_some()
-            && game.pause.is_none()
-            && !game.stopping;
-        if game.running != running {
-            game.running = running;
+        let Some(game) = self.frontend.game() else {
+            return;
+        };
+        game.set_active(self.resumed && self.focused && self.surface.is_some());
+        let finished = game.finished();
+        let running = !finished && game.running();
+        if self.keep_awake != running {
+            self.keep_awake = running;
             let keep = WindowManagerFlags::KEEP_SCREEN_ON;
             let none = WindowManagerFlags::empty();
             if running {
                 app.set_window_flags(keep, none);
-                game.player.send(Command::Resume);
             } else {
                 app.set_window_flags(none, keep);
-                game.player.send(Command::Pause);
             }
         }
-        if game.player.finished() {
-            let game = self.game.take().unwrap();
-            app.set_window_flags(
-                WindowManagerFlags::empty(),
-                WindowManagerFlags::KEEP_SCREEN_ON,
-            );
-            eprintln!("Retroflux: {} game presents", game.presented);
-            if let Err(error) = game.player.join() {
-                self.menu.failed(error);
-            }
+        if finished {
+            self.frontend.finished(self.surface.as_mut());
             self.dirty = true;
         }
     }
 
     fn reset_input(&mut self) {
         self.controls = Controls::default();
-        self.press = None;
-        if let Some(game) = &mut self.game {
-            game.player.send(Command::Pad(Default::default()));
-            if let Some(pause) = &mut game.pause {
-                pause.press = None;
-            }
+        self.frontend.reset_input();
+        if let Some(game) = self.frontend.game() {
+            game.pad(Default::default());
+        } else {
+            self.frontend.poll(Instant::now(), Default::default());
         }
+    }
+
+    fn release_surface(&mut self) {
+        self.frontend.reset_graphics();
+        self.surface = None;
     }
 
     fn draw(&mut self, app: &AndroidApp) -> Result<()> {
@@ -179,52 +125,33 @@ impl Host {
             return Ok(());
         }
         if self.surface.is_none() {
-            self.surface = Some(Surface {
-                presenter: Presenter::new(Window(window), Scale::Fit)?,
-                graphics: ui::Graphics::default(),
-            });
+            self.surface = Some(Presenter::new(Window(window), Scale::Fit)?);
             eprintln!("Retroflux: surface {}x{}", size.0, size.1);
         }
-        let surface = self.surface.as_mut().unwrap();
-        self.dirty = false;
-        if let Some(game) = &mut self.game {
-            if let Some(pause) = &mut game.pause {
-                self.dirty = pause.draw(surface, size, &mut self.ui, &game.title, game.core)?;
-            } else if surface
-                .presenter
-                .draw_latest(size, &mut game.frames, || {})?
-            {
-                if game.presented == 0 {
-                    self.menu.played();
-                    eprintln!("Retroflux: {} first present", game.core);
-                }
-                game.presented += 1;
-            }
-        } else {
-            let zoom = f32::from(self.menu.layout_percent()) / 100.0;
-            if let Some(viewport) = Viewport::new(size.0, size.1, 480.0, zoom) {
-                let frame = self
-                    .ui
-                    .layout(viewport, self.menu.view(viewport.logical_size().0));
-                self.dirty = surface.graphics.draw(
-                    &mut surface.presenter,
-                    size,
-                    &mut self.ui,
-                    &frame,
-                    None,
-                    || {},
-                )?;
-                self.frame = Some(frame);
-            }
-        }
+        self.dirty = self
+            .frontend
+            .draw(self.surface.as_mut().unwrap(), size, || {})?
+            .retry;
         Ok(())
     }
 
-    fn timeout(&self) -> Option<Duration> {
-        // Browser discovery and history writes are asynchronous. A static
-        // library, a paused game and a hidden activity need no periodic wake.
-        let pending = self.dirty || (self.game.is_none() && self.menu.loading());
-        (self.resumed && pending).then_some(Duration::from_millis(16))
+    fn timeout(&mut self) -> Option<Duration> {
+        // Wake only for loading, redraw, expiring notifications and held keys.
+        if !self.resumed {
+            return None;
+        }
+        if self.dirty {
+            return Some(Duration::from_millis(16));
+        }
+        self.surface.as_ref()?;
+        let now = Instant::now();
+        let repeat = self.frontend.game().and_then(|g| g.repeat_deadline());
+        self.frontend
+            .deadline()
+            .into_iter()
+            .chain(repeat)
+            .min()
+            .map(|due| due.saturating_duration_since(now))
     }
 }
 
@@ -243,7 +170,7 @@ pub fn run(app: AndroidApp) -> Result<()> {
             use MainEvent::*;
             match event {
                 PollEvent::Wake => {
-                    host.dirty |= host.game.is_some();
+                    host.dirty |= host.frontend.playing();
                     return;
                 }
                 PollEvent::Main(event) => match event {
@@ -253,7 +180,7 @@ pub fn run(app: AndroidApp) -> Result<()> {
                     }
                     TerminateWindow { .. } => {
                         // Android must not regain ownership until wgpu releases its window.
-                        host.surface = None;
+                        host.release_surface();
                         visible = false;
                     }
                     Resume { .. } => host.resumed = true,
@@ -288,15 +215,26 @@ pub fn run(app: AndroidApp) -> Result<()> {
             host.reset_input();
         }
         if host.resumed && visible {
-            if host.game.is_none() || host.menu.loading() {
-                host.dirty |= host.menu.update();
+            if host.focused
+                && host.surface.is_some()
+                && host.frontend.game().is_none_or(|game| {
+                    game.repeat_deadline()
+                        .is_some_and(|due| due <= Instant::now())
+                })
+            {
+                host.pad(&app);
             }
+            host.dirty |= host.frontend.update();
+            host.dirty |= host
+                .frontend
+                .deadline()
+                .is_some_and(|due| due <= Instant::now());
             if host.dirty {
                 if let Err(error) = host.draw(&app) {
                     // Pause via sync_player, then try a fresh device and window
                     // once. If that fails, wait for a lifecycle event, not a spin.
                     eprintln!("Retroflux: display unavailable: {error}");
-                    host.surface = None;
+                    host.release_surface();
                     host.reset_input();
                     host.dirty = !retrying;
                     retrying = true;

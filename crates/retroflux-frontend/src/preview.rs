@@ -4,18 +4,18 @@ use std::sync::Arc;
 use retroflux_runtime::StateSlots;
 use retroflux_video::{FramePublisher, Scale, Viewport};
 
-pub(super) const SLOT_COUNT: u8 = 10;
+pub const SLOT_COUNT: u8 = 10;
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 224;
 
 #[derive(Clone, Default)]
-pub(super) struct Slot {
+pub struct Slot {
     pub number: u8,
     pub preview: Preview,
 }
 
 #[derive(Clone, Default)]
-pub(super) enum Preview {
+pub enum Preview {
     #[default]
     Pending,
     Empty,
@@ -48,7 +48,7 @@ impl Preview {
     }
 }
 
-pub(super) fn capture(video: &FramePublisher) -> Option<Vec<u8>> {
+pub fn capture(video: &FramePublisher) -> Option<Vec<u8>> {
     let ((width, height, rgba), geometry) = video.snapshot()?;
     let rect = Viewport::fit(
         (WIDTH.min(width), HEIGHT.min(height)),

@@ -4,8 +4,6 @@
 mod activity;
 #[cfg(any(target_os = "android", test))]
 mod controls;
-#[cfg(any(target_os = "android", test))]
-mod playback;
 
 #[cfg(any(target_os = "android", test))]
 fn library_root(

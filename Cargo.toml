@@ -61,6 +61,8 @@ retroflux-input = { path = "crates/retroflux-input", default-features = false }
 retroflux-library = { path = "crates/retroflux-library" }
 retroflux-browser = { path = "crates/retroflux-browser" }
 retroflux-ui = { path = "crates/retroflux-ui" }
+retroflux-frontend = { path = "crates/retroflux-frontend" }
+retroflux-native = { path = "crates/retroflux-native" }
 retroflux-window = { path = "crates/retroflux-window" }
 
 # The pinned GB core must use the same SDK types as the local player.

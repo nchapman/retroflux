@@ -2134,7 +2134,6 @@ dependencies = [
  "retroflux-recording",
  "retroflux-runtime",
  "retroflux-sdk",
- "retroflux-ui",
  "retroflux-video",
  "retroflux-window",
  "tempfile",
@@ -2150,16 +2149,9 @@ version = "0.1.0"
 dependencies = [
  "android-activity",
  "ndk",
- "retroflux-audio",
- "retroflux-core",
  "retroflux-frontend",
- "retroflux-gb",
  "retroflux-input",
- "retroflux-player",
- "retroflux-pulse",
- "retroflux-runtime",
- "retroflux-sdk",
- "retroflux-ui",
+ "retroflux-native",
  "retroflux-video",
  "tempfile",
  "wgpu",
@@ -2210,9 +2202,12 @@ dependencies = [
 name = "retroflux-frontend"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "retroflux-browser",
  "retroflux-core",
+ "retroflux-input",
  "retroflux-library",
+ "retroflux-runtime",
  "retroflux-ui",
  "retroflux-video",
  "tempfile",
@@ -2307,6 +2302,23 @@ dependencies = [
 [[package]]
 name = "retroflux-libretro-sys"
 version = "0.1.0"
+
+[[package]]
+name = "retroflux-native"
+version = "0.1.0"
+dependencies = [
+ "retroflux-audio",
+ "retroflux-core",
+ "retroflux-frontend",
+ "retroflux-gb",
+ "retroflux-input",
+ "retroflux-player",
+ "retroflux-pulse",
+ "retroflux-runtime",
+ "retroflux-sdk",
+ "retroflux-video",
+ "tempfile",
+]
 
 [[package]]
 name = "retroflux-oracle"

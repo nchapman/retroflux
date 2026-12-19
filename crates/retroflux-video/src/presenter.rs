@@ -328,7 +328,7 @@ impl Renderer {
     }
 
     fn update(&mut self, video: &mut SoftwareVideo) -> Result<()> {
-        if let Some(upload) = video.take_upload()? {
+        if let Some(upload) = video.take_upload_if_needed(self.frame.is_none())? {
             self.upload(upload)?;
         } else if let Some(texture) = video.take_texture() {
             self.set_texture(texture)?;

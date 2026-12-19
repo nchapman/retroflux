@@ -5,7 +5,7 @@ use std::path::Path;
 
 use retroflux_runtime::OptionFile;
 
-use super::Choices;
+type Choices = std::collections::BTreeMap<String, String>;
 
 const SYSTEM: &str = "system.";
 
@@ -19,11 +19,7 @@ pub struct MenuPreferences {
 }
 
 impl MenuPreferences {
-    pub(super) fn open(
-        file: OptionFile,
-        content: Option<&Path>,
-        defaults: Choices,
-    ) -> io::Result<Self> {
+    pub fn open(file: OptionFile, content: Option<&Path>, defaults: Choices) -> io::Result<Self> {
         let game = content.map(std::path::absolute).transpose()?.map(|path| {
             let key = blake3::hash(path.as_os_str().as_encoded_bytes());
             format!("game.{key}.")
@@ -126,7 +122,6 @@ fn fields(values: &Choices, scope: &str, namespace: &str) -> Choices {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::options::Preferences;
 
     fn choice(value: &str) -> Choices {
         Choices::from([("mode.音".into(), value.into())])
@@ -192,42 +187,5 @@ mod tests {
         prefs.save(false, &Choices::new(), &defaults).unwrap();
         assert!(open(None).core.is_empty());
         assert!(prefs.file.values().is_empty());
-    }
-
-    #[test]
-    fn startup_keeps_cli_choices_separate_even_after_the_window_takes_the_menu() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = || OptionFile::open(dir.path(), dir.path()).unwrap();
-        file().commit(&choice("base")).unwrap();
-        let load = |flags: &[&str], requested: Choices| {
-            let mut args = crate::config::test_config(flags);
-            args.options = requested;
-            args.content = Some("game".into());
-            Preferences::load(file(), &args).unwrap()
-        };
-        let flags = &["--game-menu"];
-        let (mut prefs, _) = load(flags, Choices::new());
-        let mut menu = prefs.menu.take().unwrap();
-        menu.save(true, &choice("fit"), &choice("game")).unwrap();
-        assert_eq!(prefs.cli.unwrap(), choice("base"));
-        assert_eq!(load(flags, Choices::new()).1, choice("game"));
-        let (mut prefs, effective) = load(flags, choice("requested"));
-        assert_eq!(effective, choice("requested"));
-        assert_eq!(prefs.menu.take().unwrap().defaults(), effective);
-        assert_eq!(prefs.cli.unwrap(), effective);
-        assert!(
-            load(&["--game-menu", "--reset-options"], Choices::new())
-                .1
-                .is_empty()
-        );
-        for flags in [
-            &[][..],
-            &["--game-menu", "--record-input", "x"],
-            &["--game-menu", "--replay-input", "x"],
-        ] {
-            let (prefs, effective) = load(flags, Choices::new());
-            assert!(prefs.menu.is_none() && prefs.cli.is_none());
-            assert_eq!(effective, choice("base"));
-        }
     }
 }

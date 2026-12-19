@@ -677,29 +677,6 @@ fn hold_release_preserves_toggle_and_pause_defers_speed() {
 }
 
 #[test]
-fn reset_confirmation_prompt_survives_worker_notices_until_expiry() {
-    let start = std::time::Instant::now();
-    let mut overlay = Overlay::default();
-    assert!(!overlay.press_reset(start));
-    assert_eq!(overlay.label(start), Some("Press H again to reset"));
-    overlay.apply_status(
-        Status {
-            indicator: Some("Muted"),
-            message: "Autosaved".into(),
-            ..Status::default()
-        },
-        start + Duration::from_secs(1),
-    );
-    assert_eq!(
-        overlay.label(start + Duration::from_secs(1)),
-        Some("Press H again to reset")
-    );
-    assert_eq!(overlay.deadline(), Some(start + Duration::from_secs(3)));
-    // Once the 3s reset window expires, the underlying indicator returns.
-    assert_eq!(overlay.label(start + Duration::from_secs(3)), Some("Muted"));
-}
-
-#[test]
 fn disc_status_shutdown_allows_exit_capture_but_callback_failure_skips_it() {
     use retroflux_libretro::CoreError;
 
@@ -826,6 +803,36 @@ fn checkpoint_conflict_stops_play_but_preserves_independent_exit_state() {
     assert!(err.to_string().contains("autosaving RAM"));
     assert_eq!(std::fs::read(path).unwrap(), [99]);
     assert_eq!(slots(dir.path()).load(3).unwrap(), [8]);
+}
+
+#[test]
+fn an_autosave_notice_preserves_the_selected_manual_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = &crate::config::test_config(&["--mute", "--no-gamepads"]);
+    let (mut playback, _, _) = Playback::new(args);
+    let mut core = NativeSession::<Pulse>::load(Content::Bytes(&[7])).unwrap();
+    assert!(playback.player.configure(core.av_info()));
+    playback.saves = Some(Persistence {
+        directory: dir.path().to_owned(),
+        autosave_interval: Some(Duration::ZERO),
+        ram: Some(
+            SaveFile::open(dir.path(), "Pulse", &[7][..], 1)
+                .unwrap()
+                .into(),
+        ),
+        rtc: None,
+        target: None,
+    });
+    let (messages, mut status) = TripleBuffer::default().split();
+    playback.status = Some(messages);
+    let (control, pacing) = command_loop();
+    control.command(Command::Slot(true));
+    playback
+        .play(&mut core, args, Some(2), pacing, || {})
+        .unwrap();
+    let notice = status.read();
+    assert_eq!(notice.message, "Autosaved");
+    assert_eq!(notice.slot.number, 1);
 }
 
 #[test]

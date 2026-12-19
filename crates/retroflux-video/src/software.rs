@@ -15,7 +15,8 @@ pub struct SoftwareVideo {
     #[cfg(feature = "gpu")]
     texture: Option<retroflux_gpu::Frame>,
     rgba: Arc<Vec<u8>>,
-    pending: Option<(u32, u32)>,
+    dimensions: Option<(u32, u32)>,
+    pending: bool,
     presentations: usize,
     error: Option<&'static str>,
 }
@@ -28,11 +29,21 @@ impl SoftwareVideo {
 
     /// Returns fresh pixels once, in tightly packed RGBA8 order. Conversion errors persist.
     pub fn take_upload(&mut self) -> Result<Option<Upload<'_>>, &'static str> {
+        self.take_upload_if_needed(false)
+    }
+
+    // A new or cleared renderer has no cached image, even if a previous
+    // renderer consumed the upload. Borrow the same pixels without copying.
+    pub(crate) fn take_upload_if_needed(
+        &mut self,
+        renderer_empty: bool,
+    ) -> Result<Option<Upload<'_>>, &'static str> {
         self.check()?;
-        Ok(self
-            .pending
-            .take()
-            .map(|(w, h)| (w, h, self.rgba.as_slice())))
+        if !self.pending && !renderer_empty {
+            return Ok(None);
+        }
+        self.pending = false;
+        Ok(self.dimensions.map(|(w, h)| (w, h, self.rgba.as_slice())))
     }
 
     /// Consume a newly published GPU image without scheduling a readback.
@@ -109,7 +120,8 @@ impl SoftwareVideo {
                 }
             }
         }
-        self.pending = Some((frame.width, frame.height));
+        self.dimensions = Some((frame.width, frame.height));
+        self.pending = true;
         Ok(())
     }
 }
@@ -136,7 +148,7 @@ impl VideoSink for SoftwareVideo {
     }
 
     fn repeat_frame(&mut self) -> bool {
-        if self.rgba.is_empty() || self.error.is_some() {
+        if self.dimensions.is_none() || self.error.is_some() {
             return false;
         }
         self.presentations += 1;

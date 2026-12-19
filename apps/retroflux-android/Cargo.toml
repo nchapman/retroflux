@@ -9,17 +9,10 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-retroflux-audio = { workspace = true, features = ["device"] }
-retroflux-core.workspace = true
-retroflux-gb = { git = "https://github.com/nchapman/retroflux-gb.git", rev = "22183bd6cbc928ba6d6f135fee3adbd8fea24615" }
+retroflux-frontend.workspace = true
 retroflux-input.workspace = true
-retroflux-runtime.workspace = true
-retroflux-frontend = { path = "../../crates/retroflux-frontend" }
-retroflux-player.workspace = true
-retroflux-pulse = { path = "../../cores/pulse" }
-retroflux-sdk.workspace = true
+retroflux-native.workspace = true
 retroflux-video = { workspace = true, features = ["gpu"] }
-retroflux-ui.workspace = true
 wgpu.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]

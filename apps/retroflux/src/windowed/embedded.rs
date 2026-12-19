@@ -4,12 +4,13 @@
 use std::sync::mpsc::Receiver;
 use std::thread::JoinHandle;
 
+use retroflux_frontend::{Backend, GameScreen, Platform};
 use retroflux_window::{KeyAction, PendingFrame};
 use winit::event_loop::EventLoopProxy;
 
 use super::{
-    AppResult, Arc, Command, Connection, Display, DisplayPort, Playback, Presenter, SharedPads,
-    StopPlayback, Window, command_loop, describe, mpsc, thread,
+    AppResult, Arc, Command, Connection, Display, DisplayPort, Playback, SharedPads, StopPlayback,
+    Window, command_loop, describe, mpsc, thread,
 };
 
 pub(crate) enum Notice {
@@ -28,6 +29,7 @@ impl Drop for OnExit {
 }
 
 pub(crate) struct Game {
+    platform: Platform,
     pending: Arc<PendingFrame>,
     startup: Option<(Receiver<DisplayPort>, StopPlayback<Command>)>,
     display: Option<Display>,
@@ -39,6 +41,7 @@ impl Game {
     pub fn start(
         args: crate::config::LaunchConfig,
         title: String,
+        platform: Platform,
         proxy: EventLoopProxy<Notice>,
     ) -> AppResult<Self> {
         let (ready, startup) = mpsc::channel();
@@ -56,6 +59,7 @@ impl Game {
                 .map_err(|error| describe(error.as_ref()))
             })?;
         Ok(Self {
+            platform,
             pending: Arc::default(),
             startup: Some((startup, stop)),
             display: None,
@@ -79,6 +83,7 @@ impl Game {
         let port = startup.try_recv()?;
         let pending = self.pending.clone();
         self.display = Some(port.connect(
+            self.platform,
             window,
             stop,
             Connection {
@@ -95,18 +100,10 @@ impl Game {
         Ok(())
     }
 
-    // Notifications also carry menu input and status. Only a consumed
-    // video publication proves the core actually reached playback.
-    pub fn has_frame(&self) -> bool {
-        self.display
-            .as_ref()
-            .is_some_and(|d| d.frames.timing().is_some())
-    }
-
     pub fn frame_ready(&self) {
         self.pending.notice_received();
         if let Some(display) = &self.display {
-            display.window.request_redraw();
+            display.screen.control.window.request_redraw();
         }
     }
 
@@ -128,15 +125,8 @@ impl Game {
         }
     }
 
-    pub fn deadline(&self) -> Option<std::time::Instant> {
-        self.display.as_ref()?.overlay.deadline()
-    }
-
-    pub fn draw(&mut self, window: &Window, presenter: &mut Presenter) -> AppResult<()> {
-        if let Some(display) = &mut self.display {
-            display.draw(window, presenter, &mut self.presentation)?;
-        }
-        Ok(())
+    pub fn presented(&mut self, frame: retroflux_video::FrameTiming, call: std::time::Instant) {
+        self.presentation.record(frame, call);
     }
 
     fn stop(&mut self) {
@@ -146,7 +136,7 @@ impl Game {
         self.display = None;
     }
 
-    pub fn finish(&mut self) -> Result<(), String> {
+    fn join(&mut self) -> Result<(), String> {
         self.stop();
         if let Some(worker) = self.worker.take() {
             let result = worker.join();
@@ -157,9 +147,21 @@ impl Game {
     }
 }
 
+impl Backend for Game {
+    type Control = super::Desktop;
+
+    fn screen(&mut self) -> Option<&mut GameScreen<Self::Control>> {
+        Some(&mut self.display.as_mut()?.screen)
+    }
+
+    fn finish(mut self) -> Result<(), String> {
+        self.join()
+    }
+}
+
 impl Drop for Game {
     fn drop(&mut self) {
-        if let Err(error) = self.finish() {
+        if let Err(error) = self.join() {
             eprintln!("Stopping game: {error}");
         }
     }

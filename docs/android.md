@@ -3,7 +3,7 @@
 The ARM64 app runs Game Boy and Game Boy Color cartridges with the native
 [Retroflux GB v0.1.0](https://github.com/nchapman/retroflux-gb/releases/tag/v0.1.0)
 core. It also includes the SDK's [Pulse](../cores/pulse/src/lib.rs) diagnostic
-machine. Both use the desktop library UI and player. The app needs no boot
+machine. Both use the same [Rust application and menus](architecture.md#graphical-application) as desktop. The app needs no boot
 ROM, network access or shared storage permissions. It does not load native
 code from the library or use the separate [Libretro packages](releases.md).
 
@@ -53,8 +53,9 @@ library instead. Restore external storage and restart to see your games.
 Use uncompressed `.gb` or `.gbc` files up to 8 MiB. No Game Boy game is
 included in the APK. The app saves battery RAM and cartridge clocks in
 internal storage on pause and clean exit, keyed by cartridge contents.
-These are in-game saves, not snapshots. Uninstalling deletes the app's
-library and saves; keep your originals elsewhere.
+These in-game saves are separate from the ten manual save-state slots.
+Uninstalling deletes the app's library, saves and settings; keep your
+originals elsewhere.
 
 ## Try it
 
@@ -62,12 +63,15 @@ library and saves; keep your originals elsewhere.
   Start opens the UI size selector. B goes back in the library.
 - Use the D-pad, A, B, Start and Select in Game Boy games. In Pulse, hold B
   to reverse the moving bar. To pause, tap the screen, press
-  Android Back or click both sticks together to pause. Choose **Resume** or
-  **Quit Game**. Touch controls are for menus, not a virtual gamepad.
+  Android Back or click both sticks together. The [game menu](ui.md#in-game-options)
+  overlays the frozen frame. Use **Save State**, **Load State**, **Options**,
+  **Reset**, **Resume** or **Quit Game**. Android Back goes up one level.
+  Touch controls are for menus, not a virtual gamepad.
 - Press Home and reopen the app. The player pauses on focus loss, closes
   audio and releases the GPU surface when Android removes the window. It
   resumes the same session if the activity survived. Process death starts a
-  fresh session; history, favorites and UI size persist.
+  fresh session; history, favorites, UI size, explicitly saved settings and
+  manual states persist. Use **Load State** to resume a manual snapshot.
 
 ## Check performance
 

@@ -1,10 +1,9 @@
+use super::Host;
 use android_activity::input::{Axis, InputEvent, KeyAction, Keycode, MotionAction, Source};
 use android_activity::{AndroidApp, InputStatus};
-use retroflux_frontend::menu::{Message, Movement};
+use retroflux_frontend::Event;
 use retroflux_input::Button;
-use retroflux_ui::Navigation;
-
-use super::{Command, Host, pause::Action};
+use std::time::Instant;
 
 fn button(key: Keycode) -> Option<Button> {
     use Keycode::*;
@@ -35,17 +34,15 @@ impl Host {
         if !self.focused || !self.resumed || self.surface.is_none() {
             return Unhandled;
         }
-        let previous = self.controls.pad;
-        let chord = self.controls.menu_chord();
         match event {
             InputEvent::KeyEvent(key) => {
                 let code = key.key_code();
                 if matches!(code, Keycode::Back | Keycode::ButtonMode | Keycode::F10) {
-                    if self.game.is_none() && !self.menu.can_go_back() {
+                    if !self.frontend.can_go_back() {
                         return Unhandled;
                     }
                     if key.action() == KeyAction::Up {
-                        self.back(app);
+                        self.dispatch(app, Event::Back);
                     }
                     return Handled;
                 }
@@ -83,94 +80,31 @@ impl Host {
             }
             _ => return Unhandled,
         }
-        if let Some(game) = &self.game {
-            if !chord && self.controls.menu_chord() {
-                self.back(app);
-                return Handled;
-            }
-            if game.pause.is_none() {
-                game.player.send(Command::Pad(self.controls.pad));
-                return Handled;
-            }
-        }
-        if let Some(b) = self.controls.pressed(previous) {
-            self.menu_button(app, b);
-        }
+        self.pad(app);
         Handled
     }
 
-    fn back(&mut self, app: &AndroidApp) {
-        if let Some(game) = &mut self.game {
-            if game.pause.take().is_none() {
-                game.pause = Some(Default::default());
-            }
-            self.dirty = true;
-        } else {
-            self.activate(app, Message::Back);
+    pub(super) fn pad(&mut self, app: &AndroidApp) {
+        let pad = self.controls.pad;
+        if let Some(game) = self.frontend.game() {
+            self.dirty |= game.pad(pad);
+        } else if let Some(event) = self.frontend.poll(Instant::now(), pad) {
+            self.dispatch(app, event);
         }
-    }
-
-    fn menu_button(&mut self, app: &AndroidApp, button: Button) {
-        use Button::*;
-        if let Some(game) = &mut self.game {
-            let Some(pause) = &mut game.pause else { return };
-            match button {
-                Up => pause.navigate(Navigation::Up),
-                Down => pause.navigate(Navigation::Down),
-                A => {
-                    if let Some(action) = pause.confirm() {
-                        game.action(action)
-                    }
-                }
-                B => game.action(Action::Resume),
-                _ => return,
-            }
-            self.dirty = true;
-            return;
-        }
-        let movement = match button {
-            Up => Movement::List(Navigation::Up),
-            Down => Movement::List(Navigation::Down),
-            Left | L2 => Movement::List(Navigation::PageUp),
-            Right | R2 => Movement::List(Navigation::PageDown),
-            L => Movement::PreviousGroup,
-            R => Movement::NextGroup,
-            A | X => return self.activate(app, Message::Confirm),
-            B => return self.activate(app, Message::Back),
-            Y => return self.activate(app, Message::ToggleFavorite),
-            Start => return self.activate(app, Message::Sizes),
-            _ => return,
-        };
-        self.dirty |= self.menu.navigate(movement, false);
     }
 
     fn touch(&mut self, app: &AndroidApp, action: MotionAction, x: f32, y: f32) {
-        let down = action == MotionAction::Down;
-        if action == MotionAction::Cancel || action == MotionAction::PointerDown {
-            self.press = None;
-            if let Some(pause) = self.game.as_mut().and_then(|g| g.pause.as_mut()) {
-                pause.press = None;
-            }
-            return;
-        }
-        if !down && action != MotionAction::Up {
-            return;
-        }
-        if let Some(game) = &mut self.game {
-            if let Some(pause) = &mut game.pause {
-                if let Some(action) = pause.touch(down, x, y) {
-                    game.action(action);
-                    self.dirty = true;
-                }
-            } else if !down {
-                self.back(app);
-            }
-        } else if let Some(frame) = &self.frame {
-            if down {
-                self.press = frame.press(x, y);
-            } else if let Some(action) = self.press.take().and_then(|p| p.release(frame, x, y)) {
-                self.activate(app, action);
-            }
+        match action {
+            MotionAction::Cancel | MotionAction::PointerDown => self.frontend.cancel_pointer(),
+            MotionAction::Down | MotionAction::Up => self.dispatch(
+                app,
+                Event::Pointer {
+                    down: action == MotionAction::Down,
+                    x,
+                    y,
+                },
+            ),
+            _ => (),
         }
     }
 }

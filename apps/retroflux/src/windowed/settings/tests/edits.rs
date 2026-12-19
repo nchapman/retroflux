@@ -36,7 +36,7 @@ fn frontend_edits_round_trip_and_respect_launch_capabilities() {
     let mut saved = open(dir.path(), &flags);
     let mut input = crate::controls::input(&Default::default());
     let mut transport = Transport::default();
-    saved.front.apply(&mut input, &mut transport);
+    saved.apply(&mut input, &mut transport);
     assert!(transport.muted);
     assert_eq!(transport.fast_ratio, 8.0);
     assert!(saved.front.shortcuts.start_select);
@@ -72,35 +72,4 @@ fn frontend_edits_round_trip_and_respect_launch_capabilities() {
         }
     );
     assert_eq!(locked.front.sound, None);
-}
-
-#[test]
-fn effect_changes_install_once_and_leave_a_custom_chain_alone() {
-    let on = Video {
-        scale: Scale::Fit,
-        scanlines: Some(true),
-    };
-    let off = Video {
-        scanlines: Some(false),
-        ..on
-    };
-    let custom = Video {
-        scanlines: None,
-        ..on
-    };
-    let mut calls = vec![];
-    for (previous, video) in [
-        (None, on),
-        (Some(on), on),
-        (Some(on), off),
-        (Some(off), custom),
-    ] {
-        video
-            .apply_effect(previous, |passes| {
-                calls.push(passes.len());
-                Ok(())
-            })
-            .unwrap();
-    }
-    assert_eq!(calls, [1, 0]);
 }

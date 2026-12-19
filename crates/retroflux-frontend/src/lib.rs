@@ -1,12 +1,55 @@
-//! Launcher menu and shared rendering for Retroflux frontends.
+//! Retroflux application screens. Hosts translate OS events and own surfaces;
+//! playback backends exchange commands and owned snapshots, never UI objects.
 
 use std::path::PathBuf;
 
 use retroflux_library::ListingOptions;
 
+mod application;
+pub use application::{Application, Backend, Event, Launch};
+mod game;
+pub use game::{Control, Draw, GameScreen};
 pub mod menu;
+pub mod pad;
+pub mod pause;
 mod power;
+pub mod preview;
+mod repeat;
+pub mod settings;
 pub mod ui;
+
+pub type AppResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Desktop,
+    Android,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    Edit(settings::Edit),
+    ChangeDisc(u32),
+    EffectUnavailable,
+    Quit,
+    Reset,
+    Save,
+    Load,
+    Slot(bool),
+    Preview,
+    ToggleFast,
+    HoldFast(bool),
+    Mute,
+}
+
+#[derive(Clone, Default)]
+pub struct Status {
+    pub settings: Option<std::sync::Arc<settings::Snapshot>>,
+    pub slot: preview::Slot,
+    pub loaded: bool,
+    pub indicator: Option<&'static str>,
+    pub message: String,
+}
 
 pub struct Library {
     pub root: PathBuf,

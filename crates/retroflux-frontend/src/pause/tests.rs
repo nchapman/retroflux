@@ -1,11 +1,8 @@
 use super::*;
-use crate::windowed::settings::{Frontend, Shortcuts, Video};
-use KeyCode::*;
+use crate::settings::{CoreOption, CoreOptionCategory, Frontend, Shortcuts, Video};
+use Key::*;
 use retroflux_input::{Button, PLAYERS};
-use retroflux_libretro::{CoreOption, CoreOptionCategory};
-use retroflux_runtime::{PlaybackEvent, command_loop};
 use retroflux_video::Scale;
-use std::time::Instant;
 
 fn option(key: &str, visible: bool) -> CoreOption {
     CoreOption {
@@ -51,7 +48,7 @@ fn layout(menu: &mut Menu) {
     menu.layout(Viewport::new(320, 240, 480.0, 1.0).unwrap(), None);
 }
 
-fn enter(menu: &mut Menu, keys: &[KeyCode]) -> Option<Action> {
+fn enter(menu: &mut Menu, keys: &[Key]) -> Option<Action> {
     let mut action = None;
     for key in keys {
         assert_eq!(action, None);
@@ -62,19 +59,19 @@ fn enter(menu: &mut Menu, keys: &[KeyCode]) -> Option<Action> {
 }
 
 fn options() -> Menu {
-    let mut menu = Menu::new("Test Game");
+    let mut menu = Menu::new("Test Game", Platform::Desktop);
     menu.update(Arc::new(settings()));
     layout(&mut menu);
-    enter(&mut menu, &[ArrowDown, ArrowDown, ArrowDown, Enter]);
+    enter(&mut menu, &[Down, Down, Down, Accept]);
     menu
 }
 
 #[test]
 fn pause_actions_fit_on_one_screen_with_the_slot_preview() {
-    let mut menu = Menu::new("Test Game");
+    let mut menu = Menu::new("Test Game", Platform::Desktop);
     menu.update(Arc::new(settings()));
     layout(&mut menu);
-    enter(&mut menu, &[ArrowDown]);
+    enter(&mut menu, &[Down]);
     assert!(menu.selecting_slot());
     assert_eq!(menu.panel.cursor.visible(), 0..menu.panel.rows.len());
 }
@@ -96,16 +93,16 @@ fn nested_picker_keeps_parent_selection_and_returns_the_raw_core_value() {
             "Save Changes"
         ]
     );
-    enter(&mut menu, &[ArrowDown, Enter, Enter]);
+    enter(&mut menu, &[Down, Accept, Accept]);
     assert_eq!(menu.panel.rows.len(), 1);
     let choice = menu.panel.selected().unwrap();
     assert_eq!(choice.label, "color");
     assert_eq!(choice.value, "Enabled");
     assert_eq!(choice.help, "An explanation");
-    enter(&mut menu, &[Enter]);
+    enter(&mut menu, &[Accept]);
     assert_eq!(menu.panel.selected().unwrap().label, "Enabled");
     assert_eq!(
-        enter(&mut menu, &[ArrowUp, Enter]),
+        enter(&mut menu, &[Up, Accept]),
         Some(Action::Edit(Edit::Set(
             Field::Core("color".into()),
             "zero".into()
@@ -116,51 +113,48 @@ fn nested_picker_keeps_parent_selection_and_returns_the_raw_core_value() {
     menu.update(Arc::new(changed));
     layout(&mut menu);
     assert_eq!(menu.panel.selected().unwrap().label, "color");
-    enter(&mut menu, &[Backspace, Backspace]);
+    enter(&mut menu, &[Back, Back]);
     assert_eq!(menu.panel.selected().unwrap().label, "Emulator");
-    enter(&mut menu, &[Backspace]);
+    enter(&mut menu, &[Back]);
     assert_eq!(menu.panel.name, "Test Game");
-    assert_eq!(enter(&mut menu, &[Backspace]), Some(Action::Resume));
+    assert_eq!(enter(&mut menu, &[Back]), Some(Action::Resume));
 }
 
 #[test]
 fn uncategorized_and_empty_cores_have_a_safe_return_path() {
     let mut snapshot = settings();
     snapshot.categories.clear();
-    let rows = pages::rows(&Page::Emulator, Some(&snapshot), 0);
+    let rows = pages::rows(&Page::Emulator, Some(&snapshot), 0, Platform::Desktop);
     assert_eq!(rows[0].label, "Video: color");
     snapshot.options.clear();
     let mut menu = options();
     menu.update(Arc::new(snapshot));
-    enter(&mut menu, &[ArrowDown, Enter, Enter]);
+    enter(&mut menu, &[Down, Accept, Accept]);
     assert_eq!(menu.panel.selected().unwrap().label, "No options");
-    assert_eq!(enter(&mut menu, &[F1]), Some(Action::Resume));
+    assert_eq!(enter(&mut menu, &[Toggle]), Some(Action::Resume));
 }
 
 #[test]
 fn adjust_and_clear_bindings_without_changing_the_navigation_buttons() {
     let mut menu = options();
     assert_eq!(
-        enter(&mut menu, &[Enter, ArrowRight]),
+        enter(&mut menu, &[Accept, Right]),
         Some(Action::Edit(Edit::Set(Field::Scale, "Integer".into())))
     );
-    enter(
-        &mut menu,
-        &[Backspace, ArrowDown, ArrowDown, Enter, ArrowRight],
-    );
+    enter(&mut menu, &[Back, Down, Down, Accept, Right]);
     assert_eq!(menu.panel.cursor.visible(), 0..8);
-    enter(&mut menu, &[PageDown, ArrowUp, ArrowUp]);
+    enter(&mut menu, &[PageDown, Up, Up]);
     assert_eq!(menu.panel.selected().unwrap().label, "B");
     assert_eq!(
-        enter(&mut menu, &[KeyX]),
+        enter(&mut menu, &[Clear]),
         Some(Action::Edit(Edit::Set(
             Field::Pad(1, Button::B),
             "None".into()
         )))
     );
-    enter(&mut menu, &[Backspace, ArrowDown, Enter, ArrowDown]);
+    enter(&mut menu, &[Back, Down, Accept, Down]);
     assert_eq!(
-        enter(&mut menu, &[ArrowRight]),
+        enter(&mut menu, &[Right]),
         Some(Action::Edit(Edit::Set(Field::Shortcut(0), "B".into())))
     );
 }
@@ -168,31 +162,31 @@ fn adjust_and_clear_bindings_without_changing_the_navigation_buttons() {
 #[test]
 fn wrap_on_press_stop_on_hold_and_confirm_destructive_actions() {
     let mut menu = options();
-    menu.key(ArrowUp, true);
+    menu.key(Up, true);
     assert_eq!(menu.panel.selected().unwrap().label, "Frontend");
-    enter(&mut menu, &[ArrowUp, Enter]);
+    enter(&mut menu, &[Up, Accept]);
     assert_eq!(
-        enter(&mut menu, &[Enter]),
+        enter(&mut menu, &[Accept]),
         Some(Action::Edit(Edit::Save { game: true }))
     );
-    enter(&mut menu, &[ArrowUp, Enter, Backspace]);
+    enter(&mut menu, &[Up, Accept, Back]);
     assert_eq!(menu.panel.selected().unwrap().label, "Restore Defaults");
     assert_eq!(
-        enter(&mut menu, &[Enter, Enter]),
+        enter(&mut menu, &[Accept, Accept]),
         Some(Action::Edit(Edit::Restore))
     );
     assert_eq!(
-        enter(&mut menu, &[Backspace, Backspace, ArrowDown, Enter, Enter]),
+        enter(&mut menu, &[Back, Back, Down, Accept, Accept]),
         Some(Action::Reset)
     );
 }
 
 #[test]
 fn preview_states_keep_all_six_actions_visible_at_compact_widths() {
-    let mut menu = Menu::new("Test Game");
+    let mut menu = Menu::new("Test Game", Platform::Desktop);
     menu.update(Arc::new(settings()));
     layout(&mut menu);
-    enter(&mut menu, &[ArrowDown, ArrowDown]);
+    enter(&mut menu, &[Down, Down]);
     menu.slot.number = 9;
     for preview in [
         Preview::Pending,
@@ -228,18 +222,18 @@ fn disc_switch_requires_an_explicit_pick_and_reflects_the_core_not_the_request()
     });
     menu.update(Arc::new(snapshot));
     layout(&mut menu);
-    assert_eq!(enter(&mut menu, &[End, ArrowUp, ArrowRight, KeyX]), None);
+    assert_eq!(enter(&mut menu, &[Last, Up, Right, Clear]), None);
     let row = menu.panel.selected().unwrap();
     assert_eq!((&*row.label, &*row.value), ("Disc", "2 of 3"));
     // Two queued accepts before the first picker draw must not select disc 1.
-    assert_eq!(menu.key(Enter, false), None);
-    assert_eq!(menu.key(Enter, false), None);
+    assert_eq!(menu.key(Accept, false), None);
+    assert_eq!(menu.key(Accept, false), None);
     layout(&mut menu);
     assert_eq!(menu.panel.cursor.selected(), Some(1));
-    assert_eq!(menu.key(Enter, true), None);
-    assert_eq!(enter(&mut menu, &[ArrowDown, Backspace]), None);
+    assert_eq!(menu.key(Accept, true), None);
+    assert_eq!(enter(&mut menu, &[Down, Back]), None);
     assert_eq!(
-        enter(&mut menu, &[Enter, ArrowDown, Enter]),
+        enter(&mut menu, &[Accept, Down, Accept]),
         Some(Action::ChangeDisc(2))
     );
     assert_eq!(menu.panel.selected().unwrap().value, "2 of 3");
@@ -251,7 +245,7 @@ fn disc_switch_requires_an_explicit_pick_and_reflects_the_core_not_the_request()
     menu.update(Arc::new(snapshot));
     layout(&mut menu);
     assert_eq!(menu.panel.selected().unwrap().value, "3 of 3");
-    enter(&mut menu, &[Enter]);
+    enter(&mut menu, &[Accept]);
     menu.update(Arc::new(settings()));
     layout(&mut menu);
     assert!(menu.panel.page == Page::Options);
@@ -269,21 +263,21 @@ fn disc_picker_can_retry_without_a_current_disc() {
         });
         menu.update(Arc::new(snapshot));
         layout(&mut menu);
-        enter(&mut menu, &[End, ArrowUp]);
+        enter(&mut menu, &[Last, Up]);
         assert_eq!(
             menu.panel.selected().unwrap().value,
             format!("None of {count}")
         );
-        assert_eq!(menu.key(Enter, false), None);
-        assert_eq!(menu.key(Enter, false), None);
+        assert_eq!(menu.key(Accept, false), None);
+        assert_eq!(menu.key(Accept, false), None);
         layout(&mut menu);
         assert_eq!(menu.panel.cursor.selected(), Some(0));
         assert!(menu.panel.cursor.visible().len() < 12);
-        assert_eq!(menu.key(Enter, true), None);
-        assert_eq!(enter(&mut menu, &[Backspace]), None);
+        assert_eq!(menu.key(Accept, true), None);
+        assert_eq!(enter(&mut menu, &[Back]), None);
         for _ in 0..2 {
             assert_eq!(
-                enter(&mut menu, &[Enter, Enter]),
+                enter(&mut menu, &[Accept, Accept]),
                 Some(Action::ChangeDisc(0))
             );
             // A refused close refreshes the menu with the tray still open.
@@ -308,87 +302,78 @@ fn disc_picker_pages_large_counts_without_allocating_a_row_per_disc() {
     });
     menu.update(Arc::new(snapshot));
     layout(&mut menu);
-    enter(&mut menu, &[End, ArrowUp, Enter, End]);
+    enter(&mut menu, &[Last, Up, Accept, Last]);
     assert!(menu.panel.cursor.visible().len() < 12);
     assert_eq!(
-        enter(&mut menu, &[Enter]),
+        enter(&mut menu, &[Accept]),
         Some(Action::ChangeDisc(u32::MAX - 1))
     );
 }
 
 #[test]
 fn slot_commands_invalidate_stale_previews_and_reset_requires_confirmation() {
-    let mut menu = Menu::new("Test Game");
+    let mut menu = Menu::new("Test Game", Platform::Desktop);
     let snapshot = Arc::new(settings());
     menu.update(snapshot.clone());
     layout(&mut menu);
-    let (control, events) = command_loop();
-    let next = || events.wait(Some(Instant::now())).unwrap();
+    let mut commands = Vec::new();
     for (key, expected) in [
-        (ArrowDown, Some(Command::Preview)),
-        (ArrowLeft, Some(Command::Slot(false))),
-        (ArrowRight, Some(Command::Slot(true))),
-        (Enter, Some(Command::Save)),
-        (ArrowDown, None),
-        (Space, Some(Command::Load)),
-        (End, None),
-        (Enter, Some(Command::Quit)),
-        (Home, None),
-        (ArrowDown, Some(Command::Preview)),
+        (Down, Some(Command::Preview)),
+        (Left, Some(Command::Slot(false))),
+        (Right, Some(Command::Slot(true))),
+        (Accept, Some(Command::Save)),
+        (Down, None),
+        (Accept, Some(Command::Load)),
+        (Last, None),
+        (Accept, Some(Command::Quit)),
+        (First, None),
+        (Down, Some(Command::Preview)),
     ] {
         menu.slot.preview = Preview::Legacy;
-        assert!(!menu.dispatch(key, false, &control));
+        assert!(!menu.dispatch(key, false, |c| commands.push(c)));
         assert_eq!(
             matches!(menu.slot.preview, Preview::Pending),
             matches!(expected, Some(Command::Slot(_) | Command::Preview))
         );
-        assert_eq!(
-            next(),
-            expected.map_or(PlaybackEvent::Due, PlaybackEvent::Command)
-        );
+        assert_eq!(commands, expected.as_slice());
+        commands.clear();
         menu.update(snapshot.clone());
         menu.layout(
             Viewport::new(640, 480, 480.0, 1.0).unwrap(),
             Some("Saved state 0"),
         );
     }
-    enter(&mut menu, &[End, ArrowUp]);
-    assert!(!menu.dispatch(Enter, false, &control));
-    assert_eq!(next(), PlaybackEvent::Due);
-    assert!(menu.dispatch(Enter, false, &control));
-    assert_eq!(next(), PlaybackEvent::Command(Command::Reset));
-    assert_eq!(next(), PlaybackEvent::Due);
+    enter(&mut menu, &[Last, Up]);
+    assert!(!menu.dispatch(Accept, false, |c| commands.push(c)));
+    assert!(commands.is_empty());
+    assert!(menu.dispatch(Accept, false, |c| commands.push(c)));
+    assert_eq!(commands, [Command::Reset]);
 }
 
 #[test]
 fn held_adjustment_stops_at_both_ends_and_dispatches_raw_values() {
-    let (control, events) = command_loop();
+    let mut commands = Vec::new();
     let mut menu = options();
-    enter(&mut menu, &[Enter, End]);
+    enter(&mut menu, &[Accept, Last]);
     for (ratio, key, repeat, expected) in [
-        (0, ArrowLeft, true, None),
-        (0, ArrowLeft, false, Some("8")),
-        (8, ArrowRight, true, None),
-        (8, ArrowLeft, true, Some("4")),
-        (4, ArrowRight, true, Some("8")),
-        (8, ArrowRight, false, Some("0")),
+        (0, Left, true, None),
+        (0, Left, false, Some("8")),
+        (8, Right, true, None),
+        (8, Left, true, Some("4")),
+        (4, Right, true, Some("8")),
+        (8, Right, false, Some("0")),
     ] {
         let mut snapshot = settings();
         snapshot.front.fast = ratio;
         menu.update(Arc::new(snapshot));
         layout(&mut menu);
-        assert!(!menu.dispatch(key, repeat, &control));
-        assert_eq!(
-            events.wait(Some(Instant::now())),
-            Some(
-                expected.map_or(PlaybackEvent::Due, |v| PlaybackEvent::Command(
-                    Command::Edit(Edit::Set(Field::Fast, v.into()))
-                ))
-            )
-        );
+        assert!(!menu.dispatch(key, repeat, |c| commands.push(c)));
+        let expected = expected.map(|v| Command::Edit(Edit::Set(Field::Fast, v.into())));
+        assert_eq!(commands, expected.as_slice());
+        commands.clear();
     }
-    assert!(menu.dispatch(F1, false, &control));
-    assert_eq!(events.wait(Some(Instant::now())), Some(PlaybackEvent::Due));
+    assert!(menu.dispatch(Toggle, false, |c| commands.push(c)));
+    assert!(commands.is_empty());
 }
 
 #[test]
@@ -401,14 +386,118 @@ fn paging_the_disc_picker_sends_the_selected_index_without_resuming() {
     });
     menu.update(Arc::new(snapshot));
     layout(&mut menu);
-    enter(&mut menu, &[End, ArrowUp, Enter, End, PageUp]);
+    enter(&mut menu, &[Last, Up, Accept, Last, PageUp]);
     let index = menu.panel.cursor.selected().unwrap();
     assert!((1..31).contains(&index));
-    let (control, events) = command_loop();
-    assert!(!menu.dispatch(Enter, false, &control));
-    assert_eq!(
-        events.wait(Some(Instant::now())),
-        Some(PlaybackEvent::Command(Command::ChangeDisc(index as u32)))
-    );
+    let mut commands = Vec::new();
+    assert!(!menu.dispatch(Accept, false, |c| commands.push(c)));
+    assert_eq!(commands, [Command::ChangeDisc(index as u32)]);
     assert_eq!(menu.panel.selected().unwrap().value, "1 of 32");
+}
+
+// Find actual physical targets without pinning glyph widths or row offsets.
+fn point(menu: &Menu, hit: Hit) -> (f32, f32) {
+    let frame = menu.frame.as_ref().unwrap();
+    for y in (0..240).step_by(3) {
+        for x in (0..320).step_by(3) {
+            if frame.hit_test(x as f32, y as f32) == Some(&hit) {
+                return (x as f32, y as f32);
+            }
+        }
+    }
+    panic!("missing {hit:?}");
+}
+
+fn tap(menu: &mut Menu, hit: Hit) -> (bool, Vec<Command>) {
+    let (x, y) = point(menu, hit);
+    assert!(!menu.pointer(true, x, y, |_| panic!("command before release")));
+    let mut commands = Vec::new();
+    let resume = menu.pointer(false, x, y, |c| commands.push(c));
+    layout(menu);
+    (resume, commands)
+}
+
+#[test]
+fn tapping_a_slot_previews_before_saving_and_changing_slots() {
+    let mut menu = Menu::new("Test Game", Platform::Android);
+    menu.update(Arc::new(settings()));
+    layout(&mut menu);
+    assert_eq!(tap(&mut menu, Hit::Row(1)), (false, vec![Command::Preview]));
+    for key in [Right, Left] {
+        menu.slot.preview = Preview::Legacy;
+        assert_eq!(
+            tap(&mut menu, Hit::Key(key)),
+            (false, vec![Command::Slot(key == Right)])
+        );
+        assert!(matches!(menu.slot.preview, Preview::Pending));
+    }
+    assert_eq!(tap(&mut menu, Hit::Row(1)), (false, vec![Command::Save]));
+    assert_eq!(tap(&mut menu, Hit::Row(2)), (false, vec![]));
+    assert_eq!(tap(&mut menu, Hit::Row(2)), (false, vec![Command::Load]));
+    assert_eq!(tap(&mut menu, Hit::Key(Back)), (true, vec![]));
+}
+
+#[test]
+fn touch_reset_requires_confirmation_and_ignores_cancelled_presses() {
+    let mut menu = Menu::new("Test Game", Platform::Desktop);
+    menu.update(Arc::new(settings()));
+    layout(&mut menu);
+    assert_eq!(tap(&mut menu, Hit::Row(4)), (false, vec![]));
+    assert!(menu.confirming);
+    let (x, y) = point(&menu, Hit::Row(4));
+    assert!(!menu.pointer(true, x, y, |_| panic!()));
+    menu.cancel_pointer();
+    assert!(!menu.pointer(false, x, y, |_| panic!()));
+    assert_eq!(tap(&mut menu, Hit::Key(Back)), (false, vec![]));
+    assert!(!menu.confirming);
+    assert_eq!(tap(&mut menu, Hit::Row(4)), (false, vec![]));
+    assert_eq!(
+        tap(&mut menu, Hit::Key(Accept)),
+        (true, vec![Command::Reset])
+    );
+}
+
+#[test]
+fn touch_can_page_through_bindings_and_pick_an_offscreen_value() {
+    let mut menu = Menu::new("Test Game", Platform::Android);
+    menu.update(Arc::new(settings()));
+    layout(&mut menu);
+    assert_eq!(tap(&mut menu, Hit::Row(3)), (false, vec![])); // Options
+    assert_eq!(tap(&mut menu, Hit::Row(3)), (false, vec![])); // Shortcuts
+    assert!(menu.panel.rows[0].help.contains("Android Back"));
+    assert_eq!(tap(&mut menu, Hit::Key(Back)), (false, vec![]));
+    assert_eq!(tap(&mut menu, Hit::Row(2)), (false, vec![]));
+    let (x, y) = point(&menu, Hit::Row(6));
+    assert!(!menu.pointer(true, x, y, |_| panic!()));
+    assert!(!menu.pointer(false, x, y - 100.0, |_| panic!()));
+    layout(&mut menu);
+    assert!(menu.panel.cursor.visible().contains(&12));
+    assert_eq!(tap(&mut menu, Hit::Row(12)), (false, vec![]));
+    let (x, y) = point(&menu, Hit::Row(menu.panel.cursor.visible().start));
+    assert!(!menu.pointer(true, x, y, |_| panic!()));
+    assert!(!menu.pointer(false, x, y + 100.0, |_| panic!()));
+    layout(&mut menu);
+    assert_eq!(
+        tap(&mut menu, Hit::Row(0)),
+        (
+            false,
+            vec![Command::Edit(Edit::Set(
+                Field::Pad(0, Button::R2),
+                "None".into()
+            ))]
+        )
+    );
+}
+
+#[test]
+fn changing_devices_keeps_the_page_but_discards_stale_touches() {
+    let mut menu = options();
+    let (x, y) = point(&menu, Hit::Row(1));
+    assert!(!menu.pointer(true, x, y, |_| panic!()));
+    menu.reset_graphics();
+    layout(&mut menu);
+    assert!(!menu.pointer(false, x, y, |_| panic!()));
+    assert!(menu.panel.page == Page::Options);
+    assert_eq!(tap(&mut menu, Hit::Row(1)), (false, vec![]));
+    assert!(menu.panel.page == Page::Emulator);
 }

@@ -8,7 +8,6 @@ mod options;
 mod persistence;
 mod profiles;
 mod recording;
-mod repeat;
 mod sound;
 mod windowed;
 

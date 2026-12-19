@@ -16,6 +16,10 @@ impl<T> Held<T> {
         }
     }
 
+    pub fn deadline(&self) -> Instant {
+        self.next
+    }
+
     pub fn repeat(&mut self, now: Instant) -> bool {
         if now < self.next {
             return false;

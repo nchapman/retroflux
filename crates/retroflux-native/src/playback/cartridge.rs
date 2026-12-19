@@ -9,7 +9,7 @@ use retroflux_sdk::{Emulator, NativeSession};
 
 /// Only compiled-in cores can be selected, never a library from the ROM directory.
 pub enum Cartridge {
-    Pulse(PathBuf),
+    Pulse { path: PathBuf, saves: PathBuf },
     GameBoy { path: PathBuf, saves: PathBuf },
 }
 
@@ -29,7 +29,10 @@ impl Cartridge {
                 saves: saves.to_owned(),
             })
         } else if ext.eq_ignore_ascii_case("pulse") {
-            Ok(Self::Pulse(path))
+            Ok(Self::Pulse {
+                path,
+                saves: saves.to_owned(),
+            })
         } else {
             Err("Expected a Game Boy or Pulse cartridge".into())
         }
@@ -37,17 +40,23 @@ impl Cartridge {
 
     pub fn name(&self) -> &'static str {
         match self {
-            Self::Pulse(_) => Pulse::INFO.name,
+            Self::Pulse { .. } => Pulse::INFO.name,
             Self::GameBoy { .. } => GameBoy::INFO.name,
         }
     }
 
+    pub(super) fn paths(&self) -> (&Path, &Path) {
+        match self {
+            Self::Pulse { path, saves } | Self::GameBoy { path, saves } => (path, saves),
+        }
+    }
+
     pub(super) fn read(&self) -> io::Result<Vec<u8>> {
-        let (path, limit) = match self {
-            Self::Pulse(path) => (path, 1),
-            Self::GameBoy { path, .. } => (path, 8 * 1024 * 1024),
+        let limit = match self {
+            Self::Pulse { .. } => 1,
+            Self::GameBoy { .. } => 8 * 1024 * 1024,
         };
-        let file = std::fs::File::open(path)?;
+        let file = std::fs::File::open(self.paths().0)?;
         let size = file.metadata()?.len();
         if size == 0 || size > limit {
             return Err(io::Error::other(format!(

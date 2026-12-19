@@ -35,17 +35,6 @@ impl Controls {
         self.pad.sticks = self.axes.sticks;
         self.pad.buttons = std::array::from_fn(|i| self.keys[i] || self.axes.buttons[i]);
     }
-
-    pub fn pressed(&self, previous: Pad) -> Option<Button> {
-        Button::ALL.into_iter().find(|&b| {
-            let i = b as usize;
-            self.pad.buttons[i] && !previous.buttons[i]
-        })
-    }
-
-    pub fn menu_chord(&self) -> bool {
-        self.pad.buttons[Button::L3 as usize] && self.pad.buttons[Button::R3 as usize]
-    }
 }
 
 #[cfg(test)]
@@ -56,12 +45,11 @@ mod tests {
     fn hat_and_key_report_a_single_press_until_both_release() {
         let mut controls = Controls::default();
         controls.motion([[0.0; 2]; 2], [0.0, -1.0], [0.0; 2]);
-        assert_eq!(controls.pressed(Pad::default()), Some(Button::Up));
+        assert!(controls.pad.buttons[Button::Up as usize]);
         let held = controls.pad;
         controls.key(Button::Up, true);
         controls.motion([[0.0; 2]; 2], [0.0; 2], [0.0; 2]);
         assert_eq!(controls.pad, held);
-        assert_eq!(controls.pressed(held), None);
         controls.key(Button::Up, false);
         assert_eq!(controls.pad, Pad::default());
     }
@@ -72,7 +60,8 @@ mod tests {
         controls.key(Button::L3, true);
         controls.key(Button::R3, true);
         controls.motion([[1.0, -1.0], [0.0, 0.5]], [-1.0, 1.0], [0.3, 0.9]);
-        assert!(controls.menu_chord());
+        assert!(controls.pad.buttons[Button::L3 as usize]);
+        assert!(controls.pad.buttons[Button::R3 as usize]);
         assert_eq!(controls.pad.sticks, [[32767, -32767], [0, 16384]]);
         for b in [Button::Left, Button::Down, Button::R2] {
             assert!(controls.pad.buttons[b as usize]);
