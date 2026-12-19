@@ -164,7 +164,8 @@ impl Menu {
         None
     }
 
-    pub fn view(&mut self) -> View<'_> {
+    pub fn view(&mut self, width: f32) -> View<'_> {
+        let button = |key, label: &str| hint(key, label, width < 500.0);
         if let Some(message) = &self.error {
             return column([
                 title("Could not play game"),
@@ -172,7 +173,7 @@ impl Menu {
                 spacer(),
                 row([
                     spacer(),
-                    hint("B", "Back").on_click(Message::Back).focused(true),
+                    hint_group([button("B", "Back").on_click(Message::Back).focused(true)]),
                 ])
                 .height(48.0),
             ])
@@ -191,7 +192,7 @@ impl Menu {
         let action;
         if let Some(sizes) = &mut self.sizes {
             body.push(title("UI Size"));
-            body.push(list(sizes, 11, 42.0, move |i, selected| {
+            body.push(menu_list(sizes, 11, 42.0, move |i, selected| {
                 let value = 75 + i as u16 * 5;
                 let status = if value == percent {
                     "Current"
@@ -211,7 +212,7 @@ impl Menu {
         } else if let Some(system) = self.system {
             let favorites = &self.favorites;
             body.push(title(SYSTEMS[system]));
-            body.push(list(
+            body.push(menu_list(
                 &mut self.games,
                 10_000,
                 48.0,
@@ -233,7 +234,7 @@ impl Menu {
             ));
             action = Some("Favorite");
         } else {
-            body.push(list(
+            body.push(menu_list(
                 &mut self.systems,
                 SYSTEMS.len(),
                 48.0,
@@ -241,27 +242,52 @@ impl Menu {
             ));
             action = Some("Open");
         }
-        let mut footer = Vec::new();
+        let mut secondary = Vec::new();
+        let mut primary = Vec::new();
         if show_sizes {
-            footer.push(hint("START", &format!("{percent}%")).on_click(Message::Sizes));
-        }
-        footer.push(spacer());
-        if show_back {
-            footer.push(hint("B", "Back").on_click(Message::Back));
+            secondary.push(button("START", &format!("{percent}%")).on_click(Message::Sizes));
         }
         if playable {
-            footer.push(hint("X", "Fresh").on_click(Message::Fresh));
+            secondary.push(button("X", "Fresh").on_click(Message::Fresh));
+        }
+        if show_back {
+            primary.push(button("B", "Back").on_click(Message::Back));
         }
         if let Some(action) = action {
-            footer.push(hint("A", action).on_click(Message::Confirm));
+            primary.push(button("A", action).on_click(Message::Confirm));
         }
-        body.push(row(footer).gap(8.0).height(48.0));
+        body.push(
+            row([hint_group(secondary), spacer(), hint_group(primary)])
+                .gap(4.0)
+                .height(48.0),
+        );
         column(body)
             .padding(12.0)
             .color(PAPER)
             .bold()
             .background(Color::BLACK)
     }
+}
+
+/// Keep scroll cues in the same place for every library and settings list.
+pub(crate) fn menu_list<'a, M>(
+    state: &'a mut ListState,
+    count: usize,
+    height: f32,
+    build: impl FnMut(usize, bool) -> Element<'a, M> + 'a,
+) -> Element<'a, M> {
+    let marker = |up: bool| {
+        let bars = (0..6).map(|i| {
+            let width = 5.0 + 7.0 * if up { i } else { 5 - i } as f32;
+            let bar = row([])
+                .width(width)
+                .height(1.0)
+                .background(Color::rgb(68, 73, 69));
+            row([spacer(), bar, spacer()])
+        });
+        column(bars).padding_y(1.0)
+    };
+    list(state, count, height, build).scroll_indicators(8.0, marker(true), marker(false))
 }
 
 pub(crate) fn title<M>(name: &str) -> Element<'_, M> {
@@ -283,18 +309,28 @@ pub(crate) fn item<'a, M>(
     row([pill, spacer(), text(status, 18.0).color(MUTED)]).gap(6.0)
 }
 
-pub(crate) fn hint<'a, M>(key: &'static str, label: &str) -> Element<'a, M> {
-    let badge = text(key, 16.0)
-        .color(INK)
-        .background(PAPER)
-        .pill()
-        .padding_x(9.0)
-        .padding_y(5.0);
-    row([badge, text(label.to_uppercase(), 18.0)])
-        .gap(8.0)
-        .padding(8.0)
-        .background(INK)
-        .pill()
+pub(crate) fn hint<'a, M>(key: &'static str, label: &str, compact: bool) -> Element<'a, M> {
+    let (size, diameter, gap) = if compact {
+        (15.0, 26.0, 4.0)
+    } else {
+        (18.0, 32.0, 8.0)
+    };
+    let badge = if key.len() == 1 {
+        text(key, size + 2.0).width(diameter).center_text()
+    } else {
+        text(key, size - 2.0).padding_x(gap)
+    };
+    let badge = badge.height(diameter).color(INK).background(PAPER).pill();
+    row([badge, text(label.to_uppercase(), size)])
+        .gap(gap)
+        .padding_x(gap)
+        .height(48.0)
+}
+
+pub(crate) fn hint_group<'a, M>(
+    buttons: impl IntoIterator<Item = Element<'a, M>>,
+) -> Element<'a, M> {
+    row(buttons).height(48.0).background(INK).pill()
 }
 
 #[test]
@@ -306,7 +342,7 @@ fn demo_shoulders_page_and_size_navigation_leaves_the_game_cursor_alone() {
     let mut ui = Ui::with_font("Inter Tight", super::FONT.to_vec());
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     menu.apply(Message::Open(0));
-    ui.layout(viewport, menu.view());
+    ui.layout(viewport, menu.view(viewport.logical_size().0));
     let page = menu.games.visible().len();
     assert!(menu.navigate(NextGroup, false));
     assert_eq!(menu.games.selected(), Some(page));
@@ -315,10 +351,10 @@ fn demo_shoulders_page_and_size_navigation_leaves_the_game_cursor_alone() {
     assert!(menu.navigate(List(Navigation::Up), false));
     let visible = menu.games.visible();
     menu.apply(Message::Sizes);
-    ui.layout(viewport, menu.view());
+    ui.layout(viewport, menu.view(viewport.logical_size().0));
     assert!(menu.navigate(List(Navigation::First), false));
     menu.apply(Message::Back);
-    ui.layout(viewport, menu.view());
+    ui.layout(viewport, menu.view(viewport.logical_size().0));
     assert_eq!(menu.games.selected(), Some(9999));
     assert_eq!(menu.games.visible(), visible);
 }

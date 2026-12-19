@@ -12,6 +12,51 @@ fn page(listing: Listing) -> Page {
 }
 
 #[test]
+fn grouped_hints_keep_separate_click_targets_at_handheld_sizes() {
+    let game = Game {
+        name: "Example".into(),
+        path: "example.gb".into(),
+        emulator: None,
+    };
+    let browser = Browser {
+        parents: vec![page(Listing::Ready(vec![]))],
+        page: page(Listing::Ready(vec![Entry::Game(game)])),
+        ..Browser::new(PathBuf::new())
+    };
+    let mut menu = super::super::Menu {
+        browser: Some(browser),
+        play: true,
+        ..Default::default()
+    };
+    let mut ui = Ui::with_font("Inter Tight", crate::launcher::FONT.to_vec());
+    for (width, height, percent) in [(640, 480, 100), (320, 240, 125), (720, 720, 125)] {
+        menu.apply(Message::Zoom(percent));
+        let scale = height as f32 / 480.0 * f32::from(percent) / 100.0;
+        let viewport = Viewport::new(width, height, 480.0, f32::from(percent) / 100.0).unwrap();
+        let mut frame = || ui.layout(viewport, menu.view(viewport.logical_size().0));
+        let _ = frame();
+        let frame = frame();
+        assert_eq!(frame.confirm(), Some(&Message::Browse(0)));
+        let y = height as f32 - 36.0 * scale;
+        let mut actions = (0..width)
+            .filter_map(|x| frame.hit_test(x as f32, y).copied())
+            .collect::<Vec<_>>();
+        actions.dedup();
+        assert_eq!(
+            actions,
+            [
+                Message::Sizes,
+                Message::Fresh,
+                Message::Back,
+                Message::Confirm
+            ]
+        );
+        let press = frame.press(width as f32 - 20.0 * scale, y).unwrap();
+        assert_eq!(press.release(&frame, 20.0 * scale, y), None);
+    }
+}
+
+#[test]
 fn back_restores_selection_and_scroll_from_the_cached_listing() {
     let games = (0..100)
         .map(|i| {

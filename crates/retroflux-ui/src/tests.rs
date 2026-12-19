@@ -139,6 +139,42 @@ fn only_visible_rows_are_built_and_resize_preserves_the_selected_message() {
 }
 
 #[test]
+fn scroll_indicators_follow_the_current_page_and_disappear_when_it_fits() {
+    let mut ui = ui();
+    let mut state = ListState::default();
+    let mut draw = |state: &mut ListState, count, height| {
+        let rows = list(state, count, 40.0, |i, _| row([]).on_click(i)).scroll_indicators(
+            8.0,
+            row([]).on_click(100),
+            row([]).on_click(101),
+        );
+        ui.layout(
+            Viewport::new(320, height, height as f32, 1.0).unwrap(),
+            rows,
+        )
+    };
+    let first = draw(&mut state, 10, 136);
+    assert_eq!(state.visible(), 0..3);
+    assert_eq!(first.hit_test(10.0, 4.0), None);
+    assert_eq!(first.hit_test(10.0, 132.0), Some(&101));
+    state.navigate(Navigation::PageDown);
+    let middle = draw(&mut state, 10, 136);
+    assert_eq!(middle.hit_test(10.0, 4.0), Some(&100));
+    assert_eq!(middle.hit_test(10.0, 132.0), Some(&101));
+    assert_eq!(middle.confirm(), Some(&3));
+    state.navigate(Navigation::Last);
+    let last = draw(&mut state, 10, 136);
+    assert_eq!(last.hit_test(10.0, 4.0), Some(&100));
+    assert_eq!(last.hit_test(10.0, 132.0), None);
+    let resized = draw(&mut state, 10, 400);
+    assert_eq!(resized.hit_test(10.0, 4.0), Some(&0));
+    assert_eq!(resized.hit_test(10.0, 396.0), Some(&9));
+    let tiny = draw(&mut state, 10, 32);
+    assert_eq!(tiny.hit_test(10.0, 4.0), Some(&9));
+    assert_eq!(draw(&mut state, 0, 136).hit_test(10.0, 4.0), None);
+}
+
+#[test]
 fn empty_and_shrinking_lists_have_no_stale_targets() {
     let mut ui = ui();
     let mut state = ListState::default();

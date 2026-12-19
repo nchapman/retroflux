@@ -4,9 +4,9 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 use retroflux_library::{Entry, Folder, Game, read_root};
-use retroflux_ui::{ListState, column, list, text};
+use retroflux_ui::{ListState, column, text};
 
-use super::{MUTED, Message, Movement, View, item, title};
+use super::{MUTED, Message, Movement, View, item, menu_list, title};
 
 mod history;
 use history::History;
@@ -312,7 +312,7 @@ impl Browser {
                 Some("Refresh"),
             ),
             Listing::Ready(entries) => {
-                let rows = list(&mut self.page.cursor, entries.len(), 48.0, |i, selected| {
+                let rows = menu_list(&mut self.page.cursor, entries.len(), 48.0, |i, selected| {
                     let status = if matches!(entries[i], Entry::Folder(_)) {
                         "Folder"
                     } else {

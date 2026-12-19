@@ -10,13 +10,13 @@ use super::{AppResult, Command, Display, KeyCode, Presenter, Window};
 use crate::launcher::{
     FONT,
     graphics::Graphics,
-    menu::{INK, PAPER, hint},
+    menu::{INK, PAPER, hint, hint_group, menu_list},
 };
 pub(super) use pad::{Input, MenuPad, channel};
 use pages::{Page, Row, Target};
 use retroflux_ui::{
-    Color, Element, ListState, Navigation, Ui, Viewport, column, image, list, paragraph, row,
-    spacer, text,
+    Color, Element, ListState, Navigation, Ui, Viewport, column, image, paragraph, row, spacer,
+    text,
 };
 use std::sync::Arc;
 
@@ -319,24 +319,20 @@ impl Menu {
                     .pill(),
             );
         }
-        footer.push(spacer());
-        let button = |key, label: &str| {
-            let pill = hint(key, label);
-            if paused {
-                pill.height(PAUSE_HEIGHT)
-            } else {
-                pill
-            }
-        };
         let selected = panel.selected();
         let help = selected.map_or(String::new(), |r| r.help.clone());
         let mut confirm = if self.confirming { "Confirm" } else { "Select" };
         if let Some(Target::Choose(choice)) = selected.map(|r| &r.target) {
             let clear = matches!(choice.field, Field::Pad(..) | Field::Shortcut(_));
-            footer.push(button("X", if clear { "Clear" } else { "Reset" }));
+            footer.push(hint_group([hint(
+                "X",
+                if clear { "Clear" } else { "Reset" },
+                false,
+            )]));
             confirm = "Choose";
         }
-        footer.push(button(
+        footer.push(spacer());
+        let mut primary = vec![hint(
             "B",
             if self.confirming {
                 "Cancel"
@@ -345,10 +341,17 @@ impl Menu {
             } else {
                 "Back"
             },
-        ));
+            false,
+        )];
         if !matches!(selected.map(|r| &r.target), Some(Target::Empty)) {
-            footer.push(button("A", confirm));
+            primary.push(hint("A", confirm, false));
         }
+        let group = hint_group(primary);
+        footer.push(if paused {
+            group.height(PAUSE_HEIGHT).background(Color::BLACK)
+        } else {
+            group
+        });
         let confirming = self.confirming;
         let confirm_width = selected
             .filter(|_| confirming && !paused)
@@ -358,7 +361,7 @@ impl Menu {
                     + PAD * 2.0
             });
         let rows = &panel.rows;
-        let actions = list(
+        let actions = menu_list(
             &mut panel.cursor,
             rows.len(),
             row_height,

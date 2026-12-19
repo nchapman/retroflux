@@ -231,14 +231,40 @@ impl<M> Layout<'_, M> {
                 };
                 // Never build more rows than there are physical scanlines.
                 let height = list.height.max(1.0 / viewport.scale);
-                list.state
-                    .fit(list.count, (content.height / height).floor() as usize);
-                for (offset, index) in list.state.visible().enumerate() {
+                let capacity = (content.height / height).floor() as usize;
+                // Keep at least one row on very short surfaces. Reserve both
+                // bands together so scrolling never changes the page size.
+                let indicators = list.indicators.filter(|markers| {
+                    list.count > capacity && content.height >= height + 2.0 * markers.height
+                });
+                let band = indicators.as_ref().map_or(0.0, |markers| markers.height);
+                list.state.fit(
+                    list.count,
+                    ((content.height - 2.0 * band) / height).floor() as usize,
+                );
+                let visible = list.state.visible();
+                if let Some(markers) = indicators {
+                    let above = Rect {
+                        height: band,
+                        ..content
+                    };
+                    if visible.start > 0 {
+                        self.subtree(markers.above, above, clip, color, bold);
+                    }
+                    if visible.end < list.count {
+                        let below = Rect {
+                            y: content.y + band + visible.len() as f32 * height,
+                            ..above
+                        };
+                        self.subtree(markers.below, below, clip, color, bold);
+                    }
+                }
+                for (offset, index) in visible.enumerate() {
                     let selected = list.state.selected() == Some(index);
                     let mut row = (list.build)(index, selected);
                     row.focused = selected && element.focused;
                     let area = Rect {
-                        y: content.y + offset as f32 * height,
+                        y: content.y + band + offset as f32 * height,
                         height,
                         ..content
                     };

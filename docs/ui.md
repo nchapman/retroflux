@@ -19,7 +19,10 @@ files, or add `--emulators DIR` to [launch games](library.md#launch-games).
 Tap past either end to wrap. Hold to scroll faster and stop at the boundary.
 In a real folder, L goes to the start of the current initial group, then
 the previous group. R goes to the start of the next. The demo and size
-picker use those buttons for paging instead.
+picker use those buttons for paging instead. Small arrows above and below a
+list mark the directions with more rows. The footer groups secondary actions
+on the left and navigation on the right. Each launcher hint is a separate
+tap target, even when it shares a pill.
 
 Click or tap a row or footer hint to activate it. Use `-`, `+` or `0` to
 change or reset zoom. F1–F8 request physical window sizes from 320×240 to
@@ -94,7 +97,10 @@ fn browser<'a>(cursor: &'a mut ListState, names: &'a [String]) -> Element<'a, Ac
   the last layout's item count and visible range. Rebuild on changes before
   handling confirm. Layout clamps the cursor when the collection shrinks and
   calls the row builder only for the current page. See the [three list
-  examples](../apps/retroflux/src/launcher/menu.rs).
+  examples](../apps/retroflux/src/launcher/menu.rs). Use
+  `.scroll_indicators(height, above, below)` to reserve two bands on an
+  overflowing list. Layout shows each indicator only when rows are hidden
+  on its side and omits both if a full row would no longer fit.
 
 ## Extending the toolkit
 

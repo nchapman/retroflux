@@ -111,8 +111,10 @@ impl Launcher {
         }
         let size = self.window.inner_size();
         let zoom = f32::from(self.menu.percent()) / 100.0;
-        self.frame = Viewport::new(size.width, size.height, 480.0, zoom)
-            .map(|viewport| self.ui.layout(viewport, self.menu.view()));
+        self.frame = Viewport::new(size.width, size.height, 480.0, zoom).map(|viewport| {
+            self.ui
+                .layout(viewport, self.menu.view(viewport.logical_size().0))
+        });
         self.pressed = None;
         self.window.request_redraw();
     }

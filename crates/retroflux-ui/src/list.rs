@@ -82,9 +82,36 @@ impl ListState {
     }
 }
 
+pub(crate) struct Indicators<'a, M> {
+    pub height: f32,
+    pub above: Element<'a, M>,
+    pub below: Element<'a, M>,
+}
+
+impl<'a, M> Element<'a, M> {
+    /// Reserve equal bands only when this list overflows. Each band is
+    /// painted only if more rows exist in that direction after layout.
+    #[track_caller]
+    pub fn scroll_indicators(mut self, height: f32, above: Self, below: Self) -> Self {
+        assert!(
+            height.is_finite() && height > 0.0,
+            "expected a positive indicator height"
+        );
+        if let Content::List(list) = &mut self.content {
+            list.indicators = Some(Box::new(Indicators {
+                height,
+                above,
+                below,
+            }));
+        }
+        self
+    }
+}
+
 pub(crate) struct List<'a, M> {
     pub state: &'a mut ListState,
     pub count: usize,
+    pub indicators: Option<Box<Indicators<'a, M>>>,
     pub height: f32,
     pub build: Box<dyn FnMut(usize, bool) -> Element<'a, M> + 'a>,
 }
@@ -106,6 +133,7 @@ pub fn list<'a, M>(
         state,
         count,
         height: row_height,
+        indicators: None,
         build: Box::new(build),
     }))
     .grow()

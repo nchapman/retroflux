@@ -61,6 +61,13 @@ for core settings and highlight the label separately from its value.
 The source starts rows below the header. Retroflux also centers short
 lists vertically between its heading and help, retaining controller hints.
 
+Where do extra actions and scrolling cues belong? LessUI’s
+[launcher footer](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/launcher.c#L2426-L2445)
+groups navigation on the right and secondary actions on the left. Its
+[options list](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/player/player.c#L6053-L6067)
+shows a centered marker at each edge with hidden rows. Retroflux uses
+its own layout elements for both and also marks overflow in the library.
+
 ## Provenance log
 
 The native SDK and Pulse use original Rust code. The public Rust core-authoring
