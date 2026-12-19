@@ -495,6 +495,20 @@ start lateness separately; nearest-rank percentiles are computed only on exit.
 Manual advances, fast-forward and wakes that only check audio pressure do not
 enter this window. These are neither GPU timings nor display intervals.
 
+The desktop player uses `publish_sampled` to attach a sequence number and
+sampling and publication timestamps to each [frame slot](../crates/retroflux-video/src/software/channel.rs).
+The presenter acquires a drawable **before** selecting the newest slot:
+a vsync wait can span multiple core steps. `FrameReceiver::timing()` reads
+the selected slot without advancing it, even if another frame arrives
+during rendering. The [presentation report](cli.md#video-output) measures
+distinct submissions, not surface redraws or physical display refreshes.
+
+Wayland's frame callbacks already throttle redraws. On Wayland surfaces
+that advertise mailbox presentation we keep vsync but allow replacement
+of a queued frame rather than waiting behind a second FIFO. Other surfaces
+use automatic vsync. This is independent of the core's graphics API and
+the external-memory transfer between the core and display devices.
+
 ### Using another display
 
 Use `retroflux-video` with `default-features = false` for software frames

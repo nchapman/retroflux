@@ -32,6 +32,7 @@ pub(crate) struct Game {
     pending: Arc<PendingFrame>,
     startup: Option<(Receiver<DisplayPort>, StopPlayback<Command>)>,
     display: Option<Display>,
+    presentation: super::timing::Presentation,
     worker: Option<JoinHandle<Result<(), String>>>,
 }
 
@@ -64,6 +65,7 @@ impl Game {
             pending: Arc::default(),
             startup: Some((startup, stop)),
             display: None,
+            presentation: Default::default(),
             worker: Some(worker),
         })
     }
@@ -130,7 +132,7 @@ impl Game {
 
     pub fn draw(&mut self, window: &Window, presenter: &mut Presenter) -> AppResult<()> {
         if let Some(display) = &mut self.display {
-            display.draw(window, presenter)?;
+            display.draw(window, presenter, &mut self.presentation)?;
         }
         Ok(())
     }
@@ -145,7 +147,9 @@ impl Game {
     pub fn finish(&mut self) -> Result<(), String> {
         self.stop();
         if let Some(worker) = self.worker.take() {
-            worker.join().map_err(|_| "emulation thread panicked")??;
+            let result = worker.join();
+            self.presentation.report();
+            return result.map_err(|_| "emulation thread panicked")?;
         }
         Ok(())
     }

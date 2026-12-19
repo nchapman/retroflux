@@ -103,6 +103,14 @@ fn present_until_budget_or_core_shutdown() {
         );
         assert!(summary.contains(av), "{summary}");
         assert!(
+            summary.contains("Presentation: ") && summary.contains(" distinct publications"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("sample to call ") && summary.contains("publication to call "),
+            "{summary}"
+        );
+        assert!(
             summary.contains(&format!("/{frames} normal steps over budget")),
             "{summary}"
         );

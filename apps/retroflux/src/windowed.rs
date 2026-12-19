@@ -90,7 +90,7 @@ pub(super) fn run(
     };
     let (stop, pacing) = command_loop();
     let (ready, startup) = mpsc::channel();
-    let mut draws = 0;
+    let mut presentation = timing::Presentation::default();
     thread::scope(|scope| -> AppResult<()> {
         let worker = thread::Builder::new()
             .name("retroflux-core".into())
@@ -108,13 +108,14 @@ pub(super) fn run(
             })?;
         // Failed loads and zero-step runs never need a window or audio device.
         let display = match startup.recv() {
-            Ok(port) => show(port, scale, args, &mut draws, stop),
+            Ok(port) => show(port, scale, args, &mut presentation, stop),
             Err(_) => Ok(()),
         };
         let result = worker
             .join()
             .unwrap_or_else(|_| Err("emulation thread panicked".into()));
-        finish_window(display, result, draws)
+        presentation.report();
+        finish_window(display, result, presentation.draws)
     })
 }
 
@@ -345,7 +346,7 @@ impl Playback {
         let interval = self.saves.as_ref().and_then(Persistence::autosave_interval);
         let mut last_save = Instant::now();
         let mut last_pads: Option<Instant> = None;
-        let mut timing = timing::Timing::new();
+        let mut timing = timing::Timing::default();
         let mut deadline = Instant::now();
         let mut speed = None;
         loop {
@@ -570,7 +571,7 @@ impl Playback {
         let state =
             Sound::step(sound, session, host, mode, stalled).map_err(|error| error.to_string())?;
         let current = self.av.clock.current().ok_or("missing AV settings")?;
-        let published = self.video.publish(current.geometry)?;
+        let published = self.video.publish_sampled(current.geometry, now)?;
         self.report.steps += 1;
         if state == Step::Shutdown || budget == Some(self.report.steps) {
             return Ok((None, published));
@@ -605,7 +606,6 @@ impl DisplayPort {
             frames: self.frames,
             keyboard: Keyboard::default(),
             keys: self.keys,
-            draws: 0,
         };
         display.focus(display.window.has_focus());
         self.begin
@@ -619,7 +619,7 @@ fn show(
     port: DisplayPort,
     scale: Scale,
     args: &clap::ArgMatches,
-    draws: &mut usize,
+    presentation: &mut timing::Presentation,
     control: StopPlayback<Command>,
 ) -> AppResult<()> {
     let shaders = args
@@ -653,7 +653,7 @@ fn show(
         Ok(Standalone {
             display,
             presenter,
-            draws,
+            presentation,
         })
     })
 }
@@ -661,7 +661,7 @@ fn show(
 struct Standalone<'a> {
     display: Display,
     presenter: Presenter,
-    draws: &'a mut usize,
+    presentation: &'a mut timing::Presentation,
 }
 
 impl Application for Standalone<'_> {
@@ -675,9 +675,8 @@ impl Application for Standalone<'_> {
         self.display.overlay.deadline()
     }
     fn draw(&mut self, window: &Window) -> AppResult<()> {
-        self.display.draw(window, &mut self.presenter)?;
-        *self.draws = self.display.draws;
-        Ok(())
+        self.display
+            .draw(window, &mut self.presenter, self.presentation)
     }
 }
 
@@ -742,7 +741,6 @@ struct Display {
     frames: FrameReceiver,
     keyboard: Keyboard<KeyCode>,
     keys: Input<Keyboard<KeyCode>>,
-    draws: usize,
 }
 
 impl Display {
@@ -809,7 +807,12 @@ impl Display {
         self.keys.write(self.keyboard.clone());
     }
 
-    fn draw(&mut self, window: &Window, presenter: &mut Presenter) -> AppResult<()> {
+    fn draw(
+        &mut self,
+        window: &Window,
+        presenter: &mut Presenter,
+        presentation: &mut timing::Presentation,
+    ) -> AppResult<()> {
         while let Some(key) = self.menu_keys.as_ref().and_then(|rx| rx.try_recv().ok()) {
             if window.has_focus() {
                 self.menu_key(key);
@@ -842,13 +845,13 @@ impl Display {
                 |text| format!("Retroflux — {text}"),
             ));
         }
-        let Some((video, geometry)) = self.frames.latest() else {
-            return Ok(());
-        };
-        if presenter.draw(window.inner_size().into(), video, geometry, || {
-            window.pre_present_notify()
-        })? {
-            self.draws += 1;
+        let mut present = None;
+        if presenter.draw_latest(window.inner_size().into(), &mut self.frames, || {
+            window.pre_present_notify();
+            present = Some(Instant::now());
+        })? && let (Some(frame), Some(call)) = (self.frames.timing(), present)
+        {
+            presentation.record(frame, call);
         }
         Ok(())
     }

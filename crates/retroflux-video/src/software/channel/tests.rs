@@ -52,6 +52,31 @@ fn coalesces_callbacks_and_preserves_consumed_state_across_repeats() {
 }
 
 #[test]
+fn timing_follows_the_selected_image_not_the_newest_pending_image() {
+    let (mut tx, mut rx) = frame_channel();
+    let first = Instant::now();
+    submit(&mut tx, 1);
+    tx.publish_sampled(BASE, first).unwrap();
+    receive(&mut rx, BASE, 1);
+    assert!(tx.repeat_frame());
+    assert!(!tx.publish_sampled(BASE, first).unwrap());
+    submit(&mut tx, 2);
+    tx.publish_sampled(BASE, first).unwrap();
+    let last = Instant::now();
+    tx.publish_sampled(WIDE, last).unwrap();
+    assert_eq!(rx.timing().unwrap().sampled, first);
+    assert_eq!(rx.timing().unwrap().sequence, 1);
+    receive(&mut rx, WIDE, 2);
+    let timing = rx.timing().unwrap();
+    assert_eq!(timing.sampled, last);
+    assert!(timing.published >= last);
+    assert_eq!(timing.sequence, 3);
+    tx.publish(BASE).unwrap();
+    receive(&mut rx, BASE, 2);
+    assert!(rx.timing().is_none());
+}
+
+#[test]
 fn geometry_only_publications_share_pixels_even_when_the_image_was_skipped() {
     let (mut tx, mut rx) = frame_channel();
     submit(&mut tx, 1);

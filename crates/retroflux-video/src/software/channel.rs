@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use triple_buffer::{Input, Output, TripleBuffer};
 
 use super::*;
@@ -5,7 +7,19 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-type Slot = Option<(SoftwareVideo, Geometry)>;
+type Slot = Option<(SoftwareVideo, Geometry, Option<FrameTiming>)>;
+
+/// Host timestamps travel in the same slot as the image, even when a slow
+/// consumer skips publications. These are not GPU or display timestamps.
+#[derive(Debug, Clone, Copy)]
+pub struct FrameTiming {
+    /// One-based channel publication number, not a count of core callbacks.
+    pub sequence: u64,
+    /// Start of host input sampling for the step that published this image.
+    pub sampled: Instant,
+    /// Just before handing off the completed frame.
+    pub published: Instant,
+}
 
 /// A single producer and consumer exchanging only the newest complete frame.
 ///
@@ -43,6 +57,7 @@ pub fn frame_channel() -> (FramePublisher, FrameReceiver) {
         spare: Default::default(),
         geometry: None,
         dirty: false,
+        sequence: 0,
     };
     (publisher, FrameReceiver { output })
 }
@@ -54,11 +69,29 @@ pub struct FramePublisher {
     spare: [Arc<Vec<u8>>; 2],
     geometry: Option<Geometry>,
     dirty: bool,
+    sequence: u64,
 }
 
 impl FramePublisher {
     /// Publish new pixels or a change in how the last image should be displayed.
     pub fn publish(&mut self, geometry: Geometry) -> Result<bool, &'static str> {
+        self.publish_inner(geometry, None)
+    }
+
+    /// Like [Self::publish], attaching the sampling start to a completed publication.
+    pub fn publish_sampled(
+        &mut self,
+        geometry: Geometry,
+        sampled: Instant,
+    ) -> Result<bool, &'static str> {
+        self.publish_inner(geometry, Some(sampled))
+    }
+
+    fn publish_inner(
+        &mut self,
+        geometry: Geometry,
+        sampled: Option<Instant>,
+    ) -> Result<bool, &'static str> {
         let latest = &self.latest;
         latest.check()?;
         let empty = latest.pending.is_none();
@@ -75,7 +108,13 @@ impl FramePublisher {
             presentations: latest.presentations,
             error: None,
         };
-        *self.input.input_buffer_mut() = Some((video, geometry));
+        self.sequence += 1;
+        let timing = sampled.map(|sampled| FrameTiming {
+            sequence: self.sequence,
+            sampled,
+            published: Instant::now(),
+        });
+        *self.input.input_buffer_mut() = Some((video, geometry, timing));
         self.input.publish();
         // Release the recycled slot's reference immediately. Only the visible
         // and waiting slots can now pin buffers, leaving one free to write.
@@ -160,10 +199,20 @@ pub struct FrameReceiver {
 }
 
 impl FrameReceiver {
+    #[cfg(feature = "gpu")]
+    pub(crate) fn has_frame(&self) -> bool {
+        self.output.output_buffer().is_some() || self.output.updated()
+    }
+
     /// Keep the current video and its upload state until a newer publication arrives.
     pub fn latest(&mut self) -> Option<(&mut SoftwareVideo, Geometry)> {
         self.output.update();
-        let (video, geometry) = self.output.output_buffer_mut().as_mut()?;
+        let (video, geometry, _) = self.output.output_buffer_mut().as_mut()?;
         Some((video, *geometry))
+    }
+
+    /// Timing for the last [Self::latest] selection. Never advances to a newer frame.
+    pub fn timing(&self) -> Option<FrameTiming> {
+        self.output.output_buffer().as_ref()?.2
     }
 }

@@ -206,6 +206,24 @@ unavailable. Use `--compatibility-report` to check the actual transfer counts.
 See [requirements](compatibility.md#flycast-on-linux) and the
 [hardware benchmark](hardware-bench.md).
 
+For windowed runs, compare `Presentation` and `Present call` with `Pacing`:
+
+- Distinct publications count new images or geometry changes submitted to
+  the window. Bypassed publications were superseded before the last such
+  submission. Redrawing the same publication doesn't add a timing sample.
+- `sample to call` starts just before the worker samples input for that step.
+  `publication to call` starts when it hands the image to the display thread.
+  Both stop just before the host calls present. `interval` is the time
+  between those calls for distinct publications.
+- Each series covers up to 600 recent measurements. Unlike the normal-speed
+  step report, these include manual steps, fast-forward and gaps across
+  pauses. Menu draws don't count. For a steady-state comparison let playback
+  run uninterrupted at normal speed.
+
+These aren't button-to-screen measurements. They don't include waiting for
+the next input sample, compositor queuing or panel scanout. A submitted
+frame can still be replaced before it's visible.
+
 Append `--shader examples/shaders/scanlines.wgsl` to a windowed `run`
 command to try the [scanline effect](../examples/shaders/scanlines.wgsl).
 Repeat the option to chain trusted local WGSL files in order. Each defines

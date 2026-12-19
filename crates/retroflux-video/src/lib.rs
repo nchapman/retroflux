@@ -8,7 +8,7 @@ mod software;
 pub use presenter::{PassSize, Presenter, ShaderPass};
 #[cfg(feature = "gpu")]
 use retroflux_gpu::open_device;
-pub use software::channel::{FramePublisher, FrameReceiver, frame_channel};
+pub use software::channel::{FramePublisher, FrameReceiver, FrameTiming, frame_channel};
 pub use software::{Scale, SoftwareVideo, Upload, Viewport};
 
 use retroflux_core::{PixelFormat, VideoFrame, VideoSink};

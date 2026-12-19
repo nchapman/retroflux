@@ -26,9 +26,45 @@ pub struct Presenter {
     scale: Scale,
 }
 
+fn select_latest<T>(
+    frames: &mut crate::FrameReceiver,
+    acquire: impl FnOnce() -> Result<Option<T>>,
+) -> Result<Option<(T, &mut SoftwareVideo, Geometry)>> {
+    if !frames.has_frame() {
+        return Ok(None);
+    }
+    // A vsync or resize wait can span multiple publications. Don't pin
+    // a stale image before that wait or consume an upload on timeout.
+    let Some(output) = acquire()? else {
+        return Ok(None);
+    };
+    Ok(frames
+        .latest()
+        .map(|(video, geometry)| (output, video, geometry)))
+}
+
+fn present_mode(wayland: bool, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    // Wayland already paces redraws with surface frame callbacks. A second
+    // FIFO can cost an extra refresh. Mailbox keeps vsync but allows a
+    // pending image to be replaced by a newer one.
+    if wayland && supported.contains(&wgpu::PresentMode::Mailbox) {
+        wgpu::PresentMode::Mailbox
+    } else {
+        wgpu::PresentMode::AutoVsync
+    }
+}
+
 impl Presenter {
     pub fn new(window: impl Into<wgpu::SurfaceTarget<'static>>, scale: Scale) -> Result<Self> {
         let instance = wgpu::Instance::default();
+        let window = window.into();
+        let handle = match &window {
+            wgpu::SurfaceTarget::DisplayAndWindow(w) => w.window_handle().ok(),
+            wgpu::SurfaceTarget::Window(w) => w.window_handle().ok(),
+            _ => None,
+        };
+        let wayland =
+            handle.is_some_and(|h| matches!(h.as_raw(), wgpu::rwh::RawWindowHandle::Wayland(_)));
         let surface = instance.create_surface(window)?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             compatible_surface: Some(&surface),
@@ -38,7 +74,8 @@ impl Presenter {
         let mut config = surface
             .get_default_config(&adapter, 0, 0)
             .ok_or("no compatible GPU window format")?;
-        config.present_mode = wgpu::PresentMode::AutoVsync;
+        config.present_mode =
+            present_mode(wayland, &surface.get_capabilities(&adapter).present_modes);
         let renderer = Renderer::new(&adapter, config.format)?;
         Ok(Self {
             surface,
@@ -94,6 +131,31 @@ impl Presenter {
         let Some(output) = self.acquire(size)? else {
             return Ok(false);
         };
+        self.present_video(output, size, video, geometry, pre_present)
+    }
+
+    /// Select the newest publication only once a drawable is available.
+    /// On success [crate::FrameReceiver::timing] identifies that selection.
+    pub fn draw_latest(
+        &mut self,
+        size: (u32, u32),
+        frames: &mut crate::FrameReceiver,
+        pre_present: impl FnOnce(),
+    ) -> Result<bool> {
+        let Some((output, video, geometry)) = select_latest(frames, || self.acquire(size))? else {
+            return Ok(false);
+        };
+        self.present_video(output, size, video, geometry, pre_present)
+    }
+
+    fn present_video(
+        &mut self,
+        output: wgpu::SurfaceTexture,
+        size: (u32, u32),
+        video: &mut SoftwareVideo,
+        geometry: Geometry,
+        pre_present: impl FnOnce(),
+    ) -> Result<bool> {
         self.renderer.update(video)?;
         let view = output.texture.create_view(&Default::default());
         self.renderer.render(&view, size, geometry, self.scale)?;

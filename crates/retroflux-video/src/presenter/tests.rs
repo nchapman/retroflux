@@ -26,6 +26,47 @@ const INVERT: ShaderPass<'static> = ShaderPass {
 const STRIDE: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 
 #[test]
+fn only_wayland_surfaces_supporting_mailbox_override_auto_vsync() {
+    use wgpu::PresentMode::{AutoVsync, Fifo, Immediate, Mailbox};
+    assert_eq!(present_mode(true, &[Fifo, Mailbox]), Mailbox);
+    assert_eq!(present_mode(true, &[Fifo, Immediate]), AutoVsync);
+    assert_eq!(present_mode(false, &[Fifo, Mailbox]), AutoVsync);
+}
+
+#[test]
+fn select_after_a_blocked_drawable_keeps_the_freshest_upload() -> Result<()> {
+    let (mut tx, mut rx) = crate::frame_channel();
+    assert!(select_latest::<()>(&mut rx, || panic!("no frame to draw"))?.is_none());
+    let mut publish = |blue: u8| {
+        tx.submit_frame(VideoFrame {
+            data: &u32::from(blue).to_ne_bytes(),
+            width: 1,
+            height: 1,
+            pitch: 4,
+            format: PixelFormat::Xrgb8888,
+        });
+        tx.publish(Geometry {
+            width: 1,
+            height: 1,
+            aspect_ratio: Some(f32::from(blue)),
+        })
+        .unwrap();
+    };
+    publish(1);
+    assert!(select_latest::<()>(&mut rx, || Ok(None))?.is_none());
+    let (_, video, geometry) = select_latest(&mut rx, || {
+        // Two steps finish while waiting on a busy surface.
+        publish(2);
+        publish(3);
+        Ok(Some(()))
+    })?
+    .unwrap();
+    assert_eq!(video.take_upload()?.unwrap().2, [0, 0, 3, 255]);
+    assert_eq!(geometry.aspect_ratio, Some(3.0));
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires a GPU; run mise run video:check"]
 fn gpu_output_preserves_colors_orientation_and_black_bars() -> Result<()> {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
