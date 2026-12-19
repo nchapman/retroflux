@@ -171,3 +171,139 @@ fn limits_repeated_report_labels_across_files() {
     fs::write(dir.join("labels"), capture(&points)).unwrap();
     assert!(invalid(dir, &["labels"; 8]).contains("8192"));
 }
+
+fn access(kind: &str, address: u64, value: u8) -> Value {
+    json!({"type":"bus","kind":kind,"space":"cpu","address":address,"value":value})
+}
+
+#[test]
+fn register_evidence_is_scoped_directional_and_additive_without_changing_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut other = access("write", 17, 255);
+    other["space"] = json!("aux");
+    let mut mapped = access("read", 16, 0x81);
+    mapped["location"] = json!({"region":"io","offset":0});
+    let blocked = json!({"type":"execution","component":"cpu","activity":1,
+        "action":{"kind":"write","space":"cpu","address":16,"value":0,"outcome":"blocked"}});
+    let first = capture(&[
+        access("write", 32, 0),
+        mapped,
+        access("read", 16, 1),
+        access("write", 16, 255),
+        access("read", 18, 1),
+        other,
+        blocked,
+    ]);
+    fs::write(dir.join("a"), first).unwrap();
+    fs::write(
+        dir.join("b"),
+        capture(&[access("read", 16, 0x02), access("write", 17, 0x55)]),
+    )
+    .unwrap();
+    fs::write(dir.join("none"), capture(&[fetch("cpu", 16, None)])).unwrap();
+    let output = run(
+        dir,
+        &[
+            "--io-space",
+            "cpu",
+            "--io-range",
+            "32",
+            "--io-range",
+            "0x10-0x11",
+            "a",
+            "b",
+            "a",
+            "none",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let mut report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let empty = json!({"count":0,"seen_zero":0,"seen_one":0});
+    let a = json!([
+        {"address":16,"reads":{"count":2,"seen_zero":254,"seen_one":129},"writes":{"count":1,"seen_zero":0,"seen_one":255}},
+        {"address":32,"reads":empty,"writes":{"count":1,"seen_zero":255,"seen_one":0}}
+    ]);
+    assert_eq!(report["files"][0]["registers"], a);
+    assert_eq!(report["files"][2]["registers"], a);
+    assert_eq!(report["files"][3]["registers"], json!([]));
+    assert_eq!(
+        report["io"],
+        json!({"space":"cpu","ranges":[[16,17],[32,32]],"registers":[
+            {"address":16,"reads":{"count":5,"seen_zero":255,"seen_one":131},"writes":{"count":2,"seen_zero":0,"seen_one":255}},
+            {"address":17,"reads":empty,"writes":{"count":1,"seen_zero":170,"seen_one":85}},
+            {"address":32,"reads":empty,"writes":{"count":2,"seen_zero":255,"seen_one":0}}
+        ]})
+    );
+    report.as_object_mut().unwrap().remove("io");
+    for file in report["files"].as_array_mut().unwrap() {
+        file.as_object_mut().unwrap().remove("registers");
+    }
+    let plain = run(dir, &["a", "b", "a", "none"]);
+    assert_eq!(
+        report,
+        serde_json::from_slice::<Value>(&plain.stdout).unwrap()
+    );
+}
+
+#[test]
+fn register_scope_requires_a_valid_space_and_bounded_disjoint_ranges() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join("a"), capture(&[access("read", u64::MAX, 0)])).unwrap();
+    invalid(dir, &["--io-space", "cpu", "a"]);
+    invalid(dir, &["--io-range", "1", "a"]);
+    invalid(dir, &["--io-space", " ", "--io-range", "1", "a"]);
+    for range in [
+        "",
+        "0x",
+        "0x+1",
+        "1-",
+        "2-1",
+        "0-0xffffffffffffffff",
+        "0-4096",
+        "18446744073709551616",
+    ] {
+        invalid(dir, &["--io-space", "cpu", "--io-range", range, "a"]);
+    }
+    for range in ["0-1", "1-2", "2-4096"] {
+        invalid(
+            dir,
+            &[
+                "--io-space",
+                "cpu",
+                "--io-range",
+                "0-1",
+                "--io-range",
+                range,
+                "a",
+            ],
+        );
+    }
+    let args = ["--io-space", "cpu", "--io-range", "0xffffffffffffffff", "a"];
+    let report: Value = serde_json::from_slice(&run(dir, &args).stdout).unwrap();
+    assert_eq!(report["io"]["registers"][0]["address"], u64::MAX);
+    fs::write(dir.join("a"), capture(&[])).unwrap();
+    assert!(invalid(dir, &args).contains("header"));
+}
+
+#[test]
+fn limits_register_rows_across_repeated_inputs_without_partial_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let events: Vec<_> = (0..4096).map(|n| access("write", n, 1)).collect();
+    fs::write(dir.join("full"), capture(&events)).unwrap();
+    let error = invalid(
+        dir,
+        &[
+            "--io-space",
+            "cpu",
+            "--io-range",
+            "0-4095",
+            "full",
+            "full",
+            "full",
+        ],
+    );
+    assert!(error.contains("8192"), "{error}");
+}

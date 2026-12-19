@@ -1,15 +1,18 @@
 //! Ordered, offline execution coverage over validated timeline captures.
+mod registers;
+
 use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Arg, ArgMatches, Command, value_parser};
+use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use retroflux_trace::timeline::{Event, Kind, Physical, Reader};
 use serde_json::{Value, json};
 
 use super::AppResult;
+use registers::Registers;
 
 const MAX_FILES: usize = 256;
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
@@ -20,6 +23,22 @@ const MAX_REPORT: usize = 4 * 1024 * 1024;
 pub(super) fn command() -> Command {
     Command::new("coverage")
         .about("Summarize ordered timeline captures and suggest a subset (JSON, not a verdict)")
+        .arg(
+            Arg::new("io-space")
+                .long("io-space")
+                .value_name("SPACE")
+                .requires("io-range")
+                .help("Report bus reads, writes and bit masks in this exact logical space, not hardware effects"),
+        )
+        .arg(
+            Arg::new("io-range")
+                .long("io-range")
+                .value_name("ADDRESS|START-END")
+                .action(ArgAction::Append)
+                .value_parser(registers::range)
+                .requires("io-space")
+                .help("Inclusive decimal or 0x addresses (repeatable, disjoint, 4096 addresses total)"),
+        )
         .arg(
             Arg::new("files")
                 .value_name("FILE")
@@ -40,7 +59,10 @@ pub(super) fn run(args: &ArgMatches) -> ExitCode {
 }
 
 fn execute(args: &ArgMatches) -> AppResult<()> {
-    let mut coverage = Coverage::default();
+    let mut coverage = Coverage {
+        registers: Registers::from_args(args)?,
+        ..Coverage::default()
+    };
     let mut files = Vec::new();
     let mut selected = Vec::new();
     for (index, path) in args.get_many::<PathBuf>("files").unwrap().enumerate() {
@@ -53,7 +75,7 @@ fn execute(args: &ArgMatches) -> AppResult<()> {
         files.push(report);
     }
     let (stream, domain, clock) = coverage.identity.expect("at least one file required");
-    let report = json!({
+    let mut report = json!({
         "schema": "retroflux.execution-coverage.v1",
         "stream": stream, "domain": domain, "clock": clock,
         "files": files, "selected": selected,
@@ -64,6 +86,9 @@ fn execute(args: &ArgMatches) -> AppResult<()> {
             "points": coverage.points.len(),
         },
     });
+    if let Some(registers) = coverage.registers {
+        report["io"] = registers.summary();
+    }
     let mut bytes = serde_json::to_vec(&report)?;
     bytes.push(b'\n');
     if bytes.len() > MAX_REPORT {
@@ -76,6 +101,7 @@ fn execute(args: &ArgMatches) -> AppResult<()> {
 
 #[derive(Default)]
 struct Coverage {
+    registers: Option<Registers>,
     identity: Option<(String, String, String)>,
     bytes: u64,
     labels: usize,
@@ -153,7 +179,18 @@ impl Coverage {
                         return Err("more than 500000 distinct fetch locations".into());
                     }
                 }
-                Event::Bus { .. } | Event::Execution { .. } | Event::Rate { .. } => {}
+                Event::Bus {
+                    kind,
+                    space,
+                    address,
+                    value,
+                    ..
+                } => {
+                    if let Some(registers) = &mut self.registers {
+                        registers.observe(&space, address, kind, value);
+                    }
+                }
+                Event::Execution { .. } | Event::Rate { .. } => {}
                 Event::Hardware {
                     component, event, ..
                 } => {
@@ -179,7 +216,7 @@ impl Coverage {
         let novel_hardware = hardware.difference(&self.hardware).count();
         let novel_points = points.difference(&self.points).count();
         let adds_coverage = physical.novel + unmapped.novel + novel_hardware + novel_points > 0;
-        let report = json!({
+        let mut report = json!({
             "file": name, "request_id": request_id,
             "physical_fetches": physical.unique, "unmapped_fetches": unmapped.unique,
             "components": components, "hardware_events": hardware, "points": points,
@@ -188,6 +225,9 @@ impl Coverage {
                 "hardware_events": novel_hardware, "points": novel_points,
             },
         });
+        if let Some(registers) = &mut self.registers {
+            report["registers"] = registers.finish_file()?;
+        }
         self.hardware.extend(hardware);
         self.points.extend(points);
         Ok((report, adds_coverage))

@@ -18,13 +18,48 @@ claims. Request IDs and capture lengths can differ.
 
 ## Does this show which registers a game used?
 
-Not automatically. A timeline producer can emit a named event or point
-for a register access, but this report doesn't aggregate bus reads, writes
-or bit values. For Game Boy, [capture a bus trace](traces.md#trace-a-gameplay-recording)
-and use `inspect-trace` to check a particular CPU address in the captured
-interval. An absent access says nothing about the rest of the recording.
-[Suite-wide register coverage](../PLAN.md#future-work-register-coverage)
-is future work.
+For [timelines](timelines.md#capture-contract) with bus records, name the
+logical space and addresses to inspect. For example, if the producer labels
+Game Boy CPU accesses `cpu`, check the I/O page and interrupt enable byte:
+
+```sh
+"$lab" coverage --io-space cpu --io-range 0xff00-0xff7f --io-range 0xffff \
+  boot.jsonl transfer.jsonl > io.json
+jq '.files[] | {file, registers}' io.json
+jq '.io.registers[] | select(.writes.count > 0)' io.json
+```
+
+Use one exact, case-sensitive timeline space and one or more disjoint
+`--io-range` arguments. Each takes a single address or inclusive `START-END`
+(decimal or `0x` hexadecimal, unsigned 64-bit). At most 4,096 addresses can
+be requested in total. Lab doesn't infer a register map or hardware model.
+Identify the model in the domain and analyze reference and candidate captures
+in separate invocations. This doesn't replay suites or read the separate
+[Game Boy CPU trace format](traces.md#trace-a-gameplay-recording).
+
+Only with these options, `files[].registers` lists observations per input and
+`io.registers` combines **all** inputs, including repeated files. `io.space`
+and `io.ranges` record the scope, with sorted `[start,end]` pairs. Rows are
+sorted by logical `address` regardless of physical mapping. Only `bus` reads
+and writes count, not fetches, execution metadata or hardware events. Each
+row has separate `reads` and `writes` objects. For example, reads of `0x81`
+and `0x01` give:
+
+```json
+{"address":65280,"reads":{"count":2,"seen_zero":254,"seen_one":129},"writes":{"count":0,"seen_zero":0,"seen_one":0}}
+```
+
+`count` counts accesses, including repeats. Each mask sets a bit if that
+bit was observed with the indicated value at least once. Here bit 7 was
+seen both ways; bit 0 was only seen set. Zero counts have both masks clear.
+Addresses with neither access are omitted; no matches give `[]`. Missing
+observations mean **unknown**, not that the machine never accessed a register.
+
+A write to a DMA control register doesn't prove it was accepted or that a
+transfer completed. Look for independent completion events or check outputs.
+The masks preserve neither order nor combinations of bits. `novel`, `union`
+and `selected` still use only the four categories below: a route with unique
+register observations can be absent from `selected`.
 
 ## Read the report
 
@@ -67,7 +102,8 @@ The command accepts 1–256 regular files (UTF-8 paths up to 4096 bytes), up to
 512 MiB combined. Timeline reader limits apply to each capture. Across the
 batch it accepts at most 500,000 distinct fetch keys (both kinds combined)
 and 8,192 hardware-event and point pairs summed after deduplication **within
-each file**. The output limit is 4 MiB. Over-limit data isn't sampled or
+each file**. With register reporting, the sum of per-file register rows
+is limited to 8,192. The output limit is 4 MiB. Over-limit data isn't sampled or
 truncated. Invalid inputs, including incomplete or out-of-order timelines,
 produce a diagnostic on stderr and exit 2 without a partial JSON report.
 Exit 0 means analysis succeeded, even if no input added coverage.

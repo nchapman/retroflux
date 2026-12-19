@@ -46,12 +46,12 @@ generalizing it.
 
 #### Future work: register coverage
 
-[Execution coverage](docs/execution-coverage.md) already measures novel
-fetches and explicit observations in compatible timeline captures. It does
-not yet replay a suite and report which I/O registers or bits it exercised.
+[Execution coverage](docs/execution-coverage.md) reports reads, writes and
+observed bit values for selected addresses in compatible timeline captures.
+It doesn't replay suites or read native Game Boy bus traces.
 
-Start with GB/CGB. Summarize reads, writes and observed bit values per
-route without saving a full bus trace. Track actual behavior separately:
+Next, collect the same observations per frozen GB/CGB route during replay
+without saving a full bus trace. Track actual behavior separately:
 writing a DMA control register isn't evidence that a transfer completed.
 Keep reference and candidate observations distinct, identify the hardware
 model and report unsupported observations as unknown. Use gaps to guide
@@ -62,7 +62,9 @@ new routes, never to replace parity checks or silently drop existing cases.
 [Desktop shortcuts](docs/cli.md#windowed-shortcuts), [profiles](docs/profiles.md)
 and [battery checkpoints](docs/autosaves.md) have landed ahead of the original
 sequence. Follow up with per-core mappings and runtime option visibility
-updates. Verify fast-forward timing and core overrides on more real cores.
+updates. Deterministic tests cover missed display deadlines, audio recovery
+with simulated clock drift, and restart after save failures. Verify fast-forward
+timing and core overrides on more real cores.
 
 **Exit criteria:** exercise pause, single-step, reset, remapping, slot hotkeys
 and periodic saves under display stalls and failure. Check that controls stay
