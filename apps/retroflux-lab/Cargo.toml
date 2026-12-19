@@ -15,15 +15,16 @@ retroflux-sdk = { workspace = true, features = ["inspection"] }
 retroflux-trace.workspace = true
 retroflux-recording.workspace = true
 
+retroflux-libretro.workspace = true
+serde.workspace = true
+toml.workspace = true
+
 [target.'cfg(unix)'.dependencies]
 base64.workspace = true
 dotenvy.workspace = true
 png.workspace = true
-serde.workspace = true
-toml.workspace = true
 sha2 = "0.10"
 ureq.workspace = true
-retroflux-libretro.workspace = true
 retroflux-compare.workspace = true
 zip.workspace = true
 

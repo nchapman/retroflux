@@ -17,6 +17,8 @@
 //! }
 //! ```
 
+mod probe;
+
 use std::cell::Cell;
 use std::marker::PhantomData;
 
@@ -120,6 +122,47 @@ impl<'a, E: Emulator> Checks<'a, E> {
         self.run("restore", Some((at, Change::Restore)), NativeSession::step)
     }
 
+    /// Restore the machine at `at` in place after advancing to `newer`. Require
+    /// a change in battery or RTC and compare against the earlier machine with
+    /// the newer storage, replaying the suffix from `at`.
+    pub fn restore_with_newer_persistence(&self, at: usize, newer: usize) -> Result<(), CoreError> {
+        if newer <= at || newer > self.frames.len() {
+            return Err("restore_with_newer_persistence: need at < newer <= route length".into());
+        }
+        self.run(
+            "restore_with_newer_persistence",
+            Some((at, Change::Rewind(newer))),
+            NativeSession::step,
+        )
+    }
+
+    /// Test a format-specific invalid edit after `at` inputs, then compare the
+    /// remaining route against uninterrupted execution. Requires deterministic
+    /// serialization and at least one input after the edit.
+    pub fn rejects_corruption(
+        &self,
+        at: usize,
+        corrupt: impl FnOnce(&mut [u8]),
+    ) -> Result<(), CoreError> {
+        if at >= self.frames.len() {
+            return Err("rejects_corruption: need at least one input after the edit".into());
+        }
+        let mut edit = probe::Edit {
+            at,
+            completed: 0,
+            corrupt: Some(corrupt),
+            memory: self.memory,
+        };
+        Checks::<probe::Probe<E>>::new(self.content, self.frames)
+            .options(self.options)
+            .firmware(self.firmware)
+            .memory(self.memory)
+            .with_state()
+            .run("rejects_corruption", None, |session, host| {
+                session.step_observed(host, &mut edit)
+            })
+    }
+
     fn run(
         &self,
         name: &str,
@@ -164,7 +207,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
             if let Some((at, action)) = change
                 && at == frame
             {
-                self.change(action, &mut left, &mut right)
+                self.change(at, action, &mut left, &mut right)
                     .map_err(|e| format!("{name} frame {frame} during {action:?}: {e}"))?;
             }
         }
@@ -173,6 +216,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
 
     fn change(
         &self,
+        at: usize,
         action: Change,
         left: &mut Machine<E>,
         right: &mut Machine<E>,
@@ -185,6 +229,27 @@ impl<'a, E: Emulator> Checks<'a, E> {
                     fresh.copy_persistence(&left.session)?;
                     *left = fresh;
                 }
+            }
+            Change::Rewind(newer) => {
+                let state = right.state()?;
+                for index in at..newer {
+                    let mut input = self.frames[index];
+                    right.capture.begin();
+                    right.session.step(&mut right.capture.host(&mut input))?;
+                    right.capture.finish()?;
+                    if right.session.is_shutdown() {
+                        return Err(format!("shutdown advancing to frame {}", index + 1).into());
+                    }
+                }
+                if left.session.battery() == right.session.battery()
+                    && left.session.rtc() == right.session.rtc()
+                {
+                    return Err("neither battery nor RTC changed".into());
+                }
+                left.copy_persistence(&right.session)?;
+                right
+                    .session
+                    .restore_state(&mut right.capture.host(&mut Frame::default()), &state)?;
             }
             Change::Restore => {
                 let state = right.state()?;
@@ -259,6 +324,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
 enum Change {
     Reset(Reset),
     Restore,
+    Rewind(usize),
 }
 
 struct Machine<E> {
@@ -346,6 +412,13 @@ fn equal(channel: Channel, a: &[u8], b: &[u8]) -> Result<(), CoreError> {
 /// Check [`Emulator::unserialize`] directly: session termination alone cannot establish atomicity.
 pub fn rejects_corruption<E: Emulator>(
     mut machine: E,
+    corrupt: impl FnOnce(&mut [u8]),
+) -> Result<(), CoreError> {
+    check_rejection(&mut machine, corrupt)
+}
+
+fn check_rejection<E: Emulator>(
+    machine: &mut E,
     corrupt: impl FnOnce(&mut [u8]),
 ) -> Result<(), CoreError> {
     let size = machine.state_bytes();

@@ -30,6 +30,7 @@ const FILES: &[(&str, &str)] = templates![
     "docs/quality.md",
     "examples/bench.rs",
     "libretro/Cargo.toml.in",
+    "libretro/core-info.toml",
     "libretro/src/lib.rs",
     "mise.toml",
     "retroflux.local.example.toml",
@@ -93,7 +94,9 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
     }
     let ident = name.replace('-', "_");
     let system = args.get_one::<String>("system").unwrap_or(name);
-    if !system.starts_with(|c: char| c.is_ascii_alphanumeric())
+    if system.len() + name.len() + " ()".len() > 512
+        || system.ends_with(' ')
+        || !system.starts_with(|c: char| c.is_ascii_alphanumeric())
         || !system
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b" ._-()".contains(&c))

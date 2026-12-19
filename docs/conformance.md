@@ -94,6 +94,15 @@ Battery and RTC bytes are compared whenever present.
   immediately and on every subsequent input. This requires working snapshots,
   not necessarily canonical bytes. Pick a prefix that changes storage and a
   suffix that consumes it. This tests fresh-load restore, not in-place rewind.
+- `restore_with_newer_persistence(at, newer)` snapshots the candidate at `at`,
+  advances it to `newer`, then restores **only machine state** in place. The
+  reference stays at `at` and receives the newer battery and RTC bytes. Both
+  sides must agree immediately and when replaying the suffix starting at `at`.
+  Use `at < newer <= route.len()` with no shutdown during the advance. At
+  least one host region must change; choose boundaries where both change to
+  exercise both. Add `.with_state()` for byte comparisons at the rewind and
+  throughout replay. For example, `checks.restore_with_newer_persistence(10, 30)?;`
+  tests that restoring frame 10 keeps frame 30's persistence.
 - `observed(&mut observer)` uses `step_observed` on the candidate and normal
   `step` on the reference. It requires `ObservedEmulator` for that observer.
   Assert expected events separately: a transparent observer may see no events.
@@ -112,14 +121,30 @@ Only test corruptions the format promises to reject. For a format with a
 mandatory magic byte, for example:
 
 ```rust
+let checks = Checks::<MyCore>::new(Content::Bytes(rom), &route)
+    .memory(&[Channel::Save, Channel::Rtc]); // Require both if the machine has both.
+checks.rejects_corruption(10, |bytes| bytes[0] ^= 1)?;
+```
+
+After 10 inputs, the candidate must accept its own snapshot unchanged, then
+reject the edited copy. The closure receives a fixed-length slice and must
+change it. The check compares AV mode, serialized bytes, requested memory and
+both host regions before the next input. It also compares the full route
+against uninterrupted execution, including state bytes even without
+`.with_state()`. Leave at least one input after the edit. Choose a suffix that
+would reveal changes to hidden state, such as a delayed write to battery RAM.
+This requires deterministic serialization; it cannot detect hidden changes
+that don't affect the tested observations. Use separate cases for other
+invalid fields. An arbitrary bit flip in RAM can be a perfectly valid state.
+
+A failed `NativeSession` restore is terminal. The test instead calls
+`Emulator::unserialize` directly inside a diagnostic step, before running
+the next frame. It never resumes a failed session. To test just a disposable
+machine's valid round trip, rejection, serialized bytes and AV mode without
+host storage or a route, use the standalone helper:
+
+```rust
 use retroflux_test_host::conformance::rejects_corruption;
 
 rejects_corruption(MyCore::load(Content::Bytes(rom))?, |bytes| bytes[0] ^= 1)?;
 ```
-
-This consumes a disposable `Emulator` directly because a failed restore ends a
-native session. It verifies a valid round trip first, requires the edit to
-change the payload, then checks for rejection with identical serialized bytes
-and AV mode. This requires stable serialization and cannot detect mutation of
-hidden, unserialized data. Use separate cases for other invalid fields; an
-arbitrary bit flip in RAM can be a perfectly valid state.

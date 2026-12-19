@@ -243,6 +243,28 @@ fn check_generated_workspace(use_checkout: bool) {
     for profile in ["debug", "release"] {
         assert!(target.join(profile).join(&library).is_file());
     }
+    // Exercise the actual release artifact with this Lab, including when the
+    // starter itself uses the older published SDK and Lab pin.
+    let export = target.join("release").join(library);
+    let path = export.to_str().unwrap();
+    let result = lab(&root, &["conformance", "--core", path]);
+    assert!(result.status.success(), "{result:?}");
+    let result = lab(
+        &root,
+        &[
+            "core-info",
+            "--core",
+            path,
+            "--metadata",
+            "libretro/core-info.toml",
+            "--output-dir",
+            ".",
+        ],
+    );
+    assert!(result.status.success(), "{result:?}");
+    let info = fs::read_to_string(root.join("test_port_libretro.info")).unwrap();
+    assert!(info.contains("corename = \"test-port\""));
+    assert!(info.contains("supports_no_game = \"true\""));
     if !use_checkout {
         check_published_lab(&root);
     }
@@ -288,6 +310,13 @@ fn rejects_paths_and_injection_before_writing() {
         "bad\"name",
     ] {
         assert!(!lab(&path, &["new", name]).status.success(), "{name}");
+    }
+    for invalid in ["name ", &"x".repeat(512)] {
+        assert!(
+            !lab(&path, &["new", "port", "--system", invalid])
+                .status
+                .success()
+        );
     }
     for key in ["--system", "--reference"] {
         for value in ["", "{{name}}", "name\"", "foo\n[paths]", "$(touch bad)"] {

@@ -1,0 +1,7 @@
+id = "retroflux_pulse"
+expected_name = "Pulse"
+display_name = "Pulse (Retroflux)"
+systemname = "Pulse"
+license = "MIT"
+supports_no_game = true
+savestate = true

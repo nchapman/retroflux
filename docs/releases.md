@@ -1,0 +1,54 @@
+# v0.1 release qualification
+
+**Unreleased.** Retroflux versions the frontend, Lab and SDK together. Each
+emulator is a separate product with its own version, changelog and release
+approval. A core pins a full Retroflux commit; neither the libretro API version
+nor a machine's snapshot version follows the product version. Record all four
+identifiers in release notes. Don't bump snapshot formats for packaging changes.
+
+## Build scope
+
+| Target | Retroflux frontend and Lab | Independent core exports |
+| --- | --- | --- |
+| Windows x86-64 (MSVC) | Yes | `.dll` |
+| Linux x86-64 | Yes | `.so` |
+| macOS ARM64 | Yes | `.dylib` |
+| Android ARM64 (`arm64-v8a`) | No | `.so` |
+
+These are build targets, **not** compatibility claims. The manual
+[desktop workflow](../.github/workflows/desktop-builds.yml) builds release
+binaries, checks Pulse with Lab and runs it in the headless frontend. It
+doesn't upload binaries, sign anything or publish a release. The independent
+ports' manual export workflows check architecture and ABI symbols only.
+
+## Before tagging Retroflux
+
+1. From a clean candidate run `mise run check`, `mise run coverage` and
+   `mise run scaffold:check`. Check that the [starter](scaffold.md) works
+   against both this source and the published revision. Review the changes
+   since the previous release and record any changed SDK contracts.
+2. Build all four ports against the candidate in isolated checkouts. Until
+   the revision is available from the public Git remote, test overrides only
+   in disposable workspaces. Never commit a path override or unreachable pin.
+   Run the port tests, [compiled export checks](export-conformance.md), frozen
+   acceptance and lifecycle checks, and compare the existing benchmarks.
+3. Run the desktop preflight, then test actual packaged binaries on each
+   target: windowed video, input, audio, persistence and headless replay.
+   Record OS, toolchain, package hashes, results and skips. The opt-in
+   [RetroArch oracle](compatibility.md#phase-3-retroarch-oracle) covers
+   diagnostic fixtures on one platform, not the four emulator releases.
+4. Review native dependencies, notices, signing and source provenance. Keep
+   private builds, recordings, firmware, saves and credentials out of source
+   and archives. Prepare versioned archives, checksums and release notes;
+   require explicit approval before pushing, tagging or publishing.
+
+## After the SDK commit is public
+
+Update the starter and each port's manifest, lockfile, Lab launcher and pin
+references together. Rerun the clean gates without overrides. The same core
+binary must work in Retroflux and RetroArch on desktop; verify Android on an
+ARM64 device in RetroArch. Include reviewed `.info` metadata, license texts,
+notices and complete corresponding source including dependencies and build
+instructions for each GPL binary. Validate source rebuilds independently.
+An individual core can remain unreleased without holding back another.
+Official Core Downloader onboarding is separate from downloadable archives.

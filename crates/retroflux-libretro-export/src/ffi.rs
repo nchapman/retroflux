@@ -351,11 +351,17 @@ impl<E: Emulator> Export<E> {
             if !state.callbacks.negotiate(self.format) || self.failed.load(Relaxed) {
                 return false;
             }
+            metadata::register_controllers::<E>(state.callbacks.environment);
+            if self.failed.load(Relaxed) {
+                return false;
+            }
             state.callbacks.negotiate_rumble();
             if self.failed.load(Relaxed) {
                 state.callbacks.release_rumble();
                 return false;
             }
+            // Re-probe lazily: the next game may have a different input backend.
+            state.callbacks.bitmasks.take();
             state.machine = Some(machine);
             true
         });

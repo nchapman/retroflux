@@ -5,7 +5,7 @@ use std::ffi::{CString, c_char};
 use std::ptr;
 
 use retroflux_sdk::{
-    CoreOption, Device, Emulator, InputDescriptor, OptionCategory, OptionMetadata,
+    Button, CoreOption, Device, Emulator, InputDescriptor, OptionCategory, OptionMetadata,
 };
 
 use crate::sys;
@@ -51,6 +51,54 @@ fn descriptors(inputs: &[InputDescriptor]) -> Option<Vec<sys::retro_input_descri
     // SAFETY: the ABI terminator contains only unsigned integers and a null pointer.
     table.push(unsafe { std::mem::zeroed() });
     Some(table)
+}
+
+// Input labels are not a general device manifest. Only infer a complete
+// positional table when all validated labels describe ordinary RetroPads.
+fn joypad_ports(inputs: &[InputDescriptor]) -> Option<usize> {
+    let mut ports = HashSet::new();
+    for input in inputs {
+        let control = input.control;
+        if control.device != Device::Joypad
+            || control.index != 0
+            || control.id >= Button::ALL.len() as u32
+        {
+            return None;
+        }
+        ports.insert(input.port);
+    }
+    // No guessing missing ports, or allocating by a potentially huge port ID.
+    let count = ports.len();
+    (count > 0 && ports.iter().all(|&port| (port as usize) < count)).then_some(count)
+}
+
+pub(super) fn register_controllers<E: Emulator>(env: sys::retro_environment_t) {
+    let Some(env) = env else { return };
+    let Some(count) = joypad_ports(E::INPUT_DESCRIPTORS) else {
+        return;
+    };
+    let pad = sys::retro_controller_description {
+        desc: c"RetroPad".as_ptr(),
+        id: sys::RETRO_DEVICE_JOYPAD,
+    };
+    let port = sys::retro_controller_info {
+        types: &pad,
+        num_types: 1,
+    };
+    let mut table = Vec::with_capacity(count + 1);
+    table.resize(count, port);
+    table.push(sys::retro_controller_info {
+        types: ptr::null(),
+        num_types: 0,
+    });
+    // SAFETY: libretro.h requires the frontend to copy the terminated table
+    // and all subobjects during this call. Ports may share one choice.
+    unsafe {
+        env(
+            sys::RETRO_ENVIRONMENT_SET_CONTROLLER_INFO,
+            table.as_mut_ptr().cast(),
+        )
+    };
 }
 
 #[derive(Default)]
@@ -350,6 +398,42 @@ mod tests {
 
     fn calls() -> Frontend {
         FRONTEND.take()
+    }
+
+    #[test]
+    fn only_dense_standard_joypad_declarations_imply_controller_choices() {
+        let pad = InputDescriptor {
+            port: 0,
+            control: Button::B.control(),
+            description: "Jump",
+        };
+        assert_eq!(joypad_ports(&[pad]), Some(1));
+        assert_eq!(joypad_ports(&[]), None);
+        let custom = |index, id| InputDescriptor {
+            control: Control {
+                device: Device::Joypad,
+                index,
+                id,
+            },
+            ..pad
+        };
+        for other in [
+            InputDescriptor {
+                port: 0,
+                ..INPUT_DESC
+            },
+            InputDescriptor { port: 2, ..pad },
+            InputDescriptor {
+                port: u32::MAX,
+                ..pad
+            },
+            custom(1, 0),
+            custom(0, 16),
+            custom(0, sys::RETRO_DEVICE_ID_JOYPAD_MASK),
+        ] {
+            assert_eq!(joypad_ports(&[other]), None);
+            assert_eq!(joypad_ports(&[pad, other]), None);
+        }
     }
 
     #[test]

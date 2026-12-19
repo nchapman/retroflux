@@ -129,6 +129,9 @@ saves and [core options](docs/cli.md#core-options), or run `"$rf" run --help`.
 
 ## Development
 
+See the [v0.1 release gates](docs/releases.md) for build targets and how to
+[check a compiled export](docs/export-conformance.md) before distribution.
+
 Our [design principles](docs/design.md) favor one well-tested implementation
 for each job in our own emulators. Third-party cores keep their own options.
 For emulator ports, [one pinned upstream configuration](docs/diff.md#establish-port-parity)

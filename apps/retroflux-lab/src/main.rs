@@ -1,4 +1,6 @@
-//! Developer tools. Native cores run in isolated worker processes.
+//! Developer tools. Replay workers are isolated; explicit export probes run in-process.
+mod conformance;
+mod core_info;
 mod coverage;
 #[cfg(unix)]
 mod diff;
@@ -14,12 +16,12 @@ mod timeline;
 mod trace;
 
 use std::error::Error;
+use std::path::Path;
 #[cfg(unix)]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Command;
-#[cfg(unix)]
 use retroflux_libretro::{CoreError, LibretroCore};
 
 type AppResult<T> = Result<T, Box<dyn Error>>;
@@ -36,6 +38,8 @@ fn cli() -> Command {
     recording::commands(trace::commands(cli))
         .subcommand(inspection::capabilities())
         .subcommand(inspection::state())
+        .subcommand(conformance::command())
+        .subcommand(core_info::command())
         .subcommand(coverage::command())
         .subcommand(timeline::command())
 }
@@ -54,6 +58,8 @@ fn main() -> ExitCode {
     };
     match command {
         "capabilities" | "inspect-state" => inspection::run(command, args),
+        "conformance" => checked(conformance::run(args)),
+        "core-info" => checked(core_info::run(args)),
         "coverage" => coverage::run(args),
         "timeline" => timeline::run(args),
         #[cfg(unix)]
@@ -98,7 +104,16 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(unix)]
+fn checked(result: AppResult<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {}", describe(error.as_ref()));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn open(path: &Path) -> Result<LibretroCore, CoreError> {
     #[allow(unsafe_code)]
     // SAFETY: --core is an explicit request to execute a trusted, ABI-conforming
@@ -108,7 +123,6 @@ fn open(path: &Path) -> Result<LibretroCore, CoreError> {
     }
 }
 
-#[cfg(unix)]
 fn describe(error: &(dyn Error + 'static)) -> String {
     if let Some(CoreError::Load(loader)) = error.downcast_ref::<CoreError>()
         && let Some(detail) = loader.source()

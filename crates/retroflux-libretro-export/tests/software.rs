@@ -192,10 +192,10 @@ extern "C" fn poll() {}
 extern "C" fn input(port: u32, device: u32, index: u32, id: u32) -> i16 {
     if (port, device, index) == (2, sys::RETRO_DEVICE_JOYPAD, 0) {
         return match id {
-            sys::RETRO_DEVICE_ID_JOYPAD_MASK => {
-                LOG.with_borrow_mut(|log| log.mask_queries += 1);
-                0x8100u16 as i16
-            }
+            sys::RETRO_DEVICE_ID_JOYPAD_MASK => LOG.with_borrow_mut(|log| {
+                log.mask_queries += 1;
+                if log.bitmasks { 0x8100u16 as i16 } else { 0 }
+            }),
             8 | 15 => 1,
             _ => 0,
         };
@@ -313,6 +313,26 @@ fn supported_joypad_masks_preserve_the_high_bit_in_one_query() {
     let log = LOG.take();
     assert_eq!(log.mask_queries, 1);
     assert_eq!(log.pads, [0x8100]);
+}
+
+#[test]
+fn reload_falls_back_to_buttons_when_masks_are_no_longer_supported() {
+    let _guard = SERIAL.lock().unwrap();
+    start();
+    LOG.with_borrow_mut(|log| log.bitmasks = true);
+    // SAFETY: serialized lifecycle, same static callbacks for both loads.
+    unsafe {
+        retro_run();
+        retro_unload_game();
+        LOG.with_borrow_mut(|log| log.bitmasks = false);
+        assert!(retro_load_game(ptr::null()));
+        retro_run();
+        retro_unload_game();
+        retro_deinit();
+    }
+    let log = LOG.take();
+    assert_eq!(log.pads, [0x8100, 0x8100]);
+    assert_eq!(log.mask_queries, 1);
 }
 
 #[test]

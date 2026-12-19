@@ -1,0 +1,64 @@
+name: Desktop builds
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Release preflight (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            exe: .exe
+            pulse: retroflux_pulse_libretro.dll
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            exe: ''
+            pulse: libretroflux_pulse_libretro.so
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            exe: ''
+            pulse: libretroflux_pulse_libretro.dylib
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: '2026.10.11'
+          cache: false
+
+      - name: Install Linux device dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libudev-dev libasound2-dev
+
+      - name: Build frontend, Lab and Pulse export
+        run: >-
+          mise exec -- cargo build --locked --release --target ${{ matrix.target }}
+          -p retroflux -p retroflux-lab -p retroflux-pulse-libretro
+
+      - name: Check Pulse conformance and headless playback
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          EXE: ${{ matrix.exe }}
+          PULSE: ${{ matrix.pulse }}
+        run: |
+          bin="$PWD/target/$TARGET/release"
+          core="$bin/$PULSE"
+          smoke=$(mktemp -d)
+          trap 'rm -rf "$smoke"' EXIT
+          cd "$smoke"
+          "$bin/retroflux-lab$EXE" conformance --core "$core" --require-state --require-save
+          "$bin/retroflux$EXE" run --core "$core" --headless --frames 5

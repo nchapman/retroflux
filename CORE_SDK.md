@@ -247,6 +247,12 @@ The debug library is `target/debug/libretroflux_pulse_libretro.dylib` on macOS,
 `target/debug/libretroflux_pulse_libretro.so` on Linux or
 `target/debug/retroflux_pulse_libretro.dll` on Windows.
 
+Check the [compiled export](docs/export-conformance.md) with
+`retroflux-lab conformance` and generate its RetroArch `.info` file with
+`retroflux-lab core-info`. These complement the
+[native conformance checks](docs/conformance.md); neither replaces replay
+against a reference or loading the release artifact in both frontends.
+
 The frontend must make stateful calls synchronously on one thread, without
 reentry, and keep callbacks valid through `retro_deinit`. The exporter polls
 once per frame, forwards device queries, and prefers interleaved stereo batches

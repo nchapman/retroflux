@@ -13,6 +13,7 @@ struct TestCounter<const REQUIRED: bool> {
     fault: Vec<u8>,
     ticks: u8,
     reads: Cell<bool>,
+    pending: bool,
 }
 
 impl<const REQUIRED: bool> Emulator for TestCounter<REQUIRED> {
@@ -67,6 +68,7 @@ impl<const REQUIRED: bool> Emulator for TestCounter<REQUIRED> {
             fault,
             ticks,
             reads: Cell::new(false),
+            pending: false,
         })
     }
 
@@ -92,9 +94,20 @@ impl<const REQUIRED: bool> Emulator for TestCounter<REQUIRED> {
         self.ticks += 1;
         let save = &frame.save_ram()[0];
         let rtc = &frame.rtc()[0];
-        save.set(save.get() + 2);
-        rtc.set(rtc.get() + 3);
-        frame.write_audio_pairs(&[[self.ticks.into(), (save.get() + rtc.get()).into()]])?;
+        if self.fault != b"static storage" {
+            save.set(save.get() + 2);
+            rtc.set(rtc.get() + 3);
+        }
+        let audio = (save.get() + rtc.get()).into();
+        if self.pending && self.ticks == 3 {
+            match self.fault.as_slice() {
+                b"late save" => save.set(0),
+                b"late rtc" => rtc.set(0),
+                b"late audio" => frame.write_audio_pairs(&[[1, 1]])?,
+                _ => (),
+            }
+        }
+        frame.write_audio_pairs(&[[self.ticks.into(), audio]])?;
         frame.present_rgb565(&[self.ticks.into()], 1, 1, 1)?;
         if self.fault == b"stop" {
             return Ok(Step::Shutdown);
@@ -103,6 +116,9 @@ impl<const REQUIRED: bool> Emulator for TestCounter<REQUIRED> {
     }
 
     fn system_ram(&self) -> &[u8] {
+        if self.fault == b"partial view" && self.pending {
+            return &[99];
+        }
         if self.fault == b"growing" && self.ticks > 0 {
             return &[0, 1];
         }
@@ -126,7 +142,14 @@ impl<const REQUIRED: bool> Emulator for TestCounter<REQUIRED> {
             if self.fault == b"partial load" {
                 self.ticks = 99;
             }
+            self.pending = self.fault.starts_with(b"late ") || self.fault == b"partial view";
             return Err("invalid header".into());
+        }
+        if self.fault == b"reject all" {
+            return Err("valid restore failed".into());
+        }
+        if self.ticks > bytes[1] && self.fault == b"late rtc" {
+            self.pending = true;
         }
         if self.fault != b"ignore state" {
             self.ticks = bytes[1];
@@ -295,6 +318,72 @@ fn rejection_checks_for_partial_mutation_and_rejects_vacuous_tests() -> Result<(
 }
 
 #[test]
+fn rejection_at_a_checkpoint_compares_the_entire_continuation() -> Result<(), CoreError> {
+    let invalidate = |bytes: &mut [u8]| {
+        assert_eq!(bytes, [42, 1]);
+        bytes[0] = 0;
+    };
+    checks(b"")
+        .memory(&[Channel::System, Channel::Save, Channel::Rtc])
+        .rejects_corruption(1, invalidate)?;
+    for (fault, message) in [
+        ("accept invalid", "accepted corrupt state"),
+        ("reject all", "valid restore failed"),
+        ("partial load", "mutated machine"),
+        ("late save", "frame 3: Save: offset"),
+        ("late rtc", "frame 3: Rtc: offset"),
+        ("late audio", "frame 3: Audio:"),
+        ("no states", "unsupported"),
+    ] {
+        fails(
+            checks(fault.as_bytes()).rejects_corruption(1, invalidate),
+            message,
+        );
+    }
+    fails(
+        checks(b"partial view")
+            .memory(&[Channel::System])
+            .rejects_corruption(1, invalidate),
+        "System: offset",
+    );
+    fails(checks(b"").rejects_corruption(0, |_| {}), "did not change");
+    fails(
+        checks(b"").rejects_corruption(3, invalidate),
+        "at least one input",
+    );
+    Ok(())
+}
+
+#[test]
+fn rewind_keeps_newer_host_storage_and_replays_from_the_old_boundary() -> Result<(), CoreError> {
+    checks(b"")
+        .memory(&[Channel::Save, Channel::Rtc])
+        .with_state()
+        .restore_with_newer_persistence(1, 3)?;
+    fails(
+        checks(b"ignore state")
+            .with_state()
+            .restore_with_newer_persistence(0, 2),
+        "serialized state differs",
+    );
+    fails(
+        checks(b"late rtc").restore_with_newer_persistence(1, 2),
+        "frame 3: Rtc: offset",
+    );
+    fails(
+        checks(b"static storage").restore_with_newer_persistence(1, 2),
+        "neither battery nor RTC changed",
+    );
+    for (at, newer) in [(1, 1), (2, 1), (0, 4)] {
+        fails(
+            checks(b"").restore_with_newer_persistence(at, newer),
+            "at < newer",
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn firmware_reaches_every_load_including_reset_and_restore() -> Result<(), CoreError> {
     let route = [Frame::default(); 3];
     let checks = Checks::<TestCounter<true>>::new(Content::None, &route);
@@ -307,6 +396,8 @@ fn firmware_reaches_every_load_including_reset_and_restore() -> Result<(), CoreE
     let checks = checks.firmware(&[("boot.bin", &[1]), ("extra.bin", &[2])]);
     checks.reset(1, Reset::KeepPersistence)?;
     checks.restore(1)?;
+    checks.restore_with_newer_persistence(1, 2)?;
+    checks.rejects_corruption(0, |bytes| bytes[0] = 0)?;
     checks.observed(&mut vec![])?;
     let invalid = checks.firmware(&[("boot.bin", &[1]), ("extra.bin", b"secret")]);
     assert_eq!(

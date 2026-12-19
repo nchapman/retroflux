@@ -12,6 +12,11 @@
 //! firmware. Absent optional files are skipped; malformed files and missing
 //! required files fail load and report through `GET_LOG_INTERFACE` or stderr.
 //!
+//! At load, cores whose input descriptors exclusively name standard joypad
+//! buttons on consecutive ports starting at zero advertise one RetroPad per
+//! port via `SET_CONTROLLER_INFO`. Other layouts keep their labels without
+//! inferring controller choices. Frontends may ignore this optional command.
+//!
 //! # Safety contract for the frontend
 //! Follow the pinned libretro ABI. Make stateful calls serially on one thread
 //! from callback registration through deinit, without reentry. Callbacks must
