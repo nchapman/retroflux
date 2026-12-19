@@ -68,8 +68,29 @@ ARM64 device before distribution.
 
 The manual [binary workflow](../.github/workflows/binary-candidates.yml)
 runs the same recipe on three hosted desktops, adding Android on Linux.
-It prints checksums and discards the binaries; it never uploads artifacts or
-changes GitHub releases. **Keep these test directories private.** They aren't
+Windows and Linux also run [paired save and reload checks](../tools/desktop_smoke.py)
+with pinned RetroArch 1.22.2 builds and the generated probes. Linux uses Xvfb
+and PulseAudio. The Windows RetroArch probe uses GDI without an audio device.
+Check the logs for fallback drivers, drops or errors. Neither configuration
+verifies physical controllers or speakers.
+
+By default the workflow prints checksums and discards the binaries. To retain
+candidates for packaging, supply a public [age](https://age-encryption.org/)
+recipient as the `recipient` dispatch input. Keep the private identity outside
+the checkout and never send it to Actions. The workflow uploads **encrypted**
+candidate archives for three days, before the windowed checks, so failed runs
+can be investigated. It cannot change GitHub releases. Check the run result,
+commit and archive digest before using any artifact. For example, retrieve
+one platform into a fresh private directory:
+
+```sh
+gh run download RUN_ID -R nchapman/retroflux -n candidates-windows-2025
+age -d -i "$IDENTITY" -o candidates.tar.gz candidates.tar.gz.age
+tar xzf candidates.tar.gz
+(cd windows-x86_64 && shasum -a 256 -c SHA256SUMS)
+```
+
+**Keep these test directories private.** They aren't
 installers or distribution archives and do not contain the required notices
 and corresponding source. Follow the [packaging steps](core-packaging.md)
 and the release gates below before shipping any binaries.

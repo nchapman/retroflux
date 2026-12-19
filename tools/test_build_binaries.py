@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 import build_binaries as builder
+import desktop_smoke
 
 
 class CandidateTests(unittest.TestCase):
@@ -26,6 +27,11 @@ class CandidateTests(unittest.TestCase):
             with self.assertRaises(subprocess.TimeoutExpired):
                 builder.run(sys.executable, "-c", "import threading; threading.Event().wait(5)",
                             cwd=tmp, timeout=0.1)
+
+    def test_snes_probe_has_the_cartridge_extension_used_by_both_frontends(self):
+        self.assertEqual(builder.probe_name("snes"), "conformance.sfc")
+        for port in ("gb", "gba", "nes"):
+            self.assertEqual(builder.probe_name(port), f"conformance.{port}")
 
     def test_existing_candidate_is_never_replaced(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -59,6 +65,30 @@ class CandidateTests(unittest.TestCase):
             expected = [f"{hashlib.sha256((root / f).read_bytes()).hexdigest()}  {f}"
                         for f in ("BUILD.json", name)]
             self.assertEqual((root / "SHA256SUMS").read_text().splitlines(), expected)
+
+
+class PlaybackTests(unittest.TestCase):
+    def test_retroarch_must_actually_read_state_and_not_shut_down(self):
+        queued = '[INFO] [State] Auto-loading save state from "game.state.auto" succeeded.\n'
+        loaded = queued + '[INFO] [State] Loading state "game.state.auto"\n'
+        self.assertTrue(desktop_smoke.validate(loaded, reference=True, load=True))
+        for log in (queued, loaded + '[Environ] SHUTDOWN', loaded + '[ERROR] failed',
+                    loaded + '[State] Loading state failed'):
+            self.assertFalse(desktop_smoke.validate(log, reference=True, load=True))
+
+    def test_retroflux_requires_requested_phase_and_frame_count(self):
+        log = 'Saved state 0: test\nFrames: 120\n'
+        self.assertTrue(desktop_smoke.validate(log, reference=False, load=False))
+        self.assertFalse(desktop_smoke.validate(log, reference=False, load=True))
+        self.assertFalse(desktop_smoke.validate(log.replace('120', '12'), False, False))
+
+    def test_config_uses_isolated_saves_and_one_phase_at_a_time(self):
+        for load in (True, False):
+            cfg = desktop_smoke.settings(Path('test directory'), load)
+            self.assertIn('savestate_directory = "test directory/states"', cfg)
+            self.assertIn(f'savestate_auto_load = "{str(load).lower()}"', cfg)
+            self.assertIn(f'savestate_auto_save = "{str(not load).lower()}"', cfg)
+            self.assertNotIn('@', cfg)
 
 
 if __name__ == "__main__":

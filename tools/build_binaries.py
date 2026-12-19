@@ -115,8 +115,12 @@ def frontend(src, out, host, env, work):
     return out / ("retroflux-lab" + exe)
 
 
+def probe_name(port):
+    return "conformance.sfc" if port == "snes" else f"conformance.{port}"
+
+
 def cartridge(src, port, work, env):
-    rom = work / f"conformance.{port}"
+    rom = work / probe_name(port)
     if port == "gba":
         run(sys.executable, "tools/mkrom.py", "tests/probes/conformance.s", rom, cwd=src)
     else:
@@ -206,6 +210,7 @@ def build(root, sources, ndk):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--probes", type=Path, help="save the four original test inputs in a separate new directory")
     parser.add_argument("--sources", type=Path, help="directory of release tarballs instead of HTTPS")
     parser.add_argument("--android-ndk", type=Path, help="also cross-compile arm64-v8a cores")
     parser.add_argument("--output", required=True, type=Path, help="new private candidate directory")
@@ -216,6 +221,10 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         stage = build(Path(tmp).resolve(), args.sources, args.android_ndk and args.android_ndk.resolve())
+        if args.probes:
+            args.probes.mkdir(mode=0o700, parents=True)
+            for port in ("gb", "gba", "nes", "snes"):
+                shutil.copy2(Path(tmp) / "probes" / probe_name(port), args.probes)
         # Claim the name exclusively even if it appeared during compilation.
         out.mkdir(mode=0o700)
         for folder in stage.iterdir():
