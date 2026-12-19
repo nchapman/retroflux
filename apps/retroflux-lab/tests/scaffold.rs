@@ -68,7 +68,7 @@ fn creates_an_independent_project_without_running_tools() {
     let local: toml::Table = toml::from_str(&read("retroflux.local.example.toml")).unwrap();
     assert_eq!(
         local["paths"]["candidate"].as_str(),
-        Some("target/debug/libtest_port2_libretro.dylib")
+        Some("target/release/libtest_port2_libretro.dylib")
     );
     assert!(read(".gitignore").contains("retroflux.local.toml"));
     let manifest = read("Cargo.toml");
@@ -76,7 +76,7 @@ fn creates_an_independent_project_without_running_tools() {
     assert!(manifest.contains("name = \"test-port2\""));
     assert!(read("libretro/Cargo.toml").contains("name = \"test-port2-libretro\""));
     let cargo: toml::Table = toml::from_str(&manifest).unwrap();
-    let rev = "e80aacb6fea08b72042d3a9702f03b9db8f9b959";
+    let rev = "5d6e7f2be989b924834b4b35845e7ab20bca9784";
     for name in [
         "retroflux-sdk",
         "retroflux-libretro-export",
@@ -89,6 +89,7 @@ fn creates_an_independent_project_without_running_tools() {
     }
     assert!(read("tools/lab.sh").contains(&format!("rev={rev}\n")));
     assert!(read("README.md").contains(rev));
+    assert!(read("PLAN.md").contains(rev));
     assert!(!manifest.contains("license ="));
     assert!(read("libretro/src/lib.rs").contains("export_core!"));
     assert!(read("tests/headless.rs").contains("native_test_port2"));
@@ -115,6 +116,39 @@ fn generated_lab_launcher_runs_offline_with_an_explicit_binary() {
     let direct = lab(&root, &["suite", "list", "--json"]);
     assert!(direct.status.success(), "{direct:?}");
     assert_eq!(output.stdout, direct.stdout);
+}
+
+#[test]
+fn generated_tasks_only_authorize_local_paths_for_acceptance() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(lab(temp.path(), &["new", "test-port"]).status.success());
+    let root = temp.path().join("test-port");
+    let mise: toml::Table =
+        toml::from_str(&fs::read_to_string(root.join("mise.toml")).unwrap()).unwrap();
+    let tasks = &mise["tasks"];
+    assert_eq!(tasks["verify"]["depends"][0].as_str(), Some("build:export"));
+    assert_eq!(
+        tasks["build:export"]["run"].as_str(),
+        Some("cargo build --release --locked --workspace")
+    );
+    for (task, args) in [
+        ("doctor:public", "doctor --public"),
+        (
+            "doctor",
+            "--local retroflux.local.toml doctor --group acceptance",
+        ),
+        ("verify", "--local retroflux.local.toml verify"),
+        ("bench:suite", "--local retroflux.local.toml suite bench"),
+    ] {
+        let output = Command::new("sh")
+            .current_dir(&root)
+            .env("RETROFLUX_LAB", "/bin/echo")
+            .args(["-c", tasks[task]["run"].as_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{task}: {output:?}");
+        assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), args);
+    }
 }
 
 // Check SDK drift without fetching the public Git pin or depending on mise.
@@ -196,12 +230,18 @@ fn check_generated_workspace(use_checkout: bool) {
     ]);
     cargo(&["build", "--locked", "--workspace"]);
     cargo(&["test", "--locked", "--workspace"]);
+    cargo(&["build", "--release", "--locked", "--workspace"]);
     let library = format!(
         "{}test_port_libretro{}",
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX
     );
-    assert!(target.join("debug").join(library).is_file());
+    for profile in ["debug", "release"] {
+        assert!(target.join(profile).join(&library).is_file());
+    }
+    if !use_checkout {
+        check_published_lab(&root);
+    }
 }
 
 #[test]
@@ -255,4 +295,45 @@ fn rejects_paths_and_injection_before_writing() {
     }
     assert!(!temp.path().join("escape").exists());
     assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+}
+
+// Exercise the rendered launcher, not a Lab from PATH or a developer override.
+fn check_published_lab(root: &Path) {
+    use sha2::{Digest, Sha256};
+
+    let doctor = |code| {
+        let output = Command::new("sh")
+            .current_dir(root)
+            .env_remove("RETROFLUX_LAB")
+            .args(["tools/lab.sh", "doctor", "--public", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["scope"], "public");
+        report
+    };
+    assert_eq!(doctor(2)["suites"], serde_json::json!([]));
+
+    let config = root.join("retroflux.toml");
+    let project = fs::read_to_string(&config).unwrap();
+    let digest = "0".repeat(64);
+    let (header, example) = project.split_once("# [reference]").unwrap();
+    let enabled = format!("{header}[reference]{}", example.replace("# ", ""))
+        .replace("<64 lowercase hex digits>", &digest);
+    fs::write(config, enabled).unwrap();
+    let plan = r#"{"version":1,"cases":[{"id":"demo","recording":"demo.rfr","goal":"See the bar","choices":["idle"],"decisions":1,"hold":1}]}"#;
+    let path = "suites/gameplay/acceptance/default.json";
+    fs::write(root.join(path), plan).unwrap();
+    fs::write(
+        root.join("suites/gameplay/acceptance/default.sha256"),
+        format!(
+            "{:x}  {path}\n{digest}  .retroflux/gameplay/default/lock.json\n",
+            Sha256::digest(plan)
+        ),
+    )
+    .unwrap();
+    assert_eq!(doctor(0)["suites"][0]["cases"], 1);
+    fs::write(root.join(path), format!("{plan}\n")).unwrap();
+    doctor(2);
 }

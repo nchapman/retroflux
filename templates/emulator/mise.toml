@@ -14,6 +14,29 @@ run = "sh tools/lab.sh"
 depends = ["lock"]
 run = "cargo build --locked --workspace"
 
+[tasks."build:export"]
+description = "Build the native core and libretro candidate in target/release"
+depends = ["lock"]
+run = "cargo build --release --locked --workspace"
+
+[tasks."bench:suite"]
+description = "Build and time one frozen suite; pass --suite NAME after --"
+depends = ["build:export"]
+run = "sh tools/lab.sh --local retroflux.local.toml suite bench"
+
+[tasks."doctor:public"]
+description = "Check configured public suite plans and pins without private assets"
+run = "sh tools/lab.sh doctor --public"
+
+[tasks.doctor]
+description = "Check acceptance inputs and trusted local paths after build:export"
+run = "sh tools/lab.sh --local retroflux.local.toml doctor --group acceptance"
+
+[tasks.verify]
+description = "Build the release candidate and replay all acceptance suites with trusted local cores"
+depends = ["build:export"]
+run = "sh tools/lab.sh --local retroflux.local.toml verify"
+
 [tasks.test]
 depends = ["lock"]
 run = "cargo test --locked --workspace"
@@ -40,6 +63,7 @@ grep -rnE '#!?\\[(expect|allow)\\(' src tests libretro/src || test $? = 1
 """
 
 [tasks.check]
+description = "Format, lint, document, build and test without ROMs or reference cores"
 run = [
     "cargo fmt --all --check",
     { task = "lint" },

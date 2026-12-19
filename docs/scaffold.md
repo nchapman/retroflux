@@ -17,21 +17,25 @@ also accepts spaces and parentheses and defaults to `NAME`. `--reference`
 fills in a commented example, not a trust decision.
 
 Lab writes embedded files only. It does not initialize Git, run tools, fetch
-dependencies or load a core. Start with the generated `AGENTS.md` for the porting loop and
-acceptance criteria. Review the README and `mise.toml`,
-then install the prerequisites and check the workspace:
+dependencies or load a core. Start with the generated `AGENTS.md` for the
+porting loop and acceptance criteria. Review the README and `mise.toml`, then
+install the prerequisites and check the workspace:
 
 ```sh
 mise trust
 mise install
+mise tasks
 mise run check
+mise run build:export
 ```
 
 The first build needs the pinned public SDK revision and Cargo dependencies
-online or cached. Keep the generated `Cargo.lock`. The checks and CI use only
-a synthetic Pulse-style bar and tone. `src/machine.rs` owns the machine,
-`src/lib.rs` adapts it to the SDK and `libretro/` exports it. No system has
-been emulated yet. The starter notice does not choose an emulator license.
+online or cached. Keep the generated `Cargo.lock`. `check` tests a synthetic
+Pulse-style bar and tone. `build:export` builds the locked workspace in
+release mode, including the libretro candidate under `target/release/`.
+`src/machine.rs` owns the machine, `src/lib.rs` adapts it to the SDK and
+`libretro/` exports it. No system has been emulated yet.
+The starter notice does not choose an emulator license.
 
 `mise run lab -- suite list` starts empty. On first use the task builds Lab
 from the same public Git revision as the SDK with `cargo install --locked`.
@@ -39,6 +43,12 @@ Ports sharing a revision reuse the release in the user cache, including
 offline. Treat the user cache as executable code; never restore it from an
 untrusted source. No sibling checkout or global installation is required after
 scaffolding. Set `RETROFLUX_LAB` only to override this with a trusted binary.
+
+CI runs both build checks. Once `retroflux.toml` declares suites, it also
+runs `mise run doctor:public` with the pinned Lab to check **all** public
+plans and pin manifests. With no suites, CI marks that step skipped; running
+it directly still fails. [Public doctor](doctor.md) checks neither private
+artifacts nor candidate parity.
 
 Follow the generated plan and
 [port verification guide](port-verification.md) to prepare one reviewed route.
@@ -49,10 +59,20 @@ files are ready. Keep private files outside source control. Only authorize
 trusted cores: running a suite executes native code.
 
 ```sh
-mise run lab -- --local retroflux.local.toml doctor
-mise run lab -- --local retroflux.local.toml suite list
-mise run lab -- --local retroflux.local.toml suite run
+mise run doctor:public
+mise run build:export
+mise run doctor
+mise run verify
 ```
+
+After establishing parity, `mise run bench:suite -- --suite NAME --trials 3`
+builds and times a single frozen suite on the candidate export. The pinned
+Lab does not perform a correctness check during this timing.
+
+`doctor`, `verify` and `bench:suite` explicitly pass `--local retroflux.local.toml` to Lab.
+`doctor` runs `doctor --group acceptance` to check readiness without loading
+cores. `verify` rebuilds the release candidate and replays all frozen
+acceptance suites. Neither task is part of `check` or CI.
 
 ## Verify the scaffold before a Retroflux release
 
@@ -61,16 +81,19 @@ workspace and replaces the Git dependencies with crates from this checkout.
 It runs Cargo offline to catch SDK drift: check formatting, generate a lockfile,
 run Clippy on all targets and features with warnings denied, build docs with
 warnings and missing documentation denied, then build and test the workspace
-and verify the libretro library exists.
+and verify both debug and release libretro libraries exist.
 
 Before release, run the same checks from the **Retroflux checkout** with the
-generated manifest unchanged, so Cargo uses the published Git revision:
+generated manifest unchanged, so Cargo uses the published Git revision.
+This also exercises the generated Lab launcher against an empty project, a
+temporary public plan and a changed plan that no longer matches its pin:
 
 ```sh
 mise run scaffold:check
 ```
 
-This opt-in task may need network access. With the revision and dependencies
-cached, use `CARGO_NET_OFFLINE=true mise run scaffold:check`. Both checks run
+This opt-in task may install the pinned Lab in the user cache and need
+network access. With the revision and dependencies cached, use
+`CARGO_NET_OFFLINE=true mise run scaffold:check`. Both checks run
 Cargo directly, without trusting the generated `mise.toml`, and remove the
 temporary workspace afterward.

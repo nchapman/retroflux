@@ -11,7 +11,9 @@ Install mise and a C compiler/linker (on Linux also install `pkg-config`,
 ```sh
 mise trust
 mise install
+mise tasks
 mise run check
+mise run build:export
 ```
 
 Run `mise run lab -- suite list` to see gameplay suites. The first Lab run
@@ -21,14 +23,22 @@ install or sibling checkout is needed. For a trusted development build, set
 
 The first check resolves dependencies. Commit the resulting `Cargo.lock`.
 `mise run lint:complexity` and `mise run lint:strict` are advisory reviews.
-With the Retroflux frontend on PATH, try the debug build (Linux: use `.so`):
+`mise run build:export` builds the locked workspace in release mode. Try the
+export with the Retroflux frontend on PATH (Linux: use `.so`):
 
 ```sh
-retroflux run --core target/debug/lib{{crate}}_libretro.dylib --headless --frames 60
+retroflux run --core target/release/lib{{crate}}_libretro.dylib --headless --frames 60
 ```
 
 Read [PLAN.md](PLAN.md) and [ROADMAP.md](ROADMAP.md) before implementing devices.
-Copy `retroflux.local.example.toml` to `retroflux.local.toml` for private paths.
+Once suites are configured, `mise run doctor:public` checks public plans and
+pins without local files. CI skips this step while there are no suites; the
+task itself fails on an empty project. Neither CI nor `check` proves parity.
+
+For acceptance, copy `retroflux.local.example.toml` to `retroflux.local.toml`
+and review every path before authorizing it. After `build:export`, run
+`mise run doctor` to check local readiness without loading cores.
+`mise run verify` rebuilds the candidate and runs all frozen acceptance suites.
 Keep binaries, firmware, content, saves, recordings and credentials private.
 Loading a core runs native code; use only trusted libraries.
 See [gameplay verification](suites/gameplay/README.md) for project commands.
