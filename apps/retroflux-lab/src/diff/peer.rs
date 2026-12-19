@@ -64,6 +64,13 @@ pub(super) struct Summary {
     pub hashes: Vec<[u8; 32]>,
 }
 
+#[derive(Default)]
+pub(super) struct WorkerSettings {
+    pub recording: bool,
+    // None leaves the loader default intact for non-suite commands.
+    pub verbose_core_logs: Option<bool>,
+}
+
 impl Peer {
     pub fn spawn(args: &ArgMatches, side: &'static str, firmware: &Firmware) -> AppResult<Self> {
         Self::launch(
@@ -74,7 +81,10 @@ impl Peer {
                 .flatten(),
             args.get_one::<PathBuf>("content"),
             args.get_one::<Vec<Channel>>("compare").unwrap(),
-            args.contains_id("replay-input"),
+            WorkerSettings {
+                recording: args.contains_id("replay-input"),
+                ..Default::default()
+            },
             firmware,
         )
     }
@@ -87,7 +97,10 @@ impl Peer {
             args.get_many::<String>("set-option").into_iter().flatten(),
             args.get_one::<PathBuf>("content"),
             &[Channel::Video, Channel::Audio, Channel::Av],
-            true,
+            WorkerSettings {
+                recording: true,
+                ..Default::default()
+            },
             firmware,
         )
     }
@@ -98,7 +111,7 @@ impl Peer {
         options: impl Iterator<Item = &'a String>,
         content: Option<&PathBuf>,
         channels: &[Channel],
-        recording: bool,
+        settings: WorkerSettings,
         firmware: &Firmware,
     ) -> AppResult<Self> {
         let (socket, remote) = UnixStream::pair()?;
@@ -122,7 +135,10 @@ impl Peer {
             )
             .stdin(OwnedFd::from(remote))
             .stdout(Stdio::null());
-        if recording {
+        if let Some(verbose) = settings.verbose_core_logs {
+            command.arg("--verbose-core-logs").arg(verbose.to_string());
+        }
+        if settings.recording {
             command.arg("--recording");
         }
         for value in options {
@@ -345,8 +361,12 @@ pub(crate) fn worker(path: &Path, args: &ArgMatches) -> AppResult<()> {
             .map(String::as_str),
     )?;
     let mut capture = Capture::new(args.get_flag("recording"));
+    let mut core = open(path)?;
+    if let Some(&verbose) = args.get_one::<bool>("verbose-core-logs") {
+        core.set_log_level(super::suite::replay_log_level(verbose));
+    }
     let mut session =
-        open(path)?.start_with_options(&mut capture.host(), content, dirs, requested.clone())?;
+        core.start_with_options(&mut capture.host(), content, dirs, requested.clone())?;
     let result = session
         .validate_options(&requested)
         .map_err(Into::into)

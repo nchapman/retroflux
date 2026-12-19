@@ -153,6 +153,11 @@ pub(super) fn commands(cli: Command) -> Command {
             .hide(true)
             .arg(library("core"))
             .arg(
+                Arg::new("verbose-core-logs")
+                    .long("verbose-core-logs")
+                    .value_parser(value_parser!(bool)),
+            )
+            .arg(
                 Arg::new("recording")
                     .long("recording")
                     .action(ArgAction::SetTrue),

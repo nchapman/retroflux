@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
+use retroflux_libretro::CoreLogLevel;
 use serde::Serialize;
 use serde_json::json;
 
@@ -20,6 +21,21 @@ use super::{AppResult, Difference, Replay, playtest};
 pub(crate) use evaluate::{Core, open_recording};
 use evaluate::{Views, evaluate};
 use manifest::{Case, Frozen, Inspection, Pin, Plan, parent};
+
+pub(crate) fn verbose_core_logs() -> Arg {
+    Arg::new("verbose-core-logs")
+        .long("verbose-core-logs")
+        .action(ArgAction::SetTrue)
+        .help("Include DEBUG and INFO core logs in replay workers")
+}
+
+pub(super) fn replay_log_level(verbose: bool) -> CoreLogLevel {
+    if verbose {
+        CoreLogLevel::Debug
+    } else {
+        CoreLogLevel::Warn
+    }
+}
 
 pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> Command {
     let action = |name: &'static str, about: &'static str| {
@@ -65,6 +81,7 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
         .help("Select one case by ID");
     let replay = |name, about| {
         action(name, about)
+            .arg(verbose_core_logs())
             .arg(candidate.clone().required(false).requires("manifest"))
             .arg(candidate_option.clone().requires("manifest"))
             .arg(single.clone())
@@ -231,12 +248,16 @@ pub(crate) fn run(args: &ArgMatches) -> ExitCode {
     if action == "bench" {
         return crate::project::exit(bench::run(args, None, None));
     }
-    crate::project::exit(batch(action, args, None, None).map(|(code, report)| {
-        if let Some(report) = report {
-            println!("{report}");
-        }
-        code
-    }))
+    let verbose =
+        matches!(action, "run" | "transitions").then(|| args.get_flag("verbose-core-logs"));
+    crate::project::exit(
+        batch(action, args, None, None, verbose).map(|(code, report)| {
+            if let Some(report) = report {
+                println!("{report}");
+            }
+            code
+        }),
+    )
 }
 
 // Edited input cannot use the frozen observations or route annotations.
@@ -254,7 +275,7 @@ pub(crate) fn variant(
     edited.decisions = None;
     edited.hold = None;
     edited.milestones.clear();
-    let outcome = evaluate(root, &edited, reference, Some(candidate), None)?;
+    let outcome = evaluate(root, &edited, reference, Some(candidate), None, None)?;
     if outcome.pin.content != pin.content || outcome.pin.options != pin.options {
         return Err("reference content or options changed since freeze".into());
     }
@@ -398,6 +419,7 @@ struct Results {
 }
 
 struct Batch<'a> {
+    verbose_core_logs: Option<bool>,
     action: &'a str,
     args: &'a ArgMatches,
     root: &'a Path,
@@ -444,6 +466,7 @@ impl Batch<'_> {
                 &self.reference,
                 self.candidate.as_ref(),
                 expected,
+                self.verbose_core_logs,
             )?;
             row.frame = Some(outcome.frame);
             row.video = outcome.views;
@@ -497,6 +520,7 @@ pub(crate) fn batch(
     args: &ArgMatches,
     live_root: Option<&Path>,
     local: Option<&crate::firmware::Sources>,
+    verbose_core_logs: Option<bool>,
 ) -> AppResult<(u8, Option<serde_json::Value>)> {
     let path = args.get_one::<PathBuf>("manifest").unwrap();
     let root = live_root.unwrap_or_else(|| parent(path));
@@ -544,6 +568,7 @@ pub(crate) fn batch(
         .then(|| coverage::Coverage::new(args))
         .transpose()?;
     let batch = Batch {
+        verbose_core_logs,
         replay_memory: if action == "transitions" {
             replay_memory::parse(args)?
         } else {

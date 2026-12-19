@@ -11,7 +11,7 @@ use windows::Window;
 
 use super::super::{
     Channel, Frame, Peer, channels, memory_error,
-    peer::{SaveCheck, Summary},
+    peer::{SaveCheck, Summary, WorkerSettings},
 };
 use super::evaluate::{Core, fingerprint};
 use super::{AppResult, Batch, Case, Pin, Replay, Row};
@@ -130,6 +130,7 @@ impl Probe {
 }
 
 struct Route<'a> {
+    verbose_core_logs: Option<bool>,
     recording: PathBuf,
     content: Option<PathBuf>,
     expected: &'a Pin,
@@ -170,7 +171,10 @@ impl Route<'_> {
             core.options.iter(),
             self.content.as_ref(),
             channels,
-            true,
+            WorkerSettings {
+                recording: true,
+                verbose_core_logs: self.verbose_core_logs,
+            },
             core.firmware,
         )?;
         let initial = peer.receive(0)?;
@@ -384,6 +388,7 @@ pub(super) fn requested(args: &ArgMatches) -> Vec<&'static str> {
 
 pub(super) fn run(batch: &Batch<'_>, case: &Case, row: &mut Row<'_>) -> AppResult<()> {
     let route = Route {
+        verbose_core_logs: batch.verbose_core_logs,
         recording: batch.root.join(&case.recording),
         content: case.content.as_ref().map(|path| batch.root.join(path)),
         expected: &batch.expected[&case.id],

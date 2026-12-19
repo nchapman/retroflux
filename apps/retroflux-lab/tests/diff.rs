@@ -42,6 +42,22 @@ fn check(cmd: &mut Command, code: i32) -> String {
 }
 
 #[test]
+fn standalone_diff_keeps_the_loader_log_level() {
+    let core = diagnostic();
+    for debug in [false, true] {
+        let out = diff(core, core)
+            .env("RETROFLUX_SCENARIO", "log-steps")
+            .env("RETROFLUX_CORE_DEBUG", if debug { "1" } else { "0" })
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let logs = std::str::from_utf8(&out.stderr).unwrap();
+        assert!(logs.contains("[core INFO] diagnostic step"));
+        assert_eq!(logs.contains("[core DEBUG] diagnostic step"), debug);
+    }
+}
+
+#[test]
 fn diff_replays_the_same_step_even_when_only_the_candidate_polls_twice() {
     let dir = support::TestDir::new("recording-diff");
     fs::write(dir.0.join("test.rfm"), legacy::fixture()).unwrap();

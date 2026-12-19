@@ -60,6 +60,7 @@ pub fn commands(mut cli: Command) -> Command {
     .subcommand(
         Command::new("verify")
             .about("Run every frozen acceptance suite (not lifecycle probes)")
+            .arg(crate::diff::suite::verbose_core_logs())
             .arg(json_arg()),
     )
 }
@@ -111,6 +112,7 @@ pub fn selection(command: Command) -> Command {
 pub fn saves_command() -> Command {
     Command::new("saves")
         .about("Exercise configured save coverage on complete project suites")
+        .arg(crate::diff::suite::verbose_core_logs())
         .arg(Arg::new("suite").long("suite"))
         .arg(json_arg())
 }

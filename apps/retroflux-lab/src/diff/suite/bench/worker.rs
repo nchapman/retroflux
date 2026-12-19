@@ -268,11 +268,9 @@ fn replay(
     )?;
     let content = args.get_one::<PathBuf>("content").map(PathBuf::as_path);
     let mut core = open(path("core"))?;
-    core.set_log_level(if args.get_flag("verbose-core-logs") {
-        retroflux_libretro::CoreLogLevel::Debug
-    } else {
-        retroflux_libretro::CoreLogLevel::Warn
-    });
+    core.set_log_level(super::super::replay_log_level(
+        args.get_flag("verbose-core-logs"),
+    ));
     let mut session = core.start_with_options(&mut host, content, dirs, requested.clone())?;
     let result = (|| -> AppResult<_> {
         session.validate_options(&requested)?;

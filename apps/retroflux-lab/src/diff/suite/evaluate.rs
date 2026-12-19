@@ -6,7 +6,8 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::super::{
-    AppResult, Channel, Difference, Peer, Replay, channels, compare_frames, peer::Summary,
+    AppResult, Channel, Difference, Peer, Replay, channels, compare_frames,
+    peer::{Summary, WorkerSettings},
 };
 use super::manifest::{Case, Pin};
 
@@ -129,6 +130,7 @@ pub(super) fn evaluate(
     reference: &Core<'_>,
     candidate: Option<&Core<'_>>,
     expected: Option<&Pin>,
+    verbose_core_logs: Option<bool>,
 ) -> AppResult<Outcome> {
     let recording = open_recording(&root.join(&case.recording), case, expected)?;
     let frames = recording.frames;
@@ -147,7 +149,10 @@ pub(super) fn evaluate(
             core.options.iter(),
             content.as_ref(),
             &channels,
-            true,
+            WorkerSettings {
+                recording: true,
+                verbose_core_logs,
+            },
             core.firmware,
         )
     };

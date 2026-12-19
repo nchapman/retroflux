@@ -201,11 +201,14 @@ impl Replay<'_> {
             .unwrap()
             .subcommand_matches(action)
             .unwrap();
+        let verbose = (!live && self.action != "investigate")
+            .then(|| self.args.get_flag("verbose-core-logs"));
         suite::batch(
             action,
             args,
             live.then_some(dir.as_path()),
             Some(&self.project.paths.firmware),
+            verbose,
         )
     }
 }

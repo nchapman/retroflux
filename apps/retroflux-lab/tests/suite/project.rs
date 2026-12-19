@@ -30,7 +30,10 @@ fn pin(dir: &Path, name: &str, files: &[&str]) {
 }
 
 fn configure(dir: &Path, suites: &str) {
-    let core = pulse();
+    configure_core(dir, suites, pulse());
+}
+
+fn configure_core(dir: &Path, suites: &str, core: &Path) {
     fs::write(
         dir.join("local.toml"),
         format!("[paths]\nreference={core:?}\ncandidate={core:?}\n"),
@@ -56,9 +59,18 @@ presets="routes/plan.json"
     .unwrap();
 }
 
-fn project() -> TestDir {
-    let dir = frozen();
-    let root = &dir.0;
+const ACCEPTANCE: &str = r#"
+[suites.one]
+mode="test"
+group="acceptance"
+plan="routes/plan.json"
+workspace="one"
+pins="one.sha256"
+[suites.one.saves]
+minimum_routes=1
+"#;
+
+fn install_acceptance(root: &Path) {
     fs::create_dir(root.join("private")).unwrap();
     fs::rename(root.join("routes"), root.join("private/one")).unwrap();
     fs::create_dir(root.join("routes")).unwrap();
@@ -67,6 +79,17 @@ fn project() -> TestDir {
         root.join("routes/plan.json"),
     )
     .unwrap();
+    pin(
+        root,
+        "one.sha256",
+        &["routes/plan.json", "private/one/lock.json"],
+    );
+}
+
+fn project() -> TestDir {
+    let dir = frozen();
+    let root = &dir.0;
+    install_acceptance(root);
     for file in ["lock.json", "pulse.rfr", "reverse.rfr"] {
         fs::create_dir_all(root.join("private/two")).unwrap();
         fs::copy(
@@ -75,11 +98,6 @@ fn project() -> TestDir {
         )
         .unwrap();
     }
-    pin(
-        root,
-        "one.sha256",
-        &["routes/plan.json", "private/one/lock.json"],
-    );
     pin(
         root,
         "two.sha256",
@@ -96,16 +114,8 @@ fn project() -> TestDir {
     );
     configure(
         root,
-        r#"
-[suites.one]
-mode="test"
-group="acceptance"
-plan="routes/plan.json"
-workspace="one"
-pins="one.sha256"
-[suites.one.saves]
-minimum_routes=1
-[suites.two]
+        &format!(
+            r#"{ACCEPTANCE}[suites.two]
 mode="test"
 group="compatibility"
 plan="routes/plan.json"
@@ -119,9 +129,76 @@ reason="uncontrolled clock"
 plan="routes/plan.json"
 workspace="two"
 pins="live.sha256"
-"#,
+"#
+        ),
     );
     dir
+}
+
+#[test]
+fn frozen_workers_filter_core_logs_unless_explicitly_requested() {
+    let core = super::diagnostic();
+    let mut plan = plan();
+    plan["cases"][0]["decisions"] = json!(1);
+    let dir = super::fixture(plan, core, "log-steps");
+    let root = &dir.0;
+    let check_logs = |mut cmd: Command, code, verbose| {
+        cmd.arg("--json").env("RETROFLUX_SCENARIO", "log-steps");
+        if verbose {
+            cmd.arg("--verbose-core-logs")
+                .env_remove("RETROFLUX_CORE_DEBUG");
+        } else {
+            cmd.env("RETROFLUX_CORE_DEBUG", "1");
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{cmd:?}: {out:?}");
+        let _: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let stderr = std::str::from_utf8(&out.stderr).unwrap();
+        let count = |level| {
+            stderr
+                .matches(&format!("[core {level}] diagnostic step"))
+                .count()
+        };
+        let steps = count("WARN");
+        assert!(steps > 0, "{cmd:?}: {out:?}");
+        assert_eq!(count("ERROR"), steps);
+        for level in ["DEBUG", "INFO"] {
+            assert_eq!(count(level), if verbose { steps } else { 0 }, "{cmd:?}");
+        }
+    };
+    for verbose in [false, true] {
+        for action in ["run", "transitions"] {
+            check_logs(super::suite(root, action, core), 0, verbose);
+        }
+    }
+    install_acceptance(root);
+    configure_core(root, ACCEPTANCE, core);
+    for (args, code) in [
+        (&["verify"][..], 0),
+        (&["suite", "run"], 0),
+        (
+            &[
+                "suite",
+                "bench",
+                "--suite",
+                "one",
+                "--paired",
+                "--verify-first",
+                "--trials",
+                "1",
+            ],
+            0,
+        ),
+        // The logging fixture exercises reset but lacks save RAM and state support.
+        (&["suite", "transitions", "--verbose"], 2),
+        (&["suite", "saves"], 2),
+    ] {
+        for verbose in [false, true] {
+            let mut cmd = lab(root);
+            cmd.args(args);
+            check_logs(cmd, code, verbose);
+        }
+    }
 }
 
 #[test]

@@ -301,6 +301,12 @@ lab=target/debug/retroflux-lab
 "$lab" suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" --json
 ```
 
+Frozen `suite run`, `verify`, `suite transitions` and `suite saves` runs
+show only warnings and errors from the libretro log callback, even with
+`RETROFLUX_CORE_DEBUG=1`. Add `--verbose-core-logs` to include DEBUG and
+INFO from both cores. This is separate from `suite transitions --verbose`,
+which expands the probe report. Direct writes to stderr are unaffected.
+
 Both cores receive the same inputs from power-on. The reference must match
 the lock through the first difference. A case stops at the first mismatch,
 but the batch continues. Follow a discrepancy with [a trace](traces.md#trace-a-gameplay-recording)

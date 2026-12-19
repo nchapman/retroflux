@@ -63,12 +63,9 @@ pub(super) fn command(cmd: Command) -> Command {
             .action(ArgAction::SetTrue)
             .help("Include individual recording frame numbers and timings in JSON"),
     )
-    .arg(
-        Arg::new("verbose-core-logs")
-            .long("verbose-core-logs")
-            .action(ArgAction::SetTrue)
-            .help("Include DEBUG and INFO core logs in workers (can distort timings)"),
-    )
+    .mut_arg("verbose-core-logs", |arg| {
+        arg.help("Include DEBUG and INFO core logs in workers (can distort timings)")
+    })
     .arg(
         Arg::new("wait-for-profiler")
             .long("wait-for-profiler")
@@ -215,6 +212,7 @@ impl Bench<'_> {
             &core(reference),
             Some(&core(candidate)),
             Some(pin),
+            Some(self.verbose),
         )?;
         Ok(Verification {
             compare: &case.compare,
