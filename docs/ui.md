@@ -11,18 +11,21 @@ files, or add `--emulators DIR` to [launch games](library.md#launch-games).
 | Page | Left / Right or Page Up / Page Down | D-pad left / right or L2 / R2 |
 | Previous / next initial | Q / E | L / R |
 | First / last | Home / End | — |
-| Open, play, toggle favorite or apply | Enter or Space | A (east) |
+| Open, play, toggle demo favorite or apply | Enter or Space | A (east) |
+| [Add or remove a favorite](library.md#favorites) | Y | Y |
 | Launch fresh (skip automatic resume) | X | X |
 | Back | Escape or Backspace | B (south) |
 | UI size | S | Start |
 
 Tap past either end to wrap. Hold to scroll faster and stop at the boundary.
 In a real folder, L goes to the start of the current initial group, then
-the previous group. R goes to the start of the next. The demo and size
-picker use those buttons for paging instead. Small arrows above and below a
-list mark the directions with more rows. The footer groups secondary actions
-on the left and navigation on the right. Each launcher hint is a separate
-tap target, even when it shares a pill.
+the previous group. R goes to the start of the next. In
+[Collections](library.md#collections), the demo and the size picker, those
+buttons page instead. Small arrows above and below a list mark the directions
+with more rows. The launcher keeps navigation
+on the right. Highlighting a game adds a Favorite or Unfavorite hint on the
+left. Each hint is a separate tap target, even when it shares a pill. Start
+and X still work without a hint. Percentages appear only in the size picker.
 
 Click or tap a row or footer hint to activate it. Use `-`, `+` or `0` to
 change or reset zoom. F1–F8 request physical window sizes from 320×240 to

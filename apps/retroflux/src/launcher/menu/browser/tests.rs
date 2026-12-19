@@ -4,11 +4,24 @@ use super::*;
 
 fn page(listing: Listing) -> Page {
     Page {
-        location: Location::Root(PathBuf::new()),
+        location: Location::Root,
         initial: 0,
         cursor: ListState::default(),
         listing,
     }
+}
+
+#[test]
+fn root_footer_only_offers_open() {
+    let mut menu = super::super::Menu::default();
+    let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
+    let mut ui = Ui::with_font("Inter Tight", crate::launcher::FONT.to_vec());
+    let frame = ui.layout(viewport, menu.view(640.0));
+    let mut footer = (0..640)
+        .filter_map(|x| frame.hit_test(x as f32, 434.0))
+        .collect::<Vec<_>>();
+    footer.dedup();
+    assert_eq!(footer, [&Message::Confirm]);
 }
 
 #[test]
@@ -18,9 +31,15 @@ fn grouped_hints_keep_separate_click_targets_at_handheld_sizes() {
         path: "example.gb".into(),
         emulator: None,
     };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("roms");
+    std::fs::create_dir(&root).unwrap();
+    let mut favorites = Favorites::load(&root, temp.path()).unwrap();
+    favorites.paths.insert(game.path.clone());
     let browser = Browser {
         parents: vec![page(Listing::Ready(vec![]))],
         page: page(Listing::Ready(vec![Entry::Game(game)])),
+        favorites: Some(favorites),
         ..Browser::new(PathBuf::new())
     };
     let mut menu = super::super::Menu {
@@ -37,22 +56,22 @@ fn grouped_hints_keep_separate_click_targets_at_handheld_sizes() {
         let _ = frame();
         let frame = frame();
         assert_eq!(frame.confirm(), Some(&Message::Browse(0)));
-        let y = height as f32 - 36.0 * scale;
+        let y = height as f32 - 46.0 * scale;
         let mut actions = (0..width)
             .filter_map(|x| frame.hit_test(x as f32, y).copied())
             .collect::<Vec<_>>();
         actions.dedup();
         assert_eq!(
             actions,
-            [
-                Message::Sizes,
-                Message::Fresh,
-                Message::Back,
-                Message::Confirm
-            ]
+            [Message::ToggleFavorite, Message::Back, Message::Confirm]
         );
-        let press = frame.press(width as f32 - 20.0 * scale, y).unwrap();
-        assert_eq!(press.release(&frame, 20.0 * scale, y), None);
+        // The groups must have room to separate, not shrink to ellipses.
+        let gap = (0..width)
+            .filter(|&x| frame.hit_test(x as f32, y).is_none())
+            .count();
+        assert!(gap as f32 >= 52.0 * scale, "{width}×{height}: {gap}");
+        let press = frame.press(width as f32 - 30.0 * scale, y).unwrap();
+        assert_eq!(press.release(&frame, 30.0 * scale, y), None);
     }
 }
 
@@ -125,7 +144,9 @@ fn a_new_folder_waits_for_an_abandoned_read_without_blocking_navigation() {
         sources: vec![],
     };
     let mut browser = Browser {
-        parents: vec![page(Listing::Ready(vec![Entry::Folder(folder)]))],
+        parents: vec![page(Listing::Ready(vec![Entry::Folder(Location::Folder(
+            folder,
+        ))]))],
         page: page(Listing::Reading),
         pending: Some(rx),
         ..Browser::new(PathBuf::new())
@@ -180,6 +201,132 @@ fn selection(browser: &mut Browser) -> usize {
         panic!("expected a selected row");
     };
     index
+}
+
+#[test]
+fn playlists_keep_file_order_and_restore_the_same_launch_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let folder = base.join("roms/Pocket (gb)/Series");
+    std::fs::create_dir_all(&folder).unwrap();
+    for file in ["Z.gb", "A.gb"] {
+        std::fs::write(folder.join(file), []).unwrap();
+    }
+    let lists = base.join("Collections");
+    std::fs::create_dir(&lists).unwrap();
+    let list = lists.join("Series.txt");
+    let contents = "/Roms/Pocket (gb)/Series/Z.gb\n/Roms/Pocket (gb)/Series/A.gb\n";
+    std::fs::write(&list, contents).unwrap();
+
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.page.selected().unwrap().name(), "Collections");
+    browser.open(0, false);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.page.selected().unwrap().name(), "Series");
+    browser.open(0, false);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.page.selected().unwrap().name(), "Z");
+    let game = browser.open(1, true).unwrap();
+    assert_eq!(game.path, folder.join("A.gb"));
+    assert_eq!(game.emulator.as_deref(), Some("gb"));
+    browser.toggle_favorite();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.favorite_selected(), Some(true));
+    drop(browser);
+
+    let mut browser = start(base);
+    for _ in 0..3 {
+        wait_for_page(&mut browser);
+    }
+    assert_eq!(selection(&mut browser), 1);
+    assert_eq!(browser.open(1, true), Some(game.clone()));
+    browser.back();
+    browser.back();
+    assert_eq!(selection(&mut browser), 1);
+    browser.open(0, false);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.open(0, true), Some(game.clone()));
+    browser.toggle_favorite();
+    wait_for_page(&mut browser);
+    assert!(!browser.can_go_back());
+    assert_eq!(browser.page.selected().unwrap().name(), "Collections");
+    assert_eq!(std::fs::read_to_string(list).unwrap(), contents);
+    assert!(game.path.exists());
+}
+
+#[test]
+fn favorites_preserve_a_missing_game_and_the_current_library_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let root = base.join("roms");
+    std::fs::create_dir(&root).unwrap();
+    for file in ["B.gb", "A.gb"] {
+        std::fs::write(root.join(file), []).unwrap();
+    }
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    browser.open(1, true);
+    browser.toggle_favorite();
+    wait_for_page(&mut browser);
+    assert_eq!(selection(&mut browser), 2);
+    assert_eq!(browser.page.selected().unwrap().name(), "B");
+    std::fs::remove_file(root.join("B.gb")).unwrap();
+    browser.open(1, true);
+    browser.toggle_favorite();
+    wait_for_page(&mut browser);
+    browser.open(0, false);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.page.selected().unwrap().name(), "A");
+    assert!(browser.open(1, true).is_none());
+    drop(browser);
+
+    std::fs::write(root.join("B.gb"), []).unwrap();
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.open(1, true).unwrap().name, "B");
+    browser.toggle_favorite();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.page.selected().unwrap().name(), "A");
+    assert_eq!(selection(&mut browser), 0);
+}
+
+#[test]
+fn unreadable_favorites_warn_without_blocking_browsing_or_overwriting_the_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let root = base.join("roms");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("A.gb"), []).unwrap();
+    let file = history::local_path(&root, base, "favorites").unwrap();
+    std::fs::create_dir(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, [0xff]).unwrap();
+
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.notice, Some("Could not load favorites"));
+    assert_eq!(browser.open(0, true).unwrap().name, "A");
+    browser.toggle_favorite();
+    assert!(!browser.loading());
+    assert_eq!(std::fs::read(file).unwrap(), [0xff]);
+}
+
+#[test]
+fn failed_favorite_write_keeps_the_existing_listing() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let root = base.join("roms");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("A.gb"), []).unwrap();
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    std::fs::write(base.join(".retroflux"), []).unwrap();
+    browser.toggle_favorite();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.notice, Some("Could not save favorites"));
+    assert_eq!(browser.favorite_selected(), Some(false));
+    assert_eq!(browser.page.selected().unwrap().name(), "A");
 }
 
 #[test]

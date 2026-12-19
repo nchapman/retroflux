@@ -30,6 +30,7 @@ pub enum Message {
     Retry,
     Open(usize),
     Favorite(usize, usize),
+    ToggleFavorite,
     Sizes,
     Zoom(u16),
     Back,
@@ -140,6 +141,11 @@ impl Menu {
                     self.favorites.remove(&(system, index));
                 }
             }
+            Message::ToggleFavorite => {
+                if self.sizes.is_none() {
+                    self.browser.as_mut()?.toggle_favorite();
+                }
+            }
             Message::Sizes => {
                 self.sizes = Some(ListState::new((self.zoom_steps + 5) as usize));
             }
@@ -165,7 +171,13 @@ impl Menu {
     }
 
     pub fn view(&mut self, width: f32) -> View<'_> {
-        let button = |key, label: &str| hint(key, label, width < 500.0);
+        let favorite = if self.sizes.is_none() {
+            self.browser.as_ref().and_then(Browser::favorite_selected)
+        } else {
+            None
+        };
+        let compact = width < 510.0;
+        let button = |key, label: &str| hint(key, label, compact);
         if let Some(message) = &self.error {
             return column([
                 title("Could not play game"),
@@ -175,18 +187,16 @@ impl Menu {
                     spacer(),
                     hint_group([button("B", "Back").on_click(Message::Back).focused(true)]),
                 ])
-                .height(48.0),
+                .height(HINT_HEIGHT),
             ])
-            .padding(12.0)
+            .padding(20.0)
             .color(PAPER)
             .bold()
             .background(Color::BLACK);
         }
         let percent = self.percent();
-        let playable = self.playable();
-        let show_sizes = self.sizes.is_none();
         let show_back = self.system.is_some()
-            || !show_sizes
+            || self.sizes.is_some()
             || self.browser.as_ref().is_some_and(Browser::can_go_back);
         let mut body = Vec::new();
         let action;
@@ -242,14 +252,11 @@ impl Menu {
             ));
             action = Some("Open");
         }
-        let mut secondary = Vec::new();
+        let secondary = favorite.map(|starred| {
+            button("Y", if starred { "Unfavorite" } else { "Favorite" })
+                .on_click(Message::ToggleFavorite)
+        });
         let mut primary = Vec::new();
-        if show_sizes {
-            secondary.push(button("START", &format!("{percent}%")).on_click(Message::Sizes));
-        }
-        if playable {
-            secondary.push(button("X", "Fresh").on_click(Message::Fresh));
-        }
         if show_back {
             primary.push(button("B", "Back").on_click(Message::Back));
         }
@@ -259,10 +266,10 @@ impl Menu {
         body.push(
             row([hint_group(secondary), spacer(), hint_group(primary)])
                 .gap(4.0)
-                .height(48.0),
+                .height(HINT_HEIGHT),
         );
         column(body)
-            .padding(12.0)
+            .padding(20.0)
             .color(PAPER)
             .bold()
             .background(Color::BLACK)
@@ -300,7 +307,7 @@ pub(crate) fn title<M>(name: &str) -> Element<'_, M> {
 pub(crate) fn item<'a, M>(
     name: impl Into<std::borrow::Cow<'a, str>>,
     selected: bool,
-    status: &'static str,
+    status: impl Into<std::borrow::Cow<'a, str>>,
 ) -> Element<'a, M> {
     let mut pill = row([text(name, 28.0)]).padding_x(16.0).padding_y(3.0);
     if selected {
@@ -309,28 +316,33 @@ pub(crate) fn item<'a, M>(
     row([pill, spacer(), text(status, 18.0).color(MUTED)]).gap(6.0)
 }
 
+pub(crate) const HINT_HEIGHT: f32 = 52.0;
+
 pub(crate) fn hint<'a, M>(key: &'static str, label: &str, compact: bool) -> Element<'a, M> {
-    let (size, diameter, gap) = if compact {
-        (15.0, 26.0, 4.0)
+    // Center the badge with equal top, bottom and leading insets.
+    let (height, size) = if compact {
+        (36.0, 15.0)
     } else {
-        (18.0, 32.0, 8.0)
+        (HINT_HEIGHT, 21.0)
     };
-    let badge = if key.len() == 1 {
-        text(key, size + 2.0).width(diameter).center_text()
-    } else {
-        text(key, size - 2.0).padding_x(gap)
-    };
-    let badge = badge.height(diameter).color(INK).background(PAPER).pill();
-    row([badge, text(label.to_uppercase(), size)])
-        .gap(gap)
+    let gap = (height / 6.0).round();
+    let diameter = height - 2.0 * gap;
+    let badge = text(key, size + 3.0)
+        .width(diameter)
+        .height(diameter)
+        .center_text()
+        .color(MUTED)
+        .background(PAPER)
+        .pill();
+    row([badge, text(label.to_uppercase(), size).padding_x(gap)])
         .padding_x(gap)
-        .height(48.0)
+        .height(height)
 }
 
 pub(crate) fn hint_group<'a, M>(
     buttons: impl IntoIterator<Item = Element<'a, M>>,
 ) -> Element<'a, M> {
-    row(buttons).height(48.0).background(INK).pill()
+    row(buttons).background(INK).pill()
 }
 
 #[test]

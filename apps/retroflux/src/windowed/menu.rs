@@ -10,7 +10,7 @@ use super::{AppResult, Command, Display, KeyCode, Presenter, Window};
 use crate::launcher::{
     FONT,
     graphics::Graphics,
-    menu::{INK, PAPER, hint, hint_group, menu_list},
+    menu::{HINT_HEIGHT, INK, PAPER, hint, hint_group, menu_list},
 };
 pub(super) use pad::{Input, MenuPad, channel};
 use pages::{Page, Row, Target};
@@ -78,7 +78,7 @@ pub(super) struct Menu {
 }
 
 // Six actions, a title and a footer leave two 12-unit gaps at 480p.
-const PAUSE_HEIGHT: f32 = 52.0;
+const PAUSE_HEIGHT: f32 = HINT_HEIGHT;
 
 fn pause_label<'a>(label: impl Into<std::borrow::Cow<'a, str>>) -> Element<'a, Action> {
     text(label, 30.0)
@@ -309,49 +309,8 @@ impl Menu {
         let panel = &mut self.panel;
         let row_height = if paused { PAUSE_HEIGHT } else { OPTION_HEIGHT };
         let notice = status.filter(|label| *label != "Paused");
-        let mut footer = Vec::new();
-        if paused && let Some(message) = notice {
-            footer.push(
-                text(message, 18.0)
-                    .padding_x(16.0)
-                    .height(PAUSE_HEIGHT)
-                    .background(Color::BLACK)
-                    .pill(),
-            );
-        }
         let selected = panel.selected();
         let help = selected.map_or(String::new(), |r| r.help.clone());
-        let mut confirm = if self.confirming { "Confirm" } else { "Select" };
-        if let Some(Target::Choose(choice)) = selected.map(|r| &r.target) {
-            let clear = matches!(choice.field, Field::Pad(..) | Field::Shortcut(_));
-            footer.push(hint_group([hint(
-                "X",
-                if clear { "Clear" } else { "Reset" },
-                false,
-            )]));
-            confirm = "Choose";
-        }
-        footer.push(spacer());
-        let mut primary = vec![hint(
-            "B",
-            if self.confirming {
-                "Cancel"
-            } else if paused {
-                "Resume"
-            } else {
-                "Back"
-            },
-            false,
-        )];
-        if !matches!(selected.map(|r| &r.target), Some(Target::Empty)) {
-            primary.push(hint("A", confirm, false));
-        }
-        let group = hint_group(primary);
-        footer.push(if paused {
-            group.height(PAUSE_HEIGHT).background(Color::BLACK)
-        } else {
-            group
-        });
         let confirming = self.confirming;
         let confirm_width = selected
             .filter(|_| confirming && !paused)
@@ -392,6 +351,27 @@ impl Menu {
                 middle.push(preview);
             }
             body.extend([spacer(), row(middle).height(height), spacer()]);
+            let mut footer = Vec::new();
+            if let Some(message) = notice {
+                footer.push(
+                    text(message, 18.0)
+                        .padding_x(16.0)
+                        .height(PAUSE_HEIGHT)
+                        .background(Color::BLACK)
+                        .pill(),
+                );
+            }
+            let (back, accept) = if confirming {
+                ("Cancel", "Confirm")
+            } else {
+                ("Back", "Okay")
+            };
+            footer.push(spacer());
+            footer.push(
+                hint_group([hint("B", back, false), hint("A", accept, false)])
+                    .background(Color::BLACK),
+            );
+            body.push(row(footer).gap(8.0).height(PAUSE_HEIGHT));
         } else {
             let group_width = *panel
                 .width
@@ -417,6 +397,12 @@ impl Menu {
                 ])
                 .grow(),
             );
+            // Settings reserve the bottom edge for the selected row's help.
+            let help = if confirming {
+                "Press A to confirm or B to cancel.".to_owned()
+            } else {
+                help
+            };
             body.push(
                 paragraph(
                     help,
@@ -431,11 +417,6 @@ impl Menu {
                 .color(Color::rgb(205, 211, 206)),
             );
         }
-        body.push(
-            row(footer)
-                .gap(8.0)
-                .height(if paused { PAUSE_HEIGHT } else { 48.0 }),
-        );
         let mut body = column(body).padding(20.0).color(PAPER).bold();
         if paused {
             body = body.background(Color([0, 0, 0, 224]));

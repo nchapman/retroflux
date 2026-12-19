@@ -5,6 +5,7 @@
 //! when and where to run them, what extensions to show, and which emulator
 //! identifiers (if any) correspond to trusted installations.
 
+pub mod collections;
 mod names;
 
 use std::collections::BTreeMap;
@@ -77,7 +78,7 @@ fn read(sources: &[Source], extensions: &[&str], root: bool) -> io::Result<Vec<E
             let child = child?;
             let file_name = child.file_name();
             let name = file_name.to_string_lossy();
-            if name.starts_with('.') || name == "__MACOSX" || name.ends_with(".disabled") {
+            if hidden(&name) {
                 continue;
             }
             let kind = child.file_type()?;
@@ -91,26 +92,8 @@ fn read(sources: &[Source], extensions: &[&str], root: bool) -> io::Result<Vec<E
                     path: child.path(),
                     emulator: hint.map(str::to_owned).or_else(|| source.emulator.clone()),
                 });
-            } else if kind.is_file()
-                && Path::new(&file_name)
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|ext| {
-                        extensions
-                            .iter()
-                            .any(|allowed| ext.eq_ignore_ascii_case(allowed))
-                    })
-            {
-                let path = child.path();
-                games.push(Game {
-                    name: path
-                        .file_stem()
-                        .expect("file with extension")
-                        .to_string_lossy()
-                        .into_owned(),
-                    path,
-                    emulator: source.emulator.clone(),
-                });
+            } else if kind.is_file() && supported(Path::new(&file_name), extensions) {
+                games.push(game(child.path(), source.emulator.clone()));
             }
         }
     }
@@ -126,6 +109,32 @@ fn read(sources: &[Source], extensions: &[&str], root: bool) -> io::Result<Vec<E
     names::label_games(&mut games);
     entries.extend(games.into_iter().map(Entry::Game));
     Ok(entries)
+}
+
+fn hidden(name: &str) -> bool {
+    name.starts_with('.') || name == "__MACOSX" || name.ends_with(".disabled")
+}
+
+fn supported(path: &Path, extensions: &[&str]) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            extensions
+                .iter()
+                .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+        })
+}
+
+fn game(path: PathBuf, emulator: Option<String>) -> Game {
+    Game {
+        name: path
+            .file_stem()
+            .expect("file with extension")
+            .to_string_lossy()
+            .into_owned(),
+        path,
+        emulator,
+    }
 }
 
 #[cfg(test)]

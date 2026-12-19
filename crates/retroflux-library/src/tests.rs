@@ -1,3 +1,5 @@
+mod collections;
+
 use std::fs;
 
 use super::*;

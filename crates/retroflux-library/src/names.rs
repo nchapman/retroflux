@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use crate::Game;
 
@@ -70,6 +70,12 @@ fn split_tags(stem: &str) -> (&str, Vec<&str>) {
 pub fn label_games(games: &mut [Game]) {
     // Directory iteration order must never decide which copy gets a suffix.
     games.sort_by(|a, b| a.path.cmp(&b.path));
+    label_in_place(games);
+    games.sort_by_cached_key(|game| sort_key(&game.name));
+}
+
+// Collections can repeat a path and need to retain the author's order.
+pub fn label_in_place(games: &mut [Game]) {
     let mut groups = BTreeMap::<String, Vec<(usize, Vec<String>)>>::new();
     for (i, game) in games.iter().enumerate() {
         let (title, tags) = split_tags(&game.name);
@@ -100,9 +106,11 @@ pub fn label_games(games: &mut [Game]) {
     }
     // A different file extension or a lossy filename can still collide.
     // Retain every path, even if no more descriptive distinction is known.
-    let mut used = HashSet::new();
-    for game in games.iter_mut() {
-        if !used.insert(game.name.clone()) {
+    let mut used = HashMap::new();
+    for game in games {
+        let mut collides =
+            |name: &str| *used.entry(name.to_owned()).or_insert(&game.path) != &game.path;
+        if collides(&game.name) {
             let base = format!(
                 "{} [{}]",
                 game.name,
@@ -110,11 +118,10 @@ pub fn label_games(games: &mut [Game]) {
             );
             game.name.clone_from(&base);
             let mut n = 2;
-            while !used.insert(game.name.clone()) {
+            while collides(&game.name) {
                 game.name = format!("{base} #{n}");
                 n += 1;
             }
         }
     }
-    games.sort_by_cached_key(|game| sort_key(&game.name));
 }

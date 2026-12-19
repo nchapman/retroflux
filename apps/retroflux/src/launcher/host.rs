@@ -224,6 +224,7 @@ impl Launcher {
             Enter | Space => self.activate(Message::Confirm),
             Escape | Backspace => self.activate(Message::Back),
             KeyS => self.activate(Message::Sizes),
+            KeyY => self.activate(Message::ToggleFavorite),
             KeyX if self.menu.playable() => self.activate(Message::Fresh),
             _ => {
                 let sizes = [
@@ -261,6 +262,7 @@ impl Launcher {
             Button::R2,
             Button::A,
             Button::X,
+            Button::Y,
             Button::B,
             Button::Start,
         ]
@@ -291,6 +293,7 @@ impl Launcher {
             Button::R => self.navigate(Movement::NextGroup, repeat),
             Button::A if !repeat => self.activate(Message::Confirm),
             Button::X if !repeat && self.menu.playable() => self.activate(Message::Fresh),
+            Button::Y if !repeat => self.activate(Message::ToggleFavorite),
             Button::B if !repeat => self.activate(Message::Back),
             Button::Start if !repeat => self.activate(Message::Sizes),
             _ => (),

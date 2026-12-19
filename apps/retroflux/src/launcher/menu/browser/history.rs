@@ -7,10 +7,10 @@ use std::time::Duration;
 use std::{fs, io};
 
 use blake3::Hash;
-use retroflux_library::Entry;
+
 use tempfile::NamedTempFile;
 
-use super::{Location, Page};
+use super::{Entry, Location, Page};
 
 // One opaque key per logical folder, then a cursor key (or '-' for a new page).
 // Saved data can only match entries returned by discovery, never supply a path.
@@ -25,17 +25,25 @@ pub(super) struct History {
     finished: mpsc::Receiver<()>,
 }
 
+fn location_key(location: &Location) -> Hash {
+    match location {
+        Location::Root => unreachable!("the library root has no parent"),
+        Location::Folder(folder) => blake3::hash(folder.name.as_bytes()),
+        Location::Favorites => blake3::hash(b"\0favorites"),
+        Location::Collections => blake3::hash(b"\0collections"),
+        Location::Playlist(list) => {
+            let mut hash = blake3::Hasher::new();
+            hash.update(b"\0playlist\0");
+            hash.update(list.path.file_name().unwrap().as_encoded_bytes());
+            hash.finalize()
+        }
+    }
+}
+
 impl History {
     pub fn load(root: &Path, base: &Path) -> io::Result<Self> {
-        let library = root.canonicalize()?;
-        let dir = base.canonicalize()?.join(".retroflux");
-        if dir.starts_with(&library)
-            || (dir.try_exists()? && dir.canonicalize()?.starts_with(&library))
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        let id = blake3::hash(library.as_os_str().as_encoded_bytes());
-        let path = dir.join(format!("library-{id}.txt"));
+        let path = local_path(root, base, "library")?;
+        let dir = path.parent().unwrap().to_owned();
         let (restore, cursor) = read(&dir, &path).unwrap_or_default();
         let latest = Arc::new(Mutex::new(None::<String>));
         let pending = latest.clone();
@@ -65,7 +73,7 @@ impl History {
 
     fn key(&self, entry: &Entry) -> Hash {
         match entry {
-            Entry::Folder(folder) => blake3::hash(folder.name.as_bytes()),
+            Entry::Folder(location) => location_key(location),
             Entry::Game(game) => {
                 let path = game.path.strip_prefix(&self.root).unwrap_or(&game.path);
                 let mut hash = blake3::Hasher::new();
@@ -80,7 +88,7 @@ impl History {
         let descend = !self.restore.is_empty();
         let key = self.restore.pop_front().or_else(|| self.cursor.take())?;
         let index = entries.iter().position(|entry| {
-            (!descend || matches!(entry, Entry::Folder(_))) && self.key(entry) == key
+            (!descend || !matches!(entry, Entry::Game(_))) && self.key(entry) == key
         });
         if index.is_none() {
             self.cancel();
@@ -96,10 +104,11 @@ impl History {
     pub fn save(&self, parents: &[Page], page: &Page) {
         let mut state = String::new();
         for page in parents.iter().chain([page]) {
-            if let Location::Folder(folder) = &page.location {
-                state.push_str(&blake3::hash(folder.name.as_bytes()).to_hex());
-                state.push('\n');
+            if matches!(page.location, Location::Root) {
+                continue;
             }
+            state.push_str(&location_key(&page.location).to_hex());
+            state.push('\n');
         }
         match page.selected() {
             Some(entry) => state.push_str(&self.key(entry).to_hex()),
@@ -139,6 +148,16 @@ fn shutdown_does_not_wait_forever_for_history_storage() {
     assert!(result.is_ok());
 }
 
+pub(super) fn local_path(root: &Path, base: &Path, prefix: &str) -> io::Result<PathBuf> {
+    let library = root.canonicalize()?;
+    let dir = base.canonicalize()?.join(".retroflux");
+    if dir.starts_with(&library) || (dir.try_exists()? && !dir.symlink_metadata()?.is_dir()) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let id = blake3::hash(library.as_os_str().as_encoded_bytes());
+    Ok(dir.join(format!("{prefix}-{id}.txt")))
+}
+
 fn read(dir: &Path, path: &Path) -> Option<(VecDeque<Hash>, Option<Hash>)> {
     if !dir.symlink_metadata().ok()?.is_dir() || !path.symlink_metadata().ok()?.is_file() {
         return None;
@@ -163,10 +182,9 @@ fn read(dir: &Path, path: &Path) -> Option<(VecDeque<Hash>, Option<Hash>)> {
     Some((restore, cursor))
 }
 
-fn write(dir: &Path, path: &Path, state: &str) -> io::Result<()> {
-    if !dir.try_exists()? {
-        fs::create_dir(dir)?;
-    }
+pub(super) fn write(dir: &Path, path: &Path, state: &str) -> io::Result<()> {
+    // History and the first favorite may be saved concurrently.
+    fs::create_dir_all(dir)?;
     if !dir.symlink_metadata()?.is_dir() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }

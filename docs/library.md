@@ -17,6 +17,46 @@ selection, without starting a game. It matches opaque IDs from a local
 `.retroflux/library-*.txt` file against discovered entries. A missing folder
 stops restoration at its parent. Delete the file to forget this position.
 
+## Favorites
+
+Highlight a game and press **Y** to add or remove its star. **Favorites**
+appears at the top of the library after the first star. It lists games by
+name across systems. Removing a star never deletes a game or edits a
+collection. The launcher saves relative paths per library in a local
+`.retroflux/favorites-*.txt` file. A missing game stays on that list and
+reappears when you reopen Favorites with the file available. If the list
+can't be read, browsing still works but edits are disabled. Check local
+permissions or move the damaged file aside and restart to start a new list.
+
+## Collections
+
+Use an existing LessUI layout or make a **Collections** directory beside
+your ROM directory. Each visible text file is one list. For example,
+`Collections/Weekend.txt` might contain:
+
+```text
+/Roms/Pocket (first)/Homebrew/Moon Garden (USA).gb
+/Roms/Pocket (second)/Sea Glass.gbc
+```
+
+Start each line with the literal `/Roms/`, even if the chosen directory has
+another name. Use the actual folders and filenames, including emulator IDs,
+tags and extensions. The launcher reads only the listed paths, skips missing
+or unsupported files and rejects traversal and symlink entries. It preserves
+line order and repeated entries.
+
+An optional shared `Collections/map.txt` maps an exact filename (including
+extension) to a display name separated by a **tab**. It can rename both
+`Weekend.txt` and games in any collection. A name beginning with a dot
+hides the entry. As in LessUI, applying a visible game alias sorts that
+collection by display name. Use UTF-8 files up to 1 MiB and aliases up to
+1,024 bytes. Neither aliases nor hidden entries affect the original folders
+or Favorites.
+
+Both views use the original game's emulator, saves and resume point.
+**Collections** appears only when a visible list exists. Reopen it to
+refresh the lists; restart the launcher after adding the first one.
+
 ## Launch games
 
 ```sh

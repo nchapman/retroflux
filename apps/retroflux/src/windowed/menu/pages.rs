@@ -336,7 +336,7 @@ pub(super) fn rows(page: &Page, settings: Option<&Snapshot>, player: usize) -> V
                 };
                 rows.push(Row::choice(
                     &name,
-                    "Choosing a used button swaps its assignment.",
+                    "A to assign, X to clear. Used buttons swap places.",
                     Field::Pad(player, target),
                     &button_name(front.pads[player][target as usize]),
                     "None",
@@ -357,7 +357,7 @@ pub(super) fn rows(page: &Page, settings: Option<&Snapshot>, player: usize) -> V
             for (index, (name, _)) in SHORTCUTS.iter().enumerate() {
                 rows.push(Row::choice(
                     name,
-                    "Hold Select and press the chosen button on player one.",
+                    "A to assign, X to clear. Hold Select to use a shortcut.",
                     Field::Shortcut(index),
                     &button_name(front.shortcuts.buttons[index]),
                     "None",

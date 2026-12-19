@@ -68,6 +68,24 @@ groups navigation on the right and secondary actions on the left. Its
 shows a centered marker at each edge with hidden rows. Retroflux uses
 its own layout elements for both and also marks overflow in the library.
 
+How many actions should appear at once? The [launcher](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/launcher.c#L2426-L2445)
+chooses one secondary hint, rather than listing every shortcut. LessUI’s
+[group layout](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/common/api.c#L1555-L1602)
+and [badge sizing](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/common/ui_layout.c#L226-L238)
+use at most two pairs per pill and a badge about two thirds of its height.
+[Pause](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/player/player_menu.c#L679-L685)
+shows Back and Okay; [settings](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/player/player.c#L6068-L6079)
+instead center the current description along the bottom.
+
+What makes a collection portable? The [LessUI instructions](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/skeleton/BASE/README.md#L292-L305)
+describe text lists of ROM paths. The [launcher](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/launcher.c#L376-L401)
+uses a shared filename map and skips the alphabet index. Its
+[directory indexing](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/directory_index.c#L184-L240)
+can hide or rename entries and sort renamed lists. Retroflux restricts
+[listed paths](../crates/retroflux-library/src/tests/collections.rs) to
+eligible games beneath the configured root, not arbitrary files or tools.
+These are source observations, not binary comparisons.
+
 ## Provenance log
 
 The native SDK and Pulse use original Rust code. The public Rust core-authoring

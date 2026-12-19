@@ -145,8 +145,8 @@ fn adjust_and_clear_bindings_without_changing_the_navigation_buttons() {
         &mut menu,
         &[Backspace, ArrowDown, ArrowDown, Enter, ArrowRight],
     );
-    assert_eq!(menu.panel.cursor.visible(), 0..7);
-    enter(&mut menu, &[PageDown, ArrowUp]);
+    assert_eq!(menu.panel.cursor.visible(), 0..8);
+    enter(&mut menu, &[PageDown, ArrowUp, ArrowUp]);
     assert_eq!(menu.panel.selected().unwrap().label, "B");
     assert_eq!(
         enter(&mut menu, &[KeyX]),
