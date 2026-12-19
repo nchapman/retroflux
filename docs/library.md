@@ -139,6 +139,10 @@ Roms/
   bracketed tags. For matching titles, differing tags remain: `Moon Garden`
   and `Moon Garden (Demo)`. Source hints distinguish copies from different
   emulators. Use paths for identity, not labels or row numbers.
+- Game titles move a trailing `, The`, `, A` or `, An` to the front, including
+  before a ` - ` subtitle. For example, `Moon Garden, The - Winter (USA).gb`
+  displays as **The Moon Garden - Winter**. Sorting and shoulder jumps ignore
+  the leading article, so look under **M**. Explicit aliases display verbatim.
 - Discovery skips dot names, `__MACOSX`, `.disabled` suffixes, symlink entries
   and special files. It doesn't look inside directories to predict whether
   they'll be empty. Choose a trusted root; directory filtering isn't a sandbox.

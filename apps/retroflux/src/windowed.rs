@@ -265,7 +265,7 @@ impl Playback {
                 && ready(DisplayPort {
                     game_title: content
                         .and_then(Path::file_stem)
-                        .map(|stem| stem.to_string_lossy().into_owned())
+                        .map(|stem| retroflux_library::game_title(&stem.to_string_lossy()))
                         .unwrap_or_else(|| session.core_name().to_owned()),
                     menu_keys,
                     video_settings: playback.settings.as_ref().map(|s| s.front.video),

@@ -160,8 +160,11 @@ impl Page {
 // Folders and games are sorted independently. Adjacent non-letter initials
 // (including naturally sorted numbers) share a group within each section.
 fn group(entry: &Entry) -> (bool, Option<char>) {
-    let letter = entry
-        .name()
+    let title = match entry {
+        Entry::Game(game) => game.sort_title(),
+        Entry::Folder(location) => location.name(),
+    };
+    let letter = title
         .chars()
         .next()
         .filter(|c| c.is_alphabetic())

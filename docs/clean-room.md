@@ -86,6 +86,14 @@ can hide or rename entries and sort renamed lists. Retroflux restricts
 eligible games beneath the configured root, not arbitrary files or tools.
 These are source observations, not binary comparisons.
 
+Should catalog articles remain at the end of a game title? Pastime’s
+[display-name tests](https://github.com/nchapman/Pastime/blob/1350fa06ef939fcfdf76e6a48b1344e5b6a35317/pastime/tests/test_display_name.c#L68-L86)
+put English articles first, including before subtitles. Its
+[scan tests](https://github.com/nchapman/Pastime/blob/1350fa06ef939fcfdf76e6a48b1344e5b6a35317/pastime/tests/test_scan.c#L578-L626)
+distinguish display labels from article-free sort keys and preserve aliases.
+LessUI’s [letter jumps](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/launcher_utils.c#L16-L37)
+also use the sort key. These are source observations, not binary comparisons.
+
 ## Provenance log
 
 The native SDK and Pulse use original Rust code. The public Rust core-authoring

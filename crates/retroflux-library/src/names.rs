@@ -67,11 +67,46 @@ fn split_tags(stem: &str) -> (&str, Vec<&str>) {
     (title, tags)
 }
 
+fn article(word: &str) -> Option<&'static str> {
+    ["A", "An", "The"]
+        .into_iter()
+        .find(|a| a.eq_ignore_ascii_case(word))
+}
+
+// Treat a comma as catalog notation only at the end of the main title.
+// Leave normal prose and punctuation in the subtitle alone.
+fn display_title(title: &str) -> String {
+    let main = title.split_once(" - ").map_or(title, |(main, _)| main);
+    if let Some((name, word)) = main.rsplit_once(", ")
+        && !name.is_empty()
+        && let Some(prefix) = article(word)
+    {
+        let subtitle = &title[main.len()..];
+        return format!("{prefix} {name}{subtitle}");
+    }
+    title.to_owned()
+}
+
+/// Format a single filename stem without sibling-specific disambiguation.
+pub fn game_title(stem: &str) -> String {
+    display_title(split_tags(stem).0)
+}
+
+impl Game {
+    /// The part of the display name used for sorting and initial jumps.
+    pub fn sort_title(&self) -> &str {
+        match self.name.split_once(' ') {
+            Some((word, rest)) if !rest.is_empty() && article(word).is_some() => rest,
+            _ => &self.name,
+        }
+    }
+}
+
 pub fn label_games(games: &mut [Game]) {
     // Directory iteration order must never decide which copy gets a suffix.
     games.sort_by(|a, b| a.path.cmp(&b.path));
     label_in_place(games);
-    games.sort_by_cached_key(|game| sort_key(&game.name));
+    games.sort_by_cached_key(|game| sort_key(game.sort_title()));
 }
 
 // Collections can repeat a path and need to retain the author's order.
@@ -80,7 +115,7 @@ pub fn label_in_place(games: &mut [Game]) {
     for (i, game) in games.iter().enumerate() {
         let (title, tags) = split_tags(&game.name);
         groups
-            .entry(title.to_owned())
+            .entry(display_title(title))
             .or_default()
             .push((i, tags.into_iter().map(str::to_owned).collect()));
     }

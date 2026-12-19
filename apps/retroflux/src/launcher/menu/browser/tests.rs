@@ -503,7 +503,15 @@ fn group_jumps_follow_sorted_display_names_and_remember_the_selected_group() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("roms");
     std::fs::create_dir_all(root.join("2 systems")).unwrap();
-    for name in ["10", "2", "Alpha", "arcade", "Beta", "Αλφα", "αρκούδα"] {
+    for name in [
+        "10",
+        "2",
+        "Alpha",
+        "The arcade",
+        "Beta, A",
+        "Αλφα",
+        "αρκούδα",
+    ] {
         std::fs::write(root.join(format!("{name}.gb")), []).unwrap();
     }
     let mut browser = start(temp.path());
@@ -511,14 +519,14 @@ fn group_jumps_follow_sorted_display_names_and_remember_the_selected_group() {
     wait_for_page(&mut browser);
     assert_eq!(selection(&mut browser), 0);
     assert!(!browser.navigate(PreviousGroup, false));
-    for expected in ["2", "Alpha", "Beta", "Αλφα"] {
+    for expected in ["2", "Alpha", "A Beta", "Αλφα"] {
         assert!(browser.navigate(NextGroup, false));
         assert_eq!(browser.page.selected().unwrap().name(), expected);
     }
     assert!(!browser.navigate(NextGroup, false));
     assert!(browser.navigate(List(Navigation::Down), false));
     assert!(!browser.navigate(List(Navigation::Down), true));
-    for expected in ["Αλφα", "Beta", "Alpha"] {
+    for expected in ["Αλφα", "A Beta", "Alpha"] {
         assert!(browser.navigate(PreviousGroup, false));
         assert_eq!(browser.page.selected().unwrap().name(), expected);
     }

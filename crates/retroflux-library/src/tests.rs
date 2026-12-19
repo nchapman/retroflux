@@ -97,6 +97,53 @@ fn merged_systems_preserve_each_hint_through_same_named_subfolders() {
 }
 
 #[test]
+fn game_articles_read_naturally_but_do_not_control_order() {
+    let dir = tempfile::tempdir().unwrap();
+    files(
+        dir.path(),
+        &[
+            "Adventure, an (USA).gb",
+            "Atlas, The - Book 10 (World).gb",
+            "The Atlas - Book 2.gb",
+            "Bird, A [!].gb",
+            "City, Antonio.gb",
+            "a Forest.gb",
+            "Garden.gb",
+            "Étoile, THE.gb",
+        ],
+    );
+    let entries = read_root(dir.path(), &["gb"]).unwrap();
+    assert_eq!(
+        names(&entries),
+        [
+            "An Adventure",
+            "The Atlas - Book 2",
+            "The Atlas - Book 10",
+            "A Bird",
+            "City, Antonio",
+            "a Forest",
+            "Garden",
+            "The Étoile",
+        ]
+    );
+    let Entry::Game(game) = &entries[2] else {
+        panic!()
+    };
+    assert_eq!(
+        game.path,
+        dir.path().join("Atlas, The - Book 10 (World).gb")
+    );
+}
+
+#[test]
+fn article_variants_keep_distinguishing_tags_in_the_same_title_group() {
+    let dir = tempfile::tempdir().unwrap();
+    files(dir.path(), &["Moon, The (USA).gb", "The Moon (Japan).gb"]);
+    let entries = read_root(dir.path(), &["gb"]).unwrap();
+    assert_eq!(names(&entries), ["The Moon (Japan)", "The Moon (USA)"]);
+}
+
+#[test]
 fn suffixes_only_reveal_distinctions_and_never_hide_a_file() {
     let dir = tempfile::tempdir().unwrap();
     files(

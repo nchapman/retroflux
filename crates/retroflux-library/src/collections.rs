@@ -147,7 +147,7 @@ impl Collection {
             }
         }
         if renamed {
-            games.sort_by_cached_key(|g| names::sort_key(&g.name));
+            games.sort_by_cached_key(|g| names::sort_key(g.sort_title()));
         }
         Ok(games)
     }

@@ -47,7 +47,7 @@ fn preserve_order_and_duplicates_until_a_visible_game_is_aliased() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("My games");
     let lists = dir.path().join("Collections");
-    let rom = "Game Boy (gb)/Sub (wrong)/Zèbre (USA).ZIP";
+    let rom = "Game Boy (gb)/Sub (wrong)/Zèbre, The (USA).ZIP";
     files(&root, &[rom, "Alpha.zip", "Hidden.zip"]);
     files(&lists, &["Mix.txt"]);
     fs::write(
@@ -64,7 +64,7 @@ fn preserve_order_and_duplicates_until_a_visible_game_is_aliased() {
     let games = list.read(&root, &["zip"]).unwrap();
     assert_eq!(games.len(), 3);
     assert_eq!(games[0], games[2]);
-    assert_eq!(games[0].name, "Zèbre");
+    assert_eq!(games[0].name, "The Zèbre");
     assert_eq!(games[0].path, root.join(rom));
     assert_eq!(games[0].emulator.as_deref(), Some("gb"));
     assert_eq!(system_label(&root, &games[0]), "Game Boy");
@@ -74,13 +74,13 @@ fn preserve_order_and_duplicates_until_a_visible_game_is_aliased() {
 
     fs::write(
         map,
-        format!("{labels}Zèbre (USA).ZIP\tPart 10\r\nAlpha.zip\tPart 2 (Demo)\r\n"),
+        format!("{labels}Zèbre, The (USA).ZIP\tPart 10, The\r\nAlpha.zip\tThe Part 2 (Demo)\r\n"),
     )
     .unwrap();
     let games = list.read(&root, &["zip"]).unwrap();
     assert_eq!(
         games.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
-        ["Part 2 (Demo)", "Part 10", "Part 10"]
+        ["The Part 2 (Demo)", "Part 10, The", "Part 10, The"]
     );
 }
 
@@ -92,7 +92,7 @@ fn favorites_use_library_labels_without_consulting_collection_aliases() {
         "Other (b)/Star (USA).gb",
         "Plain/Sub (wrong)/Part 10.gb",
         "System (a)/Star (USA).gb",
-        "Part 2.gb",
+        "Part 2, A.gb",
     ];
     files(&root, &paths);
     files(dir.path(), &["Collections/map.txt"]);
@@ -104,7 +104,7 @@ fn favorites_use_library_labels_without_consulting_collection_aliases() {
     let games = favorites(&root, &paths.map(PathBuf::from), &["GB"]).unwrap();
     assert_eq!(
         games.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
-        ["Part 2", "Part 10", "Star (a)", "Star (b)"]
+        ["A Part 2", "Part 10", "Star (a)", "Star (b)"]
     );
     assert_eq!(games[1].emulator, None);
     assert_eq!(system_label(&root, &games[1]), "Plain");

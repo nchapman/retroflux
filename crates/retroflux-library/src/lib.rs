@@ -7,6 +7,7 @@
 
 pub mod collections;
 mod names;
+pub use names::game_title;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
