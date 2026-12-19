@@ -219,6 +219,7 @@ impl Frontend {
 }
 
 pub(super) struct Snapshot {
+    pub disc: Option<(u32, u32)>,
     pub front: Frontend,
     pub game: bool,
     pub options: Vec<CoreOption>,
@@ -276,8 +277,9 @@ impl Settings {
         self.defaults.video.scanlines = None;
     }
 
-    pub fn snapshot(&self, session: &LibretroSession) -> Arc<Snapshot> {
+    pub fn snapshot(&self, session: &mut LibretroSession) -> Arc<Snapshot> {
         Arc::new(Snapshot {
+            disc: session.disc_status(),
             front: self.front.clone(),
             game: self.files.has_game(),
             options: session.options().to_vec(),

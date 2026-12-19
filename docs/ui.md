@@ -16,11 +16,12 @@ files, or add `--emulators DIR` to [launch games](library.md#launch-games).
 | Launch fresh (skip automatic resume) | X | X |
 | Back | Escape or Backspace | B (south) |
 | UI size | S | Start |
+| Toggle fullscreen | F | — |
 
 Tap past either end to wrap. Hold to scroll faster and stop at the boundary.
 In a real folder, L goes to the start of the current initial group, then
 the previous group. R goes to the start of the next. In
-[Collections](library.md#collections), the demo and the size picker, those
+[Recently Played](library.md#recently-played), [Collections](library.md#collections), the demo and the size picker, those
 buttons page instead. Small arrows above and below a list mark the directions
 with more rows. The launcher keeps navigation
 on the right. Highlighting a game adds a Favorite or Unfavorite hint on the
@@ -28,10 +29,22 @@ left. Each hint is a separate tap target, even when it shares a pill. Start
 and X still work without a hint. Percentages appear only in the size picker.
 
 Click or tap a row or footer hint to activate it. Use `-`, `+` or `0` to
-change or reset zoom. F1–F8 request physical window sizes from 320×240 to
+change or reset zoom. With a library, the launcher remembers this setting
+locally in `.retroflux/zoom-*.txt` per library. F1–F8 request physical window sizes from 320×240 to
 3840×2160, including square and widescreen layouts. The window manager may
 constrain the size. During playback the same window shows the game.
 **F1** or **L3 + R3** opens the [game menu](cli.md#windowed-shortcuts).
+
+For a dedicated device, use `retroflux ui --fullscreen /path/to/Roms`
+as the startup command in a graphical session. Add `--emulators DIR` only
+for trusted local cores, and set a writable local working directory outside
+the ROM tree. This doesn't install a login service or change power settings.
+On Linux, the library shows a battery gauge when a system battery exposes
+capacity through sysfs. A plus means charging.
+
+While **Save State** or **Load State** is highlighted, use Left and Right
+to choose a slot. The strip below the thumbnail shows the selected number.
+An empty slot and a save without a preview have different labels.
 
 ## In-game options
 
@@ -47,6 +60,8 @@ to play. The library and menu keep using the original controller layout.
 - **Emulator** — visible options from this core. Open a category if the core
   supplies one. Open a value picker to see more of a long explanation.
   Save before relaunching for settings marked as requiring a restart.
+- **[Disc](library.md#launch-games)** — switch images when a core reports
+  multiple discs. Selecting a disc requires confirmation with A or Enter.
 - **Controls** — choose a player's gamepad mapping. Pick a physical button
   for a virtual control; choosing one already in use swaps assignments.
   This doesn't connect additional players or change keyboard bindings.

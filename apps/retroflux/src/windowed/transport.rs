@@ -1,13 +1,15 @@
 //! Commands cross to the session owner in the same queue as pause and advance.
 
 use super::*;
+use preview::SLOT_COUNT;
 use retroflux_core::{Rtc, SaveRam, SaveState};
-use retroflux_libretro::{FastForwardOverride, LibretroSession};
+use retroflux_libretro::{CoreError, FastForwardOverride, LibretroSession};
 use retroflux_runtime::StateSlots;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Command {
     Edit(settings::Edit),
+    ChangeDisc(u32),
     EffectUnavailable,
     Quit,
     Reset,
@@ -73,6 +75,16 @@ pub(super) struct Transport {
     pub indicator: Option<&'static str>,
 }
 
+// Ordinary tray refusals leave the menu available for a retry. Callback
+// failures and shutdown still follow the playback loop's normal exit path.
+fn disc_notice(index: u32, result: Result<(), CoreError>) -> AppResult<String> {
+    match result {
+        Ok(()) => Ok(format!("Disc {} inserted", index + 1)),
+        Err(CoreError::Disc(reason)) => Ok(format!("Disc change failed: {reason}")),
+        Err(error) => Err(error.into()),
+    }
+}
+
 impl Transport {
     pub fn speed(&mut self, request: Option<FastForwardOverride>, paused: bool) -> Option<f32> {
         let user = self.toggled || self.held;
@@ -108,12 +120,22 @@ impl Transport {
                 unreachable!("settings handled before transport")
             }
             Command::Quit => unreachable!("quit stops the playback loop before dispatch"),
+            Command::ChangeDisc(index) => {
+                if !paused {
+                    return Ok("Pause to change discs".into());
+                }
+                let Some(core) = session.core() else {
+                    return Ok("Disc switching unavailable".into());
+                };
+                disc_notice(index, core.change_disc(index))
+            }
             Command::Reset => {
                 session.soft_reset(&mut playback.host())?;
                 Ok("Reset".into())
             }
             Command::Slot(next) => {
-                self.slot.number = (self.slot.number + if next { 1 } else { 9 }) % 10;
+                self.slot.number =
+                    (self.slot.number + if next { 1 } else { SLOT_COUNT - 1 }) % SLOT_COUNT;
                 self.slot.preview = preview::Preview::Pending;
                 if paused && playback.menu_pad.is_some() {
                     self.state(Command::Preview, session, playback, directory)
@@ -220,5 +242,24 @@ impl Transport {
             self.loaded = true;
             Ok(format!("Loaded state {slot}"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disc_notices_number_from_one_and_distinguish_refusals_from_fatal_errors() {
+        assert_eq!(disc_notice(1, Ok(())).unwrap(), "Disc 2 inserted");
+        assert_eq!(
+            disc_notice(1, Err(CoreError::Disc("tray open"))).unwrap(),
+            "Disc change failed: tray open"
+        );
+        let error = disc_notice(1, Err(CoreError::Shutdown)).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<CoreError>(),
+            Some(CoreError::Shutdown)
+        ));
     }
 }

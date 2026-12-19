@@ -4,7 +4,7 @@ mod pages;
 #[cfg(test)]
 mod tests;
 
-use super::preview::{Preview, Slot};
+use super::preview::{Preview, SLOT_COUNT, Slot};
 use super::settings::{Edit, Field, Snapshot};
 use super::{AppResult, Command, Display, KeyCode, Presenter, Window};
 use crate::launcher::{
@@ -28,6 +28,7 @@ enum Action {
     Reset,
     Quit,
     Edit(Edit),
+    ChangeDisc(u32),
 }
 
 struct Panel {
@@ -163,10 +164,17 @@ impl Menu {
                 panel.rebuild(&settings, self.player);
             }
         }
-        if self.panel.rows.is_empty() {
+        self.settings = Some(settings);
+        if self.panel.rows.is_empty() && self.disc_picker().is_none() {
             self.back();
         }
-        self.settings = Some(settings);
+    }
+
+    fn disc_picker(&self) -> Option<(u32, u32)> {
+        if self.panel.page != Page::Discs {
+            return None;
+        }
+        self.settings.as_ref()?.disc.filter(|&(_, count)| count > 1)
     }
 
     fn back(&mut self) -> Option<Action> {
@@ -216,11 +224,21 @@ impl Menu {
         let accept = matches!(code, Enter | Space);
         let adjust = matches!(code, ArrowLeft | ArrowRight);
         let forward = code != ArrowLeft;
+        if self.panel.page == Page::Discs && accept && !repeat {
+            let index = self.panel.cursor.selected()?;
+            self.back();
+            return Some(Action::ChangeDisc(index as u32));
+        }
         let row = self.panel.selected()?;
         match &row.target {
             Target::Open(page) if accept => {
                 let rows = pages::rows(page, self.settings.as_deref(), self.player);
-                self.open(page.clone(), rows, 0);
+                let selected = if *page == Page::Discs {
+                    self.settings.as_ref()?.disc?.0 as usize
+                } else {
+                    0
+                };
+                self.open(page.clone(), rows, selected);
             }
             Target::Choose(c) if accept => {
                 self.open(
@@ -273,44 +291,79 @@ impl Menu {
     }
 
     fn preview<'a>(&self, width: f32) -> Element<'a, Action> {
+        let inner = width - 16.0;
+        let height = inner * 0.75;
         let content = match &self.slot.preview {
             Preview::Image(w, h, pixels) => {
-                let scale = ((width - 24.0) / *w as f32).min(176.0 / *h as f32);
+                let scale = (inner / *w as f32).min(height / *h as f32);
                 image(*w, *h, pixels.clone())
                     .width(*w as f32 * scale)
                     .height(*h as f32 * scale)
             }
-            Preview::Legacy => text("No preview", 20.0),
-            Preview::Unavailable => text("Unavailable", 20.0),
-            Preview::Empty => text("Empty", 20.0),
-            Preview::Pending => text("…", 20.0),
+            Preview::Legacy => text("No Preview", 24.0),
+            Preview::Unavailable => text("Unavailable", 24.0),
+            Preview::Empty => text("Empty Slot", 24.0),
+            Preview::Pending => text("…", 24.0),
+        };
+        let picture = row([spacer(), content, spacer()])
+            .height(height)
+            .background(Color::BLACK);
+        // Keep each marker in its own cell so changing slots never shifts the strip.
+        let indicator = if inner >= 240.0 {
+            row((0..SLOT_COUNT).map(|i| {
+                let mark = if i == self.slot.number {
+                    text(i.to_string(), 17.0)
+                        .center_text()
+                        .width(22.0)
+                        .height(22.0)
+                        .color(Color::BLACK)
+                        .background(PAPER)
+                        .pill()
+                } else {
+                    row([])
+                        .width(7.0)
+                        .height(7.0)
+                        .background(Color::rgb(132, 139, 134))
+                        .pill()
+                };
+                row([spacer(), mark, spacer()]).width(22.0)
+            }))
+        } else {
+            text(format!("Slot {}", self.slot.number), 20.0)
         };
         column([
-            row([spacer(), content, spacer()]).height(180.0),
+            picture,
             row([
+                text("‹", 26.0),
                 spacer(),
-                text(format!("‹    Slot {}    ›", self.slot.number), 22.0),
+                indicator,
                 spacer(),
+                text("›", 26.0),
             ])
-            .height(36.0),
+            .height(32.0),
         ])
         .width(width)
-        .padding(12.0)
-        .background(Color([10, 12, 11, 233]))
-        .radius(18.0)
+        .gap(4.0)
+        .padding(8.0)
+        .background(INK)
+        .radius(14.0)
     }
 
     fn layout(&mut self, viewport: Viewport, status: Option<&str>) -> retroflux_ui::Frame<Action> {
-        let width = viewport.logical_size().0;
+        let (width, height) = viewport.logical_size();
         let paused = self.panel.page == Page::Pause;
-        let preview = self
-            .selecting_slot()
+        let preview = (self.selecting_slot() && width >= 440.0)
             .then(|| self.preview((width - 260.0).min(304.0)));
+        let discs = self.disc_picker();
         let panel = &mut self.panel;
         let row_height = if paused { PAUSE_HEIGHT } else { OPTION_HEIGHT };
         let notice = status.filter(|label| *label != "Paused");
         let selected = panel.selected();
-        let help = selected.map_or(String::new(), |r| r.help.clone());
+        let help = if discs.is_some() {
+            "Press A to insert this disc or B to cancel.".into()
+        } else {
+            selected.map_or(String::new(), |r| r.help.clone())
+        };
         let confirming = self.confirming;
         let confirm_width = selected
             .filter(|_| confirming && !paused)
@@ -320,27 +373,27 @@ impl Menu {
                     + PAD * 2.0
             });
         let rows = &panel.rows;
-        let actions = menu_list(
-            &mut panel.cursor,
-            rows.len(),
-            row_height,
-            move |i, selected| {
-                let entry = &rows[i];
-                let label = if confirming && selected {
-                    format!("Confirm {}", entry.label)
-                } else {
-                    entry.label.clone()
-                };
-                if paused {
-                    let mut action = pause_label(label);
-                    if selected {
-                        action = action.background(PAPER).color(Color::BLACK);
-                    }
-                    return row([action, spacer()]);
+        let count = discs.map_or(rows.len(), |(_, count)| count as usize);
+        let actions = menu_list(&mut panel.cursor, count, row_height, move |i, selected| {
+            if let Some((current, _)) = discs {
+                let value = if i == current as usize { "Current" } else { "" };
+                return option_row(format!("Disc {}", i + 1), value, selected);
+            }
+            let entry = &rows[i];
+            let label = if confirming && selected {
+                format!("Confirm {}", entry.label)
+            } else {
+                entry.label.clone()
+            };
+            if paused {
+                let mut action = pause_label(label);
+                if selected {
+                    action = action.background(PAPER).color(Color::BLACK);
                 }
-                option_row(label, &entry.value, selected)
-            },
-        );
+                return row([action, spacer()]);
+            }
+            option_row(label, &entry.value, selected)
+        });
         let mut body = Vec::new();
         if paused {
             let game = pause_label(&panel.name).background(Color::BLACK);
@@ -373,9 +426,15 @@ impl Menu {
             );
             body.push(row(footer).gap(8.0).height(PAUSE_HEIGHT));
         } else {
-            let group_width = *panel
-                .width
-                .get_or_insert_with(|| option_width(&mut self.ui, rows));
+            let group_width = *panel.width.get_or_insert_with(|| {
+                if discs.is_some() {
+                    self.ui.text_width(&format!("Disc {count}"), LABEL, true)
+                        + self.ui.text_width("Current", VALUE, true)
+                        + PAD * 4.0
+                } else {
+                    option_width(&mut self.ui, rows)
+                }
+            });
             let inset = ((width - 40.0 - group_width.max(confirm_width)) / 2.0).max(0.0);
             let heading = if panel.page == Page::Options {
                 ""
@@ -392,7 +451,7 @@ impl Menu {
                     spacer(),
                     column([actions])
                         .padding_x(inset)
-                        .height(rows.len() as f32 * row_height),
+                        .height((count as f32 * row_height).min(height)),
                     spacer(),
                 ])
                 .grow(),
@@ -476,6 +535,9 @@ impl Display {
             Some(Action::Save) => return self.control.command(Command::Save),
             Some(Action::Load) => return self.control.command(Command::Load),
             Some(Action::Quit) => return self.control.command(Command::Quit),
+            Some(Action::ChangeDisc(index)) => {
+                return self.control.command(Command::ChangeDisc(index));
+            }
             Some(Action::Edit(edit)) => return self.control.command(Command::Edit(edit)),
             None => {
                 if !selecting && menu.selecting_slot() {

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use retroflux_runtime::StateSlots;
 use retroflux_video::{FramePublisher, Scale, Viewport};
 
+pub(super) const SLOT_COUNT: u8 = 10;
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 224;
 

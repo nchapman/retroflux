@@ -47,6 +47,8 @@ pub enum CoreError {
     Controller { port: u32, device: u32 },
     #[error("invalid core option {key:?}: {reason}")]
     Option { key: String, reason: &'static str },
+    #[error("disc control: {0}")]
+    Disc(&'static str),
     #[error("content: {0}")]
     Content(String),
     #[error("could not prepare directory {}: {source}", path.display())]

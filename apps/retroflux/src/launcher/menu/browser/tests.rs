@@ -94,11 +94,11 @@ fn back_restores_selection_and_scroll_from_the_cached_listing() {
     };
     let mut ui = Ui::with_font("Inter Tight", crate::launcher::FONT.to_vec());
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
-    ui.layout(viewport, browser.view().0);
+    ui.layout(viewport, browser.view(640.0, None).0);
     browser.navigate(Movement::List(Navigation::Last), false);
     browser.navigate(Movement::List(Navigation::Up), false);
     let visible = browser.page.cursor.visible();
-    let frame = ui.layout(viewport, browser.view().0);
+    let frame = ui.layout(viewport, browser.view(640.0, None).0);
     let Some(&Message::Browse(index)) = frame.confirm() else {
         panic!()
     };
@@ -106,14 +106,14 @@ fn back_restores_selection_and_scroll_from_the_cached_listing() {
     let selected = browser.open(index, true).unwrap();
     assert_eq!(selected.name, "Example 98");
     assert_eq!(
-        ui.layout(viewport, browser.view().0).confirm(),
+        ui.layout(viewport, browser.view(640.0, None).0).confirm(),
         frame.confirm()
     );
     browser.open(index, false);
     assert!(browser.can_go_back());
     assert!(!browser.navigate(Movement::List(Navigation::First), false));
     browser.back();
-    let restored = ui.layout(viewport, browser.view().0);
+    let restored = ui.layout(viewport, browser.view(640.0, None).0);
     assert!(restored.confirm() == frame.confirm());
     assert_eq!(browser.page.cursor.visible(), visible);
 }
@@ -133,7 +133,7 @@ fn backing_out_drops_the_pending_result_not_the_parent() {
     assert!(!browser.update());
     assert!(!browser.loading());
     assert!(!browser.can_go_back());
-    assert_eq!(browser.view().1, Some("Refresh"));
+    assert_eq!(browser.view(640.0, None).1, Some("Refresh"));
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn failed_reads_offer_retry_instead_of_an_empty_listing() {
     tx.send(Err(io::ErrorKind::PermissionDenied.into()))
         .unwrap();
     assert!(browser.update());
-    assert_eq!(browser.view().1, Some("Retry"));
+    assert_eq!(browser.view(640.0, None).1, Some("Retry"));
 }
 
 fn start(base: &std::path::Path) -> Browser {
@@ -196,11 +196,86 @@ fn wait_for_page(browser: &mut Browser) {
 fn selection(browser: &mut Browser) -> usize {
     let mut ui = Ui::with_font("Inter Tight", crate::launcher::FONT.to_vec());
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
-    let frame = ui.layout(viewport, browser.view().0);
+    let frame = ui.layout(viewport, browser.view(640.0, None).0);
     let Some(&Message::Browse(index)) = frame.confirm() else {
         panic!("expected a selected row");
     };
     index
+}
+
+#[test]
+fn only_played_games_enter_recents_and_replaying_moves_the_same_copy_to_the_top() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let root = base.join("roms");
+    std::fs::create_dir(&root).unwrap();
+    for name in ["A.gb", "B.gb", "C.gb"] {
+        std::fs::write(root.join(name), []).unwrap();
+    }
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    browser.open(2, false);
+    browser.back();
+    browser.open(2, true); // failed launch: no frame
+    let a = browser.open(0, true).unwrap();
+    browser.played();
+    assert_eq!(selection(&mut browser), 1);
+    assert_eq!(browser.page.selected().unwrap().name(), "A");
+    let b = browser.open(2, true).unwrap();
+    browser.played();
+    browser.toggle_favorite();
+    wait_for_page(&mut browser);
+    assert_eq!(selection(&mut browser), 3);
+    browser.open(0, false);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.page.location.name(), "Recently Played");
+    assert_eq!(browser.open(0, true), Some(b.clone()));
+    assert!(browser.open(2, true).is_none());
+    assert_eq!(browser.open(1, true), Some(a.clone()));
+    browser.played();
+    browser.set_zoom(115);
+    assert_eq!(selection(&mut browser), 0);
+    drop(browser);
+
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.zoom(), Some(115));
+    assert_eq!(browser.open(0, true), Some(a));
+    assert_eq!(browser.open(1, true), Some(b));
+    browser.toggle_favorite();
+    wait_for_page(&mut browser);
+    browser.back();
+    assert_eq!(selection(&mut browser), 0);
+    assert_eq!(browser.page.selected().unwrap().name(), "Recently Played");
+    assert_eq!(browser.open(1, true).unwrap().name, "A");
+}
+
+#[test]
+fn recents_are_bounded_and_missing_games_do_not_block_the_list() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let root = base.join("roms");
+    std::fs::create_dir(&root).unwrap();
+    for i in 0..25 {
+        std::fs::write(root.join(format!("{i}.gb")), []).unwrap();
+    }
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    for i in 0..25 {
+        assert!(browser.open(i + usize::from(i != 0), true).is_some());
+        browser.played();
+    }
+    drop(browser);
+    std::fs::remove_file(root.join("23.gb")).unwrap();
+    let mut browser = start(base);
+    wait_for_page(&mut browser);
+    browser.open(0, false);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.open(0, true).unwrap().name, "24");
+    assert_eq!(browser.open(1, true).unwrap().name, "22");
+    assert_eq!(browser.open(22, true).unwrap().name, "1");
+    assert!(browser.open(23, true).is_none());
 }
 
 #[test]
@@ -395,7 +470,7 @@ fn stale_and_unreadable_breadcrumbs_stop_at_the_last_readable_parent() {
     wait_for_page(&mut browser);
     wait_for_page(&mut browser);
     assert_eq!(browser.parents.len(), 1);
-    assert_eq!(browser.view().1, Some("Refresh"));
+    assert_eq!(browser.view(640.0, None).1, Some("Refresh"));
     drop(browser);
 
     std::fs::create_dir(&folder).unwrap();
@@ -406,7 +481,7 @@ fn stale_and_unreadable_breadcrumbs_stop_at_the_last_readable_parent() {
     std::fs::remove_dir(&folder).unwrap();
     wait_for_page(&mut browser);
     assert_eq!(browser.parents.len(), 1);
-    assert_eq!(browser.view().1, Some("Open"));
+    assert_eq!(browser.view(640.0, None).1, Some("Open"));
 }
 
 #[test]

@@ -7,9 +7,10 @@ mise run ui -- "/path/to/Roms"
 Point the [launcher](ui.md) at a directory of systems, a single
 folder of games or a mounted share. With no argument it still runs the
 self-contained demo. Open a folder to browse it, or a file to see its original
-filename and emulator hint. **Browsing doesn't launch a game, inspect its
-contents or load a core.** Back returns to the same selection and scroll
-position. The launcher keeps parent listings in memory; reopen a child to
+filename and emulator hint. **Browsing doesn’t launch a game or load a core.**
+It reads folder metadata, M3U playlists and optional artwork, not the game
+images. Back returns to the same selection and scroll position. The launcher
+keeps parent listings in memory; reopen a child to
 rescan it. An empty folder offers Refresh, and a failed read offers Retry.
 
 On restart the launcher reopens the last folder and highlights the last
@@ -17,10 +18,33 @@ selection, without starting a game. It matches opaque IDs from a local
 `.retroflux/library-*.txt` file against discovered entries. A missing folder
 stops restoration at its parent. Delete the file to forget this position.
 
+## Recently Played
+
+Once a game produces a frame, **Recently Played** appears first in the
+library. It keeps up to 24 distinct games in last-played order. Opening
+details or failing to start a game doesn't count. Playing the same file
+from another list moves it to the front without creating another save.
+Use **A** to resume or **X** to start fresh, just as in the original folder.
+
+The launcher stores relative paths in a local `.retroflux/recent-*.txt`
+file per library. Missing games are skipped. Delete the file with the
+launcher closed to clear the list without losing any saves.
+
+## Artwork
+
+To show cover art for `Pocket (first)/Moon Garden.gb`, place a still PNG
+at `Pocket (first)/.res/Moon Garden.gb.png`. Include the full filename,
+even for a playlist. Use up to 8 MiB and 2048 pixels per side. The launcher
+looks up only the highlighted game after a short pause and scales the
+image down to fit. Narrow layouts and missing or invalid images leave
+the full width for the list. There's no downloader or artwork database.
+Use a trusted library. As with folder browsing, symlink checks don't protect
+against another writer replacing files or directories during a read.
+
 ## Favorites
 
 Highlight a game and press **Y** to add or remove its star. **Favorites**
-appears at the top of the library after the first star. It lists games by
+appears above Collections after the first star. It lists games by
 name across systems. Removing a star never deletes a game or edits a
 collection. The launcher saves relative paths per library in a local
 `.retroflux/favorites-*.txt` file. A missing game stays on that list and
@@ -69,7 +93,8 @@ run in the launcher process. Trust both the content and the cores: a crashing
 or hung core can take down the application. Use cores that release resources,
 stop callbacks and reset their state at deinit. The launcher keeps each loaded
 library mapped until exit. Quit before updating a library, even if it failed
-validation.
+validation. In particular, avoid MAME 2015 and MAME 2016 builds that fail
+on repeated initialization. A successful standalone launch doesn’t test reuse.
 
 The folder suffix is the entire mapping. On Linux, `Game Boy (gb)/` uses
 `Emulators/gb_libretro.so`. On macOS use `.dylib`; on Windows use `.dll`.
@@ -82,6 +107,13 @@ On Linux with [surfaceless EGL and desktop OpenGL Core](compatibility.md#flycast
 `Dreamcast (flycast)/` uses `Emulators/flycast_libretro.so`. Leave the CHD
 intact. Flycast's default shared memory card for player one lives under
 `.retroflux/system/dc/`, not beside the game.
+
+For multi-disc games, launch an existing `.m3u` supported by your core.
+If the core reports multiple images and an active disc, use **Options →
+Disc** in the game menu. Highlight the new disc and confirm with **A**.
+**B** cancels. The menu numbers discs from 1 in the order reported by
+the core. A change affects this session, not the playlist or preferences.
+If the core refuses a change, check the current disc before retrying.
 
 Press **F1** or **L3 + R3** in the player for the [game menu](cli.md#windowed-shortcuts),
 or **Esc** to quit directly. The game, menu and library share one window.
@@ -142,14 +174,35 @@ Roms/
 - Game titles move a trailing `, The`, `, A` or `, An` to the front, including
   before a ` - ` subtitle. For example, `Moon Garden, The - Winter (USA).gb`
   displays as **The Moon Garden - Winter**. Sorting and shoulder jumps ignore
-  the leading article, so look under **M**. Explicit aliases display verbatim.
+  the leading article, so look under **M**.
+- Put an optional `map.txt` in the root, a system or any subfolder. On each
+  line write an exact child name (including extension or emulator suffix),
+  one **tab**, then the label. For example, `Pocket (first)` followed by a
+  tab and `01) Handheld` renames the folder without changing the `first`
+  hint. A label beginning with a dot hides that child. Use UTF-8 up to 1 MiB
+  and labels up to 1,024 bytes. Unreadable folder maps are ignored. Favorites
+  and recent games use the game's own directory map. Collections use their
+  [separate map](#collections).
+- Start a folder, game or collection name with digits, `)` and a space to
+  control the order: `02) Zoo` sorts before `10) Arcade` but displays as
+  **Zoo**. An alias replaces the entire name, including any ordering prefix.
+  Apart from the prefix and suffixes to distinguish duplicates, aliases
+  display verbatim. Numbering doesn't reorder a hand-ordered list.
 - Discovery skips dot names, `__MACOSX`, `.disabled` suffixes, symlink entries
   and special files. It doesn't look inside directories to predict whether
   they'll be empty. Choose a trusted root; directory filtering isn't a sandbox.
 - The caller chooses file extensions. The [launcher allowlist](../apps/retroflux/src/launcher/menu/browser.rs)
   includes ZIP for per-game archives. An entire system in a ZIP will also
-  appear as one file, not a browsable directory. Disc images and playlists
-  appear separately. A listing is not a compatibility check.
+  appear as one file, not a browsable directory.
+- In folder listings, an existing visible `.m3u` stands in for its discs
+  when it names at least two distinct images and every entry is an exact
+  filename of an eligible sibling in the same physical directory. Use UTF-8
+  up to 1 MiB, one name per line; blank lines and `#` comments are ignored.
+  Recognized image types are CHD, CUE, ISO, PBP and GDI, subject to the
+  allowlist. A broken list, a path with directories or an unsupported entry
+  hides nothing. No playlist is generated or changed. This only groups rows:
+  it doesn't check core compatibility, validate image contents or change
+  explicit lists of games.
 
 ## Use without the launcher
 

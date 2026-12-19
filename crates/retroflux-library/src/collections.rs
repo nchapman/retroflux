@@ -2,11 +2,12 @@
 //! the configured location is trusted; checks don't guard against concurrent
 //! replacement of files or directories.
 
-use std::collections::HashMap;
-use std::io::Read;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
+use crate::metadata::{Aliases, kind, text};
+use crate::names::Candidate;
 use crate::{Game, game, hidden, names, supported};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,67 +25,10 @@ fn directory(root: &Path) -> io::Result<PathBuf> {
     }
 }
 
-fn kind(path: &Path) -> io::Result<Option<fs::FileType>> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => Ok(Some(meta.file_type())),
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::InvalidFilename
-            ) =>
-        {
-            Ok(None)
-        }
-        Err(e) => Err(e),
-    }
-}
-
 fn list_file(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
         !hidden(&name.to_string_lossy()) && !name.eq_ignore_ascii_case("map.txt")
     }) && supported(path, &["txt"])
-}
-
-fn text(path: &Path) -> io::Result<String> {
-    const LIMIT: u64 = 1024 * 1024;
-    let mut text = String::new();
-    fs::File::open(path)?
-        .take(LIMIT + 1)
-        .read_to_string(&mut text)?;
-    if text.len() as u64 > LIMIT {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "collection text exceeds 1 MiB",
-        ));
-    }
-    Ok(text)
-}
-
-#[derive(Default)]
-struct Aliases(HashMap<String, String>);
-
-impl Aliases {
-    fn read(dir: &Path) -> io::Result<Self> {
-        let path = dir.join("map.txt");
-        if !kind(&path)?.is_some_and(|k| k.is_file()) {
-            return Ok(Self::default());
-        }
-        let mut aliases = Self::default();
-        for line in text(&path)?.lines() {
-            // One label can be expanded many times in a list with duplicates.
-            if let Some((file, label)) = line.split_once('\t')
-                && !label.is_empty()
-                && label.len() <= 1024
-            {
-                aliases.0.insert(file.to_owned(), label.to_owned());
-            }
-        }
-        Ok(aliases)
-    }
-
-    fn get(&self, path: &Path) -> Option<&str> {
-        self.0.get(path.file_name()?.to_str()?).map(String::as_str)
-    }
 }
 
 /// List direct text files in the sibling `Collections` directory, if present.
@@ -109,6 +53,17 @@ pub fn discover(root: &Path) -> io::Result<Vec<Collection>> {
         lists.push(Collection { name, path });
     }
     lists.sort_by_cached_key(|list| (names::sort_key(&list.name), list.path.clone()));
+    let mut used = HashSet::new();
+    for list in &mut lists {
+        let title = names::unprefixed(&list.name);
+        let mut name = title.to_owned();
+        let mut n = 2;
+        while !used.insert(name.clone()) {
+            name = format!("{title} #{n}");
+            n += 1;
+        }
+        list.name = name;
+    }
     Ok(lists)
 }
 
@@ -132,40 +87,32 @@ impl Collection {
         let paths = contents
             .lines()
             .filter_map(|line| line.strip_prefix("/Roms/").map(Path::new));
-        let mut games = resolve(root, paths, extensions)?;
-        games.retain(|g| {
-            !aliases
-                .get(&g.path)
-                .is_some_and(|label| label.starts_with('.'))
-        });
-        names::label_in_place(&mut games);
-        let mut renamed = false;
-        for game in &mut games {
-            if let Some(label) = aliases.get(&game.path) {
-                game.name = label.to_owned();
-                renamed = true;
-            }
-        }
-        if renamed {
-            games.sort_by_cached_key(|g| names::sort_key(g.sort_title()));
-        }
-        Ok(games)
+        let games = resolve(root, paths, extensions, Some(&aliases))?;
+        let renamed = games.iter().any(|g| g.explicit);
+        Ok(names::label_games(games, renamed))
     }
 }
 
 /// Resolve only the listed relative paths. Missing or ineligible entries are
 /// omitted from this view, not removed from the caller's saved paths.
 pub fn favorites(root: &Path, paths: &[PathBuf], extensions: &[&str]) -> io::Result<Vec<Game>> {
-    let mut games = resolve(root, paths.iter().map(PathBuf::as_path), extensions)?;
-    names::label_games(&mut games);
-    Ok(games)
+    let mut games = resolve(root, paths.iter().map(PathBuf::as_path), extensions, None)?;
+    games.sort_by(|a, b| a.game.path.cmp(&b.game.path));
+    Ok(names::label_games(games, true))
+}
+
+/// Like [`favorites`], but retain the caller's order, including duplicates.
+pub fn recent(root: &Path, paths: &[PathBuf], extensions: &[&str]) -> io::Result<Vec<Game>> {
+    let games = resolve(root, paths.iter().map(PathBuf::as_path), extensions, None)?;
+    Ok(names::label_games(games, false))
 }
 
 fn resolve<'a>(
     root: &Path,
     paths: impl Iterator<Item = &'a Path>,
     extensions: &[&str],
-) -> io::Result<Vec<Game>> {
+    collection: Option<&Aliases>,
+) -> io::Result<Vec<Candidate>> {
     if !fs::symlink_metadata(root)?.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -173,13 +120,28 @@ fn resolve<'a>(
         ));
     }
     let mut games = Vec::new();
+    let mut maps = HashMap::new();
     for relative in paths {
         if supported(relative, extensions)
+            && !relative
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("map.txt"))
             && !supported(relative, &["so", "dll", "dylib"])
             && let Some(path) = regular_file(root, relative)?
         {
             let emulator = system(relative).and_then(|s| names::system(&s).1.map(str::to_owned));
-            games.push(game(path, emulator));
+            let aliases = match collection {
+                Some(shared) => shared,
+                None => {
+                    let dir = path.parent().unwrap();
+                    maps.entry(dir.to_owned())
+                        .or_insert_with(|| Aliases::read(dir).unwrap_or_default())
+                }
+            };
+            let alias = aliases.get(&path);
+            if !alias.is_some_and(|s| s.starts_with('.')) {
+                games.push(Candidate::new(game(path, emulator), alias));
+            }
         }
     }
     Ok(games)
@@ -232,6 +194,6 @@ pub fn system_label(root: &Path, game: &Game) -> String {
         .strip_prefix(root)
         .ok()
         .and_then(system)
-        .map(|s| names::system(&s).0.to_owned())
+        .map(|s| names::unprefixed(names::system(&s).0).to_owned())
         .unwrap_or_default()
 }

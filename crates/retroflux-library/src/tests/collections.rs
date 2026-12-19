@@ -221,3 +221,74 @@ fn bound_text_and_reject_invalid_utf8_and_forged_lists() {
         io::ErrorKind::InvalidData
     );
 }
+
+#[test]
+fn recent_retains_order_and_duplicates_with_the_same_local_aliases_as_favorites() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let system = "01) Console (core)";
+    files(&root.join(system), &["game.gb", "hidden.gb"]);
+    files(root, &["02) Zoo.gb"]);
+    fs::write(
+        root.join(system).join("map.txt"),
+        "game.gb\t01) Last, The\nhidden.gb\t.hidden",
+    )
+    .unwrap();
+    let paths = [
+        "02) Zoo.gb",
+        "01) Console (core)/hidden.gb",
+        "missing.gb",
+        "../escape.gb",
+        "01) Console (core)/game.gb",
+        "02) Zoo.gb",
+    ]
+    .map(PathBuf::from);
+    let games = recent(root, &paths, &["gb"]).unwrap();
+    assert_eq!(
+        games.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
+        ["Zoo", "Last, The", "Zoo"]
+    );
+    assert_eq!(games[1].emulator.as_deref(), Some("core"));
+    assert_eq!(system_label(root, &games[1]), "Console");
+    assert_eq!(
+        favorites(root, &paths, &["gb"]).unwrap(),
+        [games[1].clone(), games[0].clone(), games[2].clone()]
+    );
+}
+
+#[test]
+fn collection_prefixes_sort_before_display_and_shared_aliases_remain_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Roms");
+    let lists = dir.path().join("Collections");
+    files(&root, &["2) Zoo.gb", "10) Ant.gb"]);
+    fs::write(root.join("map.txt"), "2) Zoo.gb\t.hidden").unwrap();
+    files(&lists, &["10) Ant.txt", "2) Zoo.txt", "Extra.txt"]);
+    fs::write(
+        lists.join("2) Zoo.txt"),
+        "/Roms/10) Ant.gb\n/Roms/2) Zoo.gb",
+    )
+    .unwrap();
+    fs::write(lists.join("map.txt"), "Extra.txt\t03) Zoo").unwrap();
+    let found = discover(&root).unwrap();
+    assert_eq!(
+        found.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+        ["Zoo", "Zoo #2", "Ant"]
+    );
+    assert_eq!(found[0].read(&root, &["gb"]).unwrap()[0].name, "Ant");
+    fs::write(lists.join("map.txt"), "2) Zoo.gb\t1) Zebras").unwrap();
+    assert_eq!(found[0].read(&root, &["gb"]).unwrap()[0].name, "Zebras");
+}
+
+#[test]
+fn recent_order_does_not_reassign_collision_suffixes() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["z.gb", "a.gb", "z.gb"];
+    files(dir.path(), &paths);
+    fs::write(dir.path().join("map.txt"), "z.gb\tShared\na.gb\tShared").unwrap();
+    let paths = paths.map(PathBuf::from);
+    let games = recent(dir.path(), &paths, &["gb"]).unwrap();
+    assert_eq!(games[0].name, "Shared [gb]");
+    assert_eq!(games[1].name, "Shared");
+    assert_eq!(games[2], games[0]);
+}

@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
@@ -15,12 +15,22 @@ use super::{Entry, Location, Page};
 // One opaque key per logical folder, then a cursor key (or '-' for a new page).
 // Saved data can only match entries returned by discovery, never supply a path.
 const MAX_BYTES: u64 = 16 * 1024;
+const MAX_RECENT: usize = 24;
+
+#[derive(Ord, PartialOrd, Eq, PartialEq)]
+enum File {
+    Navigation,
+    Recent,
+    Zoom,
+}
 
 pub(super) struct History {
     root: PathBuf,
     restore: VecDeque<Hash>,
     cursor: Option<Hash>,
-    latest: Arc<Mutex<Option<String>>>,
+    pub recent: Vec<PathBuf>,
+    pub zoom: Option<u16>,
+    latest: Arc<Mutex<BTreeMap<File, String>>>,
     wake: Option<mpsc::SyncSender<()>>,
     finished: mpsc::Receiver<()>,
 }
@@ -29,6 +39,7 @@ fn location_key(location: &Location) -> Hash {
     match location {
         Location::Root => unreachable!("the library root has no parent"),
         Location::Folder(folder) => blake3::hash(folder.name.as_bytes()),
+        Location::Recent => blake3::hash(b"\0recent"),
         Location::Favorites => blake3::hash(b"\0favorites"),
         Location::Collections => blake3::hash(b"\0collections"),
         Location::Playlist(list) => {
@@ -42,10 +53,30 @@ fn location_key(location: &Location) -> Hash {
 
 impl History {
     pub fn load(root: &Path, base: &Path) -> io::Result<Self> {
-        let path = local_path(root, base, "library")?;
-        let dir = path.parent().unwrap().to_owned();
-        let (restore, cursor) = read(&dir, &path).unwrap_or_default();
-        let latest = Arc::new(Mutex::new(None::<String>));
+        let (dir, id) = local_dir(root, base)?;
+        let navigation = dir.join(format!("library-{id}.txt"));
+        let played = dir.join(format!("recent-{id}.txt"));
+        let scale = dir.join(format!("zoom-{id}.txt"));
+        let (restore, cursor) = read(&navigation).unwrap_or_default();
+        let zoom = read_text(&scale, 16)
+            .and_then(|s| s.trim().parse::<u16>().ok())
+            .filter(|n| (75..=125).contains(n) && n.is_multiple_of(5));
+        let mut recent = Vec::new();
+        if let Some(text) = read_text(&played, 1024 * 1024) {
+            for path in text
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(PathBuf::from)
+            {
+                if !recent.contains(&path) {
+                    recent.push(path);
+                    if recent.len() == MAX_RECENT {
+                        break;
+                    }
+                }
+            }
+        }
+        let latest = Arc::new(Mutex::new(BTreeMap::<File, String>::new()));
         let pending = latest.clone();
         let (wake, rx) = mpsc::sync_channel(1);
         let (done, finished) = mpsc::channel();
@@ -54,9 +85,16 @@ impl History {
             .spawn(move || {
                 while rx.recv().is_ok() {
                     // Release the lock before touching the filesystem.
-                    let state = pending.lock().unwrap().take();
-                    if let Some(state) = state {
-                        let _ = write(&dir, &path, &state);
+                    let batch = std::mem::take(&mut *pending.lock().unwrap());
+                    for (file, text) in batch {
+                        let path = match file {
+                            File::Navigation => &navigation,
+                            File::Recent => &played,
+                            File::Zoom => &scale,
+                        };
+                        if let Err(error) = write(&dir, path, &text) {
+                            eprintln!("Could not save launcher history: {}", error.kind());
+                        }
                     }
                 }
                 let _ = done.send(());
@@ -65,6 +103,8 @@ impl History {
             root: root.to_owned(),
             restore,
             cursor,
+            recent,
+            zoom,
             latest,
             wake: Some(wake),
             finished,
@@ -114,7 +154,34 @@ impl History {
             Some(entry) => state.push_str(&self.key(entry).to_hex()),
             None => state.push('-'),
         }
-        *self.latest.lock().unwrap() = Some(state);
+        self.enqueue(File::Navigation, state);
+    }
+
+    pub fn set_zoom(&mut self, percent: u16) {
+        self.zoom = Some(percent);
+        self.enqueue(File::Zoom, percent.to_string());
+    }
+
+    pub fn played(&mut self, path: &Path) {
+        let Ok(relative) = path.strip_prefix(&self.root) else {
+            return;
+        };
+        if !relative.to_str().is_some_and(|s| !s.contains(['\n', '\r'])) {
+            return;
+        }
+        self.recent.retain(|p| p != relative);
+        self.recent.insert(0, relative.to_owned());
+        self.recent.truncate(MAX_RECENT);
+        let mut text = String::new();
+        for path in &self.recent {
+            text.push_str(path.to_str().unwrap());
+            text.push('\n');
+        }
+        self.enqueue(File::Recent, text);
+    }
+
+    fn enqueue(&self, file: File, state: String) {
+        self.latest.lock().unwrap().insert(file, state);
         let _ = self.wake.as_ref().unwrap().try_send(());
     }
 }
@@ -137,6 +204,8 @@ fn shutdown_does_not_wait_forever_for_history_storage() {
             root: PathBuf::new(),
             restore: VecDeque::new(),
             cursor: None,
+            recent: Vec::new(),
+            zoom: None,
             latest: Arc::default(),
             wake: Some(wake),
             finished: wait,
@@ -149,28 +218,35 @@ fn shutdown_does_not_wait_forever_for_history_storage() {
 }
 
 pub(super) fn local_path(root: &Path, base: &Path, prefix: &str) -> io::Result<PathBuf> {
+    let (dir, id) = local_dir(root, base)?;
+    Ok(dir.join(format!("{prefix}-{id}.txt")))
+}
+
+fn local_dir(root: &Path, base: &Path) -> io::Result<(PathBuf, Hash)> {
     let library = root.canonicalize()?;
     let dir = base.canonicalize()?.join(".retroflux");
     if dir.starts_with(&library) || (dir.try_exists()? && !dir.symlink_metadata()?.is_dir()) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let id = blake3::hash(library.as_os_str().as_encoded_bytes());
-    Ok(dir.join(format!("{prefix}-{id}.txt")))
+    Ok((dir, id))
 }
 
-fn read(dir: &Path, path: &Path) -> Option<(VecDeque<Hash>, Option<Hash>)> {
-    if !dir.symlink_metadata().ok()?.is_dir() || !path.symlink_metadata().ok()?.is_file() {
+fn read_text(path: &Path, limit: u64) -> Option<String> {
+    if !path.symlink_metadata().ok()?.is_file() {
         return None;
     }
     let mut text = String::new();
     fs::File::open(path)
         .ok()?
-        .take(MAX_BYTES + 1)
+        .take(limit + 1)
         .read_to_string(&mut text)
         .ok()?;
-    if text.len() as u64 > MAX_BYTES {
-        return None;
-    }
+    (text.len() as u64 <= limit).then_some(text)
+}
+
+fn read(path: &Path) -> Option<(VecDeque<Hash>, Option<Hash>)> {
+    let text = read_text(path, MAX_BYTES)?;
     let mut lines = text.lines();
     let cursor = match lines.next_back()? {
         "-" => None,

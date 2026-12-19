@@ -6,7 +6,9 @@
 //! identifiers (if any) correspond to trusted installations.
 
 pub mod collections;
+mod metadata;
 mod names;
+mod playlists;
 pub use names::game_title;
 
 use std::collections::BTreeMap;
@@ -28,7 +30,7 @@ pub struct Folder {
     pub sources: Vec<Source>,
 }
 
-/// One candidate file. Discovery never opens it, even for ZIPs or playlists.
+/// One candidate file. Discovery may read M3U playlists, not the games inside.
 /// Keep `path` for identity; `name` may change when siblings are added.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Game {
@@ -72,14 +74,18 @@ impl Folder {
 }
 
 fn read(sources: &[Source], extensions: &[&str], root: bool) -> io::Result<Vec<Entry>> {
-    let mut folders: BTreeMap<String, Vec<Source>> = BTreeMap::new();
+    let mut folders = BTreeMap::new();
     let mut games = Vec::new();
     for source in sources {
-        for child in fs::read_dir(&source.path)? {
+        let children = fs::read_dir(&source.path)?;
+        let aliases = metadata::Aliases::read(&source.path).unwrap_or_default();
+        let mut siblings = Vec::new();
+        for child in children {
             let child = child?;
             let file_name = child.file_name();
             let name = file_name.to_string_lossy();
-            if hidden(&name) {
+            let alias = aliases.get(Path::new(&file_name));
+            if hidden(&name) || alias.is_some_and(|s| s.starts_with('.')) {
                 continue;
             }
             let kind = child.file_type()?;
@@ -89,26 +95,44 @@ fn read(sources: &[Source], extensions: &[&str], root: bool) -> io::Result<Vec<E
                 } else {
                     (name.as_ref(), None)
                 };
-                folders.entry(label.to_owned()).or_default().push(Source {
+                let name = alias.unwrap_or(label);
+                let label = names::unprefixed(name).to_owned();
+                // Merged folders take the earliest position among their sources.
+                let (order, sources) = folders
+                    .entry(label)
+                    .or_insert_with(|| (name.to_owned(), Vec::new()));
+                if order != name && names::sort_key(name) < names::sort_key(order) {
+                    name.clone_into(order);
+                }
+                sources.push(Source {
                     path: child.path(),
                     emulator: hint.map(str::to_owned).or_else(|| source.emulator.clone()),
                 });
-            } else if kind.is_file() && supported(Path::new(&file_name), extensions) {
-                games.push(game(child.path(), source.emulator.clone()));
+            } else if kind.is_file()
+                && !file_name.eq_ignore_ascii_case("map.txt")
+                && supported(Path::new(&file_name), extensions)
+            {
+                siblings.push(names::Candidate::new(
+                    game(child.path(), source.emulator.clone()),
+                    alias,
+                ));
             }
         }
+        playlists::group(&mut siblings);
+        games.extend(siblings);
     }
 
+    let mut folders: Vec<_> = folders.into_iter().collect();
+    folders.sort_by_cached_key(|(_, (order, _))| names::sort_key(order));
     let mut entries: Vec<_> = folders
         .into_iter()
-        .map(|(name, mut sources)| {
+        .map(|(name, (_, mut sources))| {
             sources.sort_by(|a, b| a.path.cmp(&b.path));
             Entry::Folder(Folder { name, sources })
         })
         .collect();
-    entries.sort_by_cached_key(|e| names::sort_key(e.name()));
-    names::label_games(&mut games);
-    entries.extend(games.into_iter().map(Entry::Game));
+    games.sort_by(|a, b| a.game.path.cmp(&b.game.path));
+    entries.extend(names::label_games(games, true).into_iter().map(Entry::Game));
     Ok(entries)
 }
 

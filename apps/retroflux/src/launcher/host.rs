@@ -11,7 +11,7 @@ use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
 
 use super::graphics::Graphics;
 use super::menu::{Menu, Message, Movement};
@@ -22,11 +22,16 @@ use crate::windowed::{Game, Notice, SharedPads};
 
 const TITLE: &str = "Retroflux · Library";
 
-pub fn run(root: Option<PathBuf>, player: Option<Player>) -> Result<(), Box<dyn Error>> {
+pub fn run(
+    root: Option<PathBuf>,
+    player: Option<Player>,
+    fullscreen: bool,
+) -> Result<(), Box<dyn Error>> {
     let events = EventLoop::<Notice>::with_user_event().build()?;
     let mut app = App {
         root,
         player,
+        fullscreen,
         proxy: events.create_proxy(),
         launcher: None,
         error: None,
@@ -42,6 +47,7 @@ struct App {
     proxy: EventLoopProxy<Notice>,
     root: Option<PathBuf>,
     player: Option<Player>,
+    fullscreen: bool,
     launcher: Option<Launcher>,
     error: Option<Box<dyn Error>>,
 }
@@ -50,6 +56,7 @@ struct Launcher {
     player: Option<Player>,
     proxy: EventLoopProxy<Notice>,
     game: Option<Game>,
+    awaiting_frame: bool,
     warmup: Option<Warmup>,
     presenter: Presenter,
     wait_release: bool,
@@ -70,11 +77,13 @@ impl Launcher {
         proxy: EventLoopProxy<Notice>,
         root: Option<PathBuf>,
         player: Option<Player>,
+        fullscreen: bool,
     ) -> Result<Self, Box<dyn Error>> {
         let window = Arc::new(
             events.create_window(
                 Window::default_attributes()
                     .with_title(TITLE)
+                    .with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)))
                     .with_inner_size(PhysicalSize::new(640, 480)),
             )?,
         );
@@ -88,6 +97,7 @@ impl Launcher {
             menu: Menu::new(root, player.is_some()),
             player,
             game: None,
+            awaiting_frame: false,
             warmup: None,
             proxy,
             wait_release: false,
@@ -141,6 +151,7 @@ impl Launcher {
                 Ok(game) => {
                     Warmup::prepare(&mut self.warmup);
                     self.game = Some(game);
+                    self.awaiting_frame = true;
                     self.held = None;
                     self.wait_release = true;
                     self.window.set_title("Retroflux · Loading…");
@@ -184,6 +195,10 @@ impl Launcher {
     fn draw(&mut self) -> crate::AppResult<()> {
         if let Some(game) = &mut self.game {
             game.draw(&self.window, &mut self.presenter)?;
+            if self.awaiting_frame && game.has_frame() {
+                self.awaiting_frame = false;
+                self.menu.played();
+            }
         } else if let Some(frame) = &self.frame {
             self.graphics
                 .draw(&mut self.presenter, &self.window, &mut self.ui, frame, None)?;
@@ -223,6 +238,7 @@ impl Launcher {
             _ if repeat => (),
             Enter | Space => self.activate(Message::Confirm),
             Escape | Backspace => self.activate(Message::Back),
+            KeyF => retroflux_window::toggle_fullscreen(&self.window),
             KeyS => self.activate(Message::Sizes),
             KeyY => self.activate(Message::ToggleFavorite),
             KeyX if self.menu.playable() => self.activate(Message::Fresh),
@@ -318,6 +334,7 @@ impl ApplicationHandler<Notice> for App {
                 self.proxy.clone(),
                 self.root.take(),
                 self.player.take(),
+                self.fullscreen,
             ) {
                 Ok(launcher) => self.launcher = Some(launcher),
                 Err(error) => {
@@ -428,7 +445,9 @@ impl ApplicationHandler<Notice> for App {
             events.set_control_flow(if app.menu.loading() {
                 ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(30))
             } else {
-                ControlFlow::Wait
+                app.menu
+                    .deadline()
+                    .map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
             });
         }
     }

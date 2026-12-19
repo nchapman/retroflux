@@ -8,10 +8,13 @@ use retroflux_library::{
     collections::{self, Collection},
     read_root,
 };
-use retroflux_ui::{ListState, column, text};
+use retroflux_ui::{ListState, column, image, row, spacer, text};
 
+use super::super::power::Battery;
 use super::{MUTED, Message, Movement, View, item, menu_list, title};
 
+mod artwork;
+use artwork::Artwork;
 mod favorites;
 use favorites::{Favorites, PendingSave};
 mod history;
@@ -23,7 +26,8 @@ mod tests;
 // This is browsing policy, not a claim that a particular core supports a file.
 const EXTENSIONS: &[&str] = &[
     "gb", "gbc", "gba", "nes", "fds", "sfc", "smc", "n64", "v64", "z64", "md", "gen", "sms", "gg",
-    "pce", "ws", "wsc", "ngp", "ngc", "neo", "cue", "chd", "iso", "pbp", "m3u", "zip", "pulse",
+    "pce", "ws", "wsc", "ngp", "ngc", "neo", "cue", "gdi", "chd", "iso", "pbp", "m3u", "zip",
+    "pulse",
 ];
 
 #[derive(Clone)]
@@ -53,6 +57,7 @@ impl From<retroflux_library::Entry> for Entry {
 #[derive(Clone)]
 enum Location {
     Root,
+    Recent,
     Folder(Folder),
     Favorites,
     Collections,
@@ -69,6 +74,7 @@ impl Location {
         match self {
             Self::Root => "Library",
             Self::Folder(folder) => &folder.name,
+            Self::Recent => "Recently Played",
             Self::Favorites => "Favorites",
             Self::Collections => "Collections",
             Self::Playlist(list) => &list.name,
@@ -82,6 +88,9 @@ impl Location {
                 let history = History::load(root, base).ok();
                 let favorites = Favorites::load(root, base).ok();
                 let mut entries = Vec::new();
+                if history.as_ref().is_some_and(|h| !h.recent.is_empty()) {
+                    entries.push(Entry::Folder(Location::Recent));
+                }
                 if favorites.as_ref().is_some_and(|f| !f.paths.is_empty()) {
                     entries.push(Entry::Folder(Location::Favorites));
                 }
@@ -102,6 +111,10 @@ impl Location {
                 .collect(),
             Self::Playlist(list) => list
                 .read(root, EXTENSIONS)?
+                .into_iter()
+                .map(Entry::Game)
+                .collect(),
+            Self::Recent => collections::recent(root, &paths, EXTENSIONS)?
                 .into_iter()
                 .map(Entry::Game)
                 .collect(),
@@ -186,6 +199,7 @@ pub(super) struct Browser {
     favorites: Option<Favorites>,
     saving: Option<PendingSave>,
     notice: Option<&'static str>,
+    artwork: Artwork,
 }
 
 impl Browser {
@@ -202,14 +216,20 @@ impl Browser {
             favorites: None,
             saving: None,
             notice: None,
+            artwork: Artwork::default(),
         }
     }
 
     pub fn loading(&self) -> bool {
-        self.saving.is_some() || matches!(self.page.listing, Listing::Queued | Listing::Reading)
+        self.artwork.pending()
+            || self.saving.is_some()
+            || matches!(self.page.listing, Listing::Queued | Listing::Reading)
     }
 
     pub fn update(&mut self) -> bool {
+        if self.artwork.update() {
+            return true;
+        }
         if let Some(pending) = &self.saving {
             let Some(result) = pending.result() else {
                 return false;
@@ -254,7 +274,12 @@ impl Browser {
             let request = self.page.location.clone();
             let base = self.base.clone();
             let root = self.root.clone();
-            let paths = if matches!(request, Location::Favorites) {
+            let paths = if matches!(request, Location::Recent) {
+                self.history
+                    .as_ref()
+                    .map(|h| h.recent.clone())
+                    .unwrap_or_default()
+            } else if matches!(request, Location::Favorites) {
                 self.favorites
                     .iter()
                     .flat_map(|f| f.paths.iter().cloned())
@@ -322,10 +347,10 @@ impl Browser {
         match movement {
             _ if matches!(
                 self.page.location,
-                Location::Collections | Location::Playlist(_)
+                Location::Recent | Location::Collections | Location::Playlist(_)
             ) =>
             {
-                // Collections have no alphabetical index.
+                // Preserve curated and chronological order instead of jumping by initial.
                 movement.apply(cursor, repeat);
             }
             Movement::List(_) => {
@@ -429,22 +454,71 @@ impl Browser {
         }
     }
 
-    fn saved(&mut self, favorites: Favorites) {
+    pub fn zoom(&self) -> Option<u16> {
+        self.history.as_ref()?.zoom
+    }
+
+    pub fn set_zoom(&mut self, percent: u16) {
+        if let Some(history) = &mut self.history {
+            history.set_zoom(percent);
+        }
+    }
+
+    // The host calls this once, only after the core produces its first frame.
+    // The library stays frozen during gameplay so the launch row is still selected.
+    pub fn played(&mut self) {
+        let (Some(history), Some(Entry::Game(game))) = (&mut self.history, self.page.selected())
+        else {
+            return;
+        };
+        history.played(&game.path);
+        if history.recent.is_empty() {
+            return;
+        }
+        if matches!(self.page.location, Location::Recent)
+            && let Listing::Ready(entries) = &mut self.page.listing
+        {
+            let index = self.page.cursor.selected().unwrap_or(self.page.initial);
+            entries[..=index].rotate_right(1);
+            self.page.select(0);
+        }
+        self.sync_shortcuts();
+        self.remember();
+    }
+
+    // Keep the physical selection stable when the first game is played or
+    // the first/last favorite changes while a parent page is cached.
+    fn sync_shortcuts(&mut self) {
         let root = self.parents.first_mut().unwrap_or(&mut self.page);
-        if let Listing::Ready(entries) = &mut root.listing {
-            let present = matches!(entries.first(), Some(Entry::Folder(Location::Favorites)));
-            if present == favorites.paths.is_empty() {
-                let index = root.cursor.selected().unwrap_or(root.initial);
-                root.initial = if present {
-                    entries.remove(0);
-                    index.saturating_sub(1)
-                } else {
-                    entries.insert(0, Entry::Folder(Location::Favorites));
-                    index + 1
-                };
-                root.cursor = ListState::new(root.initial);
+        let Listing::Ready(entries) = &mut root.listing else {
+            return;
+        };
+        let recent = self.history.as_ref().is_some_and(|h| !h.recent.is_empty());
+        let favorites = self.favorites.as_ref().is_some_and(|f| !f.paths.is_empty());
+        let mut index = root.cursor.selected().unwrap_or(root.initial);
+        if recent && !matches!(entries.first(), Some(Entry::Folder(Location::Recent))) {
+            entries.insert(0, Entry::Folder(Location::Recent));
+            index += 1;
+        }
+        let at = usize::from(recent);
+        let present = matches!(entries.get(at), Some(Entry::Folder(Location::Favorites)));
+        if favorites != present {
+            if favorites {
+                entries.insert(at, Entry::Folder(Location::Favorites));
+                index += usize::from(index >= at);
+            } else {
+                entries.remove(at);
+                index -= usize::from(index > at);
             }
         }
+        let index = index.min(entries.len().saturating_sub(1));
+        if index != root.cursor.selected().unwrap_or(root.initial) {
+            root.initial = index;
+            root.cursor = ListState::new(index);
+        }
+    }
+
+    fn saved(&mut self, favorites: Favorites) {
         if matches!(self.page.location, Location::Favorites)
             && let Listing::Ready(entries) = &mut self.page.listing
         {
@@ -468,6 +542,7 @@ impl Browser {
             }
         }
         self.favorites = Some(favorites);
+        self.sync_shortcuts();
         self.remember();
     }
 
@@ -475,7 +550,29 @@ impl Browser {
         matches!(self.page.selected(), Some(Entry::Game(_)))
     }
 
-    pub fn view(&mut self) -> (View<'_>, Option<&'static str>) {
+    fn empty_message(&self) -> &'static str {
+        match self.page.location {
+            Location::Root => "No games or systems",
+            Location::Folder(_) => "Empty folder",
+            Location::Collections => "No collections",
+            Location::Playlist(_) => "No games in this collection",
+            Location::Favorites => "No favorites available",
+            Location::Recent => "No recent games available",
+        }
+    }
+
+    pub fn view(
+        &mut self,
+        width: f32,
+        battery: Option<Battery>,
+    ) -> (View<'_>, Option<&'static str>) {
+        let cover = match self.page.selected() {
+            Some(Entry::Game(game)) if self.details.is_none() && width >= 480.0 => {
+                Some(game.path.as_path())
+            }
+            _ => None,
+        };
+        self.artwork.select(cover);
         if let Some(game) = &self.details {
             let filename = game.path.file_name().unwrap_or_default().to_string_lossy();
             let emulator = game.emulator.as_deref().unwrap_or("Not assigned");
@@ -492,18 +589,24 @@ impl Browser {
             return (details, None);
         }
         let heading = self.notice.unwrap_or_else(|| self.page.location.name());
+        let message = |label| column([spacer(), text(label, 26.0).center_text(), spacer()]).grow();
         let (content, action) = match &self.page.listing {
-            Listing::Queued | Listing::Reading => (text("Loading…", 26.0).padding_x(16.0), None),
+            Listing::Queued | Listing::Reading => (message("Loading…"), None),
             Listing::Failed(kind) => (
-                text(format!("Cannot read folder: {kind}"), 24.0)
-                    .padding_x(16.0)
-                    .on_click(Message::Retry)
-                    .focused(true),
+                column([
+                    spacer(),
+                    text("Could not open folder", 26.0).center_text(),
+                    text(kind.to_string(), 20.0).center_text().color(MUTED),
+                    spacer(),
+                ])
+                .gap(8.0)
+                .grow()
+                .on_click(Message::Retry)
+                .focused(true),
                 Some("Retry"),
             ),
             Listing::Ready(entries) if entries.is_empty() => (
-                text("No games or folders", 26.0)
-                    .padding_x(16.0)
+                message(self.empty_message())
                     .on_click(Message::Retry)
                     .focused(true),
                 Some("Refresh"),
@@ -515,7 +618,7 @@ impl Browser {
                             let mut status = String::new();
                             if matches!(
                                 self.page.location,
-                                Location::Favorites | Location::Playlist(_)
+                                Location::Recent | Location::Favorites | Location::Playlist(_)
                             ) {
                                 status = collections::system_label(&self.root, game);
                             }
@@ -534,9 +637,23 @@ impl Browser {
                     };
                     item(entries[i].name(), selected, status).on_click(Message::Browse(i))
                 });
-                (rows, Some("Open"))
+                let content = if let Some((w, h, pixels)) = self.artwork.image() {
+                    let scale = (width * 0.33 / w as f32).min(230.0 / h as f32);
+                    let cover = image(w, h, pixels)
+                        .width(w as f32 * scale)
+                        .height(h as f32 * scale);
+                    row([rows, cover]).gap(16.0).grow()
+                } else {
+                    rows
+                };
+                (content, Some("Open"))
             }
         };
-        (column([title(heading), content]).grow(), action)
+        let header = if let Some(battery) = battery {
+            row([title(heading).grow(), battery.badge()])
+        } else {
+            title(heading)
+        };
+        (column([header, content]).grow(), action)
     }
 }

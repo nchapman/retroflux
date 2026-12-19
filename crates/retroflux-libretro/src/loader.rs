@@ -13,6 +13,7 @@ use crate::{CoreError, SystemInfo};
 
 mod callbacks;
 mod diagnostics;
+mod disc;
 mod environment;
 #[cfg(target_os = "linux")]
 mod hardware;

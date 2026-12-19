@@ -863,3 +863,34 @@ fn rumble_negotiates_before_devices_open_only_for_live_gamepads() {
         assert!(!host.av.set_rumble(0, retroflux_core::RumbleMotor::Weak, 1));
     }
 }
+
+#[test]
+fn disc_commands_are_nonfatal_without_support_and_blocked_during_recording() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = crate::cli().get_matches_from(["retroflux", "run", "--core", "unused"]);
+    let (mut playback, _, _) = Playback::new(args.subcommand_matches("run").unwrap());
+    let mut core = NativeSession::<Pulse>::load(Content::None).unwrap();
+    let mut transport = Transport::default();
+    let mut send = |playback: &mut Playback, paused| {
+        transport
+            .execute(
+                Command::ChangeDisc(1),
+                playback,
+                &mut core,
+                dir.path(),
+                false,
+                paused,
+            )
+            .unwrap()
+    };
+    assert_eq!(send(&mut playback, false), "Pause to change discs");
+    assert_eq!(send(&mut playback, true), "Disc switching unavailable");
+    let path = dir.path().join("steps.rfr");
+    playback.recording =
+        RecordingMode::Record(Box::new(Recording::create(&path, [0; 32]).unwrap()));
+    assert_eq!(
+        send(&mut playback, true),
+        "Unavailable during recording or replay"
+    );
+    assert_eq!(playback.report.steps, 0);
+}

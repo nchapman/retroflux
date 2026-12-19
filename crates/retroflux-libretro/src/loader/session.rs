@@ -9,6 +9,7 @@ use retroflux_libretro_sys::{
 use retroflux_libretro_sys::{retro_game_geometry, retro_system_av_info, retro_system_timing};
 
 use super::callbacks::{self, invoke};
+use super::disc;
 use super::environment::Environment;
 use super::{CoreOption, CoreOptionCategory, LibretroCore};
 use crate::CoreError;
@@ -329,6 +330,33 @@ impl LibretroSession {
         Ok(())
     }
 
+    /// Current zero-based disc index and image count, or `None` if switching is
+    /// unavailable, no image is selected, or the session has ended.
+    pub fn disc_status(&mut self) -> Option<(u32, u32)> {
+        self.disc_operation(disc::status).ok()
+    }
+
+    /// Select a zero-based image between steps and close the tray. Rejections
+    /// are recoverable: query status again, or retry to close an open tray.
+    pub fn change_disc(&mut self, index: u32) -> Result<(), CoreError> {
+        self.disc_operation(|env| disc::change(env, index))
+    }
+
+    fn disc_operation<T>(
+        &mut self,
+        operation: impl FnOnce(&mut Environment) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        self.begin_operation()?;
+        let result = operation(&mut self.env);
+        // Ordinary tray refusals aren't callback routing failures.
+        if matches!(result, Ok(_) | Err(CoreError::Disc(_))) {
+            self.state = State::Active;
+        } else if matches!(result, Err(CoreError::Shutdown)) {
+            self.state = State::Shutdown;
+        }
+        result
+    }
+
     /// Current options in registration order, including hidden options.
     pub fn options(&self) -> &[CoreOption] {
         self.env.options.entries()
@@ -533,6 +561,7 @@ impl LibretroSession {
                 unsafe { (self.core.exports.retro_deinit)() }
             }));
         }
+        self.env.discs = None;
         if let Some(mut report) = self.env.report.take() {
             report.options = self.options().len();
             report.descriptors = self.input_descriptors().len();

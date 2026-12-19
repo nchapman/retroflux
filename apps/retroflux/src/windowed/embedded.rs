@@ -109,6 +109,14 @@ impl Game {
         Ok(())
     }
 
+    // Notifications also carry menu input and status. Only a consumed
+    // video publication proves the core actually reached playback.
+    pub fn has_frame(&self) -> bool {
+        self.display
+            .as_ref()
+            .is_some_and(|d| d.frames.timing().is_some())
+    }
+
     pub fn frame_ready(&self) {
         self.pending.notice_received();
         if let Some(display) = &self.display {

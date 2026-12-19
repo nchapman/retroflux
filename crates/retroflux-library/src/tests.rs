@@ -1,4 +1,5 @@
 mod collections;
+mod playlists;
 
 use std::fs;
 
@@ -219,4 +220,93 @@ fn skip_symlinks_and_keep_non_unicode_paths_distinct() {
     };
     assert_ne!(a.name, b.name);
     assert_eq!((&a.path, &b.path), (&second, &first));
+}
+
+#[test]
+fn maps_and_numbers_order_display_labels_without_changing_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    files(
+        root,
+        &[
+            "A (one)/Sub/Z.gb",
+            "10) Beta (two)/X.gb",
+            "Hidden/Y.gb",
+            "2) Zoo, The (USA).gb",
+            "10) Bird.gb",
+            "raw.gb",
+            "hide.gb",
+        ],
+    );
+    fs::write(
+        root.join("map.txt"),
+        "A (one)\t01) Zoo (other)\r\nHidden\t.hide\nraw.gb\t1) Label, The (USA)\nhide.gb\t.hide\n",
+    )
+    .unwrap();
+    fs::write(root.join("A (one)/map.txt"), "Sub\t02) Favorites").unwrap();
+    fs::write(root.join("A (one)/Sub/map.txt"), "Z.gb\t1) Final").unwrap();
+    let entries = read_root(root, &["gb", "txt"]).unwrap();
+    assert_eq!(
+        names(&entries),
+        ["Zoo (other)", "Beta", "Label, The (USA)", "The Zoo", "Bird"]
+    );
+    let Entry::Folder(system) = &entries[0] else {
+        panic!()
+    };
+    let children = system.read(&["gb"]).unwrap();
+    assert_eq!(names(&children), ["Favorites"]);
+    let Entry::Folder(sub) = &children[0] else {
+        panic!()
+    };
+    let games = sub.read(&["gb"]).unwrap();
+    let [Entry::Game(game)] = games.as_slice() else {
+        panic!()
+    };
+    assert_eq!(game.name, "Final");
+    assert_eq!(game.path, root.join("A (one)/Sub/Z.gb"));
+    assert_eq!(game.emulator.as_deref(), Some("one"));
+}
+
+#[test]
+fn alias_and_prefix_collisions_keep_distinct_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    files(
+        dir.path(),
+        &["2) Moon.gb", "1) Moon.gb", "z.gb", "3)No space.gb"],
+    );
+    fs::write(dir.path().join("map.txt"), "z.gb\tMoon").unwrap();
+    let entries = read_root(dir.path(), &["gb"]).unwrap();
+    assert_eq!(entries.len(), 4);
+    assert_eq!(
+        names(&entries)
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        4
+    );
+    assert_eq!(entries[2].name(), "3)No space");
+    assert_eq!(entries[3].name(), "Moon");
+}
+
+#[test]
+fn merged_aliases_use_earliest_position_and_independent_maps() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    files(
+        root,
+        &[
+            "10) Pocket (a)/same.gb",
+            "Z (b)/same.gb",
+            "5) Arcade/test.zip",
+        ],
+    );
+    fs::write(root.join("map.txt"), "Z (b)\t01) Pocket").unwrap();
+    fs::write(root.join("Z (b)/map.txt"), "same.gb\tAlias").unwrap();
+    fs::write(root.join("10) Pocket (a)/map.txt"), [0xff]).unwrap();
+    let entries = read_root(root, &[]).unwrap();
+    assert_eq!(names(&entries), ["Pocket", "Arcade"]);
+    let Entry::Folder(pocket) = &entries[0] else {
+        panic!()
+    };
+    assert_eq!(names(&pocket.read(&["gb"]).unwrap()), ["Alias", "same"]);
 }

@@ -398,7 +398,9 @@ impl Playback {
             let refresh = matches!(
                 event,
                 PlaybackEvent::Pause
-                    | PlaybackEvent::Command(Command::Edit(_) | Command::EffectUnavailable)
+                    | PlaybackEvent::Command(
+                        Command::Edit(_) | Command::EffectUnavailable | Command::ChangeDisc(_)
+                    )
             );
             match &event {
                 PlaybackEvent::Pause | PlaybackEvent::Advance => {

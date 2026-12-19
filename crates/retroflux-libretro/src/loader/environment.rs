@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use retroflux_core::{AvInfo, AvSink, Geometry, Host, PixelFormat};
 use retroflux_libretro_sys::*;
 
+use super::disc::DiscControl;
 use super::options::Options;
 use super::{CompatibilityReport, Directories, diagnostics, input::InputInfo};
 use crate::CoreError;
@@ -36,6 +37,7 @@ impl FastForwardOverride {
 pub(super) struct Environment {
     pub(super) path: Option<CString>,
     pub(super) input: InputInfo,
+    pub(super) discs: Option<std::rc::Rc<DiscControl>>,
     pub(super) report: Option<CompatibilityReport>,
     pub(super) frame_time: Option<retro_frame_time_callback>,
     pub(super) last_frame: Option<Instant>,
@@ -92,6 +94,7 @@ impl Environment {
             negotiation: Default::default(),
             loading: false,
             input: InputInfo::default(),
+            discs: None,
             report: None,
             frame_time: None,
             last_frame: None,
@@ -214,6 +217,11 @@ impl Environment {
                     }
                     return accepted;
                 }
+                RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE
+                | RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE => {
+                    self.discs = DiscControl::read(cmd, data);
+                    return true;
+                }
                 RETRO_ENVIRONMENT_SHUTDOWN => {
                     self.shutdown = true;
                     return true;
@@ -266,6 +274,7 @@ impl Environment {
         // specified input or output type. No reference to core storage escapes.
         unsafe {
             match cmd {
+                RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION => data.cast::<u32>().write(1),
                 RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK => {
                     let cb = data.cast::<retro_frame_time_callback>();
                     // reference may be unset when clearing the callback.

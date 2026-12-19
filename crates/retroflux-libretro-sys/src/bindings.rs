@@ -269,6 +269,64 @@ pub struct retro_hw_render_callback {
     pub context_destroy: retro_hw_context_reset_t,
     pub debug_context: bool,
 }
+pub type retro_set_eject_state_t =
+    ::std::option::Option<unsafe extern "C" fn(ejected: bool) -> bool>;
+pub type retro_get_eject_state_t = ::std::option::Option<unsafe extern "C" fn() -> bool>;
+pub type retro_get_image_index_t =
+    ::std::option::Option<unsafe extern "C" fn() -> ::std::os::raw::c_uint>;
+pub type retro_set_image_index_t =
+    ::std::option::Option<unsafe extern "C" fn(index: ::std::os::raw::c_uint) -> bool>;
+pub type retro_get_num_images_t =
+    ::std::option::Option<unsafe extern "C" fn() -> ::std::os::raw::c_uint>;
+pub type retro_replace_image_index_t = ::std::option::Option<
+    unsafe extern "C" fn(index: ::std::os::raw::c_uint, info: *const retro_game_info) -> bool,
+>;
+pub type retro_add_image_index_t = ::std::option::Option<unsafe extern "C" fn() -> bool>;
+pub type retro_set_initial_image_t = ::std::option::Option<
+    unsafe extern "C" fn(
+        index: ::std::os::raw::c_uint,
+        path: *const ::std::os::raw::c_char,
+    ) -> bool,
+>;
+pub type retro_get_image_path_t = ::std::option::Option<
+    unsafe extern "C" fn(
+        index: ::std::os::raw::c_uint,
+        s: *mut ::std::os::raw::c_char,
+        len: usize,
+    ) -> bool,
+>;
+pub type retro_get_image_label_t = ::std::option::Option<
+    unsafe extern "C" fn(
+        index: ::std::os::raw::c_uint,
+        s: *mut ::std::os::raw::c_char,
+        len: usize,
+    ) -> bool,
+>;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_disk_control_callback {
+    pub set_eject_state: retro_set_eject_state_t,
+    pub get_eject_state: retro_get_eject_state_t,
+    pub get_image_index: retro_get_image_index_t,
+    pub set_image_index: retro_set_image_index_t,
+    pub get_num_images: retro_get_num_images_t,
+    pub replace_image_index: retro_replace_image_index_t,
+    pub add_image_index: retro_add_image_index_t,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_disk_control_ext_callback {
+    pub set_eject_state: retro_set_eject_state_t,
+    pub get_eject_state: retro_get_eject_state_t,
+    pub get_image_index: retro_get_image_index_t,
+    pub set_image_index: retro_set_image_index_t,
+    pub get_num_images: retro_get_num_images_t,
+    pub replace_image_index: retro_replace_image_index_t,
+    pub add_image_index: retro_add_image_index_t,
+    pub set_initial_image: retro_set_initial_image_t,
+    pub get_image_path: retro_get_image_path_t,
+    pub get_image_label: retro_get_image_label_t,
+}
 pub const RETRO_PIXEL_FORMAT_0RGB1555: retro_pixel_format = 0;
 pub const RETRO_PIXEL_FORMAT_XRGB8888: retro_pixel_format = 1;
 pub const RETRO_PIXEL_FORMAT_RGB565: retro_pixel_format = 2;

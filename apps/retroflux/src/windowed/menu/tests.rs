@@ -23,6 +23,7 @@ fn option(key: &str, visible: bool) -> CoreOption {
 
 fn settings() -> Snapshot {
     Snapshot {
+        disc: None,
         front: Frontend {
             video: Video {
                 scale: Scale::Fit,
@@ -181,5 +182,82 @@ fn wrap_on_press_stop_on_hold_and_confirm_destructive_actions() {
     assert_eq!(
         enter(&mut menu, &[Backspace, Backspace, ArrowDown, Enter, Enter]),
         Some(Action::Reset)
+    );
+}
+
+#[test]
+fn preview_states_keep_all_six_actions_visible_at_compact_widths() {
+    let mut menu = Menu::new("Test Game");
+    menu.update(Arc::new(settings()));
+    layout(&mut menu);
+    enter(&mut menu, &[ArrowDown, ArrowDown]);
+    menu.slot.number = 9;
+    for preview in [
+        Preview::Pending,
+        Preview::Empty,
+        Preview::Legacy,
+        Preview::Unavailable,
+        Preview::Image(1, 2, vec![255; 8].into()),
+    ] {
+        menu.slot.preview = preview;
+        for width in [120, 220, 320] {
+            menu.layout(Viewport::new(width, 240, 480.0, 1.0).unwrap(), None);
+            assert!(menu.selecting_slot());
+            assert_eq!(menu.panel.cursor.visible(), 0..6);
+        }
+    }
+}
+
+#[test]
+fn disc_switch_requires_an_explicit_pick_and_reflects_the_core_not_the_request() {
+    let mut menu = options();
+    let mut snapshot = settings();
+    snapshot.disc = Some((0, 1));
+    menu.update(Arc::new(snapshot));
+    assert!(!menu.panel.rows.iter().any(|r| r.label == "Disc"));
+
+    let mut snapshot = settings();
+    snapshot.disc = Some((1, 3));
+    menu.update(Arc::new(snapshot));
+    layout(&mut menu);
+    assert_eq!(enter(&mut menu, &[End, ArrowUp, ArrowRight, KeyX]), None);
+    let row = menu.panel.selected().unwrap();
+    assert_eq!((&*row.label, &*row.value), ("Disc", "2 of 3"));
+    // Two queued accepts before the first picker draw must not select disc 1.
+    assert_eq!(menu.key(Enter, false), None);
+    assert_eq!(menu.key(Enter, false), None);
+    layout(&mut menu);
+    assert_eq!(menu.panel.cursor.selected(), Some(1));
+    assert_eq!(menu.key(Enter, true), None);
+    assert_eq!(enter(&mut menu, &[ArrowDown, Backspace]), None);
+    assert_eq!(
+        enter(&mut menu, &[Enter, ArrowDown, Enter]),
+        Some(Action::ChangeDisc(2))
+    );
+    assert_eq!(menu.panel.selected().unwrap().value, "2 of 3");
+    let mut snapshot = settings();
+    snapshot.disc = Some((2, 3));
+    menu.update(Arc::new(snapshot));
+    layout(&mut menu);
+    assert_eq!(menu.panel.selected().unwrap().value, "3 of 3");
+    enter(&mut menu, &[Enter]);
+    menu.update(Arc::new(settings()));
+    layout(&mut menu);
+    assert!(menu.panel.page == Page::Options);
+    assert!(!menu.panel.rows.iter().any(|r| r.label == "Disc"));
+}
+
+#[test]
+fn disc_picker_pages_large_counts_without_allocating_a_row_per_disc() {
+    let mut menu = options();
+    let mut snapshot = settings();
+    snapshot.disc = Some((0, u32::MAX));
+    menu.update(Arc::new(snapshot));
+    layout(&mut menu);
+    enter(&mut menu, &[End, ArrowUp, Enter, End]);
+    assert!(menu.panel.cursor.visible().len() < 12);
+    assert_eq!(
+        enter(&mut menu, &[Enter]),
+        Some(Action::ChangeDisc(u32::MAX - 1))
     );
 }

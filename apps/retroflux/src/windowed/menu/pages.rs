@@ -10,6 +10,7 @@ use super::Action;
 pub(super) enum Page {
     Pause,
     Options,
+    Discs,
     Frontend,
     Emulator,
     Category(String),
@@ -195,33 +196,43 @@ pub(super) fn rows(page: &Page, settings: Option<&Snapshot>, player: usize) -> V
     };
     let front = &settings.front;
     match page {
-        Options => vec![
-            Row::open(
-                "Frontend",
-                "Adjust the picture, sound and fast-forward speed.",
-                Frontend,
-            ),
-            Row::open(
-                "Emulator",
-                "Settings provided by the running emulator.",
-                Emulator,
-            ),
-            Row::open(
-                "Controls",
-                "Map gamepad buttons without changing menu controls.",
-                Controls,
-            ),
-            Row::open(
-                "Shortcuts",
-                "Choose controller combinations for quick actions.",
-                Shortcuts,
-            ),
-            Row::open(
+        Options => {
+            let mut rows = vec![
+                Row::open(
+                    "Frontend",
+                    "Adjust the picture, sound and fast-forward speed.",
+                    Frontend,
+                ),
+                Row::open(
+                    "Emulator",
+                    "Settings provided by the running emulator.",
+                    Emulator,
+                ),
+                Row::open(
+                    "Controls",
+                    "Map gamepad buttons without changing menu controls.",
+                    Controls,
+                ),
+                Row::open(
+                    "Shortcuts",
+                    "Choose controller combinations for quick actions.",
+                    Shortcuts,
+                ),
+            ];
+            if let Some((current, count)) = settings.disc.filter(|&(_, count)| count > 1) {
+                let mut disc = Row::open("Disc", "Choose a disc for this session.", Discs);
+                disc.value = format!("{} of {count}", current + 1);
+                rows.push(disc);
+            }
+            rows.push(Row::open(
                 "Save Changes",
                 "Keep settings for this game or system.",
                 Save,
-            ),
-        ],
+            ));
+            rows
+        }
+        // The core supplies a count, not a list. Build only the visible labels.
+        Discs => vec![],
         Frontend => {
             let scale = if front.video.scale == Scale::Integer {
                 "Integer"

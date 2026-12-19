@@ -4,7 +4,9 @@ use std::path::PathBuf;
 mod browser;
 use browser::Browser;
 
-use retroflux_ui::{Color, Element, ListState, Navigation, column, list, row, spacer, text};
+use retroflux_ui::{
+    Color, Element, ListState, Navigation, column, list, paragraph, row, spacer, text,
+};
 
 const SYSTEMS: [&str; 10] = [
     "Game Boy",
@@ -71,7 +73,8 @@ pub struct Menu {
     system: Option<usize>,
     favorites: HashSet<(usize, usize)>,
     sizes: Option<ListState>,
-    zoom_steps: i16,
+    zoom: Option<u16>,
+    power: super::power::Monitor,
 }
 
 impl Menu {
@@ -95,11 +98,27 @@ impl Menu {
     }
 
     pub fn update(&mut self) -> bool {
-        self.browser.as_mut().is_some_and(Browser::update)
+        let Some(browser) = &mut self.browser else {
+            return false;
+        };
+        let changed = self.power.update(std::time::Instant::now());
+        browser.update() || changed
+    }
+
+    pub fn deadline(&self) -> Option<std::time::Instant> {
+        self.power.deadline()
     }
 
     pub fn percent(&self) -> u16 {
-        (100 + self.zoom_steps * 5) as u16
+        self.zoom
+            .or_else(|| self.browser.as_ref().and_then(Browser::zoom))
+            .unwrap_or(100)
+    }
+
+    pub fn played(&mut self) {
+        if let Some(browser) = &mut self.browser {
+            browser.played();
+        }
     }
 
     pub(super) fn navigate(&mut self, movement: Movement, repeat: bool) -> bool {
@@ -147,10 +166,14 @@ impl Menu {
                 }
             }
             Message::Sizes => {
-                self.sizes = Some(ListState::new((self.zoom_steps + 5) as usize));
+                self.sizes = Some(ListState::new(usize::from((self.percent() - 75) / 5)));
             }
             Message::Zoom(percent) => {
-                self.zoom_steps = (percent.clamp(75, 125) as i16 - 100) / 5;
+                let percent = percent.clamp(75, 125) / 5 * 5;
+                self.zoom = Some(percent);
+                if let Some(browser) = &mut self.browser {
+                    browser.set_zoom(percent);
+                }
                 self.sizes = None;
             }
             Message::Back => {
@@ -181,7 +204,10 @@ impl Menu {
         if let Some(message) = &self.error {
             return column([
                 title("Could not play game"),
-                text(message.as_str(), 22.0).padding_x(16.0),
+                spacer(),
+                paragraph(message.as_str(), 22.0, 4)
+                    .center_text()
+                    .padding_x(16.0),
                 spacer(),
                 row([
                     spacer(),
@@ -216,7 +242,7 @@ impl Menu {
             action = Some("Apply");
         } else if let Some(browser) = &mut self.browser {
             let play = self.play && browser.game_selected();
-            let (view, label) = browser.view();
+            let (view, label) = browser.view(width, self.power.battery);
             body.push(view);
             action = if play { Some("Play") } else { label };
         } else if let Some(system) = self.system {

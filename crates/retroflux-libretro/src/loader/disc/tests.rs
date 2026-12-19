@@ -1,0 +1,220 @@
+use std::cell::RefCell;
+use std::ptr;
+
+use super::*;
+use crate::Directories;
+use crate::loader::callbacks;
+
+#[derive(Debug, PartialEq)]
+enum Action {
+    Tray(bool),
+    Insert(u32),
+}
+
+#[derive(Default)]
+struct Drive {
+    open: bool,
+    current: u32,
+    images: u32,
+    refuse: Option<Action>,
+    on_count: Option<u32>,
+    actions: Vec<Action>,
+}
+
+thread_local! {
+    static DRIVE: RefCell<Drive> = RefCell::default();
+}
+
+extern "C" fn tray(open: bool) -> bool {
+    DRIVE.with_borrow_mut(|d| {
+        d.actions.push(Action::Tray(open));
+        if d.refuse == Some(Action::Tray(open)) {
+            return false;
+        }
+        d.open = open;
+        true
+    })
+}
+
+extern "C" fn ejected() -> bool {
+    DRIVE.with_borrow(|d| d.open)
+}
+
+extern "C" fn insert(index: u32) -> bool {
+    DRIVE.with_borrow_mut(|d| {
+        d.actions.push(Action::Insert(index));
+        if !d.open {
+            return false;
+        }
+        // Simulate a partial change on failure.
+        d.current = index;
+        d.refuse != Some(Action::Insert(index))
+    })
+}
+
+extern "C" fn current() -> u32 {
+    DRIVE.with_borrow(|d| d.current)
+}
+
+extern "C" fn count() -> u32 {
+    if let Some(cmd) = DRIVE.with_borrow(|d| d.on_count) {
+        // SAFETY: The fixture only requests shutdown or deregistration.
+        unsafe { callbacks::environment(cmd, ptr::null_mut()) };
+    }
+    DRIVE.with_borrow(|d| d.images)
+}
+
+const LEGACY: u32 = RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE;
+const EXT: u32 = RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE;
+
+fn register(cmd: u32) -> Environment {
+    DRIVE.replace(Drive {
+        images: 3,
+        ..Drive::default()
+    });
+    let mut env = Environment::new(
+        Directories {
+            system: ".".into(),
+            save: ".".into(),
+        },
+        Default::default(),
+    )
+    .unwrap();
+    let mut legacy = retro_disk_control_callback {
+        set_eject_state: Some(tray),
+        get_eject_state: Some(ejected),
+        get_image_index: Some(current),
+        set_image_index: Some(insert),
+        get_num_images: Some(count),
+        replace_image_index: None,
+        add_image_index: None,
+    };
+    let mut ext = retro_disk_control_ext_callback {
+        set_eject_state: legacy.set_eject_state,
+        get_eject_state: legacy.get_eject_state,
+        get_image_index: legacy.get_image_index,
+        set_image_index: legacy.set_image_index,
+        get_num_images: legacy.get_num_images,
+        replace_image_index: None,
+        add_image_index: None,
+        set_initial_image: None,
+        get_image_path: None,
+        get_image_label: None,
+    };
+    let data = match cmd {
+        LEGACY => (&raw mut legacy).cast(),
+        EXT => (&raw mut ext).cast(),
+        _ => unreachable!(),
+    };
+    // SAFETY: The matching table lives through registration only.
+    assert!(unsafe { env.command(None, false, cmd, data) });
+    env
+}
+
+fn actions() -> Vec<Action> {
+    DRIVE.with_borrow_mut(|d| std::mem::take(&mut d.actions))
+}
+
+#[test]
+fn both_interfaces_copy_hooks_and_switch_existing_images_only() {
+    use Action::*;
+    for cmd in [LEGACY, EXT] {
+        let mut env = register(cmd);
+        let mut version = 0_u32;
+        // SAFETY: The version command writes one unsigned integer.
+        assert!(unsafe {
+            env.command(
+                None,
+                false,
+                RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION,
+                (&raw mut version).cast(),
+            )
+        });
+        assert_eq!(version, 1);
+        assert_eq!(status(&mut env).unwrap(), (0, 3));
+        change(&mut env, 0).unwrap();
+        assert!(change(&mut env, 3).is_err());
+        assert!(actions().is_empty());
+        change(&mut env, 2).unwrap();
+        assert_eq!(actions(), [Tray(true), Insert(2), Tray(false)]);
+        assert_eq!(status(&mut env).unwrap(), (2, 3));
+        DRIVE.with_borrow_mut(|d| {
+            d.open = true;
+            d.current = u32::MAX;
+        });
+        assert!(status(&mut env).is_err());
+        change(&mut env, 1).unwrap();
+        assert_eq!(actions(), [Insert(1), Tray(false)]);
+        // SAFETY: Null deregisters the interface.
+        assert!(unsafe { env.command(None, false, cmd, ptr::null_mut()) });
+        assert!(status(&mut env).is_err());
+        assert!(change(&mut env, 2).is_err());
+        assert!(actions().is_empty());
+    }
+}
+
+#[test]
+fn empty_and_single_image_drives_need_no_tray_operations() {
+    let mut env = register(LEGACY);
+    DRIVE.with_borrow_mut(|d| d.images = 0);
+    assert!(status(&mut env).is_err());
+    assert!(change(&mut env, 0).is_err());
+    DRIVE.with_borrow_mut(|d| d.images = 1);
+    assert_eq!(status(&mut env).unwrap(), (0, 1));
+    change(&mut env, 0).unwrap();
+    assert!(change(&mut env, 1).is_err());
+    assert!(actions().is_empty());
+}
+
+#[test]
+fn incomplete_registration_disables_previous_hooks() {
+    let mut env = register(EXT);
+    let mut incomplete = retro_disk_control_callback {
+        set_eject_state: Some(tray),
+        get_eject_state: Some(ejected),
+        get_image_index: Some(current),
+        set_image_index: None,
+        get_num_images: Some(count),
+        replace_image_index: None,
+        add_image_index: None,
+    };
+    // SAFETY: The command receives the corresponding live table.
+    assert!(unsafe { env.command(None, false, LEGACY, (&raw mut incomplete).cast()) });
+    assert!(status(&mut env).is_err());
+    assert!(change(&mut env, 1).is_err());
+    assert!(actions().is_empty());
+}
+
+#[test]
+fn tray_refusals_allow_recovery_without_reopening_the_drive() {
+    use Action::*;
+    let mut env = register(EXT);
+    DRIVE.with_borrow_mut(|d| d.refuse = Some(Tray(true)));
+    assert!(change(&mut env, 1).is_err());
+    assert_eq!(actions(), [Tray(true)]);
+    DRIVE.with_borrow_mut(|d| d.refuse = Some(Insert(1)));
+    assert!(change(&mut env, 1).is_err());
+    assert_eq!(actions(), [Tray(true), Insert(1), Insert(0), Tray(false)]);
+    assert_eq!(status(&mut env).unwrap(), (0, 3));
+    DRIVE.with_borrow_mut(|d| d.refuse = Some(Tray(false)));
+    assert!(change(&mut env, 1).is_err());
+    assert_eq!(actions(), [Tray(true), Insert(1), Tray(false)]);
+    DRIVE.with_borrow_mut(|d| d.refuse = None);
+    change(&mut env, 1).unwrap();
+    assert_eq!(actions(), [Tray(false)]);
+    assert_eq!(status(&mut env).unwrap(), (1, 3));
+}
+
+#[test]
+fn nested_shutdown_or_deregistration_stops_before_eject() {
+    for cmd in [RETRO_ENVIRONMENT_SHUTDOWN, LEGACY] {
+        let mut env = register(EXT);
+        DRIVE.with_borrow_mut(|d| d.on_count = Some(cmd));
+        let error = change(&mut env, 2).unwrap_err();
+        assert_eq!(
+            matches!(error, CoreError::Shutdown),
+            cmd == RETRO_ENVIRONMENT_SHUTDOWN
+        );
+        assert!(actions().is_empty());
+    }
+}

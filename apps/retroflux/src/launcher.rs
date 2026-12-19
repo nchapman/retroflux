@@ -2,18 +2,21 @@
 
 use std::path::PathBuf;
 
-use clap::{Arg, ArgMatches, Command, value_parser};
+use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 
 pub(crate) mod graphics;
 mod host;
 pub(crate) mod menu;
 mod player;
+mod power;
 
 pub(crate) const FONT: &[u8] = include_bytes!("../../../crates/retroflux-ui/fonts/InterTight.ttf");
 
 pub fn command() -> Command {
     Command::new("ui")
         .about("Browse a ROM library, or try the generated demo without a directory")
+        .arg(Arg::new("fullscreen").long("fullscreen").action(ArgAction::SetTrue)
+            .help("Start the launcher in borderless fullscreen"))
         .arg(Arg::new("roms").value_name("ROMS").value_parser(value_parser!(PathBuf)))
         .arg(Arg::new("emulators").long("emulators").value_name("DIR")
             .value_parser(value_parser!(PathBuf)).requires("roms")
@@ -26,5 +29,5 @@ pub fn run(args: &ArgMatches) -> crate::AppResult<()> {
         .get_one::<PathBuf>("emulators")
         .map(|path| player::Player::new(path))
         .transpose()?;
-    host::run(root, player)
+    host::run(root, player, args.get_flag("fullscreen"))
 }

@@ -89,7 +89,7 @@ fn display_title(title: &str) -> String {
 
 /// Format a single filename stem without sibling-specific disambiguation.
 pub fn game_title(stem: &str) -> String {
-    display_title(split_tags(stem).0)
+    display_title(split_tags(unprefixed(stem)).0)
 }
 
 impl Game {
@@ -102,18 +102,45 @@ impl Game {
     }
 }
 
-pub fn label_games(games: &mut [Game]) {
-    // Directory iteration order must never decide which copy gets a suffix.
-    games.sort_by(|a, b| a.path.cmp(&b.path));
-    label_in_place(games);
-    games.sort_by_cached_key(|game| sort_key(game.sort_title()));
+pub fn unprefixed(name: &str) -> &str {
+    if let Some((number, title)) = name.split_once(") ")
+        && !number.is_empty()
+        && number.bytes().all(|b| b.is_ascii_digit())
+        && !title.trim().is_empty()
+    {
+        return title;
+    }
+    name
 }
 
-// Collections can repeat a path and need to retain the author's order.
-pub fn label_in_place(games: &mut [Game]) {
+// Sorting metadata lives only for the duration of a listing.
+pub struct Candidate {
+    pub game: Game,
+    pub explicit: bool,
+    prefix: String,
+}
+
+impl Candidate {
+    pub fn new(mut game: Game, alias: Option<&str>) -> Self {
+        let name = alias.unwrap_or(&game.name);
+        let title = unprefixed(name);
+        let prefix = name[..name.len() - title.len()].to_owned();
+        game.name = title.to_owned();
+        Self {
+            game,
+            prefix,
+            explicit: alias.is_some(),
+        }
+    }
+}
+
+pub fn label_games(mut games: Vec<Candidate>, sort: bool) -> Vec<Game> {
     let mut groups = BTreeMap::<String, Vec<(usize, Vec<String>)>>::new();
-    for (i, game) in games.iter().enumerate() {
-        let (title, tags) = split_tags(&game.name);
+    for (i, candidate) in games.iter().enumerate() {
+        if candidate.explicit {
+            continue;
+        }
+        let (title, tags) = split_tags(&candidate.game.name);
         groups
             .entry(display_title(title))
             .or_default()
@@ -126,9 +153,9 @@ pub fn label_in_place(games: &mut [Game]) {
             .count();
         let mixed = group
             .iter()
-            .any(|(i, _)| games[*i].emulator != games[*first].emulator);
+            .any(|(i, _)| games[*i].game.emulator != games[*first].game.emulator);
         for (index, tags) in group {
-            let game = &mut games[index];
+            let game = &mut games[index].game;
             game.name.clone_from(&title);
             for tag in &tags[shared..] {
                 game.name.push(' ');
@@ -139,10 +166,25 @@ pub fn label_in_place(games: &mut [Game]) {
             }
         }
     }
-    // A different file extension or a lossy filename can still collide.
-    // Retain every path, even if no more descriptive distinction is known.
+    distinguish(&mut games);
+    if sort {
+        games.sort_by_cached_key(|g| sort_key(&format!("{}{}", g.prefix, g.game.sort_title())));
+    }
+    games.into_iter().map(|g| g.game).collect()
+}
+
+// Prefer explicit aliases, then physical paths. Changing recent-play order or
+// directory iteration order must not move a suffix to another copy.
+fn distinguish(games: &mut [Candidate]) {
+    let mut priority: Vec<_> = games.iter_mut().collect();
+    priority.sort_by(|a, b| {
+        b.explicit
+            .cmp(&a.explicit)
+            .then_with(|| a.game.path.cmp(&b.game.path))
+    });
     let mut used = HashMap::new();
-    for game in games {
+    for candidate in priority {
+        let game = &mut candidate.game;
         let mut collides =
             |name: &str| *used.entry(name.to_owned()).or_insert(&game.path) != &game.path;
         if collides(&game.name) {

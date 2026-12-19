@@ -94,6 +94,24 @@ distinguish display labels from article-free sort keys and preserve aliases.
 LessUI’s [letter jumps](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/launcher_utils.c#L16-L37)
 also use the sort key. These are source observations, not binary comparisons.
 
+How many recent games should fit, and how is a thumbnail associated
+with a game? LessUI's [launcher](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/launcher.c#L521)
+keeps 24 entries. Its [file conventions](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/launcher_file_utils.h#L80-L90)
+describe a sibling `.res` directory and appending `.png` to the complete
+filename. Retroflux independently uses first-frame history, local relative
+paths and a bounded, asynchronous PNG reader.
+
+How do display conventions affect game identity? Building on the filename
+maps and sort keys described above, Retroflux treats local aliases and
+numeric ordering prefixes as [listing metadata](../crates/retroflux-library/src/tests.rs).
+They don't select an emulator or change a physical path. The
+[libretro disk API](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h#L7389-L7407)
+notes that editing an M3U may change which image an index identifies.
+Retroflux [groups discs](../crates/retroflux-library/src/tests/)
+only against eligible siblings in the current directory and keeps the
+original playlist as the launch target. These are local browsing choices,
+not ABI requirements or claims of binary parity.
+
 ## Provenance log
 
 The native SDK and Pulse use original Rust code. The public Rust core-authoring
@@ -115,6 +133,7 @@ as an ABI specification or a source of frontend behavior.
   pixel formats, save/system/video RAM and RTC, serialization quirks, region, language, messages, log,
   timing, input, the rumble interface and its effect enum, content-info types,
   `retro_hw_render_callback` and its callback typedefs and `retro_hw_context_type` constants,
+  `retro_disk_control_callback`, `retro_disk_control_ext_callback` and their callback typedefs,
   selected device IDs, all environment constants and `RETRO_API_VERSION`.
   It generates a numeric command-name lookup and keeps the declarations
   and typed export table without bindgen's loader.
@@ -240,3 +259,13 @@ for slot selection and F9 for mute. Source observations and [Retroflux choices](
 [reset]: https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L5805-L5840
 [refresh]: https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/retroarch.c#L3377-L3460
 [speed]: https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L6707-L6771
+
+## Save slot previews
+
+How does the pause menu distinguish an empty slot from a save without a
+thumbnail, and show which slot is selected? The [LessUI player preview](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/player/player_menu.c#L739-L784)
+shows a framed, half-screen-width image on the right for save and load.
+Missing images get a black field with distinct messages for those two cases.
+A larger mark in a strip of dots below the image identifies the active slot.
+These are source observations, not binary verification. Retroflux keeps its
+six-action layout and numbers the selected slot.

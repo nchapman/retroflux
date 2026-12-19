@@ -1,0 +1,57 @@
+use std::collections::HashSet;
+
+use crate::{metadata, names::Candidate, supported};
+
+// Only match exact names from this physical directory's eligible entries.
+// Never resolve a path supplied by a playlist or open a referenced image.
+pub fn group(siblings: &mut Vec<Candidate>) {
+    let playlists = siblings
+        .iter()
+        .filter(|g| supported(&g.game.path, &["m3u"]));
+    let mut covered = HashSet::new();
+    let mut discs = None;
+    for playlist in playlists {
+        let discs = discs.get_or_insert_with(|| {
+            siblings
+                .iter()
+                .filter(|g| supported(&g.game.path, &["chd", "cue", "iso", "pbp", "gdi"]))
+                .filter_map(|g| g.game.path.file_name()?.to_str())
+                .collect::<HashSet<_>>()
+        });
+        if discs.len() < 2 {
+            return;
+        }
+        let Ok(text) = metadata::text(&playlist.game.path) else {
+            continue;
+        };
+        if let Some(members) = members(&text, discs) {
+            covered.extend(members.into_iter().map(str::to_owned));
+        }
+    }
+    if !covered.is_empty() {
+        siblings.retain(|g| {
+            !g.game
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| covered.contains(n))
+        });
+    }
+}
+
+fn members<'a>(text: &'a str, discs: &HashSet<&str>) -> Option<HashSet<&'a str>> {
+    if text.contains('\0') {
+        return None;
+    }
+    let mut members = HashSet::new();
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.contains(['\\', ':']) || !discs.contains(line) {
+            return None;
+        }
+        members.insert(line);
+    }
+    (members.len() >= 2).then_some(members)
+}
