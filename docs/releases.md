@@ -52,3 +52,40 @@ notices and complete corresponding source including dependencies and build
 instructions for each GPL binary. Validate source rebuilds independently.
 An individual core can remain unreleased without holding back another.
 Official Core Downloader onboarding is separate from downloadable archives.
+
+## Rehearse an offline core build
+
+Start with `git archive` of the exact approved core commit, extracted into an
+empty staging directory. Record the revision alongside `Cargo.lock`. Don't
+archive a working checkout: it can contain private configuration and content.
+From the staged root, with no pre-existing Cargo configuration, run:
+
+```sh
+mkdir -p .cargo
+cargo vendor --locked vendor > .cargo/config.toml
+```
+
+Keep Cargo's default directory names. The libretro host's [C build](../crates/retroflux-libretro/build.rs)
+looks for `../retroflux-libretro-sys/libretro.h`. With `--versioned-dirs` the
+export can build while a diagnostic or conformance example fails to compile.
+Check that the generated configuration uses relative paths and the expected
+Git revision. Add the SDK's root `LICENSE` from that revision separately;
+vendoring individual crates doesn't include the repository-level notice.
+Review the entire archive, including development and platform dependencies.
+
+Include build instructions and toolchain versions. Extract the archive into a
+new directory outside a checkout. Set `RETROFLUX_LAB` to the absolute path of
+a trusted, separately provisioned Lab at the pinned revision. Use empty Cargo
+and target directories and build from the extracted root. For example, for
+NES on macOS ARM64:
+
+```sh
+export CARGO_HOME="$(mktemp -d)" CARGO_TARGET_DIR="$(mktemp -d)"
+export CARGO_NET_OFFLINE=true
+cargo build --frozen --release -p retroflux-nes-libretro
+python3 -B tools/conformance.py --core "$CARGO_TARGET_DIR/release/libretroflux_nes_libretro.dylib"
+```
+
+Record hashes of the archive, library and generated metadata. This checks
+rebuildability, not bit-for-bit reproducibility or permission to distribute
+the archive.
