@@ -104,6 +104,34 @@ hashes. See the [examples](crates/retroflux-test-host/src/lib.rs). The caller
 controls how much the sinks and input queue retain.
 The SDK itself never depends on the test host or platform crates.
 
+## Full-path content and firmware
+
+For a large, self-contained image, set `Emulator::NEED_FULLPATH = true`,
+list accepted extensions in `INFO` (for example `&["chd"]`) and implement
+`load_path(content: PathContent, options: &[(&str, &str)], firmware: Firmware<'_>)`.
+Keep `load` for no-content startup or return an error. The SDK rejects byte
+loads for these cores and rejects path loads for ordinary byte-backed cores.
+
+Call `NativeSession::<E>::load_path(&absolute_path, &choices, &files)` with
+`(filename, bytes)` firmware pairs. The libretro export requests `need_fullpath`
+and ignores `data` and `size`. Both adapters require a stable nonempty regular
+file, match declared extensions ignoring ASCII case, and stream the whole file
+once before construction. `content.file` is the same read-only handle rewound
+to zero; `content.size` is in bytes and `content.content_id` matches the recording
+format: BLAKE3 of `0x01` followed by all image bytes, not the filename or
+decoded sectors. Keep that handle open, validate the format and any expected
+identity, and bind states to the image and firmware identities. The host must
+not modify the underlying file during the session; opening it read-only does
+not freeze it.
+
+Declare exact names, sizes and required flags in `Emulator::FIRMWARE`. For a
+specific revision, add `(filename, [u8; 32])` entries to `FIRMWARE_BLAKE3`
+using the raw file digest (no prefix). Both load modes check supplied pins
+before construction. The export reads only declared files from the frontend's
+absolute system directory. Consume the bytes via `firmware.get(name)` and
+copy what the machine needs after load. See the
+[synthetic native/export parity test](crates/retroflux-libretro-export/tests/fullpath.rs).
+
 ## Optional capabilities
 
 See [authoring patterns](docs/authoring-patterns.md) for runnable examples,
@@ -235,7 +263,8 @@ The format (`Rgb565`, `Xrgb8888` or `Xrgb1555`) must match every submitted
 frame. Only a successful in-frame negotiation may change the mode.
 Use NUL-free metadata and list extensions without dots. The wrapper
 negotiates no-content support at registration and the software format at load.
-A null game means no content; a non-null game supplies bytes, not a path.
+A null game means no content; a non-null game supplies bytes unless the core
+opts into [full-path content](#full-path-content-and-firmware).
 The frontend reads AV settings with `retro_get_system_av_info` after loading.
 
 ```sh

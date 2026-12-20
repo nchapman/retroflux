@@ -54,6 +54,8 @@ impl<E: Emulator, F: FnOnce(&mut [u8])> ObservedEmulator<Edit<'_, F>> for Probe<
 // Delegate the load, storage and observation hooks used by NativeSession and Checks.
 impl<E: Emulator> Emulator for Probe<E> {
     const INFO: CoreInfo = E::INFO;
+    const NEED_FULLPATH: bool = E::NEED_FULLPATH;
+    const FIRMWARE_BLAKE3: &'static [(&'static str, [u8; 32])] = E::FIRMWARE_BLAKE3;
     const FIRMWARE: &'static [FirmwareRequirement] = E::FIRMWARE;
     const OPTIONS: &'static [CoreOption] = E::OPTIONS;
     const STARTUP_ONLY_OPTIONS: &'static [&'static str] = E::STARTUP_ONLY_OPTIONS;

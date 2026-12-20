@@ -2297,6 +2297,7 @@ version = "0.1.0"
 dependencies = [
  "retroflux-core",
  "retroflux-libretro-sys",
+ "retroflux-recording",
  "retroflux-sdk",
 ]
 
@@ -2390,6 +2391,7 @@ dependencies = [
 name = "retroflux-sdk"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "bytemuck",
  "retroflux-core",
  "serde",

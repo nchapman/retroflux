@@ -1,6 +1,7 @@
 //! Safe Rust authoring API for native Retroflux emulators.
 //! Implement [`Emulator`] and use [`NativeSession`] to run on any Retroflux host.
 
+mod content;
 mod firmware;
 mod frame;
 #[cfg(feature = "inspection")]
@@ -9,6 +10,7 @@ mod memory;
 mod options;
 mod session;
 
+pub use content::PathContent;
 pub use firmware::{Firmware, FirmwareRequirement, MAX_FIRMWARE_BYTES, valid_firmware_name};
 pub use frame::{FrameContext, Pixels};
 pub use memory::{BankWindow, InspectMemory, LogicalAddress, MemoryRegion};
@@ -64,7 +66,13 @@ pub trait Emulator: Sized {
     const RTC_BYTES: usize = 0;
     /// Machine snapshot size, excluding battery RAM and RTC. Zero disables snapshots.
     const STATE_BYTES: usize = 0;
-    /// Named files for [`Self::load_with_firmware`]. Names must be unique even
+    /// Require an opened file instead of bytes for supplied content. The export
+    /// advertises `need_fullpath`; no-content support remains independent.
+    const NEED_FULLPATH: bool = false;
+    /// Optional BLAKE3 pins by exact declared firmware filename. A pin does
+    /// not make an optional file required, but is enforced whenever supplied.
+    const FIRMWARE_BLAKE3: &'static [(&'static str, [u8; 32])] = &[];
+    /// Named files for [`Self::load_with_firmware`] or [`Self::load_path`]. Names must be unique even
     /// ignoring ASCII case. Hosts supply bytes explicitly; there is no SDK search path.
     const FIRMWARE: &'static [FirmwareRequirement] = &[];
     /// Startup choices for [`Self::load_configured`]. Unspecified choices use their defaults.
@@ -81,10 +89,21 @@ pub trait Emulator: Sized {
 
     fn load(content: Content<'_>) -> Result<Self, CoreError>;
 
+    /// Construct a full-path machine with resolved options and validated firmware.
+    /// Override when [`Self::NEED_FULLPATH`] is true. Check any required media
+    /// pins and validate the image format before booting.
+    fn load_path(
+        _content: PathContent,
+        _options: &[(&str, &str)],
+        _firmware: Firmware<'_>,
+    ) -> Result<Self, CoreError> {
+        Err("core does not implement load_path".into())
+    }
+
     /// Configured construction with all required firmware present and all supplied
     /// lengths checked. Options are resolved as for [`Self::load_configured`].
     /// Override to consume [`Firmware::get`] or reject an unrecognized revision.
-    /// Cores declaring firmware must override this method; the default refuses
+    /// Cores loading bytes or no content with firmware must override this; the default refuses
     /// to silently ignore a declaration. Firmware-free cores continue through
     /// their existing configured load hook.
     fn load_with_firmware(

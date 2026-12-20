@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::path::Path;
 
 use retroflux_core::{AvInfo, Host, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session};
 
@@ -112,10 +113,40 @@ impl<E: Emulator> NativeSession<E> {
         if matches!(content, Content::None) && !E::INFO.supports_no_content {
             return Err(format!("{} requires content", E::INFO.name).into());
         }
+        if E::NEED_FULLPATH && matches!(content, Content::Bytes(_)) {
+            return Err("core requires full-path content".into());
+        }
+        Self::construct(choices, files, |options, firmware| {
+            E::load_with_firmware(content, options, firmware)
+        })
+    }
+
+    /// Load a stable, nonempty regular file by absolute path. Supply options
+    /// and firmware as for [`Self::load_with_firmware`]. The SDK streams the
+    /// image once and passes the same open handle to [`Emulator::load_path`].
+    pub fn load_path(
+        path: &Path,
+        choices: &[(&str, &str)],
+        files: &[(&str, &[u8])],
+    ) -> Result<Self, CoreError> {
+        if !E::NEED_FULLPATH {
+            return Err("core does not accept full-path content".into());
+        }
+        Self::construct(choices, files, |options, firmware| {
+            let content = crate::PathContent::open(path, E::INFO.extensions)?;
+            E::load_path(content, options, firmware)
+        })
+    }
+
+    fn construct(
+        choices: &[(&str, &str)],
+        files: &[(&str, &[u8])],
+        load: impl FnOnce(&[(&str, &str)], Firmware<'_>) -> Result<E, CoreError>,
+    ) -> Result<Self, CoreError> {
         crate::options::validate_definitions::<E>()?;
         let options = crate::options::resolve::<E>(choices)?;
-        let firmware = Firmware::validate(E::FIRMWARE, files)?;
-        let emulator = E::load_with_firmware(content, &options, firmware)?;
+        let firmware = Firmware::validate(E::FIRMWARE, E::FIRMWARE_BLAKE3, files)?;
+        let emulator = load(&options, firmware)?;
         let mode = emulator.av_info();
         let save_ram_bytes = emulator.save_ram_bytes();
         let rtc_bytes = emulator.rtc_bytes();

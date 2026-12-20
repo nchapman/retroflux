@@ -21,6 +21,9 @@ retroflux-core.workspace = true
 retroflux-libretro-sys.workspace = true
 retroflux-sdk.workspace = true
 
+[dev-dependencies]
+retroflux-recording.workspace = true
+
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"

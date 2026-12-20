@@ -22,7 +22,9 @@
 //! from callback registration through deinit, without reentry. Callbacks must
 //! remain callable through deinit, not unwind, and consume borrowed data before
 //! returning. Supply writable aligned output structs and readable game info
-//! with immutable bytes valid for the load call. GET_VARIABLE and
+//! with immutable bytes valid for the load call. For `need_fullpath` instead
+//! supply a live NUL-terminated absolute UTF-8 path to a stable regular file;
+//! data and size are ignored. GET_VARIABLE and
 //! GET_SYSTEM_DIRECTORY must return null
 //! or a readable, NUL-terminated string valid until the next environment call.
 //! State buffers need only byte alignment. Supply one disjoint allocation range
