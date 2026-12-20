@@ -157,10 +157,31 @@ fn check_video(screen: &mut crate::display::Screen, read: impl Fn(&mut [u8])) {
     draw(screen, &mut frames, &mut pixels);
     assert!((1..255).contains(&pixels[pixel(512, 600)]));
     assert_eq!(&pixels[pixel(14, 24)..pixel(15, 24)], &[255; 4]);
+    // A subsequent external core supplies no video settings. It must start
+    // with the same defaults as a fresh window, not the last game's effects.
+    screen.set_scale(retroflux_video::Scale::Integer);
     screen.clear_frame();
     draw(screen, &mut frames, &mut pixels);
     assert_eq!(&pixels[pixel(14, 24)..pixel(15, 24)], &[0, 0, 0, 255]);
-    assert_ne!(pixels[pixel(512, 600)], 0);
+    assert_eq!(pixels[pixel(512, 600)], 255);
+
+    // Five rows leave black bars at integer scale, but fill the height at Fit.
+    sender.submit_frame(VideoFrame {
+        data: bytemuck::cast_slice(&[0xf800u16; 5]),
+        width: 1,
+        height: 5,
+        pitch: 2,
+        format: PixelFormat::Rgb565,
+    });
+    sender
+        .publish(Geometry {
+            width: 1,
+            height: 5,
+            aspect_ratio: None,
+        })
+        .unwrap();
+    draw(screen, &mut frames, &mut pixels);
+    assert_eq!(pixels[pixel(512, 0)], 255);
 }
 
 fn wgpu_pixels(ui: &mut Ui, frame: &Frame<()>) -> Vec<u8> {

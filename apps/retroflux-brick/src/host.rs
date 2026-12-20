@@ -1,3 +1,5 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use retroflux_frontend::{AppResult, Application, Event};
@@ -11,19 +13,39 @@ use crate::core::Core;
 use crate::display::{SIZE, Screen};
 use crate::input::{Action, Controls};
 
-/// Notifications carry no frame pointer. The shared triple buffer always
-/// supplies the latest publication, even if several wakes arrive in a batch.
-pub fn waker(events: &sdl2::EventSubsystem) -> impl Fn() + Send + 'static {
-    let sender = events.event_sender();
-    move || {
-        let _ = sender.push_event(SdlEvent::User {
-            timestamp: 0,
-            window_id: 0,
-            type_: EventType::User as u32,
-            code: 0,
-            data1: std::ptr::null_mut(),
-            data2: std::ptr::null_mut(),
-        });
+/// The triple buffer retains the latest image. Queue only one notice so
+/// unlimited fast-forward can't fill SDL's input queue during a swap.
+#[derive(Default)]
+pub struct Wakes(Arc<AtomicBool>);
+
+impl Wakes {
+    pub fn sender(&self, events: &sdl2::EventSubsystem) -> impl Fn() + Send + 'static {
+        let sender = events.event_sender();
+        let queued = self.0.clone();
+        move || {
+            if queued.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let notice = SdlEvent::User {
+                timestamp: 0,
+                window_id: 0,
+                type_: EventType::User as u32,
+                code: 0,
+                data1: std::ptr::null_mut(),
+                data2: std::ptr::null_mut(),
+            };
+            if sender.push_event(notice).is_err() {
+                queued.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    pub fn received(&self, event: &SdlEvent) -> bool {
+        if !matches!(event, SdlEvent::User { type_, .. } if *type_ == EventType::User as u32) {
+            return false;
+        }
+        // Rearm before sampling the latest frame or draining worker status.
+        self.0.swap(false, Ordering::AcqRel)
     }
 }
 
@@ -32,6 +54,7 @@ struct Host {
     storage: Storage,
     core: Option<Core>,
     controls: Controls,
+    wakes: Wakes,
     pad: Pad,
     focused: bool,
     dirty: bool,
@@ -47,7 +70,7 @@ impl Host {
             }
             if let Some(launch) = self.app.input(input) {
                 log_launch("starting game");
-                let wake = waker(events);
+                let wake = self.wakes.sender(events);
                 self.app.start(match &self.core {
                     Some(core) => core.start(launch, &self.storage.saves, wake),
                     None => Game::start(launch, &self.storage.saves, wake),
@@ -148,6 +171,7 @@ pub fn run(
         core,
         storage,
         controls: Controls::default(),
+        wakes: Wakes::default(),
         pad: Pad::default(),
         focused: true,
         dirty: true,
@@ -182,7 +206,7 @@ pub fn run(
                 SdlEvent::JoyDeviceAdded { which, .. } if stick.is_none() => {
                     stick = open(&joysticks, which)
                 }
-                SdlEvent::User { .. } => host.dirty |= host.app.playing(),
+                _ if host.wakes.received(&event) => host.dirty |= host.app.playing(),
                 _ if host.focused => match host.controls.handle(&event, id) {
                     Some(Action::Pad(pad)) => {
                         host.pad = pad;
@@ -201,4 +225,30 @@ pub fn run(
     }
     host.app.close()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stalled_display_queues_one_wake_ahead_of_quit() {
+        let sdl = sdl2::init().unwrap();
+        let events = sdl.event().unwrap();
+        let mut pump = sdl.event_pump().unwrap();
+        let wakes = Wakes::default();
+        let wake = wakes.sender(&events);
+        for _ in 0..10_000 {
+            wake();
+        }
+        events.push_event(SdlEvent::Quit { timestamp: 0 }).unwrap();
+        let mut queued = pump
+            .poll_iter()
+            .filter(|event| matches!(event, SdlEvent::User { .. } | SdlEvent::Quit { .. }));
+        assert!(wakes.received(&queued.next().unwrap()));
+        assert!(matches!(queued.next(), Some(SdlEvent::Quit { .. })));
+        assert!(queued.next().is_none());
+        wake();
+        assert!(pump.poll_iter().any(|event| wakes.received(&event)));
+    }
 }

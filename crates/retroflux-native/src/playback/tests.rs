@@ -27,6 +27,88 @@ fn gb_image() -> Vec<u8> {
 }
 
 #[test]
+fn video_only_resume_primes_the_converter_without_overriding_audio_rates() {
+    let mut mode = Pulse::load(Content::None).unwrap().av_info();
+    mode.sample_rate_hz = 0.0;
+    assert_eq!(initial_audio_rate(mode), 48_000.0);
+    mode.sample_rate_hz = 32_768.0;
+    assert_eq!(initial_audio_rate(mode), 32_768.0);
+}
+
+#[test]
+fn resume_announces_on_a_repeat_and_coalesces_with_a_new_frame() {
+    use retroflux_sdk::{CoreError, CoreInfo, FrameContext, Pixels, Step};
+
+    struct Still {
+        shown: bool,
+    }
+
+    impl Emulator for Still {
+        const INFO: CoreInfo = Pulse::INFO;
+
+        fn load(_: Content<'_>) -> Result<Self, CoreError> {
+            Ok(Self { shown: false })
+        }
+
+        fn av_info(&self) -> AvInfo {
+            Pulse::load(Content::None).unwrap().av_info()
+        }
+
+        fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+            if self.shown {
+                assert!(frame.repeat_frame());
+                return Ok(Step::Shutdown);
+            }
+            self.shown = true;
+            frame.present(Pixels::Rgb565(&[[0; 16]; 8]));
+            Ok(Step::Continue)
+        }
+
+        fn reset(&mut self) {}
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = cartridge();
+    let controls = Controls::default();
+    let queue = |cmd| {
+        controls
+            .state
+            .lock()
+            .unwrap()
+            .queue
+            .push_back(Event::Control(cmd))
+    };
+    queue(Command::Resume);
+    let wakes = std::cell::Cell::new(0);
+    let wake = || {
+        if wakes.get() == 0 {
+            queue(Command::Pause);
+            queue(Command::Resume);
+        }
+        wakes.set(wakes.get() + 1);
+    };
+    let (mut player, _frames) = Player::new(Instant::now());
+    player.command(Transport::Pause, Instant::now());
+    play::<Still>(
+        Cartridge::Pulse {
+            path: file.path().into(),
+            saves: dir.path().to_path_buf(),
+        },
+        player,
+        Worker {
+            controls: &controls,
+            wake: &wake,
+        },
+        |_, _| None,
+    )
+    .unwrap();
+    let updates = controls.state.into_inner().unwrap().updates;
+    let indicators: Vec<_> = updates.iter().map(|s| s.indicator).collect();
+    assert_eq!(indicators, [None, Some("Paused"), None]);
+    assert_eq!(wakes.get(), 3, "frame + status, pause, status only");
+}
+
+#[test]
 fn game_boy_publishes_native_frames_and_checkpoints_on_pause() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Test.GB");

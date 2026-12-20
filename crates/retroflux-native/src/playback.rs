@@ -225,8 +225,18 @@ impl Controls {
     }
 }
 
+fn initial_audio_rate(mode: AvInfo) -> f64 {
+    // A video-only core can enable audio mid-step. Prime only the converter;
+    // Sound must still receive the negotiated mode.
+    if mode.sample_rate_hz == 0.0 {
+        48_000.0
+    } else {
+        mode.sample_rate_hz
+    }
+}
+
 fn open_sound(mode: AvInfo, volume: u8) -> Option<Sound> {
-    match Output::open(None, mode.sample_rate_hz, 32, volume) {
+    match Output::open(None, initial_audio_rate(mode), 32, volume) {
         Ok(output) => Some(Sound::new(output, mode)),
         Err(error) => {
             eprintln!("Retroflux: audio unavailable, continuing muted: {error}");
@@ -391,7 +401,7 @@ where
                 wake();
             }
             Event::Control(Command::Resume) => {
-                // Combine startup/resume status with the first real frame wake.
+                // Announce after the first step, even if it only repeats the last image.
                 announce = true;
                 log_launch("opening audio");
                 sound = open(player.mode().ok_or("Missing AV settings on resume")?);
@@ -433,10 +443,13 @@ where
                         first_frame = false;
                     }
                     menu.published();
-                    if announce {
-                        controls.publish(menu.status(false));
-                        announce = false;
-                    }
+                }
+                let announce_now = announce && tick.stepped;
+                if announce_now {
+                    controls.publish(menu.status(false));
+                    announce = false;
+                }
+                if tick.published || announce_now {
                     wake();
                 }
             }

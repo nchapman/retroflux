@@ -189,6 +189,8 @@ impl Screen {
 impl Presentation for Screen {
     fn clear_frame(&mut self) {
         self.first_frame = true;
+        self.scale = Scale::Fit;
+        self.scanlines = false;
         self.frame.clear();
         self.set_notification(None);
     }

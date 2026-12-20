@@ -105,8 +105,9 @@ fn exercise() {
         }
         app.draw(&mut screen, SIZE, || {}).unwrap();
         let launch = app.input(Event::Button(Button::A, false)).unwrap();
+        let wakes = host::Wakes::default();
         app.start(Ok(core
-            .start(launch, &storage.saves, host::waker(&events))
+            .start(launch, &storage.saves, wakes.sender(&events))
             .unwrap()));
         app.game().unwrap().set_active(true);
         loop {
@@ -115,7 +116,9 @@ fn exercise() {
                 app.close().unwrap();
                 panic!("core stopped early");
             }
-            pump.wait_event_timeout(50);
+            if let Some(event) = pump.wait_event_timeout(50) {
+                wakes.received(&event);
+            }
             let mut colors = None;
             let draw = app
                 .draw(&mut screen, SIZE, || {

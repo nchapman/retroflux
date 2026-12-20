@@ -25,6 +25,7 @@ pub fn run(window: bool) -> AppResult<()> {
 fn exercise(surface: &mut impl Presentation, count: u64) -> AppResult<()> {
     let sdl = sdl2::init()?;
     let events = sdl.event()?;
+    let wakes = host::Wakes::default();
     let mut pump = sdl.event_pump()?;
     let temp = tempfile::tempdir()?;
     let storage = Storage::local(temp.path())?;
@@ -44,7 +45,7 @@ fn exercise(surface: &mut impl Presentation, count: u64) -> AppResult<()> {
     app.start(Ok(Game::start(
         launch,
         &storage.saves,
-        host::waker(&events),
+        wakes.sender(&events),
     )?));
     app.game().unwrap().set_active(true);
     let mut sequence = 0;
@@ -58,7 +59,8 @@ fn exercise(surface: &mut impl Presentation, count: u64) -> AppResult<()> {
             app.close()?;
             return Err("Pulse stopped early".into());
         }
-        if let Some(sdl2::event::Event::User { .. }) = pump.wait_event_timeout(100)
+        if let Some(event) = pump.wait_event_timeout(100)
+            && wakes.received(&event)
             && let Some(frame) = app.draw(surface, SIZE, || {})?.presented
             && frame.sequence > sequence
         {
@@ -91,8 +93,8 @@ fn exercise(surface: &mut impl Presentation, count: u64) -> AppResult<()> {
             if status.message.contains("failed") {
                 return Err(status.message.into());
             }
-        } else {
-            pump.wait_event_timeout(50);
+        } else if let Some(event) = pump.wait_event_timeout(50) {
+            wakes.received(&event);
         }
     }
     app.close()?;

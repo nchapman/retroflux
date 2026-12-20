@@ -52,21 +52,27 @@ impl Storage {
         })
     }
 
+    fn library(&self) -> Library {
+        let mut library = Library {
+            root: self.roms.clone(),
+            options: Default::default(),
+        };
+        // Brick cannot switch discs during playback, so keep each one launchable.
+        library.options.show_discs = true;
+        library
+    }
+
     fn application(&self, core: Option<&core::Core>) -> AppResult<Application<Game>> {
         if !self.roms.is_dir() {
             return Err("No Roms directory on SD card".into());
         }
         std::fs::create_dir_all(&self.data)?;
         std::fs::create_dir_all(&self.saves)?;
-        let library = Library {
-            root: self.roms.clone(),
-            options: Default::default(),
-        };
         let mut extensions = EXTENSIONS.to_vec();
         if let Some(core) = core {
             extensions.extend(core.extensions());
         }
-        let menu = Menu::with_storage(library, self.data.clone(), true, &extensions);
+        let menu = Menu::with_storage(self.library(), self.data.clone(), true, &extensions);
         Ok(Application::new(Platform::TrimuiBrick, menu))
     }
 }
@@ -100,4 +106,24 @@ fn main() -> AppResult<()> {
         _ => return Err(usage.into()),
     };
     host::run(storage, fullscreen, core)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playlist_keeps_individual_discs_visible() -> AppResult<()> {
+        let root = tempfile::tempdir()?;
+        let storage = Storage::local(root.path())?;
+        std::fs::write(storage.roms.join("First.chd"), [])?;
+        std::fs::write(storage.roms.join("Second.chd"), [])?;
+        std::fs::write(storage.roms.join("Set.m3u"), "First.chd\nSecond.chd\n")?;
+
+        let library = storage.library();
+        let entries = library.options.read_root(&library.root, &["chd", "m3u"])?;
+        let names: Vec<_> = entries.iter().map(|entry| entry.name()).collect();
+        assert_eq!(names, ["First", "Second", "Set"]);
+        Ok(())
+    }
 }
