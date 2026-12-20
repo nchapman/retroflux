@@ -69,9 +69,11 @@ struct LibretroMenu {
 }
 
 impl Menu<LibretroSession> for LibretroMenu {
-    fn refresh_speed(&mut self, session: &mut LibretroSession) {
+    fn refresh_speed(&mut self, session: &mut LibretroSession) -> bool {
+        let visible = self.show_fast_forward();
         self.fast = session.fast_forward_override().filter(|r| r.fast_forward);
         session.set_fast_forwarding(self.fast.is_some());
+        visible != self.show_fast_forward()
     }
 
     fn speed(&self) -> Option<f32> {
@@ -87,7 +89,7 @@ impl Menu<LibretroSession> for LibretroMenu {
         status.slot.preview = Preview::Unavailable;
         status.indicator = if paused {
             Some("Paused")
-        } else if self.fast.is_some_and(|r| r.notification) {
+        } else if self.show_fast_forward() {
             Some("Fast forward")
         } else if self.muted {
             Some("Muted")
@@ -112,6 +114,10 @@ impl Menu<LibretroSession> for LibretroMenu {
 }
 
 impl LibretroMenu {
+    fn show_fast_forward(&self) -> bool {
+        self.fast.is_some_and(|r| r.notification)
+    }
+
     fn notice(&mut self, action: Action, paused: bool) -> Status {
         let message = match action {
             Action::Quit => unreachable!("quit is queued as stop"),

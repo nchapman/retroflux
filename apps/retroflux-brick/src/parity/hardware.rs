@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use glow::HasContext;
-use retroflux_frontend::{Backend, Event};
+use retroflux_frontend::{Backend, Control, Event};
 use retroflux_input::{Button, Pad};
 
 use crate::core::Core;
@@ -113,6 +113,7 @@ fn exercise() {
         app.game().unwrap().pad(Pad::default()); // Release the launch button.
         app.game().unwrap().set_active(true);
         let mut acknowledged = 0;
+        let mut checked_indicator = false;
         loop {
             assert!(
                 Instant::now() < end,
@@ -130,6 +131,21 @@ fn exercise() {
             }
             if let Some(event) = pump.wait_event_timeout(50) {
                 wakes.received(&event);
+            }
+            if !checked_indicator {
+                // The second repeat guarantees the first completed. Read both
+                // status updates before draw drains them, without another action.
+                let log = std::fs::read_to_string(&trace).unwrap();
+                let session = log.rsplit("context_reset").next().unwrap();
+                if session.matches("repeat GLES").count() < 2 {
+                    continue;
+                }
+                let control = &mut app.game().unwrap().screen().unwrap().control;
+                let indicators: Vec<_> = std::iter::from_fn(|| control.status())
+                    .map(|status| status.indicator)
+                    .collect();
+                assert_eq!(indicators, [Some("Fast forward"), None]);
+                checked_indicator = true;
             }
             let mut colors = None;
             let draw = app

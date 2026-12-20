@@ -5,6 +5,7 @@ use std::mem::transmute;
 use super::{Core, INPUT, POLL, VIDEO, trace};
 
 const SET_HW_RENDER: u32 = 14;
+const SET_FASTFORWARDING_OVERRIDE: u32 = 64;
 const GLES2: u32 = 2;
 const OPENGL_CORE: u32 = 3;
 const D3D11: u32 = 7;
@@ -36,10 +37,28 @@ extern "C" fn destroy() {
 }
 
 impl Core {
+    fn fast_forward(&self, notification: bool) {
+        #[repr(C)]
+        struct Override {
+            ratio: f32,
+            fast_forward: bool,
+            notification: bool,
+            inhibit_toggle: bool,
+        }
+        let mut request = Override {
+            ratio: 2.0,
+            fast_forward: true,
+            notification,
+            inhibit_toggle: false,
+        };
+        assert!(self.request(SET_FASTFORWARDING_OVERRIDE, &mut request));
+    }
+
     pub fn request_render(&mut self) -> bool {
         let gl = matches!(self.scenario.as_str(), "gl-core" | "off-thread-load");
         let es = self.scenario == "gles2";
         if es {
+            self.fast_forward(true);
             let mut preferred = 0u32;
             let alternatives = self.request(56, &mut preferred);
             trace(&format!(
@@ -73,6 +92,10 @@ impl Core {
     }
 
     pub fn hardware_frame(&mut self) {
+        if self.scenario == "gles2" && self.frame == 0 {
+            // Hide the indicator without changing speed before repeating the first image.
+            self.fast_forward(false);
+        }
         if self.scenario == "gles2" && matches!(self.frame, 1 | 2) {
             // Hold each image until Brick acknowledges it with A down, then up.
             POLL.get().unwrap()();

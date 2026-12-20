@@ -333,7 +333,10 @@ trait Menu<S: Session> {
     fn pause(&mut self, _session: &mut S, _host: &mut Host<'_>) -> Result<(), String> {
         Ok(())
     }
-    fn refresh_speed(&mut self, _session: &mut S) {}
+    /// Refresh the core override and report any change to the fast-forward indicator.
+    fn refresh_speed(&mut self, _session: &mut S) -> bool {
+        false
+    }
 }
 
 struct Worker<'a> {
@@ -359,7 +362,7 @@ where
     let mut started = None;
     while player.state() != State::Finished {
         let speed = menu.speed();
-        menu.refresh_speed(session);
+        announce |= menu.refresh_speed(session);
         if speed != menu.speed() {
             if let Some(active) = &mut sound {
                 active.pause();
