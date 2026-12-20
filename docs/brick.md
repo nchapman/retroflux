@@ -64,6 +64,21 @@ buffer swap, not the panel's scanout time. Compare adjacent milestones to
 isolate loading, audio open, frame production and rendering. Audio also opens
 on resume. Capture stderr in RAM on the handheld to avoid timing SD writes.
 
+### Isolate audio startup
+
+`mise run brick:audio` uses the [cross-build prerequisites](#build-the-aarch64-pak)
+to build only the [silent comparison](../crates/retroflux-audio/examples/brick-audio.rs).
+Copy `target/brick/brick-audio` to a temporary directory on the Brick and run
+`./brick-audio` over SSH. It uses the default audio output without starting the
+frontend, touching game data or changing the mixer. No button presses required.
+
+The test opens 48 kHz stereo float streams directly and via CPAL's default
+configuration lookup, checking that the two configurations match. Each run
+waits for a silent callback. Compare **select** and **total** (through play)
+with the separate Retroflux open and capability enumeration timings. Run it
+under the same launcher conditions when comparing results: a menu holding
+the audio device open can affect timings.
+
 ## Trusted Libretro core
 
 The packaged launcher **doesn't load external cores by default**. To opt in,

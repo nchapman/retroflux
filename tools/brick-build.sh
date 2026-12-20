@@ -5,8 +5,8 @@
 set -eu
 
 case ${1:-} in
-    build|check|smoke|package) mode=$1 ;;
-    *) echo 'Usage: sh tools/brick-build.sh build|check|smoke|package' >&2; exit 2 ;;
+    build|check|smoke|package|audio) mode=$1 ;;
+    *) echo 'Usage: sh tools/brick-build.sh build|check|smoke|package|audio' >&2; exit 2 ;;
 esac
 
 out=target/brick
@@ -38,17 +38,26 @@ export PKG_CONFIG_SYSROOT_DIR_aarch64_unknown_linux_gnu="$sysroot"
 export PKG_CONFIG_LIBDIR_aarch64_unknown_linux_gnu="$sysroot/usr/lib/pkgconfig"
 export PKG_CONFIG_PATH_aarch64_unknown_linux_gnu=''
 
-set -- --locked --release --target "$target" --target-dir "$out/cargo" -p "$app" --features handheld
-if [ "$mode" = check ]; then
-    exec cargo clippy "$@" --all-targets -- -D warnings
+set -- --locked --release --target "$target" --target-dir "$out/cargo"
+if [ "$mode" = audio ]; then
+    app=brick-audio
+    set -- "$@" -p retroflux-audio --example "$app"
+    binary=examples/$app
+else
+    set -- "$@" -p "$app" --features handheld
+    if [ "$mode" = check ]; then
+        exec cargo clippy "$@" --all-targets -- -D warnings
+    fi
+    set -- "$@" --bin "$app"
+    binary=$app
 fi
 
 # The SDK's old GNU ld doesn't understand Rust's AArch64 GNU property notes.
 # Keep GCC's sysroot and startup files, but have it invoke Rust's bundled LLD.
 mkdir -p "$out/linker"
 ln -sf "$(rustc --print target-libdir)/../bin/rust-lld" "$out/linker/ld"
-cargo rustc "$@" --bin "$app" -- -C "link-arg=-B$PWD/$out/linker" -C strip=symbols
-cp "$out/cargo/$target/release/$app" "$out/$app"
+cargo rustc "$@" -- -C "link-arg=-B$PWD/$out/linker" -C strip=symbols
+cp "$out/cargo/$target/release/$binary" "$out/$app"
 echo "$out/$app"
 
 if [ "$mode" = package ]; then
