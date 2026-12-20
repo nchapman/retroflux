@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize, de};
 use serde_json::Value;
 
+mod insights;
+mod opportunities;
 mod stats;
 #[cfg(test)]
 mod tests;
@@ -79,6 +81,7 @@ struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     base: Option<String>,
     cases: Vec<CaseReport>,
+    opportunities: Value,
     project: String,
     revision: String,
     schema: &'static str,
@@ -93,6 +96,7 @@ struct CaseReport {
     counters: Counters,
     digest: String,
     first: u64,
+    insights: Value,
     name: String,
     ns: Value,
     recording_checksum: String,
@@ -113,19 +117,62 @@ struct CaseReport {
 /// the exact 95% sign-test interval entirely beyond ±2%. Below six pairs,
 /// bounds show the observed range only and the verdict is inconclusive.
 pub fn analyze(input: &[u8], base: Option<&[u8]>) -> Result<Value, String> {
-    serde_json::to_value(build(input, base)?).map_err(|err| err.to_string())
+    serde_json::to_value(build(parse(input)?, base)?).map_err(|err| err.to_string())
 }
 
 /// Produce both Lab artifacts without expanding each counter into a JSON
 /// value or serializing the same report twice.
 pub fn render(input: &[u8], base: Option<&[u8]>) -> Result<(String, String), String> {
-    let json = serde_json::to_string(&build(input, base)?).map_err(|err| err.to_string())?;
+    render_inputs(&[input], base)
+}
+
+/// Combine independently sampled cases for one offline investigation.
+/// Paired comparisons must still use exactly one capture per side.
+pub fn render_inputs(inputs: &[&[u8]], base: Option<&[u8]>) -> Result<(String, String), String> {
+    if base.is_some() && inputs.len() != 1 {
+        return Err("comparison needs one capture per side".into());
+    }
+    let json =
+        serde_json::to_string(&build(parse_set(inputs)?, base)?).map_err(|err| err.to_string())?;
     let page = embed(&json);
     Ok((json, page))
 }
 
-fn build(input: &[u8], base: Option<&[u8]>) -> Result<Report, String> {
-    let profile = parse(input)?;
+fn parse_set(inputs: &[&[u8]]) -> Result<Profile, String> {
+    let (first, rest) = inputs.split_first().ok_or("missing profile")?;
+    let mut combined = parse(first)?;
+    let mut size = first.len();
+    let mut names: BTreeSet<_> = combined.cases.iter().map(|c| c.name.clone()).collect();
+    for bytes in rest {
+        if bytes.len() > MAX_BYTES - size {
+            return Err("combined captures exceed 32 MiB".into());
+        }
+        size += bytes.len();
+        let part = parse(bytes)?;
+        if combined.project != part.project
+            || combined.revision != part.revision
+            || combined.toolchain != part.toolchain
+            || combined.pairing.is_some()
+            || part.pairing.is_some()
+            || combined.pair_id.is_some()
+            || part.pair_id.is_some()
+        {
+            return Err(
+                "combine only unpaired captures with matching project, revision and toolchain"
+                    .into(),
+            );
+        }
+        if combined.cases.len() + part.cases.len() > 256
+            || part.cases.iter().any(|c| !names.insert(c.name.clone()))
+        {
+            return Err("expected at most 256 distinct case names across captures".into());
+        }
+        combined.cases.extend(part.cases);
+    }
+    Ok(combined)
+}
+
+fn build(profile: Profile, base: Option<&[u8]>) -> Result<Report, String> {
     let base = base.map(parse).transpose()?;
 
     if let Some(base) = &base {
@@ -145,9 +192,12 @@ fn build(input: &[u8], base: Option<&[u8]>) -> Result<Report, String> {
             return Err("project, toolchain and case list must match".into());
         }
     }
+    let mut suite = opportunities::Suite::default();
     let mut cases = Vec::with_capacity(profile.cases.len());
     for (i, case) in profile.cases.into_iter().enumerate() {
-        let (ns, stats) = stats::timeline(&case)?;
+        let times = stats::medians(&case);
+        let insights = insights::inspect(&case, &times, &mut suite, None);
+        let (ns, stats) = stats::timeline(case.first, times)?;
         let comparison = if let Some(base) = &base {
             let other = &base.cases[i];
             if case.name != other.name
@@ -168,12 +218,14 @@ fn build(input: &[u8], base: Option<&[u8]>) -> Result<Report, String> {
                 ));
             }
             let mut comparison = stats::compare(&case, other)?;
-            (comparison["base_ns"], comparison["base_stats"]) = stats::timeline(other)?;
+            (comparison["base_ns"], comparison["base_stats"]) =
+                stats::timeline(other.first, stats::medians(other))?;
             Some(comparison)
         } else {
             None
         };
         cases.push(CaseReport {
+            insights,
             comparison,
             content_id: case.content_id,
             counters: case.counters,
@@ -188,6 +240,7 @@ fn build(input: &[u8], base: Option<&[u8]>) -> Result<Report, String> {
         });
     }
     Ok(Report {
+        opportunities: suite.summary(),
         base: base.map(|b| b.revision),
         cases,
         project: profile.project,
@@ -195,6 +248,72 @@ fn build(input: &[u8], base: Option<&[u8]>) -> Result<Report, String> {
         schema: "retroflux.profile-report.v1",
         toolchain: profile.toolchain,
     })
+}
+
+/// Summarize shared patterns in a validated capture without emitting the
+/// per-frame matrices or requiring an HTML viewer.
+pub fn opportunities(inputs: &[&[u8]]) -> Result<Value, String> {
+    let profile = parse_set(inputs)?;
+    let mut suite = opportunities::Suite::default();
+    for case in &profile.cases {
+        insights::inspect(case, &stats::medians(case), &mut suite, None);
+    }
+    Ok(serde_json::json!({
+        "schema":"retroflux.profile-opportunities.v1", "project":profile.project,
+        "revision":profile.revision, "opportunities":suite.summary()
+    }))
+}
+
+/// Inspect one route or a subinterval. Frame numbers are absolute and
+/// one-based. Aggregate stacks have no frame labels, so never attribute
+/// them to a smaller interval.
+pub fn explain(
+    input: &[u8],
+    name: Option<&str>,
+    first: Option<u64>,
+    frames: Option<u64>,
+    counter: Option<&str>,
+) -> Result<Value, String> {
+    let profile = parse(input)?;
+    if name.is_none() && profile.cases.len() != 1 {
+        return Err("choose --case with the exact capture name for a multi-case profile".into());
+    }
+    let mut case = profile
+        .cases
+        .into_iter()
+        .find(|c| name.is_none_or(|n| c.name == n))
+        .ok_or("unknown profile case")?;
+    if counter.is_some_and(|key| !case.counters.contains_key(key)) {
+        return Err("counter not recorded in this case".into());
+    }
+    let len = case.trials[0].len() as u64;
+    let first = first.unwrap_or(case.first);
+    let start = first
+        .checked_sub(case.first)
+        .filter(|&i| i < len)
+        .ok_or("first frame outside capture")?;
+    let count = frames.unwrap_or(len - start);
+    if count == 0 || count > len - start {
+        return Err("requested interval outside capture".into());
+    }
+    let omitted = count != len && !case.stacks.is_empty();
+    if count != len {
+        case.first = first;
+        case.stacks.clear();
+        for series in case.trials.iter_mut().chain(case.counters.values_mut()) {
+            *series = series[start as usize..(start + count) as usize].to_vec();
+        }
+    }
+    let mut suite = opportunities::Suite::default();
+    let times = stats::medians(&case);
+    let insights = insights::inspect(&case, &times, &mut suite, counter);
+    let (_, stats) = stats::timeline(first, times)?;
+    Ok(serde_json::json!({
+        "schema":"retroflux.profile-explanation.v1", "project":profile.project, "revision":profile.revision,
+        "name":case.name, "first":first, "frames":count, "trial_count":case.trials.len(),
+        "stats":stats, "insights":insights, "window_excludes_stacks":omitted,
+        "hotspots":suite.summary()["hotspots"]
+    }))
 }
 
 /// Render a report returned by [`analyze`] for offline inspection.

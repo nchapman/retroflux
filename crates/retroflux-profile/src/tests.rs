@@ -1,3 +1,5 @@
+mod investigation;
+
 use super::*;
 use serde_json::json;
 

@@ -50,6 +50,65 @@ fn report_is_self_contained_and_never_overwrites() {
 }
 
 #[test]
+fn offline_queries_accept_captures_and_write_only_json_to_stdout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut other = capture();
+    for k in ["pairing", "pair_id"] {
+        other.as_object_mut().unwrap().remove(k);
+    }
+    fs::write(root.join("first.json"), other.to_string()).unwrap();
+    other["cases"][0]["name"] = json!("demo/second");
+    fs::write(root.join("second.json"), other.to_string()).unwrap();
+    let query = |mode, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_retroflux-lab"))
+            .current_dir(root)
+            .args(["profile", mode, "--input", "first.json"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let data = query(
+        "explain",
+        &[
+            "--case",
+            "demo/test",
+            "--first",
+            "11",
+            "--frames",
+            "1",
+            "--counter",
+            "ppu.lines",
+        ],
+    );
+    assert!(data.status.success(), "{data:?}");
+    let result: Value = serde_json::from_slice(&data.stdout).unwrap();
+    assert_eq!(result["insights"]["focus"]["peak"], 8);
+    let data = query("opportunities", &["--input", "second.json"]);
+    assert!(data.status.success(), "{data:?}");
+    let result: Value = serde_json::from_slice(&data.stdout).unwrap();
+    assert_eq!(result["opportunities"]["games"], 2);
+    let bad = query("explain", &["--first", "9"]);
+    assert!(!bad.status.success() && bad.stdout.is_empty());
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+    assert!(
+        query(
+            "report",
+            &[
+                "--input",
+                "second.json",
+                "--output",
+                "combined.json",
+                "--html",
+                "combined.html"
+            ]
+        )
+        .status
+        .success()
+    );
+}
+
+#[test]
 fn compare_blocks_digest_drift_before_publishing() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

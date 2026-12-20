@@ -70,6 +70,23 @@ canvas { width:100%; display:block }
 #range label { color:var(--muted); font-size:12px }
 #selection { margin-top:22px }
 .split { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px }
+#shared .split { grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)) }
+.leads { margin-top:10px; max-height:196px; overflow:auto }
+.lead { display:block; width:100%; text-align:left; background:none; border:0; border-top:1px solid var(--line); border-radius:0; padding:7px 4px; overflow-wrap:anywhere }
+.lead:hover { background:var(--raised) }
+.lead:focus-visible { outline-offset:-2px }
+.lead strong,#buckets .link { color:var(--mint); font:12px/1.6 var(--mono) }
+.lead small { display:block }
+#warnings { margin:8px 0 0; padding-left:18px; overflow-wrap:anywhere }
+#contrasts { margin-top:10px }
+#contrasts .empty { white-space:normal; padding:10px }
+#contrasts .link { white-space:normal; overflow-wrap:anywhere; text-align:left; min-width:12ch }
+#buckets { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:18px; margin-top:12px }
+#buckets section { min-width:0 }
+#buckets .link { text-align:left; overflow-wrap:anywhere }
+.bucket { margin-top:8px; gap:2px 8px }
+.track { height:5px; margin-top:3px; border-radius:3px; overflow:hidden; background:var(--line) }
+.track div { height:100%; background:var(--blue) }
 #hist { height:108px; margin-top:10px }
 #times { margin-top:10px }
 #times th,#times td { padding:6px 9px }
@@ -107,9 +124,30 @@ canvas { width:100%; display:block }
   </div>
   <div class="scroll"><table id="games" aria-label="Full interval timings by game"></table></div>
 </section>
+<section class="panel pad" id="shared" hidden>
+  <div class="row"><h3>Shared leads</h3><small id="coverage"></small></div>
+  <p class="hint">Current build · All games, regardless of filters. Select an example to inspect it. These patterns are descriptive, not evidence of cause.</p>
+  <div class="split">
+    <div class="leads">
+      <h3>Repeated counter associations</h3>
+      <p class="hint">Games with Pearson r ≥ +0.50 or ≤ −0.50 and a matching slow vs typical difference. Example: strongest qualifying |r|.</p>
+      <div id="signals"></div>
+    </div>
+    <div class="leads">
+      <h3>Common work</h3>
+      <p class="hint">Even constant work may be costly. Mean bucket share across games with a recorded bucket and nonempty group, not a time share.</p>
+      <div id="commonBuckets"></div>
+    </div>
+    <div class="leads">
+      <h3>Sampled functions</h3>
+      <p class="hint">Mean self share across all sampled games, including zeros. Example: highest self share.</p>
+      <div id="sharedHotspots"></div>
+    </div>
+  </div>
+</section>
 <section id="detail" hidden>
   <div class="row">
-    <div><div class="eyebrow">Frame inspector</div><h2 id="name"></h2></div>
+    <div><div class="eyebrow">Frame inspector</div><h2 id="name" tabindex="-1"></h2></div>
     <div id="result"></div>
   </div>
   <p class="hint" id="method" hidden>Change is the median of paired trial-total changes, not the difference of frame means. Bounds show the 95% confidence interval (observed range below six pairs). A verdict requires at least six pairs and bounds entirely beyond ±2%.</p>
@@ -129,6 +167,13 @@ canvas { width:100%; display:block }
       <div class="group"><small id="cursor"></small><button id="slowest" type="button"></button></div>
     </form>
   </div>
+  <section class="panel pad" id="evidence" hidden>
+    <div class="row"><h3>Slow vs typical frames</h3><small>Current build · Full interval · Unchanged by zoom</small></div>
+    <ul class="hint" id="warnings"></ul>
+    <p id="cohorts" class="meta"></p>
+    <p class="hint" id="cohortMethod">Highest and middle 10% of median frame times, with ties resolved by frame order. Pearson r measures association, not cause. Compare r for adjacent frame changes (r of changes): a weaker association can indicate a shared trend rather than local changes. A dash means no variation. Select a counter to overlay it in the current view.</p>
+    <div class="scroll"><table id="contrasts" aria-label="Full interval counter associations"></table></div>
+  </section>
   <div class="row" id="selection"><h3>Selection</h3><small id="scope" aria-live="polite"></small></div>
   <div class="split">
     <section class="panel pad">
@@ -141,7 +186,12 @@ canvas { width:100%; display:block }
       <div class="scroll"><table id="counters" aria-label="Counter changes across selection"></table></div>
     </section>
   </div>
-  <section id="samples">
+  <section id="context" class="panel pad" hidden>
+    <div class="row"><h3>Counter distributions</h3><small id="bucketScope"></small></div>
+    <p class="hint">Bars show each bucket’s share of the group total in the selection. Active frames have nonzero counts. Select a bucket to plot it.</p>
+    <div id="buckets" class="scroll"></div>
+  </section>
+  <section id="samples" tabindex="-1">
     <div class="row">
       <div><h2>Stack samples</h2><p class="hint" id="sampleScope"></p></div>
       <div class="group" id="stackControls"><input id="search" type="search" placeholder="Find a function…" aria-label="Search flame graph and hotspots"><button id="up">Up one level</button><button id="root">Show all</button></div>
@@ -268,6 +318,72 @@ function filter() {
   games(visible);
 }
 $('filter').oninput = $('verdict').onchange = filter;
+const correlation = r => (r > 0 ? '+' : '') + r.toFixed(2);
+function jump(id) {
+  $(id).focus({preventScroll:true});
+  $(id).scrollIntoView({block:'start'});
+}
+function overlay(name) {
+  $('counter').value = name;
+  drawTimeline();
+  jump('name');
+}
+function sharedLeads(data) {
+  if (!data || data.games < 2) return;
+  $('shared').hidden = false;
+  $('coverage').textContent = `${integer(data.games)} games · ${integer(data.instrumented_games)} with counters · ${integer(data.sampled_games)} with samples`;
+  function lead(id, item, summary, example) {
+    const c = report.cases.find(c => c.name === item.example);
+    const button = element('button', '', 'lead');
+    button.append(element('strong', item.counter ?? item.symbol), element('small', summary), `↳ ${item.example} · ${example}`);
+    button.disabled = !c;
+    button.onclick = () => {
+      $('filter').value = $('verdict').value = '';
+      choose(c);
+      filter();
+      if (item.counter !== undefined) overlay(item.counter);
+      else {
+        $('search').value = item.symbol;
+        search();
+        jump('samples');
+      }
+    };
+    $(id).append(button);
+  }
+  for (const s of data.signals) {
+    lead('signals', s, `${integer(s.positive_games)} positive · ${integer(s.negative_games)} negative · ${integer(s.active_games)} active / ${integer(s.observed_games)} observed games`, `r ${correlation(s.r)} · Plot counter`);
+  }
+  for (const b of data.common_buckets ?? []) {
+    lead('commonBuckets', b, `${b.mean_share_pct.toFixed(1)}% mean share · ${integer(b.active_games)} active / ${integer(b.measured_games)} measured games`, `${b.peak_share_pct.toFixed(1)}% · Plot bucket`);
+  }
+  if (!data.common_buckets?.length) $('commonBuckets').append(element('small','No nonempty distributions recorded.'));
+  for (const h of data.hotspots) {
+    lead('sharedHotspots', h, `${h.mean_self_pct.toFixed(2)}% mean self · ${integer(h.games)} / ${integer(data.sampled_games)} sampled games`, 'Find function');
+  }
+  if (!data.signals.length) $('signals').append(element('small', data.instrumented_games ? 'No repeated associations reported.' : 'No games with counters.'));
+  if (!data.hotspots.length) $('sharedHotspots').append(element('small', data.sampled_games ? 'No shared hotspots reported.' : 'No games with stack samples.'));
+}
+function evidence(insights) {
+  $('evidence').hidden = !insights;
+  if (!insights) return;
+  $('warnings').replaceChildren(...insights.warnings.map(text => element('li',text)));
+  $('warnings').hidden = !insights.warnings.length;
+  const {cohort_frames,slow_mean_ns,typical_mean_ns,associations} = insights;
+  $('cohorts').textContent = slow_mean_ns == null || typical_mean_ns == null ? 'Cohort means unavailable.' :
+    `Slow mean ${time(slow_mean_ns)} · Typical mean ${time(typical_mean_ns)} · ${integer(cohort_frames)} frames each`;
+  $('cohortMethod').hidden = !cohort_frames && !associations.length;
+  const table = $('contrasts');
+  table.replaceChildren();
+  if (!associations.length) {
+    empty(table,1,'No counter associations reported.');
+    return;
+  }
+  row(table,['Counter','Pearson r','r of changes','Slow mean','Typical mean','Active frames'],'th');
+  for (const a of associations) {
+    row(table,[link(a.counter, () => overlay(a.counter)),element('span',correlation(a.r),'count'),
+      a.delta_r == null ? '—' : correlation(a.delta_r),integer(a.slow_mean),integer(a.typical_mean),`${integer(a.active_frames)} / ${integer(game.ns.length)}`]);
+  }
+}
 function choose(c, selectedRow) {
   if (selectedRow) {
     for (const tr of selectedRow.parentNode.rows) {
@@ -295,6 +411,7 @@ function choose(c, selectedRow) {
     input.min = c.first;
     input.max = c.first + (c.ns.length - 1);
   }
+  evidence(c.insights);
   select(0,c.ns.length - 1);
   samples(c.stacks);
 }
@@ -307,17 +424,54 @@ function select(a,b) {
   $('last').setCustomValidity('');
   $('reset').disabled = !a && b === game.ns.length - 1;
   $('scope').textContent = `Frames ${integer(game.first+a)} – ${integer(game.first+b)} · ${integer(b-a+1)} selected`;
+  const groups = new Map();
   const counters = $('counters');
   counters.replaceChildren();
   row(counters,['Counter','First','Last','Change','Min','Max'],'th');
   for (const [name, series] of Object.entries(game.counters)) {
-    const button = link(name, () => { $('counter').value = name; drawTimeline(); });
+    const button = link(name, () => overlay(name));
+    const dot = name.lastIndexOf('.');
+    if (name.startsWith('dist.') && dot > 5 && dot < name.length-1) {
+      const group = name.slice(5,dot);
+      if (!groups.has(group)) groups.set(group,[]);
+      let total = 0n, active = 0;
+      for (let i=a; i<=b; i++) {
+        total += BigInt(series[i]);
+        if (series[i] !== 0) active++;
+      }
+      groups.get(group).push({name,bucket:name.slice(dot+1),total,active});
+    }
     const [low,high] = extent(series);
     row(counters,[button,integer(series[a]),integer(series[b]),signed(series[b]-series[a]),integer(low),integer(high)]);
   }
   if (counters.rows.length === 1) empty(counters,6,'No frame counters recorded.');
+  buckets(groups);
   distribution();
   drawTimeline();
+}
+function buckets(groups) {
+  $('context').hidden = !groups.size;
+  $('bucketScope').textContent = `Current build · ${integer(end-start+1)} selected frames`;
+  const container = $('buckets');
+  container.replaceChildren();
+  for (const [name,items] of groups) {
+    const sum = items.reduce((n,item) => n+item.total,0n);
+    const section = element('section','');
+    section.append(element('h3',name),element('small',`${integer(sum)} total`));
+    for (const item of items) {
+      const pct = sum ? 100*Number(item.total)/Number(sum) : 0;
+      const label = element('div','','row bucket');
+      const button = link(item.bucket, () => overlay(item.name));
+      button.title = item.name;
+      label.append(button,element('small',`${integer(item.total)} (${sum ? pct.toFixed(1)+'%' : '—'}) · ${integer(item.active)} / ${integer(end-start+1)} active`));
+      const track = element('div','','track');
+      const bar = element('div','');
+      bar.style.width = pct+'%';
+      track.append(bar);
+      section.append(label,track);
+    }
+    container.append(section);
+  }
 }
 $('last').oninput = $('first').oninput = () => $('last').setCustomValidity('');
 $('range').onsubmit = event => {
@@ -588,6 +742,7 @@ function search() {
 $('search').oninput = search;
 $('root').onclick = () => { focusNode = root; flame(); };
 $('up').onclick = () => { focusNode = focusNode.parent; flame(); };
+sharedLeads(report.opportunities);
 if (report.cases.length) choose(report.cases[0]);
 filter();
 new ResizeObserver(() => {

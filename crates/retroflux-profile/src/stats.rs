@@ -11,10 +11,8 @@ fn ns(twice: u64) -> Value {
     }
 }
 
-/// Nearest-rank percentiles on the per-frame medians. Like the native SDK
-/// benchmark, take the earliest maximum over every overlapping 60-frame
-/// window (the entire selection if shorter), reporting the sum, not the mean.
-pub(super) fn timeline(case: &Case) -> Result<(Value, Value), String> {
+/// Twice the median time at each frame, in capture order.
+pub(super) fn medians(case: &Case) -> Vec<u64> {
     let n = case.trials.len();
     let mut column = Vec::with_capacity(n);
     let mut times = Vec::with_capacity(case.trials[0].len());
@@ -24,14 +22,21 @@ pub(super) fn timeline(case: &Case) -> Result<(Value, Value), String> {
         column.sort_unstable();
         times.push(column[(n - 1) / 2] + column[n / 2]);
     }
+    times
+}
+
+/// Nearest-rank percentiles on the per-frame medians. Like the native SDK
+/// benchmark, take the earliest maximum over every overlapping 60-frame
+/// window (the entire selection if shorter), reporting the sum, not the mean.
+pub(super) fn timeline(first: u64, mut times: Vec<u64>) -> Result<(Value, Value), String> {
     let frames = times.len();
     let width = frames.min(60);
     let mut window: u64 = times[..width].iter().sum();
-    let (mut start, mut slowest) = (case.first, window);
+    let (mut start, mut slowest) = (first, window);
     for i in width..frames {
         window = window - times[i - width] + times[i];
         if window > slowest {
-            start = case.first + (i + 1 - width) as u64;
+            start = first + (i + 1 - width) as u64;
             slowest = window;
         }
     }

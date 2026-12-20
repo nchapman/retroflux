@@ -1,0 +1,165 @@
+use super::*;
+
+fn capture(name: &str) -> Value {
+    let mut p = profile();
+    let case = &mut p["cases"][0];
+    case["name"] = json!(name);
+    let up: Vec<_> = (1..=20).collect();
+    let down: Vec<_> = (1..=20).rev().collect();
+    case["trials"] = json!([up, up]);
+    case["counters"] = json!({
+        "dist.tile.height.one":up, "dist.tile.height.many":down,
+        "dist.unused.zero":vec![0;20], "fixed":vec![MAX_SAFE;20]
+    });
+    p
+}
+
+#[test]
+fn contrasts_use_equal_cohorts_and_distinguish_shared_trends_from_changes() {
+    let input = capture("first").to_string();
+    let output = explain(input.as_bytes(), None, None, None, Some("fixed")).unwrap();
+    let i = &output["insights"];
+    assert_eq!(i["cohort_frames"], 2);
+    assert_eq!(i["slow_mean_ns"], 19.5);
+    assert_eq!(i["typical_mean_ns"], 10.5);
+    assert_eq!(i["tested_counters"], 2);
+    let inverse = &i["associations"][0];
+    assert_eq!(inverse["r"], -1.);
+    assert_eq!(inverse["slow_mean"], 1.5);
+    assert_eq!(inverse["typical_mean"], 10.5);
+    assert_eq!(inverse["delta_r"], Value::Null); // Constant increments.
+    assert_eq!(i["associations"][1]["r"], 1.);
+    assert_eq!(i["focus"]["first_peak_frame"], 12);
+    assert_eq!(i["focus"]["association"], Value::Null);
+    assert_eq!(i["distributions"]["tile.height"]["total"], "420");
+    assert_eq!(
+        i["distributions"]["tile.height"]["buckets"]["one"]["pct"],
+        50.
+    );
+    assert_eq!(
+        i["distributions"]["unused"]["buckets"]["zero"]["pct"],
+        Value::Null
+    );
+    assert_eq!(i["samples"], 5);
+}
+
+#[test]
+fn window_is_absolute_recomputed_and_never_inherits_full_interval_samples() {
+    let p = capture("first").to_string();
+    let run = |first, frames| {
+        explain(
+            p.as_bytes(),
+            Some("first"),
+            first,
+            frames,
+            Some("dist.tile.height.one"),
+        )
+    };
+    let out = run(Some(30), None).unwrap();
+    assert_eq!(out["frames"], 2);
+    assert_eq!(out["stats"]["slowest_start"], 30);
+    assert_eq!(out["stats"]["mean_ns"], 19.5);
+    assert_eq!(out["window_excludes_stacks"], true);
+    assert_eq!(out["hotspots"], json!([]));
+    assert_eq!(out["insights"]["focus"]["first_peak_frame"], 31);
+    assert_eq!(
+        out["insights"]["distributions"]["tile.height"]["buckets"]["one"]["count"],
+        "39"
+    );
+    assert!(out["insights"]["warnings"].as_array().unwrap().len() >= 2);
+    assert_eq!(
+        run(Some(12), Some(20)).unwrap()["window_excludes_stacks"],
+        false
+    );
+    for (start, count) in [(11, 2), (32, 1), (12, 0), (31, u64::MAX)] {
+        assert!(run(Some(start), Some(count)).is_err());
+    }
+    assert!(explain(p.as_bytes(), Some("absent"), None, None, None).is_err());
+    assert!(explain(p.as_bytes(), None, None, None, Some("missing")).is_err());
+}
+
+#[test]
+fn no_variation_or_missing_instrumentation_is_not_negative_evidence() {
+    let mut p = capture("first");
+    p["cases"][0]["trials"] = json!([vec![7; 20]]);
+    p["cases"][0]["stacks"] = json!([]);
+    p["cases"][0]["counters"] = json!({});
+    let report = single(&p).unwrap();
+    let i = &report["cases"][0]["insights"];
+    assert_eq!(i["associations"], json!([]));
+    assert_eq!(i["cohort_frames"], 0);
+    assert_eq!(i["warnings"].as_array().unwrap().len(), 4);
+    assert_eq!(report["opportunities"]["instrumented_games"], 0);
+    assert_eq!(report["opportunities"]["sampled_games"], 0);
+    let mut p = capture("second");
+    p["cases"][0]["counters"] = json!({"calls":vec![3;20]});
+    let report = single(&p).unwrap();
+    assert!(
+        report["cases"][0]["insights"]["warnings"]
+            .to_string()
+            .contains("constant")
+    );
+}
+
+#[test]
+fn repeated_patterns_use_games_not_frame_or_sample_volume() {
+    let a = capture("a").to_string();
+    let mut b = capture("b");
+    b["cases"][0]["stacks"] = json!([{"frames":["render"],"count":1000}]);
+    let b = b.to_string();
+    let mut c = capture("c");
+    c["cases"][0]["counters"] = json!({});
+    c["cases"][0]["stacks"] = json!([]);
+    let c = c.to_string();
+    let inputs = [a.as_bytes(), b.as_bytes(), c.as_bytes()];
+    let result = opportunities(&inputs).unwrap();
+    let suite = &result["opportunities"];
+    assert_eq!(suite["games"], 3);
+    assert_eq!(suite["sampled_games"], 2);
+    assert_eq!(suite["signals"][0]["observed_games"], 2);
+    assert_eq!(suite["signals"][0]["negative_games"], 2);
+    assert_eq!(suite["signals"][1]["positive_games"], 2);
+    assert_eq!(suite["common_buckets"][0]["measured_games"], 2);
+    assert_eq!(suite["hotspots"][0]["mean_self_pct"], 50.);
+    assert_eq!(suite["hotspots"][1]["mean_self_pct"], 50.);
+    let (report, _) = render_inputs(&inputs, None).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&report).unwrap()["opportunities"],
+        *suite
+    );
+    assert!(render_inputs(&inputs, Some(&[])).is_err());
+}
+
+#[test]
+fn combined_capture_rejects_duplicate_or_unrelated_measurements() {
+    let a = capture("first").to_string();
+    assert!(opportunities(&[]).is_err());
+    assert!(opportunities(&[a.as_bytes(), a.as_bytes()]).is_err());
+    for (field, value) in [
+        ("project", "other"),
+        ("toolchain", "different"),
+        ("revision", "later"),
+        ("pairing", "ab-ba"),
+    ] {
+        let mut p = capture("second");
+        p[field] = json!(value);
+        assert!(opportunities(&[a.as_bytes(), p.to_string().as_bytes()]).is_err());
+    }
+}
+
+#[test]
+fn large_counts_keep_small_changes_and_exact_distribution_totals() {
+    let mut p = capture("first");
+    let ticks: Vec<u64> = (0..2100).map(|i| 1 + i % 5).collect();
+    let counts: Vec<_> = ticks.iter().map(|t| MAX_SAFE - t).collect();
+    p["cases"][0]["trials"] = json!([ticks]);
+    p["cases"][0]["counters"] = json!({"dist.group.hot":counts});
+    let report = single(&p).unwrap();
+    let i = &report["cases"][0]["insights"];
+    assert_eq!(i["associations"][0]["delta_r"], -1.);
+    assert_eq!(i["associations"][0]["r"], -1.);
+    assert_eq!(
+        i["distributions"]["group"]["total"],
+        (u128::from(MAX_SAFE - 3) * 2100).to_string()
+    );
+}

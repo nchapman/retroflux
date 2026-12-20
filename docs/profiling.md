@@ -57,6 +57,57 @@ without content paths they identify routes and can include symbols. Do not
 publish raw samples or commit capture files. The report embeds its own data,
 CSS and scripts. As with other active documents, open only trusted HTML.
 
+## Challenge a lead before changing code
+
+Use **capture.json**, not the derived report. These queries print JSON to
+stdout and never run the guest. Use the exact case name from the capture.
+
+```sh
+retroflux-lab profile opportunities --input map/capture.json
+retroflux-lab profile explain --input map/capture.json --case ntsc/sparkster --first 1500 --frames 240
+retroflux-lab profile explain --input window/capture.json --counter dist.ppu.tile_height.1
+retroflux-lab profile opportunities --input window/capture.json --input contrast/capture.json
+```
+
+1. **What is common, even when time is flat?** Start with work distributions,
+   not just sample rank. Check event totals as well as percentages. A high
+   share of short tile runs suggests investigating setup per run, not that
+   setup consumes that fraction of CPU time. Look for what breaks up batches
+   (flush size and trigger). Separate histograms are not a joint distribution:
+   they cannot tell you which write caused a particular short run.
+2. **What changes on slow frames?** For at least 20 frames, compare the slowest
+   tenth with an equally sized middle group by median step time (round down,
+   ties ordered by frame; skip overlapping timing ranges). Inspect the top 12
+   absolute Pearson correlations over the interval and the correlation between
+   adjacent changes. A strong trend that disappears on differencing can just
+   mark a scene transition. A negative association may reflect displaced work.
+   Hundreds of counters, autocorrelation, common inputs and host noise can all
+   produce convincing coincidences. These are not significance tests. Zoom
+   or use `explain` with absolute one-based frames to check another scene.
+   A partial CLI interval drops whole-window samples; the HTML keeps sample
+   and association scope labelled separately. Use `--counter` to investigate
+   a constant or unranked series.
+3. **What contradicts it?** Look at another route with similar work but a
+   different time profile. Shared leads show both directions when at least
+   two cases agree (|r| ≥ 0.5 and corresponding slow/typical mean difference).
+   Check coverage: missing counters aren't zeros. Common buckets average per-case
+   shares over nonempty groups reporting that bucket. Sampled self shares average
+   over sampled cases only, including zero observations of a function. Each
+   case gets one vote; neither long routes nor many repeats get extra weight.
+   Inlining, symbol names and sampling cadence can hide or redistribute cost.
+   A hot leaf may be doing necessary work too often because of its callers.
+4. **What would disprove the optimization?** State a prediction for both routes.
+   Separate folded guest iterations from actual interpreter dispatch. Measure a
+   reversible general change with paired release trials, then verify parity and
+   check the suite for regressions. If the counters cannot distinguish the
+   hypotheses, add a bounded probe rather than trusting the ranking.
+
+`report` and `opportunities` accept repeated `--input` for distinct case names
+from unpaired captures with matching project, revision and toolchain (256 cases,
+32 MiB combined). Verify the actual build and counter semantics yourself:
+identical dirty revision labels don't guarantee identical code. Don't mix a
+suite map with overlapping single-case captures.
+
 ## Measuring tool overhead
 
 Measure the wall time of the command, not the frame times it reports. For
@@ -101,6 +152,12 @@ starting at the one-based `first` frame. Each optional counter has one
 nonnegative integer per frame. Omit unknown counters. Supply up to 768
 counter series. Optional stacks are root-first paths with positive integer
 weights. Use safe integers, not absolute timestamps, paths or raw traces.
+
+To report a distribution, use `dist.<group>.<bucket>` (split at the last
+period). Record exactly one bucket per event in a group, including zero series
+for unused buckets. Define the event and exclusions in the port. Group totals
+and bucket counts are decimal strings to preserve large sums; a zero total has
+no percentage. The analyzer cannot verify that buckets partition the work.
 
 The analysis emits `retroflux.profile-report.v1` with per-frame medians,
 nearest-rank p50/p95/p99 over those medians, and the earliest maximum sum of
