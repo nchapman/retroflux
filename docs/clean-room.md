@@ -1,5 +1,9 @@
 # Frontend compatibility research and provenance
 
+**Frontend only. Emulator ports are not clean-room projects.** For emulator
+cores, read the pinned upstream source and follow the
+[emulator port policy](port-verification.md#recommended-path).
+
 Use the [public libretro documentation](https://docs.libretro.com/development/cores/developing-cores/)
 and the standalone public `include/libretro.h` from
 [libretro-common](https://github.com/libretro/libretro-common) as the API contract.
