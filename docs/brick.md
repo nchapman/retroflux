@@ -157,6 +157,11 @@ These are private builds. The binary links the pinned
 and embeds [Inter Tight](../crates/retroflux-ui/fonts/OFL.txt). Review licensing,
 notices and corresponding source obligations before distribution.
 
+If the staging pak contains extra files (including a locally added core),
+`brick:package` refuses to update it. Move the existing pak aside and rerun
+`brick:package` to create a clean copy. Keep customized launchers outside the
+staging directory; packaging replaces `launch.sh` and `retroflux-brick`.
+
 ## First hardware check
 
 1. Back up the SD card. Copy **only** `target/brick/Tools/tg5040/Retroflux.pak`

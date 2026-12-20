@@ -61,13 +61,7 @@ cp "$out/cargo/$target/release/$binary" "$out/$app"
 echo "$out/$app"
 
 if [ "$mode" = package ]; then
-    # Only stage a shell entry point and the stripped binary. Never package
-    # the simulated card, game data, SDK libraries or machine-specific paths.
-    pak=Tools/tg5040/Retroflux.pak
-    mkdir -p "$out/$pak"
-    install -m 755 apps/retroflux-brick/launch.sh "$out/$pak/launch.sh"
-    install -m 755 "$out/$app" "$out/$pak/$app"
-    echo "$out/$pak"
+    exec sh tools/brick-package.sh "$out"
 fi
 
 if [ "$mode" = smoke ]; then
