@@ -64,6 +64,7 @@ stdout and never run the guest. Use the exact case name from the capture.
 
 ```sh
 retroflux-lab profile opportunities --input map/capture.json
+retroflux-lab profile breakdown --input map/capture.json --counter dist.ppu.indexed_rows.covered
 retroflux-lab profile explain --input map/capture.json --case ntsc/sparkster --first 1500 --frames 240
 retroflux-lab profile explain --input window/capture.json --counter dist.ppu.tile_height.1
 retroflux-lab profile opportunities --input window/capture.json --input contrast/capture.json
@@ -102,7 +103,16 @@ retroflux-lab profile opportunities --input window/capture.json --input contrast
    check the suite for regressions. If the counters cannot distinguish the
    hypotheses, add a bounded probe rather than trusting the ranking.
 
-`report` and `opportunities` accept repeated `--input` for distinct case names
+Use **Work by game** in a multi-case report or `profile breakdown` to compare
+one counter across full intervals, even when it isn't a top association. Sort by
+events per frame before interpreting a large percentage. Check active frames
+and first peak to distinguish a burst from a steady load. Select a game to
+plot that counter. Missing cases are listed separately in JSON; reported zeros
+stay in the table. Group percentages use the recorded event total, not an
+average of frame percentages. They are undefined for standalone counters and
+empty groups. A bucket-set warning means denominators may differ across games.
+
+`report`, `breakdown` and `opportunities` accept repeated `--input` for distinct case names
 from unpaired captures with matching project, revision and toolchain (256 cases,
 32 MiB combined). Verify the actual build and counter semantics yourself:
 identical dirty revision labels don't guarantee identical code. Don't mix a
@@ -152,6 +162,15 @@ starting at the one-based `first` frame. Each optional counter has one
 nonnegative integer per frame. Omit unknown counters. Supply up to 768
 counter series. Optional stacks are root-first paths with positive integer
 weights. Use safe integers, not absolute timestamps, paths or raw traces.
+
+For large suites, `retroflux.profile.v2` uses the same fields but also accepts
+counter series encoded as `{"runs":[length,value,length,value,...]}`. For
+example `{"runs":[3,0,2,17]}` expands to `[0,0,0,17,17]`. Mix encodings per
+counter. Lengths must be positive, counts obey the same safe integer rules and
+runs must cover exactly the measured frames. Trials always remain dense.
+Both versions enforce 32 MiB of input and at most 16,777,216 expanded counter
+values per side, including combined inputs. Lab validates before expanding;
+reports still contain ordinary arrays. Older Lab builds need a v1 capture.
 
 To report a distribution, use `dist.<group>.<bucket>` (split at the last
 period). Record exactly one bucket per event in a group, including zero series

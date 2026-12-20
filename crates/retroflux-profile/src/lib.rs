@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize, de};
 use serde_json::Value;
 
+mod breakdown;
+pub use breakdown::breakdown;
 mod insights;
 mod opportunities;
 mod stats;
@@ -17,54 +19,98 @@ pub const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Profile {
+struct Profile<C = Case> {
     schema: String,
     project: String,
     revision: String,
     toolchain: String,
     pairing: Option<String>,
     pair_id: Option<String>,
-    cases: Vec<Case>,
+    cases: Vec<C>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Case {
+struct Case<C = Counters> {
     name: String,
     content_id: String,
     recording_checksum: String,
     digest: String,
     first: u64,
     trials: Vec<Vec<u64>>,
-    #[serde(default, deserialize_with = "counters")]
-    counters: Counters,
+    #[serde(default)]
+    counters: C,
     #[serde(default)]
     stacks: Vec<Stack>,
 }
 
 type Counters = BTreeMap<String, Vec<u64>>;
 
-// The default map deserializer silently keeps the last occurrence of a key.
-fn counters<'de, D: de::Deserializer<'de>>(input: D) -> Result<Counters, D::Error> {
-    struct Unique;
-    impl<'de> de::Visitor<'de> for Unique {
-        type Value = Counters;
+type EncodedProfile = Profile<Case<EncodedCounters>>;
 
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a map of distinct counters")
-        }
+#[derive(Default)]
+struct EncodedCounters(BTreeMap<String, Counter>);
 
-        fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Counters, A::Error> {
-            let mut series = Counters::new();
-            while let Some((key, values)) = map.next_entry()? {
-                if series.len() == 768 || series.insert(key, values).is_some() {
-                    return Err(de::Error::custom("expected at most 768 distinct counters"));
-                }
+enum Counter {
+    Dense(Vec<u64>),
+    Runs(Vec<u64>),
+}
+
+// Dispatch directly so large dense arrays never need an intermediate JSON tree.
+impl<'de> Deserialize<'de> for Counter {
+    fn deserialize<D: de::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct Series;
+        impl<'de> de::Visitor<'de> for Series {
+            type Value = Counter;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a counter array or runs object")
             }
-            Ok(series)
+
+            fn visit_seq<A: de::SeqAccess<'de>>(self, seq: A) -> Result<Counter, A::Error> {
+                Vec::deserialize(de::value::SeqAccessDeserializer::new(seq)).map(Counter::Dense)
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<Counter, A::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Runs {
+                    runs: Vec<u64>,
+                }
+                let object = Runs::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(Counter::Runs(object.runs))
+            }
         }
+        input.deserialize_any(Series)
     }
-    input.deserialize_map(Unique)
+}
+
+// The default map deserializer silently keeps the last occurrence of a key.
+impl<'de> Deserialize<'de> for EncodedCounters {
+    fn deserialize<D: de::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct Unique;
+        impl<'de> de::Visitor<'de> for Unique {
+            type Value = EncodedCounters;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map of distinct counters")
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<EncodedCounters, A::Error> {
+                let mut series = BTreeMap::new();
+                while let Some((key, values)) = map.next_entry()? {
+                    if series.len() == 768 || series.insert(key, values).is_some() {
+                        return Err(de::Error::custom("expected at most 768 distinct counters"));
+                    }
+                }
+                Ok(EncodedCounters(series))
+            }
+        }
+        input.deserialize_map(Unique)
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -140,7 +186,8 @@ pub fn render_inputs(inputs: &[&[u8]], base: Option<&[u8]>) -> Result<(String, S
 
 fn parse_set(inputs: &[&[u8]]) -> Result<Profile, String> {
     let (first, rest) = inputs.split_first().ok_or("missing profile")?;
-    let mut combined = parse(first)?;
+    let mut remaining = MAX_BYTES / 2;
+    let mut combined = decode(first, &mut remaining)?;
     let mut size = first.len();
     let mut names: BTreeSet<_> = combined.cases.iter().map(|c| c.name.clone()).collect();
     for bytes in rest {
@@ -148,7 +195,7 @@ fn parse_set(inputs: &[&[u8]]) -> Result<Profile, String> {
             return Err("combined captures exceed 32 MiB".into());
         }
         size += bytes.len();
-        let part = parse(bytes)?;
+        let part = decode(bytes, &mut remaining)?;
         if combined.project != part.project
             || combined.revision != part.revision
             || combined.toolchain != part.toolchain
@@ -169,7 +216,16 @@ fn parse_set(inputs: &[&[u8]]) -> Result<Profile, String> {
         }
         combined.cases.extend(part.cases);
     }
-    Ok(combined)
+    // No repeats are materialized until the entire side fits both budgets.
+    Ok(Profile {
+        schema: combined.schema,
+        project: combined.project,
+        revision: combined.revision,
+        toolchain: combined.toolchain,
+        pairing: combined.pairing,
+        pair_id: combined.pair_id,
+        cases: combined.cases.into_iter().map(Case::expand).collect(),
+    })
 }
 
 fn build(profile: Profile, base: Option<&[u8]>) -> Result<Report, String> {
@@ -366,19 +422,25 @@ fn identifier(value: &str) -> bool {
 }
 
 fn parse(bytes: &[u8]) -> Result<Profile, String> {
+    parse_set(&[bytes])
+}
+
+fn decode(bytes: &[u8], remaining: &mut usize) -> Result<EncodedProfile, String> {
     if bytes.len() > MAX_BYTES {
         return Err("profile exceeds 32 MiB".into());
     }
     // Do not echo untrusted strings (including unknown keys) into diagnostics.
-    let profile: Profile = serde_json::from_slice(bytes).map_err(|e| {
+    let profile: EncodedProfile = serde_json::from_slice(bytes).map_err(|e| {
         format!(
             "invalid profile at line {}, column {}",
             e.line(),
             e.column()
         )
     })?;
-    if profile.schema != "retroflux.profile.v1"
-        || !identifier(&profile.project)
+    if !matches!(
+        profile.schema.as_str(),
+        "retroflux.profile.v1" | "retroflux.profile.v2"
+    ) || !identifier(&profile.project)
         || !identifier(&profile.revision)
         || !label(&profile.toolchain)
     {
@@ -397,14 +459,57 @@ fn parse(bytes: &[u8]) -> Result<Profile, String> {
         if !names.insert(&case.name) {
             return Err("duplicate case name".into());
         }
-        case.validate()
+        case.validate(profile.schema == "retroflux.profile.v2", remaining)
             .map_err(|e| format!("case {}: {e}", i + 1))?;
     }
     Ok(profile)
 }
 
-impl Case {
-    fn validate(&self) -> Result<(), &'static str> {
+fn valid_runs(runs: &[u64], mut remaining: u64) -> bool {
+    let (pairs, tail) = runs.as_chunks::<2>();
+    for &[len, count] in pairs {
+        if len == 0 || len > remaining || count > MAX_SAFE {
+            return false;
+        }
+        remaining -= len;
+    }
+    tail.is_empty() && remaining == 0
+}
+
+impl Case<EncodedCounters> {
+    fn expand(self) -> Case {
+        let frames = self.trials[0].len();
+        let counters = self
+            .counters
+            .0
+            .into_iter()
+            .map(|(key, series)| {
+                let counts = match series {
+                    Counter::Dense(counts) => counts,
+                    Counter::Runs(runs) => {
+                        let mut counts = Vec::with_capacity(frames);
+                        for &[len, count] in runs.as_chunks::<2>().0 {
+                            counts.extend(std::iter::repeat_n(count, len as usize));
+                        }
+                        counts
+                    }
+                };
+                (key, counts)
+            })
+            .collect();
+        Case {
+            counters,
+            name: self.name,
+            content_id: self.content_id,
+            recording_checksum: self.recording_checksum,
+            digest: self.digest,
+            first: self.first,
+            trials: self.trials,
+            stacks: self.stacks,
+        }
+    }
+
+    fn validate(&self, allow_runs: bool, cells: &mut usize) -> Result<(), &'static str> {
         if self.name.len() > 256
             || !self.name.split('/').all(identifier)
             || !hash(&self.content_id)
@@ -428,10 +533,19 @@ impl Case {
                 return Err("expected equal-length trials with positive JS-safe nanoseconds");
             }
         }
-        if self.counters.iter().any(|(key, series)| {
-            !identifier(key) || series.len() != frames || series.iter().any(|&n| n > MAX_SAFE)
-        }) {
-            return Err("invalid counter name, length or count");
+        for (key, series) in &self.counters.0 {
+            let valid = match series {
+                Counter::Dense(counts) => {
+                    counts.len() == frames && counts.iter().all(|&n| n <= MAX_SAFE)
+                }
+                Counter::Runs(runs) => allow_runs && valid_runs(runs, frames as u64),
+            };
+            if !identifier(key) || !valid {
+                return Err("invalid counter name, length or count");
+            }
+            *cells = cells
+                .checked_sub(frames)
+                .ok_or("too many expanded counter cells")?;
         }
         let mut remaining = MAX_SAFE;
         if self.stacks.len() > 100_000 {

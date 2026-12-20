@@ -39,6 +39,10 @@ pub fn command() -> Command {
         .subcommand(Command::new("opportunities")
             .about("Print shared work patterns, coverage and sampled hotspots as JSON")
             .arg(captures()))
+        .subcommand(Command::new("breakdown")
+            .about("Rank routes by events per frame and show bucket shares, peaks and missing coverage")
+            .arg(captures())
+            .arg(Arg::new("counter").long("counter").required(true).help("Exact counter name")))
         .subcommand(Command::new("explain")
             .about("Contrast slow and typical frames with contextual work and sampling evidence as JSON")
             .arg(file("input").help("Capture JSON (not report JSON)"))
@@ -93,7 +97,7 @@ pub fn run(args: &ArgMatches) -> AppResult<()> {
         inputs.push(input);
     }
     let captures: Vec<_> = inputs.iter().map(Vec::as_slice).collect();
-    if matches!(mode, "explain" | "opportunities") {
+    if matches!(mode, "explain" | "opportunities" | "breakdown") {
         let result = if mode == "explain" {
             retroflux_profile::explain(
                 captures[0],
@@ -102,6 +106,8 @@ pub fn run(args: &ArgMatches) -> AppResult<()> {
                 args.get_one::<u64>("frames").copied(),
                 args.get_one::<String>("counter").map(String::as_str),
             )?
+        } else if mode == "breakdown" {
+            retroflux_profile::breakdown(&captures, args.get_one::<String>("counter").unwrap())?
         } else {
             retroflux_profile::opportunities(&captures)?
         };

@@ -88,6 +88,19 @@ fn offline_queries_accept_captures_and_write_only_json_to_stdout() {
     assert!(data.status.success(), "{data:?}");
     let result: Value = serde_json::from_slice(&data.stdout).unwrap();
     assert_eq!(result["opportunities"]["games"], 2);
+    let data = query(
+        "breakdown",
+        &["--input", "second.json", "--counter", "ppu.lines"],
+    );
+    assert!(data.status.success(), "{data:?}");
+    let result: Value = serde_json::from_slice(&data.stdout).unwrap();
+    assert_eq!(result["cases"].as_array().unwrap().len(), 2);
+    assert_eq!(result["cases"][0]["group_total"], Value::Null);
+    assert!(
+        !query("breakdown", &["--counter", "absent"])
+            .status
+            .success()
+    );
     let bad = query("explain", &["--first", "9"]);
     assert!(!bad.status.success() && bad.stdout.is_empty());
     assert_eq!(fs::read_dir(root).unwrap().count(), 2);

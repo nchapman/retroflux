@@ -15,6 +15,49 @@ fn capture(name: &str) -> Value {
 }
 
 #[test]
+fn breakdown_distinguishes_volume_share_missing_and_zero() {
+    let mut inputs = Vec::new();
+    for (name, n, one, many) in [
+        ("high-share", 8, 1, 0),
+        ("high-volume", 2, 3, 27),
+        ("idle", 3, 0, 0),
+        ("missing", 5, 0, 5),
+    ] {
+        let mut item = capture(name);
+        item["cases"][0]["trials"] = json!([vec![7; n]]);
+        item["cases"][0]["counters"] = json!({"dist.tile.height.many":vec![many;n]});
+        if name != "missing" {
+            item["cases"][0]["counters"]["dist.tile.height.one"] = json!(vec![one; n]);
+        }
+        inputs.push(item);
+    }
+    let run = |inputs: &[Value]| {
+        let bytes: Vec<_> = inputs
+            .iter()
+            .map(|p| serde_json::to_vec(p).unwrap())
+            .collect();
+        breakdown(
+            &bytes.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+            "dist.tile.height.one",
+        )
+        .unwrap()
+    };
+    let out = run(&inputs);
+    assert_eq!(out["missing"], json!(["missing"]));
+    assert_eq!(out["different_bucket_sets"], false);
+    let rows = &out["cases"];
+    assert_eq!(rows[0]["name"], "high-volume");
+    assert_eq!(rows[0]["share_pct"], 10.);
+    assert_eq!(rows[0]["total"], "6");
+    assert_eq!(rows[0]["first_peak_frame"], 12);
+    assert_eq!(rows[1]["share_pct"], 100.);
+    assert_eq!(rows[2]["active_frames"], 0);
+    assert_eq!(rows[2]["share_pct"], Value::Null);
+    inputs[0]["cases"][0]["counters"]["dist.tile.height.extra"] = json!(vec![0; 8]);
+    assert_eq!(run(&inputs)["different_bucket_sets"], true);
+}
+
+#[test]
 fn contrasts_use_equal_cohorts_and_distinguish_shared_trends_from_changes() {
     let input = capture("first").to_string();
     let output = explain(input.as_bytes(), None, None, None, Some("fixed")).unwrap();

@@ -74,7 +74,7 @@ impl Cohorts {
 
 // Distribution groups are a naming convention on v1 counter series. A
 // missing series is never added to a denominator as an observed zero.
-fn bucket(key: &str) -> Option<(&str, &str)> {
+pub(super) fn bucket(key: &str) -> Option<(&str, &str)> {
     let (group, name) = key.strip_prefix("dist.")?.rsplit_once('.')?;
     (!group.is_empty() && !name.is_empty()).then_some((group, name))
 }

@@ -145,6 +145,15 @@ canvas { width:100%; display:block }
     </div>
   </div>
 </section>
+<section class="panel pad" id="volume" hidden>
+  <div class="row">
+    <h3>Work by game</h3>
+    <select id="volumeKey" aria-label="Compare counter across games"></select>
+  </div>
+  <p class="hint">All games · Current build, full intervals. Compare events per frame with share of the recorded group. Neither measures time. Select a game to plot the counter.</p>
+  <p id="volumeCoverage" class="meta" aria-live="polite"></p>
+  <div class="scroll"><table id="volumes" aria-label="Counter volume by game"></table></div>
+</section>
 <section id="detail" hidden>
   <div class="row">
     <div><div class="eyebrow">Frame inspector</div><h2 id="name" tabindex="-1"></h2></div>
@@ -328,6 +337,54 @@ function overlay(name) {
   drawTimeline();
   jump('name');
 }
+function volumePicker() {
+  if (report.cases.length < 2) return;
+  const keys = new Set();
+  for (const c of report.cases) for (const key of Object.keys(c.counters)) keys.add(key);
+  if (!keys.size) return;
+  $('volume').hidden = false;
+  const picker = $('volumeKey');
+  for (const key of [...keys].sort()) picker.add(new Option(key,key));
+  picker.value = report.opportunities?.common_buckets?.[0]?.counter ?? picker.value;
+  const table = sortable('volumes', [
+    ['Game',v=>v.c.name], ['Per frame',v=>v.rate], ['Group %',v=>v.pct ?? -1],
+    ['Active frames',v=>v.active], ['Peak',v=>v.peak], ['First peak frame',v=>v.first]
+  ], 1, (body,v) => {
+    row(body,[link(v.c.name, () => {
+      $('filter').value = $('verdict').value = '';
+      choose(v.c);
+      filter();
+      overlay(picker.value);
+    }),v.rate.toLocaleString('en-US',{maximumFractionDigits:3}),v.pct == null ? '—' : v.pct.toFixed(2)+'%',
+      integer(v.active)+' / '+integer(v.c.ns.length),integer(v.peak),integer(v.first)]);
+  }, 'No recorded games.');
+  function update() {
+    const key = picker.value, dot = key.lastIndexOf('.');
+    const group = key.startsWith('dist.') && dot > 5 && dot < key.length - 1 ? key.slice(5,dot) : null;
+    const rows = [], sets = new Set();
+    for (const c of report.cases) {
+      if (!Object.hasOwn(c.counters,key)) continue;
+      const series = c.counters[key];
+      let total = 0n, active = 0, peak = -1, first;
+      for (let i = 0; i < series.length; i++) {
+        const value = series[i];
+        total += BigInt(value);
+        if (value) active++;
+        if (value > peak) { peak = value; first = c.first + i; }
+      }
+      const dist = group && c.insights?.distributions?.[group];
+      if (dist) sets.add(JSON.stringify(Object.keys(dist.buckets).sort()));
+      const pct = dist?.buckets?.[key.slice(dot+1)]?.pct;
+      rows.push({c, rate:Number(total)/series.length, pct, active, peak, first});
+    }
+    $('volumeCoverage').textContent = rows.length + ' recorded · ' + (report.cases.length-rows.length) + ' missing' +
+      (sets.size > 1 ? ' · Different bucket sets: shares may not be comparable.' : '');
+    table(rows);
+  }
+  picker.onchange = update;
+  update();
+}
+volumePicker();
 function sharedLeads(data) {
   if (!data || data.games < 2) return;
   $('shared').hidden = false;
