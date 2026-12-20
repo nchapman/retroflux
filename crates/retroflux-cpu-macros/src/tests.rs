@@ -11,6 +11,17 @@ fn rejection(arms: Tokens) -> String {
 }
 
 #[test]
+fn plan_options_reject_typos_and_duplicates() {
+    for options in [
+        quote!(32, plans = Plan),
+        quote!(32, plan = A, plan = B),
+        quote!(8, identify = a, identify = b),
+    ] {
+        assert!(syn::parse2::<Options>(options).is_err());
+    }
+}
+
+#[test]
 fn overlap_reports_both_names_and_a_witness_word() {
     let message = rejection(quote! {
         First("11......") => (),

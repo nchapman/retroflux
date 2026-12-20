@@ -53,6 +53,27 @@
 //! `identify = name` emits a function of the same visibility taking just the
 //! word and returning `Option<&'static str>` without executing guest code.
 //!
+//! For an optional split between classification and execution, use `plan`
+//! on a **free function** and match a plan instead of a raw word. The macro
+//! generates the named type with the function's visibility. `decode` only
+//! selects a row (including fallback); the handler still extracts fields
+//! and reads live state each time. Plans are local to this build, not a
+//! serialized format. Only construct them with `decode`. On reuse, compare
+//! the entire timed fetch with `word()` **before** changing machine state.
+//!
+//! ```
+//! #[retroflux_cpu::decoder(8, plan = Plan)]
+//! fn execute(plan: Plan, reg: u8) -> u8 {
+//!     match plan {
+//!         Add("0000 n:u4") => reg.wrapping_add(n as u8),
+//!         _ => reg,
+//!     }
+//! }
+//! let plan = Plan::decode(3);
+//! assert_eq!(execute(plan, 7), 10);
+//! assert_eq!(execute(plan, 255), 2);
+//! ```
+//!
 //! ```compile_fail
 //! #[retroflux_cpu::decoder(8)]
 //! fn ambiguous(word: u8) {

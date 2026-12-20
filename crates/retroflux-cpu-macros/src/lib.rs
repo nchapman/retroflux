@@ -16,6 +16,7 @@ struct Options {
     width: u32,
     ty: Ident,
     identify: Option<Ident>,
+    plan: Option<Ident>,
 }
 
 impl Parse for Options {
@@ -26,21 +27,31 @@ impl Parse for Options {
             return Err(Error::new(size.span(), "expected word width 8, 16 or 32"));
         }
         let ty = Ident::new(&format!("u{width}"), size.span());
-        let identify = if input.is_empty() {
-            None
-        } else {
+        let mut identify = None;
+        let mut plan = None;
+        while !input.is_empty() {
             input.parse::<Token![,]>()?;
             let key: Ident = input.parse()?;
-            if key != "identify" {
-                return Err(Error::new(key.span(), "expected identify = function_name"));
-            }
+            let slot = match key.to_string().as_str() {
+                "identify" => &mut identify,
+                "plan" => &mut plan,
+                _ => {
+                    return Err(Error::new(
+                        key.span(),
+                        "expected identify = function_name or plan = TypeName",
+                    ));
+                }
+            };
             input.parse::<Token![=]>()?;
-            Some(input.parse()?)
-        };
+            if slot.replace(input.parse()?).is_some() {
+                return Err(Error::new(key.span(), "duplicate decoder option"));
+            }
+        }
         Ok(Self {
             width,
             ty,
             identify,
+            plan,
         })
     }
 }
@@ -79,10 +90,48 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
     let word = Ident::new("__retroflux_word", Span::mixed_site());
     let ty = options.ty;
     let (rows, fallback) = rows(&decoder.arms, options.width, opcode, &word)?;
-    let execute = rows.iter().map(|row| {
+    let (plan, setup, selector) = if let Some(name) = &options.plan {
+        let vis = &function.vis;
+        let tags = rows.iter().zip(1u32..).map(|(row, tag)| {
+            let pattern = row.pattern(&word, options.width);
+            quote!(#pattern => #tag,)
+        });
+        let definition = quote! {
+            #[doc = "A decoded word and its row, without any live operand values."]
+            #[derive(Clone, Copy)]
+            #vis struct #name { word: #ty, tag: u32 }
+            impl #name {
+                #[doc = "Classify a word without executing it, including fallback."]
+                #[inline(always)]
+                #vis const fn decode(input: #ty) -> Self {
+                    let #word = input as u32;
+                    let tag = match #word { #(#tags)* _ => 0 };
+                    Self { word: input, tag }
+                }
+                #[doc = "Compare with the actual fetched word before reusing this plan."]
+                #vis const fn word(self) -> #ty { self.word }
+            }
+        };
+        (
+            definition,
+            quote!(let #word = #name::word(#opcode) as u32;),
+            quote!(#opcode.tag),
+        )
+    } else {
+        (
+            quote!(),
+            quote!(let #word: #ty = #opcode; let #word = #word as u32;),
+            quote!(#word),
+        )
+    };
+    let execute = rows.iter().zip(1u32..).map(|(row, tag)| {
         let Row { encoding, body, .. } = row;
         let bindings = &encoding.bindings;
-        let pattern = row.pattern(&word, options.width);
+        let pattern = if options.plan.is_some() {
+            quote!(#tag)
+        } else {
+            row.pattern(&word, options.width)
+        };
         quote!(#pattern => { #bindings #body },)
     });
     let identify = options.identify.map(|name| {
@@ -102,13 +151,12 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
     });
     function.block.stmts.push(Stmt::Expr(
         Expr::Verbatim(quote!({
-            let #word: #ty = #opcode;
-            let #word = #word as u32;
-            match #word { #(#execute)* _ => #fallback }
+            #setup
+            match #selector { #(#execute)* _ => #fallback }
         })),
         semi,
     ));
-    Ok(quote!(#function #identify))
+    Ok(quote!(#plan #function #identify))
 }
 
 struct Row<'a> {

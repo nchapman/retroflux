@@ -5,7 +5,8 @@
 //! fresh, side-effect-free snapshot for each evaluation. Register dependencies
 //! and bus accesses belong to the guest, not to the order of tree traversal.
 //!
-//! Use one shallow tree per instruction (at most 32 nested operations). This
+//! Keep each instruction small (at most 32 operations per evaluated output,
+//! counting repeated uses of a subexpression: evaluation is not memoized). This
 //! is a caller-side limit, not a checked input format. Evaluation, cloning
 //! and destruction recurse; never build depth from untrusted guest input
 //! or chain trees across instructions.
@@ -22,6 +23,11 @@
 
 use crate::Word;
 use alloc::boxed::Box;
+#[cfg(not(target_has_atomic = "ptr"))]
+use alloc::rc::Rc as Shared;
+#[cfg(target_has_atomic = "ptr")]
+use alloc::sync::Arc as Shared;
+use core::ops::{BitAnd, BitOr, BitXor};
 
 /// Arithmetic on `T`-wide words with guest-chosen input identifiers `I`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,16 +40,66 @@ pub enum Expr<T, I> {
     Add(Box<Self>, Box<Self>),
     /// Modular difference.
     Sub(Box<Self>, Box<Self>),
+    /// Bitwise AND.
+    And(Box<Self>, Box<Self>),
+    /// Bitwise OR.
+    Or(Box<Self>, Box<Self>),
+    /// Bitwise XOR.
+    Xor(Box<Self>, Box<Self>),
+    /// Result of arithmetic with an incoming carry or borrow.
+    Chain(Shared<Chain<T, I>>),
     /// Left shift with wrapping count.
     Shl(Box<Self>, u32),
     /// Rotate left.
     RotateLeft(Box<Self>, u32),
 }
 
+/// One arithmetic operation with three outputs. The incoming bit can
+/// itself be a predicate on a live operand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Chain<T, I> {
+    /// Left operand, right operand, carry in, low-bit mask.
+    Add(Expr<T, I>, Expr<T, I>, Flag<T, I>, T),
+    /// Left operand, right operand, borrow in, low-bit mask.
+    Sub(Expr<T, I>, Expr<T, I>, Flag<T, I>, T),
+}
+
+impl<T: Word<Bits = T, Flag = bool> + Copy, I: Copy> Chain<T, I> {
+    fn outputs(self) -> (Expr<T, I>, Flag<T, I>, Flag<T, I>) {
+        // The result and both predicates refer to the same arithmetic;
+        // never copy the full operand trees as a carry chain grows.
+        let op = Shared::new(self);
+        (
+            Expr::Chain(op.clone()),
+            Flag::Low(op.clone()),
+            Flag::Full(op),
+        )
+    }
+
+    fn eval(&self, read: impl Fn(I) -> T + Copy) -> (T, bool, bool) {
+        match self {
+            Self::Add(a, b, c, mask) => {
+                a.eval(read)
+                    .add_with_carry(b.eval(read), c.eval(read), *mask)
+            }
+            Self::Sub(a, b, c, mask) => {
+                a.eval(read)
+                    .sub_with_borrow(b.eval(read), c.eval(read), *mask)
+            }
+        }
+    }
+}
+
 /// Predicates are separate from results: a backend can decline a trapping
 /// operation without mistaking it for the same wrapping computation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Flag<T, I> {
+    /// A fixed bit, e.g. no incoming carry.
+    Constant(bool),
+    /// Carry or borrow from the masked low bits.
+    Low(Shared<Chain<T, I>>),
+    /// Carry or borrow from the entire word.
+    Full(Shared<Chain<T, I>>),
     /// All bits clear.
     Zero(Expr<T, I>),
     /// Most significant bit set.
@@ -53,6 +109,26 @@ pub enum Flag<T, I> {
     /// Signed sum out of range.
     SignedOverflow(Expr<T, I>, Expr<T, I>),
 }
+
+impl<T, I> From<bool> for Flag<T, I> {
+    fn from(bit: bool) -> Self {
+        Self::Constant(bit)
+    }
+}
+
+macro_rules! binary {
+    ($trait:ident, $method:ident, $node:ident) => {
+        impl<T, I> $trait for Expr<T, I> {
+            type Output = Self;
+            fn $method(self, rhs: Self) -> Self {
+                Self::$node(Box::new(self), Box::new(rhs))
+            }
+        }
+    };
+}
+binary!(BitAnd, bitand, And);
+binary!(BitOr, bitor, Or);
+binary!(BitXor, bitxor, Xor);
 
 impl<T: Word<Bits = T, Flag = bool> + Copy, I: Copy> Word for Expr<T, I> {
     type Bits = T;
@@ -82,6 +158,22 @@ impl<T: Word<Bits = T, Flag = bool> + Copy, I: Copy> Word for Expr<T, I> {
     fn carry_out(&self, rhs: &Self, mask: T) -> Self::Flag {
         Flag::Carry(self.clone(), rhs.clone(), mask)
     }
+    fn add_with_carry(
+        self,
+        rhs: Self,
+        carry: Self::Flag,
+        mask: T,
+    ) -> (Self, Self::Flag, Self::Flag) {
+        Chain::Add(self, rhs, carry, mask).outputs()
+    }
+    fn sub_with_borrow(
+        self,
+        rhs: Self,
+        borrow: Self::Flag,
+        mask: T,
+    ) -> (Self, Self::Flag, Self::Flag) {
+        Chain::Sub(self, rhs, borrow, mask).outputs()
+    }
     fn overflowing_signed_add(self, rhs: Self) -> (Self, Self::Flag) {
         let overflow = Flag::SignedOverflow(self.clone(), rhs.clone());
         (self.wrapping_add(rhs), overflow)
@@ -96,6 +188,10 @@ impl<T: Word<Bits = T, Flag = bool> + Copy, I: Copy> Expr<T, I> {
             Self::Constant(n) => *n,
             Self::Add(a, b) => a.eval(read).wrapping_add(b.eval(read)),
             Self::Sub(a, b) => a.eval(read).wrapping_sub(b.eval(read)),
+            Self::And(a, b) => a.eval(read) & b.eval(read),
+            Self::Or(a, b) => a.eval(read) | b.eval(read),
+            Self::Xor(a, b) => a.eval(read) ^ b.eval(read),
+            Self::Chain(op) => op.eval(read).0,
             Self::Shl(x, n) => x.eval(read).wrapping_shl(*n),
             Self::RotateLeft(x, n) => x.eval(read).rotate_left(*n),
         }
@@ -106,6 +202,9 @@ impl<T: Word<Bits = T, Flag = bool> + Copy, I: Copy> Flag<T, I> {
     /// Evaluate against the same input snapshot as the corresponding value.
     pub fn eval(&self, read: impl Fn(I) -> T + Copy) -> bool {
         match self {
+            Self::Constant(bit) => *bit,
+            Self::Low(op) => op.eval(read).1,
+            Self::Full(op) => op.eval(read).2,
             Self::Zero(x) => x.eval(read).is_zero(),
             Self::HighBit(x) => x.eval(read).high_bit(),
             Self::Carry(a, b, mask) => a.eval(read).carry_out(&b.eval(read), *mask),

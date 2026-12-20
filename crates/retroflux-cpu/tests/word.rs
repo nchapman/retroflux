@@ -16,6 +16,35 @@ fn byte_sums_distinguish_carry_from_signed_overflow() {
     }
 }
 
+#[test]
+fn carry_and_borrow_include_the_input_even_at_both_boundaries() {
+    for a in 0..=u8::MAX {
+        for b in 0..=u8::MAX {
+            for c in [false, true] {
+                let expected = |sign: i32| {
+                    let wide = i32::from(a) + sign * (i32::from(b) + i32::from(c));
+                    let low = i32::from(a % 16) + sign * (i32::from(b % 16) + i32::from(c));
+                    (
+                        wide as u8,
+                        !(0..16).contains(&low),
+                        !(0..256).contains(&wide),
+                    )
+                };
+                assert_eq!(a.add_with_carry(b, c, 15), expected(1));
+                assert_eq!(a.sub_with_borrow(b, c, 15), expected(-1));
+            }
+        }
+    }
+    assert_eq!(
+        0u32.sub_with_borrow(u32::MAX, true, 0xffff),
+        (0, true, true)
+    );
+    assert_eq!(
+        u32::MAX.add_with_carry(u32::MAX, true, 0xffff),
+        (u32::MAX, true, true)
+    );
+}
+
 fn mix<W: Word>(a: W, b: W, amount: u32) -> W {
     a.wrapping_sub(b).rotate_left(amount).wrapping_shl(amount)
 }
@@ -32,6 +61,53 @@ fn shift_counts_wrap_at_the_operand_width() {
 mod recorded {
     use super::*;
     use retroflux_cpu::record::Expr;
+
+    #[test]
+    fn carry_chain_retains_one_operation_per_digit() {
+        use retroflux_cpu::record::Flag;
+        let mut carry = Flag::Constant(true);
+        for _ in 0..32 {
+            let (sum, low, full) = Expr::Input(()).add_with_carry(Expr::constant(0u8), carry, 15);
+            let (Expr::Chain(value), Flag::Low(masked), Flag::Full(all)) = (&sum, &low, &full)
+            else {
+                panic!("missing carry operation");
+            };
+            assert!(core::ptr::eq(&**value, &**masked));
+            assert!(core::ptr::eq(&**value, &**all));
+            carry = full;
+        }
+        let reads = core::cell::Cell::new(0);
+        assert!(carry.eval(|()| {
+            reads.set(reads.get() + 1);
+            255
+        }));
+        assert_eq!(reads.get(), 32);
+    }
+
+    #[test]
+    fn bitwise_and_chained_predicates_rebind_without_specializing_the_input() {
+        let (sum, half, carry) =
+            Expr::Input(0).add_with_carry(Expr::Input(1), Expr::Input(2).high_bit(), 0xffu16);
+        let (diff, low, borrow) = Expr::Input(1).sub_with_borrow(Expr::Input(0), carry, 0xff);
+        let masked = ((sum & Expr::constant(0xff)) ^ diff) | Expr::constant(1);
+        for (regs, expected) in [
+            ([0xffff, 0, 0x8000], (true, true, true, 1)),
+            ([0x00ff, 1, 0], (true, true, true, 0xff03)),
+            ([3, 8, 0], (false, false, false, 15)),
+        ] {
+            let read = |i: usize| regs[i];
+            assert_eq!(
+                (
+                    half.eval(read),
+                    low.eval(read),
+                    borrow.eval(read),
+                    masked.eval(read)
+                ),
+                expected
+            );
+        }
+        assert!(!retroflux_cpu::record::Flag::<u8, ()>::from(false).eval(|_| unreachable!()));
+    }
 
     #[test]
     fn composite_expression_rebinds_without_reordering_subtraction() {
