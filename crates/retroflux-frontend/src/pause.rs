@@ -3,16 +3,17 @@ mod pages;
 #[cfg(test)]
 mod tests;
 
+use crate::Presentation;
 use crate::preview::{Preview, SLOT_COUNT, Slot};
 use crate::settings::{DiscStatus, Edit, Field, Snapshot};
-use crate::ui::{self, Graphics, HINT_HEIGHT, INK, PAPER, hint, hint_group, menu_list};
+use crate::ui::{self, HINT_HEIGHT, INK, PAPER, hint, hint_group, menu_list};
 use crate::{AppResult, Command, Platform};
 use pages::{Page, Row, Target};
 use retroflux_ui::{
     Color, Element, Frame, ListState, Navigation, Press, Ui, Viewport, column, image, paragraph,
     row, spacer, text,
 };
-use retroflux_video::{FrameReceiver, Presenter};
+use retroflux_video::FrameReceiver;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +90,6 @@ pub struct Menu {
     frame: Option<Frame<Hit>>,
     pressed: Option<(Press<Hit>, f32)>,
     ui: Ui,
-    graphics: Graphics,
     panel: Panel,
     parents: Vec<Panel>,
     settings: Option<Arc<Snapshot>>,
@@ -158,7 +158,6 @@ impl Menu {
             frame: None,
             pressed: None,
             ui: ui::new(),
-            graphics: Graphics::default(),
             panel: Panel {
                 name: game_title.into(),
                 page: Page::Pause,
@@ -630,14 +629,13 @@ impl Menu {
     }
 
     pub fn reset_graphics(&mut self) {
-        self.graphics = Graphics::default();
         self.invalidate_frame();
     }
 
     /// Returns true when the host should request a redraw for a stale surface.
     pub fn draw(
         &mut self,
-        presenter: &mut Presenter,
+        presenter: &mut impl Presentation,
         size: (u32, u32),
         status: Option<&str>,
         frames: &mut FrameReceiver,
@@ -654,8 +652,7 @@ impl Menu {
         } else {
             None
         };
-        self.graphics.draw(
-            presenter,
+        presenter.draw_ui(
             size,
             &mut self.ui,
             self.frame.as_ref().unwrap(),

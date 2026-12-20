@@ -1,5 +1,6 @@
 //! Headless capture, software pixel conversion and GPU presentation.
 
+pub mod notification;
 #[cfg(feature = "gpu")]
 mod presenter;
 mod software;

@@ -2,8 +2,48 @@ use super::*;
 use crate::{Command, Library, Status, pad};
 use retroflux_video::frame_channel;
 
-// Only the playback boundary is replaced; use the actual browser, layout,
-// input routing, game screen and pause menu for both host configurations.
+// Exercise the actual browser, layout, input routing and pause menu with
+// no window, sound device or emulator worker.
+#[derive(Default)]
+struct Surface {
+    draws: usize,
+    cleared: bool,
+}
+
+impl Presentation for Surface {
+    fn clear_frame(&mut self) {
+        self.cleared = true;
+    }
+    fn set_scale(&mut self, _: retroflux_video::Scale) {}
+    fn set_scanlines(&mut self, _: bool) -> AppResult<()> {
+        Ok(())
+    }
+    fn set_notification(&mut self, _: Option<&str>) {}
+    fn draw_latest(
+        &mut self,
+        _: (u32, u32),
+        _: &mut retroflux_video::FrameReceiver,
+        _: impl FnOnce(),
+    ) -> AppResult<bool> {
+        panic!("no running frames expected")
+    }
+    fn draw_ui<M>(
+        &mut self,
+        _: (u32, u32),
+        _: &mut Ui,
+        _: &Frame<M>,
+        _: Option<(
+            &mut retroflux_video::SoftwareVideo,
+            retroflux_core::Geometry,
+        )>,
+        before_present: impl FnOnce(),
+    ) -> AppResult<bool> {
+        self.draws += 1;
+        before_present();
+        Ok(false)
+    }
+}
+
 #[derive(Default)]
 struct Recorder {
     paused: Vec<bool>,
@@ -36,8 +76,8 @@ impl Backend for GameScreen<Recorder> {
 }
 
 #[test]
-fn both_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
-    for platform in [Platform::Desktop, Platform::Android] {
+fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
+    for platform in [Platform::Desktop, Platform::Android, Platform::TrimuiBrick] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("Library");
         std::fs::create_dir(&root).unwrap();
@@ -54,13 +94,14 @@ fn both_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
             &["pulse"],
         );
         let mut app = Application::new(platform, menu);
-        app.size = (1280, 960);
+        let mut surface = Surface::default();
         let end = Instant::now() + Duration::from_secs(5);
         while app.menu.loading() {
             assert!(Instant::now() < end);
             app.update();
             std::thread::yield_now();
         }
+        app.draw(&mut surface, (1024, 768), || {}).unwrap();
         app.input(Event::Button(Button::Down, false));
         let launch = app.input(Event::Button(Button::X, false)).unwrap();
         assert_eq!(launch.platform, platform);
@@ -87,11 +128,14 @@ fn both_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
         app.input(pointer(false));
         app.reset_graphics();
         assert!(app.game().unwrap().menu_open());
+        app.draw(&mut surface, (1024, 768), || {}).unwrap();
+        assert_eq!(surface.draws, 2);
         app.input(Event::Back);
         let screen = app.game().unwrap();
         assert_eq!(screen.control.paused, [true, false]);
         assert!(screen.control.actions.is_empty());
-        app.finished(None);
+        app.finished(Some(&mut surface));
+        assert!(surface.cleared);
         assert!(!app.playing());
         let retry = app.input(Event::Button(Button::A, false)).unwrap();
         assert!(!retry.fresh);

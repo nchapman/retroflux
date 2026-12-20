@@ -1,0 +1,105 @@
+# Retroflux on TrimUI Brick
+
+This experimental [LessUI](https://github.com/LessUI-hq/LessUI) **Tool** runs
+[the same Rust application](architecture.md#graphical-application) as desktop
+and Android. It uses SDL2, a 1024×768 OpenGL ES 2 window, ALSA through CPAL,
+and the same compiled-in Pulse and Game Boy / Game Boy Color cores as
+[Android](android.md). It doesn't load executable code from the ROM library.
+**Local and QEMU tests do not establish compatibility with a physical Brick.**
+
+## Try the handheld build on Linux
+
+Install mise, Mesa, and the SDL2 and ALSA development packages. Use a graphical
+session with room for a 1024×768 window. On Debian or Ubuntu, the development
+packages are `libsdl2-dev`, `libasound2-dev` and `pkg-config`.
+
+```sh
+mise run brick:run
+mise run brick:test
+LIBGL_ALWAYS_SOFTWARE=1 mise run brick:test
+```
+
+`brick:run` uses the actual [SDL host](../apps/retroflux-brick/src/host.rs),
+not a desktop skin. It creates `target/brick/sd/Roms/Pulse.pulse` if absent.
+Add your own uncompressed `.gb` or `.gbc` files under that `Roms` directory.
+Use a **test copy**: the simulated card, saves and preferences are all under
+`target/` and can disappear during cleanup. No touch or mouse input is needed.
+
+| Action | Brick | Local keyboard |
+| --- | --- | --- |
+| Move / page | D-pad | Arrows |
+| Confirm / back | A / B | Z / X |
+| X / Y (favorite in library) | X / Y | A / S |
+| Shoulders | L / R | Q / W |
+| Start (library size) / Select | Start / Select | Enter / Backspace |
+| Pause, go back, exit at library root | Tap Menu | Escape or F1 |
+| Close the local host | — | F10 |
+
+Choose **Quit Game** to return to the library. In the [pause menu](ui.md#in-game-options),
+Left/Right selects a state slot on the save/load rows. Battery RAM and RTC are
+separate from manual snapshots. The host pauses on SDL focus loss and clears
+held inputs. It doesn't implement hardware suspend or change CPU, speaker or
+backlight settings. Menu + volume is reserved for LessUI brightness control.
+
+Both tasks set `MESA_GLES_VERSION_OVERRIDE=2.0`. Check the reported GL version
+and renderer; a non-Mesa driver may ignore the override. `brick:test` compares a
+shared menu against a non-sRGB wgpu RGBA8 target (one 8-bit level of blend
+rounding allowed), checks
+video orientation, scanlines and notifications, then runs 180 Pulse publications
+with a temporary library, pause, save preview and load. It opens the default
+audio device and may play a quiet tone. Check the audio counters: muted fallback
+is not proof of audio output. The optional `parity` test needs a wgpu adapter;
+the normal `handheld` build has no wgpu or winit dependency. The Brick blends
+in display-encoded space, so translucent pixels and text edges can differ from
+a desktop surface that uses linear blending with sRGB conversion.
+
+## Build the AArch64 pak
+
+On x86-64 Linux use Docker, rustup, `pkg-config` and, for smoke, `qemu-aarch64`
+(e.g. `qemu-user`). From this checkout:
+
+```sh
+mise exec -- rustup target add aarch64-unknown-linux-gnu
+mise run brick:check
+mise run brick:build
+mise run brick:smoke
+mise run brick:package
+```
+
+The [build script](../tools/brick-build.sh) extracts a digest-pinned LessUI
+`union-tg5040-toolchain` image into `target/brick/` (about 2 GiB for the SDK).
+It doesn't run the container or require a LessUI checkout. Rust's bundled LLD
+handles modern object metadata; the SDK supplies GCC, startup files, sysroot,
+SDL2 and ALSA. The stripped executable is `target/brick/retroflux-brick`.
+
+`brick:smoke` runs that executable on a QEMU Cortex-A53 against the SDK loader
+and libraries, without graphics or a sound device. An ALSA warning is expected.
+It checks SDL event delivery, library launch, nonblank Pulse frames and a state
+round trip in temporary storage. It does **not** emulate the display, drivers,
+physical buttons, SD filesystem or device timing.
+
+These are private builds. The binary links the pinned
+[GPL-2.0-only Retroflux GB](https://github.com/nchapman/retroflux-gb/blob/22183bd6cbc928ba6d6f135fee3adbd8fea24615/LICENSE)
+and embeds [Inter Tight](../crates/retroflux-ui/fonts/OFL.txt). Review licensing,
+notices and corresponding source obligations before distribution.
+
+## First hardware check
+
+1. Back up the SD card. Copy **only** `target/brick/Tools/tg5040/Retroflux.pak`
+   to `Tools/tg5040/Retroflux.pak` on a LessUI card. It contains `launch.sh`
+   and `retroflux-brick`. No firmware, SDK libraries, games or saves are bundled.
+2. For a no-ROM test, copy the one-byte `Pulse.pulse` created by `brick:run`
+   into `Roms/` on the card. The device build never seeds the library. Open
+   **Tools → Retroflux** on a Brick (`LESSUI_DEVICE=brick`, not Smart Pro).
+3. Confirm that the whole library is visible and upright. Check D-pad, face
+   buttons, shoulders, triggers, Menu and Menu + volume. Play Pulse for at
+   least a minute; check motion and audio, pause, change scale, save and load.
+4. Try a known-good Game Boy cartridge. Quit, relaunch and check the preview,
+   state and battery save. Tap Menu at the library root to return to LessUI.
+   Check `$LOGS_PATH/Retroflux.log` for loader or driver errors, controller
+   counts, frame rates and audio underruns. Verify sleep/wake separately on
+   hardware; don't rely on it to preserve unsaved progress.
+5. Remove the pak to uninstall. The library is `$SDCARD_PATH/Roms`; battery,
+   states and session settings use `$SAVES_PATH/Retroflux`. History, favorites
+   and UI size use `$USERDATA_PATH/Retroflux`. Keep those directories if you
+   want to retain your data. Existing LessUI save files aren't imported.

@@ -5,7 +5,8 @@ mod overlay;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use retroflux_video::{FrameReceiver, FrameTiming, Presenter};
+use crate::Presentation;
+use retroflux_video::{FrameReceiver, FrameTiming};
 
 use crate::pad::Input;
 use crate::pause::{Key, Menu};
@@ -168,7 +169,7 @@ impl<C: Control> GameScreen<C> {
 
     pub fn draw(
         &mut self,
-        presenter: &mut Presenter,
+        presenter: &mut impl Presentation,
         size: (u32, u32),
         before_present: impl FnOnce(),
     ) -> AppResult<Draw> {

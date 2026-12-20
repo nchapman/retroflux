@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 use std::hash::Hash;
 
+use crate::Presentation;
 use retroflux_input::{Button, LiveInput, PLAYERS};
-use retroflux_video::{PassSize, Presenter, Scale, ShaderPass};
+use retroflux_video::Scale;
 
 use crate::{AppResult, Command};
 
@@ -54,31 +55,27 @@ pub struct Video {
 }
 
 impl Video {
-    pub fn apply(self, presenter: &mut Presenter, previous: Option<Self>) -> AppResult<()> {
+    pub fn apply(self, presenter: &mut impl Presentation, previous: Option<Self>) -> AppResult<()> {
         presenter.set_scale(self.scale);
-        self.apply_effect(previous, |passes| presenter.set_shader_passes(passes))
+        self.apply_effect(previous, |enabled| presenter.set_scanlines(enabled))
     }
 
     fn apply_effect(
         self,
         previous: Option<Self>,
-        mut install: impl FnMut(&[ShaderPass<'_>]) -> AppResult<()>,
+        mut install: impl FnMut(bool) -> AppResult<()>,
     ) -> AppResult<()> {
         if let Some(enabled) = self.scanlines
             && previous.and_then(|v| v.scanlines) != Some(enabled)
         {
-            let passes = [ShaderPass {
-                size: PassSize::Viewport,
-                wgsl: include_str!("../../../examples/shaders/scanlines.wgsl"),
-            }];
-            if enabled && let Err(error) = install(&passes) {
+            if enabled && let Err(error) = install(true) {
                 // A rejected chain leaves the old one installed. It might
                 // belong to the previous game in the shared window.
-                install(&[])?;
+                install(false)?;
                 return Err(error);
             }
             if !enabled {
-                install(&[])?;
+                install(false)?;
             }
         }
         Ok(())
@@ -307,16 +304,16 @@ mod tests {
             scanlines: Some(true),
         };
         let mut attempts = vec![];
-        let result = video.apply_effect(None, |passes| {
-            attempts.push(passes.len());
-            if passes.is_empty() {
+        let result = video.apply_effect(None, |enabled| {
+            attempts.push(enabled);
+            if !enabled {
                 Ok(())
             } else {
                 Err("unsupported pass".into())
             }
         });
         assert!(result.is_err());
-        assert_eq!(attempts, [1, 0]);
+        assert_eq!(attempts, [true, false]);
     }
 
     #[test]
@@ -341,13 +338,13 @@ mod tests {
             (Some(off), custom),
         ] {
             video
-                .apply_effect(previous, |passes| {
-                    calls.push(passes.len());
+                .apply_effect(previous, |enabled| {
+                    calls.push(enabled);
                     Ok(())
                 })
                 .unwrap();
         }
-        assert_eq!(calls, [1, 0]);
+        assert_eq!(calls, [true, false]);
     }
 
     #[test]

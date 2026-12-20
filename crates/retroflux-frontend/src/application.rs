@@ -5,14 +5,14 @@ mod tests;
 
 use std::time::{Duration, Instant};
 
+use crate::Presentation;
 use retroflux_input::{Button, Pad};
 use retroflux_ui::{Frame, Navigation, Press, Ui, Viewport};
-use retroflux_video::Presenter;
 
 use crate::menu::{Menu, Message, Movement};
 use crate::pause::Key;
 use crate::repeat::Held;
-use crate::ui::{self, Graphics};
+use crate::ui;
 use crate::{AppResult, Control, Draw, GameScreen, Platform};
 
 /// A backend may still be connecting its worker to the GPU at launch.
@@ -41,7 +41,6 @@ pub struct Application<B> {
     platform: Platform,
     menu: Menu,
     ui: Ui,
-    graphics: Graphics,
     size: (u32, u32),
     frame: Option<Frame<Message>>,
     press: Option<Press<Message>>,
@@ -57,7 +56,6 @@ impl<B: Backend> Application<B> {
             platform,
             menu,
             ui: ui::new(),
-            graphics: Graphics::default(),
             size: (0, 0),
             frame: None,
             press: None,
@@ -98,7 +96,7 @@ impl<B: Backend> Application<B> {
         self.game.take().map_or(Ok(()), Backend::finish)
     }
 
-    pub fn finished(&mut self, presenter: Option<&mut Presenter>) {
+    pub fn finished(&mut self, presenter: Option<&mut impl Presentation>) {
         if let Err(error) = self.close() {
             self.menu.failed(error);
         }
@@ -121,7 +119,6 @@ impl<B: Backend> Application<B> {
     }
 
     pub fn reset_graphics(&mut self) {
-        self.graphics = Graphics::default();
         self.invalidate();
         if let Some(screen) = self.game().and_then(Backend::screen) {
             screen.reset_graphics();
@@ -186,7 +183,7 @@ impl<B: Backend> Application<B> {
 
     pub fn draw(
         &mut self,
-        presenter: &mut Presenter,
+        presenter: &mut impl Presentation,
         size: (u32, u32),
         before_present: impl FnOnce(),
     ) -> AppResult<Draw> {
@@ -209,9 +206,7 @@ impl<B: Backend> Application<B> {
         let Some(frame) = &self.frame else {
             return Ok(Draw::default());
         };
-        let retry =
-            self.graphics
-                .draw(presenter, size, &mut self.ui, frame, None, before_present)?;
+        let retry = presenter.draw_ui(size, &mut self.ui, frame, None, before_present)?;
         Ok(Draw {
             retry,
             presented: None,

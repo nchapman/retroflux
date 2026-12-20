@@ -1,6 +1,6 @@
 # Architecture
 
-[Desktop playback](../apps/retroflux/src/main.rs) and the [Android app](android.md)
+[Desktop playback](../apps/retroflux/src/main.rs), [Android](android.md) and [TrimUI Brick](brick.md)
 run one Rust application with different window and playback adapters. [Lab](../apps/retroflux-lab/src/main.rs) runs independently to compare
 runs and analyze traces.
 The native SDK is a library path into the same session contract, not a second
@@ -51,8 +51,9 @@ The runtime can drive either session without knowing the adapter or devices.
 
 ## Graphical application
 
-The [desktop wrapper](../apps/retroflux/src/launcher/host.rs) and
-[Android wrapper](../apps/retroflux-android/src/activity.rs) both host
+The [desktop](../apps/retroflux/src/launcher/host.rs),
+[Android](../apps/retroflux-android/src/activity.rs) and
+[Brick](../apps/retroflux-brick/src/host.rs) wrappers host
 [`Application<B>`](../crates/retroflux-frontend/src/application.rs).
 Wrappers translate OS events, supply storage and a playback backend, own the
 window and presenter, and schedule draws. They don't build widgets or choose
@@ -60,6 +61,11 @@ which screens to draw. Put new screens, menu actions and settings in
 `retroflux-frontend`. Pass `Platform` at startup for intentional differences
 such as shortcut help. Derive available core options and disc controls from
 the session snapshot, not from the OS.
+
+Screens pass layouts, video and effects to a host-owned
+[`Presentation`](../crates/retroflux-frontend/src/ui/graphics.rs). Desktop
+and Android use `WgpuDisplay`; Brick uses [GLES 2](../apps/retroflux-brick/src/display.rs).
+Both renderers consume the same [prepared quads and glyph atlases](../crates/retroflux-ui/src/render.rs).
 
 A launch hands the selected library entry to the backend. When connected,
 the backend exposes [`GameScreen`](../crates/retroflux-frontend/src/game.rs)
@@ -83,6 +89,9 @@ before returning to the same library selection.
 - **`retroflux-android`** hosts the [Android app](android.md). NativeActivity
   owns the window and event loop. A worker drives the selected native SDK core (Pulse or Retroflux GB),
   samples the latest pad state and wakes the activity on frame publication.
+- **`retroflux-brick`** hosts the [LessUI Tool](brick.md). SDL2 supplies the
+  event loop, joystick events and GLES context. It shares Android’s native SDK
+  worker. The `handheld` feature keeps SDL2 out of ordinary workspace builds.
 - **`retroflux-lab`** owns [diff](diff.md), [suite](suites.md),
   [playtest](playtest.md), `trace`, `diff-trace`, `inspect-trace`, `investigate`,
   [timeline](timelines.md), [coverage](execution-coverage.md) and [minimize](minimize.md). It

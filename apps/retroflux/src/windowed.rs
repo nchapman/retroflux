@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use retroflux_core::{AvInfo, AvSink, Host, RumbleMotor, Session};
+use retroflux_frontend::WgpuDisplay;
 use retroflux_input::{Gamepads, Keyboard, LiveInput};
 use retroflux_player::{Command as Control, Player, State, Stats, Tick};
 use retroflux_runtime::{PlaybackEvent, PlaybackLoop, StopPlayback, command_loop};
@@ -722,7 +723,7 @@ fn show(
         )?;
         Ok(Standalone {
             display,
-            presenter,
+            presenter: WgpuDisplay::new(presenter),
             presentation,
         })
     })
@@ -730,7 +731,7 @@ fn show(
 
 struct Standalone<'a> {
     display: Display,
-    presenter: Presenter,
+    presenter: WgpuDisplay,
     presentation: &'a mut timing::Presentation,
 }
 

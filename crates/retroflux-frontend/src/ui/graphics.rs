@@ -1,39 +1,114 @@
 use retroflux_core::Geometry;
-use retroflux_ui::{Frame, Renderer, Ui};
-use retroflux_video::{Presenter, SoftwareVideo};
+use retroflux_ui::{Frame, Ui};
+use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
 
-#[derive(Default)]
-pub struct Graphics {
-    renderer: Option<Renderer>,
-    retrying: bool,
-}
+use crate::AppResult;
 
-impl Graphics {
-    /// Returns true when the host should schedule one retry for a stale surface.
-    pub fn draw<M>(
+/// Surface and device resources belong to the host. Screens hand off the
+/// same layout, video, and effects regardless of the window system.
+pub trait Presentation {
+    fn clear_frame(&mut self);
+    fn set_scale(&mut self, scale: Scale);
+    fn set_scanlines(&mut self, enabled: bool) -> AppResult<()>;
+    fn set_notification(&mut self, message: Option<&str>);
+
+    /// Return whether a video publication was presented.
+    fn draw_latest(
         &mut self,
-        presenter: &mut Presenter,
+        size: (u32, u32),
+        frames: &mut FrameReceiver,
+        before_present: impl FnOnce(),
+    ) -> AppResult<bool>;
+
+    /// Composite the UI over black or the paused frame. Return whether
+    /// the host should schedule a retry for a stale surface.
+    fn draw_ui<M>(
+        &mut self,
         size: (u32, u32),
         ui: &mut Ui,
         frame: &Frame<M>,
         background: Option<(&mut SoftwareVideo, Geometry)>,
-        pre_present: impl FnOnce(),
-    ) -> Result<bool, Box<dyn std::error::Error>> {
+        before_present: impl FnOnce(),
+    ) -> AppResult<bool>;
+}
+
+#[cfg(feature = "gpu")]
+pub struct WgpuDisplay {
+    video: retroflux_video::Presenter,
+    renderer: Option<retroflux_ui::Renderer>,
+    retrying: bool,
+}
+
+#[cfg(feature = "gpu")]
+impl WgpuDisplay {
+    pub fn new(video: retroflux_video::Presenter) -> Self {
+        Self {
+            video,
+            renderer: None,
+            retrying: false,
+        }
+    }
+
+    pub fn video(&self) -> &retroflux_video::Presenter {
+        &self.video
+    }
+}
+
+#[cfg(feature = "gpu")]
+impl Presentation for WgpuDisplay {
+    fn clear_frame(&mut self) {
+        self.video.clear_frame();
+    }
+
+    fn set_scale(&mut self, scale: Scale) {
+        self.video.set_scale(scale);
+    }
+
+    fn set_scanlines(&mut self, enabled: bool) -> AppResult<()> {
+        let passes = [retroflux_video::ShaderPass {
+            size: retroflux_video::PassSize::Viewport,
+            wgsl: include_str!("../../../../examples/shaders/scanlines.wgsl"),
+        }];
+        self.video
+            .set_shader_passes(if enabled { &passes } else { &[] })
+    }
+
+    fn set_notification(&mut self, message: Option<&str>) {
+        self.video.set_notification(message);
+    }
+
+    fn draw_latest(
+        &mut self,
+        size: (u32, u32),
+        frames: &mut FrameReceiver,
+        before_present: impl FnOnce(),
+    ) -> AppResult<bool> {
+        self.video.draw_latest(size, frames, before_present)
+    }
+
+    fn draw_ui<M>(
+        &mut self,
+        size: (u32, u32),
+        ui: &mut Ui,
+        frame: &Frame<M>,
+        background: Option<(&mut SoftwareVideo, Geometry)>,
+        before_present: impl FnOnce(),
+    ) -> AppResult<bool> {
         let load = if background.is_some() {
             wgpu::LoadOp::Load
         } else {
             wgpu::LoadOp::Clear(wgpu::Color::BLACK)
         };
-        let drawn = presenter.draw_composite(
+        let drawn = self.video.draw_composite(
             size,
             background,
             |device, queue, format, view| {
                 let renderer = self
                     .renderer
-                    .get_or_insert_with(|| Renderer::new(device, format));
+                    .get_or_insert_with(|| retroflux_ui::Renderer::new(device, format));
                 Ok(renderer.render_to_view(device, queue, view, ui, frame, load)?)
             },
-            pre_present,
+            before_present,
         )?;
         // Retry a stale surface even for a static page, but never spin if hidden.
         if drawn {

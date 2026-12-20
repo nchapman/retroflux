@@ -1,0 +1,230 @@
+use glow::HasContext;
+use retroflux_frontend::{Presentation, ui};
+use retroflux_ui::{Frame, Renderer, Ui, Viewport, column, image, row, text};
+
+const WIDTH: u32 = 1024;
+const HEIGHT: u32 = 768;
+const STRIDE: u32 = WIDTH * 4;
+const BYTES: usize = (STRIDE * HEIGHT) as usize;
+
+#[test]
+#[ignore = "requires a 1024x768 GLES 2 display and a wgpu adapter"]
+fn gles_matches_wgpu_and_composites_frame_uploads() {
+    let mut ui = ui::new();
+    let viewport = Viewport::new(WIDTH, HEIGHT, 480.0, 1.0).unwrap();
+    // The shorter row clips both ends of the centered thumbnail.
+    let pixels = [
+        255, 128, 0, 255, 0, 192, 255, 128, 96, 0, 255, 255, 0, 0, 0, 0,
+    ];
+    let menu = column([
+        ui::title("Save states"),
+        row([
+            image(2, 2, pixels.into()).width(100.0).height(100.0),
+            text("Pulse", 32.0).bold(),
+        ])
+        .height(70.0)
+        .gap(16.0),
+        ui::item("Load state", true, "Slot 1"),
+        ui::item("Save state", false, "Slot 2"),
+    ])
+    .padding(24.0)
+    .gap(16.0)
+    .background(ui::INK);
+    let frame = ui.layout(viewport, menu);
+    let expected = wgpu_pixels(&mut ui, &frame);
+
+    let mut screen = crate::display::Screen::new(false).unwrap();
+    let gl = screen.context();
+    let mut actual = vec![0; BYTES];
+    let read = |out: &mut [u8]| {
+        assert_eq!(out.len(), BYTES);
+        #[allow(unsafe_code)]
+        // SAFETY: Screen keeps its context current until swap. The buffer holds
+        // HEIGHT complete RGBA8 rows, each aligned to GL's default pack size.
+        unsafe {
+            gl.read_pixels(
+                0,
+                0,
+                WIDTH as i32,
+                HEIGHT as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(out)),
+            );
+            assert_eq!(gl.get_error(), glow::NO_ERROR);
+        }
+    };
+    screen
+        .draw_ui((WIDTH, HEIGHT), &mut ui, &frame, None, || read(&mut actual))
+        .unwrap();
+
+    // GL returns the bottom scanline first.
+    let rows = actual.as_chunks::<{ STRIDE as usize }>().0.iter().rev();
+    for (y, (gles, wgpu)) in rows
+        .zip(expected.as_chunks::<{ STRIDE as usize }>().0.iter())
+        .enumerate()
+    {
+        for (x, (a, b)) in gles
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(wgpu.as_chunks::<4>().0)
+            .enumerate()
+        {
+            // Independent UNORM blend implementations (e.g. llvmpipe and
+            // Vulkan) can round a partially covered pixel in opposite directions.
+            assert!(
+                a.iter().zip(b).all(|(&a, &b)| a.abs_diff(b) <= 1),
+                "GLES vs wgpu at ({x}, {y}): {a:?} vs {b:?}"
+            );
+        }
+    }
+    check_video(&mut screen, read);
+    check_error_origin(&mut screen, &mut ui, &frame);
+    check_ui_limits(&mut screen, &mut ui, viewport);
+}
+
+fn check_ui_limits(screen: &mut crate::display::Screen, ui: &mut Ui, viewport: Viewport) {
+    // Seventeen 512-square images need a fifth atlas. Reuse one input
+    // allocation so that only the renderer is under memory pressure.
+    let source: std::sync::Arc<[u8]> = vec![255; 512 * 512 * 4].into();
+    let images =
+        column((0..17).map(|_| image::<()>(512, 512, source.clone()).width(8.).height(8.)));
+    let frame = ui.layout(viewport, images);
+    let err = screen
+        .draw_ui((WIDTH, HEIGHT), ui, &frame, None, || {})
+        .unwrap_err();
+    assert!(err.to_string().contains("atlas budget"));
+}
+
+fn check_error_origin(screen: &mut crate::display::Screen, ui: &mut Ui, frame: &Frame<()>) {
+    let gl = screen.context();
+    #[allow(unsafe_code)]
+    // SAFETY: The context is current. This unsupported capability causes
+    // GL_INVALID_ENUM without modifying the framebuffer or touching memory.
+    unsafe {
+        gl.enable(glow::TEXTURE_2D);
+    }
+    let err = screen
+        .draw_ui((WIDTH, HEIGHT), ui, frame, None, || {})
+        .unwrap_err();
+    assert!(err.to_string().contains("before UI draw"), "{err}");
+    screen
+        .draw_ui((WIDTH, HEIGHT), ui, frame, None, || {})
+        .unwrap();
+}
+
+fn check_video(screen: &mut crate::display::Screen, read: impl Fn(&mut [u8])) {
+    use retroflux_core::{Geometry, PixelFormat, VideoFrame, VideoSink};
+    let (mut sender, mut frames) = retroflux_video::frame_channel();
+    let rows = [0xf800u16, 0x001f];
+    sender.submit_frame(VideoFrame {
+        data: bytemuck::cast_slice(&rows),
+        width: 1,
+        height: 2,
+        pitch: 2,
+        format: PixelFormat::Rgb565,
+    });
+    sender
+        .publish(Geometry {
+            width: 1,
+            height: 2,
+            aspect_ratio: None,
+        })
+        .unwrap();
+    let mut pixels = vec![0; BYTES];
+    let draw = |screen: &mut crate::display::Screen, frames: &mut _, pixels: &mut [u8]| {
+        assert!(
+            screen
+                .draw_latest((WIDTH, HEIGHT), frames, || read(pixels))
+                .unwrap()
+        );
+    };
+    draw(screen, &mut frames, &mut pixels);
+    // Bottom-left origin. A centered 1:2 image starts at column 320.
+    let pixel = |x: usize, y: usize| 4 * (y * WIDTH as usize + x);
+    assert_eq!(
+        &pixels[pixel(319, 50)..pixel(321, 50)],
+        &[0, 0, 0, 255, 0, 0, 255, 255]
+    );
+    assert_eq!(&pixels[pixel(320, 600)..pixel(321, 600)], &[255, 0, 0, 255]);
+
+    // No new publication: reuse the last image and composite an opaque notice.
+    screen.set_scanlines(true).unwrap();
+    screen.set_notification(Some("A"));
+    draw(screen, &mut frames, &mut pixels);
+    assert!((1..255).contains(&pixels[pixel(512, 600)]));
+    assert_eq!(&pixels[pixel(14, 24)..pixel(15, 24)], &[255; 4]);
+    screen.clear_frame();
+    draw(screen, &mut frames, &mut pixels);
+    assert_eq!(&pixels[pixel(14, 24)..pixel(15, 24)], &[0, 0, 0, 255]);
+    assert_ne!(pixels[pixel(512, 600)], 0);
+}
+
+fn wgpu_pixels(ui: &mut Ui, frame: &Frame<()>) -> Vec<u8> {
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = Renderer::new(&device, format);
+    renderer.prepare(&device, &queue, ui, frame).unwrap();
+    let output = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = output.create_view(&Default::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    renderer.draw(&mut pass);
+    drop(pass);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: BYTES as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        output.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                bytes_per_row: Some(STRIDE),
+                ..Default::default()
+            },
+        },
+        output.size(),
+    );
+    let submission_index = queue.submit([encoder.finish()]);
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+        .unwrap();
+    buffer.slice(..).get_mapped_range().unwrap().to_vec()
+}

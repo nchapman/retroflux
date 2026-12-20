@@ -1,6 +1,8 @@
 //! Shared styling and rendering for the library and in-game menus.
 mod graphics;
-pub use graphics::Graphics;
+pub use graphics::Presentation;
+#[cfg(feature = "gpu")]
+pub use graphics::WgpuDisplay;
 use retroflux_ui::{Color, Element, ListState, Ui, column, list, row, spacer, text};
 
 pub fn new() -> Ui {

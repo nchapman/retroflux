@@ -39,6 +39,37 @@ run = [
     "cargo test --locked -p retroflux-libretro-export --features oracle --test export",
 ]
 
+[tasks."brick:run"]
+description = "Run the windowed Brick host against target/brick/sd"
+env = { MESA_GLES_VERSION_OVERRIDE = "2.0" }
+run = "cargo run --locked --release -p retroflux-brick --features handheld -- --local target/brick/sd"
+
+[tasks."brick:test"]
+description = "Test Brick controls, Mesa GLES 2 rendering and a three-second Pulse session"
+env = { MESA_GLES_VERSION_OVERRIDE = "2.0" }
+run = [
+    "cargo clippy --locked -p retroflux-brick --features parity --all-targets -- -D warnings",
+    "cargo test --locked -p retroflux-ui --no-default-features --features gles",
+    "cargo test --locked -p retroflux-brick --features parity -- --include-ignored --test-threads=1",
+    "cargo run --locked --release -p retroflux-brick --features handheld -- --probe",
+]
+
+[tasks."brick:check"]
+description = "Lint the AArch64 Brick host against the LessUI SDK"
+run = "sh tools/brick-build.sh check"
+
+[tasks."brick:build"]
+description = "Build the AArch64 executable with the pinned LessUI SDK"
+run = "sh tools/brick-build.sh build"
+
+[tasks."brick:smoke"]
+description = "Run the AArch64 Pulse and state diagnostic under QEMU"
+run = "sh tools/brick-build.sh smoke"
+
+[tasks."brick:package"]
+description = "Stage a local LessUI Tools pak for the TrimUI Brick"
+run = "sh tools/brick-build.sh package"
+
 [tasks."android:build"]
 description = "Build a locally signed ARM64 Android APK"
 tools = { android-sdk = "9.0", java = "temurin-11" }

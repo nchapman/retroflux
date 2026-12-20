@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/retroflux", "apps/retroflux-android", "apps/retroflux-lab", "cores/*", "crates/*", "tests/test-core", "tools/oracle"]
+members = ["apps/retroflux", "apps/retroflux-android", "apps/retroflux-brick", "apps/retroflux-lab", "cores/*", "crates/*", "tests/test-core", "tools/oracle"]
 resolver = "3"
 
 [workspace.package]
@@ -26,6 +26,7 @@ libloading = "=0.9.1"
 png = "0.18"
 pollster = "0.4"
 rtrb = "0.4.1"
+sdl2 = "0.38"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rubato = { version = "5.1.1", default-features = false }
@@ -60,8 +61,8 @@ retroflux-audio = { path = "crates/retroflux-audio", default-features = false }
 retroflux-input = { path = "crates/retroflux-input", default-features = false }
 retroflux-library = { path = "crates/retroflux-library" }
 retroflux-browser = { path = "crates/retroflux-browser" }
-retroflux-ui = { path = "crates/retroflux-ui" }
-retroflux-frontend = { path = "crates/retroflux-frontend" }
+retroflux-ui = { path = "crates/retroflux-ui", default-features = false }
+retroflux-frontend = { path = "crates/retroflux-frontend", default-features = false }
 retroflux-native = { path = "crates/retroflux-native" }
 retroflux-window = { path = "crates/retroflux-window" }
 

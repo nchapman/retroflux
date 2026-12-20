@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["gpu"]
+gpu = ["dep:wgpu", "retroflux-ui/gpu", "retroflux-video/gpu"]
+
 [dependencies]
 blake3.workspace = true
 retroflux-input.workspace = true
@@ -13,8 +17,8 @@ retroflux-browser.workspace = true
 retroflux-core.workspace = true
 retroflux-library.workspace = true
 retroflux-ui.workspace = true
-retroflux-video = { workspace = true, features = ["gpu"] }
-wgpu.workspace = true
+retroflux-video.workspace = true
+wgpu = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

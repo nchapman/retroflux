@@ -1,10 +1,10 @@
 use crate::Viewport;
 
 // One blank column between 5x7 glyphs, two pixels of padding on each edge.
-pub(super) fn rasterize(message: &str) -> (u32, u32, Vec<[u8; 4]>) {
-    let width = 6 * message.chars().count() + 3;
+pub fn rasterize(message: &str) -> (u32, u32, Vec<[u8; 4]>) {
+    let width = 6 * message.chars().take(80).count() + 3;
     let mut pixels = vec![[0, 0, 0, 255]; width * 11];
-    for (index, ch) in message.chars().enumerate() {
+    for (index, ch) in message.chars().take(80).enumerate() {
         for (y, row) in glyph(ch.to_ascii_uppercase()).into_iter().enumerate() {
             for x in 0..5 {
                 if row & (16 >> x) != 0 {
@@ -16,7 +16,15 @@ pub(super) fn rasterize(message: &str) -> (u32, u32, Vec<[u8; 4]>) {
     (width as u32, 11, pixels)
 }
 
-pub(super) fn viewport((sw, sh): (u32, u32), (w, h): (u32, u32)) -> Viewport {
+pub fn viewport((sw, sh): (u32, u32), (w, h): (u32, u32)) -> Viewport {
+    if w == 0 || h == 0 {
+        return Viewport {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        };
+    }
     // Keep pixels square at integer scales unless the window is too small.
     let preferred = if sh >= 900 { 3 } else { 2 };
     let scale = preferred.min(sw / w).min(sh / h).max(1);

@@ -9,15 +9,17 @@ mod element;
 mod frame;
 mod layout;
 mod list;
-#[cfg(feature = "gpu")]
+#[cfg(any(feature = "gpu", feature = "gles"))]
 mod render;
 
 pub use element::{Color, Element, column, image, paragraph, row, spacer, text};
 pub use frame::{Frame, Press, Viewport};
 pub use layout::Ui;
 pub use list::{ListState, Navigation, list};
+#[cfg(feature = "gles")]
+pub use render::gles::GlesRenderer;
 #[cfg(feature = "gpu")]
-pub use render::Renderer;
+pub use render::gpu::Renderer;
 
 use frame::{Primitive, Rect};
 

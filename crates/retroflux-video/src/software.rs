@@ -32,9 +32,9 @@ impl SoftwareVideo {
         self.take_upload_if_needed(false)
     }
 
-    // A new or cleared renderer has no cached image, even if a previous
-    // renderer consumed the upload. Borrow the same pixels without copying.
-    pub(crate) fn take_upload_if_needed(
+    /// A new or cleared renderer has no cached image, even if a previous
+    /// renderer consumed the upload. Borrow the same pixels without copying.
+    pub fn take_upload_if_needed(
         &mut self,
         renderer_empty: bool,
     ) -> Result<Option<Upload<'_>>, &'static str> {
