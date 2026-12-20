@@ -1,8 +1,9 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use retroflux_frontend::{AppResult, Application, Event};
+use retroflux_frontend::{AppResult, Application, Draw, Event};
 use retroflux_input::{Button, Pad};
 use retroflux_native::{Game, log_launch};
 use sdl2::event::{Event as SdlEvent, EventType, WindowEvent};
@@ -52,12 +53,31 @@ impl Wakes {
 struct Host {
     app: Application<Game>,
     storage: Storage,
+    ready: Option<PathBuf>,
     core: Option<Core>,
     controls: Controls,
     wakes: Wakes,
     pad: Pad,
     focused: bool,
     dirty: bool,
+}
+
+fn draw(
+    ready: &mut Option<PathBuf>,
+    render: impl FnOnce(&mut dyn FnMut()) -> AppResult<Draw>,
+) -> AppResult<()> {
+    // Library draws have no game frame timing. Observe the pre-swap callback,
+    // but don't signal until the swap and the whole draw have returned.
+    let mut presenting = false;
+    let result = render(&mut || presenting = true)?;
+    if presenting
+        && !result.retry
+        && let Some(path) = ready.take()
+        && let Err(error) = std::fs::write(&path, b"ready\n")
+    {
+        eprintln!("Cannot write RETROFLUX_READY {}: {error}", path.display());
+    }
+    Ok(())
 }
 
 impl Host {
@@ -110,7 +130,9 @@ impl Host {
         }
         self.dirty |= self.app.update();
         if self.dirty || self.app.deadline().is_some_and(|due| due <= now) {
-            self.app.draw(screen, SIZE, || {})?;
+            draw(&mut self.ready, |before| {
+                self.app.draw(screen, SIZE, before)
+            })?;
             self.dirty = false;
         }
         let repeat = self.app.game().and_then(|game| game.repeat_deadline());
@@ -150,7 +172,8 @@ fn open(joysticks: &sdl2::JoystickSubsystem, index: u32) -> Option<Joystick> {
 pub fn run(
     storage: Storage,
     fullscreen: bool,
-    trusted: Option<(std::path::PathBuf, String)>,
+    ready: Option<PathBuf>,
+    trusted: Option<(PathBuf, String)>,
 ) -> AppResult<()> {
     let sdl = sdl2::init()?;
     let mut screen = Screen::new(fullscreen)?;
@@ -170,6 +193,7 @@ pub fn run(
         app: storage.application(core.as_ref())?,
         core,
         storage,
+        ready,
         controls: Controls::default(),
         wakes: Wakes::default(),
         pad: Pad::default(),
@@ -230,6 +254,52 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ready_follows_the_first_successful_presentation_only() -> AppResult<()> {
+        let dir = tempfile::tempdir()?;
+        let marker = dir.path().join("ready");
+        let mut ready = Some(marker.clone());
+        draw(&mut ready, |_| Ok(Draw::default()))?;
+        assert!(!marker.exists());
+        draw(&mut ready, |before| {
+            before();
+            Ok(Draw {
+                retry: true,
+                ..Draw::default()
+            })
+        })?;
+        assert!(!marker.exists());
+        let failed = draw(&mut ready, |before| {
+            before();
+            Err("failed presentation".into())
+        });
+        assert!(failed.is_err());
+        assert!(!marker.exists());
+        let present = |before: &mut dyn FnMut()| {
+            before();
+            assert!(!marker.exists());
+            Ok(Draw::default())
+        };
+        draw(&mut ready, present)?;
+        assert_eq!(std::fs::read(&marker)?, b"ready\n");
+        std::fs::remove_file(&marker)?;
+        draw(&mut ready, present)?;
+        assert!(!marker.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn marker_errors_are_nonfatal_and_not_retried() -> AppResult<()> {
+        let dir = tempfile::tempdir()?;
+        let mut ready = Some(dir.path().to_owned());
+        draw(&mut ready, |before| {
+            before();
+            Ok(Draw::default())
+        })?;
+        assert!(ready.is_none());
+        Ok(())
+    }
 
     #[test]
     fn a_stalled_display_queues_one_wake_ahead_of_quit() {

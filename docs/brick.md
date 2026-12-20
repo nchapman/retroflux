@@ -1,7 +1,8 @@
 # Retroflux on TrimUI Brick
 
-This experimental [LessUI](https://github.com/LessUI-hq/LessUI) **Tool** runs
-[the same Rust application](architecture.md#graphical-application) as desktop
+The experimental Brick host runs as a [LessUI](https://github.com/LessUI-hq/LessUI)
+**Tool** or [directly on Linux](#launch-directly-on-the-brick). It shares
+[the same Rust application](architecture.md#graphical-application) with desktop
 and Android. It uses SDL2, a 1024×768 OpenGL ES 2 window, ALSA through CPAL,
 and the same compiled-in Pulse and Game Boy / Game Boy Color cores as
 [Android](android.md). An [optional Libretro mode](#trusted-libretro-core)
@@ -84,6 +85,24 @@ with the separate Retroflux open and capability enumeration timings. Run it
 under the same launcher conditions when comparing results: a menu holding
 the audio device open can affect timings.
 
+## Launch directly on the Brick
+
+A Linux launcher can start `retroflux-brick --device` fullscreen without
+LessUI. Set `RETROFLUX_DEVICE=brick` and `RETROFLUX_STORAGE` to the absolute
+path of the mounted card root, not the `Roms` directory. Like `--lessui`,
+this mode requires a controller and an existing library. It never adds Pulse.
+Paths relative to the card root are:
+
+- `Roms/` — game library.
+- `Saves/Retroflux/` — battery saves, states and session settings.
+- `.userdata/tg5040/Retroflux/` — history, favorites and UI size.
+
+Only `--device` reads `RETROFLUX_READY`. If the launcher needs a readiness
+signal, it can supply an absolute file path in a private temporary directory.
+The host writes `ready\n` once after the first successful buffer swap returns,
+not when the window opens. Invalid paths and write failures are reported on
+stderr without ending the session. Otherwise leave the variable unset.
+
 ## Trusted Libretro core
 
 The packaged launcher **doesn't load external cores by default**. To opt in,
@@ -108,8 +127,9 @@ at deinit. Keep files in place until exit. No external core, firmware or game
 is bundled. The example is not a claim that a particular Flycast build works
 on the Brick. Test first with disposable data.
 
-- System files: `$SAVES_PATH/Retroflux/Libretro/system`; core-managed saves:
-  `$SAVES_PATH/Retroflux/Libretro/save`. These are separate from LessUI's
+- Under the Retroflux saves directory (`$SAVES_PATH/Retroflux` on LessUI),
+  system files use `Libretro/system` and core-managed saves use
+  `Libretro/save`. These are separate from LessUI's
   emulator directories. There is no frontend Save RAM/RTC persistence for
   external cores yet. Don't assume progress will survive exit.
 - The shared playback loop supports one pad, audio, pause, reset and quit.
