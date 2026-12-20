@@ -1,0 +1,52 @@
+use super::*;
+use syn::parse_quote;
+
+fn rejection(arms: Tokens) -> String {
+    let function = parse_quote! {
+        fn decode(word: u8) {
+            match word { #arms }
+        }
+    };
+    expand(parse_quote!(8), function).unwrap_err().to_string()
+}
+
+#[test]
+fn overlap_reports_both_names_and_a_witness_word() {
+    let message = rejection(quote! {
+        First("11......") => (),
+        Second("...1..10") => (),
+        _ => (),
+    });
+    assert_eq!(message, "Second overlaps First at 0xd2");
+}
+
+#[test]
+fn requires_distinct_names_and_a_fallback() {
+    assert_eq!(
+        rejection(quote! { A("0.......") => (), A("1.......") => (), _ => () }),
+        "duplicate instruction name"
+    );
+    assert!(rejection(quote! { A("0.......") => () }).contains("fallback"));
+    assert!(rejection(quote! { _ => () }).contains("at least one"));
+    assert!(rejection(quote! { A("0.......") if true => (), _ => () }).contains("conditions"));
+}
+
+#[test]
+fn rejects_malformed_fields_before_generating_rust() {
+    for (pattern, expected) in [
+        ("0 x:u3", "missing 4"),
+        (".........", "too many"),
+        ("x:u9", "1 to 8"),
+        ("x:s0", "1 to 8"),
+        ("x:t8", "unsigned"),
+        ("self:r8", "invalid field"),
+        ("word:r8", "shadows"),
+        ("r#word:r8", "shadows"),
+        ("x:r3 r#x:u5", "shadows"),
+        ("x:r3 x:u5", "shadows"),
+        ("1010xx00", "expected 0"),
+    ] {
+        let error = rejection(quote! { A(#pattern) => (), _ => () });
+        assert!(error.contains(expected), "{pattern}: {error}");
+    }
+}

@@ -2199,6 +2199,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "retroflux-cpu"
+version = "0.1.0"
+dependencies = [
+ "retroflux-cpu-macros",
+]
+
+[[package]]
+name = "retroflux-cpu-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "retroflux-frontend"
 version = "0.1.0"
 dependencies = [

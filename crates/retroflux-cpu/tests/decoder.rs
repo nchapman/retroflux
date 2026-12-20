@@ -1,0 +1,74 @@
+use retroflux_cpu::decoder;
+
+#[decoder(8, identify = identify)]
+fn classify(byte: u8) -> Option<usize> {
+    match byte {
+        Exact("0000 0000") => Some(0),
+        Prefix("010 index:r5") => Some(index),
+        Sparse("1 .. index:r3 10") => Some(index),
+        _ => None,
+    }
+}
+
+#[test]
+fn names_and_execution_agree_across_the_whole_byte_space() {
+    for byte in 0..=255 {
+        let expected = match byte {
+            0 => (Some("Exact"), Some(0)),
+            64..=95 => (Some("Prefix"), Some(usize::from(byte - 64))),
+            _ if byte & 0x83 == 0x82 => (Some("Sparse"), Some(usize::from(byte >> 2 & 7))),
+            _ => (None, None),
+        };
+        assert_eq!((identify(byte), classify(byte)), expected, "{byte:#x}");
+    }
+}
+
+#[test]
+fn generated_locals_are_hygienic() {
+    #[decoder(8)]
+    fn nibbles(byte: u8) -> (u32, u32) {
+        match byte {
+            Split("__retroflux_word:u4 low:u4") => (__retroflux_word, low),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(nibbles(0xa5), (10, 5));
+}
+
+#[decoder(16)]
+fn split(word: u16) -> (usize, u32, u32) {
+    match word {
+        Extract("1 reg:r3 offset:s8 count:u4") => (reg, offset, count),
+        _ => (0, 0, 0),
+    }
+}
+
+#[test]
+fn fields_keep_their_width_and_signedness() {
+    assert_eq!(split(0xfffa), (7, u32::MAX, 10));
+    assert_eq!(split(0x8800), (0, (-128_i32) as u32, 0));
+    assert_eq!(split(0xd7ff), (5, 127, 15));
+}
+
+#[decoder(32, identify = name)]
+fn execute(word: u32, total: &mut u32) -> Result<(), u32> {
+    let before = *total;
+    match word {
+        Accumulate("1 value:u30 0") => {
+            *total = before.checked_add(value).ok_or(word)?;
+            Ok(())
+        }
+        _ => Err(word),
+    }
+}
+
+#[test]
+fn identification_does_not_execute_the_handler() {
+    const NAME: Option<&str> = name(0x8000_0002);
+    assert_eq!(NAME, Some("Accumulate"));
+    let mut total = u32::MAX - 1;
+    assert_eq!(execute(0x8000_0002, &mut total), Ok(()));
+    assert_eq!(execute(0xffff_fffe, &mut total), Err(0xffff_fffe));
+    assert_eq!(execute(1, &mut total), Err(1));
+    assert_eq!(total, u32::MAX);
+}
