@@ -59,12 +59,10 @@ cargo run --release --locked --example profile > target/timing.json
 cargo run --release --locked --example profile --features profile -- target/timing.json > target/capture.json
 ```
 
-Then use a trusted `retroflux-lab` with `profile report` (for example,
-the Lab that generated this workspace). The older SDK-pinned launcher
-used by `mise run lab` does not provide this command.
+Render the capture with the pinned Lab:
 
 ```sh
-retroflux-lab profile report --input target/capture.json --output target/report.json --html target/profile.html
+mise run lab -- profile report --input target/capture.json --output target/report.json --html target/profile.html
 ```
 
 Open the HTML locally. This single synthetic trial demonstrates the format,

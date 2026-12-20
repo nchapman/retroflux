@@ -53,7 +53,7 @@ cartridge loader; add [validated workloads](native-workloads.md) with it.
 The quality guide also shows how to produce a synthetic [frame profile](profiling.md)
 with separate timing and instrumentation builds. The starter's `profile`
 feature is opt-in and is not enabled for release exports. Render the capture
-with the current Lab, not the older Lab pinned with the starter's SDK.
+with the starter's pinned Lab.
 
 The starter tests an exact one-byte [snapshot](state-codecs.md) and rejects
 out-of-range positions. Its optional `diagnostics` feature demonstrates
