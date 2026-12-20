@@ -9,10 +9,10 @@ use retroflux_native::{Game, log_launch};
 use sdl2::event::{Event as SdlEvent, EventType, WindowEvent};
 use sdl2::joystick::Joystick;
 
-use crate::Storage;
 use crate::core::Core;
-use crate::display::{SIZE, Screen};
+use crate::display::Screen;
 use crate::input::{Action, Controls};
+use crate::{Device, Storage};
 
 /// The triple buffer retains the latest image. Queue only one notice so
 /// unlimited fast-forward can't fill SDL's input queue during a swap.
@@ -106,7 +106,7 @@ impl Host {
 
     fn reset(&mut self, events: &sdl2::EventSubsystem) {
         self.pad = Pad::default();
-        self.controls = Controls::default();
+        self.controls = Controls::new(self.storage.device);
         self.app.reset_input();
         self.sample(events);
     }
@@ -131,7 +131,7 @@ impl Host {
         self.dirty |= self.app.update();
         if self.dirty || self.app.deadline().is_some_and(|due| due <= now) {
             draw(&mut self.ready, |before| {
-                self.app.draw(screen, SIZE, before)
+                self.app.draw(screen, self.storage.device.size(), before)
             })?;
             self.dirty = false;
         }
@@ -150,16 +150,30 @@ impl Host {
     }
 }
 
-fn open(joysticks: &sdl2::JoystickSubsystem, index: u32) -> Option<Joystick> {
+// Never substitute an arbitrary USB pad for the only way back to the launcher.
+fn accepts_pad(device: Device, name: &str, buttons: u32, hats: u32) -> bool {
+    match device {
+        Device::Brick => true,
+        Device::Rg40xxV => name.contains("ANBERNIC-keys") && buttons >= 9 && hats > 0,
+    }
+}
+
+fn open(device: Device, joysticks: &sdl2::JoystickSubsystem, index: u32) -> Option<Joystick> {
     match joysticks.open(index) {
         Ok(stick) => {
+            let name = stick.name();
+            let buttons = stick.num_buttons();
+            let hats = stick.num_hats();
             eprintln!(
-                "Brick input: {} ({} buttons, {} axes, {} hats)",
-                stick.name(),
-                stick.num_buttons(),
-                stick.num_axes(),
-                stick.num_hats()
+                "{device:?} input: {name:?} ({buttons} buttons, {} axes, {hats} hats)",
+                stick.num_axes()
             );
+            if !accepts_pad(device, &name, buttons, hats) {
+                eprintln!(
+                    "Skipping joystick {index}: expected ANBERNIC-keys with MENU (8) and a hat"
+                );
+                return None;
+            }
             Some(stick)
         }
         Err(err) => {
@@ -175,14 +189,16 @@ pub fn run(
     ready: Option<PathBuf>,
     trusted: Option<(PathBuf, String)>,
 ) -> AppResult<()> {
+    let device = storage.device;
+    eprintln!("Retroflux device: {device:?}");
     let sdl = sdl2::init()?;
-    let mut screen = Screen::new(fullscreen)?;
+    let mut screen = Screen::new(device, fullscreen)?;
     let events = sdl.event()?;
     let mut pump = sdl.event_pump()?;
     let joysticks = sdl.joystick()?;
-    let mut stick = (0..joysticks.num_joysticks()?).find_map(|i| open(&joysticks, i));
+    let mut stick = (0..joysticks.num_joysticks()?).find_map(|i| open(device, &joysticks, i));
     if fullscreen && stick.is_none() {
-        return Err("Missing Brick controller".into());
+        return Err(format!("Missing {device:?} controller").into());
     }
     // Host drops before Screen on every exit, including failed draws.
     let core = match trusted {
@@ -194,7 +210,7 @@ pub fn run(
         core,
         storage,
         ready,
-        controls: Controls::default(),
+        controls: Controls::new(device),
         wakes: Wakes::default(),
         pad: Pad::default(),
         focused: true,
@@ -228,7 +244,7 @@ pub fn run(
                     host.reset(&events);
                 }
                 SdlEvent::JoyDeviceAdded { which, .. } if stick.is_none() => {
-                    stick = open(&joysticks, which)
+                    stick = open(device, &joysticks, which)
                 }
                 _ if host.wakes.received(&event) => host.dirty |= host.app.playing(),
                 _ if host.focused => match host.controls.handle(&event, id) {
@@ -254,6 +270,16 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anbernic_requires_its_builtin_pad_with_menu_and_dpad() {
+        let device = Device::Rg40xxV;
+        assert!(accepts_pad(device, "ANBERNIC-keys", 12, 1));
+        assert!(!accepts_pad(device, "USB gamepad", 12, 1));
+        assert!(!accepts_pad(device, "ANBERNIC-keys", 8, 1));
+        assert!(!accepts_pad(device, "ANBERNIC-keys", 12, 0));
+        assert!(accepts_pad(Device::Brick, "USB gamepad", 8, 0));
+    }
 
     #[test]
     fn ready_follows_the_first_successful_presentation_only() -> AppResult<()> {

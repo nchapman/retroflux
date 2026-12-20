@@ -16,7 +16,7 @@ use sdl2::video::{GLContext, GLProfile, SwapInterval, Window};
 mod texture;
 use texture::{Blitter, Texture};
 
-pub const SIZE: (u32, u32) = (1024, 768);
+use crate::Device;
 
 // Field order matters: release GL objects before the context and window.
 // SDL's WindowContext owns the VideoSubsystem, which in turn retains SDL.
@@ -36,7 +36,7 @@ pub struct Screen {
 }
 
 impl Screen {
-    pub fn new(fullscreen: bool) -> AppResult<Self> {
+    pub fn new(device: Device, fullscreen: bool) -> AppResult<Self> {
         // X11 can otherwise expose ES via GLX, with no EGL share group.
         // The hint was renamed by SDL3 (also used by sdl2-compat).
         sdl2::hint::set("SDL_VIDEO_X11_FORCE_EGL", "1");
@@ -48,7 +48,12 @@ impl Screen {
         attributes.set_context_version(2, 0);
         attributes.set_double_buffer(true);
         attributes.set_depth_size(0);
-        let mut builder = video.window("Retroflux — TrimUI Brick", SIZE.0, SIZE.1);
+        let (width, height) = device.size();
+        let title = match device {
+            Device::Brick => "Retroflux — TrimUI Brick",
+            Device::Rg40xxV => "Retroflux — Anbernic RG40XX V",
+        };
+        let mut builder = video.window(title, width, height);
         builder.opengl().position_centered();
         if fullscreen {
             builder.fullscreen_desktop();
@@ -57,9 +62,9 @@ impl Screen {
         let window = builder.build()?;
         let context = window.gl_create_context()?;
         window.gl_make_current(&context)?;
-        if window.drawable_size() != SIZE {
+        if window.drawable_size() != (width, height) {
             return Err(format!(
-                "Expected a 1024x768 Brick surface, got {:?}",
+                "Expected a {width}x{height} {device:?} surface, got {:?}",
                 window.drawable_size()
             )
             .into());
@@ -84,7 +89,7 @@ impl Screen {
             )
         };
         eprintln!(
-            "Brick 1024x768, SDL {} ({}), {driver}, {renderer}",
+            "{device:?} {width}x{height}, SDL {} ({}), {driver}, {renderer}",
             sdl2::version::version(),
             video.current_video_driver()
         );

@@ -1,6 +1,8 @@
 use retroflux_input::{Button, Pad};
 use sdl2::{event::Event, joystick::HatState, keyboard::Keycode};
 
+use crate::Device;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     Pad(Pad),
@@ -8,8 +10,8 @@ pub enum Action {
     Quit,
 }
 
-#[derive(Default)]
 pub(super) struct Controls {
+    device: Device,
     keyboard: Pad,
     joystick: Pad,
     volume: [bool; 2],
@@ -17,6 +19,16 @@ pub(super) struct Controls {
 }
 
 impl Controls {
+    pub fn new(device: Device) -> Self {
+        Self {
+            device,
+            keyboard: Pad::default(),
+            joystick: Pad::default(),
+            volume: [false; 2],
+            menu_pending: false,
+        }
+    }
+
     pub fn handle(&mut self, event: &Event, joystick: Option<u32>) -> Option<Action> {
         let before = self.pad();
         match *event {
@@ -55,7 +67,11 @@ impl Controls {
                 which, button_idx, ..
             } if Some(which) == joystick => {
                 let down = matches!(event, Event::JoyButtonDown { .. });
+                // Raw SDL joystick indices, not GameController bindings. ANBERNIC-keys
+                // reports A/B/Y/X as Linux codes 304..307 and L2/R2 as buttons.
                 let button = match button_idx {
+                    0 if self.device == Device::Rg40xxV => Button::A,
+                    1 if self.device == Device::Rg40xxV => Button::B,
                     0 => Button::B,
                     1 => Button::A,
                     2 => Button::Y,
@@ -64,6 +80,7 @@ impl Controls {
                     5 => Button::R,
                     6 => Button::Select,
                     7 => Button::Start,
+                    8 if self.device == Device::Rg40xxV => return down.then_some(Action::Menu),
                     8 => {
                         // Wait for release: LessUI owns Menu + volume for brightness.
                         if down {
@@ -73,8 +90,10 @@ impl Controls {
                         return std::mem::take(&mut self.menu_pending).then_some(Action::Menu);
                     }
                     9 => Button::L3,
+                    10 if self.device == Device::Rg40xxV => Button::L2,
+                    11 if self.device == Device::Rg40xxV => Button::R2,
                     10 => Button::R3,
-                    13 | 14 => {
+                    13 | 14 if self.device == Device::Brick => {
                         self.volume[(button_idx - 13) as usize] = down;
                         if down {
                             self.menu_pending = false;
@@ -106,7 +125,7 @@ impl Controls {
                 axis_idx,
                 value,
                 ..
-            } if Some(which) == joystick => {
+            } if Some(which) == joystick && self.device == Device::Brick => {
                 let button = match axis_idx {
                     2 => Button::L2,
                     5 => Button::R2,
@@ -171,7 +190,7 @@ mod tests {
 
     #[test]
     fn overlapping_inputs_release_only_when_both_sources_let_go() {
-        let mut controls = Controls::default();
+        let mut controls = Controls::new(Device::Brick);
         assert_eq!(controls.handle(&press(1), None), None);
         assert_eq!(controls.handle(&press(1), Some(0)), None);
         assert_eq!(
@@ -193,7 +212,7 @@ mod tests {
 
     #[test]
     fn hat_replaces_both_directions_without_disturbing_triggers() {
-        let mut controls = Controls::default();
+        let mut controls = Controls::new(Device::Brick);
         let mut send = |event| controls.handle(&event, Some(42));
         let hat = |state| Event::JoyHatMotion {
             timestamp: 0,
@@ -225,8 +244,51 @@ mod tests {
     }
 
     #[test]
+    fn anbernic_keys_use_a_hat_digital_triggers_and_dedicated_menu() {
+        let mut controls = Controls::new(Device::Rg40xxV);
+        let mut send = |event| controls.handle(&event, Some(42));
+        for (index, button) in [
+            (0, Button::A),
+            (1, Button::B),
+            (2, Button::Y),
+            (3, Button::X),
+            (4, Button::L),
+            (5, Button::R),
+            (6, Button::Select),
+            (7, Button::Start),
+            (9, Button::L3),
+            (10, Button::L2),
+            (11, Button::R2),
+        ] {
+            assert_eq!(send(press(index)), pad(&[button]));
+            assert_eq!(send(release(index)), pad(&[]));
+        }
+        assert_eq!(
+            send(Event::JoyHatMotion {
+                timestamp: 0,
+                which: 42,
+                hat_idx: 0,
+                state: HatState::RightDown
+            }),
+            pad(&[Button::Down, Button::Right])
+        );
+        assert_eq!(
+            send(Event::JoyAxisMotion {
+                timestamp: 0,
+                which: 42,
+                axis_idx: 2,
+                value: i16::MAX
+            }),
+            None
+        );
+        assert_eq!(send(press(13)), None);
+        assert_eq!(send(press(8)), Some(Action::Menu));
+        assert_eq!(send(release(8)), None);
+    }
+
+    #[test]
     fn brightness_chords_cancel_menu_in_either_order() {
-        let mut controls = Controls::default();
+        let mut controls = Controls::new(Device::Brick);
         let mut send = |event| controls.handle(&event, Some(42));
         for event in [
             press(8),
@@ -247,7 +309,7 @@ mod tests {
 
     #[test]
     fn desktop_shortcuts_ignore_repeat() {
-        let mut controls = Controls::default();
+        let mut controls = Controls::new(Device::Brick);
         for (code, action) in [
             (Keycode::Escape, Action::Menu),
             (Keycode::F1, Action::Menu),

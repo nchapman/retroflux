@@ -4,8 +4,8 @@ use glow::HasContext;
 use retroflux_frontend::{Presentation, ui};
 use retroflux_ui::{Frame, Renderer, Ui, Viewport, column, image, row, text};
 
-const WIDTH: u32 = 1024;
-const HEIGHT: u32 = 768;
+const WIDTH: u32 = crate::Device::Brick.size().0;
+const HEIGHT: u32 = crate::Device::Brick.size().1;
 const STRIDE: u32 = WIDTH * 4;
 const BYTES: usize = (STRIDE * HEIGHT) as usize;
 
@@ -35,7 +35,7 @@ fn gles_matches_wgpu_and_composites_frame_uploads() {
     let frame = ui.layout(viewport, menu);
     let expected = wgpu_pixels(&mut ui, &frame);
 
-    let mut screen = crate::display::Screen::new(false).unwrap();
+    let mut screen = crate::display::Screen::new(crate::Device::Brick, false).unwrap();
     let gl = screen.context();
     let mut actual = vec![0; BYTES];
     let read = |out: &mut [u8]| {

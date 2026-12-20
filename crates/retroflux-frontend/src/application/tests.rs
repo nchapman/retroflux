@@ -97,7 +97,17 @@ impl Backend for GameScreen<Recorder> {
 
 #[test]
 fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
-    for platform in [Platform::Desktop, Platform::Android, Platform::TrimuiBrick] {
+    for platform in [
+        Platform::Desktop,
+        Platform::Android,
+        Platform::TrimuiBrick,
+        Platform::Rg40xxV,
+    ] {
+        let size = if platform == Platform::Rg40xxV {
+            (640, 480)
+        } else {
+            (1024, 768)
+        };
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("Library");
         std::fs::create_dir(&root).unwrap();
@@ -121,7 +131,8 @@ fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
             app.update();
             std::thread::yield_now();
         }
-        app.draw(&mut surface, (1024, 768), || {}).unwrap();
+        app.draw(&mut surface, size, || {}).unwrap();
+        assert!(!app.can_go_back());
         app.input(Event::Button(Button::Down, false));
         let launch = app.input(Event::Button(Button::X, false)).unwrap();
         assert_eq!(launch.platform, platform);
@@ -135,6 +146,7 @@ fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
             None,
             Recorder::default(),
         )));
+        assert!(app.can_go_back());
         let pointer = |down| Event::Pointer {
             down,
             x: 40.0,
@@ -148,7 +160,7 @@ fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
         app.input(pointer(false));
         app.reset_graphics();
         assert!(app.game().unwrap().menu_open());
-        app.draw(&mut surface, (1024, 768), || {}).unwrap();
+        app.draw(&mut surface, size, || {}).unwrap();
         assert_eq!(surface.draws, 2);
         app.input(Event::Back);
         let screen = app.game().unwrap();

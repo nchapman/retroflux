@@ -5,7 +5,7 @@ use retroflux_frontend::{Backend, Control, Event};
 use retroflux_input::{Button, Pad};
 
 use crate::core::Core;
-use crate::display::{SIZE, Screen};
+use crate::display::Screen;
 use crate::{Storage, host};
 
 #[test]
@@ -70,7 +70,7 @@ fn exercise() {
     std::fs::remove_file(storage.roms.join("Pulse.pulse")).unwrap();
     let path = storage.roms.join("Hardware.diag");
     std::fs::write(&path, b"test").unwrap();
-    let mut screen = Screen::new(false).unwrap();
+    let mut screen = Screen::new(storage.device, false).unwrap();
     let output = screen.output().unwrap();
     assert!(Core::new(&path, "diag", &storage.roms, output).is_err());
     let core = Core::new(&library, "diag", &storage.roms, output).unwrap();
@@ -104,7 +104,7 @@ fn exercise() {
             app.update();
             pump.wait_event_timeout(10);
         }
-        app.draw(&mut screen, SIZE, || {}).unwrap();
+        app.draw(&mut screen, storage.device.size(), || {}).unwrap();
         let launch = app.input(Event::Button(Button::A, false)).unwrap();
         let wakes = host::Wakes::default();
         app.start(Ok(core
@@ -149,7 +149,7 @@ fn exercise() {
             }
             let mut colors = None;
             let draw = app
-                .draw(&mut screen, SIZE, || {
+                .draw(&mut screen, storage.device.size(), || {
                     colors = Some((pixel(192), pixel(576)))
                 })
                 .unwrap();
@@ -174,7 +174,7 @@ fn exercise() {
                         continue;
                     }
                     let redraw = app
-                        .draw(&mut screen, SIZE, || {
+                        .draw(&mut screen, storage.device.size(), || {
                             assert_eq!((pixel(192), pixel(576)), expected);
                         })
                         .unwrap();
@@ -193,7 +193,7 @@ fn exercise() {
             }
         }
         app.input(Event::Back);
-        app.draw(&mut screen, SIZE, || {}).unwrap();
+        app.draw(&mut screen, storage.device.size(), || {}).unwrap();
         assert!(app.game().unwrap().screen().unwrap().menu_open());
         app.close().unwrap();
     }

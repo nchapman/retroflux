@@ -28,6 +28,7 @@ pub enum Platform {
     Desktop,
     Android,
     TrimuiBrick,
+    Rg40xxV,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

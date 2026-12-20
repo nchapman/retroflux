@@ -370,7 +370,7 @@ pub(super) fn rows(
                 match platform {
                     Platform::Desktop => "Both stick clicks and F1 always work.",
                     Platform::Android => "Both stick clicks and Android Back always work.",
-                    Platform::TrimuiBrick => "The Menu button always works.",
+                    Platform::TrimuiBrick | Platform::Rg40xxV => "The Menu button always works.",
                 },
                 Field::Menu,
                 front.shortcuts.start_select,

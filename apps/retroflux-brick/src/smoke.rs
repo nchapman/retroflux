@@ -11,12 +11,12 @@ use retroflux_native::Game;
 use retroflux_ui::{Frame, Ui};
 use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
 
-use crate::display::{SIZE, Screen};
+use crate::display::Screen;
 use crate::{Storage, host};
 
 pub fn run(window: bool) -> AppResult<()> {
     if window {
-        exercise(&mut Screen::new(false)?, 180)
+        exercise(&mut Screen::new(crate::Device::Brick, false)?, 180)
     } else {
         exercise(&mut Headless, 5)
     }
@@ -38,7 +38,7 @@ fn exercise(surface: &mut impl Presentation, count: u64) -> AppResult<()> {
         app.update();
         pump.wait_event_timeout(10);
     }
-    app.draw(surface, SIZE, || {})?;
+    app.draw(surface, storage.device.size(), || {})?;
     let launch = app
         .input(Event::Button(Button::A, false))
         .ok_or("Cannot open Pulse")?;
@@ -61,7 +61,7 @@ fn exercise(surface: &mut impl Presentation, count: u64) -> AppResult<()> {
         }
         if let Some(event) = pump.wait_event_timeout(100)
             && wakes.received(&event)
-            && let Some(frame) = app.draw(surface, SIZE, || {})?.presented
+            && let Some(frame) = app.draw(surface, storage.device.size(), || {})?.presented
             && frame.sequence > sequence
         {
             sequence = frame.sequence;
@@ -73,7 +73,7 @@ fn exercise(surface: &mut impl Presentation, count: u64) -> AppResult<()> {
         start.elapsed().as_secs_f64()
     );
     app.input(Event::Back);
-    app.draw(surface, SIZE, || {})?;
+    app.draw(surface, storage.device.size(), || {})?;
     let screen = app.game().unwrap().screen().ok_or("Missing game screen")?;
     if !screen.menu_open() {
         return Err("Pause failed".into());
@@ -98,7 +98,7 @@ fn exercise(surface: &mut impl Presentation, count: u64) -> AppResult<()> {
         }
     }
     app.close()?;
-    app.draw(surface, SIZE, || {})?;
+    app.draw(surface, storage.device.size(), || {})?;
     println!(
         "Retroflux Brick: SDL {}, Pulse, pause, save preview and load OK",
         sdl2::version::version()
@@ -106,7 +106,7 @@ fn exercise(surface: &mut impl Presentation, count: u64) -> AppResult<()> {
     Ok(())
 }
 
-struct Headless;
+pub(super) struct Headless;
 impl Presentation for Headless {
     fn clear_frame(&mut self) {}
     fn set_scale(&mut self, _: Scale) {}

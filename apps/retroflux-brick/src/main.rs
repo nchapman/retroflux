@@ -1,4 +1,4 @@
-//! One SDL host for the physical Brick and its windowed development profile.
+//! One SDL host for Linux handhelds and the windowed Brick development profile.
 mod core;
 mod display;
 mod host;
@@ -13,23 +13,44 @@ use std::path::{Path, PathBuf};
 use retroflux_frontend::{AppResult, Application, Library, Platform, menu::Menu};
 use retroflux_native::{EXTENSIONS, Game};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Device {
+    Brick,
+    Rg40xxV,
+}
+
+impl Device {
+    const fn size(self) -> (u32, u32) {
+        match self {
+            Self::Brick => (1024, 768),
+            Self::Rg40xxV => (640, 480),
+        }
+    }
+}
+
 struct Storage {
+    device: Device,
     roms: PathBuf,
     data: PathBuf,
     saves: PathBuf,
 }
 
 impl Storage {
-    fn card(root: &Path) -> Self {
+    fn card(device: Device, root: &Path) -> Self {
+        let data = match device {
+            Device::Brick => ".userdata/tg5040/Retroflux",
+            Device::Rg40xxV => ".userdata/anbernic/Retroflux",
+        };
         Self {
+            device,
             roms: root.join("Roms"),
-            data: root.join(".userdata/tg5040/Retroflux"),
+            data: root.join(data),
             saves: root.join("Saves/Retroflux"),
         }
     }
 
     fn local(root: &Path) -> AppResult<Self> {
-        let storage = Self::card(root);
+        let storage = Self::card(Device::Brick, root);
         std::fs::create_dir_all(&storage.roms)?;
         let pulse = storage.roms.join("Pulse.pulse");
         if !pulse.try_exists()? {
@@ -39,14 +60,16 @@ impl Storage {
     }
 
     fn device(device: Option<&OsStr>, root: Option<&OsStr>) -> AppResult<Self> {
-        if device != Some(OsStr::new("brick")) {
-            return Err("--device requires RETROFLUX_DEVICE=brick".into());
-        }
+        let device = match device.and_then(OsStr::to_str) {
+            Some("brick") => Device::Brick,
+            Some("rg40xxv") => Device::Rg40xxV,
+            _ => return Err("--device requires RETROFLUX_DEVICE=brick or rg40xxv".into()),
+        };
         let root = Path::new(root.ok_or("Missing RETROFLUX_STORAGE")?);
         if !root.is_absolute() {
             return Err("RETROFLUX_STORAGE must be an absolute card root".into());
         }
-        Ok(Self::card(root))
+        Ok(Self::card(device, root))
     }
 
     fn lessui() -> AppResult<Self> {
@@ -62,6 +85,7 @@ impl Storage {
             return Err("This build requires a TrimUI Brick".into());
         }
         Ok(Self {
+            device: Device::Brick,
             roms: directory("SDCARD_PATH")?.join("Roms"),
             data: directory("USERDATA_PATH")?.join("Retroflux"),
             saves: directory("SAVES_PATH")?.join("Retroflux"),
@@ -73,7 +97,7 @@ impl Storage {
             root: self.roms.clone(),
             options: Default::default(),
         };
-        // Brick cannot switch discs during playback, so keep each one launchable.
+        // Handhelds cannot switch discs during playback, so keep each one launchable.
         library.options.show_discs = true;
         library
     }
@@ -89,7 +113,11 @@ impl Storage {
             extensions.extend(core.extensions());
         }
         let menu = Menu::with_storage(self.library(), self.data.clone(), true, &extensions);
-        Ok(Application::new(Platform::TrimuiBrick, menu))
+        let platform = match self.device {
+            Device::Brick => Platform::TrimuiBrick,
+            Device::Rg40xxV => Platform::Rg40xxV,
+        };
+        Ok(Application::new(platform, menu))
     }
 }
 
@@ -145,9 +173,11 @@ fn main() -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use retroflux_frontend::Event;
+    use retroflux_input::Button;
 
     #[test]
-    fn device_requires_a_brick_and_an_absolute_card_root() {
+    fn device_requires_a_known_model_and_an_absolute_card_root() {
         let brick = Some(OsStr::new("brick"));
         let root = Some(OsStr::new("/card"));
         assert!(Storage::device(None, root).is_err());
@@ -155,6 +185,36 @@ mod tests {
         assert!(Storage::device(brick, None).is_err());
         assert!(Storage::device(brick, Some(OsStr::new(""))).is_err());
         assert!(Storage::device(brick, Some(OsStr::new("card"))).is_err());
+    }
+
+    #[test]
+    fn rg40xxv_uses_the_supplied_library_and_its_own_data_directory() -> AppResult<()> {
+        let card = tempfile::tempdir()?;
+        let root = card.path();
+        let model = Some(OsStr::new("rg40xxv"));
+        assert!(Storage::device(model, Some(OsStr::new("card"))).is_err());
+        let storage = Storage::device(model, Some(root.as_os_str()))?;
+        assert_eq!(storage.device.size(), (640, 480));
+        assert_eq!(storage.roms, root.join("Roms"));
+        assert_eq!(storage.saves, root.join("Saves/Retroflux"));
+        assert_eq!(storage.data, root.join(".userdata/anbernic/Retroflux"));
+        assert!(storage.application(None).is_err());
+        std::fs::create_dir(&storage.roms)?;
+        std::fs::write(storage.roms.join("Pulse.pulse"), [0])?;
+        let mut app = storage.application(None)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.playable() {
+            assert!(std::time::Instant::now() < deadline);
+            app.update();
+            std::thread::yield_now();
+        }
+        app.draw(&mut smoke::Headless, storage.device.size(), || {})?;
+        assert!(!app.can_go_back());
+        let launch = app.input(Event::Button(Button::A, false)).unwrap();
+        assert_eq!(launch.platform, Platform::Rg40xxV);
+        assert_eq!(launch.game.name, "Pulse");
+        assert!(storage.saves.is_dir() && storage.data.is_dir());
+        Ok(())
     }
 
     #[test]
@@ -169,6 +229,7 @@ mod tests {
         let card = tempfile::tempdir()?;
         let root = card.path();
         let device = Storage::device(Some(OsStr::new("brick")), Some(root.as_os_str()))?;
+        assert_eq!(device.device.size(), (1024, 768));
         assert_eq!(device.roms, root.join("Roms"));
         assert_eq!(device.saves, root.join("Saves/Retroflux"));
         assert_eq!(device.data, root.join(".userdata/tg5040/Retroflux"));
