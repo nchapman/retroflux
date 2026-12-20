@@ -76,6 +76,10 @@ fn checkpoint_previews_match_power_on_previews() {
     fs::remove_file(&path).unwrap();
     let out = cmd.args(["--preview", "replay"]).output().unwrap();
     assert!(out.status.success(), "{out:?}");
+    assert_eq!(fs::read(&path).unwrap(), fast);
+    fs::remove_file(&path).unwrap();
+    let out = cmd.args(["--preview-jobs", "2"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
     assert_eq!(fs::read(path).unwrap(), fast);
 }
 
@@ -118,7 +122,8 @@ fn restored_video_drift_blocks_publication_but_replay_mode_works() {
     let out = cmd.output().unwrap();
     assert!(!out.status.success());
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("checkpoint preview diverged at frame 1"),
+        String::from_utf8_lossy(&out.stderr)
+            .contains("checkpoint preview diverged at frame 1 (resumed branch: video)"),
         "{out:?}"
     );
     assert!(!dir.0.join("route.rfr").exists());

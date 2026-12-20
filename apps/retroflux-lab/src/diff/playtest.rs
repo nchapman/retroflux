@@ -84,6 +84,15 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .help("Steps per choice (1–60)"),
         )
         .arg(
+            Arg::new("preview-jobs")
+                .long("preview-jobs")
+                .default_value("1")
+                .value_parser(value_parser!(u8).range(1..=8))
+                .help(
+                    "Maximum parallel power-on preview workers per decision (not model requests)",
+                ),
+        )
+        .arg(
             Arg::new("preview")
                 .long("preview")
                 .default_value("auto")
@@ -248,6 +257,44 @@ fn preview(
     Ok((steps, player.screen(branch)?))
 }
 
+fn replay_choices<'a>(
+    route: &Route,
+    args: &ArgMatches,
+    actions: &[(&'a str, Frame)],
+    hold: u32,
+    player: &Player,
+    seen: &HashSet<[u8; 32]>,
+) -> AppResult<Vec<Choice<'a>>> {
+    let jobs = usize::from(*args.get_one::<u8>("preview-jobs").unwrap());
+    let simulate = |(buttons, input)| -> AppResult<Choice<'a>> {
+        let mut worker = route.replay(args, None)?;
+        let (steps, picture) = preview(route, &mut worker, input, hold, player)?;
+        worker.close()?;
+        Ok(Choice::observe(buttons, steps, seen, picture))
+    };
+    if jobs == 1 {
+        return actions.iter().copied().map(simulate).collect();
+    }
+    // Only simulate in parallel. Keep the model's labels and tie breaks in
+    // declaration order, and join every worker before committing an input.
+    let mut choices = Vec::with_capacity(actions.len());
+    for batch in actions.chunks(jobs) {
+        std::thread::scope(|scope| -> AppResult<()> {
+            let mut workers = Vec::new();
+            for &action in batch {
+                workers.push(std::thread::Builder::new().spawn_scoped(scope, move || {
+                    simulate(action).map_err(|err| err.to_string())
+                })?);
+            }
+            for worker in workers {
+                choices.push(worker.join().map_err(|_| "preview worker panicked")??);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(choices)
+}
+
 struct Checkpoints {
     branch: Peer,
     // Some cores omit audio resampler history from otherwise useful states.
@@ -293,19 +340,24 @@ impl Checkpoints {
         // The branch is back at the decision boundary. Follow the chosen
         // input so the next checkpoint costs one hold, not the whole route.
         let resumed = route.advance(&mut self.branch, frame, input)?;
-        for result in [preview, &resumed] {
+        for (stage, result) in [("selected preview", preview), ("resumed branch", &resumed)] {
             // Oracle channels are video, audio, AV. Only speculative audio
             // may differ; the witness and final replay include it.
-            if result.shutdown != actual.shutdown
-                || result.unavailable != actual.unavailable
-                || result.hashes[0] != actual.hashes[0]
-                || result.hashes[2] != actual.hashes[2]
-            {
-                return Err(format!(
-                    "checkpoint preview diverged at frame {frame}; retry with --preview replay"
-                )
-                .into());
-            }
+            let channel = if result.shutdown != actual.shutdown {
+                "shutdown"
+            } else if result.unavailable != actual.unavailable {
+                "channel availability"
+            } else if result.hashes[0] != actual.hashes[0] {
+                "video"
+            } else if result.hashes[2] != actual.hashes[2] {
+                "AV metadata"
+            } else {
+                continue;
+            };
+            return Err(format!(
+                "checkpoint preview diverged at frame {frame} ({stage}: {channel}); retry with --preview replay"
+            )
+            .into());
         }
         Ok(())
     }
@@ -366,14 +418,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
                 workers.close()?;
                 eprintln!("Checkpoint unavailable or branch ended; using replay previews");
             }
-            let mut choices = Vec::new();
-            for &(buttons, input) in &actions {
-                let mut worker = route.replay(args, None)?;
-                let (steps, picture) = preview(&route, &mut worker, input, hold, &player)?;
-                worker.close()?;
-                choices.push(Choice::observe(buttons, steps, &seen, picture));
-            }
-            choices
+            replay_choices(&route, args, &actions, hold, &player, &seen)?
         };
         let held = route
             .steps

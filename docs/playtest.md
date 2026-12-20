@@ -165,6 +165,11 @@ An invalid reply or request failure aborts the run; there's no fallback move.
   the run. Force this slower path with `--preview replay`. It checks the whole
   prefix for each choice, so work grows quadratically with decisions. Both
   modes check a ten-minute budget between steps.
+- `--preview-jobs N` (1–8, default 1) lets a single playtest simulate up to
+  N power-on alternatives concurrently in isolated workers. Use it with
+  `--preview replay` for expensive resets. Each alternative still replays
+  and checks the entire prefix. More workers cost memory and CPU; they do
+  not change choice order, checkpoint previews or the number of model calls.
 - The selected checkpoint preview and the worker following that choice must
   match live video, AV settings and shutdown on every step. A mismatch stops
   the run; retry with `--preview replay`. Restored audio can drift, so a second
