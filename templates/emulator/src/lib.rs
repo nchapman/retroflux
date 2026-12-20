@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod machine;
+#[cfg(feature = "profile")]
+pub mod profile;
 
 use machine::{HEIGHT, Machine, WIDTH};
 use retroflux_sdk::{

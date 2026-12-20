@@ -46,6 +46,34 @@ p99 and the slowest 60-step window as well as throughput. Profile a slow
 window before optimizing; compare the optimized path with a simple stepper
 at boundary cases. A matching digest is not a hardware correctness test.
 
+## Profiling without release overhead
+
+The [synthetic profile example](../examples/profile.rs) uses separate
+release builds to time steps and count work. Generate a capture with no ROM:
+
+```sh
+mise run lock
+umask 077
+mkdir -p target
+cargo run --release --locked --example profile > target/timing.json
+cargo run --release --locked --example profile --features profile -- target/timing.json > target/capture.json
+```
+
+Then use a trusted `retroflux-lab` with `profile report` (for example,
+the Lab that generated this workspace). The older SDK-pinned launcher
+used by `mise run lab` does not provide this command.
+
+```sh
+retroflux-lab profile report --input target/capture.json --output target/report.json --html target/profile.html
+```
+
+Open the HTML locally. This single synthetic trial demonstrates the format,
+not a performance claim. For a real core, keep a small set of counters at
+actual CPU, video, audio and scheduling events. Count zeroes and drain once
+per host step; keep the hooks and storage behind `#[cfg(feature = "profile")]`.
+Normal exports must not enable `profile`. Use frozen routes for performance
+comparisons, keep captures private, and treat work counts as leads, not time.
+
 ## Extending the fixture
 
 - The [adapter](../src/lib.rs) decodes and validates the one-byte column

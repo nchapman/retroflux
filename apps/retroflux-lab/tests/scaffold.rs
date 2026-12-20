@@ -189,6 +189,54 @@ fn use_local_crates(root: &Path) {
     fs::write(manifest, toml::to_string(&data).unwrap()).unwrap();
 }
 
+fn check_profile(root: &Path, target: &Path, use_checkout: bool) {
+    let run = |extra: &[&str]| {
+        let mut command = Command::new(env!("CARGO"));
+        command.current_dir(root).env("CARGO_TARGET_DIR", target);
+        if use_checkout {
+            command.env("CARGO_NET_OFFLINE", "true");
+        }
+        command
+            .args(["run", "--release", "--locked", "--example", "profile"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let timing = run(&[]);
+    assert!(timing.status.success(), "{timing:?}");
+    let raw: serde_json::Value = serde_json::from_slice(&timing.stdout).unwrap();
+    assert!(raw["cases"][0].get("counters").is_none());
+    fs::write(root.join("timing.json"), timing.stdout).unwrap();
+    let capture = run(&["--features", "profile", "--", "timing.json"]);
+    assert!(capture.status.success(), "{capture:?}");
+    let data: serde_json::Value = serde_json::from_slice(&capture.stdout).unwrap();
+    let case = &data["cases"][0];
+    assert_eq!(case["trials"], raw["cases"][0]["trials"]);
+    assert_eq!(
+        case["counters"]["dist.bar.direction.forward"],
+        serde_json::json!(vec![1; 120])
+    );
+    assert_eq!(
+        case["counters"]["dist.bar.direction.reverse"],
+        serde_json::json!(vec![0; 120])
+    );
+    fs::write(root.join("capture.json"), capture.stdout).unwrap();
+    let report = lab(
+        root,
+        &[
+            "profile",
+            "report",
+            "--input",
+            "capture.json",
+            "--output",
+            "report.json",
+            "--html",
+            "profile.html",
+        ],
+    );
+    assert!(report.status.success(), "{report:?}");
+}
+
 // Mirror the starter's `mise run check` without trusting a temporary mise.toml.
 fn check_generated_workspace(use_checkout: bool) {
     let temp = tempfile::tempdir().unwrap();
@@ -238,6 +286,7 @@ fn check_generated_workspace(use_checkout: bool) {
     cargo(&["build", "--locked", "--workspace"]);
     cargo(&["test", "--locked", "--workspace", "--all-features"]);
     cargo(&["run", "--release", "--locked", "--example", "bench"]);
+    check_profile(&root, &target, use_checkout);
     cargo(&["build", "--release", "--locked", "--workspace"]);
     let library = format!(
         "{}test_port_libretro{}",

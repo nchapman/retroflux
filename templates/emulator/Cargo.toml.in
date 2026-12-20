@@ -26,6 +26,7 @@ name = "native_{{crate}}"
 
 [features]
 diagnostics = ["dep:retroflux-trace"]
+profile = []
 
 [dependencies]
 retroflux-state.workspace = true
@@ -35,6 +36,7 @@ retroflux-sdk.workspace = true
 [dev-dependencies]
 retroflux-core.workspace = true
 retroflux-test-host.workspace = true
+serde_json = "1"
 
 [lints]
 workspace = true

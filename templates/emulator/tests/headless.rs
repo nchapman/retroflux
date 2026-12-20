@@ -33,6 +33,21 @@ fn checkpoint_replays_the_same_column_and_rejects_invalid_positions() {
     assert!(host.restore_state(&[16]).is_err());
 }
 
+#[cfg(feature = "profile")]
+#[test]
+fn profile_counts_reverse_steps_and_drains_to_zero() {
+    use native_{{crate}}::profile;
+
+    let mut host = TestHost::<Core>::load_counting(Content::None).unwrap();
+    profile::take();
+    host.input.push([((0, REVERSE), 1)].into());
+    host.run_frames(2).unwrap();
+    let counts = profile::take();
+    assert_eq!(counts[0], ("dist.bar.direction.forward", 1));
+    assert_eq!(counts[1], ("dist.bar.direction.reverse", 1));
+    assert!(profile::take().iter().all(|(_, count)| *count == 0));
+}
+
 #[cfg(feature = "diagnostics")]
 #[test]
 fn observed_step_reports_the_display_store_without_changing_output() {

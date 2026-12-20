@@ -14,6 +14,8 @@ impl Machine {
         row[usize::from(self.column)] = if reverse { 0xf800 } else { 0x07e0 };
         let stride = if reverse { WIDTH - 1 } else { 1 };
         self.column = ((usize::from(self.column) + stride) % WIDTH) as u8;
+        #[cfg(feature = "profile")]
+        crate::profile::bar_step(reverse);
         [row; HEIGHT]
     }
 }
