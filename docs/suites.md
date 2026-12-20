@@ -143,10 +143,12 @@ For example, after reviewing a recording you already have:
   and system directories. Both start empty unless you pin firmware below.
 - Set `"single_pad": true` **on each applicable case** to select a standard
   digital joypad on P1 and disconnect P2 after loading content, before frame 0.
-  Both cores must advertise P1 device 1 and a second port. Other ports are
-  untouched. This does **not** configure memory cards; pin any necessary core
-  options separately and verify the resulting devices. Use `.rfr`; inspection
-  and freeze reject a layout mismatch. Omit the field for core defaults.
+  Each core must register P1 device 1 and a second port, or, if it registers
+  no controller types, [label digital buttons on both ports](playtest.md).
+  Other ports are untouched. This does **not** configure memory cards; pin
+  any necessary core options separately and verify the resulting devices.
+  Use `.rfr`; inspection and freeze reject a layout mismatch. Omit the field
+  for core defaults.
 - `compare` defaults to `video,audio,av`. Use the same exact channels and
   semantics as [diff](diff.md). Include `system`, `vram`, `save` or `rtc`
   only when available and deterministic. These comparisons don't inform the

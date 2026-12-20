@@ -64,8 +64,16 @@ impl Core {
                 description: c"Test Button".as_ptr(),
             },
             InputDescriptor::default(),
+            InputDescriptor::default(),
         ];
-        assert!(self.request(SET_CONTROLLER_INFO, &mut ports));
+        if self.scenario == "descriptor-pads" {
+            buttons[1] = InputDescriptor {
+                port: 1,
+                ..buttons[0]
+            };
+        } else {
+            assert!(self.request(SET_CONTROLLER_INFO, &mut ports));
+        }
         assert!(self.request(SET_INPUT_DESCRIPTORS, &mut buttons));
         assert!(self.environment.unwrap()(
             GET_INPUT_BITMASKS,

@@ -302,7 +302,7 @@ extern "C" fn retro_set_controller_port_device(port: u32, device: u32) {
     if enabled(&scenario)
         || matches!(
             scenario.as_str(),
-            "capabilities" | "four-pads" | "flycast-pad"
+            "capabilities" | "four-pads" | "flycast-pad" | "descriptor-pads"
         )
     {
         trace(&format!("controller port={port} device={device}"));

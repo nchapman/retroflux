@@ -10,9 +10,15 @@ For new port recordings, start with [the suite generator](suites.md#record-a-new
 Use the approved decision player for gameplay and offline Pulse for a smoke test.
 Use the commands below to experiment with one case.
 
-For cores advertising a standard P1 joypad and a second port, `--single-pad`
-selects P1 digital and disconnects P2 for every preview, live and verification
-worker. Use `.rfr` and repeat the flag when extending such a prefix. The
+`--single-pad` selects a digital P1 joypad and disconnects P2 for every
+preview, live and verification worker. Controller choices registered by the
+core take precedence: P1 must offer device 1 and P2 must be present. Only
+when there are no choices can Lab use input descriptors instead. Both P1 and
+P2 must label at least one standard joypad button (device 1, index 0, ID 0–15).
+This fallback doesn't enable manual `--controller` overrides. Check the core's
+logs to confirm the layout: libretro doesn't acknowledge device changes.
+
+Use `.rfr` and repeat the flag when extending such a prefix. The
 frontend and Lab `diff` apply the recorded devices automatically on replay.
 
 ## Try Pulse offline

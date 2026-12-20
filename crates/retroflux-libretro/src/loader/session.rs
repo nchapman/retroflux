@@ -286,8 +286,15 @@ impl LibretroSession {
 
     /// Pin a standard digital pad on P1 and disconnect P2. Leave other ports alone.
     pub fn set_single_pad(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
-        self.set_controller(host, 0, retroflux_libretro_sys::RETRO_DEVICE_JOYPAD)?;
-        self.set_controller(host, 1, retroflux_libretro_sys::RETRO_DEVICE_NONE)
+        use retroflux_libretro_sys::{RETRO_DEVICE_JOYPAD, RETRO_DEVICE_NONE};
+
+        if self.env.input.describes_pad_pair() {
+            self.apply_controller(host, 0, RETRO_DEVICE_JOYPAD)?;
+            self.apply_controller(host, 1, RETRO_DEVICE_NONE)
+        } else {
+            self.set_controller(host, 0, RETRO_DEVICE_JOYPAD)?;
+            self.set_controller(host, 1, RETRO_DEVICE_NONE)
+        }
     }
 
     /// Select an advertised controller, or disconnect a port (device 0).
@@ -301,17 +308,28 @@ impl LibretroSession {
         if self.state != State::Active {
             return Err(CoreError::Ended);
         }
-        if host.input.max_users().is_some_and(|n| port >= n)
-            || !self
-                .controllers()
-                .iter()
-                .any(|c| c.port == port && (device == 0 || c.id == device))
+        if !self
+            .controllers()
+            .iter()
+            .any(|c| c.port == port && (device == 0 || c.id == device))
         {
+            return Err(CoreError::Controller { port, device });
+        }
+        self.apply_controller(host, port, device)
+    }
+
+    fn apply_controller(
+        &mut self,
+        host: &mut Host<'_>,
+        port: u32,
+        device: u32,
+    ) -> Result<(), CoreError> {
+        if host.input.max_users().is_some_and(|n| port >= n) {
             return Err(CoreError::Controller { port, device });
         }
         self.begin_operation()?;
         invoke(&mut self.env, Some(host), false, || {
-            // SAFETY: Active session and a port/device from this core's registration.
+            // SAFETY: Active session and port/device validated against core metadata.
             unsafe { (self.core.exports.retro_set_controller_port_device)(port, device) }
         })?;
         self.check_shutdown()?;

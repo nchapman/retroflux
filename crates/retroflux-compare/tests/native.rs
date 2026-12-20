@@ -8,13 +8,15 @@ use retroflux_sdk::{
 const ALL: &[retroflux_compare::Channel] = &[Video, Audio, Av, System, Vram, Save, Rtc];
 
 fn replay() -> Replay {
-    replay_with(None)
+    replay_with(None, false)
 }
 
-fn replay_with(content: Option<&[u8]>) -> Replay {
+fn replay_with(content: Option<&[u8]>, single_pad: bool) -> Replay {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("route.rfr");
-    let mut recording = Recording::create(&path, content_id(content).unwrap()).unwrap();
+    let mut recording =
+        Recording::create_with_controllers(&path, content_id(content).unwrap(), single_pad)
+            .unwrap();
     for n in 1..=3 {
         let mut input = Frame::default();
         input.0[30] = n;
@@ -367,8 +369,15 @@ fn bad_options_invalid_mode_and_step_errors_identify_side_and_frame() {
 }
 
 #[test]
+fn native_comparison_rejects_libretro_controller_pins() {
+    let pinned = replay_with(None, true);
+    let result = compare::<Reference, Candidate>(pinned, Content::None, ALL, &[], &[]);
+    assert!(matches!(result, Err(Error::Recording(_))));
+}
+
+#[test]
 fn content_identity_is_checked_before_loading_either_emulator() {
-    let route = || replay_with(Some(b"expected"));
+    let route = || replay_with(Some(b"expected"), false);
     let run =
         |bytes| compare::<Reference, Candidate>(route(), Content::Bytes(bytes), ALL, &[], &[]);
     assert!(run(b"expected").unwrap().matched());
