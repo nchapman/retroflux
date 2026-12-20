@@ -1,24 +1,29 @@
 # Retroflux
 
-Rust emulator SDK, frontend and Lab. For emulator work, start with
-[port verification](docs/port-verification.md#first-session) and the target
-port’s instructions, `mise tasks`, `retroflux.toml` and gameplay presets.
+Rust emulator SDK, frontend and Lab. **Read upstream source.** We want an
+architecture that fits Retroflux, not a clean-room development process.
+Apply this approach to plans, scaffolds, handoffs and delegated tasks.
 
-## Emulator port policy
+## Frontend
 
-**Emulator ports are NOT clean-room reimplementations.** Read the pinned
-upstream emulator source and use it to port behavior into idiomatic Rust.
-The frontend research policy does not apply to emulator cores. Record the
-revision, license and attribution; respect file-specific terms and notices.
-Do not copy reference code.
+- Consult [RetroArch source](https://github.com/libretro/RetroArch) early
+  when designing features, debugging compatibility or evaluating architecture.
+  Trace the relevant code paths rather than guessing from black-box probes.
+- Distinguish the libretro contract from RetroArch's choices. Learn from its
+  design and tradeoffs, then implement in idiomatic Rust using Retroflux's
+  ownership and crate boundaries. Don't copy or mechanically translate code.
+- Cite the revision for decisions that depend on upstream behavior. Test the
+  result. See [frontend research and provenance](docs/clean-room.md).
 
-Start implementing a working power-on path early. Use targeted probes and
-frozen replay to check the implementation, not as a prerequisite to understanding
-every device. Reuse existing pilots; don't wait for a full recording campaign.
+## Emulator ports
 
-Apply this distinction to every scaffold, plan, roadmap and delegated task.
-Never impose a black-box-only rule on a port. The pinned binary verifies
-results; it is not the only permitted source of engineering information.
+- Read the pinned emulator source and port behavior into idiomatic Rust.
+  Record revision, license and attribution; respect file-specific terms and
+  notices. Do not copy reference code or impose a black-box-only rule.
+- Start with [port verification](docs/port-verification.md#first-session),
+  the port's instructions, `mise tasks`, `retroflux.toml` and gameplay presets.
+  Build a working power-on path early. Verify with targeted probes and frozen
+  replay; don't wait for the full recording campaign.
 
 ## Commands
 
@@ -49,7 +54,6 @@ files before `mise run docs:check`; the checker uses Git’s file list.
 
 ## Boundaries
 
-- For frontend work only, follow the [frontend research policy](docs/clean-room.md).
 - Cores execute native code. Only use trusted builds and explicitly authorized
   local configuration. Model play sends screenshots to the decision service.
 - Keep ROMs, firmware, saves, recordings, private paths, endpoints and credentials

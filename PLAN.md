@@ -121,11 +121,10 @@ handhelds over raw keyboard/text, mouse, MIDI and other specialty peripherals.
 - Follow the [design principles](docs/design.md): one well-tested experience
   for our own machines, not accuracy presets. Respect third-party options and
   accept unmodified host-compatible cores without requiring Rust adapters.
-- Follow the [research policy](docs/clean-room.md). Pin the public header and
-  generation procedure. Separate ABI requirements, optional features, binary
-  observations and targeted source research. RetroArch is a behavioral
-  reference, not a template. Never copy or translate its implementation.
-  Document discrepancies and justify accommodations with reproducible tests.
+- [Study RetroArch source](docs/clean-room.md) for behavior and design
+  tradeoffs. Choose an architecture that fits Retroflux. Pin the public
+  header and generation procedure. Distinguish ABI requirements from
+  implementation choices and verify compatibility with reproducible tests.
 - Keep ordinary [checks](docs/architecture.md#fixtures-and-tools) headless and
   independent of external cores, games and RetroArch. Benchmark hot paths.
   Keep raw captures, game images, firmware and saves private.

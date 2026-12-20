@@ -9,7 +9,8 @@ Start with Mesen 2.1.1's [console interface](https://github.com/SourMesen/Mesen2
 [shared debugger](https://github.com/SourMesen/Mesen2/tree/2.1.1/Core/Debugger)
 and [NES-specific tools](https://github.com/SourMesen/Mesen2/tree/2.1.1/Core/NES/Debugger).
 [Community Edition](https://github.com/nesdev-org/MesenCE) continues that lineage.
-Study the boundaries, not the implementation. Follow the [clean-room policy](clean-room.md).
+Read the implementation to understand how those boundaries work, then
+evaluate the tradeoffs for Retroflux. See [source research](clean-room.md).
 
 ## SDK: what can a machine expose safely?
 

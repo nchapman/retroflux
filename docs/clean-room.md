@@ -1,28 +1,32 @@
-# Frontend compatibility research and provenance
+# Frontend source research and provenance
 
-**Frontend only. Emulator ports are not clean-room projects.** For emulator
-cores, read the pinned upstream source and follow the
-[emulator port policy](port-verification.md#recommended-path).
+**Read [RetroArch source](https://github.com/libretro/RetroArch) as a normal
+part of frontend engineering.** The goal is architectural independence,
+not isolation from upstream code. Use it to understand design tradeoffs,
+trace failures and learn how real cores interact with a frontend. There's
+no need to exhaust black-box experiments before reading the implementation.
 
-Use the [public libretro documentation](https://docs.libretro.com/development/cores/developing-cores/)
-and the standalone public `include/libretro.h` from
-[libretro-common](https://github.com/libretro/libretro-common) as the API contract.
-Retroflux is independently implemented. Earlier frontend work used a strict
-black-box policy. For new frontend work, targeted inspection of published
-RetroArch source is permitted to resolve specific questions about observable
-behavior, such as input defaults, callback ordering and playback transitions.
-This is not a claim of strict clean-room development.
+## How to use upstream code
 
-- Start with the public contract. Pin the relevant release and source commit;
-  record the question, source permalinks and conclusions in our own words.
-- Treat source as evidence of a version-specific choice, not a libretro
-  requirement. Check behavior against a released binary through public
-  interfaces and our diagnostic core where practical. Label unverified
-  findings and configuration or platform dependencies.
-- Design and implement independently. Do not copy, translate or port code,
-  reproduce internal architecture, vendor source or reverse engineer binaries.
-  Keep external checkouts outside the repository. This permission does not
-  change the ABI generation rules, project license or emulator port policies.
+- **Identify the contract.** The [libretro documentation](https://docs.libretro.com/development/cores/developing-cores/)
+  and pinned [libretro header](#libretro-api-1) define the public interface.
+  RetroArch shows one implementation, including version-specific choices.
+- **Study the design.** Follow related code across subsystems. For example,
+  when investigating a callback during teardown, trace registration, thread
+  ownership and resource release together. Decide which lifetime guarantees
+  Retroflux needs and where our Rust types can enforce them.
+- **Implement for Retroflux.** Adopt useful ideas where they fit our
+  [architecture](architecture.md). Do not copy, mechanically translate or
+  vendor upstream code. Keep external checkouts outside this repository.
+  Respect licenses, notices and the existing ABI generation rules.
+- **Verify the decision.** For behavior we rely on, cite the relevant commit
+  and source lines, explain the conclusion and add a focused test. Where
+  practical, compare the same scenario on a pinned release and Retroflux.
+  Distinguish source findings from observed results and note platform or
+  configuration dependencies.
+
+For emulator cores, follow the [porting guide](port-verification.md#recommended-path)
+and read the pinned emulator's source directly.
 
 ## Evidence required for changes
 
