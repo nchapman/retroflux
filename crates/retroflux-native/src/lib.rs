@@ -14,6 +14,21 @@ use retroflux_video::FrameReceiver;
 
 pub const EXTENSIONS: &[&str] = &["gb", "gbc", "pulse"];
 
+/// Share a monotonic timeline between the window and playback threads.
+/// Use fixed stage names so timing logs never need game titles or paths.
+pub fn log_launch(stage: &'static str) {
+    use std::io::Write;
+    use std::sync::LazyLock;
+
+    static START: LazyLock<Option<Instant>> = LazyLock::new(|| {
+        (std::env::var("RETROFLUX_LAUNCH_LOG").as_deref() == Ok("1")).then(Instant::now)
+    });
+    if let Some(start) = *START {
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        let _ = writeln!(std::io::stderr(), "Launch {ms:.3} ms: {stage}");
+    }
+}
+
 pub struct Game {
     screen: GameScreen<NativeControl>,
 }

@@ -8,6 +8,7 @@ use glow::HasContext;
 use retroflux_core::Geometry;
 use retroflux_frontend::{AppResult, Presentation};
 use retroflux_libretro::GlesOutput;
+use retroflux_native::log_launch;
 use retroflux_ui::{Frame, GlesRenderer, Ui};
 use retroflux_video::{FrameReceiver, Scale, SoftwareVideo, Viewport, notification};
 use sdl2::video::{GLContext, GLProfile, SwapInterval, Window};
@@ -23,6 +24,7 @@ pub struct Screen {
     ui: GlesRenderer,
     blitter: Blitter,
     frame: Texture,
+    first_frame: bool,
     notice: Texture,
     shared: [Texture; 4],
     message: Option<String>,
@@ -92,6 +94,7 @@ impl Screen {
             ui: unsafe { GlesRenderer::new(gl.clone())? },
             blitter: Blitter::new(gl.clone())?,
             frame: Texture::new(gl.clone())?,
+            first_frame: true,
             notice: Texture::new(gl.clone())?,
             shared: [
                 Texture::new(gl.clone())?,
@@ -185,6 +188,7 @@ impl Screen {
 
 impl Presentation for Screen {
     fn clear_frame(&mut self) {
+        self.first_frame = true;
         self.frame.clear();
         self.set_notification(None);
     }
@@ -212,6 +216,9 @@ impl Presentation for Screen {
         let Some((video, geometry)) = frames.latest() else {
             return Ok(false);
         };
+        if self.first_frame {
+            log_launch("first frame acquired");
+        }
         self.begin();
         self.video(size, video, geometry)?;
         if let Some(text) = self.message.take() {
@@ -228,7 +235,14 @@ impl Presentation for Screen {
                 false,
             );
         }
+        if self.first_frame {
+            log_launch("first frame drawn, swapping");
+        }
         self.present(before_present)?;
+        if self.first_frame {
+            log_launch("first swap returned");
+            self.first_frame = false;
+        }
         Ok(true)
     }
 

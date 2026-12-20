@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
 use retroflux_frontend::{AppResult, Application, Event};
-use retroflux_input::Pad;
-use retroflux_native::Game;
+use retroflux_input::{Button, Pad};
+use retroflux_native::{Game, log_launch};
 use sdl2::event::{Event as SdlEvent, EventType, WindowEvent};
 use sdl2::joystick::Joystick;
 
@@ -42,13 +42,18 @@ impl Host {
         if let Some(game) = self.app.game() {
             self.dirty |= game.pad(self.pad);
         } else if let Some(input) = self.app.poll(Instant::now(), self.pad) {
+            if matches!(input, Event::Button(Button::A | Button::X, false)) && self.app.playable() {
+                log_launch("library confirm");
+            }
             if let Some(launch) = self.app.input(input) {
+                log_launch("starting game");
                 let wake = waker(events);
                 self.app.start(match &self.core {
                     Some(core) => core.start(launch, &self.storage.saves, wake),
                     None => Game::start(launch, &self.storage.saves, wake),
                 });
                 if let Some(game) = self.app.game() {
+                    log_launch("game attached");
                     game.pad(self.pad);
                 }
             }

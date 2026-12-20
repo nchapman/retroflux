@@ -4,6 +4,7 @@ mod libretro;
 mod settings;
 mod transport;
 
+use crate::log_launch;
 pub use cartridge::Cartridge;
 use cartridge::Saves;
 use settings::Settings;
@@ -69,6 +70,7 @@ impl Playback {
         let worker = thread::Builder::new()
             .name("retroflux-play".into())
             .spawn(move || {
+                log_launch("worker started");
                 let result = run(
                     player,
                     Worker {
@@ -250,10 +252,12 @@ fn play<E: Emulator>(
     open: impl Fn(AvInfo, u8) -> Option<Sound>,
 ) -> Result<(), String> {
     let bytes = cartridge.read().map_err(|e| e.to_string())?;
+    log_launch("cartridge read");
     let (path, directory) = cartridge.paths();
     std::fs::create_dir_all(directory).map_err(|e| format!("Opening saves: {e}"))?;
     let (settings, mut session) =
         Settings::load::<E>(path, directory, &bytes).map_err(|e| e.to_string())?;
+    log_launch("settings and core loaded");
     let slots = StateSlots::new(
         directory,
         E::INFO.name,
@@ -281,6 +285,7 @@ fn play<E: Emulator>(
     )
     .map_err(|e| format!("Opening saves: {e}"))?;
     drop(bytes);
+    log_launch("state slots and saves ready");
     log_mode(name, E::INFO.version, mode);
     run(
         worker,
@@ -340,6 +345,7 @@ where
 {
     let mut sound: Option<Sound> = None;
     let mut announce = false;
+    let mut first_frame = true;
     let mut started = None;
     while player.state() != State::Finished {
         let speed = menu.speed();
@@ -387,7 +393,13 @@ where
             Event::Control(Command::Resume) => {
                 // Combine startup/resume status with the first real frame wake.
                 announce = true;
+                log_launch("opening audio");
                 sound = open(player.mode().ok_or("Missing AV settings on resume")?);
+                log_launch(if sound.is_some() {
+                    "audio ready"
+                } else {
+                    "audio unavailable"
+                });
                 let now = Instant::now();
                 started = Some((now, player.stats()));
                 player.command(Transport::Resume, now);
@@ -416,6 +428,10 @@ where
                     })
                     .map_err(|e| e.to_string())?;
                 if tick.published {
+                    if first_frame {
+                        log_launch("first frame published");
+                        first_frame = false;
+                    }
                     menu.published();
                     if announce {
                         controls.publish(menu.status(false));

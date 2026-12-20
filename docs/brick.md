@@ -54,6 +54,16 @@ the normal `handheld` build has no wgpu or winit dependency. The Brick blends
 in display-encoded space, so translucent pixels and text edges can differ from
 a desktop surface that uses linear blending with sRGB conversion.
 
+### Time a game launch
+
+Run `RETROFLUX_LAUNCH_LOG=1 mise run brick:run` or set the same variable in
+the device launcher. Lines starting with `Launch` on stderr share one monotonic
+clock in milliseconds across threads and launches. Subtract **library confirm**
+from **first swap returned** for the time from selection through the first
+buffer swap, not the panel's scanout time. Compare adjacent milestones to
+isolate loading, audio open, frame production and rendering. Audio also opens
+on resume. Capture stderr in RAM on the handheld to avoid timing SD writes.
+
 ## Trusted Libretro core
 
 The packaged launcher **doesn't load external cores by default**. To opt in,
