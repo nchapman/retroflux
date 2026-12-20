@@ -35,9 +35,26 @@ impl Output {
                 .default_output_device()
                 .ok_or("no default output device")?,
         };
-        let supported = device.default_output_config()?;
-        let format = supported.sample_format();
-        let config = supported.config();
+        #[cfg(target_os = "linux")]
+        let default_alsa = id.is_none() && host.id() == cpal::HostId::Alsa;
+        #[cfg(not(target_os = "linux"))]
+        let default_alsa = false;
+        negotiate(
+            default_alsa,
+            || device.default_output_config(),
+            |config, format| Self::start(&device, config, format, input_rate, latency_ms, volume),
+        )
+    }
+
+    #[cfg(feature = "device")]
+    fn start(
+        device: &Device,
+        config: StreamConfig,
+        format: SampleFormat,
+        input_rate: f64,
+        latency_ms: u32,
+        volume: u8,
+    ) -> Result<Self> {
         if config.channels == 0 {
             return Err("output has no channels".into());
         }
@@ -151,8 +168,32 @@ pub fn output_devices() -> Result<Vec<(String, String)>> {
 mod tests;
 
 #[cfg(feature = "device")]
+fn negotiate<T>(
+    default_alsa: bool,
+    discover: impl FnOnce() -> std::result::Result<cpal::SupportedStreamConfig, cpal::Error>,
+    mut start: impl FnMut(StreamConfig, SampleFormat) -> Result<T>,
+) -> Result<T> {
+    // CPAL's ALSA backend probes hundreds of format/channel combinations to
+    // rank this format first. Let the default PCM accept or reject it directly.
+    if default_alsa {
+        let stereo = StreamConfig {
+            channels: 2,
+            sample_rate: 48_000,
+            buffer_size: cpal::BufferSize::Default,
+        };
+        match start(stereo, SampleFormat::F32) {
+            // Retry stream failures, not invalid Retroflux settings.
+            Err(error) if error.is::<cpal::Error>() => (),
+            result => return result,
+        }
+    }
+    let supported = discover()?;
+    start(supported.config(), supported.sample_format())
+}
+
+#[cfg(feature = "device")]
 fn build<T: SizedSample + FromSample<f32>>(
-    device: Device,
+    device: &Device,
     config: StreamConfig,
     mut reader: Reader,
 ) -> Result<Stream> {

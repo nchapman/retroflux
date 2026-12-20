@@ -72,6 +72,11 @@ Copy `target/brick/brick-audio` to a temporary directory on the Brick and run
 `./brick-audio` over SSH. It uses the default audio output without starting the
 frontend, touching game data or changing the mixer. No button presses required.
 
+On Linux, Retroflux tries 48 kHz stereo float on the default ALSA output
+before asking CPAL to enumerate configurations. If the stream fails to open
+or start, it falls back to normal negotiation. Explicit device selections and
+other audio backends always use the device's default configuration.
+
 The test opens 48 kHz stereo float streams directly and via CPAL's default
 configuration lookup, checking that the two configurations match. Each run
 waits for a silent callback. Compare **select** and **total** (through play)
