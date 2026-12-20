@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+record = []
+
 [dependencies]
 retroflux-cpu-macros.workspace = true
 

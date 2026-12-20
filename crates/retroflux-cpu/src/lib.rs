@@ -1,5 +1,9 @@
 //! Checked instruction encodings around ordinary Rust handlers.
 //!
+//! Use [`Word`] for arithmetic that should work on integers and, optionally,
+//! symbolic operands (feature `record`). Decoding and arithmetic are independent:
+//! a direct-only handler can still use plain Rust throughout.
+//!
 //! Start with a function or method ending in a `match` on a fetched word.
 //! Give each arm a name and an encoding, **most significant bit first**.
 //! The macro binds operands in that arm only. The guest still decides when to
@@ -62,4 +66,12 @@
 
 #![no_std]
 
+#[cfg(feature = "record")]
+extern crate alloc;
+
+#[cfg(feature = "record")]
+pub mod record;
+mod word;
+
 pub use retroflux_cpu_macros::decoder;
+pub use word::Word;

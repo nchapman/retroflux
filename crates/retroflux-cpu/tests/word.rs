@@ -1,0 +1,67 @@
+use retroflux_cpu::Word;
+
+#[test]
+fn byte_sums_distinguish_carry_from_signed_overflow() {
+    for a in 0..=u8::MAX {
+        for b in 0..=u8::MAX {
+            let wide = u16::from(a) + u16::from(b);
+            let signed = i16::from(a as i8) + i16::from(b as i8);
+            assert_eq!(a.carry_out(&b, 0xff), wide > 255);
+            assert_eq!(a.carry_out(&b, 15), (a & 15) + (b & 15) > 15);
+            assert_eq!(
+                a.overflowing_signed_add(b),
+                (wide as u8, !(-128..=127).contains(&signed))
+            );
+        }
+    }
+}
+
+fn mix<W: Word>(a: W, b: W, amount: u32) -> W {
+    a.wrapping_sub(b).rotate_left(amount).wrapping_shl(amount)
+}
+
+#[test]
+fn shift_counts_wrap_at_the_operand_width() {
+    assert_eq!(mix(0u8, 1, 9), 0xfe);
+    assert_eq!(mix(1u16, 2, 17), 0xfffe);
+    assert_eq!(mix(0x8000_0000u32, 0, 33), 2);
+    assert_eq!(mix(0x8001u16, 1, 16), 0x8000);
+}
+
+#[cfg(feature = "record")]
+mod recorded {
+    use super::*;
+    use retroflux_cpu::record::Expr;
+
+    #[test]
+    fn composite_expression_rebinds_without_reordering_subtraction() {
+        let result = mix(Expr::Input(0), Expr::Input(1), 17).wrapping_add(Expr::constant(2u16));
+        let zero = result.is_zero();
+        let high = result.high_bit();
+        for (regs, expected) in [([0, 1], 0), ([1, 0], 6), ([0x2000, 0], 0x8002)] {
+            let read = |index: usize| regs[index];
+            assert_eq!(result.eval(read), expected);
+            assert_eq!(zero.eval(read), expected == 0);
+            assert_eq!(high.eval(read), expected >= 0x8000);
+        }
+    }
+
+    #[test]
+    fn flags_use_the_same_input_snapshot_as_the_wrapped_sum() {
+        let a = Expr::Input(0);
+        let b = Expr::Input(1);
+        let carry = a.carry_out(&b, u32::MAX);
+        let (sum, overflow) = a.overflowing_signed_add(b);
+        for (regs, expected, c, v) in [
+            ([0x7fff_ffff, 1], 0x8000_0000, false, true),
+            ([0x8000_0000, u32::MAX], 0x7fff_ffff, true, true),
+            ([u32::MAX, 1], 0, true, false),
+            ([0, 0], 0, false, false),
+        ] {
+            let read = |index: usize| regs[index];
+            assert_eq!(sum.eval(read), expected);
+            assert_eq!(carry.eval(read), c);
+            assert_eq!(overflow.eval(read), v);
+        }
+    }
+}

@@ -37,6 +37,7 @@ run = [
     "cargo clippy --locked --workspace --all-targets -- -D warnings",
     { task = "build" },
     { task = "test" },
+    "cargo test --locked -p retroflux-cpu --features record",
     "cargo test --locked -p retroflux-libretro-export --features oracle --test export",
 ]
 
