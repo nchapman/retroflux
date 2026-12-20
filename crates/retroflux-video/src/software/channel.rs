@@ -94,27 +94,19 @@ impl FramePublisher {
     ) -> Result<bool, &'static str> {
         let latest = &self.latest;
         latest.check()?;
-        let empty = latest.pending.is_none();
+        let empty = latest.dimensions.is_none();
         #[cfg(feature = "gpu")]
         let empty = empty && latest.texture.is_none();
         if empty || (!self.dirty && self.geometry == Some(geometry)) {
             return Ok(false);
         }
-        let video = SoftwareVideo {
-            #[cfg(feature = "gpu")]
-            texture: latest.texture.clone(),
-            rgba: Arc::clone(&latest.rgba),
-            pending: latest.pending,
-            presentations: latest.presentations,
-            error: None,
-        };
         self.sequence += 1;
         let timing = sampled.map(|sampled| FrameTiming {
             sequence: self.sequence,
             sampled,
             published: Instant::now(),
         });
-        *self.input.input_buffer_mut() = Some((video, geometry, timing));
+        *self.input.input_buffer_mut() = Some((latest.clone(), geometry, timing));
         self.input.publish();
         // Release the recycled slot's reference immediately. Only the visible
         // and waiting slots can now pin buffers, leaving one free to write.
@@ -141,7 +133,7 @@ impl FramePublisher {
                 self.geometry?,
             ));
         }
-        let (width, height) = self.latest.pending?;
+        let (width, height) = self.latest.dimensions?;
         Some(((width, height, &self.latest.rgba), self.geometry?))
     }
 
@@ -173,7 +165,8 @@ impl VideoSink for FramePublisher {
             return false;
         };
         self.latest.texture = Some(frame.clone());
-        self.latest.pending = None;
+        self.latest.dimensions = None;
+        self.latest.pending = false;
         self.latest.presentations += 1;
         self.dirty = true;
         true

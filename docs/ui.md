@@ -1,6 +1,8 @@
 # Controller-first UI
 
-Run `mise run ui` to try the [frontend](../apps/retroflux/src/launcher.rs).
+The desktop and [Android](android.md) launchers run the same
+[Rust frontend](../crates/retroflux-frontend/src/application.rs).
+Run `mise run ui` to try it on desktop.
 Without arguments it generates 10,000 entries per system, keeps favorites in
 memory and never opens a ROM or loads a core. Pass a folder to browse real
 files, or add `--emulators DIR` to [launch games](library.md#launch-games).
@@ -33,7 +35,8 @@ change or reset zoom. With a library, the launcher remembers this setting
 locally in `.retroflux/zoom-*.txt` per library. F1–F8 request physical window sizes from 320×240 to
 3840×2160, including square and widescreen layouts. The window manager may
 constrain the size. During playback the same window shows the game.
-**F1** or **L3 + R3** opens the [game menu](cli.md#windowed-shortcuts).
+**F1** on desktop, **Back** on Android, **L3 + R3**, or a tap on the
+game opens the [game menu](cli.md#windowed-shortcuts).
 
 For a dedicated device, use `retroflux ui --fullscreen /path/to/Roms`
 as the startup command in a graphical session. Add `--emulators DIR` only
@@ -45,6 +48,9 @@ capacity through sysfs. A plus beside the gauge means charging.
 While **Save State** or **Load State** is highlighted, use Left and Right
 to choose a slot. The strip below the thumbnail shows the selected number.
 An empty slot and a save without a preview have different labels.
+With a pointer, tap a state row to select it, use the arrows under the
+preview to change slots, then tap the selected row or **Okay**. Swipe
+vertically on a long settings list to page through it.
 
 ## In-game options
 
@@ -115,7 +121,7 @@ fn browser<'a>(cursor: &'a mut ListState, names: &'a [String]) -> Element<'a, Ac
   the last layout's item count and visible range. Rebuild on changes before
   handling confirm. Layout clamps the cursor when the collection shrinks and
   calls the row builder only for the current page. See the [three list
-  examples](../apps/retroflux/src/launcher/menu.rs). Use
+  examples](../crates/retroflux-frontend/src/menu.rs). Use
   `.scroll_indicators(height, above, below)` to reserve two bands on an
   overflowing list. Layout shows each indicator only when rows are hidden
   on its side and omits both if a full row would no longer fit.
@@ -159,7 +165,7 @@ matching single-sample render pass. The renderer sets the viewport and
 scissor; draw it last. The host controls clearing, submission and presentation.
 Reuse a prepared UI across draws; submit the previous draw before preparing
 another. For one pass, `Renderer::render_to_view` handles preparation and
-submission. See the [shared drawing code](../apps/retroflux/src/ui/graphics.rs)
+submission. See the [shared drawing code](../crates/retroflux-frontend/src/ui/graphics.rs)
 and the [independent frontend examples](frontends.md).
 Disable default features for layout and input tests without wgpu.
 

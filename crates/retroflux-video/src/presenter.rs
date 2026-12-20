@@ -276,6 +276,9 @@ impl Renderer {
             adapter,
             &wgpu::DeviceDescriptor {
                 required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+                // Mobile GPUs share system RAM. Avoid desktop-sized Vulkan allocation pools.
+                #[cfg(target_os = "android")]
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
                 ..Default::default()
             },
         )?;
@@ -325,7 +328,7 @@ impl Renderer {
     }
 
     fn update(&mut self, video: &mut SoftwareVideo) -> Result<()> {
-        if let Some(upload) = video.take_upload()? {
+        if let Some(upload) = video.take_upload_if_needed(self.frame.is_none())? {
             self.upload(upload)?;
         } else if let Some(texture) = video.take_texture() {
             self.set_texture(texture)?;

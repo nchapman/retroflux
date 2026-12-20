@@ -5,14 +5,12 @@ use std::collections::BTreeMap;
 
 use clap::{Arg, ArgAction, Command};
 use retroflux_core::Host;
+use retroflux_frontend::settings::MenuPreferences;
 use retroflux_libretro::LibretroSession;
 use retroflux_runtime::OptionFile;
 
 use super::config::{CorePath, LaunchConfig, Mode};
 use super::{AppResult, finish, open};
-
-mod menu;
-pub(super) use menu::MenuPreferences;
 
 type Choices = BTreeMap<String, String>;
 
@@ -191,5 +189,51 @@ impl PendingOptions {
     pub(super) fn commit(self) -> AppResult<()> {
         self.0.commit(&self.1)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choice(value: &str) -> Choices {
+        Choices::from([("mode.音".into(), value.into())])
+    }
+
+    #[test]
+    fn startup_keeps_cli_choices_separate_even_after_the_window_takes_the_menu() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = || OptionFile::open(dir.path(), dir.path()).unwrap();
+        file().commit(&choice("base")).unwrap();
+        let load = |flags: &[&str], requested: Choices| {
+            let mut args = crate::config::test_config(flags);
+            args.options = requested;
+            args.content = Some("game".into());
+            Preferences::load(file(), &args).unwrap()
+        };
+        let flags = &["--game-menu"];
+        let (mut prefs, _) = load(flags, Choices::new());
+        let mut menu = prefs.menu.take().unwrap();
+        menu.save(true, &choice("fit"), &choice("game")).unwrap();
+        assert_eq!(prefs.cli.unwrap(), choice("base"));
+        assert_eq!(load(flags, Choices::new()).1, choice("game"));
+        let (mut prefs, effective) = load(flags, choice("requested"));
+        assert_eq!(effective, choice("requested"));
+        assert_eq!(prefs.menu.take().unwrap().defaults(), effective);
+        assert_eq!(prefs.cli.unwrap(), effective);
+        assert!(
+            load(&["--game-menu", "--reset-options"], Choices::new())
+                .1
+                .is_empty()
+        );
+        for flags in [
+            &[][..],
+            &["--game-menu", "--record-input", "x"],
+            &["--game-menu", "--replay-input", "x"],
+        ] {
+            let (prefs, effective) = load(flags, Choices::new());
+            assert!(prefs.menu.is_none() && prefs.cli.is_none());
+            assert_eq!(effective, choice("base"));
+        }
     }
 }

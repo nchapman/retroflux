@@ -4,6 +4,39 @@ use super::*;
 use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb};
 
 #[test]
+fn paused_software_frame_uploads_once_per_empty_renderer() -> Result<()> {
+    let (mut publisher, mut frames) = crate::frame_channel();
+    publisher.submit_frame(VideoFrame {
+        data: &[255; 12],
+        width: 3,
+        height: 2,
+        pitch: 6,
+        format: PixelFormat::Rgb565,
+    });
+    assert!(publisher.publish(SQUARE)?);
+    let mut first = noop_renderer(Bgra8Unorm)?;
+    first.update(frames.latest().unwrap().0)?;
+    draw(&mut first, (8, 6))?;
+    drop(first);
+    assert!(frames.latest().unwrap().0.take_upload()?.is_none());
+
+    let mut renderer = noop_renderer(Bgra8Unorm)?;
+    for _ in 0..2 {
+        renderer.update(frames.latest().unwrap().0)?;
+        let frame = renderer.frame.as_ref().expect("restore paused frame");
+        assert_eq!(frame.image.size(), (3, 2));
+        assert!(frame.fresh);
+        draw(&mut renderer, (8, 6))?;
+        renderer.update(frames.latest().unwrap().0)?;
+        assert!(!renderer.frame.as_ref().unwrap().fresh);
+        renderer.frame = None;
+    }
+    renderer.update(&mut SoftwareVideo::default())?;
+    assert!(renderer.frame.is_none());
+    Ok(())
+}
+
+#[test]
 fn software_uploads_reuse_the_binding_until_the_frame_size_changes() -> Result<()> {
     let mut renderer = noop_renderer(Bgra8UnormSrgb)?;
     assert_eq!(renderer.source_format, Rgba8UnormSrgb);

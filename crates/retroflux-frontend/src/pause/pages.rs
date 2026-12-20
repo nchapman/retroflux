@@ -1,10 +1,10 @@
 //! Construct the menu from capabilities of this session, not emulator names.
+use crate::Platform;
 use retroflux_input::{Button, PLAYERS};
-use retroflux_libretro::{CoreOption, DiscStatus};
 use retroflux_video::Scale;
 
-use super::super::settings::{Edit, Field, SHORTCUTS, Snapshot, button_name};
 use super::Action;
+use crate::settings::{CoreOption, DiscStatus, Edit, Field, SHORTCUTS, Snapshot, button_name};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Page {
@@ -176,7 +176,12 @@ fn buttons(shortcut: bool) -> Vec<(String, String)> {
         .collect()
 }
 
-pub(super) fn rows(page: &Page, settings: Option<&Snapshot>, player: usize) -> Vec<Row> {
+pub(super) fn rows(
+    page: &Page,
+    settings: Option<&Snapshot>,
+    player: usize,
+    platform: Platform,
+) -> Vec<Row> {
     use Page::*;
     if *page == Pause {
         let mut rows = vec![
@@ -362,7 +367,10 @@ pub(super) fn rows(page: &Page, settings: Option<&Snapshot>, player: usize) -> V
         Shortcuts => {
             let mut rows = vec![Row::toggle(
                 "Open Menu",
-                "Both stick clicks and F1 always work.",
+                match platform {
+                    Platform::Desktop => "Both stick clicks and F1 always work.",
+                    Platform::Android => "Both stick clicks and Android Back always work.",
+                },
                 Field::Menu,
                 front.shortcuts.start_select,
                 ["L3 + R3", "Start + Select"],

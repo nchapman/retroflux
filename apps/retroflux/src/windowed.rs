@@ -25,24 +25,14 @@ use super::{AppResult, AudioCount, describe, finish, options, summary};
 
 mod embedded;
 pub(super) use embedded::{Game, Notice};
-mod menu;
-mod preview;
+use retroflux_frontend::{Command, GameScreen, Platform, Status, pad as menu, preview};
 mod settings;
 mod timing;
 mod transport;
-use transport::{Command, Interactive, Transport};
+use transport::{Interactive, Transport};
 
 #[cfg(test)]
 mod tests;
-
-#[derive(Clone, Default)]
-struct Status {
-    settings: Option<Arc<settings::Snapshot>>,
-    slot: preview::Slot,
-    loaded: bool,
-    indicator: Option<&'static str>,
-    message: String,
-}
 
 // The launcher lends its controller context for the duration of playback.
 // Lock only for the handoff, never on the frame path.
@@ -335,7 +325,7 @@ impl Playback {
             if sound.is_none() {
                 settings.front.sound = None;
             }
-            settings.front.apply(&mut self.input, &mut transport);
+            settings.apply(&mut self.input, &mut transport);
             if let Some(menu) = &mut self.menu_pad {
                 menu.shortcuts = settings.front.shortcuts;
             }
@@ -424,7 +414,7 @@ impl Playback {
                                     "Could not apply changes".into()
                                 }
                             };
-                            settings.front.apply(&mut self.input, &mut transport);
+                            settings.apply(&mut self.input, &mut transport);
                             if let Some(menu) = &mut self.menu_pad {
                                 menu.shortcuts = settings.front.shortcuts;
                             }
@@ -586,7 +576,8 @@ impl Playback {
                         settings: snapshot.clone(),
                         indicator: transport.indicator,
                         message: "Autosaved".into(),
-                        ..Status::default()
+                        slot: transport.slot.clone(),
+                        loaded: false,
                     });
                     notify();
                 }
@@ -661,29 +652,33 @@ impl Playback {
 impl DisplayPort {
     fn connect(
         self,
+        platform: Platform,
         window: Arc<Window>,
         control: StopPlayback<Command>,
         connection: Connection,
     ) -> AppResult<Display> {
-        let mut display = Display {
-            game_title: self.game_title,
-            menu: None,
+        let focused = window.has_focus();
+        let control = Desktop {
             menu_keys: self.menu_keys,
-            video_settings: self.video_settings,
-            applied_video: None,
             window,
             control,
             paused: false,
             status: self.status,
-            overlay: Overlay::default(),
-            label: None,
             holding: false,
             hotkeys: self.hotkeys,
-            frames: self.frames,
             keyboard: Keyboard::default(),
             keys: self.keys,
         };
-        display.focus(display.window.has_focus());
+        let mut display = Display {
+            screen: GameScreen::new(
+                platform,
+                self.game_title,
+                self.frames,
+                self.video_settings,
+                control,
+            ),
+        };
+        display.focus(focused);
         self.begin
             .send(connection)
             .map_err(|_| "emulation stopped during startup")?;
@@ -715,6 +710,7 @@ fn show(
             presenter.set_shader_passes(&passes)?;
         }
         let display = port.connect(
+            Platform::Desktop,
             window,
             control,
             Connection {
@@ -746,88 +742,130 @@ impl Application for Standalone<'_> {
         self.display.focus(focused);
     }
     fn redraw_deadline(&self) -> Option<Instant> {
-        self.display.overlay.deadline()
+        self.display.screen.deadline()
     }
     fn draw(&mut self, window: &Window) -> AppResult<()> {
-        self.display
-            .draw(window, &mut self.presenter, self.presentation)
-    }
-}
-
-#[derive(Default)]
-struct Overlay {
-    indicator: Option<&'static str>,
-    notice: Option<(Instant, String)>,
-    reset: Option<Instant>,
-}
-
-impl Overlay {
-    fn press_reset(&mut self, now: Instant) -> bool {
-        if self.reset.take().is_some_and(|end| now < end) {
-            return true;
+        let mut present = None;
+        let draw =
+            self.display
+                .screen
+                .draw(&mut self.presenter, window.inner_size().into(), || {
+                    window.pre_present_notify();
+                    present = Some(Instant::now());
+                })?;
+        if draw.retry {
+            window.request_redraw();
         }
-        self.reset = Some(now + Duration::from_secs(3));
-        false
-    }
-
-    fn apply_status(&mut self, status: Status, now: Instant) {
-        self.indicator = status.indicator;
-        self.notice =
-            (!status.message.is_empty()).then(|| (now + Duration::from_secs(2), status.message));
-    }
-
-    fn deadline(&self) -> Option<Instant> {
-        match (self.reset, self.notice.as_ref().map(|(end, _)| *end)) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
+        if let (Some(frame), Some(call)) = (draw.presented, present) {
+            self.presentation.record(frame, call);
         }
-    }
-
-    fn label(&mut self, now: Instant) -> Option<&str> {
-        if self.reset.is_some_and(|end| end <= now) {
-            self.reset = None;
-        }
-        if self.notice.as_ref().is_some_and(|(end, _)| *end <= now) {
-            self.notice = None;
-        }
-        if self.reset.is_some() {
-            Some("Press H again to reset")
-        } else {
-            self.notice
-                .as_ref()
-                .map(|(_, text)| text.as_str())
-                .or(self.indicator)
-        }
+        Ok(())
     }
 }
 
 struct Display {
-    game_title: String,
-    applied_video: Option<settings::Video>,
-    menu: Option<menu::Menu>,
+    screen: GameScreen<Desktop>,
+}
+
+pub(crate) struct Desktop {
     menu_keys: Option<mpsc::Receiver<menu::Input>>,
-    video_settings: Option<settings::Video>,
     window: Arc<Window>,
     control: StopPlayback<Command>,
     status: Output<Status>,
-    overlay: Overlay,
-    label: Option<String>,
     holding: bool,
     paused: bool,
     hotkeys: BTreeMap<KeyCode, Hotkey>,
-    frames: FrameReceiver,
     keyboard: Keyboard<KeyCode>,
     keys: Input<Keyboard<KeyCode>>,
 }
 
+impl retroflux_frontend::Control for Desktop {
+    fn command(&mut self, action: Command) {
+        self.control.command(action);
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        self.focus(!paused && self.window.has_focus());
+        self.paused = paused;
+        self.control.set_paused(paused);
+    }
+
+    fn status(&mut self) -> Option<Status> {
+        self.status
+            .update()
+            .then(|| std::mem::take(self.status.output_buffer_mut()))
+    }
+
+    fn input(&mut self) -> Option<menu::Input> {
+        let rx = self.menu_keys.as_ref()?;
+        if !self.window.has_focus() {
+            rx.try_iter().for_each(drop);
+            return None;
+        }
+        rx.try_recv().ok()
+    }
+
+    fn label(&mut self, text: Option<&str>) {
+        self.window.set_title(&text.map_or_else(
+            || "Retroflux".to_owned(),
+            |text| format!("Retroflux — {text}"),
+        ));
+    }
+}
+
 impl Display {
     fn key(&mut self, code: KeyCode, pressed: bool) {
-        if self.menu.is_some() || (self.menu_keys.is_some() && code == KeyCode::F1) {
+        if self.screen.menu_open()
+            || (self.screen.control.menu_keys.is_some() && code == KeyCode::F1)
+        {
             if pressed {
-                self.menu_key(code);
+                use KeyCode::*;
+                use retroflux_frontend::pause::Key;
+                let key = match code {
+                    F1 => Key::Toggle,
+                    Backspace => Key::Back,
+                    ArrowUp => Key::Up,
+                    ArrowDown => Key::Down,
+                    ArrowLeft => Key::Left,
+                    ArrowRight => Key::Right,
+                    PageUp | KeyQ => Key::PageUp,
+                    PageDown | KeyE => Key::PageDown,
+                    Home => Key::First,
+                    End => Key::Last,
+                    Enter | Space => Key::Accept,
+                    KeyX => Key::Clear,
+                    _ => return,
+                };
+                self.screen.key(key, false);
+                self.screen.control.window.request_redraw();
             }
             return;
         }
+        if pressed
+            && self.screen.control.hotkeys.get(&code) == Some(&Hotkey::Reset)
+            && !self.screen.confirm_reset(Instant::now())
+        {
+            self.screen.control.window.request_redraw();
+            return;
+        }
+        self.screen.control.key(code, pressed);
+    }
+
+    fn focus(&mut self, focused: bool) {
+        if !focused {
+            self.screen.cancel_pointer();
+            if self.screen.cancel_reset() {
+                self.screen.control.window.request_redraw();
+            }
+        }
+        self.screen
+            .control
+            .focus(focused && !self.screen.menu_open());
+    }
+}
+
+impl Desktop {
+    fn key(&mut self, code: KeyCode, pressed: bool) {
         let Some(hotkey) = self.hotkeys.get(&code) else {
             self.keyboard.key(code, pressed);
             self.keys.write(self.keyboard.clone());
@@ -853,13 +891,7 @@ impl Display {
                 self.control.advance();
             }
             Hotkey::Fullscreen => retroflux_window::toggle_fullscreen(&self.window),
-            Hotkey::Reset => {
-                if self.overlay.press_reset(Instant::now()) {
-                    self.control.command(Command::Reset);
-                } else {
-                    self.window.request_redraw();
-                }
-            }
+            Hotkey::Reset => self.control.command(Command::Reset),
             Hotkey::ToggleFast => self.control.command(Command::ToggleFast),
             Hotkey::Mute => self.control.command(Command::Mute),
             Hotkey::Previous => self.control.command(Command::Slot(false)),
@@ -871,90 +903,11 @@ impl Display {
     }
 
     fn focus(&mut self, focused: bool) {
-        if !focused {
-            if self.overlay.reset.take().is_some() {
-                self.window.request_redraw();
-            }
-            if self.holding {
-                self.holding = false;
-                self.control.command(Command::HoldFast(false));
-            }
+        if !focused && self.holding {
+            self.holding = false;
+            self.control.command(Command::HoldFast(false));
         }
         self.keyboard.focus(focused);
         self.keys.write(self.keyboard.clone());
-    }
-
-    fn draw(
-        &mut self,
-        window: &Window,
-        presenter: &mut Presenter,
-        presentation: &mut timing::Presentation,
-    ) -> AppResult<()> {
-        while let Some(key) = self.menu_keys.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            if window.has_focus() {
-                match key {
-                    menu::Input::Key(code, repeat) => self.menu_input(code, repeat),
-                    menu::Input::Shortcut(action) if self.menu.is_none() => {
-                        self.control.command(action)
-                    }
-                    _ => (),
-                }
-            }
-        }
-        let now = Instant::now();
-        if self.status.update() {
-            let status = std::mem::take(self.status.output_buffer_mut());
-            if let Some(settings) = &status.settings {
-                self.video_settings = Some(settings.front.video);
-                if let Some(menu) = &mut self.menu {
-                    menu.update(settings.clone());
-                }
-            }
-            if let Some(menu) = &mut self.menu {
-                menu.slot = status.slot.clone();
-                if status.loaded {
-                    self.menu_key(KeyCode::F1);
-                }
-            }
-            self.overlay.apply_status(status, now);
-        }
-        if self.video_settings != self.applied_video
-            && let Some(next) = self.video_settings
-        {
-            if let Err(error) = next.apply(presenter, self.applied_video) {
-                eprintln!("Unable to apply screen effect: {error}");
-                self.control.command(Command::EffectUnavailable);
-                self.video_settings = Some(settings::Video {
-                    scanlines: None,
-                    ..next
-                });
-            }
-            self.applied_video = self.video_settings;
-        }
-        let label = self.overlay.label(now);
-        if let Some(menu) = &mut self.menu {
-            if self.label.take().is_some() {
-                presenter.set_notification(None);
-                window.set_title("Retroflux");
-            }
-            return menu.draw(presenter, window, label, &mut self.frames);
-        }
-        if self.label.as_deref() != label {
-            presenter.set_notification(label);
-            self.label = label.map(str::to_owned);
-            window.set_title(&label.map_or_else(
-                || "Retroflux".to_owned(),
-                |text| format!("Retroflux — {text}"),
-            ));
-        }
-        let mut present = None;
-        if presenter.draw_latest(window.inner_size().into(), &mut self.frames, || {
-            window.pre_present_notify();
-            present = Some(Instant::now());
-        })? && let (Some(frame), Some(call)) = (self.frames.timing(), present)
-        {
-            presentation.record(frame, call);
-        }
-        Ok(())
     }
 }

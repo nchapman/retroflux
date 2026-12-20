@@ -2,8 +2,8 @@ use std::error::Error;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use retroflux_input::{Button, Gamepads, Pad};
-use retroflux_ui::{Frame, Navigation, Press, Ui, Viewport};
+use retroflux_frontend::{Application, Event, Library, Platform, menu::Menu};
+use retroflux_input::{Button, Gamepads};
 use retroflux_video::{Presenter, Scale};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -12,12 +12,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
-use super::Library;
-use super::menu::{Menu, Message, Movement};
 use super::player::Player;
-use crate::repeat::Held;
 use crate::sound::Warmup;
-use crate::ui::Graphics;
 use crate::windowed::{Game, Notice, SharedPads};
 
 const TITLE: &str = "Retroflux · Library";
@@ -37,8 +33,8 @@ pub fn run(
         error: None,
     };
     events.run_app(&mut app)?;
-    if let Some(mut game) = app.launcher.as_mut().and_then(|app| app.game.take()) {
-        game.finish()?;
+    if let Some(host) = &mut app.launcher {
+        host.frontend.close()?;
     }
     app.error.map_or(Ok(()), Err)
 }
@@ -55,20 +51,12 @@ struct App {
 struct Launcher {
     player: Option<Player>,
     proxy: EventLoopProxy<Notice>,
-    game: Option<Game>,
-    awaiting_frame: bool,
+    frontend: Application<Game>,
     warmup: Option<Warmup>,
     presenter: Presenter,
-    wait_release: bool,
     window: Arc<Window>,
-    graphics: Graphics,
-    ui: Ui,
-    menu: Menu,
-    frame: Option<Frame<Message>>,
     cursor: Option<(f32, f32)>,
-    pressed: Option<Press<Message>>,
     pads: SharedPads,
-    held: Option<Held<Button>>,
 }
 
 impl Launcher {
@@ -88,83 +76,56 @@ impl Launcher {
             )?,
         );
         let presenter = Presenter::new(window.clone(), Scale::Fit)?;
-        let ui = crate::ui::new();
         let mut launcher = Self {
             window,
             presenter,
-            graphics: Graphics::default(),
-            ui,
-            menu: Menu::new(library, player.is_some()),
+            frontend: Application::new(Platform::Desktop, Menu::new(library, player.is_some())),
             player,
-            game: None,
-            awaiting_frame: false,
             warmup: None,
             proxy,
-            wait_release: false,
-            frame: None,
             cursor: None,
-            pressed: None,
             pads: Arc::new(Mutex::new(
                 Gamepads::new()
                     .map_err(|e| eprintln!("Gamepad input unavailable: {e}"))
                     .ok(),
             )),
-            held: None,
         };
         launcher.refresh();
         Ok(launcher)
     }
 
     fn refresh(&mut self) {
-        if self.game.is_none() && self.menu.playable() {
+        if self.frontend.playable() {
             Warmup::prepare(&mut self.warmup);
         }
-        let size = self.window.inner_size();
-        let zoom = f32::from(self.menu.layout_percent()) / 100.0;
-        self.frame = Viewport::new(size.width, size.height, 480.0, zoom).map(|viewport| {
-            self.ui
-                .layout(viewport, self.menu.view(viewport.logical_size().0))
-        });
-        self.pressed = None;
         self.window.request_redraw();
     }
 
-    fn activate(&mut self, mut message: Message) {
-        let fresh = message == Message::Fresh;
-        if matches!(message, Message::Confirm | Message::Fresh) {
-            let Some(&action) = self.frame.as_ref().and_then(Frame::confirm) else {
-                return;
-            };
-            message = action;
-        }
-        if let Some(game) = self.menu.apply(message)
+    fn input(&mut self, event: Event) {
+        if let Some(launch) = self.frontend.input(event)
             && let Some(player) = &self.player
         {
-            let settings = if fresh {
+            let game = launch.game;
+            let settings = if launch.fresh {
                 player.settings_with_resume(&game, false)
             } else {
                 player.settings(&game)
             };
-            match settings.and_then(|args| {
-                Game::start(args, game.name, self.proxy.clone()).map_err(|e| e.to_string())
-            }) {
-                Ok(game) => {
-                    Warmup::prepare(&mut self.warmup);
-                    self.game = Some(game);
-                    self.awaiting_frame = true;
-                    self.held = None;
-                    self.wait_release = true;
-                    self.window.set_title("Retroflux · Loading…");
-                    self.cursor = None;
-                }
-                Err(error) => self.menu.failed(error),
+            self.frontend.start(settings.and_then(|args| {
+                Game::start(args, game.name, launch.platform, self.proxy.clone())
+                    .map_err(|e| e.to_string())
+            }));
+            if self.frontend.playing() {
+                Warmup::prepare(&mut self.warmup);
+                self.window.set_title("Retroflux · Loading…");
+                self.cursor = None;
             }
         }
         self.refresh();
     }
 
     fn notice(&mut self, notice: Notice) -> crate::AppResult<()> {
-        let Some(game) = &mut self.game else {
+        let Some(game) = self.frontend.game() else {
             return Ok(());
         };
         match notice {
@@ -180,11 +141,7 @@ impl Launcher {
             }
             Notice::Frame => game.frame_ready(),
             Notice::Finished => {
-                if let Err(error) = game.finish() {
-                    self.menu.failed(error);
-                }
-                self.game = None;
-                self.presenter.clear_frame();
+                self.frontend.finished(Some(&mut self.presenter));
                 self.window.set_title(TITLE);
                 self.refresh();
             }
@@ -193,55 +150,46 @@ impl Launcher {
     }
 
     fn draw(&mut self) -> crate::AppResult<()> {
-        if let Some(game) = &mut self.game {
-            game.draw(&self.window, &mut self.presenter)?;
-            if self.awaiting_frame && game.has_frame() {
-                self.awaiting_frame = false;
-                self.menu.played();
-            }
-        } else if let Some(frame) = &self.frame {
-            self.graphics
-                .draw(&mut self.presenter, &self.window, &mut self.ui, frame, None)?;
+        let mut present = None;
+        let draw =
+            self.frontend
+                .draw(&mut self.presenter, self.window.inner_size().into(), || {
+                    self.window.pre_present_notify();
+                    present = Some(Instant::now());
+                })?;
+        if let (Some(game), Some(frame), Some(call)) =
+            (self.frontend.game(), draw.presented, present)
+        {
+            game.presented(frame, call);
+        }
+        if draw.retry {
+            self.window.request_redraw();
         }
         Ok(())
     }
 
-    fn navigate(&mut self, direction: Movement, repeat: bool) {
-        if self.menu.navigate(direction, repeat) {
-            self.refresh();
-        }
-    }
-
-    fn pointer(&mut self, down: bool, x: f32, y: f32) {
-        let Some(frame) = &self.frame else { return };
-        if down {
-            self.pressed = frame.press(x, y);
-        } else if let Some(action) = self.pressed.take().and_then(|p| p.release(frame, x, y)) {
-            self.activate(action);
-        }
-    }
-
     fn key(&mut self, key: KeyCode, repeat: bool) {
         use KeyCode::*;
-        match key {
-            ArrowUp => self.navigate(Movement::List(Navigation::Up), repeat),
-            ArrowDown => self.navigate(Movement::List(Navigation::Down), repeat),
-            ArrowLeft | PageUp => self.navigate(Movement::List(Navigation::PageUp), repeat),
-            ArrowRight | PageDown => self.navigate(Movement::List(Navigation::PageDown), repeat),
-            Home => self.navigate(Movement::List(Navigation::First), repeat),
-            End => self.navigate(Movement::List(Navigation::Last), repeat),
-            KeyQ => self.navigate(Movement::PreviousGroup, repeat),
-            KeyE => self.navigate(Movement::NextGroup, repeat),
-            Equal | NumpadAdd => self.activate(Message::Zoom(self.menu.percent() + 5)),
-            Minus | NumpadSubtract => self.activate(Message::Zoom(self.menu.percent() - 5)),
-            Digit0 => self.activate(Message::Zoom(100)),
-            _ if repeat => (),
-            Enter | Space => self.activate(Message::Confirm),
-            Escape | Backspace => self.activate(Message::Back),
-            KeyF => retroflux_window::toggle_fullscreen(&self.window),
-            KeyS => self.activate(Message::Sizes),
-            KeyY => self.activate(Message::ToggleFavorite),
-            KeyX if self.menu.playable() => self.activate(Message::Fresh),
+        let button = |b| Event::Button(b, repeat);
+        let event = match key {
+            ArrowUp => button(Button::Up),
+            ArrowDown => button(Button::Down),
+            ArrowLeft | PageUp => button(Button::Left),
+            ArrowRight | PageDown => button(Button::Right),
+            Home => Event::First,
+            End => Event::Last,
+            KeyQ => button(Button::L),
+            KeyE => button(Button::R),
+            Equal | NumpadAdd => Event::Zoom(5),
+            Minus | NumpadSubtract => Event::Zoom(-5),
+            Digit0 => Event::Zoom(0),
+            _ if repeat => return,
+            Enter | Space => button(Button::A),
+            Escape | Backspace => Event::Back,
+            KeyS => button(Button::Start),
+            KeyY => button(Button::Y),
+            KeyX => button(Button::X),
+            KeyF => return retroflux_window::toggle_fullscreen(&self.window),
             _ => {
                 let sizes = [
                     (F1, 320, 240),
@@ -258,62 +206,10 @@ impl Launcher {
                         .window
                         .request_inner_size(PhysicalSize::new(w as u32, h as u32));
                 }
-            }
-        }
-    }
-
-    fn poll(&mut self, now: Instant, pad: Pad) {
-        if self.wait_release {
-            self.wait_release = pad.buttons.iter().any(|&pressed| pressed);
-            return;
-        }
-        let Some(button) = [
-            Button::Up,
-            Button::Down,
-            Button::Left,
-            Button::Right,
-            Button::L,
-            Button::R,
-            Button::L2,
-            Button::R2,
-            Button::A,
-            Button::X,
-            Button::Y,
-            Button::B,
-            Button::Start,
-        ]
-        .into_iter()
-        .find(|&b| pad.buttons[b as usize]) else {
-            self.held = None;
-            return;
-        };
-        let repeat = if let Some(held) = &mut self.held
-            && held.button == button
-        {
-            if !held.repeat(now) {
                 return;
             }
-            true
-        } else {
-            self.held = Some(Held::new(button, now));
-            false
         };
-        match button {
-            Button::Up => self.navigate(Movement::List(Navigation::Up), repeat),
-            Button::Down => self.navigate(Movement::List(Navigation::Down), repeat),
-            Button::Left | Button::L2 => self.navigate(Movement::List(Navigation::PageUp), repeat),
-            Button::Right | Button::R2 => {
-                self.navigate(Movement::List(Navigation::PageDown), repeat)
-            }
-            Button::L => self.navigate(Movement::PreviousGroup, repeat),
-            Button::R => self.navigate(Movement::NextGroup, repeat),
-            Button::A if !repeat => self.activate(Message::Confirm),
-            Button::X if !repeat && self.menu.playable() => self.activate(Message::Fresh),
-            Button::Y if !repeat => self.activate(Message::ToggleFavorite),
-            Button::B if !repeat => self.activate(Message::Back),
-            Button::Start if !repeat => self.activate(Message::Sizes),
-            _ => (),
-        }
+        self.input(event);
     }
 }
 
@@ -357,12 +253,11 @@ impl ApplicationHandler<Notice> for App {
                     events.exit();
                 }
             }
-            event if app.game.is_some() => {
-                let game = app.game.as_mut().unwrap();
+            event @ (WindowEvent::KeyboardInput { .. } | WindowEvent::Focused(_))
+                if app.frontend.playing() =>
+            {
+                let game = app.frontend.game().unwrap();
                 match event {
-                    WindowEvent::Resized(_) | WindowEvent::Occluded(false) => {
-                        app.window.request_redraw()
-                    }
                     WindowEvent::Focused(focused) => game.focus(focused),
                     WindowEvent::KeyboardInput {
                         event,
@@ -390,9 +285,13 @@ impl ApplicationHandler<Notice> for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => app.cursor = Some(position.into()),
-            WindowEvent::CursorLeft { .. } | WindowEvent::Focused(false) => {
+            WindowEvent::Focused(false) => {
                 app.cursor = None;
-                app.pressed = None;
+                app.frontend.reset_input();
+            }
+            WindowEvent::CursorLeft { .. } => {
+                app.cursor = None;
+                app.frontend.cancel_pointer();
             }
             WindowEvent::MouseInput {
                 button: MouseButton::Left,
@@ -400,16 +299,20 @@ impl ApplicationHandler<Notice> for App {
                 ..
             } => {
                 if let Some((x, y)) = app.cursor {
-                    app.pointer(state == ElementState::Pressed, x, y);
+                    app.input(Event::Pointer {
+                        down: state == ElementState::Pressed,
+                        x,
+                        y,
+                    });
                 }
             }
             WindowEvent::Touch(touch) => match touch.phase {
-                TouchPhase::Started | TouchPhase::Ended => app.pointer(
-                    touch.phase == TouchPhase::Started,
-                    touch.location.x as f32,
-                    touch.location.y as f32,
-                ),
-                TouchPhase::Cancelled => app.pressed = None,
+                TouchPhase::Started | TouchPhase::Ended => app.input(Event::Pointer {
+                    down: touch.phase == TouchPhase::Started,
+                    x: touch.location.x as f32,
+                    y: touch.location.y as f32,
+                }),
+                TouchPhase::Cancelled => app.frontend.cancel_pointer(),
                 _ => (),
             },
             _ => (),
@@ -420,15 +323,16 @@ impl ApplicationHandler<Notice> for App {
         let Some(app) = &mut self.launcher else {
             return;
         };
-        if let Some(game) = &app.game {
-            let (flow, redraw) = retroflux_window::redraw_policy(game.deadline(), Instant::now());
+        if app.frontend.playing() {
+            let (flow, redraw) =
+                retroflux_window::redraw_policy(app.frontend.deadline(), Instant::now());
             if redraw {
                 app.window.request_redraw();
             }
             events.set_control_flow(flow);
             return;
         }
-        if app.menu.update() {
+        if app.frontend.update() {
             app.refresh();
         }
         // No worker remains after join, so the backend can be sampled without
@@ -439,16 +343,16 @@ impl ApplicationHandler<Notice> for App {
         {
             let now = Instant::now();
             let pad = pads.sample()[0];
-            app.poll(now, pad);
+            if let Some(event) = app.frontend.poll(now, pad) {
+                app.input(event);
+            }
             events.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
         } else {
-            events.set_control_flow(if app.menu.loading() {
-                ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(30))
-            } else {
-                app.menu
+            events.set_control_flow(
+                app.frontend
                     .deadline()
-                    .map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
-            });
+                    .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+            );
         }
     }
 }

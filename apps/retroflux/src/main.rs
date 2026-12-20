@@ -8,9 +8,7 @@ mod options;
 mod persistence;
 mod profiles;
 mod recording;
-mod repeat;
 mod sound;
-mod ui;
 mod windowed;
 
 use std::error::Error;

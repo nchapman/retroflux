@@ -1,6 +1,7 @@
 mod browser_view;
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use super::Library;
 use crate::ui::{HINT_HEIGHT, PAPER, hint, hint_group, item, menu_list, title};
@@ -45,7 +46,7 @@ pub enum Message {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Movement {
+pub enum Movement {
     List(Navigation),
     PreviousGroup,
     NextGroup,
@@ -83,13 +84,41 @@ pub struct Menu {
 }
 
 impl Menu {
-    pub(super) fn new(library: Option<Library>, play: bool) -> Self {
+    pub fn new(library: Option<Library>, play: bool) -> Self {
+        match library {
+            Some(library) => Self::with_storage(library, ".".into(), play, EXTENSIONS),
+            None => Self {
+                play,
+                ..Self::default()
+            },
+        }
+    }
+
+    /// Store history, favorites and UI size in `storage/.retroflux`.
+    /// Pass an existing directory outside the ROM library.
+    pub fn with_storage(
+        library: Library,
+        storage: PathBuf,
+        play: bool,
+        extensions: &[&str],
+    ) -> Self {
         Self {
-            browser: library
-                .map(|library| Browser::new(library.root, ".".into(), EXTENSIONS, library.options)),
+            browser: Some(Browser::new(
+                library.root,
+                storage,
+                extensions,
+                library.options,
+            )),
             play,
             ..Self::default()
         }
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.error.is_some()
+            || self.system.is_some()
+            || self.sizes.is_some()
+            || self.browser.as_ref().is_some_and(Browser::can_go_back)
     }
 
     pub fn playable(&self) -> bool {
@@ -141,7 +170,7 @@ impl Menu {
         }
     }
 
-    pub(super) fn navigate(&mut self, movement: Movement, repeat: bool) -> bool {
+    pub fn navigate(&mut self, movement: Movement, repeat: bool) -> bool {
         if self.error.is_some() {
             return false;
         }
@@ -159,6 +188,7 @@ impl Menu {
         self.error = Some(message);
     }
 
+    /// Resolve `Confirm` and `Fresh` to the focused row action in the host before calling this.
     pub fn apply(&mut self, message: Message) -> Option<retroflux_library::Game> {
         if self.error.is_some() {
             if message == Message::Back {
@@ -252,9 +282,7 @@ impl Menu {
             .background(Color::BLACK);
         }
         let percent = self.percent();
-        let show_back = self.system.is_some()
-            || self.sizes.is_some()
-            || self.browser.as_ref().is_some_and(Browser::can_go_back);
+        let show_back = self.can_go_back();
         let mut body = Vec::new();
         let action;
         if let Some((sizes, _)) = &mut self.sizes {

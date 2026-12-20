@@ -4,18 +4,19 @@ use std::time::Instant;
 
 use retroflux_input::{Button, Pad};
 
-use super::super::{
-    Command, KeyCode,
+use crate::{
+    Command,
+    pause::Key,
     settings::{SHORTCUTS, Shortcuts},
 };
 
 #[derive(Debug, PartialEq, Eq)]
-pub(in crate::windowed) enum Input {
-    Key(KeyCode, bool),
+pub enum Input {
+    Key(Key, bool),
     Shortcut(Command),
 }
 
-pub(in crate::windowed) fn channel() -> (MenuPad, Receiver<Input>) {
+pub fn channel() -> (MenuPad, Receiver<Input>) {
     let (tx, rx) = sync_channel(8);
     (
         MenuPad {
@@ -29,17 +30,33 @@ pub(in crate::windowed) fn channel() -> (MenuPad, Receiver<Input>) {
     )
 }
 
-pub(in crate::windowed) struct MenuPad {
+pub struct MenuPad {
     tx: SyncSender<Input>,
     pending_chord: Option<Input>,
-    held: Option<Held<KeyCode>>,
+    held: Option<Held<Key>>,
     wait_release: bool,
     pub shortcuts: Shortcuts,
 }
 
 impl MenuPad {
+    /// Event-driven hosts only need timers while a navigation key repeats.
+    pub fn deadline(&self) -> Option<Instant> {
+        let held = self.held.as_ref()?;
+        (!self.wait_release && !matches!(held.button, Key::Accept | Key::Back | Key::Clear))
+            .then(|| held.deadline())
+    }
+
     pub fn resume(&mut self) {
+        self.held = None;
         self.wait_release = true;
+    }
+
+    /// On event-driven devices there may not be another sample until the
+    /// next press. Only wait for a release if a menu button is still held.
+    pub fn resume_from_events(&mut self) {
+        if self.held.is_some() {
+            self.resume();
+        }
     }
 
     pub fn sample(&mut self, pad: &mut Pad, paused: bool) -> bool {
@@ -61,7 +78,7 @@ impl MenuPad {
 
     fn sample_at(&mut self, pad: &mut Pad, paused: bool, now: Instant) -> bool {
         use Button::*;
-        use KeyCode::*;
+
         if self.wait_release {
             self.wait_release = pad.buttons.iter().any(|&down| down);
             *pad = Pad::default();
@@ -77,7 +94,7 @@ impl MenuPad {
         let chord = if down(L3) && down(R3)
             || self.shortcuts.start_select && down(Button::Select) && down(Start)
         {
-            Some(Input::Key(F1, false))
+            Some(Input::Key(Key::Toggle, false))
         } else if !paused && down(Button::Select) {
             self.shortcuts
                 .buttons
@@ -93,20 +110,21 @@ impl MenuPad {
             return self.send_chord(input);
         }
         if !paused {
+            self.held = None;
             return false;
         }
         let Some((_, key)) = [
-            (A, Enter),
-            (B, Backspace),
-            (X, KeyX),
-            (Up, ArrowUp),
-            (Down, ArrowDown),
-            (Left, ArrowLeft),
-            (Right, ArrowRight),
-            (L, PageUp),
-            (R, PageDown),
-            (L2, PageUp),
-            (R2, PageDown),
+            (A, Key::Accept),
+            (B, Key::Back),
+            (X, Key::Clear),
+            (Up, Key::Up),
+            (Down, Key::Down),
+            (Left, Key::Left),
+            (Right, Key::Right),
+            (L, Key::PageUp),
+            (R, Key::PageDown),
+            (L2, Key::PageUp),
+            (R2, Key::PageDown),
         ]
         .into_iter()
         .find(|(button, _)| down(*button)) else {
@@ -116,7 +134,7 @@ impl MenuPad {
         let repeat = if let Some(held) = &mut self.held
             && held.button == key
         {
-            if matches!(key, Enter | Backspace | KeyX) || !held.repeat(now) {
+            if matches!(key, Key::Accept | Key::Back | Key::Clear) || !held.repeat(now) {
                 return false;
             }
             true
@@ -155,7 +173,7 @@ mod tests {
         let mut chord = buttons(&[L3, R3]);
         assert!(menu.sample(&mut chord, false));
         assert_eq!(chord, Pad::default());
-        assert_eq!(keys.try_recv().unwrap(), Input::Key(KeyCode::F1, false));
+        assert_eq!(keys.try_recv().unwrap(), Input::Key(Key::Toggle, false));
         assert!(!menu.sample(&mut buttons(&[L3, R3]), true));
         menu.sample(&mut Pad::default(), true);
         menu.resume();
@@ -176,9 +194,7 @@ mod tests {
         let (mut menu, keys) = channel();
         menu.sample(&mut Pad::default(), false);
         for _ in 0..8 {
-            menu.tx
-                .try_send(Input::Key(KeyCode::ArrowDown, true))
-                .unwrap();
+            menu.tx.try_send(Input::Key(Key::Down, true)).unwrap();
         }
         menu.shortcuts.start_select = true;
         let mut chord = buttons(&[Start, Select]);
@@ -186,8 +202,18 @@ mod tests {
         assert_eq!(chord, Pad::default());
         assert_eq!(keys.try_iter().count(), 8);
         assert!(menu.sample(&mut Pad::default(), false));
-        assert_eq!(keys.try_recv().unwrap(), Input::Key(KeyCode::F1, false));
+        assert_eq!(keys.try_recv().unwrap(), Input::Key(Key::Toggle, false));
         assert!(!menu.sample(&mut Pad::default(), false));
+    }
+
+    #[test]
+    fn leaving_pause_disarms_a_held_navigation_timer() {
+        let (mut pad, _keys) = channel();
+        pad.sample(&mut Pad::default(), true);
+        assert!(pad.sample(&mut buttons(&[Down]), true));
+        assert!(pad.deadline().is_some());
+        pad.sample(&mut buttons(&[Down]), false);
+        assert!(pad.deadline().is_none());
     }
 
     #[test]
@@ -210,9 +236,9 @@ mod tests {
         assert_eq!(
             keys.try_iter().collect::<Vec<_>>(),
             [
-                Input::Key(KeyCode::ArrowDown, false),
-                Input::Key(KeyCode::ArrowDown, true),
-                Input::Key(KeyCode::Enter, false)
+                Input::Key(Key::Down, false),
+                Input::Key(Key::Down, true),
+                Input::Key(Key::Accept, false)
             ]
         );
     }

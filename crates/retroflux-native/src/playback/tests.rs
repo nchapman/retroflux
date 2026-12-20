@@ -1,0 +1,474 @@
+use std::sync::mpsc;
+use std::time::Duration;
+
+use retroflux_input::Button;
+use retroflux_sdk::{Content, NativeSession};
+
+use super::*;
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+fn cartridge() -> tempfile::NamedTempFile {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), [3]).unwrap();
+    file
+}
+
+// Synthetic MBC3 cartridge with 8 KiB battery RAM and an RTC. Loop at entry.
+fn gb_image() -> Vec<u8> {
+    let mut rom = vec![0; 32 * 1024];
+    rom[0x100..0x102].copy_from_slice(&[0x18, 0xfe]);
+    rom[0x147] = 0x10;
+    rom[0x149] = 2;
+    rom[0x14d] = rom[0x134..0x14d]
+        .iter()
+        .fold(0u8, |sum, byte| sum.wrapping_sub(*byte).wrapping_sub(1));
+    rom
+}
+
+#[test]
+fn game_boy_publishes_native_frames_and_checkpoints_on_pause() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Test.GB");
+    std::fs::write(&path, gb_image()).unwrap();
+    let cart = Cartridge::new(path, dir.path()).unwrap();
+    assert_eq!(cart.name(), "Retroflux GB");
+    let (wake, wakes) = mpsc::channel();
+    let (open, opens) = mpsc::channel();
+    let (playback, mut frames) = Playback::spawn(
+        cart,
+        move || {
+            let _ = wake.send(());
+        },
+        move |mode, volume| {
+            open.send((mode.sample_rate_hz, volume)).unwrap();
+            None
+        },
+    )
+    .unwrap();
+    playback.send(Command::Resume);
+    assert_eq!(opens.recv_timeout(TIMEOUT).unwrap(), (32768.0, 100));
+    wakes.recv_timeout(TIMEOUT).unwrap();
+    let (_, size) = frames.latest().unwrap();
+    assert_eq!((size.width, size.height), (160, 144));
+    playback.send(Command::Pause);
+    playback.send(Command::Resume);
+    assert_eq!(opens.recv_timeout(TIMEOUT).unwrap(), (32768.0, 100));
+    let files: Vec<_> = dir
+        .path()
+        .read_dir()
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    let ram = files
+        .iter()
+        .find(|p| p.extension().unwrap() == "srm")
+        .unwrap();
+    assert_eq!(ram.metadata().unwrap().len(), 8192);
+    assert!(files.iter().any(|p| p.extension().unwrap() == "rtc"));
+    playback.join().unwrap();
+}
+
+#[test]
+fn battery_follows_content_between_launches_and_rejects_truncated_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = gb_image();
+    let (mut player, _) = Player::new(Instant::now());
+    let mut input = LiveInput::<()>::new(Default::default());
+    let mut discard = Discard;
+    let mut host = player.host(&mut discard, &mut input);
+    let load = || NativeSession::<GameBoy>::load(Content::Bytes(&bytes)).unwrap();
+    let mut first = load();
+    let cart = Cartridge::new("before.gb".into(), dir.path()).unwrap();
+    let mut saves = Saves::restore(&cart, &bytes, &mut first, &mut host).unwrap();
+    first.battery()[23].set(99);
+    saves.checkpoint(&mut first, &mut host).unwrap();
+    drop(saves);
+    let renamed = Cartridge::new("after.gbc".into(), dir.path()).unwrap();
+    let mut second = load();
+    let files = Saves::restore(&renamed, &bytes, &mut second, &mut host).unwrap();
+    assert_eq!(second.battery()[23].get(), 99);
+    drop(files);
+    let save = dir
+        .path()
+        .read_dir()
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|p| p.extension().unwrap() == "srm")
+        .unwrap();
+    std::fs::write(&save, [42]).unwrap();
+    assert!(Saves::restore(&renamed, &bytes, &mut second, &mut host).is_err());
+    assert_eq!(std::fs::read(save).unwrap(), [42]);
+}
+
+#[test]
+fn transient_save_conflict_on_pause_keeps_session_and_retries_on_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cart.gb");
+    let bytes = gb_image();
+    std::fs::write(&path, &bytes).unwrap();
+    let cart = Cartridge::new(path, dir.path()).unwrap();
+    let file =
+        retroflux_runtime::SaveFile::open(dir.path(), cart.name(), &bytes[..], 8192).unwrap();
+    let save = file.path().to_owned();
+    drop(file);
+    let (open, opens) = mpsc::channel();
+    let (playback, _frames) = Playback::spawn(
+        cart,
+        || {},
+        move |_, _| {
+            open.send(()).unwrap();
+            None
+        },
+    )
+    .unwrap();
+    playback.send(Command::Resume);
+    opens.recv_timeout(TIMEOUT).unwrap();
+    std::fs::write(&save, [42]).unwrap();
+    playback.send(Command::Pause);
+    playback.send(Command::Resume);
+    opens.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(std::fs::read(&save).unwrap(), [42]);
+    std::fs::remove_file(&save).unwrap();
+    playback.join().unwrap();
+    assert_eq!(save.metadata().unwrap().len(), 8192);
+}
+
+#[test]
+fn reject_unrecognized_empty_and_oversized_cartridges() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(Cartridge::new("wrong.gba".into(), dir.path()).is_err());
+    let path = dir.path().join("game.gb");
+    let file = std::fs::File::create(&path).unwrap();
+    let cart = Cartridge::new(path, dir.path()).unwrap();
+    assert!(cart.read().is_err());
+    file.set_len(8 * 1024 * 1024 + 1).unwrap();
+    assert!(cart.read().is_err());
+}
+
+#[test]
+fn invalid_cartridge_wakes_host_without_opening_audio_or_publishing() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = cartridge();
+    std::fs::write(file.path(), [16]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let (playback, mut frames) = Playback::start(
+        Cartridge::Pulse {
+            path: file.path().into(),
+            saves: dir.path().to_path_buf(),
+        },
+        move || wake.send(()).unwrap(),
+    )
+    .unwrap();
+    wakes.recv_timeout(TIMEOUT).unwrap();
+    assert!(playback.finished());
+    assert!(frames.latest().is_none());
+    assert!(playback.join().unwrap_err().contains("starting column"));
+}
+
+#[test]
+fn muted_playback_samples_latest_pad_and_resets_it_across_focus_loss() {
+    let (wake, wakes) = mpsc::channel();
+    let (opened, opens) = mpsc::channel();
+    let (release, ready) = mpsc::channel();
+    let dir = tempfile::tempdir().unwrap();
+    let file = cartridge();
+    let (playback, mut frames) = Playback::spawn(
+        Cartridge::Pulse {
+            path: file.path().into(),
+            saves: dir.path().to_path_buf(),
+        },
+        move || {
+            let _ = wake.send(());
+        },
+        move |_, volume| {
+            assert_eq!(volume, 10, "keep the Pulse square wave quiet");
+            // Hold device setup while the event thread changes input.
+            opened.send(()).unwrap();
+            ready.recv_timeout(TIMEOUT).unwrap();
+            None
+        },
+    )
+    .unwrap();
+    playback.send(Command::Resume);
+    opens.recv_timeout(TIMEOUT).unwrap();
+    let mut reverse = Pad::default();
+    reverse.buttons[Button::B as usize] = true;
+    playback.send(Command::Pad(Pad::default()));
+    playback.send(Command::Pad(reverse));
+    release.send(()).unwrap();
+    wakes.recv_timeout(TIMEOUT).unwrap();
+    playback.send(Command::Pause);
+    playback.send(Command::Resume);
+    opens.recv_timeout(TIMEOUT).unwrap();
+    let pixels = frames.latest().unwrap().0.take_upload().unwrap().unwrap().2;
+    assert!(pixels.as_chunks::<4>().0.contains(&[255, 0, 0, 255]));
+    // Discard any other wakes before pause, while the second open is held.
+    wakes.try_iter().for_each(drop);
+    release.send(()).unwrap();
+    wakes.recv_timeout(TIMEOUT).unwrap();
+    let pixels = frames.latest().unwrap().0.take_upload().unwrap().unwrap().2;
+    assert!(pixels.as_chunks::<4>().0.contains(&[0, 255, 0, 255]));
+    playback.join().unwrap();
+}
+
+#[test]
+fn stop_while_paused_notifies_completion_without_a_frame() {
+    let (wake, wakes) = mpsc::channel();
+    let dir = tempfile::tempdir().unwrap();
+    let file = cartridge();
+    let (playback, mut frames) = Playback::start(
+        Cartridge::Pulse {
+            path: file.path().into(),
+            saves: dir.path().to_path_buf(),
+        },
+        move || wake.send(()).unwrap(),
+    )
+    .unwrap();
+    assert!(!playback.finished());
+    playback.send(Command::Stop);
+    wakes.recv_timeout(TIMEOUT).unwrap();
+    assert!(playback.finished());
+    assert!(frames.latest().is_none());
+    playback.join().unwrap();
+}
+
+#[test]
+fn drop_stops_a_sleeping_worker() {
+    let (wake, wakes) = mpsc::channel();
+    let dir = tempfile::tempdir().unwrap();
+    let file = cartridge();
+    let (playback, _) = Playback::start(
+        Cartridge::Pulse {
+            path: file.path().into(),
+            saves: dir.path().to_path_buf(),
+        },
+        move || wake.send(()).unwrap(),
+    )
+    .unwrap();
+    drop(playback);
+    // No wake can arrive after the host has gone away.
+    assert_eq!(wakes.try_recv(), Ok(()));
+    assert_eq!(wakes.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+}
+
+use retroflux_frontend::preview::{Preview, SLOT_COUNT};
+use retroflux_frontend::settings::{Edit, Field};
+
+fn worker(cart: Cartridge) -> (Playback, mpsc::Receiver<()>) {
+    let (wake, wakes) = mpsc::channel();
+    let (playback, _frames) = Playback::spawn(
+        cart,
+        move || {
+            let _ = wake.send(());
+        },
+        |_, _| None,
+    )
+    .unwrap();
+    (playback, wakes)
+}
+
+fn next(playback: &Playback, wakes: &mpsc::Receiver<()>) -> Status {
+    let end = Instant::now() + TIMEOUT;
+    loop {
+        if let Some(status) = playback.try_status() {
+            return status;
+        }
+        assert!(!playback.finished(), "playback stopped before status");
+        wakes
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+            .unwrap();
+    }
+}
+
+#[test]
+fn paused_commands_restore_real_state_in_order_and_keep_load_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Test.pulse");
+    let saves = dir.path().join("saves");
+    std::fs::write(&path, [3]).unwrap();
+    let (playback, wakes) = worker(Cartridge::new(path, &saves).unwrap());
+    playback.command(Action::Slot(false));
+    wakes.recv_timeout(TIMEOUT).unwrap();
+    let empty = playback.try_status().unwrap();
+    assert_eq!(empty.indicator, Some("Paused"));
+    assert_eq!(empty.slot.number, SLOT_COUNT - 1);
+    assert!(matches!(empty.slot.preview, Preview::Empty));
+    playback.command(Action::Load);
+    let failed = next(&playback, &wakes);
+    assert!(!failed.loaded);
+    assert!(failed.message.contains("Load failed"));
+    let slots = StateSlots::new(
+        &saves,
+        Pulse::INFO.name,
+        Pulse::INFO.version,
+        Some(&[3][..]),
+    )
+    .unwrap();
+    slots.save(SLOT_COUNT - 1, &[12]).unwrap();
+    for action in [
+        Action::Load,
+        Action::Slot(true),
+        Action::Save,
+        Action::Reset,
+        Action::Slot(true),
+        Action::Save,
+        Action::Quit,
+    ] {
+        playback.command(action);
+    }
+    // Leave the whole batch unread until exit, as with a coalesced looper wake.
+    while !playback.finished() {
+        wakes.recv_timeout(TIMEOUT).unwrap();
+    }
+    assert!(playback.try_status().unwrap().loaded);
+    let updates: Vec<_> = std::iter::from_fn(|| playback.try_status()).collect();
+    assert_eq!(updates.len(), 5);
+    assert!(updates.iter().all(|s| !s.loaded));
+    assert_eq!(updates[0].slot.number, 0);
+    assert_eq!(updates[2].message, "Reset");
+    assert_eq!(slots.load(0).unwrap(), [12]);
+    assert_eq!(slots.load(1).unwrap(), [3]);
+    playback.join().unwrap();
+}
+
+#[test]
+fn both_native_cores_save_published_thumbnails_and_restore_after_reset() {
+    for (filename, bytes) in [("image.gb", gb_image()), ("image.pulse", vec![3])] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(filename);
+        std::fs::write(&path, bytes).unwrap();
+        let (playback, wakes) = worker(Cartridge::new(path, dir.path()).unwrap());
+        playback.send(Command::Resume);
+        let settings = next(&playback, &wakes).settings.unwrap();
+        if filename.ends_with(".gb") {
+            assert_eq!(settings.options.len(), GameBoy::OPTIONS.len());
+            assert!(settings.options.iter().any(|o| o.info.is_some()));
+            assert!(
+                settings
+                    .descriptors
+                    .iter()
+                    .any(|d| d.device == 1 && d.id == Button::A as u32)
+            );
+        }
+        playback.send(Command::Pause);
+        playback.command(Action::Save);
+        playback.command(Action::Reset);
+        playback.command(Action::Preview);
+        playback.command(Action::Load);
+        assert_eq!(next(&playback, &wakes).indicator, Some("Paused"));
+        let saved = next(&playback, &wakes);
+        assert_eq!(saved.message, "Saved state 0");
+        assert!(matches!(saved.slot.preview, Preview::Image(..)));
+        assert_eq!(next(&playback, &wakes).message, "Reset");
+        assert!(matches!(
+            next(&playback, &wakes).slot.preview,
+            Preview::Image(..)
+        ));
+        assert!(next(&playback, &wakes).loaded);
+        playback.join().unwrap();
+    }
+}
+
+#[test]
+fn native_options_and_shortcuts_layer_per_game_over_system() {
+    let dir = tempfile::tempdir().unwrap();
+    let launch = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, [3]).unwrap();
+        worker(Cartridge::new(path, dir.path()).unwrap())
+    };
+    let (playback, wakes) = launch("first.pulse");
+    let edit = |edit| {
+        playback.command(Action::Edit(edit));
+        next(&playback, &wakes)
+    };
+    edit(Edit::Set(Field::Fast, "4".into()));
+    assert_eq!(edit(Edit::Save { game: false }).message, "Saved for system");
+    edit(Edit::Set(Field::Shortcut(0), "L1".into()));
+    let stride = Field::Core("pulse_stride".into());
+    let invalid = edit(Edit::Set(stride.clone(), "99".into()));
+    assert_eq!(invalid.settings.unwrap().options[0].value, "1");
+    edit(Edit::Set(stride, "2".into()));
+    assert_eq!(edit(Edit::Save { game: true }).message, "Saved for game");
+    assert_eq!(edit(Edit::Restore).settings.unwrap().options[0].value, "1");
+    playback.join().unwrap();
+    for (name, stride, binding) in [
+        ("first.pulse", "2", Some(Button::L)),
+        ("other.pulse", "1", None),
+    ] {
+        let (playback, wakes) = launch(name);
+        playback.command(Action::Preview);
+        let settings = next(&playback, &wakes).settings.unwrap();
+        assert_eq!(settings.front.fast, 4);
+        assert_eq!(settings.front.shortcuts.buttons[0], binding);
+        assert_eq!(settings.options[0].value, stride);
+        playback.join().unwrap();
+    }
+}
+
+#[test]
+fn mute_and_fast_forward_update_indicators_without_losing_pause() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = cartridge();
+    let (playback, wakes) = worker(Cartridge::Pulse {
+        path: file.path().into(),
+        saves: dir.path().to_path_buf(),
+    });
+    playback.command(Action::Mute);
+    assert_eq!(
+        next(&playback, &wakes).settings.unwrap().front.sound,
+        Some(false)
+    );
+    playback.send(Command::Resume);
+    assert_eq!(next(&playback, &wakes).indicator, Some("Muted"));
+    for (command, expected) in [
+        (Action::ToggleFast, Some("Fast forward")),
+        (Action::HoldFast(true), Some("Fast forward")),
+        (Action::ToggleFast, Some("Fast forward")),
+        (Action::HoldFast(false), Some("Muted")),
+        (Action::Mute, None),
+    ] {
+        playback.command(command);
+        assert_eq!(next(&playback, &wakes).indicator, expected);
+    }
+    playback.send(Command::Pause);
+    playback.send(Command::Resume);
+    assert_eq!(next(&playback, &wakes).indicator, Some("Paused"));
+    assert_eq!(next(&playback, &wakes).indicator, None);
+    playback.join().unwrap();
+}
+
+#[test]
+fn pulse_edit_changes_the_next_step_and_restore_resets_core_and_pad() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Test.pulse");
+    let (settings, mut session) = Settings::load::<Pulse>(&path, dir.path(), &[3]).unwrap();
+    let slots = StateSlots::new(
+        dir.path(),
+        Pulse::INFO.name,
+        Pulse::INFO.version,
+        Some(&[3][..]),
+    )
+    .unwrap();
+    let (mut player, _frames) = Player::new(Instant::now());
+    let mut input = LiveInput::new(Default::default());
+    let mut menu = Actions::new::<Pulse>(settings, slots, &mut input);
+    let mut pads = [Pad::default(); PLAYERS];
+    pads[0].buttons[Button::A as usize] = true;
+    input.set_pads(pads);
+    for (edit, expected) in [
+        (Edit::Set(Field::Core("pulse_stride".into()), "2".into()), 5),
+        (Edit::Set(Field::Pad(0, Button::B), "A".into()), 3),
+        (Edit::Restore, 4),
+    ] {
+        menu.execute(Action::Edit(edit), &mut session, &mut player, &mut input)
+            .unwrap();
+        session
+            .step(&mut player.host(&mut Discard, &mut input))
+            .unwrap();
+        let mut column = [0];
+        session.serialize(&mut column).unwrap();
+        assert_eq!(column, [expected]);
+    }
+}

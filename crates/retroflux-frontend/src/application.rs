@@ -1,0 +1,318 @@
+//! One library → game → library lifecycle. The host supplies the selected
+//! playback backend, physical size and OS events, never screen layouts.
+#[cfg(test)]
+mod tests;
+
+use std::time::{Duration, Instant};
+
+use retroflux_input::{Button, Pad};
+use retroflux_ui::{Frame, Navigation, Press, Ui, Viewport};
+use retroflux_video::Presenter;
+
+use crate::menu::{Menu, Message, Movement};
+use crate::pause::Key;
+use crate::repeat::Held;
+use crate::ui::{self, Graphics};
+use crate::{AppResult, Control, Draw, GameScreen, Platform};
+
+/// A backend may still be connecting its worker to the GPU at launch.
+pub trait Backend {
+    type Control: Control;
+    fn screen(&mut self) -> Option<&mut GameScreen<Self::Control>>;
+    fn finish(self) -> Result<(), String>;
+}
+
+pub struct Launch {
+    pub game: retroflux_library::Game,
+    pub fresh: bool,
+    pub platform: Platform,
+}
+
+pub enum Event {
+    Button(Button, bool),
+    First,
+    Last,
+    Zoom(i8),
+    Back,
+    Pointer { down: bool, x: f32, y: f32 },
+}
+
+pub struct Application<B> {
+    platform: Platform,
+    menu: Menu,
+    ui: Ui,
+    graphics: Graphics,
+    size: (u32, u32),
+    frame: Option<Frame<Message>>,
+    press: Option<Press<Message>>,
+    held: Option<Held<Button>>,
+    wait_release: bool,
+    game: Option<B>,
+    awaiting_frame: bool,
+}
+
+impl<B: Backend> Application<B> {
+    pub fn new(platform: Platform, menu: Menu) -> Self {
+        Self {
+            platform,
+            menu,
+            ui: ui::new(),
+            graphics: Graphics::default(),
+            size: (0, 0),
+            frame: None,
+            press: None,
+            held: None,
+            wait_release: false,
+            game: None,
+            awaiting_frame: false,
+        }
+    }
+
+    pub fn game(&mut self) -> Option<&mut B> {
+        self.game.as_mut()
+    }
+    pub fn playing(&self) -> bool {
+        self.game.is_some()
+    }
+    pub fn playable(&self) -> bool {
+        !self.playing() && self.menu.playable()
+    }
+    pub fn can_go_back(&self) -> bool {
+        self.playing() || self.menu.can_go_back()
+    }
+
+    pub fn start(&mut self, result: Result<B, String>) {
+        match result {
+            Ok(game) => {
+                self.game = Some(game);
+                self.awaiting_frame = true;
+                self.wait_release = true;
+                self.held = None;
+            }
+            Err(error) => self.menu.failed(error),
+        }
+        self.invalidate();
+    }
+
+    pub fn close(&mut self) -> Result<(), String> {
+        self.game.take().map_or(Ok(()), Backend::finish)
+    }
+
+    pub fn finished(&mut self, presenter: Option<&mut Presenter>) {
+        if let Err(error) = self.close() {
+            self.menu.failed(error);
+        }
+        if let Some(presenter) = presenter {
+            presenter.clear_frame();
+        }
+        self.invalidate();
+    }
+
+    pub fn reset_input(&mut self) {
+        self.held = None;
+        self.cancel_pointer();
+    }
+
+    pub fn cancel_pointer(&mut self) {
+        self.press = None;
+        if let Some(screen) = self.game().and_then(Backend::screen) {
+            screen.cancel_pointer();
+        }
+    }
+
+    pub fn reset_graphics(&mut self) {
+        self.graphics = Graphics::default();
+        self.invalidate();
+        if let Some(screen) = self.game().and_then(Backend::screen) {
+            screen.reset_graphics();
+        }
+    }
+
+    pub fn update(&mut self) -> bool {
+        if !self.playing() && self.menu.update() {
+            self.invalidate();
+            return true;
+        }
+        false
+    }
+
+    pub fn deadline(&mut self) -> Option<Instant> {
+        if let Some(game) = self.game() {
+            return game.screen()?.deadline();
+        }
+        self.menu
+            .deadline()
+            .into_iter()
+            .chain(
+                self.menu
+                    .loading()
+                    .then(|| Instant::now() + Duration::from_millis(30)),
+            )
+            .chain(
+                self.held
+                    .as_ref()
+                    .filter(|held| {
+                        matches!(
+                            held.button,
+                            Button::Up
+                                | Button::Down
+                                | Button::Left
+                                | Button::Right
+                                | Button::L
+                                | Button::R
+                                | Button::L2
+                                | Button::R2
+                        )
+                    })
+                    .map(Held::deadline),
+            )
+            .min()
+    }
+
+    fn invalidate(&mut self) {
+        self.frame = None;
+        self.press = None;
+    }
+
+    fn layout(&mut self) {
+        if self.frame.is_none() {
+            let zoom = f32::from(self.menu.layout_percent()) / 100.0;
+            self.frame = Viewport::new(self.size.0, self.size.1, 480.0, zoom).map(|viewport| {
+                self.ui
+                    .layout(viewport, self.menu.view(viewport.logical_size().0))
+            });
+        }
+    }
+
+    pub fn draw(
+        &mut self,
+        presenter: &mut Presenter,
+        size: (u32, u32),
+        before_present: impl FnOnce(),
+    ) -> AppResult<Draw> {
+        if size != self.size {
+            self.size = size;
+            self.invalidate();
+        }
+        if let Some(game) = self.game.as_mut() {
+            let Some(screen) = game.screen() else {
+                return Ok(Draw::default());
+            };
+            let draw = screen.draw(presenter, size, before_present)?;
+            if self.awaiting_frame && draw.presented.is_some() {
+                self.awaiting_frame = false;
+                self.menu.played();
+            }
+            return Ok(draw);
+        }
+        self.layout();
+        let Some(frame) = &self.frame else {
+            return Ok(Draw::default());
+        };
+        let retry =
+            self.graphics
+                .draw(presenter, size, &mut self.ui, frame, None, before_present)?;
+        Ok(Draw {
+            retry,
+            presented: None,
+        })
+    }
+
+    /// Both sampled and event-driven controllers use the same priority,
+    /// release barrier and repeat cadence in the library.
+    pub fn poll(&mut self, now: Instant, pad: Pad) -> Option<Event> {
+        if self.playing() {
+            return None;
+        }
+        if self.wait_release {
+            self.wait_release = pad.buttons.iter().any(|&pressed| pressed);
+            return None;
+        }
+        use Button::*;
+        let Some(button) = [Up, Down, Left, Right, L, R, L2, R2, A, X, Y, B, Start]
+            .into_iter()
+            .find(|&b| pad.buttons[b as usize])
+        else {
+            self.held = None;
+            return None;
+        };
+        if let Some(held) = &mut self.held
+            && held.button == button
+        {
+            return held.repeat(now).then_some(Event::Button(button, true));
+        }
+        self.held = Some(Held::new(button, now));
+        Some(Event::Button(button, false))
+    }
+
+    fn navigate(&mut self, movement: Movement, repeat: bool) -> Option<Launch> {
+        self.layout();
+        if self.menu.navigate(movement, repeat) {
+            self.invalidate();
+        }
+        None
+    }
+
+    pub fn input(&mut self, event: Event) -> Option<Launch> {
+        if let Some(game) = self.game() {
+            let screen = game.screen()?;
+            match event {
+                Event::Pointer { down, x, y } => screen.pointer(down, x, y),
+                Event::Back => screen.key(
+                    if screen.menu_open() {
+                        Key::Back
+                    } else {
+                        Key::Toggle
+                    },
+                    false,
+                ),
+                _ => (),
+            }
+            return None;
+        }
+        use Button::*;
+        let mut message = match event {
+            Event::First => return self.navigate(Movement::List(Navigation::First), false),
+            Event::Last => return self.navigate(Movement::List(Navigation::Last), false),
+            Event::Back => Message::Back,
+            Event::Zoom(0) => Message::Zoom(100),
+            Event::Zoom(step) => {
+                Message::Zoom(self.menu.percent().saturating_add_signed(step.into()))
+            }
+            Event::Pointer { down, x, y } => {
+                let frame = self.frame.as_ref()?;
+                if down {
+                    self.press = frame.press(x, y);
+                    return None;
+                }
+                self.press.take()?.release(frame, x, y)?
+            }
+            Event::Button(button, repeat) => match button {
+                Up => return self.navigate(Movement::List(Navigation::Up), repeat),
+                Down => return self.navigate(Movement::List(Navigation::Down), repeat),
+                Left | L2 => return self.navigate(Movement::List(Navigation::PageUp), repeat),
+                Right | R2 => return self.navigate(Movement::List(Navigation::PageDown), repeat),
+                L => return self.navigate(Movement::PreviousGroup, repeat),
+                R => return self.navigate(Movement::NextGroup, repeat),
+                _ if repeat => return None,
+                A => Message::Confirm,
+                B => Message::Back,
+                X if self.menu.playable() => Message::Fresh,
+                Y => Message::ToggleFavorite,
+                Start => Message::Sizes,
+                _ => return None,
+            },
+        };
+        let fresh = message == Message::Fresh;
+        if matches!(message, Message::Confirm | Message::Fresh) {
+            self.layout();
+            message = *self.frame.as_ref()?.confirm()?;
+        }
+        self.invalidate();
+        self.menu.apply(message).map(|game| Launch {
+            game,
+            fresh,
+            platform: self.platform,
+        })
+    }
+}

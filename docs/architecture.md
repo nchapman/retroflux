@@ -1,8 +1,8 @@
 # Architecture
 
-Retroflux has two independent applications. [Playback](../apps/retroflux/src/main.rs)
-composes a loaded core with runtime and device services. [Lab](../apps/retroflux-lab/src/main.rs)
-compares runs and analyzes traces. Neither application launches the other.
+[Desktop playback](../apps/retroflux/src/main.rs) and the [Android app](android.md)
+run one Rust application with different window and playback adapters. [Lab](../apps/retroflux-lab/src/main.rs) runs independently to compare
+runs and analyze traces.
 The native SDK is a library path into the same session contract, not a second
 plugin ABI. See the [roadmap](../PLAN.md) for planned work and the
 [Mesen research note](mesen.md) for open SDK and Lab design questions.
@@ -34,6 +34,8 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-library](library.md) | Read-only, on-demand folder discovery, emulator hints and game labels; no UI or player dependency |
 | [retroflux-browser](../crates/retroflux-browser/src/lib.rs) | Asynchronous library navigation, local history, favorites and artwork without a UI or player |
 | [retroflux-ui](ui.md) | Scalable controller-first elements, virtual lists, activation and optional GPU drawing; no window or core dependency |
+| [retroflux-frontend](../crates/retroflux-frontend/src/lib.rs) | Application, library, in-game UI, input policy, settings and GPU drawing |
+| [retroflux-native](../crates/retroflux-native/src/lib.rs) | Playback backend for compiled-in SDK cores, including native option metadata, audio and save handling |
 | [retroflux-window](../crates/retroflux-window/src/lib.rs) | `winit` event loop, native window, redraw notifications and controls; no core dependency |
 | [retroflux-recording](../crates/retroflux-recording/src/lib.rs) | Shared [`.rfr` format](recordings.md), controller `Frame`, recording and replay |
 | [retroflux-trace](../crates/retroflux-trace/src/lib.rs) | [Ordered hardware, mapping and coverage events](timelines.md) and [SM83 instruction and CPU bus traces](traces.md) |
@@ -47,6 +49,28 @@ operations. `SaveRam`, `Rtc` and `SaveState` are separate capabilities. A
 AV configuration. They don't expose C pointers, native handles or GPU types.
 The runtime can drive either session without knowing the adapter or devices.
 
+## Graphical application
+
+The [desktop wrapper](../apps/retroflux/src/launcher/host.rs) and
+[Android wrapper](../apps/retroflux-android/src/activity.rs) both host
+[`Application<B>`](../crates/retroflux-frontend/src/application.rs).
+Wrappers translate OS events, supply storage and a playback backend, own the
+window and presenter, and schedule draws. They don't build widgets or choose
+which screens to draw. Put new screens, menu actions and settings in
+`retroflux-frontend`. Pass `Platform` at startup for intentional differences
+such as shortcut help. Derive available core options and disc controls from
+the session snapshot, not from the OS.
+
+A launch hands the selected library entry to the backend. When connected,
+the backend exposes [`GameScreen`](../crates/retroflux-frontend/src/game.rs)
+and implements `Control` to exchange commands and owned status snapshots with
+its worker. Standalone desktop playback uses that same screen without the
+library. Only the worker touches the live session. The frontend keeps the
+last frame while paused and restores software pixels if a replacement GPU
+surface has no cached image. No emulator step is needed to redraw the menu.
+On completion, the application joins the backend and clears the old image
+before returning to the same library selection.
+
 ## Applications and workers
 
 - **`retroflux`** owns `ui`, `info`, `audio-devices` and `run`, including headless
@@ -56,6 +80,9 @@ The runtime can drive either session without knowing the adapter or devices.
   [windowed worker](#windowed-playback) thread in the same process.
   Native Pulse and the SDK are test
   dependencies, not built-in playback choices.
+- **`retroflux-android`** hosts the [Android app](android.md). NativeActivity
+  owns the window and event loop. A worker drives the selected native SDK core (Pulse or Retroflux GB),
+  samples the latest pad state and wakes the activity on frame publication.
 - **`retroflux-lab`** owns [diff](diff.md), [suite](suites.md),
   [playtest](playtest.md), `trace`, `diff-trace`, `inspect-trace`, `investigate`,
   [timeline](timelines.md), [coverage](execution-coverage.md) and [minimize](minimize.md). It
@@ -328,7 +355,7 @@ library path, available before registration without a second metadata call.
 Moving the library starts a fresh profile. Updates use sibling locking,
 conflict detection and atomic replacement. Untouched defaults aren't pinned.
 
-[Game menu preferences](../apps/retroflux/src/options/menu.rs) use a separate
+[Game menu preferences](../crates/retroflux-frontend/src/settings/preferences.rs) use a separate
 sibling file per emulator. Game overrides are keyed by the absolute content
 path, without another ROM read. One atomic save covers both scopes. Menu
 options layer over the CLI preference file before registration; explicit

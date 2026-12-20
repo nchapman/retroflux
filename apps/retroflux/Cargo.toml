@@ -7,8 +7,7 @@ publish.workspace = true
 
 [dependencies]
 retroflux-library.workspace = true
-retroflux-browser.workspace = true
-retroflux-ui.workspace = true
+retroflux-frontend.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 blake3.workspace = true

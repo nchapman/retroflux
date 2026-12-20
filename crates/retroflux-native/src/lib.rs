@@ -1,0 +1,172 @@
+//! Compiled-in SDK sessions for the Retroflux application. No window or OS
+//! handles cross this boundary; the host provides storage and a wake callback.
+mod playback;
+
+use std::path::Path;
+use std::sync::mpsc::Receiver;
+use std::time::Instant;
+
+use playback::{Cartridge, Command, Playback};
+use retroflux_frontend::pad::{self, Input, MenuPad};
+use retroflux_frontend::{Backend, Control, GameScreen, Launch, Status};
+use retroflux_input::Pad;
+
+pub const EXTENSIONS: &[&str] = &["gb", "gbc", "pulse"];
+
+pub struct Game {
+    screen: GameScreen<NativeControl>,
+}
+
+impl Game {
+    pub fn start(
+        launch: Launch,
+        saves: &Path,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<Self, String> {
+        let cartridge = Cartridge::new(launch.game.path, saves)?;
+        let (player, frames) = Playback::start(cartridge, wake).map_err(|e| e.to_string())?;
+        let (pad, inputs) = pad::channel();
+        let control = NativeControl {
+            player,
+            pad,
+            inputs,
+            state: Default::default(),
+        };
+        Ok(Self {
+            screen: GameScreen::new(launch.platform, launch.game.name, frames, None, control),
+        })
+    }
+
+    pub fn set_active(&mut self, active: bool) {
+        let control = &mut self.screen.control;
+        control.state.active = active;
+        control.sync();
+    }
+
+    pub fn running(&self) -> bool {
+        self.screen.control.state.running
+    }
+    pub fn finished(&self) -> bool {
+        self.screen.control.player.finished()
+    }
+
+    pub fn pad(&mut self, mut pad: Pad) -> bool {
+        let paused = self.screen.menu_open();
+        let control = &mut self.screen.control;
+        if control.pad.sample(&mut pad, paused) {
+            // Don't coalesce down/up pairs or let a chord enter the game.
+            control.player.send(Command::Pad(Pad::default()));
+            self.screen.process_input();
+            return true;
+        }
+        if !paused {
+            control.player.send(Command::Pad(pad));
+        }
+        false
+    }
+
+    pub fn repeat_deadline(&self) -> Option<Instant> {
+        self.screen.control.pad.deadline()
+    }
+}
+
+impl Backend for Game {
+    type Control = NativeControl;
+    fn screen(&mut self) -> Option<&mut GameScreen<NativeControl>> {
+        Some(&mut self.screen)
+    }
+    fn finish(self) -> Result<(), String> {
+        self.screen.control.player.join()
+    }
+}
+
+pub struct NativeControl {
+    player: Playback,
+    pad: MenuPad,
+    inputs: Receiver<Input>,
+    state: Activity,
+}
+
+// Focus and user pause are independent. Restoring a surface must not dismiss
+// the menu, and closing the menu while hidden must not reopen the device.
+#[derive(Default)]
+struct Activity {
+    active: bool,
+    paused: bool,
+    stopping: bool,
+    running: bool,
+}
+
+impl Activity {
+    fn transition(&mut self) -> Option<Command> {
+        let running = self.active && !self.paused && !self.stopping;
+        if self.running == running {
+            return None;
+        }
+        self.running = running;
+        Some(if running {
+            Command::Resume
+        } else {
+            Command::Pause
+        })
+    }
+}
+
+impl NativeControl {
+    fn sync(&mut self) {
+        if let Some(change) = self.state.transition() {
+            self.player.send(change);
+        }
+    }
+}
+
+impl Control for NativeControl {
+    fn command(&mut self, command: retroflux_frontend::Command) {
+        if command == retroflux_frontend::Command::Quit {
+            self.state.stopping = true;
+            self.sync();
+        }
+        self.player.command(command);
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        if !paused {
+            self.pad.resume_from_events();
+        }
+        self.state.paused = paused;
+        self.sync();
+    }
+
+    fn status(&mut self) -> Option<Status> {
+        let status = self.player.try_status()?;
+        if let Some(settings) = &status.settings {
+            self.pad.shortcuts = settings.front.shortcuts;
+        }
+        Some(status)
+    }
+
+    fn input(&mut self) -> Option<Input> {
+        self.inputs.try_recv().ok()
+    }
+}
+
+#[test]
+fn lifecycle_never_resumes_the_menu_or_a_stopping_game() {
+    let mut state = Activity::default();
+    assert!(state.transition().is_none());
+    state.active = true;
+    assert!(matches!(state.transition(), Some(Command::Resume)));
+    state.paused = true;
+    assert!(matches!(state.transition(), Some(Command::Pause)));
+    state.active = false;
+    assert!(state.transition().is_none());
+    state.active = true;
+    assert!(state.transition().is_none());
+    state.paused = false;
+    assert!(matches!(state.transition(), Some(Command::Resume)));
+    state.active = false;
+    assert!(matches!(state.transition(), Some(Command::Pause)));
+    state.stopping = true;
+    state.active = true;
+    assert!(state.transition().is_none());
+}

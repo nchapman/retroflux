@@ -6,22 +6,6 @@ use retroflux_core::{Rtc, SaveRam, SaveState};
 use retroflux_libretro::{CoreError, FastForwardOverride, LibretroSession};
 use retroflux_runtime::StateSlots;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Command {
-    Edit(settings::Edit),
-    ChangeDisc(u32),
-    EffectUnavailable,
-    Quit,
-    Reset,
-    Save,
-    Load,
-    Slot(bool),
-    Preview,
-    ToggleFast,
-    HoldFast(bool),
-    Mute,
-}
-
 pub(super) trait Interactive: SaveState + SaveRam + Rtc {
     fn core(&mut self) -> Option<&mut LibretroSession> {
         None

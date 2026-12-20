@@ -2,7 +2,7 @@
 use retroflux_ui::{ListState, column, image, row, spacer, text};
 
 use super::{Message, Movement, View};
-use crate::launcher::power::Battery;
+use crate::power::Battery;
 use crate::ui::{MUTED, item, menu_list, title};
 use retroflux_browser::{Browser, Entry, Listing, Location, Notice};
 

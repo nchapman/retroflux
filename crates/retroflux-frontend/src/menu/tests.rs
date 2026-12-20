@@ -1,5 +1,5 @@
 use super::*;
-use crate::launcher::power::Monitor;
+use crate::power::Monitor;
 use retroflux_ui::{Ui, Viewport};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
@@ -14,14 +14,16 @@ fn focused(ui: &mut Ui, menu: &mut Menu) -> Option<Message> {
 
 fn library(base: &std::path::Path, play: bool) -> Menu {
     Menu {
-        browser: Some(Browser::new(
-            base.join("roms"),
-            base.to_owned(),
-            EXTENSIONS,
-            Default::default(),
-        )),
         power: Monitor::simulated(),
-        ..Menu::new(None, play)
+        ..Menu::with_storage(
+            Library {
+                root: base.join("roms"),
+                options: Default::default(),
+            },
+            base.to_owned(),
+            play,
+            EXTENSIONS,
+        )
     }
 }
 
@@ -32,6 +34,28 @@ fn settle(menu: &mut Menu) {
         menu.update();
         thread::sleep(Duration::from_millis(1));
     }
+}
+
+#[test]
+fn ui_size_is_scoped_to_the_storage_directory_for_the_same_library() {
+    let roms = tempfile::tempdir().unwrap();
+    let private = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let open = |storage: &std::path::Path| {
+        let library = Library {
+            root: roms.path().to_owned(),
+            options: Default::default(),
+        };
+        let mut menu = Menu::with_storage(library, storage.to_owned(), false, EXTENSIONS);
+        settle(&mut menu);
+        menu
+    };
+    let mut menu = open(private.path());
+    menu.apply(Message::Zoom(115));
+    settle(&mut menu);
+    drop(menu);
+    assert_eq!(open(private.path()).percent(), 115);
+    assert_eq!(open(other.path()).percent(), 100);
 }
 
 #[test]

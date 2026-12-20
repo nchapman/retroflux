@@ -1,0 +1,400 @@
+mod cartridge;
+mod settings;
+mod transport;
+
+pub use cartridge::Cartridge;
+use cartridge::Saves;
+use settings::Settings;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Instant;
+use transport::Actions;
+
+use retroflux_audio::{Output, Sound};
+use retroflux_core::{AudioSink, AvInfo, Session, StereoSample};
+use retroflux_frontend::{Command as Action, Status};
+use retroflux_gb::GameBoy;
+use retroflux_input::{LiveInput, PLAYERS, Pad};
+use retroflux_player::{Command as Transport, Player, State, Stats};
+use retroflux_pulse::Pulse;
+use retroflux_runtime::{AutosaveError, StateSlots};
+use retroflux_sdk::Emulator;
+use retroflux_video::FrameReceiver;
+
+pub enum Command {
+    Pad(Pad),
+    Pause,
+    Resume,
+    Stop,
+}
+
+pub struct Playback {
+    controls: Arc<Controls>,
+    worker: Option<JoinHandle<Result<(), String>>>,
+}
+
+impl Playback {
+    /// Starts paused. Resume when the event loop can present frames and has focus.
+    /// `wake` runs on the worker after publication and once more on exit.
+    pub fn start(
+        cartridge: Cartridge,
+        wake: impl Fn() + Send + 'static,
+    ) -> std::io::Result<(Self, FrameReceiver)> {
+        Self::spawn(cartridge, wake, open_sound)
+    }
+
+    fn spawn(
+        cartridge: Cartridge,
+        wake: impl Fn() + Send + 'static,
+        open: impl Fn(AvInfo, u8) -> Option<Sound> + Send + 'static,
+    ) -> std::io::Result<(Self, FrameReceiver)> {
+        let (player, frames) = Player::new(Instant::now());
+        let controls = Arc::new(Controls::default());
+        let pending = Arc::clone(&controls);
+        let worker = thread::Builder::new()
+            .name("retroflux-play".into())
+            .spawn(move || {
+                let result = match cartridge {
+                    Cartridge::Pulse { .. } => {
+                        play::<Pulse>(cartridge, player, &pending, open, &wake)
+                    }
+                    Cartridge::GameBoy { .. } => {
+                        play::<GameBoy>(cartridge, player, &pending, open, &wake)
+                    }
+                };
+                // Publish completion before waking a sleeping event loop. The
+                // JoinHandle itself won't be finished until after the wake.
+                pending.state.lock().unwrap().finished = true;
+                wake();
+                result
+            })?;
+        Ok((
+            Self {
+                controls,
+                worker: Some(worker),
+            },
+            frames,
+        ))
+    }
+
+    pub fn send(&self, cmd: Command) {
+        let mut state = self.controls.state.lock().unwrap();
+        match cmd {
+            Command::Pad(pad) => {
+                if state.running {
+                    state.pad = pad;
+                }
+                // Sample at the next deadline, not at the touch event rate.
+                return;
+            }
+            Command::Pause => {
+                state.running = false;
+                state.pad = Pad::default();
+            }
+            Command::Resume if state.running => return,
+            Command::Resume => state.running = true,
+            Command::Stop => state.stop = true,
+        }
+        state.queue.push_back(Event::Control(cmd));
+        self.controls.changed.notify_one();
+    }
+
+    /// Commands and lifecycle changes share a FIFO, including while paused.
+    pub fn command(&self, action: Action) {
+        if action == Action::Quit {
+            self.send(Command::Stop);
+            return;
+        }
+        self.controls
+            .state
+            .lock()
+            .unwrap()
+            .queue
+            .push_back(Event::Action(action));
+        self.controls.changed.notify_one();
+    }
+
+    /// Drain on wake. In particular a later update cannot overwrite a load notice.
+    pub fn try_status(&self) -> Option<Status> {
+        // The display polls every draw; ordinary frames need no queue lock.
+        if !self.controls.updated.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut state = self.controls.state.lock().unwrap();
+        let status = state.updates.pop_front();
+        if state.updates.is_empty() {
+            self.controls.updated.store(false, Ordering::Release);
+        }
+        status
+    }
+
+    pub fn finished(&self) -> bool {
+        self.controls.state.lock().unwrap().finished
+            || self.worker.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    /// Stop and wait for teardown. Poll `finished` first on the event thread.
+    pub fn join(mut self) -> Result<(), String> {
+        self.send(Command::Stop);
+        self.worker
+            .take()
+            .unwrap()
+            .join()
+            .map_err(|_| "Playback worker panicked".to_owned())?
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        // Destroy can bypass the normal finished/join path. Release the
+        // audio stream and looper waker before the event loop returns.
+        if let Some(worker) = self.worker.take() {
+            self.send(Command::Stop);
+            let _ = worker.join();
+        }
+    }
+}
+
+// Hold the lock only to exchange snapshots, never while stepping, calling
+// the host, or opening/closing the device. Even a slow open can't queue input.
+#[derive(Default)]
+struct Controls {
+    state: Mutex<Pending>,
+    changed: Condvar,
+    updated: AtomicBool,
+}
+
+#[derive(Default)]
+struct Pending {
+    pad: Pad,
+    running: bool,
+    queue: VecDeque<Event>,
+    updates: VecDeque<Status>,
+    stop: bool,
+    finished: bool,
+}
+
+enum Event {
+    Control(Command),
+    Action(Action),
+}
+
+impl Controls {
+    fn publish(&self, status: Status) {
+        let mut state = self.state.lock().unwrap();
+        state.updates.push_back(status);
+        self.updated.store(true, Ordering::Release);
+    }
+
+    fn next(&self, deadline: Option<Instant>) -> Event {
+        let mut state = self.state.lock().unwrap();
+        loop {
+            if let Some(event) = state.queue.pop_front() {
+                // Don't reopen audio during teardown; still honor pending saves.
+                if state.stop && matches!(event, Event::Control(Command::Resume)) {
+                    continue;
+                }
+                return event;
+            }
+            if let Some(due) = deadline {
+                let wait = due.saturating_duration_since(Instant::now());
+                if wait.is_zero() {
+                    return Event::Control(Command::Pad(state.pad));
+                }
+                state = self.changed.wait_timeout(state, wait).unwrap().0;
+            } else {
+                state = self.changed.wait(state).unwrap();
+            }
+        }
+    }
+}
+
+fn open_sound(mode: AvInfo, volume: u8) -> Option<Sound> {
+    match Output::open(None, mode.sample_rate_hz, 32, volume) {
+        Ok(output) => Some(Sound::new(output, mode)),
+        Err(error) => {
+            eprintln!("Retroflux: audio unavailable, continuing muted: {error}");
+            None
+        }
+    }
+}
+
+// Sound forwards source samples to the host even when playing them. Accept
+// them without retaining a recording, including when no device is available.
+struct Discard;
+
+impl AudioSink for Discard {
+    fn write_samples(&mut self, samples: &[StereoSample]) -> usize {
+        samples.len()
+    }
+}
+
+fn play<E: Emulator>(
+    cartridge: Cartridge,
+    mut player: Player,
+    controls: &Controls,
+    open: impl Fn(AvInfo, u8) -> Option<Sound>,
+    wake: impl Fn(),
+) -> Result<(), String> {
+    let bytes = cartridge.read().map_err(|e| e.to_string())?;
+    let (path, directory) = cartridge.paths();
+    std::fs::create_dir_all(directory).map_err(|e| format!("Opening saves: {e}"))?;
+    let (settings, mut session) =
+        Settings::load::<E>(path, directory, &bytes).map_err(|e| e.to_string())?;
+    let slots = StateSlots::new(
+        directory,
+        E::INFO.name,
+        E::INFO.version,
+        Some(bytes.as_slice()),
+    )
+    .map_err(|e| format!("Opening state slots: {e}"))?;
+    let name = E::INFO.name;
+    // The host controls media volume. Only attenuate Pulse's continuous test tone.
+    let volume = match cartridge {
+        Cartridge::Pulse { .. } => 10,
+        Cartridge::GameBoy { .. } => 100,
+    };
+    let mode = session.av_info();
+    if !player.configure(mode) {
+        return Err(format!("Invalid {name} mode"));
+    }
+    player.command(Transport::Pause, Instant::now());
+    let mut input = LiveInput::<()>::new(Default::default());
+    let mut menu = Actions::new::<E>(settings, slots, &mut input);
+    let mut saves = Saves::restore(
+        &cartridge,
+        &bytes,
+        &mut session,
+        &mut player.host(&mut Discard, &mut input),
+    )
+    .map_err(|e| format!("Opening saves: {e}"))?;
+    drop(bytes);
+    eprintln!(
+        "{name} {}: {}x{} at {:.3} Hz, {} Hz audio",
+        E::INFO.version,
+        mode.geometry.width,
+        mode.geometry.height,
+        mode.frames_per_second,
+        mode.sample_rate_hz
+    );
+    let mut sound: Option<Sound> = None;
+    let mut announce = false;
+    let mut started = None;
+    while player.state() != State::Finished {
+        match controls.next(player.deadline()) {
+            Event::Action(action) => {
+                let speed = menu.speed();
+                let audible = menu.audible();
+                let reset = action == Action::Reset;
+                let update = menu
+                    .execute(action, &mut session, &mut player, &mut input)
+                    .map_err(|e| e.to_string())?;
+                if reset || update.loaded || speed != menu.speed() || audible != menu.audible() {
+                    if let Some(active) = &mut sound {
+                        if reset {
+                            active.soft_reset();
+                        } else {
+                            active.pause();
+                        }
+                    }
+                    player.set_speed(menu.speed(), Instant::now());
+                }
+                controls.publish(update);
+                announce = false;
+                wake();
+            }
+            Event::Control(Command::Stop) => break,
+            Event::Control(Command::Pause) => {
+                player.command(Transport::Pause, Instant::now());
+                if let Some((start, before)) = started.take() {
+                    report(name, start, before, player.stats(), sound.as_ref());
+                }
+                sound = None;
+                match saves.checkpoint(&mut session, &mut player.host(&mut Discard, &mut input)) {
+                    Ok(()) => (),
+                    Err(AutosaveError::Capture(e)) => return Err(format!("Reading save: {e}")),
+                    Err(AutosaveError::Publish(e)) => {
+                        eprintln!("{name}: save failed, will retry: {e}")
+                    }
+                }
+                controls.publish(menu.status(true));
+                wake();
+            }
+            Event::Control(Command::Resume) => {
+                // Combine startup/resume status with the first real frame wake.
+                announce = true;
+                sound = open(mode, volume);
+                let now = Instant::now();
+                started = Some((now, player.stats()));
+                player.command(Transport::Resume, now);
+            }
+            Event::Control(Command::Pad(pad)) => {
+                let now = Instant::now();
+                let audible = menu.audible();
+                if audible && let Some(delay) = sound.as_mut().and_then(|s| s.pressure_delay(now)) {
+                    player.restart(now + delay);
+                    continue;
+                }
+                let mut pads = [Pad::default(); PLAYERS];
+                pads[0] = pad;
+                input.set_pads(pads);
+                let tick = player
+                    .tick_with(now, &mut Discard, &mut input, |mut host, mode, stalled| {
+                        let Some(active) = sound.as_mut().filter(|_| audible) else {
+                            return session.step(&mut host);
+                        };
+                        let (result, failure) = active.step(&mut session, host, mode, stalled);
+                        if let Some(error) = failure {
+                            eprintln!("Retroflux: audio failed, continuing muted: {error:?}");
+                            sound = None;
+                        }
+                        result
+                    })
+                    .map_err(|e| e.to_string())?;
+                if tick.published {
+                    menu.fresh_frame = true;
+                    if announce {
+                        controls.publish(menu.status(false));
+                        announce = false;
+                    }
+                    wake();
+                }
+            }
+        }
+    }
+    if let Some((start, before)) = started {
+        report(name, start, before, player.stats(), sound.as_ref());
+    }
+    saves
+        .checkpoint(&mut session, &mut player.host(&mut Discard, &mut input))
+        .map_err(|e| format!("Saving {name}: {e:?}"))
+}
+
+fn report(name: &str, start: Instant, before: Stats, after: Stats, sound: Option<&Sound>) {
+    let seconds = start.elapsed().as_secs_f64();
+    let frames = after.steps - before.steps;
+    let fps = frames as f64 / seconds.max(f64::EPSILON);
+    eprintln!(
+        "{name}: {frames} frames in {seconds:.2}s, {fps:.1} fps, {} stalls",
+        after.stalls - before.stalls
+    );
+    if let Some(sound) = sound {
+        let stats = sound.stats();
+        let output = stats.output;
+        eprintln!(
+            "{name} audio: {} Hz, {} played, {} underruns, {} dropped, {} xruns, {} waits, {} timeouts",
+            output.rate,
+            output.played,
+            output.underruns,
+            output.dropped,
+            output.xruns,
+            stats.waits,
+            stats.timeouts
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests;

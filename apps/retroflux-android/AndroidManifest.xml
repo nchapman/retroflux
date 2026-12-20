@@ -1,0 +1,20 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.retroflux.handheld" android:versionCode="1" android:versionName="0.1.0">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <application android:label="Retroflux" android:icon="@drawable/icon"
+        android:hasCode="false" android:extractNativeLibs="true" android:allowBackup="false"
+        android:appCategory="game" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <!-- A launcher intent must return to the session that owns the cartridge saves. -->
+        <activity android:name="android.app.NativeActivity" android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|uiMode">
+            <meta-data android:name="android.app.lib_name" android:value="retroflux_android" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

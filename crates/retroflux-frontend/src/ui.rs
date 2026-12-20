@@ -1,19 +1,19 @@
 //! Shared styling and rendering for the library and in-game menus.
 mod graphics;
-pub(crate) use graphics::Graphics;
+pub use graphics::Graphics;
 use retroflux_ui::{Color, Element, ListState, Ui, column, list, row, spacer, text};
 
-pub(crate) fn new() -> Ui {
-    const FONT: &[u8] = include_bytes!("../../../crates/retroflux-ui/fonts/InterTight.ttf");
+pub fn new() -> Ui {
+    const FONT: &[u8] = include_bytes!("../../retroflux-ui/fonts/InterTight.ttf");
     Ui::with_font("Inter Tight", FONT.to_vec())
 }
 
-pub(crate) const INK: Color = Color::rgb(30, 33, 31);
-pub(crate) const PAPER: Color = Color::rgb(247, 249, 246);
-pub(crate) const MUTED: Color = Color::rgb(156, 161, 157);
+pub const INK: Color = Color::rgb(30, 33, 31);
+pub const PAPER: Color = Color::rgb(247, 249, 246);
+pub const MUTED: Color = Color::rgb(156, 161, 157);
 
 /// Keep scroll cues in the same place for every library and settings list.
-pub(crate) fn menu_list<'a, M>(
+pub fn menu_list<'a, M>(
     state: &'a mut ListState,
     count: usize,
     height: f32,
@@ -33,14 +33,14 @@ pub(crate) fn menu_list<'a, M>(
     list(state, count, height, build).scroll_indicators(8.0, marker(true), marker(false))
 }
 
-pub(crate) fn title<M>(name: &str) -> Element<'_, M> {
+pub fn title<M>(name: &str) -> Element<'_, M> {
     row([text(name, 22.0)])
         .height(48.0)
         .padding_x(16.0)
         .color(MUTED)
 }
 
-pub(crate) fn item<'a, M>(
+pub fn item<'a, M>(
     name: impl Into<std::borrow::Cow<'a, str>>,
     selected: bool,
     status: impl Into<std::borrow::Cow<'a, str>>,
@@ -52,9 +52,9 @@ pub(crate) fn item<'a, M>(
     row([pill, spacer(), text(status, 18.0).color(MUTED)]).gap(6.0)
 }
 
-pub(crate) const HINT_HEIGHT: f32 = 52.0;
+pub const HINT_HEIGHT: f32 = 52.0;
 
-pub(crate) fn hint<'a, M>(key: &'static str, label: &str, compact: bool) -> Element<'a, M> {
+pub fn hint<'a, M>(key: &'static str, label: &str, compact: bool) -> Element<'a, M> {
     // Center the badge with equal top, bottom and leading insets.
     let (height, size) = if compact {
         (36.0, 15.0)
@@ -75,8 +75,6 @@ pub(crate) fn hint<'a, M>(key: &'static str, label: &str, compact: bool) -> Elem
         .height(height)
 }
 
-pub(crate) fn hint_group<'a, M>(
-    buttons: impl IntoIterator<Item = Element<'a, M>>,
-) -> Element<'a, M> {
+pub fn hint_group<'a, M>(buttons: impl IntoIterator<Item = Element<'a, M>>) -> Element<'a, M> {
     row(buttons).background(INK).pill()
 }
