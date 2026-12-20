@@ -67,6 +67,10 @@ run = "sh tools/brick-build.sh check"
 description = "Build the AArch64 executable with the pinned LessUI SDK"
 run = "sh tools/brick-build.sh build"
 
+[tasks."rg40xxv:build"]
+description = "Build the RG40XX V host and verify ALSA against the stock runtime under QEMU"
+run = "sh tools/brick-build.sh rg40xxv"
+
 [tasks."brick:audio"]
 description = "Build the standalone silent AArch64 audio startup comparison"
 run = "sh tools/brick-build.sh audio"

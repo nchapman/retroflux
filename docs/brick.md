@@ -182,6 +182,32 @@ If the staging pak contains extra files (including a locally added core),
 `brick:package` to create a clean copy. Keep customized launchers outside the
 staging directory; packaging replaces `launch.sh` and `retroflux-brick`.
 
+## Build for the Anbernic RG40XX V
+
+Use the same SDK prerequisites as above, plus Bubblewrap, QEMU, `timeout`
+and `readelf`. From a
+trusted stock RG40XX V image (tested with the Ubuntu 22.04 runtime), copy
+these **AArch64 files**, following symlinks, from `/usr/lib/aarch64-linux-gnu/`
+into `target/rg40xxv/runtime/` under the names shown:
+
+```text
+ld-linux-aarch64.so.1  libasound.so.2  libc.so.6  libdl.so.2
+libgcc_s.so.1          libm.so.6       libpthread.so.0
+```
+
+Run `mise run rg40xxv:build`. Use **only** `target/rg40xxv/retroflux` on
+this device, with `--device`, `RETROFLUX_DEVICE=rg40xxv` and an absolute
+`RETROFLUX_STORAGE` directory. Keep the runtime files local, out of Git and
+off the card. The handheld already provides them.
+
+The Brick SDK's ALSA library exports unversioned symbols. On the Anbernic,
+those imports can bind to legacy ALSA functions with different calling
+conventions, leaving channel counts unset. The RG build links against the
+versioned `libasound.so.2` and verifies the channel query ABI. It then runs
+`--smoke` in Bubblewrap with the target loader and runtime, SDK SDL2 and an
+integer-only ALSA null output. This exercises format negotiation without
+opening a real device. It cannot verify speaker routing or volume controls.
+
 ## First hardware check
 
 1. Back up the SD card. Copy **only** `target/brick/Tools/tg5040/Retroflux.pak`

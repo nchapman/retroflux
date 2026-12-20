@@ -5,8 +5,8 @@
 set -eu
 
 case ${1:-} in
-    build|check|smoke|package|audio) mode=$1 ;;
-    *) echo 'Usage: sh tools/brick-build.sh build|check|smoke|package|audio' >&2; exit 2 ;;
+    build|check|smoke|package|audio|rg40xxv) mode=$1 ;;
+    *) echo 'Usage: sh tools/brick-build.sh build|check|smoke|package|audio|rg40xxv' >&2; exit 2 ;;
 esac
 
 out=target/brick
@@ -15,12 +15,25 @@ app=retroflux-brick
 digest=e8ccd1d9356b796125406b7c8ac76e78ee08e5641b52ce8dec498fba89a908b8
 image=ghcr.io/lessui-hq/union-tg5040-toolchain@sha256:$digest
 sdk=$PWD/$out/sdk-$digest
+if [ "$mode" = rg40xxv ]; then
+    # Keep Cargo artifacts separate: both builds produce a retroflux-brick bin.
+    out=target/rg40xxv
+    for tool in bwrap qemu-aarch64 timeout readelf; do
+        command -v "$tool" >/dev/null || { echo "Missing $tool for RG40XX V build" >&2; exit 1; }
+    done
+    for lib in libasound.so.2 libc.so.6 libm.so.6 ld-linux-aarch64.so.1 libpthread.so.0 libdl.so.2 libgcc_s.so.1; do
+        if ! LC_ALL=C readelf -h "$out/runtime/$lib" | grep -q 'Machine:.*AArch64'; then
+            echo "Expected AArch64 runtime file $out/runtime/$lib (see docs/brick.md)" >&2
+            exit 1
+        fi
+    done
+fi
 
 # Copy only the relocatable toolchain. Never run the image or mount the checkout.
 if [ ! -d "$sdk" ]; then
-    mkdir -p "$out"
+    mkdir -p "${sdk%/*}"
     (
-        tmp=$(mktemp -d "$out/sdk.XXXXXXXX")
+        tmp=$(mktemp -d "${sdk%/*}/sdk.XXXXXXXX")
         container=
         trap 'rm -rf "$tmp"; if [ -n "$container" ]; then docker rm "$container" >/dev/null; fi' EXIT
         container=$(docker create --platform linux/amd64 "$image" /bin/true)
@@ -56,7 +69,27 @@ fi
 # Keep GCC's sysroot and startup files, but have it invoke Rust's bundled LLD.
 mkdir -p "$out/linker"
 ln -sf "$(rustc --print target-libdir)/../bin/rust-lld" "$out/linker/ld"
-cargo rustc "$@" -- -C "link-arg=-B$PWD/$out/linker" -C strip=symbols
+set -- "$@" -- -C "link-arg=-B$PWD/$out/linker" -C strip=symbols
+if [ "$mode" = rg40xxv ]; then
+    # The Brick SDK's unversioned ALSA imports bind to legacy functions on
+    # Ubuntu. Link against the target ABI, with no search path in the app.
+    link=$(mktemp -d "$out/link.XXXXXXXX")
+    trap 'rm -rf "$link"' EXIT
+    ln -s ../runtime/libasound.so.2 "$link/libasound.so"
+    # ALSA itself depends on a newer glibc than the SDK. Check transitive
+    # symbols with the real loader and LD_BIND_NOW below, not the SDK libc.
+    cargo rustc "$@" -L "native=$PWD/$link" -C link-arg=-Wl,--allow-shlib-undefined
+    exe=$out/cargo/$target/release/$binary
+    if ! "$prefix-readelf" -W --dyn-syms "$exe" | grep -q 'snd_pcm_hw_params_get_channels_min@ALSA_0\.9\.0rc4 '; then
+        echo 'Expected versioned ALSA channel queries in the RG40XX V build' >&2
+        exit 1
+    fi
+    sh tools/test-rg40xxv-audio.sh "$exe" "$sysroot/usr/lib/libSDL2-2.0.so.0"
+    cp "$exe" "$out/retroflux"
+    echo "$out/retroflux"
+    exit 0
+fi
+cargo rustc "$@"
 cp "$out/cargo/$target/release/$binary" "$out/$app"
 echo "$out/$app"
 
