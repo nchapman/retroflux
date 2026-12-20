@@ -326,6 +326,9 @@ fn generate(
         argv.push(format!("--goal={}", case.goal).into());
         argv.push(format!("--endpoint={endpoint}").into());
     }
+    if case.single_pad {
+        argv.push("--single-pad".into());
+    }
     for choice in &case.choices {
         argv.push(format!("--choice={choice}").into());
     }

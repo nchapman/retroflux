@@ -146,7 +146,7 @@ fn info(mut replay: Replay, path: &Path, json: bool, out: &mut impl Write) -> Ap
         let report = serde_json::json!({
             "verified": true, "encoding": encoding, "frames": replay.frames,
             "content_id": content.to_string(), "checksum": checksum.to_string(),
-            "active_players": players, "analog": analog, "stored_bytes": stored, "input_bytes": raw
+            "single_pad": replay.single_pad, "active_players": players, "analog": analog, "stored_bytes": stored, "input_bytes": raw
         });
         writeln!(out, "{report}")?;
     } else {
@@ -163,6 +163,9 @@ fn info(mut replay: Replay, path: &Path, json: bool, out: &mut impl Write) -> Ap
             "digital"
         };
         writeln!(out, "Recording  {}  (verified)", path.display())?;
+        if replay.single_pad {
+            writeln!(out, "  Devices    P1 digital joypad, P2 disconnected")?;
+        }
         writeln!(out, "  Frames     {}", replay.frames)?;
         writeln!(
             out,
@@ -199,7 +202,8 @@ fn convert(input: &mut Replay, path: &Path) -> AppResult<&'static str> {
         .into());
     }
     let steps = usize::try_from(input.frames)?;
-    let mut recording = Recording::create(path, input.content())?;
+    let mut recording =
+        Recording::create_with_controllers(path, input.content(), input.single_pad)?;
     for _ in 0..steps {
         recording.push(Frame(input.read_frame()?))?;
     }

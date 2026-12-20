@@ -30,10 +30,18 @@ pub(super) fn endpoint_args() -> [Arg; 2] {
     ]
 }
 
+pub(super) fn single_pad_arg() -> Arg {
+    Arg::new("single-pad")
+        .long("single-pad")
+        .action(ArgAction::SetTrue)
+        .help("Pin P1 digital joypad and disconnect P2 (requires advertised ports and .rfr)")
+}
+
 pub(super) fn command(core: Arg, content: Arg) -> Command {
     Command::new("playtest")
         .about("Prototype: choose among simulated inputs and verify a new recording from power-on")
         .arg(core)
+        .arg(single_pad_arg())
         .arg(crate::firmware::argument())
         .arg(content)
         .arg(
@@ -138,6 +146,7 @@ fn actions(args: &ArgMatches) -> AppResult<Vec<(&str, Frame)>> {
 }
 
 struct Route<'a> {
+    single_pad: bool,
     firmware: &'a Firmware,
     start: Summary,
     steps: Vec<(Frame, Summary)>,
@@ -161,6 +170,7 @@ impl Route<'_> {
         seen: &mut HashSet<[u8; 32]>,
     ) -> AppResult<()> {
         let mut prefix = Replay::open(path)?;
+        prefix.check_controllers(self.single_pad)?;
         prefix.check_content(self.start.content.unwrap())?;
         // Retain a summary per step, including during replay fallback.
         if prefix.frames > 10_000 {
@@ -203,6 +213,7 @@ impl Route<'_> {
 
     fn verify(&self, args: &ArgMatches, path: &Path) -> AppResult<()> {
         let recording = Replay::open(path)?;
+        recording.check_controllers(self.single_pad)?;
         recording.check_content(self.start.content.unwrap())?;
         if recording.frames != self.steps.len() as u64 {
             return Err("recording length differs from route".into());
@@ -320,12 +331,14 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
     let started = Instant::now();
     let mut live = Peer::oracle(args, "live", firmware)?;
     let mut route = Route {
+        single_pad: args.get_flag("single-pad"),
         firmware,
         start: live.receive(0)?,
         steps: Vec::new(),
         deadline: started + Duration::from_secs(600),
     };
-    let mut recording = Recording::create(path, route.start.content.unwrap())?;
+    let mut recording =
+        Recording::create_with_controllers(path, route.start.content.unwrap(), route.single_pad)?;
     let mut seen = HashSet::new();
     if let Some(prefix) = args.get_one::<PathBuf>("prefix-input") {
         route.extend_from_recording(&mut live, prefix, &mut recording, &mut seen)?;

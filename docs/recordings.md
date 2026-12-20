@@ -32,7 +32,10 @@ lab=target/debug/retroflux-lab
 - **Starts at power-on.** Recording and replay use a fresh temporary save
   directory, no user save RAM, RTC restore, state slots or saved preferences.
   Your regular game progress is neither loaded nor updated. Controller types
-  stay at core defaults. `--set-option KEY=VALUE` is per-run in these modes;
+  stay at core defaults unless Lab pinned them with `playtest --single-pad`
+  or a suite case's `"single_pad": true`. Replay applies those devices
+  automatically; check `recording info` for the layout.
+  `--set-option KEY=VALUE` is per-run in these modes;
   repeat it on replay and use the corresponding side options for `diff`.
 - **One step, one snapshot.** Recording includes four players' mapped joypad
   buttons and both sticks, after bindings, focus changes and gamepad sampling.
@@ -131,7 +134,7 @@ right X, right Y). Positive is right/down. Analog button queries return 32767
 when pressed and zero otherwise.
 
 The **content ID** is BLAKE3 of byte `1` followed by the loaded content bytes,
-or BLAKE3 of the empty string for no content. The **logical checksum** is
+or BLAKE3 of the empty string for no content. The **v1 logical checksum** is
 BLAKE3 of ASCII `RFXINPT`, byte `1`, the content ID and all uncompressed steps
 in order. It is independent of compression, filenames and file metadata.
 This is an integrity check on the inputs, not a signature or a file hash.
@@ -149,6 +152,16 @@ limit bounds decompression work; it allows over 77 hours at 60 steps/s.
 Encoding and replay use bounded buffers independent of route length.
 Run `mise run recording:bench` to compare sizes and timings on synthetic
 one-hour digital, automated, multiplayer and analog inputs.
+
+### Retroflux Recording v2 (.rfr, pinned devices only)
+
+Same as v1 with version byte `2` and a layout byte after the codec. The only
+supported layout is `1`: set libretro port 0 to JOYPAD (1), then port 1 to
+NONE (0) after content load, leaving any other ports untouched. The checksum
+uses `RFXINPT`, byte `2`, content ID, layout byte and all uncompressed steps.
+Older readers reject these files. Native workloads, seeks and SM83 traces
+cannot apply this libretro setup and reject it too. Unpinned writers still
+emit v1; conversion preserves the layout.
 
 ### Legacy v1 (.rfm)
 

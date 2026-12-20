@@ -247,7 +247,8 @@ other players. Cores with labels but no controller choices use their defaults.
 For ordinary play, Retroflux initializes advertised standard joypad ports in
 order, connecting player one and disconnecting unused players. Explicit
 choices win; use `--controller 2=1` to connect a second advertised pad.
-Special-only ports and recording/replay keep core defaults. This lets Flycast
+Special-only ports and recording/replay keep core defaults unless replaying
+[a Lab recording with pinned devices](recordings.md#wire-format). This lets Flycast
 discover VMUs without a synthetic option change. Worker-thread rumble updates
 are coalesced and applied on the session owner.
 

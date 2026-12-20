@@ -162,6 +162,7 @@ pub(super) fn commands(cli: Command) -> Command {
                     .long("recording")
                     .action(ArgAction::SetTrue),
             )
+            .arg(playtest::single_pad_arg())
             .arg(option("set-option"))
             .arg(compare)
             .arg(content)
@@ -298,8 +299,8 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
         differences,
     } = compare_frames(
         (
-            Peer::spawn(args, "reference", &firmware)?,
-            Peer::spawn(args, "candidate", &firmware)?,
+            Peer::spawn(args, "reference", &firmware, replay.as_ref())?,
+            Peer::spawn(args, "candidate", &firmware, replay.as_ref())?,
         ),
         channels,
         limit,

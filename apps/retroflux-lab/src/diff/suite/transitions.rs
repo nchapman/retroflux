@@ -130,6 +130,7 @@ impl Probe {
 }
 
 struct Route<'a> {
+    single_pad: bool,
     verbose_core_logs: Option<bool>,
     recording: PathBuf,
     content: Option<PathBuf>,
@@ -150,6 +151,7 @@ impl Route<'_> {
 
     fn open(&self) -> AppResult<Replay> {
         let recording = Replay::open(&self.recording)?;
+        recording.check_controllers(self.single_pad)?;
         if recording.frames != self.expected.frames
             || blake3::Hash::from(recording.checksum).to_string()
                 != self.expected.recording_checksum
@@ -173,6 +175,7 @@ impl Route<'_> {
             channels,
             WorkerSettings {
                 recording: true,
+                single_pad: self.single_pad,
                 verbose_core_logs: self.verbose_core_logs,
             },
             core.firmware,
@@ -388,6 +391,7 @@ pub(super) fn requested(args: &ArgMatches) -> Vec<&'static str> {
 
 pub(super) fn run(batch: &Batch<'_>, case: &Case, row: &mut Row<'_>) -> AppResult<()> {
     let route = Route {
+        single_pad: case.single_pad,
         verbose_core_logs: batch.verbose_core_logs,
         recording: batch.root.join(&case.recording),
         content: case.content.as_ref().map(|path| batch.root.join(path)),

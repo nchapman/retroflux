@@ -276,6 +276,9 @@ fn replay(
         session.validate_options(&requested)?;
         let id = recording::content_id(&session)?;
         recording.check_content(id)?;
+        if recording.single_pad {
+            session.set_single_pad(&mut host)?;
+        }
         if blake3::Hash::from(id).to_string() != interval.content_id {
             return Err("content changed since freeze".into());
         }

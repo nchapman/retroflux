@@ -284,6 +284,12 @@ impl LibretroSession {
         self.env.input.controllers()
     }
 
+    /// Pin a standard digital pad on P1 and disconnect P2. Leave other ports alone.
+    pub fn set_single_pad(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
+        self.set_controller(host, 0, retroflux_libretro_sys::RETRO_DEVICE_JOYPAD)?;
+        self.set_controller(host, 1, retroflux_libretro_sys::RETRO_DEVICE_NONE)
+    }
+
     /// Select an advertised controller, or disconnect a port (device 0).
     /// Unspecified ports keep the core's default joypad behavior.
     pub fn set_controller(

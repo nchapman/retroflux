@@ -49,6 +49,7 @@ impl Recording {
         mut mapper: impl FnMut(u16) -> u8,
     ) -> io::Result<Self> {
         let mut replay = Replay::open(path)?;
+        replay.check_controllers(false)?;
         replay.check_content(content_id(Some(rom))?)?;
         if replay.frames > 10_000_000 {
             return Err(invalid("trace input exceeds 10 million frames"));

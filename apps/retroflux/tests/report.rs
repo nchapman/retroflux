@@ -237,3 +237,38 @@ fn controller_selection_preserves_subclass_and_rejects_unlisted_id() {
     );
     assert!(invalid.trace.ends_with("unload\ndeinit\n"));
 }
+
+#[test]
+fn replay_selects_only_the_recorded_devices_before_the_first_step() {
+    use retroflux_recording::{Frame, Recording, content_id};
+    let dir = support::TestDir::new("controller-replay");
+    for single_pad in [false, true] {
+        let path = dir.0.join(format!("{single_pad}.rfr"));
+        let id = content_id(None::<&[u8]>).unwrap();
+        let mut writer = Recording::create_with_controllers(&path, id, single_pad).unwrap();
+        writer.push(Frame::default()).unwrap();
+        writer.publish(1, |_| Ok(())).unwrap();
+        let args = ["--replay-input", path.to_str().unwrap()];
+        let result = run("four-pads", &args, 0);
+        let events: Vec<_> = result
+            .trace
+            .lines()
+            .filter(|line| matches!(*line, "load" | "run") || line.starts_with("controller "))
+            .collect();
+        if single_pad {
+            assert_eq!(
+                events,
+                [
+                    "load",
+                    "controller port=0 device=1",
+                    "controller port=1 device=0",
+                    "run"
+                ]
+            );
+            let unsupported = run("capabilities", &args, 1);
+            assert!(!unsupported.trace.lines().any(|line| line == "run"));
+        } else {
+            assert_eq!(events, ["load", "run"]);
+        }
+    }
+}

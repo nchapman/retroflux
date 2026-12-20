@@ -141,6 +141,7 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
             return Err("checkpoint interval must be positive".into());
         }
         let mut replay = Replay::open(path)?;
+        replay.check_controllers(false)?;
         replay.check_content(content_id(match content {
             Content::None => None,
             Content::Bytes(bytes) => Some(bytes),

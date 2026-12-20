@@ -93,12 +93,18 @@ pub(super) struct Summary {
 #[derive(Default)]
 pub(super) struct WorkerSettings {
     pub recording: bool,
+    pub single_pad: bool,
     // None leaves the loader default intact for non-suite commands.
     pub verbose_core_logs: Option<bool>,
 }
 
 impl Peer {
-    pub fn spawn(args: &ArgMatches, side: &'static str, firmware: &Firmware) -> AppResult<Self> {
+    pub fn spawn(
+        args: &ArgMatches,
+        side: &'static str,
+        firmware: &Firmware,
+        replay: Option<&super::Replay>,
+    ) -> AppResult<Self> {
         Self::launch(
             side,
             args.get_one::<PathBuf>(side).unwrap(),
@@ -108,7 +114,8 @@ impl Peer {
             args.get_one::<PathBuf>("content"),
             args.get_one::<Vec<Channel>>("compare").unwrap(),
             WorkerSettings {
-                recording: args.contains_id("replay-input"),
+                recording: replay.is_some(),
+                single_pad: replay.is_some_and(|r| r.single_pad),
                 ..Default::default()
             },
             firmware,
@@ -125,6 +132,7 @@ impl Peer {
             &[Channel::Video, Channel::Audio, Channel::Av],
             WorkerSettings {
                 recording: true,
+                single_pad: args.get_flag("single-pad"),
                 ..Default::default()
             },
             firmware,
@@ -163,6 +171,9 @@ impl Peer {
             .stdout(Stdio::null());
         if let Some(verbose) = settings.verbose_core_logs {
             command.arg("--verbose-core-logs").arg(verbose.to_string());
+        }
+        if settings.single_pad {
+            command.arg("--single-pad");
         }
         if settings.recording {
             command.arg("--recording");
@@ -392,10 +403,13 @@ pub(crate) fn worker(path: &Path, args: &ArgMatches) -> AppResult<()> {
     }
     let mut session =
         core.start_with_options(&mut capture.host(), content, dirs, requested.clone())?;
-    let result = session
-        .validate_options(&requested)
-        .map_err(Into::into)
-        .and_then(|()| serve(&mut socket, &mut session, &mut capture, channels));
+    let result = (|| {
+        session.validate_options(&requested)?;
+        if args.get_flag("single-pad") {
+            session.set_single_pad(&mut capture.host())?;
+        }
+        serve(&mut socket, &mut session, &mut capture, channels)
+    })();
     finish(result, session.close(&mut capture.host()))?;
     socket.write_all(&[CLOSE])?;
     Ok(())

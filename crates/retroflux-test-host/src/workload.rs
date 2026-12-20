@@ -256,6 +256,7 @@ impl Route {
         }
         let replay =
             Replay::open(&self.recording).map_err(|_| "cannot verify workload recording")?;
+        replay.check_controllers(false)?;
         replay.check_content(id)?;
         if replay.encoding() != self.encoding
             || replay.frames != self.frames

@@ -249,6 +249,11 @@ fn prepare_playback(
 )> {
     let saves = persistence::Persistence::restore(session, host, args)?;
     let recording = recording::RecordingMode::start(args.recording.as_ref(), session)?;
+    if let recording::RecordingMode::Play(replay) = &recording
+        && replay.single_pad
+    {
+        session.set_single_pad(host)?;
+    }
     let budget = recording.budget(args.frames)?;
     Ok((saves, recording, budget))
 }

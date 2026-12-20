@@ -10,6 +10,11 @@ For new port recordings, start with [the suite generator](suites.md#record-a-new
 Use the approved decision player for gameplay and offline Pulse for a smoke test.
 Use the commands below to experiment with one case.
 
+For cores advertising a standard P1 joypad and a second port, `--single-pad`
+selects P1 digital and disconnects P2 for every preview, live and verification
+worker. Use `.rfr` and repeat the flag when extending such a prefix. The
+frontend and Lab `diff` apply the recorded devices automatically on replay.
+
 ## Try Pulse offline
 
 From the repository root on macOS (use `.so` on Linux):
