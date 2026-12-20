@@ -5,6 +5,7 @@ use std::mem::transmute;
 use super::{Core, VIDEO, trace};
 
 const SET_HW_RENDER: u32 = 14;
+const GLES2: u32 = 2;
 const OPENGL_CORE: u32 = 3;
 const D3D11: u32 = 7;
 type Proc = unsafe extern "C" fn();
@@ -37,21 +38,38 @@ extern "C" fn destroy() {
 impl Core {
     pub fn request_render(&mut self) -> bool {
         let gl = matches!(self.scenario.as_str(), "gl-core" | "off-thread-load");
+        let es = self.scenario == "gles2";
+        if es {
+            let mut preferred = 0u32;
+            let alternatives = self.request(56, &mut preferred);
+            trace(&format!(
+                "preferred={preferred} alternatives={alternatives}"
+            ));
+            if preferred != GLES2 || alternatives {
+                return false;
+            }
+        }
         let mut render = Render {
-            context_type: if gl { OPENGL_CORE } else { D3D11 },
+            context_type: if es {
+                GLES2
+            } else if gl {
+                OPENGL_CORE
+            } else {
+                D3D11
+            },
             context_reset: Some(reset),
             context_destroy: Some(destroy),
             depth: true,
             stencil: true,
             bottom_left_origin: true,
-            version_major: 3,
-            version_minor: 3,
+            version_major: if es { 0 } else { 3 },
+            version_minor: if es { 0 } else { 3 },
             ..Render::default()
         };
         let accepted = self.request(SET_HW_RENDER, &mut render);
         trace(&format!("accepted={accepted}"));
         self.render = render;
-        accepted == gl
+        accepted == (gl || es)
     }
 
     pub fn hardware_frame(&mut self) {
@@ -61,11 +79,11 @@ impl Core {
             self.frame += 1;
             return;
         }
-        if self.scenario == "gl-core" {
+        if matches!(self.scenario.as_str(), "gl-core" | "gles2") {
             let fbo = self.render.get_current_framebuffer.unwrap()();
             assert_ne!(fbo, 0);
             let address = self.render.get_proc_address.unwrap();
-            // SAFETY: Resolve each GL entry point with its desktop GL signature
+            // SAFETY: Resolve each GL entry point with its shared GL / GLES signature
             // while the negotiated context is current on the owner thread.
             unsafe {
                 let bind = transmute::<Proc, extern "system" fn(u32, u32)>(

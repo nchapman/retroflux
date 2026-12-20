@@ -5,7 +5,7 @@ use retroflux_video::Viewport;
 
 pub(super) struct Texture {
     gl: Rc<glow::Context>,
-    id: glow::Texture,
+    pub(super) id: glow::Texture,
     size: (u32, u32),
 }
 
@@ -101,6 +101,7 @@ pub(super) struct Blitter {
     program: glow::Program,
     vertices: glow::Buffer,
     rows: glow::UniformLocation,
+    direction: glow::UniformLocation,
 }
 
 impl Blitter {
@@ -133,9 +134,12 @@ impl Blitter {
                 let rows = gl
                     .get_uniform_location(program, "rows")
                     .ok_or("Video shader missing rows")?;
-                Ok((rows, gl.create_buffer()?))
+                let direction = gl
+                    .get_uniform_location(program, "direction")
+                    .ok_or("Video shader missing direction")?;
+                Ok((rows, direction, gl.create_buffer()?))
             };
-            let (rows, vertices) = link().inspect_err(|_| gl.delete_program(program))?;
+            let (rows, direction, vertices) = link().inspect_err(|_| gl.delete_program(program))?;
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vertices));
             gl.buffer_data_u8_slice(
                 glow::ARRAY_BUFFER,
@@ -147,11 +151,20 @@ impl Blitter {
                 program,
                 vertices,
                 rows,
+                direction,
             })
         }
     }
 
-    pub fn draw(&self, texture: &Texture, height: u32, rect: Viewport, scanlines: bool) {
+    pub fn draw(
+        &self,
+        texture: glow::Texture,
+        rows: u32,
+        height: u32,
+        rect: Viewport,
+        scanlines: bool,
+        bottom_left: bool,
+    ) {
         let gl = &self.gl;
         // SAFETY: All resources belong to the current context. Attribute 0
         // reads four tightly packed vec2 positions from the immutable VBO.
@@ -164,10 +177,11 @@ impl Blitter {
             );
             gl.use_program(Some(self.program));
             gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture.id));
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            gl.uniform_1_f32(Some(&self.direction), if bottom_left { 0.5 } else { -0.5 });
             gl.uniform_2_f32(
                 Some(&self.rows),
-                if scanlines { texture.size.1 as f32 } else { 0. },
+                if scanlines { rows as f32 } else { 0. },
                 rect.height as f32,
             );
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vertices));

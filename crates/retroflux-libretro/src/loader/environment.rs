@@ -170,6 +170,8 @@ impl Environment {
                 RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER if !data.is_null() => {
                     data.cast::<u32>().write(match self.api {
                         super::HardwareApi::Vulkan => RETRO_HW_CONTEXT_VULKAN,
+                        #[cfg(feature = "gles")]
+                        super::HardwareApi::Gles2(_) => RETRO_HW_CONTEXT_OPENGLES2,
                         _ => RETRO_HW_CONTEXT_OPENGL_CORE,
                     });
                     return self.api == super::HardwareApi::Auto;
@@ -180,7 +182,7 @@ impl Environment {
                 {
                     // The common interface header is two unsigned 32-bit fields.
                     let kind = data.cast::<u32>();
-                    let version = if kind.read() == 0 && self.api != super::HardwareApi::GlCore {
+                    let version = if kind.read() == 0 && self.api.allows_vulkan() {
                         2
                     } else {
                         0
@@ -197,7 +199,7 @@ impl Environment {
                     if matches!(self.hardware, Some(super::hardware::Hardware::Gl(_))) {
                         return true;
                     }
-                    if self.api != super::HardwareApi::GlCore
+                    if self.api.allows_vulkan()
                         && let Some(hooks) = super::vulkan::Negotiation::read(data)
                     {
                         self.negotiation = hooks;

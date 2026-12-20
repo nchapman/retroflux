@@ -186,6 +186,19 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
                 return Err("invalid hardware frame");
             }
             let start = r.env.report.as_ref().map(|_| std::time::Instant::now());
+            #[cfg(feature = "gles")]
+            if let Some(frame) = hw.gles_frame(width, height)? {
+                if !host.video.submit_external(&frame) {
+                    return Err("sink rejected shared GLES texture");
+                }
+                if let Some(report) = &mut r.env.report {
+                    report.transfer_time += start.expect("timed hardware frame").elapsed();
+                    report.gpu_frames += 1;
+                    report.video += 1;
+                }
+                r.env.has_video = true;
+                return Ok(());
+            }
             #[cfg(feature = "gpu")]
             let external = hw.render(width, height).unwrap_or_else(|error| {
                 eprintln!("Hardware video: {error}");

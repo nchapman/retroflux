@@ -91,7 +91,10 @@ before returning to the same library selection.
   samples the latest pad state and wakes the activity on frame publication.
 - **`retroflux-brick`** hosts the [LessUI Tool](brick.md). SDL2 supplies the
   event loop, joystick events and GLES context. It shares Android’s native SDK
-  worker. The `handheld` feature keeps SDL2 out of ordinary workspace builds.
+  worker. An [opt-in Libretro path](brick.md#trusted-libretro-core) runs on that
+  same playback loop with a separate EGL context. The window owns the shared
+  textures; the frame channel leases the newest complete image through redraws.
+  The `handheld` feature keeps SDL2 out of ordinary workspace builds.
 - **`retroflux-lab`** owns [diff](diff.md), [suite](suites.md),
   [playtest](playtest.md), `trace`, `diff-trace`, `inspect-trace`, `investigate`,
   [timeline](timelines.md), [coverage](execution-coverage.md) and [minimize](minimize.md). It

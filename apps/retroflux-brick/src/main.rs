@@ -1,4 +1,5 @@
 //! One SDL host for the physical Brick and its windowed development profile.
+mod core;
 mod display;
 mod host;
 mod input;
@@ -51,7 +52,7 @@ impl Storage {
         })
     }
 
-    fn application(&self) -> AppResult<Application<Game>> {
+    fn application(&self, core: Option<&core::Core>) -> AppResult<Application<Game>> {
         if !self.roms.is_dir() {
             return Err("No Roms directory on SD card".into());
         }
@@ -61,24 +62,42 @@ impl Storage {
             root: self.roms.clone(),
             options: Default::default(),
         };
-        let menu = Menu::with_storage(library, self.data.clone(), true, EXTENSIONS);
+        let mut extensions = EXTENSIONS.to_vec();
+        if let Some(core) = core {
+            extensions.extend(core.extensions());
+        }
+        let menu = Menu::with_storage(library, self.data.clone(), true, &extensions);
         Ok(Application::new(Platform::TrimuiBrick, menu))
     }
 }
 
 fn main() -> AppResult<()> {
     let mut args = std::env::args_os().skip(1);
-    match (
-        args.next().as_deref().and_then(|s| s.to_str()),
-        args.next(),
-        args.next(),
-    ) {
-        (Some("--smoke"), None, None) => smoke::run(false),
-        (Some("--probe"), None, None) => smoke::run(true),
-        (Some("--lessui"), None, None) => host::run(Storage::lessui()?, true),
-        (Some("--local"), Some(root), None) => host::run(Storage::local(Path::new(&root))?, false),
-        _ => {
-            Err("Usage: retroflux-brick --local SD_DIRECTORY | --lessui | --smoke | --probe".into())
+    let usage = "Usage: retroflux-brick (--local SD_DIRECTORY | --lessui) [--trusted-core LIBRARY EXT[,EXT...]] | --smoke | --probe";
+    let (storage, fullscreen) = match args.next().as_deref().and_then(|s| s.to_str()) {
+        Some("--smoke") if args.next().is_none() => return smoke::run(false),
+        Some("--probe") if args.next().is_none() => return smoke::run(true),
+        Some("--lessui") => (Storage::lessui()?, true),
+        Some("--local") => (
+            Storage::local(Path::new(&args.next().ok_or(usage)?))?,
+            false,
+        ),
+        _ => return Err(usage.into()),
+    };
+    let core = match args.next() {
+        None => None,
+        Some(flag) if flag == "--trusted-core" => {
+            let path = args.next().ok_or(usage)?;
+            let extensions = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .ok_or(usage)?;
+            if args.next().is_some() {
+                return Err(usage.into());
+            }
+            Some((PathBuf::from(path), extensions))
         }
-    }
+        _ => return Err(usage.into()),
+    };
+    host::run(storage, fullscreen, core)
 }

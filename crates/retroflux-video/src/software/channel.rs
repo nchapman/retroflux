@@ -94,9 +94,7 @@ impl FramePublisher {
     ) -> Result<bool, &'static str> {
         let latest = &self.latest;
         latest.check()?;
-        let empty = latest.dimensions.is_none();
-        #[cfg(feature = "gpu")]
-        let empty = empty && latest.texture.is_none();
+        let empty = latest.dimensions.is_none() && latest.external.is_none();
         if empty || (!self.dirty && self.geometry == Some(geometry)) {
             return Ok(false);
         }
@@ -123,7 +121,7 @@ impl FramePublisher {
             return None;
         }
         #[cfg(feature = "gpu")]
-        if let Some(frame) = &self.latest.texture {
+        if let Some(External::Gpu(frame)) = &self.latest.external {
             return Some((
                 (
                     frame.texture.width(),
@@ -159,12 +157,12 @@ impl VideoSink for FramePublisher {
         self.dirty = true;
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "gles"))]
     fn submit_external(&mut self, resource: &dyn std::any::Any) -> bool {
-        let Some(frame) = resource.downcast_ref::<retroflux_gpu::Frame>() else {
+        let Some(frame) = External::from_resource(resource) else {
             return false;
         };
-        self.latest.texture = Some(frame.clone());
+        self.latest.external = Some(frame);
         self.latest.dimensions = None;
         self.latest.pending = false;
         self.latest.presentations += 1;
@@ -177,11 +175,6 @@ impl VideoSink for FramePublisher {
     }
 
     fn repeat_frame(&mut self) -> bool {
-        #[cfg(feature = "gpu")]
-        if self.latest.texture.is_some() {
-            self.latest.presentations += 1;
-            return true;
-        }
         self.latest.repeat_frame()
     }
 }

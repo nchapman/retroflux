@@ -1,4 +1,4 @@
-//! Compiled-in SDK sessions for the Retroflux application. No window or OS
+//! Native playback sessions for the Retroflux application. No window or OS
 //! handles cross this boundary; the host provides storage and a wake callback.
 mod playback;
 
@@ -10,6 +10,7 @@ use playback::{Cartridge, Command, Playback};
 use retroflux_frontend::pad::{self, Input, MenuPad};
 use retroflux_frontend::{Backend, Control, GameScreen, Launch, Status};
 use retroflux_input::Pad;
+use retroflux_video::FrameReceiver;
 
 pub const EXTENSIONS: &[&str] = &["gb", "gbc", "pulse"];
 
@@ -25,6 +26,29 @@ impl Game {
     ) -> Result<Self, String> {
         let cartridge = Cartridge::new(launch.game.path, saves)?;
         let (player, frames) = Playback::start(cartridge, wake).map_err(|e| e.to_string())?;
+        Ok(Self::new(launch.platform, launch.game.name, player, frames))
+    }
+
+    /// Open a host-authorized core on its playback thread. As with SDK games,
+    /// load and playback errors are returned by `Backend::finish`.
+    #[cfg(all(feature = "libretro", target_os = "linux"))]
+    pub fn start_libretro(
+        launch: Launch,
+        saves: &Path,
+        open: impl FnOnce() -> Result<retroflux_libretro::LibretroCore, String> + Send + 'static,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<Self, String> {
+        let (player, frames) = Playback::start_libretro(launch.game.path, saves, open, wake)
+            .map_err(|e| e.to_string())?;
+        Ok(Self::new(launch.platform, launch.game.name, player, frames))
+    }
+
+    fn new(
+        platform: retroflux_frontend::Platform,
+        title: String,
+        player: Playback,
+        frames: FrameReceiver,
+    ) -> Self {
         let (pad, inputs) = pad::channel();
         let control = NativeControl {
             player,
@@ -32,9 +56,9 @@ impl Game {
             inputs,
             state: Default::default(),
         };
-        Ok(Self {
-            screen: GameScreen::new(launch.platform, launch.game.name, frames, None, control),
-        })
+        Self {
+            screen: GameScreen::new(platform, title, frames, None, control),
+        }
     }
 
     pub fn set_active(&mut self, active: bool) {

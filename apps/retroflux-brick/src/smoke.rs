@@ -28,7 +28,7 @@ fn exercise(surface: &mut impl Presentation, count: u64) -> AppResult<()> {
     let mut pump = sdl.event_pump()?;
     let temp = tempfile::tempdir()?;
     let storage = Storage::local(temp.path())?;
-    let mut app = storage.application()?;
+    let mut app = storage.application(None)?;
     let end = Instant::now() + Duration::from_secs(30);
     while !app.playable() {
         if Instant::now() >= end {

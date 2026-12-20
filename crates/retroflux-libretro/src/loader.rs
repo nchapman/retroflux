@@ -27,6 +27,8 @@ mod vulkan;
 
 pub use disc::DiscStatus;
 pub use environment::FastForwardOverride;
+#[cfg(all(target_os = "linux", feature = "gles"))]
+pub use hardware::gles::GlesOutput;
 pub use input::{ControllerType, InputDescriptor};
 pub use options::{CoreOption, CoreOptionCategory};
 pub use report::CompatibilityReport;
@@ -51,6 +53,16 @@ pub enum HardwareApi {
     Auto,
     GlCore,
     Vulkan,
+    /// GLES 2 only, sharing textures with an existing EGL presentation context.
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    Gles2(GlesOutput),
+}
+
+#[cfg(target_os = "linux")]
+impl HardwareApi {
+    fn allows_vulkan(self) -> bool {
+        matches!(self, Self::Auto | Self::Vulkan)
+    }
 }
 
 /// Minimum severity for GET_LOG_INTERFACE, independent of frontend messages.

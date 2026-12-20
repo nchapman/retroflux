@@ -25,6 +25,8 @@ pub use content::read_zip_member;
 #[allow(unsafe_code)]
 mod loader;
 
+#[cfg(all(target_os = "linux", feature = "gles"))]
+pub use loader::GlesOutput;
 pub use loader::{
     CompatibilityReport, ControllerType, CoreLogLevel, CoreOption, CoreOptionCategory, Directories,
     DiscStatus, FastForwardOverride, HardwareApi, InputDescriptor, LibretroCore, LibretroSession,

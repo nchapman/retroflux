@@ -50,6 +50,9 @@ env = { MESA_GLES_VERSION_OVERRIDE = "2.0" }
 run = [
     "cargo clippy --locked -p retroflux-brick --features parity --all-targets -- -D warnings",
     "cargo test --locked -p retroflux-ui --no-default-features --features gles",
+    "cargo build --locked -p retroflux-test-core",
+    "cargo test --locked -p retroflux-native --features libretro",
+    "cargo test --locked -p retroflux-video --no-default-features --features gles",
     "cargo test --locked -p retroflux-brick --features parity -- --include-ignored --test-threads=1",
     "cargo run --locked --release -p retroflux-brick --features handheld -- --probe",
 ]

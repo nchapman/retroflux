@@ -1,3 +1,5 @@
+mod hardware;
+
 use glow::HasContext;
 use retroflux_frontend::{Presentation, ui};
 use retroflux_ui::{Frame, Renderer, Ui, Viewport, column, image, row, text};

@@ -7,6 +7,7 @@ use std::rc::Rc;
 use glow::HasContext;
 use retroflux_core::Geometry;
 use retroflux_frontend::{AppResult, Presentation};
+use retroflux_libretro::GlesOutput;
 use retroflux_ui::{Frame, GlesRenderer, Ui};
 use retroflux_video::{FrameReceiver, Scale, SoftwareVideo, Viewport, notification};
 use sdl2::video::{GLContext, GLProfile, SwapInterval, Window};
@@ -23,6 +24,7 @@ pub struct Screen {
     blitter: Blitter,
     frame: Texture,
     notice: Texture,
+    shared: [Texture; 4],
     message: Option<String>,
     scale: Scale,
     scanlines: bool,
@@ -33,6 +35,10 @@ pub struct Screen {
 
 impl Screen {
     pub fn new(fullscreen: bool) -> AppResult<Self> {
+        // X11 can otherwise expose ES via GLX, with no EGL share group.
+        // The hint was renamed by SDL3 (also used by sdl2-compat).
+        sdl2::hint::set("SDL_VIDEO_X11_FORCE_EGL", "1");
+        sdl2::hint::set("SDL_VIDEO_FORCE_EGL", "1");
         let sdl = sdl2::init()?;
         let video = sdl.video()?;
         let attributes = video.gl_attr();
@@ -87,6 +93,12 @@ impl Screen {
             blitter: Blitter::new(gl.clone())?,
             frame: Texture::new(gl.clone())?,
             notice: Texture::new(gl.clone())?,
+            shared: [
+                Texture::new(gl.clone())?,
+                Texture::new(gl.clone())?,
+                Texture::new(gl.clone())?,
+                Texture::new(gl.clone())?,
+            ],
             message: None,
             scale: Scale::Fit,
             scanlines: false,
@@ -99,6 +111,17 @@ impl Screen {
     #[cfg(all(test, feature = "parity"))]
     pub fn context(&self) -> Rc<glow::Context> {
         self.gl.clone()
+    }
+
+    /// The host owns one game at a time and drops it (joining the worker)
+    /// before this screen, including on error.
+    pub fn output(&self) -> Result<GlesOutput, String> {
+        // SAFETY: The window stays current on this thread, owns four distinct
+        // textures and only samples them under leases in video() below.
+        unsafe {
+            self.gl.finish();
+            GlesOutput::current(self.shared.each_ref().map(|t| t.id.0))
+        }
     }
 
     fn begin(&self) {
@@ -115,13 +138,36 @@ impl Screen {
         video: &mut SoftwareVideo,
         geometry: Geometry,
     ) -> AppResult<()> {
+        if let Some(frame) = video.gles_frame() {
+            let viewport = Viewport::fit(size, frame.size, geometry, self.scale)
+                .ok_or("Invalid GLES viewport")?;
+            self.blitter.draw(
+                glow::NativeTexture(*frame.texture),
+                frame.size.1,
+                size.1,
+                viewport,
+                self.scanlines,
+                frame.bottom_left,
+            );
+            // SAFETY: Complete sampling before releasing the lease back to
+            // the worker. The GLES 2 baseline doesn't include fence sync.
+            unsafe { self.gl.finish() };
+            self.frame.clear();
+            return Ok(());
+        }
         if let Some((w, h, rgba)) = video.take_upload_if_needed(self.frame.empty())? {
             self.frame.upload((w, h), rgba)?;
         }
         let viewport = Viewport::fit(size, self.frame.size(), geometry, self.scale)
             .ok_or("Invalid video viewport")?;
-        self.blitter
-            .draw(&self.frame, size.1, viewport, self.scanlines);
+        self.blitter.draw(
+            self.frame.id,
+            self.frame.size().1,
+            size.1,
+            viewport,
+            self.scanlines,
+            false,
+        );
         Ok(())
     }
 
@@ -174,9 +220,11 @@ impl Presentation for Screen {
         }
         if !self.notice.empty() {
             self.blitter.draw(
-                &self.notice,
+                self.notice.id,
+                self.notice.size().1,
                 size.1,
                 notification::viewport(size, self.notice.size()),
+                false,
                 false,
             );
         }

@@ -97,15 +97,8 @@ pub(super) fn start(
     // via --controller. Leave special peripherals and deterministic recording
     // sessions (which cannot store device selections) at core defaults.
     if matches!(args.mode, Mode::Windowed | Mode::Headless) && args.recording.is_none() {
-        const JOYPAD: u32 = 1;
-        const NONE: u32 = 0;
-        let users = host.input.max_users();
-        for choice in session.controllers() {
-            if choice.id == JOYPAD && users.is_none_or(|n| choice.port < n) {
-                controllers
-                    .entry(choice.port)
-                    .or_insert(if choice.port == 0 { JOYPAD } else { NONE });
-            }
+        for (port, device) in session.single_player_pads(host.input.max_users()) {
+            controllers.entry(port).or_insert(device);
         }
     }
     for (port, device) in controllers {

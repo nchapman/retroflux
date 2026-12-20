@@ -4,7 +4,8 @@ This experimental [LessUI](https://github.com/LessUI-hq/LessUI) **Tool** runs
 [the same Rust application](architecture.md#graphical-application) as desktop
 and Android. It uses SDL2, a 1024×768 OpenGL ES 2 window, ALSA through CPAL,
 and the same compiled-in Pulse and Game Boy / Game Boy Color cores as
-[Android](android.md). It doesn't load executable code from the ROM library.
+[Android](android.md). An [optional Libretro mode](#trusted-libretro-core)
+adds GLES 2 hardware rendering. The stock launcher enables only built-in cores.
 **Local and QEMU tests do not establish compatibility with a physical Brick.**
 
 ## Try the handheld build on Linux
@@ -52,6 +53,49 @@ is not proof of audio output. The optional `parity` test needs a wgpu adapter;
 the normal `handheld` build has no wgpu or winit dependency. The Brick blends
 in display-encoded space, so translucent pixels and text edges can differ from
 a desktop surface that uses linear blending with sRGB conversion.
+
+## Trusted Libretro core
+
+The packaged launcher **doesn't load external cores by default**. To opt in,
+specify one trusted shared library outside `Roms` and a comma-separated list
+of content extensions, without dots. For example, with your own compatible
+AArch64 Linux GLES 2 build of Flycast, edit the last line of **your local
+copy** of `launch.sh` (the working directory is the pak):
+
+```sh
+exec ./retroflux-brick --lessui --trusted-core ./flycast_libretro.so chd,gdi
+```
+
+For a local build, append the same arguments after `--local target/brick/sd`
+using a library built for the development host. Only select extensions the
+core advertises. Pulse, GB and GBC stay on their built-in cores. The browser
+never selects an executable from a ROM name, system tag or directory scan.
+
+**This executes native code without a sandbox.** Trust the path, library,
+dependencies and content. The library must follow the Libretro ABI, support
+repeated initialization on successive worker threads and stop all activity
+at deinit. Keep files in place until exit. No external core, firmware or game
+is bundled. The example is not a claim that a particular Flycast build works
+on the Brick. Test first with disposable data.
+
+- System files: `$SAVES_PATH/Retroflux/Libretro/system`; core-managed saves:
+  `$SAVES_PATH/Retroflux/Libretro/save`. These are separate from LessUI's
+  emulator directories. There is no frontend Save RAM/RTC persistence for
+  external cores yet. Don't assume progress will survive exit.
+- The shared playback loop supports one pad, audio, pause, reset and quit.
+  External cores use their default options. Manual states, settings, disc
+  changes and user fast-forward aren't supported in this mode.
+- Hardware cores must request GLES 2, not desktop GL, GLES 3 or Vulkan.
+  The driver must support EGL 1.4, a shared pbuffer context and, for combined
+  depth/stencil requests, `GL_OES_packed_depth_stencil` on ES 2. The worker
+  copies the active framebuffer rectangle to a shared texture on the GPU.
+  Both contexts wait for GPU completion before handing off or recycling the
+  texture. There is no CPU readback fallback for GLES hardware frames.
+- `mise run brick:test` builds the repository's diagnostic core. It checks
+  GLES negotiation, callback resolution, depth/stencil, controller setup,
+  orientation, repeated frames, the pause overlay, teardown and relaunch.
+  Only tests read back the window to verify pixels. Neither those checks nor
+  QEMU measure PowerVR performance or establish Dreamcast compatibility.
 
 ## Build the AArch64 pak
 

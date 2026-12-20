@@ -7,6 +7,7 @@ use sdl2::event::{Event as SdlEvent, EventType, WindowEvent};
 use sdl2::joystick::Joystick;
 
 use crate::Storage;
+use crate::core::Core;
 use crate::display::{SIZE, Screen};
 use crate::input::{Action, Controls};
 
@@ -29,6 +30,7 @@ pub fn waker(events: &sdl2::EventSubsystem) -> impl Fn() + Send + 'static {
 struct Host {
     app: Application<Game>,
     storage: Storage,
+    core: Option<Core>,
     controls: Controls,
     pad: Pad,
     focused: bool,
@@ -41,8 +43,11 @@ impl Host {
             self.dirty |= game.pad(self.pad);
         } else if let Some(input) = self.app.poll(Instant::now(), self.pad) {
             if let Some(launch) = self.app.input(input) {
-                self.app
-                    .start(Game::start(launch, &self.storage.saves, waker(events)));
+                let wake = waker(events);
+                self.app.start(match &self.core {
+                    Some(core) => core.start(launch, &self.storage.saves, wake),
+                    None => Game::start(launch, &self.storage.saves, wake),
+                });
                 if let Some(game) = self.app.game() {
                     game.pad(self.pad);
                 }
@@ -114,7 +119,11 @@ fn open(joysticks: &sdl2::JoystickSubsystem, index: u32) -> Option<Joystick> {
     }
 }
 
-pub fn run(storage: Storage, fullscreen: bool) -> AppResult<()> {
+pub fn run(
+    storage: Storage,
+    fullscreen: bool,
+    trusted: Option<(std::path::PathBuf, String)>,
+) -> AppResult<()> {
     let sdl = sdl2::init()?;
     let mut screen = Screen::new(fullscreen)?;
     let events = sdl.event()?;
@@ -124,8 +133,14 @@ pub fn run(storage: Storage, fullscreen: bool) -> AppResult<()> {
     if fullscreen && stick.is_none() {
         return Err("Missing Brick controller".into());
     }
+    // Host drops before Screen on every exit, including failed draws.
+    let core = match trusted {
+        Some((path, types)) => Some(Core::new(&path, &types, &storage.roms, screen.output()?)?),
+        None => None,
+    };
     let mut host = Host {
-        app: storage.application()?,
+        app: storage.application(core.as_ref())?,
+        core,
         storage,
         controls: Controls::default(),
         pad: Pad::default(),

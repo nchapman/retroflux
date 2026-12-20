@@ -11,7 +11,7 @@ required-features = ["handheld"]
 
 [features]
 # Keep ordinary workspace builds independent of the system SDL2 development package.
-handheld = ["dep:sdl2", "retroflux-ui/gles"]
+handheld = ["dep:sdl2", "retroflux-ui/gles", "retroflux-native/libretro", "dep:retroflux-libretro"]
 parity = ["handheld", "retroflux-ui/gpu", "dep:wgpu", "dep:pollster"]
 
 [dependencies]
@@ -24,6 +24,7 @@ retroflux-core.workspace = true
 retroflux-frontend.workspace = true
 retroflux-input.workspace = true
 retroflux-native.workspace = true
+retroflux-libretro = { workspace = true, optional = true, features = ["gles"] }
 retroflux-ui.workspace = true
 retroflux-video.workspace = true
 tempfile.workspace = true
