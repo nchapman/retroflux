@@ -24,6 +24,38 @@ fn names_and_execution_agree_across_the_whole_byte_space() {
 }
 
 #[test]
+fn specialized_bytes_keep_fields_effects_and_holes() {
+    #[decoder(8, specialize, identify = name)]
+    fn run(byte: u8, writes: &mut [u32; 4]) -> Result<u8, u8> {
+        match byte {
+            Exact("00000000") => Ok(0),
+            Store("1 dst:r2 . value:s3 bit:u1") => {
+                writes[dst] = value.wrapping_add(bit);
+                Ok(byte)
+            }
+            _ => Err(byte),
+        }
+    }
+
+    for byte in 0..=255 {
+        let mut writes = [100; 4];
+        let mut expected = writes;
+        let (row, result) = match byte {
+            0 => (Some("Exact"), Ok(0)),
+            1..=127 => (None, Err(byte)),
+            _ => {
+                let value = ((byte << 4) as i8 >> 5) as u32;
+                expected[usize::from(byte >> 5 & 3)] = value.wrapping_add(u32::from(byte & 1));
+                (Some("Store"), Ok(byte))
+            }
+        };
+        assert_eq!(name(byte), row);
+        assert_eq!(run(byte, &mut writes), result);
+        assert_eq!(writes, expected, "{byte:#x}");
+    }
+}
+
+#[test]
 fn generated_locals_are_hygienic() {
     #[decoder(8)]
     fn nibbles(byte: u8) -> (u32, u32) {

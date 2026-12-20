@@ -17,6 +17,7 @@ struct Options {
     ty: Ident,
     identify: Option<Ident>,
     plan: Option<Ident>,
+    specialize: bool,
 }
 
 impl Parse for Options {
@@ -29,16 +30,24 @@ impl Parse for Options {
         let ty = Ident::new(&format!("u{width}"), size.span());
         let mut identify = None;
         let mut plan = None;
+        let mut specialize = false;
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
             let key: Ident = input.parse()?;
             let slot = match key.to_string().as_str() {
                 "identify" => &mut identify,
                 "plan" => &mut plan,
+                "specialize" => {
+                    if specialize {
+                        return Err(Error::new(key.span(), "duplicate decoder option"));
+                    }
+                    specialize = true;
+                    continue;
+                }
                 _ => {
                     return Err(Error::new(
                         key.span(),
-                        "expected identify = function_name or plan = TypeName",
+                        "expected identify = function_name, plan = TypeName or specialize",
                     ));
                 }
             };
@@ -47,7 +56,14 @@ impl Parse for Options {
                 return Err(Error::new(key.span(), "duplicate decoder option"));
             }
         }
+        if specialize && (width != 8 || plan.is_some()) {
+            return Err(Error::new(
+                size.span(),
+                "specialize requires a direct 8-bit decoder",
+            ));
+        }
         Ok(Self {
+            specialize,
             width,
             ty,
             identify,
@@ -124,16 +140,23 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
             quote!(#word),
         )
     };
-    let execute = rows.iter().zip(1u32..).map(|(row, tag)| {
-        let Row { encoding, body, .. } = row;
-        let bindings = &encoding.bindings;
-        let pattern = if options.plan.is_some() {
-            quote!(#tag)
-        } else {
-            row.pattern(&word, options.width)
-        };
-        quote!(#pattern => { #bindings #body },)
-    });
+    let execute = if options.specialize {
+        specialized_arms(&rows, &word)
+    } else {
+        rows.iter()
+            .zip(1u32..)
+            .map(|(row, tag)| {
+                let Row { encoding, body, .. } = row;
+                let bindings = &encoding.bindings;
+                let pattern = if options.plan.is_some() {
+                    quote!(#tag)
+                } else {
+                    row.pattern(&word, options.width)
+                };
+                quote!(#pattern => { #bindings #body },)
+            })
+            .collect::<Tokens>()
+    };
     let identify = options.identify.map(|name| {
         let visibility = &function.vis;
         let arms = rows.iter().map(|row| {
@@ -152,11 +175,27 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
     function.block.stmts.push(Stmt::Expr(
         Expr::Verbatim(quote!({
             #setup
-            match #selector { #(#execute)* _ => #fallback }
+            match #selector { #execute _ => #fallback }
         })),
         semi,
     ));
     Ok(quote!(#plan #function #identify))
+}
+
+// Overlap checking already guarantees one owner per byte. Emit literal
+// operands before optimization, even for fields in non-contiguous families.
+// Leave holes to the one original fallback arm.
+fn specialized_arms(rows: &[Row<'_>], word: &Ident) -> Tokens {
+    (0..=255u32)
+        .filter_map(|byte| {
+            let row = rows
+                .iter()
+                .find(|row| byte & row.encoding.mask == row.encoding.bits)?;
+            let bindings = &row.encoding.bindings;
+            let body = &row.body;
+            Some(quote!(#byte => { let #word = #byte; #bindings #body },))
+        })
+        .collect()
 }
 
 struct Row<'a> {

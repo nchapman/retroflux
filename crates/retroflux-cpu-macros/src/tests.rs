@@ -22,6 +22,19 @@ fn plan_options_reject_typos_and_duplicates() {
 }
 
 #[test]
+fn specialization_is_only_for_direct_byte_dispatch() {
+    for options in [
+        quote!(16, specialize),
+        quote!(32, specialize),
+        quote!(8, specialize, specialize),
+        quote!(8, specialize, plan = Plan),
+        quote!(8, plan = Plan, specialize),
+    ] {
+        assert!(syn::parse2::<Options>(options).is_err());
+    }
+}
+
+#[test]
 fn overlap_reports_both_names_and_a_witness_word() {
     let message = rejection(quote! {
         First("11......") => (),

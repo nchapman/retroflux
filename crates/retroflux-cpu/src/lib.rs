@@ -53,6 +53,14 @@
 //! `identify = name` emits a function of the same visibility taking just the
 //! word and returning `Option<&'static str>` without executing guest code.
 //!
+//! For a hot direct byte decoder, `#[decoder(8, specialize)]` emits one
+//! literal match arm per covered byte, with constant field inputs. This can
+//! remove secondary dispatch on register and operation selectors. It also
+//! duplicates the arm bodies (including any local statics), so put shared
+//! state outside the match and measure code size and runtime before opting
+//! in. Missing bytes still execute the single fallback. This option combines
+//! with `identify`, not with `plan` or wider words.
+//!
 //! For an optional split between classification and execution, use `plan`
 //! on a **free function** and match a plan instead of a raw word. The macro
 //! generates the named type with the function's visibility. `decode` only
