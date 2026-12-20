@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use glow::HasContext;
 use retroflux_frontend::{Backend, Event};
-use retroflux_input::Button;
+use retroflux_input::{Button, Pad};
 
 use crate::core::Core;
 use crate::display::{SIZE, Screen};
@@ -95,6 +95,7 @@ fn exercise() {
         }
         rgba
     };
+    let trace = std::env::var_os("RETROFLUX_TRACE").unwrap();
     for _ in 0..2 {
         let mut app = storage.application(Some(&core)).unwrap();
         let end = Instant::now() + Duration::from_secs(10);
@@ -109,9 +110,20 @@ fn exercise() {
         app.start(Ok(core
             .start(launch, &storage.saves, wakes.sender(&events))
             .unwrap()));
+        app.game().unwrap().pad(Pad::default()); // Release the launch button.
         app.game().unwrap().set_active(true);
+        let mut acknowledged = 0;
         loop {
-            assert!(Instant::now() < end, "hardware playback timed out");
+            assert!(
+                Instant::now() < end,
+                "hardware playback timed out waiting for {}:\n{}",
+                match acknowledged {
+                    0 => "repeat GLES",
+                    1 => "repeat software",
+                    _ => "GLES after software",
+                },
+                std::fs::read_to_string(&trace).unwrap_or_default()
+            );
             if app.game().unwrap().finished() {
                 app.close().unwrap();
                 panic!("core stopped early");
@@ -127,16 +139,39 @@ fn exercise() {
                 .unwrap();
             if let Some(frame) = draw.presented {
                 let (lower, upper) = colors.unwrap();
-                assert_eq!(lower, [0, 255, 0, 255]);
-                assert_eq!(
-                    upper,
-                    if frame.sequence == 1 {
-                        [255, 0, 0, 255]
+                let expected = match frame.sequence {
+                    1 => ([0, 255, 0, 255], [255, 0, 0, 255]),
+                    2 => ([0, 255, 255, 255], [255, 255, 0, 255]),
+                    _ => ([0, 255, 0, 255], [0, 0, 255, 255]),
+                };
+                assert_eq!((lower, upper), expected, "publication {}", frame.sequence);
+                if frame.sequence <= 2 && frame.sequence > acknowledged {
+                    // NULL callbacks don't publish. Wait for one in this session,
+                    // then redraw the retained image before allowing a switch.
+                    let marker = if frame.sequence == 1 {
+                        "repeat GLES"
                     } else {
-                        [0, 0, 255, 255]
+                        "repeat software"
+                    };
+                    let log = std::fs::read_to_string(&trace).unwrap();
+                    if !log.rsplit("context_reset").next().unwrap().contains(marker) {
+                        continue;
                     }
-                );
-                if frame.sequence >= 8 {
+                    let redraw = app
+                        .draw(&mut screen, SIZE, || {
+                            assert_eq!((pixel(192), pixel(576)), expected);
+                        })
+                        .unwrap();
+                    assert_eq!(redraw.presented.unwrap().sequence, frame.sequence);
+                    assert_eq!(frame.sequence, acknowledged + 1);
+                    acknowledged = frame.sequence;
+                    let mut pad = Pad::default();
+                    pad.buttons[Button::A as usize] = acknowledged == 1;
+                    app.game().unwrap().pad(pad);
+                }
+                // Exercise eight shared frames in addition to the software upload.
+                if frame.sequence >= 9 {
+                    assert_eq!(acknowledged, 2);
                     break;
                 }
             }

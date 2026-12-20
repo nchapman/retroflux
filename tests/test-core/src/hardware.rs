@@ -2,7 +2,7 @@
 use std::ffi::c_char;
 use std::mem::transmute;
 
-use super::{Core, VIDEO, trace};
+use super::{Core, INPUT, POLL, VIDEO, trace};
 
 const SET_HW_RENDER: u32 = 14;
 const GLES2: u32 = 2;
@@ -73,7 +73,28 @@ impl Core {
     }
 
     pub fn hardware_frame(&mut self) {
-        if self.frame == 1 {
+        if self.scenario == "gles2" && matches!(self.frame, 1 | 2) {
+            // Hold each image until Brick acknowledges it with A down, then up.
+            POLL.get().unwrap()();
+            let pressed = INPUT.get().unwrap()(0, 1, 0, 8) != 0;
+            let gles = self.frame == 1;
+            if pressed != gles {
+                VIDEO.get().unwrap()(std::ptr::null(), 2, 2, 0);
+                trace(if gles {
+                    "repeat GLES"
+                } else {
+                    "repeat software"
+                });
+                return;
+            }
+            if gles {
+                // Top-down 0RGB1555: yellow above cyan, with row padding.
+                let pixels = [0x7fe0u16, 0x7fe0, 0, 0x03ff, 0x03ff, 0];
+                VIDEO.get().unwrap()(pixels.as_ptr().cast(), 2, 2, 6);
+                self.frame += 1;
+                return;
+            }
+        } else if self.frame == 1 {
             // Flycast repeats its first hardware frame without GET_CAN_DUPE.
             VIDEO.get().unwrap()(std::ptr::null(), 2, 2, 0);
             self.frame += 1;

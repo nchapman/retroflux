@@ -241,7 +241,11 @@ mod tests {
         for _ in 0..10_000 {
             wake();
         }
-        events.push_event(SdlEvent::Quit { timestamp: 0 }).unwrap();
+        // An unrelated event must not rearm the producer while its notice is queued.
+        let quit = SdlEvent::Quit { timestamp: 0 };
+        assert!(!wakes.received(&quit));
+        wake();
+        events.push_event(quit).unwrap();
         let mut queued = pump
             .poll_iter()
             .filter(|event| matches!(event, SdlEvent::User { .. } | SdlEvent::Quit { .. }));

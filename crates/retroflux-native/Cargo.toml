@@ -24,6 +24,8 @@ retroflux-video.workspace = true
 retroflux-libretro = { workspace = true, optional = true }
 
 [dev-dependencies]
+retroflux-audio = { workspace = true, features = ["simulation"] }
+retroflux-library.workspace = true
 tempfile.workspace = true
 
 [lints]

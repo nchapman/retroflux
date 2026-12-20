@@ -1,6 +1,8 @@
 //! Native playback sessions for the Retroflux application. No window or OS
 //! handles cross this boundary; the host provides storage and a wake callback.
 mod playback;
+#[cfg(test)]
+mod tests;
 
 use std::path::Path;
 use std::sync::mpsc::Receiver;
