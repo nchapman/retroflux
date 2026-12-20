@@ -80,6 +80,7 @@ impl<'a> Firmware<'a> {
 
     pub(crate) fn validate(
         requirements: &[FirmwareRequirement],
+        pins: &[(&str, [u8; 32])],
         files: &'a [(&'a str, &'a [u8])],
     ) -> Result<Self, CoreError> {
         FirmwareRequirement::validate_all(requirements)?;
@@ -105,13 +106,42 @@ impl<'a> Firmware<'a> {
                 return Err(format!("missing required firmware: {}", file.name).into());
             }
         }
-        Ok(Self(files))
+        let firmware = Self(files);
+        let mut pinned = HashSet::new();
+        for &(name, expected) in pins {
+            if !requirements.iter().any(|file| file.name == name) {
+                return Err("undeclared firmware BLAKE3 pin".into());
+            }
+            if !pinned.insert(name) {
+                return Err(format!("duplicate firmware BLAKE3 pin: {name}").into());
+            }
+            if let Some(bytes) = firmware.get(name)
+                && *blake3::hash(bytes).as_bytes() != expected
+            {
+                return Err(format!("firmware {name}: BLAKE3 mismatch").into());
+            }
+        }
+        Ok(firmware)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pins_are_unique_exact_declarations_and_allow_optional_absence() {
+        let requirements = [FirmwareRequirement {
+            name: "boot",
+            size: 1,
+            required: false,
+        }];
+        let pin = ("boot", [0; 32]);
+        assert!(Firmware::validate(&requirements, &[pin], &[]).is_ok());
+        assert!(Firmware::validate(&requirements, &[pin, pin], &[]).is_err());
+        assert!(Firmware::validate(&requirements, &[("BOOT", pin.1)], &[]).is_err());
+        assert!(Firmware::validate(&requirements, &[pin], &[("boot", &[0])]).is_err());
+    }
 
     #[test]
     fn limit_the_total_size_before_reading_any_files() {

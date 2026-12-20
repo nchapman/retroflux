@@ -326,6 +326,9 @@ fn generate(
         argv.push(format!("--goal={}", case.goal).into());
         argv.push(format!("--endpoint={endpoint}").into());
     }
+    if case.single_pad {
+        argv.push("--single-pad".into());
+    }
     for choice in &case.choices {
         argv.push(format!("--choice={choice}").into());
     }
@@ -411,11 +414,89 @@ impl<'a> Row<'a> {
 }
 
 #[derive(Default)]
+struct Evidence {
+    pin: Option<Pin>,
+    review_id: Option<String>,
+    checksum: Option<String>,
+}
+
+#[derive(Default)]
 struct Results {
     pins: BTreeMap<String, Pin>,
     reviewed: BTreeMap<String, String>,
     recordings: BTreeMap<String, String>,
     covered: BTreeSet<String>,
+}
+
+impl Results {
+    // Merge in manifest order, not completion order: the first successful
+    // occurrence of a recording owns all later duplicate references.
+    fn record(&mut self, row: &mut Row<'_>, evidence: Evidence) {
+        if let Some(pin) = evidence.pin {
+            self.pins.insert(row.id.to_owned(), pin);
+        }
+        if let Some(review) = evidence.review_id {
+            self.reviewed.insert(row.id.to_owned(), review);
+        }
+        if let Some(checksum) = evidence.checksum {
+            if let Some(previous) = self.recordings.get(&checksum) {
+                row.duplicate_of = Some(previous.clone());
+            } else {
+                self.recordings.insert(checksum, row.id.to_owned());
+            }
+            self.covered.extend(row.tags.iter().cloned());
+        }
+    }
+}
+
+// Claim one case at a time so short routes need not wait for a long chunk.
+// Each slot has a single owner; the lock is never held during core execution.
+fn run_cases<T: Send>(
+    slots: &mut [T],
+    jobs: usize,
+    visit: impl Fn(&mut T) + Sync,
+) -> std::io::Result<()> {
+    let workers = jobs.min(slots.len());
+    if workers <= 1 {
+        slots.iter_mut().for_each(visit);
+        return Ok(());
+    }
+    let pending = std::sync::Mutex::new(slots.iter_mut());
+    let drain = || loop {
+        let next = pending.lock().unwrap().next();
+        let Some(slot) = next else { break };
+        visit(slot);
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            std::thread::Builder::new().spawn_scoped(scope, drain)?;
+        }
+        drain();
+        Ok(())
+    })
+}
+
+#[test]
+fn two_jobs_overlap_and_reuse_workers_without_reordering_slots() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let rx = std::sync::Mutex::new(rx);
+    let mut slots: Vec<_> = (0..10).map(|i| (i, None)).collect();
+    run_cases(&mut slots, 2, |(index, owner)| {
+        assert!(owner.replace(std::thread::current().id()).is_none());
+        match *index {
+            0 => rx
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap(),
+            1 => tx.send(()).unwrap(),
+            _ => {}
+        }
+    })
+    .unwrap();
+    let owners: std::collections::HashSet<_> =
+        slots.into_iter().map(|(_, owner)| owner.unwrap()).collect();
+    assert_eq!(owners.len(), 2);
 }
 
 struct Batch<'a> {
@@ -432,7 +513,7 @@ struct Batch<'a> {
 }
 
 impl Batch<'_> {
-    fn visit(&self, case: &Case, row: &mut Row<'_>, results: &mut Results) -> AppResult<()> {
+    fn visit(&self, case: &Case, row: &mut Row<'_>, evidence: &mut Evidence) -> AppResult<()> {
         if self.action == "transitions" {
             return transitions::run(self, case, row);
         }
@@ -496,21 +577,14 @@ impl Batch<'_> {
                         "recording, settings or observations changed since inspection".into(),
                     );
                 }
-                results.pins.insert(case.id.clone(), outcome.pin);
+                evidence.pin = Some(outcome.pin);
             } else if self.action == "inspect" {
-                results.reviewed.insert(
-                    case.id.clone(),
-                    outcome.pin.review_id(case, &self.reference.firmware.pins)?,
-                );
+                evidence.review_id =
+                    Some(outcome.pin.review_id(case, &self.reference.firmware.pins)?);
             }
             checksum
         };
-        if let Some(previous) = results.recordings.get(&checksum) {
-            row.duplicate_of = Some(previous.clone());
-        } else {
-            results.recordings.insert(checksum, case.id.clone());
-        }
-        results.covered.extend(case.tags.iter().cloned());
+        evidence.checksum = Some(checksum);
         Ok(())
     }
 }
@@ -600,17 +674,27 @@ pub(crate) fn batch(
     } else {
         None
     };
-    let mut results = Results::default();
-    let mut rows = vec![];
-    for case in &plan.cases {
-        if (fast && !case.fast) || single.is_some_and(|id| id != &case.id) {
-            continue;
-        }
-        let mut row = Row::new(case);
-        if let Err(error) = batch.visit(case, &mut row, &mut results) {
+    let jobs = if replay {
+        *args.get_one::<u32>("jobs").unwrap() as usize
+    } else {
+        1
+    };
+    let mut selected: Vec<_> = plan
+        .cases
+        .iter()
+        .filter(|case| (!fast || case.fast) && single.is_none_or(|id| id == &case.id))
+        .map(|case| (case, Row::new(case), Evidence::default()))
+        .collect();
+    run_cases(&mut selected, jobs, |(case, row, evidence)| {
+        if let Err(error) = batch.visit(case, row, evidence) {
             row.status = "blocked";
             row.details.push(error.to_string());
         }
+    })?;
+    let mut results = Results::default();
+    let mut rows = Vec::with_capacity(selected.len());
+    for (_, mut row, evidence) in selected {
+        results.record(&mut row, evidence);
         rows.push(row);
     }
     if rows.is_empty() {

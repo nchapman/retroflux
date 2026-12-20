@@ -1,14 +1,14 @@
 # Retroflux on Android
 
 The ARM64 app runs Game Boy and Game Boy Color cartridges with the native
-[Retroflux GB v0.1.0](https://github.com/nchapman/retroflux-gb/releases/tag/v0.1.0)
+[Retroflux GB](https://github.com/nchapman/retroflux-gb/tree/981b24a4b14e0108921547cd644478283cf08207)
 core. It also includes the SDK's [Pulse](../cores/pulse/src/lib.rs) diagnostic
 machine. Both use the same [Rust application and menus](architecture.md#graphical-application) as desktop. The app needs no boot
 ROM, network access or shared storage permissions. It does not load native
 code from the library or use the separate [Libretro packages](releases.md).
 
 These instructions are for local builds. The APK links the pinned
-[GPL-2.0-only core](https://github.com/nchapman/retroflux-gb/blob/22183bd6cbc928ba6d6f135fee3adbd8fea24615/LICENSE)
+[GPL-2.0-only core](https://github.com/nchapman/retroflux-gb/blob/981b24a4b14e0108921547cd644478283cf08207/LICENSE)
 against this checkout's SDK. Do not distribute the combined APK as MIT-only;
 review licensing, notices and corresponding source requirements first.
 

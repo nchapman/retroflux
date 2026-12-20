@@ -30,10 +30,18 @@ pub(super) fn endpoint_args() -> [Arg; 2] {
     ]
 }
 
+pub(super) fn single_pad_arg() -> Arg {
+    Arg::new("single-pad")
+        .long("single-pad")
+        .action(ArgAction::SetTrue)
+        .help("Pin P1 digital joypad and disconnect P2 (requires advertised ports and .rfr)")
+}
+
 pub(super) fn command(core: Arg, content: Arg) -> Command {
     Command::new("playtest")
         .about("Prototype: choose among simulated inputs and verify a new recording from power-on")
         .arg(core)
+        .arg(single_pad_arg())
         .arg(crate::firmware::argument())
         .arg(content)
         .arg(
@@ -74,6 +82,15 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .default_value("3")
                 .value_parser(value_parser!(u32).range(1..=60))
                 .help("Steps per choice (1–60)"),
+        )
+        .arg(
+            Arg::new("preview-jobs")
+                .long("preview-jobs")
+                .default_value("1")
+                .value_parser(value_parser!(u8).range(1..=8))
+                .help(
+                    "Maximum parallel power-on preview workers per decision (not model requests)",
+                ),
         )
         .arg(
             Arg::new("preview")
@@ -138,6 +155,7 @@ fn actions(args: &ArgMatches) -> AppResult<Vec<(&str, Frame)>> {
 }
 
 struct Route<'a> {
+    single_pad: bool,
     firmware: &'a Firmware,
     start: Summary,
     steps: Vec<(Frame, Summary)>,
@@ -161,6 +179,7 @@ impl Route<'_> {
         seen: &mut HashSet<[u8; 32]>,
     ) -> AppResult<()> {
         let mut prefix = Replay::open(path)?;
+        prefix.check_controllers(self.single_pad)?;
         prefix.check_content(self.start.content.unwrap())?;
         // Retain a summary per step, including during replay fallback.
         if prefix.frames > 10_000 {
@@ -203,6 +222,7 @@ impl Route<'_> {
 
     fn verify(&self, args: &ArgMatches, path: &Path) -> AppResult<()> {
         let recording = Replay::open(path)?;
+        recording.check_controllers(self.single_pad)?;
         recording.check_content(self.start.content.unwrap())?;
         if recording.frames != self.steps.len() as u64 {
             return Err("recording length differs from route".into());
@@ -235,6 +255,44 @@ fn preview(
         }
     }
     Ok((steps, player.screen(branch)?))
+}
+
+fn replay_choices<'a>(
+    route: &Route,
+    args: &ArgMatches,
+    actions: &[(&'a str, Frame)],
+    hold: u32,
+    player: &Player,
+    seen: &HashSet<[u8; 32]>,
+) -> AppResult<Vec<Choice<'a>>> {
+    let jobs = usize::from(*args.get_one::<u8>("preview-jobs").unwrap());
+    let simulate = |(buttons, input)| -> AppResult<Choice<'a>> {
+        let mut worker = route.replay(args, None)?;
+        let (steps, picture) = preview(route, &mut worker, input, hold, player)?;
+        worker.close()?;
+        Ok(Choice::observe(buttons, steps, seen, picture))
+    };
+    if jobs == 1 {
+        return actions.iter().copied().map(simulate).collect();
+    }
+    // Only simulate in parallel. Keep the model's labels and tie breaks in
+    // declaration order, and join every worker before committing an input.
+    let mut choices = Vec::with_capacity(actions.len());
+    for batch in actions.chunks(jobs) {
+        std::thread::scope(|scope| -> AppResult<()> {
+            let mut workers = Vec::new();
+            for &action in batch {
+                workers.push(std::thread::Builder::new().spawn_scoped(scope, move || {
+                    simulate(action).map_err(|err| err.to_string())
+                })?);
+            }
+            for worker in workers {
+                choices.push(worker.join().map_err(|_| "preview worker panicked")??);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(choices)
 }
 
 struct Checkpoints {
@@ -282,19 +340,24 @@ impl Checkpoints {
         // The branch is back at the decision boundary. Follow the chosen
         // input so the next checkpoint costs one hold, not the whole route.
         let resumed = route.advance(&mut self.branch, frame, input)?;
-        for result in [preview, &resumed] {
+        for (stage, result) in [("selected preview", preview), ("resumed branch", &resumed)] {
             // Oracle channels are video, audio, AV. Only speculative audio
             // may differ; the witness and final replay include it.
-            if result.shutdown != actual.shutdown
-                || result.unavailable != actual.unavailable
-                || result.hashes[0] != actual.hashes[0]
-                || result.hashes[2] != actual.hashes[2]
-            {
-                return Err(format!(
-                    "checkpoint preview diverged at frame {frame}; retry with --preview replay"
-                )
-                .into());
-            }
+            let channel = if result.shutdown != actual.shutdown {
+                "shutdown"
+            } else if result.unavailable != actual.unavailable {
+                "channel availability"
+            } else if result.hashes[0] != actual.hashes[0] {
+                "video"
+            } else if result.hashes[2] != actual.hashes[2] {
+                "AV metadata"
+            } else {
+                continue;
+            };
+            return Err(format!(
+                "checkpoint preview diverged at frame {frame} ({stage}: {channel}); retry with --preview replay"
+            )
+            .into());
         }
         Ok(())
     }
@@ -320,12 +383,14 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
     let started = Instant::now();
     let mut live = Peer::oracle(args, "live", firmware)?;
     let mut route = Route {
+        single_pad: args.get_flag("single-pad"),
         firmware,
         start: live.receive(0)?,
         steps: Vec::new(),
         deadline: started + Duration::from_secs(600),
     };
-    let mut recording = Recording::create(path, route.start.content.unwrap())?;
+    let mut recording =
+        Recording::create_with_controllers(path, route.start.content.unwrap(), route.single_pad)?;
     let mut seen = HashSet::new();
     if let Some(prefix) = args.get_one::<PathBuf>("prefix-input") {
         route.extend_from_recording(&mut live, prefix, &mut recording, &mut seen)?;
@@ -353,14 +418,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
                 workers.close()?;
                 eprintln!("Checkpoint unavailable or branch ended; using replay previews");
             }
-            let mut choices = Vec::new();
-            for &(buttons, input) in &actions {
-                let mut worker = route.replay(args, None)?;
-                let (steps, picture) = preview(&route, &mut worker, input, hold, &player)?;
-                worker.close()?;
-                choices.push(Choice::observe(buttons, steps, &seen, picture));
-            }
-            choices
+            replay_choices(&route, args, &actions, hold, &player, &seen)?
         };
         let held = route
             .steps

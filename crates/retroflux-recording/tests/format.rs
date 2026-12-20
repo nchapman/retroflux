@@ -109,3 +109,33 @@ fn inconsistent_step_count_cannot_publish() -> Result {
     assert!(!path.exists());
     Ok(())
 }
+
+#[test]
+fn single_pad_is_part_of_verified_input_identity() -> Result {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("pinned.rfr");
+    let legacy = dir.path().join("legacy.rfm");
+    assert!(Recording::create_with_controllers(&legacy, [42; 32], true).is_err());
+    create(&legacy, 1)?;
+    let defaults = Replay::open(&legacy)?;
+    assert!(!defaults.single_pad);
+    let mut writer = Recording::create_with_controllers(&path, [42; 32], true)?;
+    writer.push(sample(0))?;
+    writer.publish(1, |_| Ok(()))?;
+    let mut replay = Replay::open(&path)?;
+    assert!(replay.single_pad);
+    assert_ne!(replay.checksum, defaults.checksum);
+    assert_eq!(replay.read_frame()?, sample(0).0);
+    let mut bytes = fs::read(&path)?;
+    assert_eq!(&bytes[..8], b"RFXRECD\x02");
+    assert_eq!(bytes[41], 1);
+    bytes[41] = 0;
+    fs::write(&path, &bytes)?;
+    assert!(Replay::open(&path).is_err());
+    // Stripping the controller field and reverting the version cannot pass verification.
+    bytes.remove(41);
+    bytes[7] = 1;
+    fs::write(&path, bytes)?;
+    assert!(Replay::open(&path).is_err());
+    Ok(())
+}

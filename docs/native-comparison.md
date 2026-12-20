@@ -38,11 +38,13 @@ fn check_route<A: Emulator, B: Emulator>(
 ```
 
 Pass a **freshly opened, unread** `Replay`. Opening verifies the recording;
-`compare` checks its content identity before either load. Supply the actual
-uncompressed bytes, or `Content::None` for a no-content machine (distinct from
-an empty file). The function constructs both `NativeSession`s itself because
-an already-loaded session does not expose the identity of its content. The last
-two arguments are separate reference and candidate option overrides such as
+`compare` checks its content identity before either load. Native sessions can't
+apply libretro controller pins, so comparison rejects `--single-pad` recordings.
+Supply the uncompressed bytes, or `Content::None` for a no-content machine
+(distinct from an empty file). The function constructs both `NativeSession`s
+itself because an already-loaded session does not expose the identity of its
+content. The last two arguments are separate reference and candidate option
+overrides such as
 `&[("pulse_stride", "2")]`; `&[]` selects SDK defaults. The same emulator type
 may be used twice. The comparison neither restores nor persists user saves.
 

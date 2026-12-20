@@ -95,7 +95,7 @@ pub(super) fn start(
     // Four input slots are capacity, not four connected players. Initialize
     // every supported standard pad port, with additional players opting in
     // via --controller. Leave special peripherals and deterministic recording
-    // sessions (which cannot store device selections) at core defaults.
+    // sessions at core defaults here. Replay applies pinned devices after verification.
     if matches!(args.mode, Mode::Windowed | Mode::Headless) && args.recording.is_none() {
         for (port, device) in session.single_player_pads(host.input.max_users()) {
             controllers.entry(port).or_insert(device);

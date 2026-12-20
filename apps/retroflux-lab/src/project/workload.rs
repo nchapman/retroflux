@@ -73,6 +73,7 @@ fn verify(
     let recording =
         project.pinned_path(&root.strip_prefix(&project.root)?.join(&case.recording))?;
     let replay = open_recording(&recording, case, Some(pin))?;
+    replay.check_controllers(false)?;
     // Content may be linked to a private collection. Preserve the logical
     // filename, including the extension used to select the archive policy.
     let content = case.content.as_ref().map(|path| root.join(path));

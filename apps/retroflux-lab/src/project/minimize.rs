@@ -62,8 +62,9 @@ fn same_failure(original: &Value, trial: &Value) -> bool {
     original["differences"] == trial["differences"] && original["details"] == trial["details"]
 }
 
-fn encode(path: &Path, content: [u8; 32], frames: &[Frame]) -> AppResult<Recording> {
-    let mut recording = Recording::create(path, content)?;
+fn encode(path: &Path, source: &Replay, frames: &[Frame]) -> AppResult<Recording> {
+    let mut recording =
+        Recording::create_with_controllers(path, source.content(), source.single_pad)?;
     for &frame in frames {
         recording.push(frame)?;
     }
@@ -234,7 +235,7 @@ fn minimize(args: &ArgMatches, out: &mut Value) -> Result<(), &'static str> {
         attempts += 1;
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("trial.rfr");
-        encode(&path, source.content(), trial)?.publish(trial.len(), |_| Ok(()))?;
+        encode(&path, &source, trial)?.publish(trial.len(), |_| Ok(()))?;
         let result = compare(&path)?;
         if attempts == 1 && frame < pin.frames && result["frame"] != frame {
             return Err("unstable prefix".into());
@@ -261,7 +262,7 @@ fn minimize(args: &ArgMatches, out: &mut Value) -> Result<(), &'static str> {
         project.check_pins(suite)?;
         Ok(())
     };
-    encode(output, source.content(), &best)
+    encode(output, &source, &best)
         .and_then(|recording| recording.publish(best.len(), verify))
         .map_err(|_| "final validation or no-clobber publication failed")?;
     out["evidence"] = json!({"frames":best.len(), "frame":accepted["frame"],

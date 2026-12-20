@@ -1,0 +1,859 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Retroflux · Frame profiler</title>
+<style>
+:root {
+  --bg:#0b1016; --panel:#111922; --raised:#192532; --line:#293745;
+  --ink:#eef5fb; --muted:#a1b3c5; --mint:#56e1cc; --gold:#ffbe67; --blue:#9db6ff;
+  --mono:ui-monospace, 'SF Mono', Consolas, monospace;
+  background:var(--bg); color:var(--ink); font:14px/1.5 system-ui,sans-serif;
+  font-variant-numeric:tabular-nums;
+}
+* { box-sizing:border-box }
+body { margin:0; border-top:3px solid var(--mint) }
+main { max-width:1480px; margin:auto; padding:26px clamp(12px,3vw,46px) 64px }
+h1,h2,h3,p { margin:0; overflow-wrap:anywhere }
+h1 { font-size:clamp(24px,3vw,34px); letter-spacing:-.04em }
+h2 { font-size:21px; letter-spacing:-.025em }
+h3 { font-size:15px; font-weight:630 }
+small,.hint { color:var(--muted); font-size:12px }
+.row { display:flex; align-items:center; flex-wrap:wrap; gap:10px 16px; justify-content:space-between }
+.group { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; max-width:100% }
+.eyebrow { font:600 11px var(--mono); letter-spacing:.13em; text-transform:uppercase; color:var(--mint); margin-bottom:6px }
+.meta { font:12px/1.8 var(--mono); color:var(--muted); overflow-wrap:anywhere; max-width:100% }
+.meta strong { color:var(--ink) }
+.summary { display:flex; flex-wrap:wrap; gap:14px 32px; margin:20px 0 }
+.metric { display:grid; gap:2px; font-size:19px; font-weight:600 }
+.metric small { font-weight:450 }
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; overflow:hidden; margin-top:14px }
+.pad { padding:16px 18px }
+button,input,select { color:var(--ink); background:var(--raised); border:1px solid #37495b; font:inherit; font-size:13px; border-radius:6px; padding:7px 10px; max-width:100%; min-width:0 }
+input,select { background:#0c141d }
+input::placeholder { color:var(--muted) }
+button,select,summary { cursor:pointer }
+button:hover:not(:disabled) { border-color:var(--mint); color:var(--mint) }
+button:disabled { opacity:.5; cursor:default }
+:focus-visible { outline:2px solid var(--blue); outline-offset:2px }
+.primary { color:var(--mint); background:#153636; border-color:#21625e }
+.scroll { max-height:320px; overflow:auto }
+table { border-collapse:separate; border-spacing:0; text-align:right; white-space:nowrap; width:100%; font:12px/1.55 var(--mono) }
+th,td { padding:9px 14px; border-top:1px solid var(--line) }
+th { position:sticky; top:0; background:#16212d; font:500 12px system-ui; color:var(--muted); z-index:1 }
+th button,.link { background:none; border:none; color:inherit; padding:1px 0; font:inherit }
+th:first-child,td:first-child { text-align:left }
+th[aria-sort]:not([aria-sort=none]),.link { color:var(--mint) }
+#games tbody tr { cursor:pointer }
+tbody tr:hover { background:var(--raised) }
+tr.active { background:#123033; box-shadow:inset 3px 0 var(--mint) }
+.empty { color:var(--muted); text-align:center; padding:24px; font:14px system-ui }
+.improved,.current { color:var(--mint) }
+.regressed,.base { color:var(--gold) }
+.inconclusive { color:var(--muted) }
+.count { color:var(--blue) }
+#detail { margin-top:28px }
+#identity { overflow-wrap:anywhere; margin-top:6px; font:12px/1.8 var(--mono); color:var(--muted) }
+#result { font:13px/1.6 var(--mono); max-width:590px }
+.legend span::before { content:''; display:inline-block; width:13px; height:3px; margin:0 5px 3px 0; background:currentColor }
+#plot { position:relative; margin:0 16px 8px }
+canvas { width:100%; display:block }
+#timeline { cursor:crosshair; touch-action:pan-y; height:265px }
+#crosshair,#brush { pointer-events:none; position:absolute; top:0; bottom:20px; width:1px; background:var(--muted) }
+#brush { background:#9db6ff38 }
+#tip { pointer-events:none; position:absolute; background:#080e16f5; border:1px solid #455663; border-radius:7px; padding:9px; white-space:pre-wrap; max-width:90%; overflow-wrap:anywhere; font:12px/1.65 var(--mono) }
+#range { border-top:1px solid var(--line); padding:12px 18px }
+#range input { width:9ch; font:12px var(--mono) }
+#range label { color:var(--muted); font-size:12px }
+#selection { margin-top:22px }
+.split { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px }
+#shared .split { grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)) }
+.leads { margin-top:10px; max-height:196px; overflow:auto }
+.lead { display:block; width:100%; text-align:left; background:none; border:0; border-top:1px solid var(--line); border-radius:0; padding:7px 4px; overflow-wrap:anywhere }
+.lead:hover { background:var(--raised) }
+.lead:focus-visible { outline-offset:-2px }
+.lead strong,#buckets .link { color:var(--mint); font:12px/1.6 var(--mono) }
+.lead small { display:block }
+#warnings { margin:8px 0 0; padding-left:18px; overflow-wrap:anywhere }
+#contrasts { margin-top:10px }
+#contrasts .empty { white-space:normal; padding:10px }
+#contrasts .link { white-space:normal; overflow-wrap:anywhere; text-align:left; min-width:12ch }
+#buckets { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:18px; margin-top:12px }
+#buckets section { min-width:0 }
+#buckets .link { text-align:left; overflow-wrap:anywhere }
+.bucket { margin-top:8px; gap:2px 8px }
+.track { height:5px; margin-top:3px; border-radius:3px; overflow:hidden; background:var(--line) }
+.track div { height:100%; background:var(--blue) }
+#hist { height:108px; margin-top:10px }
+#times { margin-top:10px }
+#times th,#times td { padding:6px 9px }
+#samples { margin-top:26px }
+#flame { position:relative; overflow:hidden; margin:0 18px; font:12px var(--mono) }
+#flame button { position:absolute; height:23px; padding:0 5px; border:1px solid var(--panel); border-radius:3px; text-overflow:ellipsis; overflow:hidden; text-align:left; white-space:nowrap; font:inherit; color:#0b171d }
+#flame button:hover,#flame button:focus-visible { border-color:white; outline-offset:-2px; filter:brightness(1.15) }
+#flame button.dim { opacity:.36 }
+#stackInfo { font:12px/1.6 var(--mono); overflow-wrap:anywhere; min-height:3.5em }
+[hidden] { display:none !important }
+@media(max-width:840px) {
+  .split { grid-template-columns:minmax(0,1fr); gap:0 }
+  .pad { padding:14px 12px }
+  #plot,#flame { margin-inline:10px }
+  .summary { gap:12px 20px }
+  th,td { padding:9px }
+}
+</style>
+</head>
+<body>
+<main>
+<header class="row">
+  <div><div class="eyebrow">Retroflux / Frame profiler</div><h1 id="project"></h1></div>
+  <div class="meta" id="meta"></div>
+</header>
+<noscript>This interactive report requires JavaScript.</noscript>
+<div class="summary" id="overview"></div>
+<section class="panel" aria-label="Game results">
+  <div class="row pad">
+    <div class="group"><h3>Games</h3><small id="matches" aria-live="polite"></small></div>
+    <div class="group">
+      <input id="filter" type="search" aria-label="Filter games" placeholder="Filter games…">
+      <select id="verdict" aria-label="Filter verdict"><option value="">All verdicts</option><option>improved</option><option>regressed</option><option>inconclusive</option></select>
+    </div>
+  </div>
+  <div class="scroll"><table id="games" aria-label="Full interval timings by game"></table></div>
+</section>
+<section class="panel pad" id="shared" hidden>
+  <div class="row"><h3>Shared leads</h3><small id="coverage"></small></div>
+  <p class="hint">Current build · All games, regardless of filters. Select an example to inspect it. These patterns are descriptive, not evidence of cause.</p>
+  <div class="split">
+    <div class="leads">
+      <h3>Repeated counter associations</h3>
+      <p class="hint">Games with Pearson r ≥ +0.50 or ≤ −0.50 and a matching slow vs typical difference. Example: strongest qualifying |r|.</p>
+      <div id="signals"></div>
+    </div>
+    <div class="leads">
+      <h3>Common work</h3>
+      <p class="hint">Even constant work may be costly. Mean bucket share across games with a recorded bucket and nonempty group, not a time share.</p>
+      <div id="commonBuckets"></div>
+    </div>
+    <div class="leads">
+      <h3>Sampled functions</h3>
+      <p class="hint">Mean self share across all sampled games, including zeros. Example: highest self share.</p>
+      <div id="sharedHotspots"></div>
+    </div>
+  </div>
+  <details id="exposure" hidden>
+    <summary>Time-weighted exposure</summary>
+    <p class="hint" id="exposureScope"></p>
+    <div class="scroll"><table id="affected" aria-label="Time in routes with repeated associations"></table></div>
+    <p class="hint" id="sampleScope"></p>
+    <div class="split">
+      <div class="scroll"><table id="weightedSelf" aria-label="Time-weighted self shares"></table></div>
+      <div class="scroll"><table id="weightedInclusive" aria-label="Time-weighted inclusive shares"></table></div>
+    </div>
+  </details>
+</section>
+<section class="panel pad" id="volume" hidden>
+  <div class="row">
+    <h3>Work by game</h3>
+    <select id="volumeKey" aria-label="Compare counter across games"></select>
+  </div>
+  <p class="hint">All games · Current build, full intervals. Compare events per frame with share of the recorded group. Neither measures time. Select a game to plot the counter.</p>
+  <p id="volumeCoverage" class="meta" aria-live="polite"></p>
+  <div class="scroll"><table id="volumes" aria-label="Counter volume by game"></table></div>
+</section>
+<section id="detail" hidden>
+  <div class="row">
+    <div><div class="eyebrow">Frame inspector</div><h2 id="name" tabindex="-1"></h2></div>
+    <div id="result"></div>
+  </div>
+  <p class="hint" id="method" hidden>Change is the median of paired trial-total changes, not the difference of frame means. Bounds show the 95% confidence interval (observed range below six pairs). A verdict requires at least six pairs and bounds entirely beyond ±2%.</p>
+  <details id="identity"><summary>Route identifiers</summary><div id="hashes"></div></details>
+  <div class="panel">
+    <div class="row pad">
+      <div><h3>Frame step time</h3><p class="hint">Median across trials · Drag to zoom, or use the frame fields.</p></div>
+      <div class="group legend hint">
+        <span class="base" id="baseLabel">Base</span><span class="current" id="currentLabel">Current</span>
+        <span class="count" id="counterLabel"><label for="counter">Counter</label></span>
+        <select id="counter" aria-label="Timeline counter"></select>
+      </div>
+    </div>
+    <div id="drilldown" class="group pad" hidden></div>
+    <div id="plot"><canvas id="timeline" role="img" aria-label="Step time by frame"></canvas><div id="brush" hidden></div><div id="crosshair" hidden></div><div id="tip" hidden></div></div>
+    <form id="range" class="row">
+      <div class="group"><label>First <input id="first" type="number" required></label><label>Last <input id="last" type="number" required></label><button class="primary">Zoom</button><button type="button" id="reset">Full range</button></div>
+      <div class="group"><small id="cursor"></small><button id="slowest" type="button"></button></div>
+    </form>
+  </div>
+  <section class="panel pad" id="evidence" hidden>
+    <div class="row"><h3>Slow vs typical frames</h3><small>Current build · Full interval · Unchanged by zoom</small></div>
+    <ul class="hint" id="warnings"></ul>
+    <p id="cohorts" class="meta"></p>
+    <p class="hint" id="cohortMethod">Highest and middle 10% of median frame times, with ties resolved by frame order. Pearson r measures association, not cause. Compare r for adjacent frame changes (r of changes): a weaker association can indicate a shared trend rather than local changes. A dash means no variation. Select a counter to overlay it in the current view.</p>
+    <div class="scroll"><table id="contrasts" aria-label="Full interval counter associations"></table></div>
+  </section>
+  <div class="row" id="selection"><h3>Selection</h3><small id="scope" aria-live="polite"></small></div>
+  <div class="split">
+    <section class="panel pad">
+      <h3>Timing distribution</h3>
+      <canvas id="hist" role="img" aria-label="Frame counts by step time, equal-width bins"></canvas>
+      <div class="scroll"><table id="times" aria-label="Selection step time statistics"></table></div>
+    </section>
+    <section class="panel">
+      <div class="pad"><h3>Frame counters</h3><p class="hint">Current build · Change is last minus first. Select a counter to plot.</p></div>
+      <div class="scroll"><table id="counters" aria-label="Counter changes across selection"></table></div>
+    </section>
+  </div>
+  <section id="context" class="panel pad" hidden>
+    <div class="row"><h3>Counter distributions</h3><small id="bucketScope"></small></div>
+    <p class="hint">Bars show each bucket’s share of the group total in the selection. Active frames have nonzero counts. Select a bucket to plot it.</p>
+    <div id="buckets" class="scroll"></div>
+  </section>
+  <section id="samples" tabindex="-1">
+    <div class="row">
+      <div><h2>Stack samples</h2><p class="hint" id="sampleScope"></p></div>
+      <div class="group" id="stackControls"><input id="search" type="search" placeholder="Find a function…" aria-label="Search flame graph and hotspots"><button id="up">Up one level</button><button id="root">Show all</button></div>
+    </div>
+    <div id="stackBody">
+      <div class="panel">
+        <div class="pad"><h3>Flame graph</h3><p class="hint">Width represents sample count, not elapsed time. Select a frame to focus its subtree. Branches narrower than one pixel are hidden.</p></div>
+        <div id="flame" role="group" aria-label="Sampled call stacks"></div>
+        <div class="pad" id="stackInfo"></div>
+      </div>
+      <div class="panel">
+        <div class="pad"><h3>Hotspots</h3><p class="hint">All stacks · Inclusive counts each sample once per function. Self counts only leaves.</p></div>
+        <div class="scroll"><table id="hotspots" aria-label="Sample counts by function"></table></div>
+      </div>
+    </div>
+  </section>
+</section>
+</main>
+<script type="application/json" id="profile">__PROFILE_DATA__</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const report = JSON.parse($('profile').textContent);
+const comparing = report.base !== undefined;
+const integer = n => n.toLocaleString('en-US');
+const signed = n => (n > 0 ? '+' : '') + integer(n);
+const percent = n => (n > 0 ? '+' : '') + n.toFixed(2) + '%';
+const time = n => n >= 1e6 ? (n / 1e6).toFixed(3) + ' ms' : n >= 1e3 ? (n / 1e3).toFixed(2) + ' µs' : integer(n) + ' ns';
+const matches = (name, field) => name.toLowerCase().includes($(field).value.trim().toLowerCase());
+function element(tag, text, className = '') {
+  const node = document.createElement(tag);
+  node.className = className;
+  node.textContent = text;
+  return node;
+}
+function link(text, action) {
+  const button = element('button', text, 'link');
+  button.onclick = action;
+  return button;
+}
+function metric(label, value, color) {
+  const node = element('div', value, 'metric ' + (color || ''));
+  node.prepend(element('small', label));
+  $('overview').append(node);
+}
+function row(table, values, tag = 'td') {
+  const tr = table.insertRow();
+  for (const value of values) {
+    const cell = document.createElement(tag);
+    cell.append(value);
+    tr.append(cell);
+  }
+  return tr;
+}
+function empty(table, columns, text) {
+  const cell = row(table, [text]).cells[0];
+  cell.colSpan = columns;
+  cell.className = 'empty';
+}
+// Keep header buttons mounted to preserve keyboard focus during sorting.
+function sortable(id, columns, initial, render, message) {
+  const table = $(id);
+  const head = table.createTHead().insertRow();
+  const body = table.createTBody();
+  let index = initial, direction = initial ? -1 : 1, rows = [];
+  columns.forEach(([label], i) => {
+    const th = element('th', '');
+    th.append(link(label, () => {
+      direction = index === i ? -direction : 1;
+      index = i;
+      draw(rows);
+    }));
+    head.append(th);
+  });
+  function draw(items) {
+    rows = items;
+    columns.forEach(([label], i) => {
+      const th = head.cells[i];
+      th.setAttribute('aria-sort', i !== index ? 'none' : direction > 0 ? 'ascending' : 'descending');
+      th.firstChild.textContent = label + (i !== index ? '' : direction > 0 ? ' ↑' : ' ↓');
+    });
+    const key = columns[index][1];
+    body.replaceChildren();
+    if (!items.length) empty(body, columns.length, message);
+    for (const item of [...items].sort((a,b) => {
+      const x = key(a), y = key(b);
+      return direction * (typeof x === 'string' ? x.localeCompare(y) : x - y);
+    })) render(body, item);
+  }
+  return draw;
+}
+$('project').textContent = report.project;
+document.title = report.project + ' · Frame profiler';
+$('meta').append('Revision ', element('strong', report.revision));
+if (comparing) $('meta').append('  /  Base ', element('strong', report.base));
+$('meta').append(element('div', report.toolchain));
+metric('Games', integer(report.cases.length));
+metric('Frames', integer(report.cases.reduce((total,c) => total + BigInt(c.ns.length), 0n)));
+if (comparing) {
+  for (const verdict of ['improved','regressed','inconclusive']) {
+    metric(verdict[0].toUpperCase() + verdict.slice(1), report.cases.filter(c => c.comparison.verdict === verdict).length, verdict);
+  }
+} else {
+  metric('Games with counters', report.cases.filter(c => Object.keys(c.counters).length).length);
+  metric('Games with samples', report.cases.filter(c => c.stacks.length).length);
+}
+$('method').hidden = $('verdict').hidden = $('baseLabel').hidden = !comparing;
+let game, start, end, hover, anchor, geometry;
+const columns = [['Game',c=>c.name], ['Frames',c=>c.ns.length], ['Mean',c=>c.stats.mean_ns], ['P50',c=>c.stats.p50_ns], ['P95',c=>c.stats.p95_ns], ['P99',c=>c.stats.p99_ns]];
+if (comparing) columns.push(['Base mean',c=>c.comparison.base_stats.mean_ns], ['Change',c=>c.comparison.change_pct], ['Verdict',c=>c.comparison.verdict]);
+const games = sortable('games', columns, 0, (body,c) => {
+  const s = c.stats, b = c.comparison;
+  const cells = [link(c.name, () => choose(c,tr)), integer(c.ns.length), ...[s.mean_ns,s.p50_ns,s.p95_ns,s.p99_ns].map(time)];
+  if (b) cells.push(time(b.base_stats.mean_ns), percent(b.change_pct), element('span', b.verdict, b.verdict));
+  const tr = row(body, cells);
+  tr.onclick = event => { if (!event.target.closest('button')) choose(c,tr); };
+  tr.classList.toggle('active', c === game);
+  tr.cells[0].firstChild.setAttribute('aria-pressed', c === game);
+}, 'No games match these filters.');
+function filter() {
+  const verdict = $('verdict').value;
+  const visible = report.cases.filter(c => matches(c.name,'filter') && (!verdict || c.comparison.verdict === verdict));
+  $('matches').textContent = `${visible.length} of ${report.cases.length}`;
+  games(visible);
+}
+$('filter').oninput = $('verdict').onchange = filter;
+const correlation = r => (r > 0 ? '+' : '') + r.toFixed(2);
+function jump(id) {
+  $(id).focus({preventScroll:true});
+  $(id).scrollIntoView({block:'start'});
+}
+const groupTargets = new Map();
+function overlay(name) {
+  $('counter').value = name;
+  drawTimeline();
+  jump('name');
+}
+function volumePicker() {
+  if (report.cases.length < 2) return;
+  const keys = new Set();
+  for (const c of report.cases) for (const key of Object.keys(c.counters)) keys.add(key);
+  if (!keys.size) return;
+  $('volume').hidden = false;
+  const picker = $('volumeKey');
+  for (const key of [...keys].sort()) picker.add(new Option(key,key));
+  picker.value = report.opportunities?.common_buckets?.[0]?.counter ?? picker.value;
+  const table = sortable('volumes', [
+    ['Game',v=>v.c.name], ['Per frame',v=>v.rate], ['Group %',v=>v.pct ?? -1],
+    ['Active frames',v=>v.active], ['Peak',v=>v.peak], ['First peak frame',v=>v.first]
+  ], 1, (body,v) => {
+    row(body,[link(v.c.name, () => {
+      $('filter').value = $('verdict').value = '';
+      choose(v.c);
+      filter();
+      overlay(picker.value);
+    }),v.rate.toLocaleString('en-US',{maximumFractionDigits:3}),v.pct == null ? '—' : v.pct.toFixed(2)+'%',
+      integer(v.active)+' / '+integer(v.c.ns.length),integer(v.peak),integer(v.first)]);
+  }, 'No recorded games.');
+  function update() {
+    const key = picker.value, dot = key.lastIndexOf('.');
+    const group = key.startsWith('dist.') && dot > 5 && dot < key.length - 1 ? key.slice(5,dot) : null;
+    const rows = [], sets = new Set();
+    for (const c of report.cases) {
+      if (!Object.hasOwn(c.counters,key)) continue;
+      const series = c.counters[key];
+      let total = 0n, active = 0, peak = -1, first;
+      for (let i = 0; i < series.length; i++) {
+        const value = series[i];
+        total += BigInt(value);
+        if (value) active++;
+        if (value > peak) { peak = value; first = c.first + i; }
+      }
+      const dist = group && c.insights?.distributions?.[group];
+      if (dist) sets.add(JSON.stringify(Object.keys(dist.buckets).sort()));
+      const pct = dist?.buckets?.[key.slice(dot+1)]?.pct;
+      rows.push({c, rate:Number(total)/series.length, pct, active, peak, first});
+    }
+    $('volumeCoverage').textContent = rows.length + ' recorded · ' + (report.cases.length-rows.length) + ' missing' +
+      (sets.size > 1 ? ' · Different bucket sets: shares may not be comparable.' : '');
+    table(rows);
+  }
+  picker.onchange = update;
+  update();
+}
+volumePicker();
+function exposure(data) {
+  if (!data) return;
+  $('exposure').hidden = false;
+  $('exposureScope').textContent = `Sum of frame medians: ${time(Number(data.time_ns))} across ${integer(data.frames)} frames. Times shown are rounded; JSON totals are exact. Each row counts whole qualifying routes. Rows overlap; do not add them. Not attributed cost or predicted savings.`;
+  const table = $('affected');
+  row(table,['Counter','Direction','Affected / measured games','Frames','Time','% of suite'],'th');
+  for (const s of data.signals) {
+    row(table,[s.counter,s.direction,`${s.games} / ${s.observed_games}`,integer(s.frames),time(Number(s.time_ns)),s.time_pct.toFixed(2)+'%']);
+  }
+  if (!data.signals.length) empty(table,6,'No repeated associations.');
+  $('sampleScope').textContent = `Sample shares weighted by route time · ${data.sampled_games} sampled games · ${time(Number(data.sampled_time_ns))}. Inclusive shares overlap. Samples are not assigned to counters.`;
+  if (!data.sampled_games) return;
+  for (const [id,kind,shares] of [['weightedSelf','Self',data.self_shares],['weightedInclusive','Inclusive',data.inclusive_shares]]) {
+    row($(id),['Function','Games seen',kind+' %'],'th');
+    for (const s of shares) row($(id),[s.symbol,integer(s.games),s.share_pct.toFixed(2)]);
+  }
+}
+function sharedLeads(data) {
+  if (!data || data.games < 2) return;
+  $('shared').hidden = false;
+  exposure(data.exposure);
+  $('coverage').textContent = `${integer(data.games)} games · ${integer(data.instrumented_games)} with counters · ${integer(data.sampled_games)} with samples`;
+  function lead(id, item, summary, example) {
+    const c = report.cases.find(c => c.name === item.example);
+    const button = element('button', '', 'lead');
+    button.append(element('strong', item.counter ?? item.symbol), element('small', summary), `↳ ${item.example} · ${example}`);
+    button.disabled = !c;
+    button.onclick = () => {
+      $('filter').value = $('verdict').value = '';
+      choose(c);
+      filter();
+      if (item.counter !== undefined) overlay(item.counter);
+      else {
+        $('search').value = item.symbol;
+        search();
+        jump('samples');
+      }
+    };
+    $(id).append(button);
+  }
+  for (const s of data.signals) {
+    lead('signals', s, `${integer(s.positive_games)} positive · ${integer(s.negative_games)} negative · ${integer(s.active_games)} active / ${integer(s.observed_games)} observed games`, `r ${correlation(s.r)} · Plot counter`);
+  }
+  for (const b of data.common_buckets ?? []) {
+    lead('commonBuckets', b, `${b.mean_share_pct.toFixed(1)}% mean share · ${integer(b.active_games)} active / ${integer(b.measured_games)} measured games`, `${b.peak_share_pct.toFixed(1)}% · Plot bucket`);
+  }
+  if (!data.common_buckets?.length) $('commonBuckets').append(element('small','No nonempty distributions recorded.'));
+  for (const h of data.hotspots) {
+    lead('sharedHotspots', h, `${h.mean_self_pct.toFixed(2)}% mean self · ${integer(h.games)} / ${integer(data.sampled_games)} sampled games`, 'Find function');
+  }
+  if (!data.signals.length) $('signals').append(element('small', data.instrumented_games ? 'No repeated associations reported.' : 'No games with counters.'));
+  if (!data.hotspots.length) $('sharedHotspots').append(element('small', data.sampled_games ? 'No shared hotspots reported.' : 'No games with stack samples.'));
+}
+function evidence(insights) {
+  $('evidence').hidden = !insights;
+  if (!insights) return;
+  $('warnings').replaceChildren(...insights.warnings.map(text => element('li',text)));
+  $('warnings').hidden = !insights.warnings.length;
+  const {cohort_frames,slow_mean_ns,typical_mean_ns,associations} = insights;
+  $('cohorts').textContent = slow_mean_ns == null || typical_mean_ns == null ? 'Cohort means unavailable.' :
+    `Slow mean ${time(slow_mean_ns)} · Typical mean ${time(typical_mean_ns)} · ${integer(cohort_frames)} frames each`;
+  $('cohortMethod').hidden = !cohort_frames && !associations.length;
+  const table = $('contrasts');
+  table.replaceChildren();
+  if (!associations.length) {
+    empty(table,1,'No counter associations reported.');
+    return;
+  }
+  row(table,['Counter','Pearson r','r of changes','Slow mean','Typical mean','Active frames'],'th');
+  for (const a of associations) {
+    row(table,[link(a.counter, () => overlay(a.counter)),element('span',correlation(a.r),'count'),
+      a.delta_r == null ? '—' : correlation(a.delta_r),integer(a.slow_mean),integer(a.typical_mean),`${integer(a.active_frames)} / ${integer(game.ns.length)}`]);
+  }
+}
+function choose(c, selectedRow) {
+  if (selectedRow) {
+    for (const tr of selectedRow.parentNode.rows) {
+      tr.classList.toggle('active', tr === selectedRow);
+      tr.cells[0].firstChild.setAttribute('aria-pressed', tr === selectedRow);
+    }
+  }
+  game = c;
+  $('detail').hidden = false;
+  $('name').textContent = c.name;
+  const b = c.comparison;
+  if (b) {
+    $('result').replaceChildren(element('strong', `${b.verdict}  ${percent(b.change_pct)}`, b.verdict),
+      element('div', `Full interval · ${game.trial_count} pairs · ${game.trial_count < 6 ? "Observed range" : "95% median interval"} ${percent(b.low_pct)} to ${percent(b.high_pct)}`, 'hint'));
+  }
+  const width = Math.min(60,c.ns.length);
+  $('slowest').textContent = `Slowest ${width} ${width === 1 ? 'frame' : 'frames'} · ${time(c.stats.slowest_ns)} total`;
+  const offset = c.stats.slowest_start-c.first;
+  $('slowest').onclick = () => select(offset,offset+width-1);
+  $('hashes').replaceChildren(...['content_id','recording_checksum','digest'].map(k => element('div', k + ': ' + c[k])));
+  const keys = Object.keys(c.counters).sort();
+  $('counter').replaceChildren(...keys.map(k => new Option(k,k)));
+  $('counter').hidden = $('counterLabel').hidden = !keys.length;
+  for (const input of [$('first'),$('last')]) {
+    input.min = c.first;
+    input.max = c.first + (c.ns.length - 1);
+  }
+  evidence(c.insights);
+  select(0,c.ns.length - 1);
+  samples(c.stacks);
+}
+function select(a,b) {
+  start = a;
+  end = b;
+  anchor = hover = null;
+  $('first').value = game.first + a;
+  $('last').value = game.first + b;
+  $('last').setCustomValidity('');
+  $('reset').disabled = !a && b === game.ns.length - 1;
+  $('scope').textContent = `Frames ${integer(game.first+a)} – ${integer(game.first+b)} · ${integer(b-a+1)} selected`;
+  const groups = new Map();
+  const counters = $('counters');
+  counters.replaceChildren();
+  row(counters,['Counter','First','Last','Change','Min','Max'],'th');
+  for (const [name, series] of Object.entries(game.counters)) {
+    const button = link(name, () => overlay(name));
+    const dot = name.lastIndexOf('.');
+    if (name.startsWith('dist.') && dot > 5 && dot < name.length-1) {
+      const group = name.slice(5,dot);
+      if (!groups.has(group)) groups.set(group,[]);
+      let total = 0n, active = 0;
+      for (let i=a; i<=b; i++) {
+        total += BigInt(series[i]);
+        if (series[i] !== 0) active++;
+      }
+      groups.get(group).push({name,bucket:name.slice(dot+1),total,active});
+    }
+    const [low,high] = extent(series);
+    row(counters,[button,integer(series[a]),integer(series[b]),signed(series[b]-series[a]),integer(low),integer(high)]);
+  }
+  if (counters.rows.length === 1) empty(counters,6,'No frame counters recorded.');
+  buckets(groups);
+  distribution();
+  drawTimeline();
+}
+function drilldown() {
+  const hint = report.opportunities?.drilldowns?.find(h => h.counter === $('counter').value);
+  const box = $('drilldown');
+  box.hidden = !hint;
+  box.replaceChildren();
+  if (!hint) return;
+  if (hint.recipe) box.append(element('small','Capture recipe: '+hint.recipe));
+  for (const group of hint.groups) {
+    const target = groupTargets.get(group);
+    box.append(target ? link(group, () => target.scrollIntoView({block:'center'})) :
+      element('small',group+' · not recorded'));
+  }
+}
+function buckets(groups) {
+  groupTargets.clear();
+  $('context').hidden = !groups.size;
+  $('bucketScope').textContent = `Current build · ${integer(end-start+1)} selected frames`;
+  const container = $('buckets');
+  container.replaceChildren();
+  for (const [name,items] of groups) {
+    const sum = items.reduce((n,item) => n+item.total,0n);
+    const section = element('section','');
+    groupTargets.set(name,section);
+    section.append(element('h3',name),element('small',`${integer(sum)} total`));
+    for (const item of items) {
+      const pct = sum ? 100*Number(item.total)/Number(sum) : 0;
+      const label = element('div','','row bucket');
+      const button = link(item.bucket, () => overlay(item.name));
+      button.title = item.name;
+      label.append(button,element('small',`${integer(item.total)} (${sum ? pct.toFixed(1)+'%' : '—'}) · ${integer(item.active)} / ${integer(end-start+1)} active`));
+      const track = element('div','','track');
+      const bar = element('div','');
+      bar.style.width = pct+'%';
+      track.append(bar);
+      section.append(label,track);
+    }
+    container.append(section);
+  }
+}
+$('last').oninput = $('first').oninput = () => $('last').setCustomValidity('');
+$('range').onsubmit = event => {
+  event.preventDefault();
+  const a = $('first').valueAsNumber, b = $('last').valueAsNumber;
+  if (a <= b) select(a-game.first,b-game.first);
+  else {
+    $('last').setCustomValidity('Last frame must not precede first frame.');
+    $('last').reportValidity();
+  }
+};
+$('reset').onclick = () => select(0,game.ns.length-1);
+$('counter').onchange = drawTimeline;
+function extent(series) {
+  let low = Infinity, high = -Infinity;
+  for (let i=start; i<=end; i++) {
+    low = Math.min(low,series[i]);
+    high = Math.max(high,series[i]);
+  }
+  return [low,high];
+}
+function canvas(id) {
+  const node = $(id), w = node.clientWidth, h = node.clientHeight;
+  node.width = w * devicePixelRatio;
+  node.height = h * devicePixelRatio;
+  const ctx = node.getContext('2d');
+  ctx.scale(devicePixelRatio,devicePixelRatio);
+  ctx.font = '11px ui-monospace, monospace';
+  return {ctx,w,h};
+}
+const teal = '#56e1cc', amber = '#ffbe67', blue = '#9db6ff', gray = '#a1b3c5';
+function drawTimeline() {
+  drilldown();
+  const {ctx,w,h} = canvas('timeline');
+  const counter = game.counters[$('counter').value];
+  const base = game.comparison?.base_ns;
+  const top = Math.max(extent(game.ns)[1],base ? extent(base)[1] : 0);
+  const countTop = counter && extent(counter)[1];
+  const left = Math.ceil(Math.max(ctx.measureText(time(top)).width, counter ? ctx.measureText(integer(countTop)).width : 0))+12;
+  const width = Math.max(1,w-left-6);
+  const step = width/(end-start+1);
+  const x = i => left + step*(i-start+.5);
+  geometry = {left,step};
+  function grid(y,height,max,format,divisions) {
+    ctx.textAlign = 'right';
+    for (let j=0; j<=divisions; j++) {
+      const pos = y+height*(1-j/divisions);
+      ctx.fillStyle = '#293745';
+      ctx.fillRect(left,pos,width,1);
+      ctx.fillStyle = gray;
+      ctx.fillText(format(max*j/divisions),left-9,pos+4);
+    }
+  }
+  function trace(series,color,y,height,max) {
+    const py = n => y+height*(1-n/(max || 1));
+    ctx.strokeStyle = ctx.fillStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    // Retain narrow spikes when many frames share one screen pixel.
+    for (let i=start; i<=end;) {
+      const px = x(i);
+      let low = series[i], high = low;
+      ctx.lineTo(px,py(low));
+      i++;
+      while (i<=end && Math.floor(x(i)) === Math.floor(px)) {
+        low = Math.min(low,series[i]);
+        high = Math.max(high,series[i++]);
+      }
+      if (low !== high) {
+        ctx.lineTo(px,py(low));
+        ctx.lineTo(px,py(high));
+        ctx.lineTo(px,py(series[i-1]));
+      }
+    }
+    ctx.stroke();
+    if (start === end) ctx.fillRect(x(start)-3,py(series[start])-3,6,6);
+    if (color === teal) {
+      ctx.lineTo(x(end),y+height);
+      ctx.lineTo(x(start),y+height);
+      const fade = ctx.createLinearGradient(0,y,0,y+height);
+      fade.addColorStop(0,'#56e1cc42');
+      fade.addColorStop(1,'#56e1cc04');
+      ctx.fillStyle = fade;
+      ctx.fill();
+    }
+  }
+  const height = h-(counter ? 116 : 40);
+  grid(12,height,top,time,4);
+  if (base) trace(base,amber,12,height,top);
+  trace(game.ns,teal,12,height,top);
+  if (counter) {
+    grid(h-80,52,countTop,integer,1);
+    trace(counter,blue,h-80,52,countTop);
+  }
+  ctx.fillStyle = gray;
+  ctx.textAlign = 'left';
+  ctx.fillText('#'+integer(game.first+start),left,h-5);
+  if (start !== end) {
+    ctx.textAlign = 'right';
+    ctx.fillText('#'+integer(game.first+end),w-5,h-5);
+  }
+  $('cursor').textContent = $('reset').disabled ? 'Full interval' : 'Zoomed selection';
+  drawPointer();
+}
+// Pointer updates do not rescan the frame series.
+function drawPointer() {
+  $('brush').hidden = anchor === null;
+  $('crosshair').hidden = $('tip').hidden = hover === null;
+  if (hover === null) return;
+  const {left,step} = geometry;
+  const w = $('timeline').clientWidth;
+  const counter = game.counters[$('counter').value];
+  const base = game.comparison?.base_ns;
+  if (anchor !== null) {
+    $('brush').style.left = left+step*(Math.min(anchor,hover)-start)+'px';
+    $('brush').style.width = (Math.abs(hover-anchor)+1)*step+'px';
+  }
+  const px = left+step*(hover-start+.5);
+  $('crosshair').style.left = px+'px';
+  const lines = ['Frame '+integer(game.first+hover),'Current  '+integer(game.ns[hover])+' ns'];
+  if (base) lines.push('Base     '+integer(base[hover])+' ns','Change   '+signed(game.ns[hover]-base[hover])+' ns');
+  if (counter) lines.push($('counter').value+'  '+integer(counter[hover]));
+  const tip = $('tip');
+  tip.textContent = lines.join('\n');
+  tip.style.top = '8px';
+  tip.style.left = Math.max(0,px+tip.offsetWidth+12 < w ? px+12 : px-tip.offsetWidth-12)+'px';
+}
+const timeline = $('timeline');
+function frame(event) {
+  const x = event.clientX-timeline.getBoundingClientRect().left-geometry.left;
+  return Math.max(start,Math.min(end,start+Math.floor(x/geometry.step)));
+}
+timeline.onpointerdown = event => {
+  if (!event.isPrimary || event.button !== 0) return;
+  timeline.setPointerCapture(event.pointerId);
+  anchor = hover = frame(event);
+  drawPointer();
+};
+timeline.onpointermove = event => {
+  if (!event.isPrimary || hover === frame(event)) return;
+  hover = frame(event);
+  drawPointer();
+};
+timeline.onpointerup = event => {
+  if (!event.isPrimary || anchor === null) return;
+  const b = frame(event);
+  if (b !== anchor) select(Math.min(anchor,b),Math.max(anchor,b));
+  else { anchor = null; drawPointer(); }
+};
+timeline.onpointercancel = () => { anchor = hover = null; drawPointer(); };
+timeline.onpointerleave = () => { if (anchor === null) { hover = null; drawPointer(); } };
+function distribution() {
+  const {ctx,w,h} = canvas('hist');
+  const groups = [['Current',game.ns,teal]];
+  if (game.comparison) groups.push(['Base',game.comparison.base_ns,amber]);
+  const min = Math.min(...groups.map(g => extent(g[1])[0]));
+  const max = Math.max(...groups.map(g => extent(g[1])[1]));
+  const bins = min === max ? 1 : Math.max(2,Math.min(40,Math.floor(w/9),end-start+1));
+  const table = $('times');
+  table.replaceChildren();
+  row(table,['Build','Mean','Min','P50','P95','Max'],'th');
+  let peak = 0;
+  const counts = groups.map(([label,series]) => {
+    const values = series.slice(start,end+1).sort((a,b)=>a-b);
+    const n = values.length;
+    const percentile = p => values[Math.ceil(n*p/100)-1];
+    const mean = values.reduce((sum,v)=>sum+v,0)/n;
+    row(table,[element('span',label,label.toLowerCase()), ...[mean,values[0],percentile(50),percentile(95),values[n-1]].map(time)]);
+    const bars = Array(bins).fill(0);
+    for (const value of values) {
+      const i = Math.min(bins-1,Math.floor((value-min)/(max-min || 1)*bins));
+      peak = Math.max(peak,++bars[i]);
+    }
+    return bars;
+  });
+  const size = w/bins, bar = (size-2)/groups.length;
+  counts.forEach((bars,j) => {
+    ctx.fillStyle = groups[j][2];
+    bars.forEach((count,i) => {
+      const height = count ? Math.max(1,(h-40)*count/peak) : 0;
+      ctx.fillRect(i*size+j*bar,h-20-height,bar,height);
+    });
+  });
+  ctx.fillStyle = gray;
+  ctx.fillText('Peak bin: '+integer(peak)+' frames',0,12);
+  ctx.fillText(time(min),0,h-3);
+  ctx.textAlign = 'right';
+  if (min !== max) ctx.fillText(time(max),w,h-3);
+}
+let root, focusNode, functions;
+const share = n => (100*n/root.total).toFixed(2)+'%';
+const hotspots = sortable('hotspots', [['Function',f=>f.name],['Inclusive',f=>f.total],['Inclusive %',f=>f.total],['Self',f=>f.self],['Self %',f=>f.self]],1,
+  (body,f) => row(body,[f.name,integer(f.total),share(f.total),integer(f.self),share(f.self)]),'No matching functions.');
+function branch(name,parent) {
+  return {name,parent,total:0,children:new Map()};
+}
+function samples(stacks) {
+  root = focusNode = branch('All samples',null);
+  functions = new Map();
+  for (const {frames,count} of stacks) {
+    let node = root;
+    root.total += count;
+    for (const name of frames) {
+      if (!node.children.has(name)) node.children.set(name,branch(name,node));
+      node = node.children.get(name);
+      node.total += count;
+    }
+    for (const name of new Set(frames)) {
+      if (!functions.has(name)) functions.set(name,{name,total:0,self:0});
+      functions.get(name).total += count;
+    }
+    if (frames.length) functions.get(node.name).self += count;
+  }
+  $('stackBody').hidden = $('stackControls').hidden = !root.total;
+  $('sampleScope').textContent = root.total ? `${integer(root.total)} samples · Current build, full interval (frames ${integer(game.first)} – ${integer(game.first+(game.ns.length-1))}). Frame zoom does not filter samples.` : 'No stack samples recorded for this game.';
+  $('search').value = '';
+  if (root.total) search();
+}
+function describe(node) {
+  return `${node.name} · ${integer(node.total)} samples · ${share(node.total)} of all`;
+}
+function flame() {
+  const chart = $('flame');
+  chart.replaceChildren();
+  $('up').disabled = $('root').disabled = focusNode === root;
+  const info = node => { $('stackInfo').textContent = describe(node); };
+  info(focusNode);
+  const pixels = chart.clientWidth;
+  const pending = [[focusNode,0,0]];
+  let height = 0;
+  while (pending.length) {
+    const [node,left,level] = pending.pop();
+    const width = 100*node.total/focusNode.total;
+    // Subpixel branches remain searchable in the full hotspot table.
+    if (width*pixels < 100) continue;
+    const button = element('button',node.name);
+    button.style.left = left+'%';
+    button.style.width = width+'%';
+    button.style.bottom = level*24+'px';
+    height = Math.max(height,(level+1)*24);
+    button.style.backgroundColor = `hsl(${29+level*9%32} 85% ${65+level%4*4}%)`;
+    if (width*pixels < 2400) button.style.padding = '0';
+    if ($('search').value.trim()) {
+      if (node !== root && matches(node.name,'search')) button.style.backgroundColor = teal;
+      else button.className = 'dim';
+    }
+    button.title = describe(node);
+    button.setAttribute('aria-label',button.title);
+    button.onmouseenter = button.onfocus = () => info(node);
+    button.onmouseleave = button.onblur = () => info(focusNode);
+    button.onclick = () => {
+      focusNode = node;
+      flame();
+      chart.firstChild.focus({preventScroll:true});
+    };
+    chart.append(button);
+    let offset = left;
+    for (const child of node.children.values()) {
+      pending.push([child,offset,level+1]);
+      offset += 100*child.total/focusNode.total;
+    }
+  }
+  chart.style.height = height+'px';
+}
+function search() {
+  flame();
+  hotspots([...functions.values()].filter(f => matches(f.name,'search')));
+}
+$('search').oninput = search;
+$('root').onclick = () => { focusNode = root; flame(); };
+$('up').onclick = () => { focusNode = focusNode.parent; flame(); };
+sharedLeads(report.opportunities);
+if (report.cases.length) choose(report.cases[0]);
+filter();
+new ResizeObserver(() => {
+  if (!game) return;
+  drawTimeline();
+  distribution();
+  if (root.total) flame();
+}).observe($('plot'));
+</script>
+</body>
+</html>

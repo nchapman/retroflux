@@ -1,7 +1,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::ffi::{CString, c_void};
+use std::ffi::{CStr, CString, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use std::thread::{self, LocalKey, ThreadId};
@@ -60,6 +61,11 @@ impl Observation {
     }
 }
 
+enum Load<'a> {
+    Memory(Content<'a>),
+    Path(PathBuf),
+}
+
 struct Machine<E> {
     system: Observation,
     video: Observation,
@@ -71,7 +77,7 @@ struct Machine<E> {
 }
 
 impl<E: Emulator> Machine<E> {
-    fn load(content: Content<'_>, callbacks: &Callbacks, geometry: VideoGeometry) -> Option<Self> {
+    fn load(content: Load<'_>, callbacks: &Callbacks, geometry: VideoGeometry) -> Option<Self> {
         let mut choices = Vec::new();
         callbacks
             .read_options::<E>(|key, value| {
@@ -233,7 +239,7 @@ impl<E: Emulator> Export<E> {
                 library_name: name,
                 library_version: version,
                 valid_extensions: extensions,
-                need_fullpath: false,
+                need_fullpath: E::NEED_FULLPATH,
                 block_extract: false,
             })
         };
@@ -324,8 +330,9 @@ impl<E: Emulator> Export<E> {
     }
 
     /// # Safety
-    /// `game` must be null or point to readable, aligned game info. Nonempty
-    /// data must be one immutable allocation readable for `size` bytes during load.
+    /// `game` must be null or point to readable, aligned game info. In full-path
+    /// mode a non-null path must be a live C string. Otherwise nonempty data
+    /// must be one immutable allocation readable for `size` bytes during load.
     pub unsafe fn load(&self, game: *const sys::retro_game_info) -> bool {
         trace!("load");
         let loaded = self.call(Operation::Active, |state| {
@@ -334,14 +341,26 @@ impl<E: Emulator> Export<E> {
             }
             // SAFETY: game info is readable for this call if non-null.
             let content = match unsafe { game.as_ref() } {
-                None if state.no_content => Content::None,
-                Some(game) if game.size == 0 => Content::Bytes(&[]),
+                None if state.no_content => Load::Memory(Content::None),
+                Some(game) if E::NEED_FULLPATH => {
+                    // Libretro leaves data and size invalid in this mode. Copy
+                    // the path before making any further frontend callbacks.
+                    if game.path.is_null() {
+                        return false;
+                    }
+                    // SAFETY: non-null path is a live C string per load contract.
+                    let Ok(path) = unsafe { CStr::from_ptr(game.path) }.to_str() else {
+                        return false;
+                    };
+                    Load::Path(path.into())
+                }
+                Some(game) if game.size == 0 => Load::Memory(Content::Bytes(&[])),
                 Some(game) if !game.data.is_null() && game.size <= isize::MAX as usize => {
                     // SAFETY: validated length and nullability; allocation and
                     // immutability guaranteed by the frontend through load.
-                    Content::Bytes(unsafe {
+                    Load::Memory(Content::Bytes(unsafe {
                         std::slice::from_raw_parts(game.data.cast(), game.size)
-                    })
+                    }))
                 }
                 _ => return false,
             };
@@ -367,7 +386,13 @@ impl<E: Emulator> Export<E> {
         });
         trace!(
             "content mode={} loaded={loaded}",
-            if game.is_null() { "none" } else { "memory" }
+            if game.is_null() {
+                "none"
+            } else if E::NEED_FULLPATH {
+                "path"
+            } else {
+                "memory"
+            }
         );
         loaded
     }

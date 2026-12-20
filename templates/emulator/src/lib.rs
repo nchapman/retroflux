@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod machine;
+#[cfg(feature = "profile")]
+pub mod profile;
 
 use machine::{HEIGHT, Machine, WIDTH};
 use retroflux_sdk::{
@@ -23,6 +25,21 @@ pub const REVERSE: Control = Control {
 pub struct Core(Machine);
 
 impl Emulator for Core {
+    const STATE_BYTES: usize = 1;
+
+    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        Ok(retroflux_state::encode(&self.0.column, bytes)?)
+    }
+
+    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        let column: u8 = retroflux_state::decode(bytes)?;
+        if usize::from(column) >= WIDTH {
+            return Err("invalid column".into());
+        }
+        self.0.column = column;
+        Ok(())
+    }
+
     const INFO: CoreInfo = CoreInfo {
         name: env!("CARGO_PKG_NAME"),
         version: env!("CARGO_PKG_VERSION"),
@@ -62,5 +79,29 @@ impl Emulator for Core {
 
     fn reset(&mut self) {
         self.0 = Machine::default();
+    }
+}
+
+#[cfg(feature = "diagnostics")]
+impl retroflux_sdk::ObservedEmulator<retroflux_trace::watch::Watch> for Core {
+    fn run_observed(
+        &mut self,
+        frame: &mut FrameContext<'_>,
+        watch: &mut retroflux_trace::watch::Watch,
+    ) -> Result<Step, CoreError> {
+        let location = retroflux_sdk::Location {
+            region: "display",
+            offset: 0,
+        };
+        if watch.target() != location {
+            return Err("expected display byte zero".into());
+        }
+        watch.begin_frame();
+        // This fixture commits exactly one column store per step. For a CPU,
+        // instrument the store itself, not a before/after frame comparison.
+        let before = self.0.column;
+        let result = self.run_frame(frame)?;
+        watch.store(location, 0, None, before, self.0.column);
+        Ok(result)
     }
 }

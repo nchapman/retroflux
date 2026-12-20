@@ -14,7 +14,7 @@ macro_rules! templates {
 }
 
 // Published revision shared by the SDK dependencies and the Lab launcher.
-const RETROFLUX_REV: &str = "75cb0559868b9c61e3758f88b5e39c1186c3d47f";
+const RETROFLUX_REV: &str = "19eada9736986bad05ca0400e7838cba22669ae2";
 
 const FILES: &[(&str, &str)] = templates![
     ".github/workflows/ci.yml",
@@ -29,6 +29,7 @@ const FILES: &[(&str, &str)] = templates![
     "deny.toml",
     "docs/quality.md",
     "examples/bench.rs",
+    "examples/profile.rs",
     "libretro/Cargo.toml.in",
     "libretro/core-info.toml",
     "libretro/src/lib.rs",
@@ -37,6 +38,7 @@ const FILES: &[(&str, &str)] = templates![
     "retroflux.toml",
     "src/lib.rs",
     "src/machine.rs",
+    "src/profile.rs",
     "suites/gameplay/README.md",
     "tests/headless.rs",
     "tools/bench_compare.py",

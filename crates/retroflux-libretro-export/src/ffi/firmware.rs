@@ -4,32 +4,37 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use retroflux_sdk::{Content, CoreError, Emulator, FirmwareRequirement, NativeSession};
+use retroflux_sdk::{CoreError, Emulator, FirmwareRequirement, NativeSession};
 
-use super::Callbacks;
+use super::{Callbacks, Load};
 use crate::sys;
 
 impl Callbacks {
     pub(super) fn load_session<E: Emulator>(
         &self,
-        content: Content<'_>,
+        content: Load<'_>,
         choices: &[(&str, &str)],
     ) -> Option<NativeSession<E>> {
-        if E::FIRMWARE.is_empty() {
-            return NativeSession::load_with_options(content, choices).ok();
-        }
-        let files = self
-            .resolve(E::FIRMWARE)
-            .inspect_err(|error| self.report(&error.to_string()))
-            .ok()?;
+        let files = if E::FIRMWARE.is_empty() {
+            Vec::new()
+        } else {
+            self.resolve(E::FIRMWARE)
+                .inspect_err(|error| self.report(&error.to_string()))
+                .ok()?
+        };
         let borrowed: Vec<_> = files
             .iter()
             .map(|(name, bytes)| (*name, bytes.as_slice()))
             .collect();
-        NativeSession::load_with_firmware(content, choices, &borrowed)
-            // Core errors can contain arbitrary user data. Only report our own diagnostics.
-            .inspect_err(|_| self.report("machine load failed after firmware validation"))
-            .ok()
+        let session = match content {
+            Load::Memory(content) => NativeSession::load_with_firmware(content, choices, &borrowed),
+            Load::Path(path) => NativeSession::load_path(&path, choices, &borrowed),
+        };
+        // Core errors can contain arbitrary user data. Only report our own diagnostics.
+        if session.is_err() && !E::FIRMWARE.is_empty() {
+            self.report("machine or firmware validation failed");
+        }
+        session.ok()
     }
 
     fn resolve(

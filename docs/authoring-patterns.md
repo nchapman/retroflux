@@ -45,8 +45,10 @@ of required and optional declarations cannot exceed 64 MiB. Implement
 `load_with_firmware(content, options, firmware)` to use the resolved startup
 options and borrow bytes with `firmware.get("boot.bin")`. Copy any bytes
 needed after load. Optional absence returns `None`; missing required files
-and wrong lengths fail before construction. Check accepted revisions in the
-core if size alone is insufficient. Firmware-free cores need no changes.
+and wrong lengths fail before construction. To require a particular revision,
+set `Emulator::FIRMWARE_BLAKE3` to a slice of `(filename, digest)` pairs.
+The SDK checks these pins for byte loads and [full-path loads](../CORE_SDK.md#full-path-content-and-firmware)
+before calling the core. Firmware-free cores need no changes.
 
 Native callers use `NativeSession::<MyCore>::load_with_firmware(content,
 &choices, &[("boot.bin", bytes)])`, or the same constructor on `TestHost`.

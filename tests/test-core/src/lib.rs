@@ -72,7 +72,8 @@ fn trace(event: &str) {
             .append(true)
             .open(path)
             .unwrap();
-        writeln!(file, "{event}").unwrap();
+        // Concurrent diff workers append to one trace. Keep each line in one write.
+        file.write_all(format!("{event}\n").as_bytes()).unwrap();
     }
 }
 
@@ -281,7 +282,9 @@ extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
             "diff-channels" | "diff-null" | "diff-missing" => {
                 SAVE_RAM.with(|ram| ram[0].set(u8::from(!core.check_option(None))))
             }
-            "capabilities" | "four-pads" | "flycast-pad" => core.register_capabilities(),
+            "capabilities" | "four-pads" | "flycast-pad" | "descriptor-pads" => {
+                core.register_capabilities()
+            }
             "gles2" => {
                 core.register_capabilities();
                 return core.request_render();

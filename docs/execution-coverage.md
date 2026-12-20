@@ -94,6 +94,31 @@ Missing addresses are unknown, not evidence of device inactivity. This
 doesn't observe the reference, establish transfer completion, or replace
 `suite run`.
 
+## Collect register evidence in a diagnostic build
+
+Use `retroflux_trace::registers` for the byte counters and sorted JSON rows.
+Keep capture hooks, address filtering, mirror folding and byte-lane selection
+in the port. The collector stores one row per distinct address, so restrict
+observations to the intended windows before calling it. Use `Rows<u16>` for
+GB, `Rows<u32>` for GBA, NES and SNES, or `Rows<u64>` for Lab timelines.
+
+```rust
+use retroflux_trace::registers::{self, Rows};
+
+let mut route = Rows::<u16>::new();
+registers::read(&mut route, 0xff00, 0x81);
+registers::read(&mut route, 0xff00, 0x01);
+let mut total = Rows::new();
+registers::merge(&mut total, &route);
+let rows = registers::report(&total);
+assert_eq!(rows[0]["reads"]["count"], 2);
+```
+
+Use `registers::write` for writes. Merge each route once per replay into a
+matching scope. The merge adds counts and unions masks without consuming the
+route. Counts saturate at `u64::MAX`. `report` returns just the JSON array;
+the caller supplies the report schema, scope and route identities.
+
 ## Read the report
 
 Success writes one compact JSON object with `schema` set to

@@ -1,7 +1,6 @@
 //! Logical bus observations only. Execution metadata can describe the same access.
-use std::collections::BTreeMap;
-
 use clap::ArgMatches;
+use retroflux_trace::registers::{self, Rows};
 use retroflux_trace::timeline::Kind;
 use serde_json::{Value, json};
 
@@ -30,43 +29,11 @@ pub(super) fn range(text: &str) -> Result<(u64, u64), &'static str> {
     Ok((start, end))
 }
 
-#[derive(Default)]
-struct Access {
-    count: u64,
-    seen_zero: u8,
-    seen_one: u8,
-}
-
-impl Access {
-    fn report(&self) -> Value {
-        json!({"count":self.count, "seen_zero":self.seen_zero, "seen_one":self.seen_one})
-    }
-}
-
-#[derive(Default)]
-struct Register {
-    reads: Access,
-    writes: Access,
-}
-
-type Rows = BTreeMap<u64, Register>;
-
-fn report(rows: &Rows) -> Value {
-    let rows = rows.iter().map(|(address, register)| {
-        json!({
-            "address": address,
-            "reads": register.reads.report(),
-            "writes": register.writes.report(),
-        })
-    });
-    Value::Array(rows.collect())
-}
-
 pub(super) struct Registers {
     space: String,
     ranges: Vec<(u64, u64)>,
-    file: Rows,
-    total: Rows,
+    file: Rows<u64>,
+    total: Rows<u64>,
     reported: usize,
 }
 
@@ -108,9 +75,14 @@ impl Registers {
     }
 
     pub(super) fn observe(&mut self, space: &str, address: u64, kind: Kind, value: u8) {
-        if space != self.space || kind == Kind::Fetch {
+        if space != self.space {
             return;
         }
+        let record = match kind {
+            Kind::Fetch => return,
+            Kind::Read => registers::read,
+            Kind::Write => registers::write,
+        };
         let index = self.ranges.partition_point(|&(_, end)| end < address);
         if self
             .ranges
@@ -119,17 +91,7 @@ impl Registers {
         {
             return;
         }
-        for rows in [&mut self.file, &mut self.total] {
-            let register = rows.entry(address).or_default();
-            let access = if kind == Kind::Read {
-                &mut register.reads
-            } else {
-                &mut register.writes
-            };
-            access.count += 1;
-            access.seen_zero |= !value;
-            access.seen_one |= value;
-        }
+        record(&mut self.file, address, value);
     }
 
     pub(super) fn finish_file(&mut self) -> AppResult<Value> {
@@ -137,12 +99,13 @@ impl Registers {
         if self.reported > MAX_ROWS {
             return Err("more than 8192 per-file register rows".into());
         }
-        let rows = report(&self.file);
+        registers::merge(&mut self.total, &self.file);
+        let rows = registers::report(&self.file);
         self.file.clear();
         Ok(rows)
     }
 
     pub(super) fn summary(&self) -> Value {
-        json!({"space":self.space, "ranges":self.ranges, "registers":report(&self.total)})
+        json!({"space":self.space, "ranges":self.ranges, "registers":registers::report(&self.total)})
     }
 }

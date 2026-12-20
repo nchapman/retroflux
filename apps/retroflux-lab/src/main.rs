@@ -7,6 +7,7 @@ mod diff;
 #[cfg(unix)]
 mod firmware;
 mod inspection;
+mod profile;
 #[cfg(unix)]
 mod project;
 mod recording;
@@ -41,6 +42,7 @@ fn cli() -> Command {
         .subcommand(conformance::command())
         .subcommand(core_info::command())
         .subcommand(coverage::command())
+        .subcommand(profile::command())
         .subcommand(timeline::command())
 }
 
@@ -61,6 +63,7 @@ fn main() -> ExitCode {
         "conformance" => checked(conformance::run(args)),
         "core-info" => checked(core_info::run(args)),
         "coverage" => coverage::run(args),
+        "profile" => checked(profile::run(args)),
         "timeline" => timeline::run(args),
         #[cfg(unix)]
         "minimize" => project::exit(project::minimize::run(args)),

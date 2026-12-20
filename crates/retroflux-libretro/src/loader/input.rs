@@ -39,6 +39,20 @@ impl InputInfo {
         &self.controllers
     }
 
+    // Some cores label standard buttons without registering selectable types.
+    // Infer only this fixed layout, never arbitrary devices or extra ports.
+    pub(super) fn describes_pad_pair(&self) -> bool {
+        self.controllers.is_empty()
+            && [0, 1].into_iter().all(|port| {
+                self.descriptors.iter().any(|d| {
+                    d.port == port
+                        && d.device == RETRO_DEVICE_JOYPAD
+                        && d.index == 0
+                        && d.id < u16::BITS
+                })
+            })
+    }
+
     /// The caller guarantees the public header's pointer contract for this command.
     pub(super) unsafe fn command(
         &mut self,
@@ -434,6 +448,49 @@ mod tests {
         // SAFETY: The last entry is itself a valid empty table.
         assert!(unsafe { info.command(None, cmd, (&raw mut table[1]).cast()) });
         assert!(info.descriptors().is_empty());
+    }
+
+    #[test]
+    fn pad_pair_requires_two_standard_buttons_and_no_controller_choices() {
+        let button = |port| InputDescriptor {
+            port,
+            device: RETRO_DEVICE_JOYPAD,
+            index: 0,
+            id: 15,
+            description: "Button".into(),
+        };
+        let mut info = InputInfo::default();
+        assert!(!info.describes_pad_pair());
+        for port in [0, 1] {
+            info.descriptors = vec![button(port)];
+            assert!(!info.describes_pad_pair());
+            for (device, index, id) in [
+                (RETRO_DEVICE_ANALOG, 0, 0),
+                (0x101, 0, 0),
+                (RETRO_DEVICE_JOYPAD, 1, 0),
+                (RETRO_DEVICE_JOYPAD, 0, 16),
+                (RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK),
+            ] {
+                info.descriptors = vec![
+                    button(port),
+                    InputDescriptor {
+                        device,
+                        index,
+                        id,
+                        ..button(1 - port)
+                    },
+                ];
+                assert!(!info.describes_pad_pair());
+            }
+        }
+        info.descriptors = vec![button(0), button(1)];
+        assert!(info.describes_pad_pair());
+        info.controllers.push(ControllerType {
+            port: 0,
+            id: 0x101,
+            description: "Special pad".into(),
+        });
+        assert!(!info.describes_pad_pair());
     }
 
     #[test]

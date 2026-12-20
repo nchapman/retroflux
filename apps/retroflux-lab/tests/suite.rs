@@ -196,6 +196,29 @@ fn generated_recordings_and_lock_are_relative_to_the_plan_and_replay_without_it(
 }
 
 #[test]
+fn parallel_replay_preserves_manifest_order_and_duplicate_ownership() {
+    let dir = setup(&plan());
+    check(&mut suite(&dir.0, "generate", pulse()), 0);
+    fs::copy(
+        dir.0.join("routes/pulse.rfr"),
+        dir.0.join("routes/reverse.rfr"),
+    )
+    .unwrap();
+    inspect(&dir.0);
+    check(&mut suite(&dir.0, "freeze", pulse()), 0);
+    let serial = report(&dir.0, &[], 0);
+    assert_eq!(serial["cases"][1]["duplicate_of"], "pulse");
+    assert_eq!(report(&dir.0, &["--jobs", "2"], 0), serial);
+    assert_eq!(
+        report(&dir.0, &["-j32", "--fast"], 0),
+        report(&dir.0, &["--fast"], 0)
+    );
+    for n in ["0", "33", "many"] {
+        check(suite(&dir.0, "run", pulse()).args(["--jobs", n]), 2);
+    }
+}
+
+#[test]
 fn passing_fast_report_is_explicitly_partial_when_other_recording_is_missing() {
     let dir = frozen();
     fs::remove_file(dir.0.join("routes/reverse.rfr")).unwrap();
@@ -210,6 +233,14 @@ fn passing_fast_report_is_explicitly_partial_when_other_recording_is_missing() {
     assert_eq!(all["full_suite"], true);
     case(&all, "pulse", "fail");
     case(&all, "reverse", "blocked");
+    assert_eq!(
+        report(
+            &dir.0,
+            &["--jobs", "2", "--candidate-option", "pulse_stride=2"],
+            2
+        ),
+        all
+    );
 }
 
 #[test]
@@ -664,4 +695,56 @@ fn changed_content_blocks_each_transition_before_measurement() {
         assert_eq!(row["detail"], "content differs from frozen recording");
         assert_eq!(row["timings_ns"], json!({}));
     }
+}
+
+#[test]
+fn single_pad_is_pinned_across_preview_review_and_comparison() {
+    let mut plan = plan();
+    plan["cases"].as_array_mut().unwrap().truncate(1);
+    plan["cases"][0]["single_pad"] = json!(true);
+    plan["cases"][0]["hold"] = json!(1);
+    let dir = setup(&plan);
+    let trace = dir.0.join("events");
+    for action in ["generate", "inspect", "freeze", "run"] {
+        fs::write(&trace, "").unwrap();
+        let out = check(
+            suite(&dir.0, action, diagnostic())
+                .env("RETROFLUX_SCENARIO", "four-pads")
+                .env("RETROFLUX_TRACE", &trace)
+                .arg("--json"),
+            0,
+        );
+        if action == "inspect" {
+            fs::write(dir.0.join("routes/review.json"), out).unwrap();
+        }
+        let events = fs::read_to_string(&trace).unwrap();
+        let loads = events.lines().filter(|&line| line == "load").count();
+        assert!(
+            loads >= if action == "generate" { 4 } else { 2 },
+            "{events}"
+        );
+        for device in ["controller port=0 device=1", "controller port=1 device=0"] {
+            assert_eq!(events.matches(device).count(), loads, "{action}: {events}");
+        }
+    }
+    fs::write(&trace, "").unwrap();
+    check(
+        Command::new(env!("CARGO_BIN_EXE_retroflux-lab"))
+            .current_dir(&dir.0)
+            .env("RETROFLUX_SCENARIO", "four-pads")
+            .env("RETROFLUX_TRACE", &trace)
+            .args(["diff", "--reference"])
+            .arg(diagnostic())
+            .arg("--candidate")
+            .arg(diagnostic())
+            .args(["--replay-input", "routes/pulse.rfr"]),
+        0,
+    );
+    let events = fs::read_to_string(&trace).unwrap();
+    assert_eq!(events.matches("controller port=1 device=0").count(), 2);
+
+    plan["cases"][0]["single_pad"] = json!(false);
+    write_plan(&dir.0, &plan);
+    let report = check(suite(&dir.0, "inspect", diagnostic()).arg("--json"), 2);
+    assert!(report.contains("controller"), "{report}");
 }

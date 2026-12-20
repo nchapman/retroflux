@@ -141,6 +141,14 @@ For example, after reviewing a recording you already have:
   reference session. The candidate uses **its own defaults** unless given
   repeated `--candidate-option KEY=VALUE` arguments. Workers get fresh save
   and system directories. Both start empty unless you pin firmware below.
+- Set `"single_pad": true` **on each applicable case** to select a standard
+  digital joypad on P1 and disconnect P2 after loading content, before frame 0.
+  Each core must register P1 device 1 and a second port, or, if it registers
+  no controller types, [label digital buttons on both ports](playtest.md).
+  Other ports are untouched. This does **not** configure memory cards; pin
+  any necessary core options separately and verify the resulting devices.
+  Use `.rfr`; inspection and freeze reject a layout mismatch. Omit the field
+  for core defaults.
 - `compare` defaults to `video,audio,av`. Use the same exact channels and
   semantics as [diff](diff.md). Include `system`, `vram`, `save` or `rtc`
   only when available and deterministic. These comparisons don't inform the
@@ -300,6 +308,26 @@ lab=target/debug/retroflux-lab
 "$lab" suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" --fast
 "$lab" suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" --json
 ```
+
+### Parallel verification
+
+Use `--jobs N` (or `-j N`) on `verify`, `suite run`, `suite transitions` or
+`suite saves` to run independent cases concurrently. The default is 1; the
+range is 1–32. Start with 2 or 4. Each case may run multiple native core
+processes, with independent work directories and firmware copies. Choose a
+limit that fits available CPU and memory. Use serial execution for cores
+that access shared external resources, or to diagnose timeouts.
+
+```sh
+retroflux-lab --local retroflux.local.toml verify --jobs 4
+retroflux-lab suite run "$LOCK" --reference "$ORACLE" --candidate "$PORT" -j 4
+```
+
+Suites still run one after another. Each route replays in frame order and
+the report follows manifest order. Worker logs on stderr can interleave.
+Lifecycle operation durations depend on machine load; do not use them for
+speed comparisons. Generation, inspection, freezing and benchmarking
+(including `bench --verify-first`) stay serial.
 
 Frozen `suite run`, `verify`, `suite transitions` and `suite saves` runs
 show only warnings and errors from the libretro log callback, even with

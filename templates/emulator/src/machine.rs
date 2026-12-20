@@ -5,15 +5,17 @@ pub(crate) const HEIGHT: usize = 8;
 
 #[derive(Default)]
 pub(crate) struct Machine {
-    column: usize,
+    pub(crate) column: u8,
 }
 
 impl Machine {
     pub(crate) fn step(&mut self, reverse: bool) -> [[u16; WIDTH]; HEIGHT] {
         let mut row = [0; WIDTH];
-        row[self.column] = if reverse { 0xf800 } else { 0x07e0 };
+        row[usize::from(self.column)] = if reverse { 0xf800 } else { 0x07e0 };
         let stride = if reverse { WIDTH - 1 } else { 1 };
-        self.column = (self.column + stride) % WIDTH;
+        self.column = ((usize::from(self.column) + stride) % WIDTH) as u8;
+        #[cfg(feature = "profile")]
+        crate::profile::bar_step(reverse);
         [row; HEIGHT]
     }
 }

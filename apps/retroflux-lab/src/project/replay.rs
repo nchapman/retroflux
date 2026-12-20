@@ -172,6 +172,9 @@ impl Replay<'_> {
         for option in &self.project.modes[&suite.mode].candidate_options {
             flags.push(format!("--candidate-option={option}").into());
         }
+        if let Ok(Some(jobs)) = self.args.try_get_one::<u32>("jobs") {
+            flags.push(format!("--jobs={jobs}").into());
+        }
         let mut subset = false;
         for key in ["fast", "json", "verbose"] {
             if (key == "json" && self.action == "investigate")

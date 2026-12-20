@@ -60,6 +60,7 @@ pub fn commands(mut cli: Command) -> Command {
     .subcommand(
         Command::new("verify")
             .about("Run every frozen acceptance suite (not lifecycle probes)")
+            .arg(jobs_arg())
             .arg(crate::diff::suite::verbose_core_logs())
             .arg(json_arg()),
     )
@@ -93,8 +94,19 @@ fn group_arg() -> Arg {
         .conflicts_with("suite")
 }
 
+fn jobs_arg() -> Arg {
+    Arg::new("jobs")
+        .long("jobs")
+        .short('j')
+        .value_name("N")
+        .value_parser(value_parser!(u32).range(1..=32))
+        .default_value("1")
+        .help("Replay up to N cases at once per suite (1–32; each may launch multiple core processes)")
+}
+
 pub fn selection(command: Command) -> Command {
     command
+        .arg(jobs_arg())
         .arg(
             group_arg()
                 .conflicts_with("manifest")
@@ -112,6 +124,7 @@ pub fn selection(command: Command) -> Command {
 pub fn saves_command() -> Command {
     Command::new("saves")
         .about("Exercise configured save coverage on complete project suites")
+        .arg(jobs_arg())
         .arg(crate::diff::suite::verbose_core_logs())
         .arg(Arg::new("suite").long("suite"))
         .arg(json_arg())

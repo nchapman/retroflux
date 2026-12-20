@@ -116,6 +116,36 @@ happens to match. Emit the rate change at the switch on the common clock.
 Drop the activity filter to see rate and hardware events. A decoder is an
 optional native extension point, not a disassembler invoked by Lab.
 
+## Physical byte watch
+
+For a single byte rather than a timeline, use `retroflux_trace::watch::Watch`
+with `NativeSession::step_observed`. Start a new watch at power-on, call
+`begin_frame` once per observed step, and report each committed store with
+`store(location, logical_address, instruction_pc, before, after)`. Read the
+bytes from backing storage, not a side-effecting bus. Capture the bank at
+access time. Use `None` for unproven instruction PCs, including interrupt
+stack writes. A fetch alone does not identify the writer.
+
+`report()` keeps the last store **and** the last actual change in constant
+space. A same-value store updates only the former. Null means unobserved;
+it cannot rule out writes from other devices or before capture. Discard
+partial evidence on failure. Report the adapter scope, route identity and
+final byte alongside the report. This is neither a parity verdict nor a
+claim to have found the cause of a divergence.
+
+The GB pilot covers CPU WRAM stores including echoes and selected banks;
+NES covers CPU internal RAM including mirrors. Both take one [verified
+workload](native-workloads.md) on stdin and a physical offset and inclusive
+step limit. For example, from a configured port checkout with one route
+selected by Lab, pipe its JSON directly into the matching command:
+
+```sh
+# GB
+mise exec -- cargo run --release --locked --features trace --example watch -- 0 120
+# NES
+mise exec -- cargo run --release --locked --features watch --example watch -- 0 120
+```
+
 ## Native integration
 
 Implement `retroflux_sdk::ObservedEmulator<O>` for your machine alongside

@@ -121,6 +121,7 @@ pub fn compare_with_firmware<A: Emulator, B: Emulator>(
         )
         .into());
     }
+    replay.check_controllers(false)?;
     replay.check_content(content_id(match content {
         Content::None => None,
         Content::Bytes(bytes) => Some(bytes),

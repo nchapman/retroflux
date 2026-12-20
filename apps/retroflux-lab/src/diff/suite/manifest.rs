@@ -38,6 +38,8 @@ pub(crate) struct Case {
     pub compare: String,
     #[serde(default)]
     pub fast: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub single_pad: bool,
     #[serde(default)]
     pub tags: BTreeSet<String>,
     #[serde(default)]
@@ -237,6 +239,11 @@ impl Frozen {
         if !self.plan.firmware.is_empty() {
             return Err(
                 "cannot encode firmware pins in a legacy lock; check the lock checksum".into(),
+            );
+        }
+        if self.plan.cases.iter().any(|case| case.single_pad) {
+            return Err(
+                "cannot encode controller pins in a legacy lock; check the lock checksum".into(),
             );
         }
         let plan = LegacyPlan {

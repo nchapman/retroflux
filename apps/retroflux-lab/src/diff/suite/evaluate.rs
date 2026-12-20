@@ -99,6 +99,7 @@ pub(crate) fn open_recording(
     expected: Option<&Pin>,
 ) -> AppResult<Replay> {
     let recording = Replay::open(path)?;
+    recording.check_controllers(case.single_pad)?;
     let frames = recording.frames;
     let recording_checksum = blake3::Hash::from(recording.checksum).to_string();
     if let Some(pin) = expected
@@ -151,6 +152,7 @@ pub(super) fn evaluate(
             &channels,
             WorkerSettings {
                 recording: true,
+                single_pad: recording.single_pad,
                 verbose_core_logs,
             },
             core.firmware,

@@ -228,6 +228,9 @@ lab suite bench --suite base --paired --verify-first --trials 3
   preferring a unique acceptance route. Resolve ambiguities with `--suite NAME`.
   For live observations explicitly select `--suite clock`, `--group diagnostics`
   or `--all`. A live-only ID without a selector exits 2.
+- Add `--jobs 4` to `verify`, `suite run`, `suite transitions` or `suite saves`
+  for [parallel verification](suites.md#parallel-verification) within each
+  suite. The default is one case at a time.
 - Project `run`, `verify`, `transitions` and `saves` attempt each selected
   suite. Exit **0** means matched, **1** a difference, **2** blocked or invalid.
   The highest code wins. Live outcomes are observations only. With `--json`,

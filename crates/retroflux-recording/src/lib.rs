@@ -11,6 +11,8 @@ use tempfile::NamedTempFile;
 mod blocks;
 
 const RFR_MAGIC: &[u8; 8] = b"RFXRECD\x01";
+const RFR_V2: &[u8; 8] = b"RFXRECD\x02";
+const SINGLE_PAD: u8 = 1;
 const ZSTD: u8 = 1;
 const RFR_HEADER: u64 = HEADER + 1;
 const RFR_FOOTER: u64 = FOOTER + 8;
@@ -28,10 +30,13 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn identity(content: &[u8; 32]) -> blake3::Hasher {
+fn identity(content: &[u8; 32], single_pad: bool) -> blake3::Hasher {
     let mut hash = blake3::Hasher::new();
-    hash.update(MAGIC);
+    hash.update(if single_pad { b"RFXINPT\x02" } else { MAGIC });
     hash.update(content);
+    if single_pad {
+        hash.update(&[SINGLE_PAD]);
+    }
     hash
 }
 
@@ -117,6 +122,8 @@ pub struct Replay {
     decoder: Option<blocks::Decoder>,
     remaining: u64,
     content: [u8; 32],
+    /// Select a digital joypad on port one and disconnect port two before stepping.
+    pub single_pad: bool,
     pub checksum: [u8; 32],
     pub frames: u64,
 }
@@ -133,7 +140,8 @@ impl Replay {
         file.read_exact(&mut magic)?;
         let mut content = [0; 32];
         file.read_exact(&mut content)?;
-        let mut hash = identity(&content);
+        let single_pad = magic == *RFR_V2;
+        let mut hash = identity(&content, single_pad);
         // Verify the entire logical input even when replaying only a prefix.
         let (frames, start, decoder) = if magic == *MAGIC {
             let bytes = size - HEADER - FOOTER;
@@ -142,13 +150,21 @@ impl Replay {
             }
             hash.update_reader((&mut file).take(bytes))?;
             (bytes / FRAME_BYTES as u64, HEADER, None)
-        } else if magic == *RFR_MAGIC {
+        } else if magic == *RFR_MAGIC || single_pad {
             let mut encoding = [0];
             file.read_exact(&mut encoding)?;
             if encoding != [ZSTD] {
                 return Err(invalid("unsupported recording encoding"));
             }
-            if size <= RFR_HEADER + RFR_FOOTER {
+            if single_pad {
+                let mut layout = [0];
+                file.read_exact(&mut layout)?;
+                if layout != [SINGLE_PAD] {
+                    return Err(invalid("unsupported recording controller layout"));
+                }
+            }
+            let header = RFR_HEADER + u64::from(single_pad);
+            if size <= header + RFR_FOOTER {
                 return Err(invalid("invalid recording length"));
             }
             file.seek(SeekFrom::Start(size - RFR_FOOTER))?;
@@ -158,8 +174,8 @@ impl Replay {
             if !(1..=MAX_STEPS).contains(&frames) {
                 return Err(invalid("invalid recording step count"));
             }
-            file.seek(SeekFrom::Start(RFR_HEADER))?;
-            let mut payload = (&mut file).take(size - RFR_HEADER - RFR_FOOTER);
+            file.seek(SeekFrom::Start(header))?;
+            let mut payload = (&mut file).take(size - header - RFR_FOOTER);
             let mut decoder = blocks::Decoder::new()?;
             let mut remaining = frames;
             while remaining > 0 {
@@ -171,7 +187,7 @@ impl Replay {
                 return Err(invalid("trailing recording data"));
             }
             file.seek(SeekFrom::Start(size - FOOTER))?;
-            (frames, RFR_HEADER, Some(blocks::Decoder::new()?))
+            (frames, header, Some(blocks::Decoder::new()?))
         } else {
             return Err(invalid("not a supported Retroflux input recording"));
         };
@@ -184,6 +200,7 @@ impl Replay {
         Ok(Self {
             input: BufReader::new(file),
             content,
+            single_pad,
             checksum,
             frames,
             decoder,
@@ -206,6 +223,15 @@ impl Replay {
         } else {
             "raw"
         }
+    }
+
+    pub fn check_controllers(&self, single_pad: bool) -> io::Result<()> {
+        if self.single_pad != single_pad {
+            return Err(invalid(
+                "recording controller layout does not match requested single_pad setting",
+            ));
+        }
+        Ok(())
     }
 
     pub fn check_content(&self, actual: [u8; 32]) -> io::Result<()> {
@@ -249,6 +275,15 @@ pub struct Recording {
 
 impl Recording {
     pub fn create(path: &Path, content: [u8; 32]) -> RecordingResult<Self> {
+        Self::create_with_controllers(path, content, false)
+    }
+
+    /// Opt in to a pinned P1 joypad and disconnected P2; otherwise retain core defaults.
+    pub fn create_with_controllers(
+        path: &Path,
+        content: [u8; 32],
+        single_pad: bool,
+    ) -> RecordingResult<Self> {
         if path.try_exists()? {
             return Err(format!("{} already exists", path.display()).into());
         }
@@ -258,15 +293,24 @@ impl Recording {
         let legacy = path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("rfm"));
-        file.write_all(if legacy { MAGIC } else { RFR_MAGIC })?;
+        let magic = match (legacy, single_pad) {
+            (true, true) => return Err("legacy .rfm cannot pin controllers; use .rfr".into()),
+            (true, false) => MAGIC,
+            (false, true) => RFR_V2,
+            (false, false) => RFR_MAGIC,
+        };
+        file.write_all(magic)?;
         file.write_all(&content)?;
         let encoder = if legacy {
             None
         } else {
             file.write_all(&[ZSTD])?;
+            if single_pad {
+                file.write_all(&[SINGLE_PAD])?;
+            }
             Some(blocks::Encoder::new()?)
         };
-        let checksum = identity(&content);
+        let checksum = identity(&content, single_pad);
         Ok(Self {
             file,
             encoder,

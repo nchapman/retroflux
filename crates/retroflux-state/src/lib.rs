@@ -2,6 +2,8 @@
 //! Use [`encode`] and [`decode`] at the buffer boundary. Implement [`State`]
 //! for owned snapshot values, not necessarily the live machine.
 
+mod layout;
+
 use std::fmt;
 
 /// A port-defined record. Both methods must consume exactly `SIZE` bytes.
@@ -152,6 +154,13 @@ impl<'a> Reader<'a> {
         let bytes = &self.bytes[self.pos..end];
         self.pos = end;
         Ok(bytes)
+    }
+
+    /// Fill existing candidate storage, consuming exactly its loaded length.
+    /// No length prefix is read. On a short input the destination is untouched.
+    pub fn bytes_into(&mut self, destination: &mut [u8]) -> Result<()> {
+        destination.copy_from_slice(self.bytes(destination.len())?);
+        Ok(())
     }
 
     fn scoped<T>(

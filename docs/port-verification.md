@@ -1,15 +1,21 @@
 # Start an emulator port
 
-**Before writing the emulator, record and freeze gameplay on the upstream
-core.** The first deliverable is a command another developer can run from
-power-on to reproduce a named event. They shouldn't need your player, saves,
-network connection or knowledge of the game.
+**Emulator ports are not clean-room projects.** Read the pinned upstream
+source and start implementing the Rust machine. In parallel, make sure
+another developer can reproduce a named event from power-on without a
+player, prior saves, network connection or knowledge of the game.
 
 For a new repository, [scaffold the SDK and libretro workspace](scaffold.md).
 For an existing port, [configure Lab directly](projects.md) without replacing
 its plans or regenerating its recordings.
 
 ## Recommended path
+
+Use upstream source to understand algorithms, timing, initial conditions and
+compatibility choices. Record the revision, relevant files, licenses and
+notices. Respect the port's licensing obligations. The frontend research
+policy does not restrict emulator source inspection. Use the pinned binary
+to verify results, not to rediscover every implementation detail by probing.
 
 **One correctness target: reproduce the pinned upstream emulator.** Match
 its observable behavior, including quirks, for the agreed configuration and
@@ -41,21 +47,21 @@ a replacement recording.
 4. Freeze the reviewed pilot and compare the reference to itself. Expand to
    each in-scope mode. Hand off a versioned lock with a fast subset for
    iteration and a full run for acceptance, not two sets of expectations.
-5. Before implementing devices, have a second developer reproduce the case
-   from the [handoff](#handoff-template) without a player. Then build
-   [one end-to-end test](#build-one-end-to-end-test).
+5. Have a second developer reproduce the case from the [handoff](#handoff-template)
+   without a player. In parallel, build [one end-to-end test](#build-one-end-to-end-test).
 
 ### Brief for a new port agent
 
 Copy this into the new port's first task. Replace the bracketed fields.
 
-> Prepare [system/mode] against [trusted reference revision] in [port repo].
+> Port [system/mode] from [trusted reference revision] in [port repo].
+> This is not clean-room work. Read the upstream source, check licensing
+> and implement the power-on path early. Probe specific discrepancies.
 > Start with Retroflux's `docs/port-verification.md` and `docs/suites.md`.
 > Use only the pinned emulator to set expected behavior. Don't add external
 > correctness suites or chase conflicting verdicts.
-> Before implementing devices, propose scope and exclusions, verify the
-> reference and generate one route for [goal] with the approved decision
-> player unless the port specifies another policy.
+> Confirm scope and exclusions. Reuse existing frozen inputs. If missing,
+> arrange one route for [goal] with the approved decision player in parallel.
 > Use existing port tasks or Lab, not manual input. Stop and report missing
 > prerequisites. Show what the replay actually reached before expanding the
 > suite. Keep assets private. Provide repeatable generate, inspect, freeze,

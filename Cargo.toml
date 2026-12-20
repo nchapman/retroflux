@@ -42,6 +42,7 @@ zstd = { version = "0.13", default-features = false }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 retroflux-recording = { path = "crates/retroflux-recording" }
 retroflux-trace = { path = "crates/retroflux-trace" }
+retroflux-profile = { path = "crates/retroflux-profile" }
 retroflux-compare = { path = "crates/retroflux-compare" }
 retroflux-seek = { path = "crates/retroflux-seek" }
 retroflux-sdk = { path = "crates/retroflux-sdk" }

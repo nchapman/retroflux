@@ -10,6 +10,17 @@ For new port recordings, start with [the suite generator](suites.md#record-a-new
 Use the approved decision player for gameplay and offline Pulse for a smoke test.
 Use the commands below to experiment with one case.
 
+`--single-pad` selects a digital P1 joypad and disconnects P2 for every
+preview, live and verification worker. Controller choices registered by the
+core take precedence: P1 must offer device 1 and P2 must be present. Only
+when there are no choices can Lab use input descriptors instead. Both P1 and
+P2 must label at least one standard joypad button (device 1, index 0, ID 0–15).
+This fallback doesn't enable manual `--controller` overrides. Check the core's
+logs to confirm the layout: libretro doesn't acknowledge device changes.
+
+Use `.rfr` and repeat the flag when extending such a prefix. The
+frontend and Lab `diff` apply the recorded devices automatically on replay.
+
 ## Try Pulse offline
 
 From the repository root on macOS (use `.so` on Linux):
@@ -154,6 +165,11 @@ An invalid reply or request failure aborts the run; there's no fallback move.
   the run. Force this slower path with `--preview replay`. It checks the whole
   prefix for each choice, so work grows quadratically with decisions. Both
   modes check a ten-minute budget between steps.
+- `--preview-jobs N` (1–8, default 1) lets a single playtest simulate up to
+  N power-on alternatives concurrently in isolated workers. Use it with
+  `--preview replay` for expensive resets. Each alternative still replays
+  and checks the entire prefix. More workers cost memory and CPU; they do
+  not change choice order, checkpoint previews or the number of model calls.
 - The selected checkpoint preview and the worker following that choice must
   match live video, AV settings and shutdown on every step. A mismatch stops
   the run; retry with `--preview replay`. Restored audio can drift, so a second
