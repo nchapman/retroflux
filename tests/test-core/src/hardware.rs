@@ -2,9 +2,11 @@
 use std::ffi::c_char;
 use std::mem::transmute;
 
-use super::{Core, VIDEO, trace};
+use super::{Core, INPUT, POLL, VIDEO, trace};
 
 const SET_HW_RENDER: u32 = 14;
+const SET_FASTFORWARDING_OVERRIDE: u32 = 64;
+const GLES2: u32 = 2;
 const OPENGL_CORE: u32 = 3;
 const D3D11: u32 = 7;
 type Proc = unsafe extern "C" fn();
@@ -35,37 +37,97 @@ extern "C" fn destroy() {
 }
 
 impl Core {
+    fn fast_forward(&self, notification: bool) {
+        #[repr(C)]
+        struct Override {
+            ratio: f32,
+            fast_forward: bool,
+            notification: bool,
+            inhibit_toggle: bool,
+        }
+        let mut request = Override {
+            ratio: 2.0,
+            fast_forward: true,
+            notification,
+            inhibit_toggle: false,
+        };
+        assert!(self.request(SET_FASTFORWARDING_OVERRIDE, &mut request));
+    }
+
     pub fn request_render(&mut self) -> bool {
         let gl = matches!(self.scenario.as_str(), "gl-core" | "off-thread-load");
+        let es = self.scenario == "gles2";
+        if es {
+            self.fast_forward(true);
+            let mut preferred = 0u32;
+            let alternatives = self.request(56, &mut preferred);
+            trace(&format!(
+                "preferred={preferred} alternatives={alternatives}"
+            ));
+            if preferred != GLES2 || alternatives {
+                return false;
+            }
+        }
         let mut render = Render {
-            context_type: if gl { OPENGL_CORE } else { D3D11 },
+            context_type: if es {
+                GLES2
+            } else if gl {
+                OPENGL_CORE
+            } else {
+                D3D11
+            },
             context_reset: Some(reset),
             context_destroy: Some(destroy),
             depth: true,
             stencil: true,
             bottom_left_origin: true,
-            version_major: 3,
-            version_minor: 3,
+            version_major: if es { 0 } else { 3 },
+            version_minor: if es { 0 } else { 3 },
             ..Render::default()
         };
         let accepted = self.request(SET_HW_RENDER, &mut render);
         trace(&format!("accepted={accepted}"));
         self.render = render;
-        accepted == gl
+        accepted == (gl || es)
     }
 
     pub fn hardware_frame(&mut self) {
-        if self.frame == 1 {
+        if self.scenario == "gles2" && self.frame == 0 {
+            // Hide the indicator without changing speed before repeating the first image.
+            self.fast_forward(false);
+        }
+        if self.scenario == "gles2" && matches!(self.frame, 1 | 2) {
+            // Hold each image until Brick acknowledges it with A down, then up.
+            POLL.get().unwrap()();
+            let pressed = INPUT.get().unwrap()(0, 1, 0, 8) != 0;
+            let gles = self.frame == 1;
+            if pressed != gles {
+                VIDEO.get().unwrap()(std::ptr::null(), 2, 2, 0);
+                trace(if gles {
+                    "repeat GLES"
+                } else {
+                    "repeat software"
+                });
+                return;
+            }
+            if gles {
+                // Top-down 0RGB1555: yellow above cyan, with row padding.
+                let pixels = [0x7fe0u16, 0x7fe0, 0, 0x03ff, 0x03ff, 0];
+                VIDEO.get().unwrap()(pixels.as_ptr().cast(), 2, 2, 6);
+                self.frame += 1;
+                return;
+            }
+        } else if self.frame == 1 {
             // Flycast repeats its first hardware frame without GET_CAN_DUPE.
             VIDEO.get().unwrap()(std::ptr::null(), 2, 2, 0);
             self.frame += 1;
             return;
         }
-        if self.scenario == "gl-core" {
+        if matches!(self.scenario.as_str(), "gl-core" | "gles2") {
             let fbo = self.render.get_current_framebuffer.unwrap()();
             assert_ne!(fbo, 0);
             let address = self.render.get_proc_address.unwrap();
-            // SAFETY: Resolve each GL entry point with its desktop GL signature
+            // SAFETY: Resolve each GL entry point with its shared GL / GLES signature
             // while the negotiated context is current on the owner thread.
             unsafe {
                 let bind = transmute::<Proc, extern "system" fn(u32, u32)>(

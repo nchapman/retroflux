@@ -19,7 +19,7 @@ struct Mailbox {
 impl Hardware {
     pub(in crate::loader) fn connect(&mut self, output: Output) -> Result<(), String> {
         match self {
-            Self::Gl(gl) if gl.transfer.is_none() => {
+            Self::Gl(gl) if gl.transfer.is_none() && gl.pbuffer().is_none() => {
                 gl.transfer = Some(Transfer {
                     output,
                     mailbox: None,
@@ -53,7 +53,7 @@ impl Hardware {
                 }
                 let result = transfer.render(
                     target,
-                    gl.egl,
+                    gl.egl.upcast().ok_or("desktop GL requires EGL 1.5")?,
                     (width, height),
                     gl.request.bottom_left_origin,
                 );

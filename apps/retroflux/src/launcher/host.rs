@@ -2,6 +2,7 @@ use std::error::Error;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use retroflux_frontend::WgpuDisplay;
 use retroflux_frontend::{Application, Event, Library, Platform, menu::Menu};
 use retroflux_input::{Button, Gamepads};
 use retroflux_video::{Presenter, Scale};
@@ -53,7 +54,7 @@ struct Launcher {
     proxy: EventLoopProxy<Notice>,
     frontend: Application<Game>,
     warmup: Option<Warmup>,
-    presenter: Presenter,
+    presenter: WgpuDisplay,
     window: Arc<Window>,
     cursor: Option<(f32, f32)>,
     pads: SharedPads,
@@ -75,7 +76,7 @@ impl Launcher {
                     .with_inner_size(PhysicalSize::new(640, 480)),
             )?,
         );
-        let presenter = Presenter::new(window.clone(), Scale::Fit)?;
+        let presenter = WgpuDisplay::new(Presenter::new(window.clone(), Scale::Fit)?);
         let mut launcher = Self {
             window,
             presenter,
@@ -133,7 +134,7 @@ impl Launcher {
                 self.window.set_title("Retroflux");
                 game.connect(
                     self.window.clone(),
-                    self.presenter.gpu_context(),
+                    self.presenter.video().gpu_context(),
                     self.pads.clone(),
                     Warmup::claim(&mut self.warmup),
                     self.proxy.clone(),

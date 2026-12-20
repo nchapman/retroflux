@@ -8,10 +8,12 @@ publish.workspace = true
 [features]
 default = ["gpu"]
 gpu = ["dep:wgpu", "dep:bytemuck", "cosmic-text/swash"]
+gles = ["dep:glow", "dep:bytemuck", "cosmic-text/swash"]
 
 [dependencies]
 bytemuck = { workspace = true, features = ["derive"], optional = true }
 cosmic-text = { workspace = true, default-features = false, features = ["std", "fontconfig"] }
+glow = { workspace = true, optional = true }
 taffy.workspace = true
 wgpu = { workspace = true, optional = true }
 
@@ -19,5 +21,10 @@ wgpu = { workspace = true, optional = true }
 pollster.workspace = true
 wgpu = { workspace = true, features = ["noop"] }
 
-[lints]
-workspace = true
+# Only the GLES backend may call native code.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

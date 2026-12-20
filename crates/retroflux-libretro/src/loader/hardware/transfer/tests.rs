@@ -16,6 +16,10 @@ fn gl_mailbox_preserves_leases_and_orientation_across_resizes() {
     request.bottom_left_origin = true;
     let mut hw = Hardware::Gl(Box::new(Gl::create(request).unwrap()));
     let _ = hw.prepare(640, 480, Default::default()).unwrap();
+    // The framebuffer name handed to the core must remain stable until teardown.
+    let original = hw.framebuffer();
+    assert!(hw.prepare(128, 128, Default::default()).is_err());
+    assert_eq!(hw.framebuffer(), original);
     hw.connect(output).unwrap();
     let _current = hw.bind().unwrap();
     let mut first = None;

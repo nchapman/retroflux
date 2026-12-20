@@ -1,0 +1,260 @@
+use retroflux_input::{Button, Pad};
+use sdl2::{event::Event, joystick::HatState, keyboard::Keycode};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Action {
+    Pad(Pad),
+    Menu,
+    Quit,
+}
+
+#[derive(Default)]
+pub(super) struct Controls {
+    keyboard: Pad,
+    joystick: Pad,
+    volume: [bool; 2],
+    menu_pending: bool,
+}
+
+impl Controls {
+    pub fn handle(&mut self, event: &Event, joystick: Option<u32>) -> Option<Action> {
+        let before = self.pad();
+        match *event {
+            Event::KeyDown {
+                keycode: Some(key),
+                repeat: false,
+                ..
+            }
+            | Event::KeyUp {
+                keycode: Some(key), ..
+            } => {
+                let down = matches!(event, Event::KeyDown { .. });
+                let button = match key {
+                    Keycode::Escape | Keycode::F1 => return down.then_some(Action::Menu),
+                    Keycode::F10 => return down.then_some(Action::Quit),
+                    Keycode::Up => Button::Up,
+                    Keycode::Down => Button::Down,
+                    Keycode::Left => Button::Left,
+                    Keycode::Right => Button::Right,
+                    Keycode::Z => Button::A,
+                    Keycode::X => Button::B,
+                    Keycode::A => Button::X,
+                    Keycode::S => Button::Y,
+                    Keycode::Q => Button::L,
+                    Keycode::W => Button::R,
+                    Keycode::Return => Button::Start,
+                    Keycode::Backspace => Button::Select,
+                    _ => return None,
+                };
+                self.keyboard.buttons[button as usize] = down;
+            }
+            Event::JoyButtonDown {
+                which, button_idx, ..
+            }
+            | Event::JoyButtonUp {
+                which, button_idx, ..
+            } if Some(which) == joystick => {
+                let down = matches!(event, Event::JoyButtonDown { .. });
+                let button = match button_idx {
+                    0 => Button::B,
+                    1 => Button::A,
+                    2 => Button::Y,
+                    3 => Button::X,
+                    4 => Button::L,
+                    5 => Button::R,
+                    6 => Button::Select,
+                    7 => Button::Start,
+                    8 => {
+                        // Wait for release: LessUI owns Menu + volume for brightness.
+                        if down {
+                            self.menu_pending = !self.volume.contains(&true);
+                            return None;
+                        }
+                        return std::mem::take(&mut self.menu_pending).then_some(Action::Menu);
+                    }
+                    9 => Button::L3,
+                    10 => Button::R3,
+                    13 | 14 => {
+                        self.volume[(button_idx - 13) as usize] = down;
+                        if down {
+                            self.menu_pending = false;
+                        }
+                        return None;
+                    }
+                    _ => return None,
+                };
+                self.joystick.buttons[button as usize] = down;
+            }
+            Event::JoyHatMotion {
+                which,
+                hat_idx: 0,
+                state,
+                ..
+            } if Some(which) == joystick => {
+                for (direction, button) in [
+                    (HatState::Up, Button::Up),
+                    (HatState::Down, Button::Down),
+                    (HatState::Left, Button::Left),
+                    (HatState::Right, Button::Right),
+                ] {
+                    self.joystick.buttons[button as usize] =
+                        state.to_raw() & direction.to_raw() != 0;
+                }
+            }
+            Event::JoyAxisMotion {
+                which,
+                axis_idx,
+                value,
+                ..
+            } if Some(which) == joystick => {
+                let button = match axis_idx {
+                    2 => Button::L2,
+                    5 => Button::R2,
+                    _ => return None,
+                };
+                self.joystick.buttons[button as usize] = value > i16::MAX / 2;
+            }
+            _ => return None,
+        }
+        let pad = self.pad();
+        (pad != before).then_some(Action::Pad(pad))
+    }
+
+    fn pad(&self) -> Pad {
+        let mut pad = self.joystick;
+        for (button, key) in pad.buttons.iter_mut().zip(self.keyboard.buttons) {
+            *button |= key;
+        }
+        pad
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sdl2::keyboard::Mod;
+
+    fn pad(buttons: &[Button]) -> Option<Action> {
+        let mut pad = Pad::default();
+        for &button in buttons {
+            pad.buttons[button as usize] = true;
+        }
+        Some(Action::Pad(pad))
+    }
+
+    fn press(button_idx: u8) -> Event {
+        Event::JoyButtonDown {
+            timestamp: 0,
+            which: 42,
+            button_idx,
+        }
+    }
+
+    fn release(button_idx: u8) -> Event {
+        Event::JoyButtonUp {
+            timestamp: 0,
+            which: 42,
+            button_idx,
+        }
+    }
+
+    fn key(keycode: Keycode, repeat: bool) -> Event {
+        Event::KeyDown {
+            timestamp: 0,
+            window_id: 0,
+            keycode: Some(keycode),
+            scancode: None,
+            keymod: Mod::NOMOD,
+            repeat,
+        }
+    }
+
+    #[test]
+    fn overlapping_inputs_release_only_when_both_sources_let_go() {
+        let mut controls = Controls::default();
+        assert_eq!(controls.handle(&press(1), None), None);
+        assert_eq!(controls.handle(&press(1), Some(0)), None);
+        assert_eq!(
+            controls.handle(&key(Keycode::Z, false), None),
+            pad(&[Button::A])
+        );
+        assert_eq!(controls.handle(&press(1), Some(42)), None);
+        let up = Event::KeyUp {
+            timestamp: 0,
+            window_id: 0,
+            keycode: Some(Keycode::Z),
+            scancode: None,
+            keymod: Mod::NOMOD,
+            repeat: false,
+        };
+        assert_eq!(controls.handle(&up, Some(42)), None);
+        assert_eq!(controls.handle(&release(1), Some(42)), pad(&[]));
+    }
+
+    #[test]
+    fn hat_replaces_both_directions_without_disturbing_triggers() {
+        let mut controls = Controls::default();
+        let mut send = |event| controls.handle(&event, Some(42));
+        let hat = |state| Event::JoyHatMotion {
+            timestamp: 0,
+            which: 42,
+            hat_idx: 0,
+            state,
+        };
+        let axis = |axis_idx, value| Event::JoyAxisMotion {
+            timestamp: 0,
+            which: 42,
+            axis_idx,
+            value,
+        };
+        assert_eq!(send(axis(2, i16::MIN)), None);
+        assert_eq!(send(axis(2, 20_000)), pad(&[Button::L2]));
+        assert_eq!(send(axis(2, i16::MAX)), None);
+        assert_eq!(
+            send(hat(HatState::LeftUp)),
+            pad(&[Button::Left, Button::Up, Button::L2])
+        );
+        assert_eq!(
+            send(hat(HatState::Right)),
+            pad(&[Button::Right, Button::L2])
+        );
+        assert_eq!(send(hat(HatState::Centered)), pad(&[Button::L2]));
+        assert_eq!(send(axis(5, i16::MAX)), pad(&[Button::L2, Button::R2]));
+        assert_eq!(send(axis(2, 0)), pad(&[Button::R2]));
+        assert_eq!(send(axis(5, 0)), pad(&[]));
+    }
+
+    #[test]
+    fn brightness_chords_cancel_menu_in_either_order() {
+        let mut controls = Controls::default();
+        let mut send = |event| controls.handle(&event, Some(42));
+        for event in [
+            press(8),
+            press(13),
+            release(13),
+            release(8),
+            press(14),
+            press(8),
+            release(8),
+            release(14),
+        ] {
+            assert_eq!(send(event), None);
+        }
+        assert_eq!(send(press(8)), None);
+        assert_eq!(send(release(8)), Some(Action::Menu));
+        assert_eq!(send(release(8)), None);
+    }
+
+    #[test]
+    fn desktop_shortcuts_ignore_repeat() {
+        let mut controls = Controls::default();
+        for (code, action) in [
+            (Keycode::Escape, Action::Menu),
+            (Keycode::F1, Action::Menu),
+            (Keycode::F10, Action::Quit),
+        ] {
+            assert_eq!(controls.handle(&key(code, false), None), Some(action));
+            assert_eq!(controls.handle(&key(code, true), None), None);
+        }
+    }
+}

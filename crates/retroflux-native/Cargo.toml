@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+libretro = ["dep:retroflux-libretro"]
+
 [dependencies]
 retroflux-audio = { workspace = true, features = ["device"] }
 retroflux-core.workspace = true
@@ -15,9 +18,14 @@ retroflux-frontend.workspace = true
 retroflux-player.workspace = true
 retroflux-pulse = { path = "../../cores/pulse" }
 retroflux-sdk.workspace = true
-retroflux-video = { workspace = true, features = ["gpu"] }
+retroflux-video.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+retroflux-libretro = { workspace = true, optional = true }
 
 [dev-dependencies]
+retroflux-audio = { workspace = true, features = ["simulation"] }
+retroflux-library.workspace = true
 tempfile.workspace = true
 
 [lints]

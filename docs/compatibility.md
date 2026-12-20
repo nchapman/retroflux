@@ -56,7 +56,8 @@ measurements of GPU time or tests of gameplay, physical input or in-game saves.
 The [Linux GL path](architecture.md) requires EGL 1.5 with
 `EGL_MESA_platform_surfaceless` and desktop GL 3.3 or newer, even headless.
 Linux also supports native libretro Vulkan with a graphics/compute queue.
-Neither GLES nor compatibility profiles are offered. Automatic selection
+The desktop host offers neither GLES nor compatibility profiles. The separate
+[Brick host](brick.md#trusted-libretro-core) can offer GLES 2. Desktop automatic selection
 prefers GL Core. For [GPU transfer](architecture.md#hardware-transfer-and-effects)
 the display must use Vulkan 1.1+ with external memory and semaphore FD
 extensions on the same device and driver as the core. GL also requires the

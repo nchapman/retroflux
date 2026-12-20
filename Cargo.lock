@@ -1164,6 +1164,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "lazy_static"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2170,6 +2176,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "retroflux-brick"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glow",
+ "pollster",
+ "retroflux-core",
+ "retroflux-frontend",
+ "retroflux-input",
+ "retroflux-libretro",
+ "retroflux-native",
+ "retroflux-ui",
+ "retroflux-video",
+ "sdl2",
+ "tempfile",
+ "wgpu",
+]
+
+[[package]]
 name = "retroflux-browser"
 version = "0.1.0"
 dependencies = [
@@ -2286,6 +2311,7 @@ dependencies = [
  "retroflux-core",
  "retroflux-gpu",
  "retroflux-libretro-sys",
+ "retroflux-video",
  "thiserror 2.0.21",
  "wgpu",
  "zip",
@@ -2314,6 +2340,8 @@ dependencies = [
  "retroflux-frontend",
  "retroflux-gb",
  "retroflux-input",
+ "retroflux-library",
+ "retroflux-libretro",
  "retroflux-player",
  "retroflux-pulse",
  "retroflux-runtime",
@@ -2465,6 +2493,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "cosmic-text",
+ "glow",
  "pollster",
  "taffy",
  "wgpu",
@@ -2602,6 +2631,29 @@ dependencies = [
  "memmap2",
  "smithay-client-toolkit",
  "tiny-skia",
+]
+
+[[package]]
+name = "sdl2"
+version = "0.38.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4db1d240858317779637c181e89447d56cb10b32d3cc058458a3832b6595f958"
+dependencies = [
+ "bitflags 1.3.2",
+ "lazy_static",
+ "libc",
+ "sdl2-sys",
+]
+
+[[package]]
+name = "sdl2-sys"
+version = "0.38.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bde51d5e086579801b2a2b08c1983ec7c5db9f16ffdba3c609b084b5ef1477c"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "version-compare",
 ]
 
 [[package]]
@@ -3174,6 +3226,12 @@ name = "vec_map"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1bddf1187be692e79c5ffeab891132dfb0f236ed36a43c7ed39f1165ee20191"
+
+[[package]]
+name = "version-compare"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "579a42fc0b8e0c63b76519a339be31bed574929511fa53c1a3acae26eb258f29"
 
 [[package]]
 name = "version_check"

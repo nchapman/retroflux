@@ -1,6 +1,6 @@
 # Controller-first UI
 
-The desktop and [Android](android.md) launchers run the same
+The desktop, [Android](android.md) and [TrimUI Brick](brick.md) launchers run the same
 [Rust frontend](../crates/retroflux-frontend/src/application.rs).
 Run `mise run ui` to try it on desktop.
 Without arguments it generates 10,000 entries per system, keeps favorites in
@@ -35,7 +35,7 @@ change or reset zoom. With a library, the launcher remembers this setting
 locally in `.retroflux/zoom-*.txt` per library. F1–F8 request physical window sizes from 320×240 to
 3840×2160, including square and widescreen layouts. The window manager may
 constrain the size. During playback the same window shows the game.
-**F1** on desktop, **Back** on Android, **L3 + R3**, or a tap on the
+**F1** on desktop, **Back** on Android, **Menu** on Brick, **L3 + R3**, or a tap on the
 game opens the [game menu](cli.md#windowed-shortcuts).
 
 For a dedicated device, use `retroflux ui --fullscreen /path/to/Roms`
@@ -159,7 +159,7 @@ at the end. Labels are single lines with end ellipses. The launcher bundles
 under the [SIL Open Font License](../crates/retroflux-ui/fonts/OFL.txt).
 Fallback coverage depends on installed system fonts.
 
-The default `gpu` feature adds a [wgpu renderer](../crates/retroflux-ui/src/render.rs).
+The default `gpu` feature adds a [wgpu renderer](../crates/retroflux-ui/src/render/gpu.rs).
 Prepare the frame with the same `Ui` that laid it out, then draw into a
 matching single-sample render pass. The renderer sets the viewport and
 scissor; draw it last. The host controls clearing, submission and presentation.
@@ -167,7 +167,9 @@ Reuse a prepared UI across draws; submit the previous draw before preparing
 another. For one pass, `Renderer::render_to_view` handles preparation and
 submission. See the [shared drawing code](../crates/retroflux-frontend/src/ui/graphics.rs)
 and the [independent frontend examples](frontends.md).
-Disable default features for layout and input tests without wgpu.
+Disable default features for layout and input tests without wgpu. Enable
+`gles` for the [GLES 2 renderer](../crates/retroflux-ui/src/render/gles.rs).
+Keep the SDL context current until the renderer is dropped.
 
 Run `mise exec -- cargo test --locked -p retroflux-ui` for device-free tests.
 With a GPU adapter, also run `mise exec -- cargo test --locked -p retroflux-ui --test renderer -- --ignored`

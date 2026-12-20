@@ -9,11 +9,44 @@ const MAX_RGBA_BYTES: usize = 256 * 1024 * 1024;
 /// Width, height and tightly packed RGBA8 pixels.
 pub type Upload<'a> = (u32, u32, &'a [u8]);
 
+/// A completed GL_TEXTURE_2D in a shared GLES context. The producing pool
+/// retains ownership of the name and won't write it while a lease is held.
+/// Finish sampling on the consumer context before releasing the last lease.
+#[cfg(feature = "gles")]
+#[derive(Clone)]
+pub struct GlesFrame {
+    pub texture: Arc<std::num::NonZeroU32>,
+    pub size: (u32, u32),
+    pub bottom_left: bool,
+}
+
+#[derive(Clone)]
+enum External {
+    #[cfg(feature = "gpu")]
+    Gpu(retroflux_gpu::Frame),
+    #[cfg(feature = "gles")]
+    Gles(GlesFrame),
+}
+
+#[cfg(any(feature = "gpu", feature = "gles"))]
+impl External {
+    fn from_resource(resource: &dyn std::any::Any) -> Option<Self> {
+        #[cfg(feature = "gpu")]
+        if let Some(frame) = resource.downcast_ref::<retroflux_gpu::Frame>() {
+            return Some(Self::Gpu(frame.clone()));
+        }
+        #[cfg(feature = "gles")]
+        if let Some(frame) = resource.downcast_ref::<GlesFrame>() {
+            return Some(Self::Gles(frame.clone()));
+        }
+        None
+    }
+}
+
 /// Converts borrowed software frames immediately, retaining only the latest upload.
 #[derive(Clone, Default)]
 pub struct SoftwareVideo {
-    #[cfg(feature = "gpu")]
-    texture: Option<retroflux_gpu::Frame>,
+    external: Option<External>,
     rgba: Arc<Vec<u8>>,
     dimensions: Option<(u32, u32)>,
     pending: bool,
@@ -32,9 +65,9 @@ impl SoftwareVideo {
         self.take_upload_if_needed(false)
     }
 
-    // A new or cleared renderer has no cached image, even if a previous
-    // renderer consumed the upload. Borrow the same pixels without copying.
-    pub(crate) fn take_upload_if_needed(
+    /// A new or cleared renderer has no cached image, even if a previous
+    /// renderer consumed the upload. Borrow the same pixels without copying.
+    pub fn take_upload_if_needed(
         &mut self,
         renderer_empty: bool,
     ) -> Result<Option<Upload<'_>>, &'static str> {
@@ -49,7 +82,22 @@ impl SoftwareVideo {
     /// Consume a newly published GPU image without scheduling a readback.
     #[cfg(feature = "gpu")]
     pub fn take_texture(&mut self) -> Option<Arc<wgpu::Texture>> {
-        self.texture.take().map(|frame| frame.texture)
+        match self.external.take() {
+            Some(External::Gpu(frame)) => Some(frame.texture),
+            other => {
+                self.external = other;
+                None
+            }
+        }
+    }
+
+    /// Keep the lease in the receiver for repeats, pause and overlay redraws.
+    #[cfg(feature = "gles")]
+    pub fn gles_frame(&self) -> Option<&GlesFrame> {
+        match &self.external {
+            Some(External::Gles(frame)) => Some(frame),
+            _ => None,
+        }
     }
 
     pub fn presentations(&self) -> usize {
@@ -133,10 +181,7 @@ fn expand5(value: u16) -> u8 {
 
 impl VideoSink for SoftwareVideo {
     fn submit_frame(&mut self, frame: VideoFrame<'_>) {
-        #[cfg(feature = "gpu")]
-        {
-            self.texture = None;
-        }
+        self.external = None;
         self.presentations += 1;
         if self.error.is_none() {
             self.error = self.convert(frame).err();
@@ -148,7 +193,7 @@ impl VideoSink for SoftwareVideo {
     }
 
     fn repeat_frame(&mut self) -> bool {
-        if self.dimensions.is_none() || self.error.is_some() {
+        if (self.dimensions.is_none() && self.external.is_none()) || self.error.is_some() {
             return false;
         }
         self.presentations += 1;

@@ -285,6 +285,10 @@ extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
             "capabilities" | "four-pads" | "flycast-pad" | "descriptor-pads" => {
                 core.register_capabilities()
             }
+            "gles2" => {
+                core.register_capabilities();
+                return core.request_render();
+            }
             "gl-core" | "gl-rejected" => return core.request_render(),
             "path" | "memory" | "save-path" => {
                 assert!(!game.is_null());
@@ -469,7 +473,7 @@ extern "C" fn retro_run() {
             return;
         }
         trace("run");
-        if matches!(core.scenario.as_str(), "gl-core" | "gl-rejected") {
+        if matches!(core.scenario.as_str(), "gl-core" | "gles2" | "gl-rejected") {
             return core.hardware_frame();
         }
         if core.scenario == "log-steps" {

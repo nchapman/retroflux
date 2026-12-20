@@ -15,7 +15,7 @@ retroflux-player.workspace = true
 retroflux-pulse = { path = "../../cores/pulse" }
 retroflux-sdk.workspace = true
 retroflux-library.workspace = true
-retroflux-ui.workspace = true
+retroflux-ui = { workspace = true, features = ["gpu"] }
 retroflux-video = { workspace = true, features = ["gpu"] }
 wgpu.workspace = true
 

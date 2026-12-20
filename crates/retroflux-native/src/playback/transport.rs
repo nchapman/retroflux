@@ -1,16 +1,16 @@
 use std::sync::Arc;
 
-use retroflux_core::SaveState;
+use retroflux_core::{Host, SaveState};
 use retroflux_frontend::preview::{Preview, SLOT_COUNT, Slot, capture};
 use retroflux_frontend::settings::Snapshot;
 use retroflux_frontend::{Command, Status};
 use retroflux_input::LiveInput;
 use retroflux_player::{Player, State};
-use retroflux_runtime::StateSlots;
+use retroflux_runtime::{AutosaveError, StateSlots};
 use retroflux_sdk::{CoreError, Emulator, NativeSession};
 
-use super::Discard;
 use super::settings::Settings;
+use super::{Discard, Menu, Saves};
 
 pub(super) struct Actions {
     settings: Settings,
@@ -19,7 +19,8 @@ pub(super) struct Actions {
     slot: Slot,
     toggled: bool,
     held: bool,
-    pub fresh_frame: bool,
+    fresh_frame: bool,
+    pub saves: Saves,
 }
 
 impl Actions {
@@ -37,10 +38,11 @@ impl Actions {
             toggled: false,
             held: false,
             fresh_frame: false,
+            saves: Saves::default(),
         }
     }
 
-    pub fn speed(&self) -> Option<f32> {
+    fn fast_ratio(&self) -> Option<f32> {
         (self.held || self.toggled).then_some(f32::from(self.settings.front.fast))
     }
 
@@ -48,17 +50,13 @@ impl Actions {
         self.settings.front.sound == Some(false)
     }
 
-    pub fn audible(&self) -> bool {
-        !self.muted() && self.speed().is_none()
-    }
-
-    pub fn status(&self, paused: bool) -> Status {
+    fn snapshot(&self, paused: bool) -> Status {
         Status {
             settings: Some(self.snapshot.clone()),
             slot: self.slot.clone(),
             indicator: if paused {
                 Some("Paused")
-            } else if self.speed().is_some() {
+            } else if self.fast_ratio().is_some() {
                 Some("Fast forward")
             } else if self.muted() {
                 Some("Muted")
@@ -68,8 +66,37 @@ impl Actions {
             ..Status::default()
         }
     }
+}
 
-    pub fn execute<E: Emulator>(
+impl<E: Emulator> Menu<NativeSession<E>> for Actions {
+    fn speed(&self) -> Option<f32> {
+        self.fast_ratio()
+    }
+
+    fn audible(&self) -> bool {
+        !self.muted() && self.fast_ratio().is_none()
+    }
+
+    fn status(&self, paused: bool) -> Status {
+        self.snapshot(paused)
+    }
+
+    fn published(&mut self) {
+        self.fresh_frame = true;
+    }
+
+    fn pause(&mut self, session: &mut NativeSession<E>, host: &mut Host<'_>) -> Result<(), String> {
+        match self.saves.checkpoint(session, host) {
+            Ok(()) => (),
+            Err(AutosaveError::Capture(e)) => return Err(format!("Reading save: {e}")),
+            Err(AutosaveError::Publish(e)) => {
+                eprintln!("{}: save failed, will retry: {e}", E::INFO.name)
+            }
+        }
+        Ok(())
+    }
+
+    fn execute(
         &mut self,
         action: Command,
         session: &mut NativeSession<E>,
@@ -168,7 +195,7 @@ impl Actions {
         Ok(Status {
             message,
             loaded,
-            ..self.status(paused)
+            ..self.snapshot(paused)
         })
     }
 }

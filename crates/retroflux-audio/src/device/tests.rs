@@ -5,6 +5,75 @@ use super::*;
 
 #[cfg(feature = "device")]
 #[test]
+fn default_alsa_starts_stereo_without_enumerating_formats() {
+    let (config, format) = negotiate(
+        true,
+        || panic!("unexpected format discovery"),
+        |config, format| Ok((config, format)),
+    )
+    .unwrap();
+    assert_eq!(config.channels, 2);
+    assert_eq!(config.sample_rate, 48_000);
+    assert_eq!(config.buffer_size, cpal::BufferSize::Default);
+    assert_eq!(format, SampleFormat::F32);
+}
+
+#[cfg(feature = "device")]
+#[test]
+fn rejected_stereo_falls_back_to_the_device_format_once() {
+    let mut attempts = Vec::new();
+    let rate = negotiate(
+        true,
+        || {
+            Ok(cpal::SupportedStreamConfig::new(
+                1,
+                44_100,
+                cpal::SupportedBufferSize::Unknown,
+                SampleFormat::I16,
+            ))
+        },
+        |config, format| {
+            attempts.push((config.channels, format));
+            if format == SampleFormat::F32 {
+                return Err(cpal::Error::from(cpal::ErrorKind::UnsupportedConfig).into());
+            }
+            Ok(config.sample_rate)
+        },
+    )
+    .unwrap();
+    assert_eq!(attempts, [(2, SampleFormat::F32), (1, SampleFormat::I16)]);
+    assert_eq!(rate, 44_100);
+}
+
+#[cfg(feature = "device")]
+#[test]
+fn invalid_output_settings_do_not_trigger_a_device_retry() {
+    let err = negotiate(
+        true,
+        || panic!("driver cannot fix invalid latency"),
+        |config, _| Output::pair(48_000.0, config.sample_rate, 0, 100).map(|_| ()),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("latency"));
+}
+
+#[cfg(feature = "device")]
+#[test]
+fn normal_negotiation_reports_discovery_failure_without_guessing() {
+    let err = negotiate(
+        false,
+        || Err(cpal::ErrorKind::DeviceNotAvailable.into()),
+        |_, _| -> Result<()> { panic!("unexpected stream open") },
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<cpal::Error>().unwrap().kind(),
+        cpal::ErrorKind::DeviceNotAvailable
+    );
+}
+
+#[cfg(feature = "device")]
+#[test]
 fn rerouted_or_degraded_stream_keeps_playing_until_terminal_device_loss() {
     use cpal::ErrorKind;
     let (mut output, reader) = Output::pair(48000.0, 48000, 32, 100).unwrap();

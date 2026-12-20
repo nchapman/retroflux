@@ -7,7 +7,7 @@ use wgpu::CurrentSurfaceTexture;
 use crate::{Scale, SoftwareVideo, Upload, Viewport};
 
 mod image;
-mod notification;
+use crate::notification;
 mod shader;
 
 use image::{Image, render_pass};

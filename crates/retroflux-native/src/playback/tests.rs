@@ -27,6 +27,88 @@ fn gb_image() -> Vec<u8> {
 }
 
 #[test]
+fn video_only_resume_primes_the_converter_without_overriding_audio_rates() {
+    let mut mode = Pulse::load(Content::None).unwrap().av_info();
+    mode.sample_rate_hz = 0.0;
+    assert_eq!(initial_audio_rate(mode), 48_000.0);
+    mode.sample_rate_hz = 32_768.0;
+    assert_eq!(initial_audio_rate(mode), 32_768.0);
+}
+
+#[test]
+fn resume_announces_on_a_repeat_and_coalesces_with_a_new_frame() {
+    use retroflux_sdk::{CoreError, CoreInfo, FrameContext, Pixels, Step};
+
+    struct Still {
+        shown: bool,
+    }
+
+    impl Emulator for Still {
+        const INFO: CoreInfo = Pulse::INFO;
+
+        fn load(_: Content<'_>) -> Result<Self, CoreError> {
+            Ok(Self { shown: false })
+        }
+
+        fn av_info(&self) -> AvInfo {
+            Pulse::load(Content::None).unwrap().av_info()
+        }
+
+        fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+            if self.shown {
+                assert!(frame.repeat_frame());
+                return Ok(Step::Shutdown);
+            }
+            self.shown = true;
+            frame.present(Pixels::Rgb565(&[[0; 16]; 8]));
+            Ok(Step::Continue)
+        }
+
+        fn reset(&mut self) {}
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = cartridge();
+    let controls = Controls::default();
+    let queue = |cmd| {
+        controls
+            .state
+            .lock()
+            .unwrap()
+            .queue
+            .push_back(Event::Control(cmd))
+    };
+    queue(Command::Resume);
+    let wakes = std::cell::Cell::new(0);
+    let wake = || {
+        if wakes.get() == 0 {
+            queue(Command::Pause);
+            queue(Command::Resume);
+        }
+        wakes.set(wakes.get() + 1);
+    };
+    let (mut player, _frames) = Player::new(Instant::now());
+    player.command(Transport::Pause, Instant::now());
+    play::<Still>(
+        Cartridge::Pulse {
+            path: file.path().into(),
+            saves: dir.path().to_path_buf(),
+        },
+        player,
+        Worker {
+            controls: &controls,
+            wake: &wake,
+        },
+        |_, _| None,
+    )
+    .unwrap();
+    let updates = controls.state.into_inner().unwrap().updates;
+    let indicators: Vec<_> = updates.iter().map(|s| s.indicator).collect();
+    assert_eq!(indicators, [None, Some("Paused"), None]);
+    assert_eq!(wakes.get(), 3, "frame + status, pause, status only");
+}
+
+#[test]
 fn game_boy_publishes_native_frames_and_checkpoints_on_pause() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Test.GB");
@@ -209,6 +291,70 @@ fn muted_playback_samples_latest_pad_and_resets_it_across_focus_loss() {
     wakes.recv_timeout(TIMEOUT).unwrap();
     let pixels = frames.latest().unwrap().0.take_upload().unwrap().unwrap().2;
     assert!(pixels.as_chunks::<4>().0.contains(&[0, 255, 0, 255]));
+    playback.join().unwrap();
+}
+
+#[test]
+fn losing_the_audio_device_keeps_video_running_and_resume_reopens_sound() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Tone.pulse");
+    std::fs::write(&path, [3]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let (open, devices) = mpsc::channel();
+    let (playback, mut frames) = Playback::spawn(
+        Cartridge::new(path, dir.path()).unwrap(),
+        move || {
+            let _ = wake.send(());
+        },
+        move |mode, _| {
+            let (output, render) = Output::simulated(initial_audio_rate(mode), 48_000, 32).unwrap();
+            open.send(render).unwrap();
+            Some(Sound::new(output, mode))
+        },
+    )
+    .unwrap();
+    let resume = || {
+        playback.send(Command::Resume);
+        let mut render = devices.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!(next(&playback, &wakes).indicator, None);
+        // Drive only the device clock. Pulse provides opposite stereo channels.
+        let end = Instant::now() + TIMEOUT;
+        loop {
+            let mut samples = [0.0; 128];
+            render(&mut samples);
+            if samples
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .any(|&[left, right]| left != 0.0 && left == -right)
+            {
+                return render;
+            }
+            wakes
+                .recv_timeout(
+                    end.checked_duration_since(Instant::now())
+                        .expect("no Pulse audio"),
+                )
+                .unwrap();
+        }
+    };
+    drop(resume()); // Abandon the callback while the worker is still running.
+    frames.latest().unwrap();
+    let before = frames.timing().unwrap().sequence;
+    let end = Instant::now() + TIMEOUT;
+    while frames.timing().unwrap().sequence < before + 2 {
+        wakes
+            .recv_timeout(
+                end.checked_duration_since(Instant::now())
+                    .expect("video stalled after device loss"),
+            )
+            .unwrap();
+        frames.latest().unwrap();
+    }
+    assert!(devices.try_recv().is_err(), "do not reopen on every step");
+    playback.send(Command::Pause);
+    assert_eq!(next(&playback, &wakes).indicator, Some("Paused"));
+    let _device = resume();
     playback.join().unwrap();
 }
 
@@ -405,6 +551,33 @@ fn native_options_and_shortcuts_layer_per_game_over_system() {
         assert_eq!(settings.options[0].value, stride);
         playback.join().unwrap();
     }
+}
+
+#[test]
+fn restore_keeps_unavailable_effects_disabled_and_rejects_stale_bindings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Test.pulse");
+    std::fs::write(&path, [3]).unwrap();
+    let (playback, wakes) = worker(Cartridge::new(path, dir.path()).unwrap());
+    let send = |action| {
+        playback.command(action);
+        next(&playback, &wakes)
+    };
+    let disabled = send(Action::EffectUnavailable).settings.unwrap();
+    assert_eq!(disabled.front.video.scanlines, None);
+    for (field, error) in [
+        (Field::Pad(PLAYERS, Button::A), "Invalid port"),
+        (Field::Shortcut(usize::MAX), "Invalid shortcut"),
+    ] {
+        let rejected = send(Action::Edit(Edit::Set(field, "B".into())));
+        assert_eq!(rejected.message, error);
+        let settings = rejected.settings.unwrap();
+        assert_eq!(settings.front.pads, disabled.front.pads);
+        assert_eq!(settings.front.shortcuts, disabled.front.shortcuts);
+    }
+    let restored = send(Action::Edit(Edit::Restore)).settings.unwrap();
+    assert_eq!(restored.front.video.scanlines, None);
+    playback.join().unwrap();
 }
 
 #[test]

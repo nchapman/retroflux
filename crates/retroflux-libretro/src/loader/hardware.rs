@@ -10,6 +10,8 @@ use retroflux_libretro_sys::*;
 use super::{HardwareApi, callbacks, vulkan::Vulkan};
 use crate::CoreError;
 
+#[cfg(feature = "gles")]
+pub(crate) mod gles;
 #[cfg(feature = "gpu")]
 mod interop;
 #[cfg(feature = "gpu")]
@@ -17,11 +19,11 @@ mod transfer;
 
 // Like the native cores, keep the dynamically loaded driver mapped. EGL displays
 // are shared by platform, not owned by a session: don't terminate another user's
-// display. Each session owns and destroys its own unshared context.
-static EGL: LazyLock<Result<egl::DynamicInstance, String>> = LazyLock::new(|| {
-    // SAFETY: Use the system EGL 1.5 ABI and its standard Linux SONAME.
-    unsafe { egl::DynamicInstance::<egl::EGL1_5>::load_required_from_filename("libEGL.so.1") }
-        .map_err(|e| e.to_string())
+// display. Each session owns and destroys its own context.
+type Egl = egl::DynamicInstance<egl::EGL1_4>;
+static EGL: LazyLock<Result<Egl, String>> = LazyLock::new(|| {
+    // SAFETY: Use the system EGL 1.4 ABI and its standard Linux SONAME.
+    unsafe { Egl::load_required_from_filename("libEGL.so.1") }.map_err(|e| e.to_string())
 });
 
 pub(super) enum Hardware {
@@ -34,9 +36,11 @@ pub(super) enum Hardware {
 }
 
 pub(super) struct Gl {
-    egl: &'static egl::DynamicInstance,
+    egl: &'static Egl,
     display: egl::Display,
     context: egl::Context,
+    #[cfg(feature = "gles")]
+    gles: Option<gles::Surface>,
     request: retro_hw_render_callback,
     target: Option<Box<Target>>,
     #[cfg(feature = "gpu")]
@@ -46,6 +50,8 @@ pub(super) struct Gl {
 struct Target {
     gl: glow::Context,
     framebuffer: glow::Framebuffer,
+    // Renderbuffers outlive the context in a GLES share group.
+    attachments: Vec<glow::Renderbuffer>,
     width: u32,
     height: u32,
 }
@@ -71,16 +77,22 @@ pub(super) unsafe fn negotiate(
         copy.assume_init()
     };
     let result = match request.context_type {
-        RETRO_HW_CONTEXT_OPENGL_CORE if api != HardwareApi::Vulkan => {
+        #[cfg(feature = "gles")]
+        RETRO_HW_CONTEXT_OPENGLES2 | RETRO_HW_CONTEXT_OPENGLES_VERSION
+            if let HardwareApi::Gles2(output) = api
+                && (request.context_type == RETRO_HW_CONTEXT_OPENGLES2
+                    || (request.version_major, request.version_minor) == (2, 0)) =>
+        {
+            output.create(request).map(|gl| Hardware::Gl(Box::new(gl)))
+        }
+        RETRO_HW_CONTEXT_OPENGL_CORE if matches!(api, HardwareApi::Auto | HardwareApi::GlCore) => {
             Gl::create(request).map(|gl| Hardware::Gl(Box::new(gl)))
         }
-        RETRO_HW_CONTEXT_VULKAN if api != HardwareApi::GlCore => {
-            Vulkan::new().map(|v| Hardware::Vulkan {
-                backend: Box::new(v),
-                request,
-                ready: false,
-            })
-        }
+        RETRO_HW_CONTEXT_VULKAN if api.allows_vulkan() => Vulkan::new().map(|v| Hardware::Vulkan {
+            backend: Box::new(v),
+            request,
+            ready: false,
+        }),
         _ => return false,
     };
     match result {
@@ -100,7 +112,7 @@ pub(super) unsafe fn negotiate(
 // Scope the API selection and context to each call into the core. In particular,
 // don't leave a context current when the owner thread returns to the UI.
 pub(super) struct Current {
-    egl: &'static egl::DynamicInstance,
+    egl: &'static Egl,
     display: egl::Display,
     previous_api: egl::Enum,
 }
@@ -114,13 +126,27 @@ impl Drop for Current {
 
 impl Drop for Gl {
     fn drop(&mut self) {
-        #[cfg(feature = "gpu")]
-        if self.transfer.is_some()
-            && let Ok(_current) = self.bind()
-        {
-            self.disconnect();
+        // Named attachments survive a shared context. Bind once for both
+        // the display bridge and target, and never delete under a foreign GL.
+        if self.target.is_some() {
+            match self.bind() {
+                Ok(_current) => {
+                    #[cfg(feature = "gpu")]
+                    self.disconnect();
+                    if let Some(target) = self.target.take() {
+                        // SAFETY: The target belongs to this current context.
+                        unsafe { target.destroy() };
+                    }
+                }
+                Err(error) => eprintln!(
+                    "GL teardown: {error}; shared attachments retained until display shutdown"
+                ),
+            }
         }
-        // Destroying the context releases the remaining attachments.
+        #[cfg(feature = "gles")]
+        if let Some(surface) = &self.gles {
+            let _ = self.egl.destroy_surface(self.display, surface.pbuffer);
+        }
         let _ = self.egl.destroy_context(self.display, self.context);
     }
 }
@@ -235,6 +261,9 @@ impl Hardware {
                 if gl.egl.get_current_context() != Some(gl.context) {
                     return Err("invalid GL context");
                 }
+                if gl.pbuffer().is_some() {
+                    return Err("GLES requires shared texture presentation");
+                }
                 target.read(width, height, pixels)?;
                 gl.request.bottom_left_origin
             }
@@ -263,7 +292,11 @@ impl Hardware {
 
 impl Gl {
     fn create(request: retro_hw_render_callback) -> Result<Self, String> {
-        let egl = EGL.as_ref().map_err(Clone::clone)?;
+        let egl = EGL
+            .as_ref()
+            .map_err(Clone::clone)?
+            .upcast::<egl::EGL1_5>()
+            .ok_or("desktop GL requires EGL 1.5")?;
         let extensions = egl
             .query_string(None, egl::EXTENSIONS)
             .map_err(|e| e.to_string())?;
@@ -312,7 +345,9 @@ impl Gl {
         let context = egl.create_context(display, config, None, &attrs);
         let _ = egl.bind_api(previous);
         Ok(Self {
-            egl,
+            egl: egl.downcast(),
+            #[cfg(feature = "gles")]
+            gles: None,
             display,
             context: context.map_err(|e| e.to_string())?,
             request,
@@ -322,6 +357,14 @@ impl Gl {
         })
     }
 
+    fn pbuffer(&self) -> Option<egl::Surface> {
+        #[cfg(feature = "gles")]
+        if let Some(surface) = &self.gles {
+            return Some(surface.pbuffer);
+        }
+        None
+    }
+
     pub(super) fn bind(&self) -> Result<Current, CoreError> {
         if self.egl.get_current_context().is_some() {
             return Err(CoreError::Hardware(
@@ -329,8 +372,14 @@ impl Gl {
             ));
         }
         let previous_api = self.egl.query_api();
+        let surface = self.pbuffer();
+        let api = if surface.is_some() {
+            egl::OPENGL_ES_API
+        } else {
+            egl::OPENGL_API
+        };
         self.egl
-            .bind_api(egl::OPENGL_API)
+            .bind_api(api)
             .map_err(|e| CoreError::Hardware(e.to_string()))?;
         let current = Current {
             egl: self.egl,
@@ -338,7 +387,7 @@ impl Gl {
             previous_api,
         };
         self.egl
-            .make_current(self.display, None, None, Some(self.context))
+            .make_current(self.display, surface, surface, Some(self.context))
             .map_err(|e| CoreError::Hardware(e.to_string()))?;
         Ok(current)
     }
@@ -348,13 +397,17 @@ impl Gl {
         width: u32,
         height: u32,
     ) -> Result<unsafe extern "C" fn(), CoreError> {
+        if self.target.is_some() {
+            return Err(CoreError::Hardware(
+                "GL framebuffer already prepared".into(),
+            ));
+        }
         let _current = self.bind()?;
-        // SAFETY: The session's desktop GL 3.3+ context is current. The EGL
+        // SAFETY: The session's GL or GLES context is current. The EGL
         // dispatch table stays loaded for the lifetime of all GL calls.
         let gl = unsafe {
-            glow::Context::from_loader_function(|name| {
-                self.egl
-                    .get_proc_address(name)
+            glow::Context::from_loader_function_cstr(|name| {
+                self.proc_address(name)
                     .map_or(std::ptr::null(), |f| f as *const _)
             })
         };
@@ -365,6 +418,12 @@ impl Gl {
     }
 
     pub(super) fn proc_address(&self, symbol: &CStr) -> retro_proc_address_t {
+        #[cfg(feature = "gles")]
+        if let Some(surface) = &self.gles
+            && let Some(function) = surface.symbol(symbol)
+        {
+            return Some(function);
+        }
         let function = self.egl.get_proc_address(symbol.to_str().ok()?)?;
         // SAFETY: On Linux the system and C calling conventions are identical.
         // The core casts this opaque address to the GL symbol's actual signature.
@@ -383,8 +442,7 @@ impl Target {
         stencil: bool,
     ) -> Result<Self, String> {
         // SAFETY: Only called with our new current context and bounded AV size.
-        // All framebuffer objects are session-local and live until context teardown.
-        let framebuffer = unsafe {
+        unsafe {
             let limit = gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE) as u32;
             if width > limit || height > limit {
                 return Err(format!(
@@ -392,11 +450,41 @@ impl Target {
                 ));
             }
             let framebuffer = gl.create_framebuffer()?;
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-            let attach = |format, attachment| -> Result<(), String> {
+            let mut target = Self {
+                gl,
+                framebuffer,
+                width,
+                height,
+                attachments: Vec::new(),
+            };
+            if let Err(error) = target.attach(depth, stencil) {
+                target.destroy();
+                return Err(error);
+            }
+            Ok(target)
+        }
+    }
+
+    unsafe fn attach(&mut self, depth: bool, stencil: bool) -> Result<(), String> {
+        let gl = &self.gl;
+        let es2 = gl.version().is_embedded && gl.version().major < 3;
+        let extensions = gl.supported_extensions();
+        if es2 && depth && stencil && !extensions.contains("GL_OES_packed_depth_stencil") {
+            return Err("GLES 2 needs OES_packed_depth_stencil for this core".into());
+        }
+        // SAFETY: The new target's context is current, its dimensions checked.
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
+            let mut attach = |format, attachment| -> Result<(), String> {
                 let buffer = gl.create_renderbuffer()?;
+                self.attachments.push(buffer);
                 gl.bind_renderbuffer(glow::RENDERBUFFER, Some(buffer));
-                gl.renderbuffer_storage(glow::RENDERBUFFER, format, width as i32, height as i32);
+                gl.renderbuffer_storage(
+                    glow::RENDERBUFFER,
+                    format,
+                    self.width as i32,
+                    self.height as i32,
+                );
                 gl.framebuffer_renderbuffer(
                     glow::FRAMEBUFFER,
                     attachment,
@@ -405,25 +493,50 @@ impl Target {
                 );
                 Ok(())
             };
-            attach(glow::RGBA8, glow::COLOR_ATTACHMENT0)?;
+            let color = if es2 && !extensions.contains("GL_OES_rgb8_rgba8") {
+                glow::RGBA4
+            } else {
+                glow::RGBA8
+            };
+            attach(color, glow::COLOR_ATTACHMENT0)?;
             if depth && stencil {
-                attach(glow::DEPTH24_STENCIL8, glow::DEPTH_STENCIL_ATTACHMENT)?;
+                // OES_packed_depth_stencil shares storage, not an attachment enum.
+                attach(glow::DEPTH24_STENCIL8, glow::DEPTH_ATTACHMENT)?;
+                gl.framebuffer_renderbuffer(
+                    glow::FRAMEBUFFER,
+                    glow::STENCIL_ATTACHMENT,
+                    glow::RENDERBUFFER,
+                    self.attachments.last().copied(),
+                );
             } else if depth {
-                attach(glow::DEPTH_COMPONENT24, glow::DEPTH_ATTACHMENT)?;
+                attach(
+                    if es2 {
+                        glow::DEPTH_COMPONENT16
+                    } else {
+                        glow::DEPTH_COMPONENT24
+                    },
+                    glow::DEPTH_ATTACHMENT,
+                )?;
             }
-            if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+            if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE
+                || gl.get_error() != glow::NO_ERROR
+            {
                 return Err("incomplete GL framebuffer".into());
             }
             gl.bind_renderbuffer(glow::RENDERBUFFER, None);
-            gl.viewport(0, 0, width as i32, height as i32);
-            framebuffer
-        };
-        Ok(Self {
-            gl,
-            framebuffer,
-            width,
-            height,
-        })
+            gl.viewport(0, 0, self.width as i32, self.height as i32);
+        }
+        Ok(())
+    }
+
+    unsafe fn destroy(self) {
+        // SAFETY: The owner made this context current before teardown.
+        unsafe {
+            self.gl.delete_framebuffer(self.framebuffer);
+            for buffer in self.attachments {
+                self.gl.delete_renderbuffer(buffer);
+            }
+        }
     }
 
     fn clear_errors(&self) -> Result<(), &'static str> {

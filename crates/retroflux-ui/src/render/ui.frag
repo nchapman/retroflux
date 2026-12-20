@@ -1,0 +1,30 @@
+#version 100
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D atlas_texture;
+varying mediump vec4 edges;
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+varying highp vec4 shape;
+#else
+varying mediump vec4 shape;
+#endif
+varying mediump vec3 source;
+varying lowp vec4 tint;
+
+void main() {
+    vec2 overlap = min(edges.xy, 0.5) + min(edges.zw, 0.5);
+    float coverage = overlap.x * overlap.y;
+    vec4 color = tint;
+    float radius = source.z;
+    if (radius < 0.0) {
+        color *= texture2D(atlas_texture, source.xy);
+    } else if (radius > 0.0) {
+        vec2 q = abs(shape.xy) - shape.zw + radius;
+        float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+        coverage = min(coverage, max(0.5 - d, 0.0));
+    }
+    gl_FragColor = vec4(color.rgb, color.a * coverage);
+}

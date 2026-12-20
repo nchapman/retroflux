@@ -1,7 +1,10 @@
 mod cartridge;
+#[cfg(all(feature = "libretro", target_os = "linux"))]
+mod libretro;
 mod settings;
 mod transport;
 
+use crate::log_launch;
 pub use cartridge::Cartridge;
 use cartridge::Saves;
 use settings::Settings;
@@ -13,13 +16,13 @@ use std::time::Instant;
 use transport::Actions;
 
 use retroflux_audio::{Output, Sound};
-use retroflux_core::{AudioSink, AvInfo, Session, StereoSample};
+use retroflux_core::{AudioSink, AvInfo, Host, Session, StereoSample};
 use retroflux_frontend::{Command as Action, Status};
 use retroflux_gb::GameBoy;
 use retroflux_input::{LiveInput, PLAYERS, Pad};
 use retroflux_player::{Command as Transport, Player, State, Stats};
 use retroflux_pulse::Pulse;
-use retroflux_runtime::{AutosaveError, StateSlots};
+use retroflux_runtime::StateSlots;
 use retroflux_sdk::Emulator;
 use retroflux_video::FrameReceiver;
 
@@ -50,20 +53,31 @@ impl Playback {
         wake: impl Fn() + Send + 'static,
         open: impl Fn(AvInfo, u8) -> Option<Sound> + Send + 'static,
     ) -> std::io::Result<(Self, FrameReceiver)> {
-        let (player, frames) = Player::new(Instant::now());
+        Self::worker(wake, move |player, worker| match cartridge {
+            Cartridge::Pulse { .. } => play::<Pulse>(cartridge, player, worker, open),
+            Cartridge::GameBoy { .. } => play::<GameBoy>(cartridge, player, worker, open),
+        })
+    }
+
+    fn worker(
+        wake: impl Fn() + Send + 'static,
+        run: impl FnOnce(Player, Worker<'_>) -> Result<(), String> + Send + 'static,
+    ) -> std::io::Result<(Self, FrameReceiver)> {
+        let (mut player, frames) = Player::new(Instant::now());
+        player.command(Transport::Pause, Instant::now());
         let controls = Arc::new(Controls::default());
         let pending = Arc::clone(&controls);
         let worker = thread::Builder::new()
             .name("retroflux-play".into())
             .spawn(move || {
-                let result = match cartridge {
-                    Cartridge::Pulse { .. } => {
-                        play::<Pulse>(cartridge, player, &pending, open, &wake)
-                    }
-                    Cartridge::GameBoy { .. } => {
-                        play::<GameBoy>(cartridge, player, &pending, open, &wake)
-                    }
-                };
+                log_launch("worker started");
+                let result = run(
+                    player,
+                    Worker {
+                        controls: &pending,
+                        wake: &wake,
+                    },
+                );
                 // Publish completion before waking a sleeping event loop. The
                 // JoinHandle itself won't be finished until after the wake.
                 pending.state.lock().unwrap().finished = true;
@@ -211,8 +225,18 @@ impl Controls {
     }
 }
 
+fn initial_audio_rate(mode: AvInfo) -> f64 {
+    // A video-only core can enable audio mid-step. Prime only the converter;
+    // Sound must still receive the negotiated mode.
+    if mode.sample_rate_hz == 0.0 {
+        48_000.0
+    } else {
+        mode.sample_rate_hz
+    }
+}
+
 fn open_sound(mode: AvInfo, volume: u8) -> Option<Sound> {
-    match Output::open(None, mode.sample_rate_hz, 32, volume) {
+    match Output::open(None, initial_audio_rate(mode), 32, volume) {
         Ok(output) => Some(Sound::new(output, mode)),
         Err(error) => {
             eprintln!("Retroflux: audio unavailable, continuing muted: {error}");
@@ -234,15 +258,16 @@ impl AudioSink for Discard {
 fn play<E: Emulator>(
     cartridge: Cartridge,
     mut player: Player,
-    controls: &Controls,
+    worker: Worker<'_>,
     open: impl Fn(AvInfo, u8) -> Option<Sound>,
-    wake: impl Fn(),
 ) -> Result<(), String> {
     let bytes = cartridge.read().map_err(|e| e.to_string())?;
+    log_launch("cartridge read");
     let (path, directory) = cartridge.paths();
     std::fs::create_dir_all(directory).map_err(|e| format!("Opening saves: {e}"))?;
     let (settings, mut session) =
         Settings::load::<E>(path, directory, &bytes).map_err(|e| e.to_string())?;
+    log_launch("settings and core loaded");
     let slots = StateSlots::new(
         directory,
         E::INFO.name,
@@ -260,10 +285,9 @@ fn play<E: Emulator>(
     if !player.configure(mode) {
         return Err(format!("Invalid {name} mode"));
     }
-    player.command(Transport::Pause, Instant::now());
     let mut input = LiveInput::<()>::new(Default::default());
     let mut menu = Actions::new::<E>(settings, slots, &mut input);
-    let mut saves = Saves::restore(
+    menu.saves = Saves::restore(
         &cartridge,
         &bytes,
         &mut session,
@@ -271,25 +295,88 @@ fn play<E: Emulator>(
     )
     .map_err(|e| format!("Opening saves: {e}"))?;
     drop(bytes);
+    log_launch("state slots and saves ready");
+    log_mode(name, E::INFO.version, mode);
+    run(
+        worker,
+        name,
+        &mut session,
+        &mut player,
+        &mut input,
+        &mut menu,
+        |mode| open(mode, volume),
+    )?;
+    menu.saves
+        .checkpoint(&mut session, &mut player.host(&mut Discard, &mut input))
+        .map_err(|e| format!("Saving {name}: {e:?}"))
+}
+
+fn log_mode(name: &str, version: &str, mode: AvInfo) {
     eprintln!(
-        "{name} {}: {}x{} at {:.3} Hz, {} Hz audio",
-        E::INFO.version,
-        mode.geometry.width,
-        mode.geometry.height,
-        mode.frames_per_second,
-        mode.sample_rate_hz
+        "{name} {version}: {}x{} at {:.3} Hz, {} Hz audio",
+        mode.geometry.width, mode.geometry.height, mode.frames_per_second, mode.sample_rate_hz
     );
+}
+
+trait Menu<S: Session> {
+    fn speed(&self) -> Option<f32>;
+    fn audible(&self) -> bool;
+    fn status(&self, paused: bool) -> Status;
+    fn execute(
+        &mut self,
+        action: Action,
+        session: &mut S,
+        player: &mut Player,
+        input: &mut LiveInput<()>,
+    ) -> Result<Status, S::Error>;
+    fn published(&mut self) {}
+    fn pause(&mut self, _session: &mut S, _host: &mut Host<'_>) -> Result<(), String> {
+        Ok(())
+    }
+    /// Refresh the core override and report any change to the fast-forward indicator.
+    fn refresh_speed(&mut self, _session: &mut S) -> bool {
+        false
+    }
+}
+
+struct Worker<'a> {
+    controls: &'a Controls,
+    wake: &'a dyn Fn(),
+}
+
+fn run<S: Session>(
+    Worker { controls, wake }: Worker<'_>,
+    name: &str,
+    session: &mut S,
+    player: &mut Player,
+    input: &mut LiveInput<()>,
+    menu: &mut impl Menu<S>,
+    open: impl Fn(AvInfo) -> Option<Sound>,
+) -> Result<(), String>
+where
+    S::Error: std::fmt::Display,
+{
     let mut sound: Option<Sound> = None;
     let mut announce = false;
+    let mut first_frame = true;
     let mut started = None;
     while player.state() != State::Finished {
+        let speed = menu.speed();
+        announce |= menu.refresh_speed(session);
+        if speed != menu.speed() {
+            if let Some(active) = &mut sound {
+                active.pause();
+            }
+            player.set_speed(menu.speed(), Instant::now());
+            announce = true;
+        }
         match controls.next(player.deadline()) {
             Event::Action(action) => {
                 let speed = menu.speed();
                 let audible = menu.audible();
                 let reset = action == Action::Reset;
                 let update = menu
-                    .execute(action, &mut session, &mut player, &mut input)
+                    .execute(action, session, player, input)
                     .map_err(|e| e.to_string())?;
                 if reset || update.loaded || speed != menu.speed() || audible != menu.audible() {
                     if let Some(active) = &mut sound {
@@ -312,20 +399,20 @@ fn play<E: Emulator>(
                     report(name, start, before, player.stats(), sound.as_ref());
                 }
                 sound = None;
-                match saves.checkpoint(&mut session, &mut player.host(&mut Discard, &mut input)) {
-                    Ok(()) => (),
-                    Err(AutosaveError::Capture(e)) => return Err(format!("Reading save: {e}")),
-                    Err(AutosaveError::Publish(e)) => {
-                        eprintln!("{name}: save failed, will retry: {e}")
-                    }
-                }
+                menu.pause(session, &mut player.host(&mut Discard, input))?;
                 controls.publish(menu.status(true));
                 wake();
             }
             Event::Control(Command::Resume) => {
-                // Combine startup/resume status with the first real frame wake.
+                // Announce after the first step, even if it only repeats the last image.
                 announce = true;
-                sound = open(mode, volume);
+                log_launch("opening audio");
+                sound = open(player.mode().ok_or("Missing AV settings on resume")?);
+                log_launch(if sound.is_some() {
+                    "audio ready"
+                } else {
+                    "audio unavailable"
+                });
                 let now = Instant::now();
                 started = Some((now, player.stats()));
                 player.command(Transport::Resume, now);
@@ -341,11 +428,11 @@ fn play<E: Emulator>(
                 pads[0] = pad;
                 input.set_pads(pads);
                 let tick = player
-                    .tick_with(now, &mut Discard, &mut input, |mut host, mode, stalled| {
+                    .tick_with(now, &mut Discard, input, |mut host, mode, stalled| {
                         let Some(active) = sound.as_mut().filter(|_| audible) else {
                             return session.step(&mut host);
                         };
-                        let (result, failure) = active.step(&mut session, host, mode, stalled);
+                        let (result, failure) = active.step(session, host, mode, stalled);
                         if let Some(error) = failure {
                             eprintln!("Retroflux: audio failed, continuing muted: {error:?}");
                             sound = None;
@@ -354,11 +441,18 @@ fn play<E: Emulator>(
                     })
                     .map_err(|e| e.to_string())?;
                 if tick.published {
-                    menu.fresh_frame = true;
-                    if announce {
-                        controls.publish(menu.status(false));
-                        announce = false;
+                    if first_frame {
+                        log_launch("first frame published");
+                        first_frame = false;
                     }
+                    menu.published();
+                }
+                let announce_now = announce && tick.stepped;
+                if announce_now {
+                    controls.publish(menu.status(false));
+                    announce = false;
+                }
+                if tick.published || announce_now {
                     wake();
                 }
             }
@@ -367,9 +461,7 @@ fn play<E: Emulator>(
     if let Some((start, before)) = started {
         report(name, start, before, player.stats(), sound.as_ref());
     }
-    saves
-        .checkpoint(&mut session, &mut player.host(&mut Discard, &mut input))
-        .map_err(|e| format!("Saving {name}: {e:?}"))
+    Ok(())
 }
 
 fn report(name: &str, start: Instant, before: Stats, after: Stats, sound: Option<&Sound>) {

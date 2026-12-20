@@ -27,6 +27,66 @@ fn receive(receiver: &mut FrameReceiver, expected: Geometry, blue: u8) {
     assert_eq!(video.take_upload(), Ok(Some((1, 1, pixel.as_slice()))));
 }
 
+#[cfg(feature = "gles")]
+#[test]
+fn four_texture_pool_covers_stalled_display_and_multiple_callbacks_per_step() {
+    let (mut tx, mut rx) = frame_channel();
+    let mut slots = [1, 2, 3, 4].map(|id| Arc::new(std::num::NonZeroU32::new(id).unwrap()));
+    let mut send = |tx: &mut FramePublisher| {
+        let texture = slots
+            .iter_mut()
+            .find_map(|id| {
+                Arc::get_mut(id)?;
+                Some(id.clone())
+            })
+            .expect("a writable slot");
+        assert!(tx.submit_external(&GlesFrame {
+            texture,
+            size: (1, 1),
+            bottom_left: true
+        }));
+    };
+    send(&mut tx);
+    tx.publish(BASE).unwrap();
+    let held = rx.latest().unwrap().0.gles_frame().unwrap();
+    for _ in 0..100 {
+        send(&mut tx);
+        send(&mut tx);
+        assert!(tx.publish(BASE).unwrap());
+    }
+    assert_eq!(held.texture.get(), 1);
+    assert_ne!(
+        rx.latest().unwrap().0.gles_frame().unwrap().texture.get(),
+        1
+    );
+}
+
+#[cfg(feature = "gles")]
+#[test]
+fn shared_texture_survives_repeats_and_is_retired_by_software_video() {
+    let (mut tx, mut rx) = frame_channel();
+    let texture = Arc::new(std::num::NonZeroU32::new(7).unwrap());
+    assert!(tx.submit_external(&GlesFrame {
+        texture: texture.clone(),
+        size: (1, 1),
+        bottom_left: false,
+    }));
+    assert!(tx.publish(BASE).unwrap());
+    assert!(tx.repeat_frame());
+    assert!(!tx.publish(BASE).unwrap());
+    assert!(tx.snapshot().is_none());
+    let (video, _) = rx.latest().unwrap();
+    assert!(video.take_upload_if_needed(true).unwrap().is_none());
+    assert!(Arc::ptr_eq(&video.gles_frame().unwrap().texture, &texture));
+    submit(&mut tx, 42);
+    assert!(tx.publish(BASE).unwrap());
+    assert!(Arc::strong_count(&texture) > 1);
+    receive(&mut rx, BASE, 42);
+    assert!(rx.latest().unwrap().0.gles_frame().is_none());
+    assert!(tx.publish(WIDE).unwrap());
+    assert_eq!(Arc::strong_count(&texture), 1);
+}
+
 #[test]
 fn coalesces_callbacks_and_preserves_consumed_state_across_repeats() {
     let (mut tx, mut rx) = frame_channel();

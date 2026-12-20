@@ -19,7 +19,7 @@ impl Color {
 }
 
 #[derive(Debug)]
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "gpu", feature = "gles")), allow(dead_code))]
 pub(crate) struct Image {
     pub width: u32,
     pub height: u32,

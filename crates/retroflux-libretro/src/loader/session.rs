@@ -4,7 +4,8 @@ use std::ptr;
 
 use retroflux_core::{AudioBuffer, Host, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session, Step};
 use retroflux_libretro_sys::{
-    RETRO_MEMORY_RTC, RETRO_MEMORY_SAVE_RAM, RETRO_MEMORY_SYSTEM_RAM, RETRO_MEMORY_VIDEO_RAM,
+    RETRO_DEVICE_JOYPAD, RETRO_DEVICE_NONE, RETRO_MEMORY_RTC, RETRO_MEMORY_SAVE_RAM,
+    RETRO_MEMORY_SYSTEM_RAM, RETRO_MEMORY_VIDEO_RAM,
 };
 use retroflux_libretro_sys::{retro_game_geometry, retro_system_av_info, retro_system_timing};
 
@@ -284,10 +285,30 @@ impl LibretroSession {
         self.env.input.controllers()
     }
 
+    /// Defaults for single-player hosts. Visit every supported standard pad
+    /// port in order: some cores discover peripherals only on the last call.
+    /// Special-only ports keep the core's defaults.
+    pub fn single_player_pads(&self, users: Option<u32>) -> BTreeMap<u32, u32> {
+        self.controllers()
+            .iter()
+            .filter(|choice| {
+                choice.id == RETRO_DEVICE_JOYPAD && users.is_none_or(|n| choice.port < n)
+            })
+            .map(|choice| {
+                (
+                    choice.port,
+                    if choice.port == 0 {
+                        RETRO_DEVICE_JOYPAD
+                    } else {
+                        RETRO_DEVICE_NONE
+                    },
+                )
+            })
+            .collect()
+    }
+
     /// Pin a standard digital pad on P1 and disconnect P2. Leave other ports alone.
     pub fn set_single_pad(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
-        use retroflux_libretro_sys::{RETRO_DEVICE_JOYPAD, RETRO_DEVICE_NONE};
-
         if self.env.input.describes_pad_pair() {
             self.apply_controller(host, 0, RETRO_DEVICE_JOYPAD)?;
             self.apply_controller(host, 1, RETRO_DEVICE_NONE)

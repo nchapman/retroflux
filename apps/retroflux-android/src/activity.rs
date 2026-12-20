@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use android_activity::{AndroidApp, MainEvent, PollEvent, WindowManagerFlags};
+use retroflux_frontend::WgpuDisplay;
 use retroflux_frontend::{Application, Event, Library, Platform, menu::Menu};
 use retroflux_native::{EXTENSIONS, Game};
 use retroflux_video::{Presenter, Scale};
@@ -37,7 +38,7 @@ struct Host {
     frontend: Application<Game>,
     saves: PathBuf,
     controls: Controls,
-    surface: Option<Presenter>,
+    surface: Option<WgpuDisplay>,
     resumed: bool,
     focused: bool,
     dirty: bool,
@@ -125,7 +126,10 @@ impl Host {
             return Ok(());
         }
         if self.surface.is_none() {
-            self.surface = Some(Presenter::new(Window(window), Scale::Fit)?);
+            self.surface = Some(WgpuDisplay::new(Presenter::new(
+                Window(window),
+                Scale::Fit,
+            )?));
             eprintln!("Retroflux: surface {}x{}", size.0, size.1);
         }
         self.dirty = self
