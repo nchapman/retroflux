@@ -57,8 +57,12 @@ fn offline_queries_accept_captures_and_write_only_json_to_stdout() {
     for k in ["pairing", "pair_id"] {
         other.as_object_mut().unwrap().remove(k);
     }
+    other["drilldowns"] =
+        json!([{"counter":"ppu.lines","groups":["ppu.path","ppu.miss"],"recipe":"trace-rows"}]);
+    other["cases"][0]["counters"]["dist.ppu.path.cached"] = json!([3, 0]);
     fs::write(root.join("first.json"), other.to_string()).unwrap();
     other["cases"][0]["name"] = json!("demo/second");
+    other["cases"][0]["trials"] = json!([[60, 60], [60, 60]]);
     fs::write(root.join("second.json"), other.to_string()).unwrap();
     let query = |mode, extra: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_retroflux-lab"))
@@ -83,11 +87,41 @@ fn offline_queries_accept_captures_and_write_only_json_to_stdout() {
     );
     assert!(data.status.success(), "{data:?}");
     let result: Value = serde_json::from_slice(&data.stdout).unwrap();
-    assert_eq!(result["insights"]["focus"]["peak"], 8);
+    let focus = &result["insights"]["focus"];
+    assert_eq!(focus["peak"], 8);
+    assert_eq!(
+        focus["drilldown"],
+        json!({"recipe":"trace-rows", "groups":[
+            {"group":"ppu.path", "measured":true, "total":"0"},
+            {"group":"ppu.miss", "measured":false, "total":null}
+        ]})
+    );
+    let data = query(
+        "contrast",
+        &[
+            "--input",
+            "second.json",
+            "--counter",
+            "ppu.lines",
+            "--counter",
+            "dist.ppu.path.cached",
+            "--frames",
+            "1",
+            "--tolerance-pct",
+            "0",
+        ],
+    );
+    assert!(data.status.success(), "{data:?}");
+    let result: Value = serde_json::from_slice(&data.stdout).unwrap();
+    assert_eq!(result["pair"]["faster"]["first"], 10);
+    assert_eq!(result["pair"]["slower"]["name"], "demo/second");
+    assert_eq!(result["pair"]["gap_ns"], 40.0);
     let data = query("opportunities", &["--input", "second.json"]);
     assert!(data.status.success(), "{data:?}");
     let result: Value = serde_json::from_slice(&data.stdout).unwrap();
     assert_eq!(result["opportunities"]["games"], 2);
+    assert_eq!(result["opportunities"]["exposure"]["time_ns"], "170");
+    assert_eq!(result["opportunities"]["drilldowns"], other["drilldowns"]);
     let data = query(
         "breakdown",
         &["--input", "second.json", "--counter", "ppu.lines"],

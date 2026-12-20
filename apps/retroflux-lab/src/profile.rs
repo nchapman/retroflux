@@ -39,6 +39,16 @@ pub fn command() -> Command {
         .subcommand(Command::new("opportunities")
             .about("Print shared work patterns, coverage and sampled hotspots as JSON")
             .arg(captures()))
+        .subcommand(Command::new("contrast")
+            .about("Find similar work at different frame times across routes or fixed windows")
+            .arg(captures())
+            .arg(Arg::new("counter").long("counter").required(true).action(clap::ArgAction::Append)
+                .help("Match mean events per frame for this counter; repeat to require all"))
+            .arg(Arg::new("frames").long("frames").value_parser(value_parser!(usize))
+                .help("Compare complete nonoverlapping windows of this size instead of whole routes"))
+            .arg(Arg::new("tolerance-pct").long("tolerance-pct").default_value("10")
+                .value_parser(value_parser!(u32).range(0..=100))
+                .help("Maximum percent difference in each matched counter (0 for exact)")))
         .subcommand(Command::new("breakdown")
             .about("Rank routes by events per frame and show bucket shares, peaks and missing coverage")
             .arg(captures())
@@ -97,7 +107,7 @@ pub fn run(args: &ArgMatches) -> AppResult<()> {
         inputs.push(input);
     }
     let captures: Vec<_> = inputs.iter().map(Vec::as_slice).collect();
-    if matches!(mode, "explain" | "opportunities" | "breakdown") {
+    if matches!(mode, "explain" | "opportunities" | "breakdown" | "contrast") {
         let result = if mode == "explain" {
             retroflux_profile::explain(
                 captures[0],
@@ -105,6 +115,18 @@ pub fn run(args: &ArgMatches) -> AppResult<()> {
                 args.get_one::<u64>("first").copied(),
                 args.get_one::<u64>("frames").copied(),
                 args.get_one::<String>("counter").map(String::as_str),
+            )?
+        } else if mode == "contrast" {
+            let counters: Vec<_> = args
+                .get_many::<String>("counter")
+                .unwrap()
+                .map(String::as_str)
+                .collect();
+            retroflux_profile::contrast(
+                &captures,
+                &counters,
+                args.get_one::<usize>("frames").copied(),
+                *args.get_one::<u32>("tolerance-pct").unwrap(),
             )?
         } else if mode == "breakdown" {
             retroflux_profile::breakdown(&captures, args.get_one::<String>("counter").unwrap())?

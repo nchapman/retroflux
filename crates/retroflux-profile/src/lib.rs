@@ -7,6 +7,9 @@ use serde_json::Value;
 
 mod breakdown;
 pub use breakdown::breakdown;
+mod contrast;
+pub use contrast::contrast;
+mod drilldown;
 mod insights;
 mod opportunities;
 mod stats;
@@ -26,6 +29,8 @@ struct Profile<C = Case> {
     toolchain: String,
     pairing: Option<String>,
     pair_id: Option<String>,
+    #[serde(default)]
+    drilldowns: Vec<drilldown::Drilldown>,
     cases: Vec<C>,
 }
 
@@ -214,6 +219,9 @@ fn parse_set(inputs: &[&[u8]]) -> Result<Profile, String> {
         {
             return Err("expected at most 256 distinct case names across captures".into());
         }
+        if combined.drilldowns != part.drilldowns {
+            return Err("combined captures must declare matching counter drill-downs".into());
+        }
         combined.cases.extend(part.cases);
     }
     // No repeats are materialized until the entire side fits both budgets.
@@ -224,6 +232,7 @@ fn parse_set(inputs: &[&[u8]]) -> Result<Profile, String> {
         toolchain: combined.toolchain,
         pairing: combined.pairing,
         pair_id: combined.pair_id,
+        drilldowns: combined.drilldowns,
         cases: combined.cases.into_iter().map(Case::expand).collect(),
     })
 }
@@ -296,7 +305,7 @@ fn build(profile: Profile, base: Option<&[u8]>) -> Result<Report, String> {
         });
     }
     Ok(Report {
-        opportunities: suite.summary(),
+        opportunities: drilldown::summary(suite.summary(), profile.drilldowns),
         base: base.map(|b| b.revision),
         cases,
         project: profile.project,
@@ -316,7 +325,7 @@ pub fn opportunities(inputs: &[&[u8]]) -> Result<Value, String> {
     }
     Ok(serde_json::json!({
         "schema":"retroflux.profile-opportunities.v1", "project":profile.project,
-        "revision":profile.revision, "opportunities":suite.summary()
+        "revision":profile.revision, "opportunities":drilldown::summary(suite.summary(), profile.drilldowns)
     }))
 }
 
@@ -362,7 +371,10 @@ pub fn explain(
     }
     let mut suite = opportunities::Suite::default();
     let times = stats::medians(&case);
-    let insights = insights::inspect(&case, &times, &mut suite, counter);
+    let mut insights = insights::inspect(&case, &times, &mut suite, counter);
+    if let Some(key) = counter {
+        drilldown::focus(&mut insights, &profile.drilldowns, key);
+    }
     let (_, stats) = stats::timeline(first, times)?;
     Ok(serde_json::json!({
         "schema":"retroflux.profile-explanation.v1", "project":profile.project, "revision":profile.revision,
@@ -451,6 +463,7 @@ fn decode(bytes: &[u8], remaining: &mut usize) -> Result<EncodedProfile, String>
     {
         return Err("invalid pairing or pair_id".into());
     }
+    drilldown::validate(&profile.drilldowns)?;
     if !(1..=256).contains(&profile.cases.len()) {
         return Err("expected 1–256 cases".into());
     }

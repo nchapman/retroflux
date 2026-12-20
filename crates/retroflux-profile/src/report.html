@@ -144,6 +144,16 @@ canvas { width:100%; display:block }
       <div id="sharedHotspots"></div>
     </div>
   </div>
+  <details id="exposure" hidden>
+    <summary>Time-weighted exposure</summary>
+    <p class="hint" id="exposureScope"></p>
+    <div class="scroll"><table id="affected" aria-label="Time in routes with repeated associations"></table></div>
+    <p class="hint" id="sampleScope"></p>
+    <div class="split">
+      <div class="scroll"><table id="weightedSelf" aria-label="Time-weighted self shares"></table></div>
+      <div class="scroll"><table id="weightedInclusive" aria-label="Time-weighted inclusive shares"></table></div>
+    </div>
+  </details>
 </section>
 <section class="panel pad" id="volume" hidden>
   <div class="row">
@@ -170,6 +180,7 @@ canvas { width:100%; display:block }
         <select id="counter" aria-label="Timeline counter"></select>
       </div>
     </div>
+    <div id="drilldown" class="group pad" hidden></div>
     <div id="plot"><canvas id="timeline" role="img" aria-label="Step time by frame"></canvas><div id="brush" hidden></div><div id="crosshair" hidden></div><div id="tip" hidden></div></div>
     <form id="range" class="row">
       <div class="group"><label>First <input id="first" type="number" required></label><label>Last <input id="last" type="number" required></label><button class="primary">Zoom</button><button type="button" id="reset">Full range</button></div>
@@ -332,6 +343,7 @@ function jump(id) {
   $(id).focus({preventScroll:true});
   $(id).scrollIntoView({block:'start'});
 }
+const groupTargets = new Map();
 function overlay(name) {
   $('counter').value = name;
   drawTimeline();
@@ -385,9 +397,27 @@ function volumePicker() {
   update();
 }
 volumePicker();
+function exposure(data) {
+  if (!data) return;
+  $('exposure').hidden = false;
+  $('exposureScope').textContent = `Sum of frame medians: ${time(Number(data.time_ns))} across ${integer(data.frames)} frames. Times shown are rounded; JSON totals are exact. Each row counts whole qualifying routes. Rows overlap; do not add them. Not attributed cost or predicted savings.`;
+  const table = $('affected');
+  row(table,['Counter','Direction','Affected / measured games','Frames','Time','% of suite'],'th');
+  for (const s of data.signals) {
+    row(table,[s.counter,s.direction,`${s.games} / ${s.observed_games}`,integer(s.frames),time(Number(s.time_ns)),s.time_pct.toFixed(2)+'%']);
+  }
+  if (!data.signals.length) empty(table,6,'No repeated associations.');
+  $('sampleScope').textContent = `Sample shares weighted by route time · ${data.sampled_games} sampled games · ${time(Number(data.sampled_time_ns))}. Inclusive shares overlap. Samples are not assigned to counters.`;
+  if (!data.sampled_games) return;
+  for (const [id,kind,shares] of [['weightedSelf','Self',data.self_shares],['weightedInclusive','Inclusive',data.inclusive_shares]]) {
+    row($(id),['Function','Games seen',kind+' %'],'th');
+    for (const s of shares) row($(id),[s.symbol,integer(s.games),s.share_pct.toFixed(2)]);
+  }
+}
 function sharedLeads(data) {
   if (!data || data.games < 2) return;
   $('shared').hidden = false;
+  exposure(data.exposure);
   $('coverage').textContent = `${integer(data.games)} games · ${integer(data.instrumented_games)} with counters · ${integer(data.sampled_games)} with samples`;
   function lead(id, item, summary, example) {
     const c = report.cases.find(c => c.name === item.example);
@@ -506,7 +536,21 @@ function select(a,b) {
   distribution();
   drawTimeline();
 }
+function drilldown() {
+  const hint = report.opportunities?.drilldowns?.find(h => h.counter === $('counter').value);
+  const box = $('drilldown');
+  box.hidden = !hint;
+  box.replaceChildren();
+  if (!hint) return;
+  if (hint.recipe) box.append(element('small','Capture recipe: '+hint.recipe));
+  for (const group of hint.groups) {
+    const target = groupTargets.get(group);
+    box.append(target ? link(group, () => target.scrollIntoView({block:'center'})) :
+      element('small',group+' · not recorded'));
+  }
+}
 function buckets(groups) {
+  groupTargets.clear();
   $('context').hidden = !groups.size;
   $('bucketScope').textContent = `Current build · ${integer(end-start+1)} selected frames`;
   const container = $('buckets');
@@ -514,6 +558,7 @@ function buckets(groups) {
   for (const [name,items] of groups) {
     const sum = items.reduce((n,item) => n+item.total,0n);
     const section = element('section','');
+    groupTargets.set(name,section);
     section.append(element('h3',name),element('small',`${integer(sum)} total`));
     for (const item of items) {
       const pct = sum ? 100*Number(item.total)/Number(sum) : 0;
@@ -561,6 +606,7 @@ function canvas(id) {
 }
 const teal = '#56e1cc', amber = '#ffbe67', blue = '#9db6ff', gray = '#a1b3c5';
 function drawTimeline() {
+  drilldown();
   const {ctx,w,h} = canvas('timeline');
   const counter = game.counters[$('counter').value];
   const base = game.comparison?.base_ns;

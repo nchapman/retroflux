@@ -112,7 +112,58 @@ stay in the table. Group percentages use the recorded event total, not an
 average of frame percentages. They are undefined for standalone counters and
 empty groups. A bucket-set warning means denominators may differ across games.
 
-`report`, `breakdown` and `opportunities` accept repeated `--input` for distinct case names
+### Prioritize by breadth or time
+
+`opportunities` keeps its equal-game ranking. For time weighting, open **Shared
+leads → Time-weighted exposure** or read `opportunities.exposure`. For each
+qualifying counter and direction, `signals` ranks the sum of frame medians in
+**whole affected routes**, not just the slow frames. `time_ns` is a decimal
+string (including half-nanoseconds); `time_pct` uses all captured route time.
+Check affected versus observed games and frames. Long captures count more by
+design. Two signals may describe the same time: never add rows or read them
+as predicted savings. A rare function can be expensive without correlating
+with frame time.
+
+`self_shares` and `inclusive_shares` separately weight each sampled route's
+sample percentages by its measured time, not its sample count. Missing stacks
+exclude a route from both denominators. A recursive symbol counts once per
+stack for inclusive share. Callers overlap; no sample is assigned to a work
+counter. Each ranking shows at most 12 entries.
+
+### Hold work roughly constant
+
+For example, if your port records these series, compare rows and dispatches
+jointly before blaming the renderer:
+
+```sh
+retroflux-lab profile contrast --input map/capture.json \
+  --counter ppu.rows --counter cpu.dispatch --frames 240 --tolerance-pct 5
+```
+
+Without `--frames`, compare whole distinct cases. With it, start at each
+case's `first` and compare complete nonoverlapping windows, including within
+a case. Incomplete tails are dropped. All 1–16 selected counters must match:
+absolute difference in mean events per frame ≤ tolerance percent of the
+larger mean (default 10%, 0 for exact). Two zeros match. Missing counters
+exclude the route and appear in `missing`. Increase the window size if there
+are more than 2,048 eligible windows.
+
+`pair.faster` and `pair.slower` give the greatest nonzero gap in mean frame
+medians, breaking ties in capture order. `pair` is null if none qualify.
+Use each side's `name`, `first` and `frames` as `--case`, `--first` and
+`--frames` for `profile explain --counter ppu.rows` on the original capture.
+Check `pair.other_counters` for differing means (null = unmeasured). This
+search selects extremes, including noise; repeat the measurement.
+
+Check the selected counter's related distributions and capture recipe under
+`insights.focus.drilldown` or the HTML timeline. If invalidations rise at
+similar work, test cache reuse; if renderer paths shift instead, sample the
+composition code. Recapture both exact intervals with any optional probes,
+then run **separate** paired timings on those same inputs and windows. Use
+`profile compare` to check both verdicts and inspect any route regressions.
+Never compare the faster workload as the base against the slower candidate.
+
+`report`, `contrast`, `breakdown` and `opportunities` accept repeated `--input` for distinct case names
 from unpaired captures with matching project, revision and toolchain (256 cases,
 32 MiB combined). Verify the actual build and counter semantics yourself:
 identical dirty revision labels don't guarantee identical code. Don't mix a
@@ -177,6 +228,21 @@ period). Record exactly one bucket per event in a group, including zero series
 for unused buckets. Define the event and exclusions in the port. Group totals
 and bucket counts are decimal strings to preserve large sums; a zero total has
 no percentage. The analyzer cannot verify that buckets partition the work.
+
+A port may add a top-level `drilldowns` array to either capture version:
+
+```json
+{"drilldowns":[{"counter":"ppu.rows","groups":["ppu.invalidate","ppu.renderer"],"recipe":"row-detail"}]}
+```
+
+Declare up to 768 unique counters and at most 16 distinct group names per
+counter, without the `dist.` prefix. Supply groups, a recipe, or both. Use
+public identifiers (letters, digits, dots, hyphens and underscores); a recipe
+is a port-documented name, **not** a command. Lab never runs it. Keep the
+same declarations in the same order across combined captures, even when
+detail is off. Missing groups have `measured:false` and a null total; recorded
+zero events have `measured:true` and total `"0"`. Find bucket shares for the
+selected window by group name in `insights.distributions`.
 
 The analysis emits `retroflux.profile-report.v1` with per-frame medians,
 nearest-rank p50/p95/p99 over those medians, and the earliest maximum sum of

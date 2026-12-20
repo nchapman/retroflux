@@ -1,5 +1,7 @@
-//! Cross-game evidence. Do not pool frames, weight a game by its capture
-//! length, or convert counter associations into estimated savings.
+//! Keep equal-game evidence independent of the time-ranked exposure view.
+//! Neither counter associations nor sampled shares predict savings.
+mod exposure;
+
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
@@ -9,12 +11,16 @@ use super::{
     insights::{Association, LIMIT},
 };
 
+use exposure::{Coverage, Exposure};
+
+const MIN_GAMES: usize = 2;
+
 #[derive(Default)]
 struct Signal {
     observed: usize,
     active: usize,
-    positive: usize,
-    negative: usize,
+    positive: Coverage,
+    negative: Coverage,
     example: String,
     r: f64,
 }
@@ -46,20 +52,16 @@ pub(super) struct Suite {
     instrumented: usize,
     sampled: usize,
     signals: BTreeMap<String, Signal>,
+    exposure: Exposure,
     leaves: BTreeMap<String, Shares>,
     buckets: BTreeMap<String, Shares>,
 }
 
 impl Suite {
-    pub fn samples(&mut self, case: &Case) -> u64 {
+    pub fn samples(&mut self, case: &Case, times: &[u64]) -> u64 {
         self.games += 1;
         self.instrumented += usize::from(!case.counters.is_empty());
-        let mut leaves = BTreeMap::new();
-        let mut total = 0;
-        for stack in &case.stacks {
-            total += stack.count;
-            *leaves.entry(stack.frames.last().unwrap()).or_insert(0u64) += stack.count;
-        }
+        let (total, leaves) = self.exposure.route(case, times);
         self.sampled += usize::from(total != 0);
         for (symbol, count) in leaves {
             self.leaves
@@ -91,9 +93,9 @@ impl Suite {
         signal.active += usize::from(active > 0);
         let Some(link) = link else { return };
         if link.r >= 0.5 && link.slow_mean > link.typical_mean {
-            signal.positive += 1;
+            signal.positive.add(self.exposure.current);
         } else if link.r <= -0.5 && link.slow_mean < link.typical_mean {
-            signal.negative += 1;
+            signal.negative.add(self.exposure.current);
         } else {
             return;
         }
@@ -104,15 +106,16 @@ impl Suite {
     }
 
     pub fn summary(self) -> Value {
+        let exposure = self.exposure.summary(&self.signals);
         let mut signals: Vec<_> = self
             .signals
             .into_iter()
-            .filter(|(_, s)| s.positive.max(s.negative) >= 2)
+            .filter(|(_, s)| s.positive.games.max(s.negative.games) >= MIN_GAMES)
             .collect();
-        signals.sort_by_key(|(_, s)| std::cmp::Reverse(s.positive.max(s.negative)));
+        signals.sort_by_key(|(_, s)| std::cmp::Reverse(s.positive.games.max(s.negative.games)));
         let signals: Vec<_> = signals.into_iter().take(LIMIT).map(|(counter,s)| json!({
             "counter":counter, "observed_games":s.observed, "active_games":s.active,
-            "positive_games":s.positive, "negative_games":s.negative, "example":s.example, "r":s.r
+            "positive_games":s.positive.games, "negative_games":s.negative.games, "example":s.example, "r":s.r
         })).collect();
         let mut leaves: Vec<_> = self.leaves.into_iter().collect();
         leaves.sort_by(|a, b| b.1.sum.total_cmp(&a.1.sum));
@@ -138,7 +141,133 @@ impl Suite {
             "mean_share_pct":s.sum / s.games as f64, "peak_share_pct":s.peak
         })).collect();
         json!({"games":self.games, "instrumented_games":self.instrumented, "sampled_games":self.sampled,
-            "signals":signals, "hotspots":hotspots, "common_buckets":buckets,
+            "exposure":exposure, "signals":signals, "hotspots":hotspots, "common_buckets":buckets,
             "interpretation":"Screening leads, not savings. Signals need two games with same direction, |r| >= 0.5 and matching slow/typical difference. Self shares average over sampled games only. Bucket shares use nonempty groups only. Confirm on a contrasting game and with paired timings."})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MAX_SAFE, insights, stats};
+
+    fn inspect(suite: &mut Suite, name: &str, trials: Value, counters: Value, stacks: Value) {
+        let case: Case = serde_json::from_value(json!({
+            "name":name, "first":1, "content_id":"", "recording_checksum":"", "digest":"",
+            "trials":trials, "counters":counters, "stacks":stacks
+        }))
+        .unwrap();
+        insights::inspect(&case, &stats::medians(&case), suite, None);
+    }
+
+    #[test]
+    fn exposure_ranks_directions_before_truncating_and_never_sums_leads() {
+        let mut suite = Suite::default();
+        let up: Vec<_> = (1..=20).collect();
+        let down: Vec<_> = (1..=20).rev().collect();
+        let slow: Vec<_> = (1..=20).map(|i| i * 10).collect();
+        for name in ["a", "b", "c"] {
+            let mut counters = json!({"flip":up});
+            for i in 0..LIMIT {
+                counters[format!("common{i}")] = json!(up);
+            }
+            inspect(&mut suite, name, json!([up]), counters, json!([]));
+        }
+        for name in ["d", "e"] {
+            let mut counters = json!({"flip":down, "rare":up});
+            if name == "d" {
+                counters["once"] = json!(up);
+            }
+            inspect(&mut suite, name, json!([slow, slow]), counters, json!([]));
+        }
+        inspect(&mut suite, "missing", json!([[170]]), json!({}), json!([]));
+        let result = suite.summary();
+        assert_eq!(result["signals"][0]["positive_games"], 3);
+        assert!(
+            result["signals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s["counter"] != "rare")
+        );
+        let exp = &result["exposure"];
+        assert_eq!(exp["frames"], 101);
+        assert_eq!(exp["time_ns"], "5000");
+        assert_eq!(exp["signals"].as_array().unwrap().len(), LIMIT);
+        assert_eq!(
+            exp["signals"][0],
+            json!({"counter":"flip", "direction":"negative",
+            "games":2, "observed_games":5, "frames":40, "time_ns":"4200", "time_pct":84.})
+        );
+        assert_eq!(exp["signals"][1]["counter"], "rare");
+        assert_eq!(exp["signals"][1]["direction"], "positive");
+        assert_eq!(exp["signals"][2]["time_ns"], "630");
+        assert_eq!(exp["self_shares"], json!([]));
+        assert_eq!(exp["inclusive_shares"], json!([]));
+    }
+
+    #[test]
+    fn sampled_shares_weight_routes_not_counts_and_deduplicate_recursion() {
+        let mut suite = Suite::default();
+        inspect(
+            &mut suite,
+            "a",
+            json!([[30]]),
+            json!({}),
+            json!([
+                {"frames":["root","recur","inner","recur"],"count":3},
+                {"frames":["root","inner"],"count":1}
+            ]),
+        );
+        inspect(
+            &mut suite,
+            "b",
+            json!([[5, 5]]),
+            json!({}),
+            json!([
+                {"frames":["root","other"],"count":1000}
+            ]),
+        );
+        inspect(&mut suite, "c", json!([[100], [101]]), json!({}), json!([]));
+        let result = suite.summary();
+        assert_eq!(result["hotspots"][0]["mean_self_pct"], 50.);
+        let exp = &result["exposure"];
+        assert_eq!(exp["time_ns"], "140.5");
+        assert_eq!(exp["sampled_time_ns"], "40");
+        assert_eq!(exp["sampled_games"], 2);
+        assert_eq!(exp["sampled_frames"], 3);
+        assert_eq!(
+            exp["self_shares"],
+            json!([
+                {"symbol":"recur","games":1,"share_pct":56.25},
+                {"symbol":"other","games":1,"share_pct":25.},
+                {"symbol":"inner","games":1,"share_pct":18.75}
+            ])
+        );
+        assert_eq!(
+            exp["inclusive_shares"],
+            json!([
+                {"symbol":"root","games":2,"share_pct":100.},
+                {"symbol":"inner","games":1,"share_pct":75.},
+                {"symbol":"recur","games":1,"share_pct":56.25},
+                {"symbol":"other","games":1,"share_pct":25.}
+            ])
+        );
+    }
+
+    #[test]
+    fn exposure_keeps_large_totals_exact() {
+        let mut suite = Suite::default();
+        inspect(
+            &mut suite,
+            "large",
+            json!([vec![MAX_SAFE; 3000]]),
+            json!({}),
+            json!([]),
+        );
+        assert_eq!(
+            suite.summary()["exposure"]["time_ns"],
+            (u128::from(MAX_SAFE) * 3000).to_string()
+        );
     }
 }

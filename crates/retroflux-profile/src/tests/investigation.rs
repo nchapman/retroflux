@@ -1,5 +1,27 @@
 use super::*;
 
+#[test]
+fn drilldowns_are_bounded_identifiers_not_commands() {
+    let mut input = profile();
+    let hint = json!({"counter":"ppu.lines","recipe":"rows"});
+    for bad in [
+        json!([{"counter":"ppu.lines"}]),
+        json!([{"counter":"ppu.lines","recipe":"run --probe"}]),
+        json!([{"counter":"ppu.lines","groups":["mode","mode"]}]),
+        json!([{"counter":"ppu.lines","groups":["../private"]}]),
+        json!([hint, hint]),
+    ] {
+        input["drilldowns"] = bad;
+        assert!(single(&input).is_err());
+    }
+    input["drilldowns"] = json!([hint]);
+    let report = single(&input).unwrap();
+    assert_eq!(report["opportunities"]["drilldowns"][0]["recipe"], "rows");
+    let mut second = profile();
+    second["cases"][0]["name"] = json!("ntsc/second");
+    assert!(opportunities(&[input.to_string().as_bytes(), second.to_string().as_bytes()]).is_err());
+}
+
 fn capture(name: &str) -> Value {
     let mut p = profile();
     let case = &mut p["cases"][0];

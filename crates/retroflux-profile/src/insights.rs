@@ -120,7 +120,7 @@ pub(super) fn inspect(case: &Case, times: &[u64], suite: &mut Suite, focus: Opti
             "No contextual distributions. Totals can hide short runs or concentrated activity.",
         );
     }
-    let samples = suite.samples(case);
+    let samples = suite.samples(case, times);
     if samples == 0 {
         warnings.push(
             "No native samples. Work counts do not identify host cost; sample a relevant window.",
