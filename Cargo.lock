@@ -2239,9 +2239,10 @@ dependencies = [
 [[package]]
 name = "retroflux-gb"
 version = "0.1.0"
-source = "git+https://github.com/nchapman/retroflux-gb.git?rev=981b24a4b14e0108921547cd644478283cf08207#981b24a4b14e0108921547cd644478283cf08207"
+source = "git+https://github.com/nchapman/retroflux-gb.git?rev=ffe7c8b7b61d8fa1baaccbb7d9017908b85b4359#ffe7c8b7b61d8fa1baaccbb7d9017908b85b4359"
 dependencies = [
  "blake3",
+ "retroflux-cpu",
  "retroflux-sdk",
  "retroflux-state",
 ]

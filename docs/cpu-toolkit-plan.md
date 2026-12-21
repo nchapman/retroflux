@@ -2,7 +2,7 @@
 
 **Decision:** Adopt [`retroflux-cpu`](../crates/retroflux-cpu/src/lib.rs) as the single CPU implementation framework for eight CPUs across six emulator repositories. Commit to the architecture, not the current API. Develop the API by porting the same substantial slice across all eight CPUs, reviewing the results together, then improving the framework **and** its callers before starting the next slice.
 
-**Status:** Six slices completed locally on `feature/cpu-toolkit` in Retroflux and the six guest repositories. See [adoption results](cpu-toolkit-results.md) for revisions, checks and remaining performance gaps. Do not merge to `main` or push. **Pico is out of scope.**
+**Status:** All six slices merged into `main` in Retroflux and the six guest repositories. See [adoption results](cpu-toolkit-results.md) for revisions and checks, and the [performance gate](cpu-performance.md) for future changes. **Pico is out of scope.**
 
 ## Starting point
 

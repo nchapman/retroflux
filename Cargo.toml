@@ -71,8 +71,9 @@ retroflux-frontend = { path = "crates/retroflux-frontend", default-features = fa
 retroflux-native = { path = "crates/retroflux-native", default-features = false }
 retroflux-window = { path = "crates/retroflux-window" }
 
-# The pinned GB core must use the same SDK types as the local player.
+# Share SDK types and a single CPU toolkit with the embedded GB core.
 [patch."https://github.com/nchapman/retroflux.git"]
+retroflux-cpu = { path = "crates/retroflux-cpu" }
 retroflux-sdk = { path = "crates/retroflux-sdk" }
 retroflux-state = { path = "crates/retroflux-state" }
 

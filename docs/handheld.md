@@ -189,7 +189,7 @@ round trip in temporary storage. It does **not** emulate the display, drivers,
 physical buttons, SD filesystem or device timing.
 
 These are private builds. The binary links the pinned
-[GPL-2.0-only Retroflux GB](https://github.com/nchapman/retroflux-gb/blob/22183bd6cbc928ba6d6f135fee3adbd8fea24615/LICENSE)
+[GPL-2.0-only Retroflux GB](https://github.com/nchapman/retroflux-gb/blob/ffe7c8b7b61d8fa1baaccbb7d9017908b85b4359/LICENSE)
 and embeds [Inter Tight](../crates/retroflux-ui/fonts/OFL.txt). Review licensing,
 notices and corresponding source obligations before distribution.
 
