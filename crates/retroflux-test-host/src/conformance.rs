@@ -407,7 +407,7 @@ fn equal(channel: Channel, a: &[u8], b: &[u8]) -> Result<(), CoreError> {
 }
 
 /// Test one format-specific invalid payload on a disposable emulator, not a
-/// `NativeSession` (failed restores intentionally end a session). Requires stable
+/// `NativeSession` (hook failures are terminal unless opted into atomic restore). Requires stable
 /// serialization. Checks AV and serialized bytes, not hidden or external state.
 /// Check [`Emulator::unserialize`] directly: session termination alone cannot establish atomicity.
 pub fn rejects_corruption<E: Emulator>(

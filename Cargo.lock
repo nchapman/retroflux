@@ -2124,7 +2124,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "retroflux"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "blake3",
  "clap",
@@ -2151,7 +2151,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-android"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "android-activity",
  "ndk",
@@ -2165,7 +2165,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-audio"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "audioadapter-buffers",
  "cpal",
@@ -2177,7 +2177,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-browser"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "blake3",
  "png",
@@ -2187,7 +2187,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-compare"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "retroflux-core",
  "retroflux-recording",
@@ -2199,21 +2199,21 @@ dependencies = [
 
 [[package]]
 name = "retroflux-core"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "bytemuck",
 ]
 
 [[package]]
 name = "retroflux-cpu"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "retroflux-cpu-macros",
 ]
 
 [[package]]
 name = "retroflux-cpu-macros"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2222,7 +2222,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-frontend"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "blake3",
  "retroflux-browser",
@@ -2238,8 +2238,8 @@ dependencies = [
 
 [[package]]
 name = "retroflux-gb"
-version = "0.1.0"
-source = "git+https://github.com/nchapman/retroflux-gb.git?rev=ffe7c8b7b61d8fa1baaccbb7d9017908b85b4359#ffe7c8b7b61d8fa1baaccbb7d9017908b85b4359"
+version = "0.2.0-rc.1"
+source = "git+https://github.com/nchapman/retroflux-gb.git?rev=8d0c8e9b8e84694e9f8a1eed7d7105d99bd8b691#8d0c8e9b8e84694e9f8a1eed7d7105d99bd8b691"
 dependencies = [
  "blake3",
  "retroflux-cpu",
@@ -2249,7 +2249,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-gpu"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "ash",
  "pollster",
@@ -2258,7 +2258,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-handheld"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "bytemuck",
  "cc",
@@ -2279,7 +2279,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-input"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "gilrs",
  "retroflux-core",
@@ -2287,7 +2287,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-lab"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "base64",
  "blake3",
@@ -2312,14 +2312,14 @@ dependencies = [
 
 [[package]]
 name = "retroflux-library"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "retroflux-libretro"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "ash",
  "cc",
@@ -2338,7 +2338,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-libretro-export"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "retroflux-core",
  "retroflux-libretro-sys",
@@ -2348,11 +2348,11 @@ dependencies = [
 
 [[package]]
 name = "retroflux-libretro-sys"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 
 [[package]]
 name = "retroflux-native"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "retroflux-audio",
  "retroflux-core",
@@ -2371,14 +2371,14 @@ dependencies = [
 
 [[package]]
 name = "retroflux-oracle"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "retroflux-player"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "retroflux-audio",
  "retroflux-core",
@@ -2392,7 +2392,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-profile"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2400,7 +2400,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-pulse"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "retroflux-sdk",
  "retroflux-test-host",
@@ -2408,7 +2408,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-pulse-libretro"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "retroflux-libretro-export",
  "retroflux-pulse",
@@ -2416,7 +2416,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-recording"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "blake3",
  "retroflux-core",
@@ -2426,7 +2426,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-runtime"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "blake3",
  "retroflux-core",
@@ -2436,7 +2436,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-sdk"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -2446,7 +2446,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-seek"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "blake3",
  "retroflux-core",
@@ -2458,19 +2458,19 @@ dependencies = [
 
 [[package]]
 name = "retroflux-signal"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 
 [[package]]
 name = "retroflux-state"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 
 [[package]]
 name = "retroflux-test-core"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 
 [[package]]
 name = "retroflux-test-host"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "blake3",
  "retroflux-audio",
@@ -2490,14 +2490,14 @@ dependencies = [
 
 [[package]]
 name = "retroflux-time"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "retroflux-trace"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "blake3",
  "retroflux-core",
@@ -2508,7 +2508,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-ui"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -2520,7 +2520,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-video"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "pollster",
  "retroflux-core",
@@ -2531,7 +2531,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-window"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "retroflux-core",
  "retroflux-input",

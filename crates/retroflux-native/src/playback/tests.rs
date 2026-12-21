@@ -506,6 +506,12 @@ fn paused_commands_restore_real_state_in_order_and_keep_load_notice() {
         Some(&[3][..]),
     )
     .unwrap();
+    // Valid state container but the payload has the wrong size for Pulse.
+    slots.save(SLOT_COUNT - 1, &[12, 13]).unwrap();
+    playback.command(Action::Load);
+    let rejected = next(&playback, &wakes);
+    assert!(!rejected.loaded);
+    assert!(rejected.message.contains("Load failed"));
     slots.save(SLOT_COUNT - 1, &[12]).unwrap();
     for action in [
         Action::Load,

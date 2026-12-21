@@ -189,7 +189,7 @@ impl<E: Emulator, V: VideoSink, A: AudioSink, M: AvSink> TestHost<E, V, A, M> {
     }
 
     /// Reconfigure AV after restore, retaining observations and queued input.
-    /// A failed restore ends the session, as it would in a runtime host.
+    /// Invalid lengths and atomic decoder rejections leave the session usable.
     pub fn restore_state(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
         let (session, mut host) = self.parts();
         session.restore_state(&mut host, bytes)

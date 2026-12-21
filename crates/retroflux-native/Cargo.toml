@@ -13,7 +13,7 @@ libretro = ["device", "dep:retroflux-libretro"]
 [dependencies]
 retroflux-audio = { workspace = true, features = ["playback"] }
 retroflux-core.workspace = true
-retroflux-gb = { git = "https://github.com/nchapman/retroflux-gb.git", rev = "ffe7c8b7b61d8fa1baaccbb7d9017908b85b4359" }
+retroflux-gb = { git = "https://github.com/nchapman/retroflux-gb.git", rev = "8d0c8e9b8e84694e9f8a1eed7d7105d99bd8b691" }
 retroflux-input.workspace = true
 retroflux-runtime.workspace = true
 retroflux-frontend.workspace = true
