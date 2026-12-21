@@ -42,11 +42,12 @@ fn surface_validates_layout_and_clears_only_visible_pixels() {
 #[test]
 fn repeats_redraw_into_fresh_pitched_rows_with_centered_bars() {
     let mut video = image();
+    let mut scaler = Rgb565Scaler::default();
     for _ in 0..2 {
         let mut pixels = [PAD; 34]; // 6x5, stride 7, no final padding
         Rgb565::new((6, 5), &mut pixels, 7)
             .unwrap()
-            .video(&mut video, SQUARE, Scale::Integer, false)
+            .video(&mut video, SQUARE, Scale::Integer, &mut scaler)
             .unwrap();
         let [r, g, b, w] = [0xf800, 0x07e0, 0x001f, 0xffff];
         assert_eq!(&pixels[..7], &[0, r, r, g, g, 0, PAD]);
@@ -61,11 +62,13 @@ fn repeats_redraw_into_fresh_pitched_rows_with_centered_bars() {
 
 #[test]
 fn nearest_samples_centers_at_integer_fractional_and_reduced_widths() {
-    for src_width in 1..=17 {
-        let src: Vec<_> = (0..src_width).map(|i| [i as u8 * 8, 0, 0, 255]).collect();
-        for width in 1..=100 {
+    let mut scaler = Rgb565Scaler::default();
+    // Change source widths without resizing the target, and vice versa.
+    for width in 1..=100 {
+        for src_width in [17].into_iter().chain(1..=17) {
+            let src: Vec<_> = (0..src_width).map(|i| [i as u8 * 8, 0, 0, 255]).collect();
             let mut dst = vec![PAD; width];
-            scale_row(&src, &mut dst, pack);
+            scale_row(&src, &mut dst, scaler.columns(src_width, width));
             for (x, &pixel) in dst.iter().enumerate() {
                 let sample = (2 * x + 1) * src_width / (2 * width);
                 assert_eq!(pixel, (sample as u16) << 11);
@@ -75,7 +78,8 @@ fn nearest_samples_centers_at_integer_fractional_and_reduced_widths() {
 }
 
 #[test]
-fn aspect_override_and_scanlines_follow_viewport_relative_pixel_centers() {
+fn aspect_override_preserves_viewport_relative_pixel_centers() {
+    let mut scaler = Rgb565Scaler::default();
     let mut video = image();
     let mut pixels = [PAD; 12];
     let tall = Geometry {
@@ -84,21 +88,70 @@ fn aspect_override_and_scanlines_follow_viewport_relative_pixel_centers() {
     };
     Rgb565::new((2, 6), &mut pixels, 2)
         .unwrap()
-        .video(&mut video, tall, Scale::Fit, true)
+        .video(&mut video, tall, Scale::Fit, &mut scaler)
         .unwrap();
-    // At 2x, phases 1/4 and 3/4 alternate full brightness and 0.88.
     assert_eq!(
         pixels,
         [
-            0, 0, 0xf800, 0x07e0, 0xe000, 0x0700, 0x001f, 0xffff, 0x001c, 0xe71c, 0, 0
+            0, 0, 0xf800, 0x07e0, 0xf800, 0x07e0, 0x001f, 0xffff, 0x001f, 0xffff, 0, 0
         ]
     );
     let mut tiny = [0];
     Rgb565::new((1, 1), &mut tiny, 1)
         .unwrap()
-        .video(&mut video, SQUARE, Scale::Fit, true)
+        .video(&mut video, SQUARE, Scale::Fit, &mut scaler)
         .unwrap();
-    assert_eq!(tiny, [0xffff]); // center tie selects bottom right; effect faded out
+    assert_eq!(tiny, [0xffff]); // center tie selects bottom right
+}
+
+#[test]
+#[ignore = "throughput measurement; run in release mode with --ignored --nocapture"]
+fn benchmark_rgb565_fit() {
+    use std::{hint::black_box, time::Instant};
+
+    let (mut tx, mut rx) = crate::frame_channel();
+    let geometry = Geometry {
+        width: 160,
+        height: 144,
+        aspect_ratio: Some(160.0 / 144.0),
+    };
+    let data: Vec<_> = (0..160 * 144)
+        .map(|i: u16| i.wrapping_mul(3793).to_ne_bytes())
+        .collect();
+    let frame = VideoFrame {
+        data: data.as_flattened(),
+        width: 160,
+        height: 144,
+        pitch: 320,
+        format: PixelFormat::Rgb565,
+    };
+    for size in [(640, 480), (752, 560)] {
+        let mut pixels = vec![0; (size.0 * size.1) as usize];
+        let mut surface = Rgb565::new(size, &mut pixels, size.0 as usize).unwrap();
+        let mut scaler = Rgb565Scaler::default();
+        let mut step = || {
+            tx.submit_frame(black_box(frame));
+            tx.publish(geometry).unwrap();
+            let (video, geometry) = rx.latest().unwrap();
+            surface
+                .video(video, geometry, Scale::Fit, &mut scaler)
+                .unwrap();
+            black_box(&surface);
+        };
+        for _ in 0..10 {
+            step();
+        }
+        let start = Instant::now();
+        for _ in 0..1800 {
+            step();
+        }
+        println!(
+            "160x144 RGB565 -> {}x{} Fit including handoff: {:.1} µs/frame",
+            size.0,
+            size.1,
+            start.elapsed().as_secs_f64() * 1e6 / 1800.0
+        );
+    }
 }
 
 #[test]
@@ -126,12 +179,13 @@ fn notice_is_opaque_and_leaves_background_and_padding_alone() {
 
 #[test]
 fn missing_invalid_and_failed_frames_leave_destination_untouched() {
+    let mut scaler = Rgb565Scaler::default();
     let mut pixels = [PAD; 4];
     let mut surface = Rgb565::new((2, 2), &mut pixels, 2).unwrap();
     let mut video = SoftwareVideo::default();
     assert!(
         surface
-            .video(&mut video, SQUARE, Scale::Fit, false)
+            .video(&mut video, SQUARE, Scale::Fit, &mut scaler)
             .is_err()
     );
     let mut video = image();
@@ -141,7 +195,7 @@ fn missing_invalid_and_failed_frames_leave_destination_untouched() {
     };
     assert!(
         surface
-            .video(&mut video, invalid, Scale::Fit, false)
+            .video(&mut video, invalid, Scale::Fit, &mut scaler)
             .is_err()
     );
     video.submit_frame(VideoFrame {
@@ -152,7 +206,7 @@ fn missing_invalid_and_failed_frames_leave_destination_untouched() {
         format: PixelFormat::Rgb565,
     });
     assert_eq!(
-        surface.video(&mut video, SQUARE, Scale::Fit, false),
+        surface.video(&mut video, SQUARE, Scale::Fit, &mut scaler),
         video.check()
     );
     assert_eq!(pixels, [PAD; 4]);

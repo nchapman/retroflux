@@ -34,6 +34,10 @@ the same root. **Cleaning target removes this card.**
 | Menu (pause, back, exit at library root) | Tap Escape |
 | Close window | F10 |
 
+The default **Aspect** mode fits the image to the panel with nearest-neighbor
+scaling. **Integer** is also available. The Mini hides Screen Effect and
+ignores scanlines saved on other hosts.
+
 These are the Mini's keyboard events, not the Brick joystick mappings. On
 the original Mini, LessUI uses Start or Select with shoulders to adjust
 brightness or volume. On Plus, Menu + volume controls brightness. Retroflux
@@ -66,9 +70,14 @@ mise run miyoo:parity
 - **parity** requires a wgpu adapter for a separate UI comparison against
   non-sRGB GPU output, allowing RGB565 rounding. It also runs **smoke** and
   compares native and ARM **active RGB565 row bytes** exactly for a fixed
-  library, color pattern and pause overlay. For that comparison without
+  library, color pattern, pause overlay and a 160×144 test pattern scaled
+  to fit each panel. For that comparison without
   wgpu use `sh tools/miyoo-build.sh smoke --compare`. Live game timing and
   system battery readings aren't deterministic screenshot fixtures.
+
+For a native CPU benchmark, run `mise run video:bench`. It times conversion,
+frame handoff and Fit scaling for 160×144 RGB565 input at both resolutions,
+not emulation or SDL display flips.
 
 ## Try the LessUI package
 

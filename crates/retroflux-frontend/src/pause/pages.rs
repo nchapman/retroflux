@@ -255,7 +255,9 @@ pub(super) fn rows(
                 "Aspect",
                 ["Aspect", "Integer"].map(|s| (s.into(), s.into())).into(),
             )];
-            if let Some(enabled) = front.video.scanlines {
+            if platform != Platform::MiyooMini
+                && let Some(enabled) = front.video.scanlines
+            {
                 rows.push(Row::toggle(
                     "Screen Effect",
                     "Add horizontal lines to the game image.",

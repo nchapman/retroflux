@@ -224,8 +224,8 @@ description = "Compare synthetic controller recordings across input patterns"
 run = 'cargo run --locked --release -p retroflux-recording --example encodings'
 
 [tasks."video:bench"]
-description = "Measure software conversion and cross-thread frame publication without a GPU"
-run = 'cargo test --locked --release -p retroflux-video --no-default-features benchmark_frame_channel -- --ignored --nocapture'
+description = "Measure software frame handoff and RGB565 Fit scaling without a GPU"
+run = 'cargo test --locked --release -p retroflux-video --no-default-features benchmark_ -- --ignored --nocapture --test-threads=1'
 
 [tasks."hardware:bench"]
 description = "Measure release CLI GL readback and windowed CPU/GPU transfer (Linux)"

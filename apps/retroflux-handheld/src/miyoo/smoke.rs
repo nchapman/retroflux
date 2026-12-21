@@ -42,7 +42,9 @@ fn fixtures(screen: &mut Screen, size: (u32, u32)) -> AppResult<()> {
         height: 2,
         aspect_ratio: None,
     })?;
-    screen.draw_latest(size, &mut frames, || {})?;
+    if !screen.draw_latest(size, &mut frames, || {})? {
+        return Err("Missing RGB565 color frame".into());
+    }
     capture(screen)?;
     let (w, h) = (size.0 as usize, size.1 as usize);
     let pixels = screen.capture.as_deref().unwrap();
@@ -51,7 +53,61 @@ fn fixtures(screen: &mut Screen, size: (u32, u32)) -> AppResult<()> {
     }
     let mut pause = pause::Menu::new("Pulse", Platform::MiyooMini);
     pause.draw(screen, size, None, &mut frames, || {})?;
+    capture(screen)?;
+
+    check_fit(screen, size)?;
     capture(screen)
+}
+
+// Exercise fractional Fit at Game Boy resolution, without a ROM.
+fn check_fit(screen: &mut Screen, size: (u32, u32)) -> AppResult<()> {
+    let (w, h) = (size.0 as usize, size.1 as usize);
+    let (mut sender, mut frames) = retroflux_video::frame_channel();
+    let pattern: Vec<u16> = (0..160 * 144).map(|i: u16| i.wrapping_mul(3793)).collect();
+    sender.submit_frame(VideoFrame {
+        data: bytemuck::cast_slice(&pattern),
+        width: 160,
+        height: 144,
+        pitch: 320,
+        format: PixelFormat::Rgb565,
+    });
+    sender.publish(Geometry {
+        width: 160,
+        height: 144,
+        aspect_ratio: Some(160.0 / 144.0),
+    })?;
+    // Both panels fit the image by height. Check every pixel against the
+    // center-sampling formula, including after requesting a saved GPU effect.
+    let width = (160 * h + 72) / 144;
+    let left = (w - width) / 2;
+    for scanlines in [false, true] {
+        screen.set_scanlines(scanlines)?;
+        screen.capture.as_mut().unwrap().clear();
+        if !screen.draw_latest(size, &mut frames, || {})? {
+            return Err("Missing fractional Fit frame".into());
+        }
+        let pixels = screen.capture.as_deref().unwrap();
+        if pixels.len() != w * h {
+            return Err("Incomplete fractional Fit frame".into());
+        }
+        for (y, row) in pixels.chunks_exact(w).enumerate() {
+            let sy = (2 * y + 1) * 144 / (2 * h);
+            for (x, &pixel) in row.iter().enumerate() {
+                let expected = if (left..left + width).contains(&x) {
+                    let sx = (2 * (x - left) + 1) * 160 / (2 * width);
+                    pattern[sy * 160 + sx]
+                } else {
+                    0
+                };
+                if pixel != expected {
+                    return Err(
+                        format!("Wrong Fit pixel at ({x}, {y}), scanlines={scanlines}").into(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn exercise(

@@ -5,6 +5,47 @@ use crate::{Scale, SoftwareVideo, Viewport, notification};
 #[cfg(test)]
 mod tests;
 
+/// Retain the horizontal nearest-neighbor map across surface locks. Integer
+/// scales use fixed-size stores and need no table.
+#[derive(Default)]
+pub struct Rgb565Scaler {
+    source_width: usize,
+    columns: Vec<usize>,
+}
+
+impl Rgb565Scaler {
+    fn columns(&mut self, source: usize, width: usize) -> &[usize] {
+        if width.is_multiple_of(source) {
+            return &[];
+        }
+        if self.source_width != source || self.columns.len() != width {
+            self.source_width = source;
+            self.columns.clear();
+            self.columns.extend(centers(source, width));
+        }
+        &self.columns
+    }
+}
+
+// floor((i + 0.5) * source / dest), including exact ties. Advance by the
+// quotient and carry the remainder to avoid a division per output row.
+fn centers(source: usize, dest: usize) -> impl Iterator<Item = usize> {
+    let step = source / dest;
+    let remainder = source % dest;
+    let mut index = (source / 2) / dest;
+    let mut error = (source / 2) % dest;
+    (0..dest).map(move |_| {
+        let current = index;
+        index += step;
+        error += remainder;
+        if error >= dest {
+            error -= dest;
+            index += 1;
+        }
+        current
+    })
+}
+
 /// A borrowed top-down surface of native-endian RGB565 pixels.
 pub struct Rgb565<'a> {
     size: (u32, u32),
@@ -48,7 +89,7 @@ impl<'a> Rgb565<'a> {
         video: &mut SoftwareVideo,
         geometry: Geometry,
         scale: Scale,
-        scanlines: bool,
+        scaler: &mut Rgb565Scaler,
     ) -> Result<(), &'static str> {
         let (w, h, rgba) = video
             .take_upload_if_needed(true)?
@@ -65,7 +106,7 @@ impl<'a> Rgb565<'a> {
                 row.fill(0);
             }
         }
-        self.blit(rect, (w, h), rgba.as_chunks::<4>().0, scanlines);
+        self.blit(rect, (w, h), rgba.as_chunks::<4>().0, scaler);
         Ok(())
     }
 
@@ -77,33 +118,28 @@ impl<'a> Rgb565<'a> {
                 notification::viewport(self.size, (w, h)),
                 (w, h),
                 &rgba,
-                false,
+                &mut Rgb565Scaler::default(),
             );
         }
         Ok(())
     }
 
-    fn blit(&mut self, rect: Viewport, (w, h): (u32, u32), rgba: &[[u8; 4]], scanlines: bool) {
-        let strength = if scanlines {
-            // frame.frag: fade out as the source approaches native resolution.
-            let t = ((h as f32 / rect.height as f32 - 0.25) * 2.0).clamp(0.0, 1.0);
-            0.24 * (1.0 - t * t * (3.0 - 2.0 * t))
-        } else {
-            0.0
-        };
+    fn blit(
+        &mut self,
+        rect: Viewport,
+        (w, h): (u32, u32),
+        rgba: &[[u8; 4]],
+        scaler: &mut Rgb565Scaler,
+    ) {
+        let columns = scaler.columns(w as usize, rect.width as usize);
         let rows = self
             .pixels
             .chunks_mut(self.stride)
             .skip(rect.y as usize)
             .take(rect.height as usize);
         let mut previous: Option<(usize, &[u16])> = None;
-        for (y, row) in rows.enumerate() {
+        for (row, sy) in rows.zip(centers(h as usize, rect.height as usize)) {
             let dst = &mut row[rect.x as usize..(rect.x + rect.width) as usize];
-            // Keep pixel centers exact even at nearest-neighbor ties. SoftwareVideo
-            // limits source dimensions to at most 64M texels.
-            let position = (2 * y as u64 + 1) * u64::from(h);
-            let span = 2 * u64::from(rect.height);
-            let sy = (position / span) as usize;
             if let Some((last, pixels)) = previous
                 && last == sy
             {
@@ -111,20 +147,8 @@ impl<'a> Rgb565<'a> {
                 continue;
             }
             let src = &rgba[sy * w as usize..(sy + 1) * w as usize];
-            if strength == 0.0 {
-                scale_row(src, dst, pack);
-                previous = Some((sy, dst));
-            } else {
-                // The band is constant across a row. Round shaded channels to
-                // RGBA8 with a fixed-point multiply before packing to 565.
-                let phase = (position % span) as f32 / span as f32;
-                let band = 0.5 - 0.5 * (std::f32::consts::TAU * phase).sin();
-                let gain = ((1.0 - strength * band) * 65536.0).round() as u32;
-                let shade = |c| ((u32::from(c) * gain + 32768) >> 16) as u8;
-                scale_row(src, dst, |[r, g, b, _]| {
-                    pack([shade(r), shade(g), shade(b), 255])
-                });
-            }
+            scale_row(src, dst, columns);
+            previous = Some((sy, dst));
         }
     }
 }
@@ -133,46 +157,29 @@ fn pack([r, g, b, _]: [u8; 4]) -> u16 {
     (u16::from(r & 0xf8) << 8) | (u16::from(g & 0xfc) << 3) | u16::from(b >> 3)
 }
 
-fn scale_row(src: &[[u8; 4]], dst: &mut [u16], convert: impl Fn([u8; 4]) -> u16) {
-    let width = dst.len();
-    if width.is_multiple_of(src.len()) {
-        // Fixed-size stores for common handheld scales, one conversion per texel.
-        let repeat = width / src.len();
-        match repeat {
-            1 => repeat_pixels::<1>(src, dst, convert),
-            2 => repeat_pixels::<2>(src, dst, convert),
-            3 => repeat_pixels::<3>(src, dst, convert),
-            4 => repeat_pixels::<4>(src, dst, convert),
-            _ => {
-                for (d, &s) in dst.chunks_exact_mut(repeat).zip(src) {
-                    d.fill(convert(s));
-                }
-            }
+fn scale_row(src: &[[u8; 4]], dst: &mut [u16], columns: &[usize]) {
+    if !columns.is_empty() {
+        for (pixel, &x) in dst.iter_mut().zip(columns) {
+            *pixel = pack(src[x]);
         }
         return;
     }
-    // Advance floor((x + 0.5) * src.len() / width) without dividing per pixel.
-    let step = src.len() / width;
-    let remainder = src.len() % width;
-    let mut index = (src.len() / 2) / width;
-    let mut error = (src.len() / 2) % width;
-    for pixel in dst {
-        *pixel = convert(src[index]);
-        index += step;
-        error += remainder;
-        if error >= width {
-            error -= width;
-            index += 1;
+    let repeat = dst.len() / src.len();
+    match repeat {
+        1 => repeat_pixels::<1>(src, dst),
+        2 => repeat_pixels::<2>(src, dst),
+        3 => repeat_pixels::<3>(src, dst),
+        4 => repeat_pixels::<4>(src, dst),
+        _ => {
+            for (d, &s) in dst.chunks_exact_mut(repeat).zip(src) {
+                d.fill(pack(s));
+            }
         }
     }
 }
 
-fn repeat_pixels<const N: usize>(
-    src: &[[u8; 4]],
-    dst: &mut [u16],
-    convert: impl Fn([u8; 4]) -> u16,
-) {
+fn repeat_pixels<const N: usize>(src: &[[u8; 4]], dst: &mut [u16]) {
     for (group, &pixel) in dst.as_chunks_mut::<N>().0.iter_mut().zip(src) {
-        *group = [convert(pixel); N];
+        *group = [pack(pixel); N];
     }
 }

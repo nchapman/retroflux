@@ -1,7 +1,7 @@
 use retroflux_core::Geometry;
 use retroflux_frontend::{AppResult, Presentation};
 use retroflux_ui::{Frame, SoftwareRenderer, Ui};
-use retroflux_video::{FrameReceiver, Rgb565, Scale, SoftwareVideo};
+use retroflux_video::{FrameReceiver, Rgb565, Rgb565Scaler, Scale, SoftwareVideo};
 
 use super::{Device, sdl::Video};
 
@@ -9,7 +9,7 @@ pub struct Screen {
     pub video: Video,
     ui: SoftwareRenderer,
     scale: Scale,
-    scanlines: bool,
+    scaler: Rgb565Scaler,
     notice: Option<String>,
     /// Smoke only. Capture active rows before SDL takes ownership again.
     pub capture: Option<Vec<u16>>,
@@ -21,7 +21,7 @@ impl Screen {
             video: Video::open(device)?,
             ui: SoftwareRenderer::default(),
             scale: Scale::Fit,
-            scanlines: false,
+            scaler: Rgb565Scaler::default(),
             notice: None,
             capture: None,
         })
@@ -38,7 +38,7 @@ impl Screen {
             |pixels, stride| {
                 let mut surface = Rgb565::new(size, pixels, stride)?;
                 if let Some((video, geometry)) = background {
-                    surface.video(video, geometry, self.scale, self.scanlines)?;
+                    surface.video(video, geometry, self.scale, &mut self.scaler)?;
                     if let Some(message) = &self.notice {
                         surface.notification(message)?;
                     }
@@ -62,14 +62,13 @@ impl Screen {
 impl Presentation for Screen {
     fn clear_frame(&mut self) {
         self.scale = Scale::Fit;
-        self.scanlines = false;
         self.notice = None;
     }
     fn set_scale(&mut self, scale: Scale) {
         self.scale = scale;
     }
-    fn set_scanlines(&mut self, enabled: bool) -> AppResult<()> {
-        self.scanlines = enabled;
+    fn set_scanlines(&mut self, _: bool) -> AppResult<()> {
+        // Ignore effects saved by GPU hosts without rewriting their preferences.
         Ok(())
     }
     fn set_notification(&mut self, message: Option<&str>) {
