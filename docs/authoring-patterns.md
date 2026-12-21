@@ -24,6 +24,7 @@ cargo run --locked -qp retroflux-lab -- inspect-state lamp.json --component lamp
 
 | Need | Choose | Keep in the machine |
 |---|---|---|
+| CPU execution | [retroflux-cpu](#write-a-cpu) | fetch, state, access order, faults and retirement |
 | Stable binary snapshots | [retroflux-state](state-codecs.md) | version policy, valid combinations, commit after validation |
 | Banked addresses or persistent transfers | [SDK storage](storage.md) | selection, side effects, ownership boundaries |
 | Fractional clocks, epoch, entropy or sampled input | [retroflux-time](time.md) | deadlines, rate changes and external input policy |
@@ -32,10 +33,66 @@ cargo run --locked -qp retroflux-lab -- inspect-state lamp.json --component lamp
 | State and capability queries | SDK `inspection` feature below | selected fields, safe boundaries and supported operations |
 | Correlated execution | [trace timelines](timelines.md) | activity IDs and evidence of side effects |
 
-These are independent dependencies. The three math and codec crates don't
+These are independent dependencies. The CPU, math and codec crates don't
 require the SDK. Normal playback never requests a diagnostic capture. Use
 [native comparison](native-comparison.md) for two implementations, not a
 conformance check. None of these replaces a frozen compatibility run.
+
+## Write a CPU
+
+Start a new interpreter with [retroflux-cpu](../crates/retroflux-cpu/src/lib.rs).
+The toolkit generates ordinary Rust dispatch, not an instruction stream to
+allocate or interpret. The same CPU runs in tests, the native emulator and
+the export. Keep one map per encoding space. The machine fetches a word
+and charges the bus **before** calling the map.
+
+For example, this toy byte ISA has four registers and an explicit reserved
+space. Its add instruction reads both registers before writing either, so
+aliasing is well defined.
+
+```rust
+use retroflux_cpu::{Word, decoder};
+
+#[decoder(8, identify = mnemonic)]
+fn execute(op: u8, regs: &mut [u8; 4], carry: &mut bool) -> Result<(), u8> {
+    match op {
+        Add("0000 dst:r2 src:r2") => {
+            let sum = regs[dst].add_flags(regs[src], *carry, 0);
+            regs[dst] = sum.value;
+            *carry = sum.carry;
+            Ok(())
+        }
+        Nop(0xff) => Ok(()),
+        _ => Err(op),
+    }
+}
+```
+
+- Use `rN` for array indices, `bN` for small selectors, `bool` for a flag,
+  and `uN` or `sN` for unsigned or sign-extended 32-bit operands. A dot
+  ignores a bit. Omit the fallback on complete maps so gaps fail to compile.
+  Overlapping rows are errors. Keep exceptional encodings out of broad
+  families or explicitly handle them before reading operands.
+- Resolve an operand into a small guest value when reading it has side
+  effects. For example, fetch an indexed displacement once, retain the
+  address through read-modify-write, and place dummy reads and cycle charges
+  where the reference performs them. Don't hold a register borrow across
+  a bus call. Delay slots, pending loads, interrupts and suspension belong
+  in the guest loop, not in the decoder.
+- Select the **word width** before computing flags. The last argument of
+  `add_flags` selects a low-bit mask, not the sign bit. For a four-bit
+  half carry use `0x0f`. `sub_flags` takes a borrow and returns a borrow;
+  invert both at a no-borrow status register. Use ordinary integers unless
+  a calculation also needs a symbolic test. Only then make the pure part
+  generic over `Word` and enable `record` in dev-dependencies.
+- Check the map against independent encodings, not just `mnemonic` output.
+  Use `byte_cases` for binary byte operations. Assert the first differing
+  register, flag, ordered bus event or cycle before comparing whole routes.
+  Measure plain dispatch first. Try `specialize` for a hot byte map or
+  `group = 3` for a complete map whose rows fix at least three leading
+  bits. Both trade code layout against speed; neither is a runtime switch.
+
+See the [adoption results](cpu-toolkit-results.md) for measured examples.
 
 ## Load firmware separately from game content
 

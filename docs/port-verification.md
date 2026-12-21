@@ -58,6 +58,9 @@ Copy this into the new port's first task. Replace the bracketed fields.
 > This is not clean-room work. Read the upstream source, check licensing
 > and implement the power-on path early. Probe specific discrepancies.
 > Start with Retroflux's `docs/port-verification.md` and `docs/suites.md`.
+> For a CPU, start with the [checked instruction toolkit](authoring-patterns.md#write-a-cpu).
+> Test reserved encodings, operand aliasing and ordered accesses against
+> the pinned source. Run production dispatch in tests and frozen replay.
 > Use only the pinned emulator to set expected behavior. Don't add external
 > correctness suites or chase conflicting verdicts.
 > Confirm scope and exclusions. Reuse existing frozen inputs. If missing,

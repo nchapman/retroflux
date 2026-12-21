@@ -59,6 +59,14 @@ The starter tests an exact one-byte [snapshot](state-codecs.md) and rejects
 out-of-range positions. Its optional `diagnostics` feature demonstrates
 [physical write observation](timelines.md#physical-byte-watch) without a
 trace dependency in the normal export. `mise run test` exercises the feature.
+When adding a CPU, follow [Write a CPU](authoring-patterns.md#write-a-cpu).
+The synthetic starter has no CPU. Add `retroflux-cpu` alongside
+`retroflux-core` in the workspace dependencies, using the same Git source
+and revision, then `retroflux-cpu.workspace = true` in the machine crate.
+If the public starter pin predates the toolkit, first move the SDK and Lab
+together to a trusted revision that includes it. Refresh the lockfile and
+run the checks again. Keep recording support out of normal dependencies.
+
 When adding hardware, keep address mapping and register access rules local;
 use [shared register counters](execution-coverage.md) for reporting.
 Once `retroflux.toml` declares suites, it also
