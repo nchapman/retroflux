@@ -18,6 +18,7 @@ struct Options {
     identify: Option<Ident>,
     plan: Option<Ident>,
     specialize: bool,
+    group: Option<u32>,
 }
 
 impl Parse for Options {
@@ -31,12 +32,28 @@ impl Parse for Options {
         let mut identify = None;
         let mut plan = None;
         let mut specialize = false;
+        let mut group = None;
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
             let key: Ident = input.parse()?;
             let slot = match key.to_string().as_str() {
                 "identify" => &mut identify,
                 "plan" => &mut plan,
+                "group" => {
+                    input.parse::<Token![=]>()?;
+                    let bits: LitInt = input.parse()?;
+                    let count = bits.base10_parse::<u32>()?;
+                    if count == 0 || count >= width {
+                        return Err(Error::new(
+                            bits.span(),
+                            "group needs fewer bits than the word, and at least one",
+                        ));
+                    }
+                    if group.replace(count).is_some() {
+                        return Err(Error::new(key.span(), "duplicate decoder option"));
+                    }
+                    continue;
+                }
                 "specialize" => {
                     if specialize {
                         return Err(Error::new(key.span(), "duplicate decoder option"));
@@ -47,7 +64,7 @@ impl Parse for Options {
                 _ => {
                     return Err(Error::new(
                         key.span(),
-                        "expected identify = function_name, plan = TypeName or specialize",
+                        "expected identify = function_name, plan = TypeName, group = bits or specialize",
                     ));
                 }
             };
@@ -62,7 +79,14 @@ impl Parse for Options {
                 "specialize requires a direct 8-bit decoder",
             ));
         }
+        if group.is_some() && (specialize || plan.is_some()) {
+            return Err(Error::new(
+                size.span(),
+                "group requires direct, unspecialized dispatch",
+            ));
+        }
         Ok(Self {
+            group,
             specialize,
             width,
             ty,
@@ -109,7 +133,7 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
     let (plan, setup, selector) = if let Some(name) = &options.plan {
         let vis = &function.vis;
         let tags = rows.iter().zip(1u32..).map(|(row, tag)| {
-            let pattern = row.pattern(&word, options.width);
+            let pattern = row.pattern(&word, options.width, 0);
             quote!(#pattern => #tag,)
         });
         let definition = quote! {
@@ -140,27 +164,42 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
             quote!(#word),
         )
     };
-    let execute = if options.specialize {
-        specialized_arms(&rows, &word)
+    let (selector, execute) = if let Some(count) = options.group {
+        if fallback.is_some() {
+            return Err(Error::new_spanned(
+                decoder,
+                "group requires an exhaustive map without a fallback",
+            ));
+        }
+        let shift = options.width - count;
+        (
+            quote!(#word >> #shift),
+            grouped_arms(&rows, &word, options.width, shift)?,
+        )
     } else {
-        rows.iter()
-            .zip(1u32..)
-            .map(|(row, tag)| {
-                let Row { encoding, body, .. } = row;
-                let bindings = &encoding.bindings;
-                let pattern = if options.plan.is_some() {
-                    quote!(#tag)
-                } else {
-                    row.pattern(&word, options.width)
-                };
-                quote!(#pattern => { #bindings #body },)
-            })
-            .collect::<Tokens>()
+        let execute = if options.specialize {
+            specialized_arms(&rows, &word)
+        } else {
+            rows.iter()
+                .zip(1u32..)
+                .map(|(row, tag)| {
+                    let Row { encoding, body, .. } = row;
+                    let bindings = &encoding.bindings;
+                    let pattern = if options.plan.is_some() {
+                        quote!(#tag)
+                    } else {
+                        row.pattern(&word, options.width, 0)
+                    };
+                    quote!(#pattern => { #bindings #body },)
+                })
+                .collect::<Tokens>()
+        };
+        (selector, execute)
     };
     let identify = options.identify.map(|name| {
         let visibility = &function.vis;
         let arms = rows.iter().map(|row| {
-            let pattern = row.pattern(&word, options.width);
+            let pattern = row.pattern(&word, options.width, 0);
             let label = row.name.to_string();
             quote!(#pattern => ::core::option::Option::Some(#label),)
         });
@@ -186,6 +225,42 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
     Ok(quote!(#plan #function #identify))
 }
 
+// Split on a fixed prefix without duplicating bodies or changing the word
+// used for field bindings. Only the inner selector may discard operand bits.
+fn grouped_arms(rows: &[Row<'_>], word: &Ident, width: u32, shift: u32) -> Result<Tokens> {
+    let prefix = (u32::MAX >> (32 - width)) & (u32::MAX << shift);
+    let mut groups = std::collections::BTreeMap::<u32, Tokens>::new();
+    let low = rows
+        .iter()
+        .map(|row| row.encoding.mask.trailing_zeros())
+        .min()
+        .unwrap_or(0);
+    for row in rows {
+        let Row {
+            name,
+            encoding,
+            body,
+        } = row;
+        if encoding.mask & prefix != prefix {
+            return Err(Error::new(name.span(), "row must fix every group bit"));
+        }
+        let bindings = &encoding.bindings;
+        let pattern = row.pattern(word, width, low);
+        groups
+            .entry(encoding.bits >> shift)
+            .or_default()
+            .extend(quote!(#pattern => { #bindings #body },));
+    }
+    Ok(groups
+        .into_iter()
+        .map(|(key, arms)| {
+            quote! {
+                #key => match #word >> #low { #arms _ => ::core::unreachable!() },
+            }
+        })
+        .collect())
+}
+
 // Overlap checking already guarantees one owner per byte. Emit literal
 // operands before optimization, even for fields in non-contiguous families.
 // Leave holes to the one original fallback arm.
@@ -209,9 +284,10 @@ struct Row<'a> {
 }
 
 impl Row<'_> {
-    fn pattern(&self, word: &Ident, width: u32) -> Tokens {
+    fn pattern(&self, word: &Ident, width: u32, shift: u32) -> Tokens {
         let Encoding { mask, bits, .. } = self.encoding;
-        let variable = !mask & (u32::MAX >> (32 - width));
+        let variable = (!mask & (u32::MAX >> (32 - width))) >> shift;
+        let bits = bits >> shift;
         let end = bits | variable;
         if variable == 0 {
             quote!(#bits)
@@ -219,7 +295,7 @@ impl Row<'_> {
             // A fixed prefix and variable suffix form one contiguous range.
             quote!(#bits..=#end)
         } else {
-            quote!(_ if #word & #mask == #bits)
+            quote!(_ if (#word & #mask) >> #shift == #bits)
         }
     }
 }

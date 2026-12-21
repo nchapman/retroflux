@@ -68,6 +68,23 @@
 //! in. Missing bytes still execute the single fallback. This option combines
 //! with `identify`, not with `plan` or wider words.
 //!
+//! For complete maps with a common fixed prefix **width**, try
+//! `#[decoder(16, group = 3)]` to dispatch on the top three bits first.
+//! Each row must specify those bits literally. This changes only the
+//! shape of the match; operands still come from the full fetched word.
+//! Measure the result on real workloads. Do not combine with `specialize`,
+//! `plan` or a fallback arm.
+//!
+//! ```compile_fail
+//! #[retroflux_cpu::decoder(16, group = 2)]
+//! fn too_broad(word: u16) {
+//!     match word {
+//!         Low("0 ...............") => (),
+//!         High("1 ...............") => (),
+//!     }
+//! }
+//! ```
+//!
 //! For an optional split between classification and execution, use `plan`
 //! on a **free function** and match a plan instead of a raw word. The macro
 //! generates the named type with the function's visibility. `decode` only
@@ -113,3 +130,17 @@ mod word;
 pub use check::byte_cases;
 pub use retroflux_cpu_macros::decoder;
 pub use word::{Difference, Sum, Word};
+
+/// Add an index without carrying out of the low byte of a 16-bit address.
+/// The guest decides whether to wrap, perform a dummy read or charge a cycle.
+///
+/// ```
+/// use retroflux_cpu::add_in_page;
+/// assert_eq!(add_in_page(0x12ff, 1), 0x1200);
+/// assert_eq!(add_in_page(0xffff, 0xff), 0xfffe);
+/// assert_eq!(add_in_page(0x1200, 0xff), 0x12ff);
+/// ```
+#[inline]
+pub const fn add_in_page(base: u16, index: u8) -> u16 {
+    (base & 0xff00) | (base as u8).wrapping_add(index) as u16
+}

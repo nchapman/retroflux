@@ -27,3 +27,29 @@ register, timing and RAM signatures from 0bbe1f6 cover every opcode;
 single-cycle replay separately checks suspension. NES tests check
 unofficial composite and indexed store effects as well as cycle counts.
 No retained test interpreter is needed.
+
+## 2. Arithmetic and flags
+
+SDK `9860adb` exposes `add_flags` and `sub_flags`. Use the operand's actual
+width for overflow; the mask only selects an intermediate carry or borrow.
+The 68000 selects the width first. The Z80 consumes true borrows, the
+2A03 and ARM invert them, and both SNES processors add the complemented
+operand to obtain no-borrow carries directly. Decimal correction, parity,
+multiply latency and exception delivery stay local.
+
+| Guest | Revision | Matched routes | Sample elapsed time vs. Slice 1 |
+| --- | --- | --- | --- |
+| GB | 0f556cd | 59 | DMG +1.28%, CGB +0.48% |
+| Genesis | 9082127 | 100 | SMS −0.58%, GG −4.57%, MD −3.29% |
+| NES | df97568 | 57 | NTSC −1.13% |
+| GBA | bcead52 | 50 | −2.97% |
+| SNES | 3042e67 | 50 | NTSC +1.70% |
+| PSX | 85be18a | 20 | 120-frame boot −8.27% |
+
+The GBA sample reproduced a regression relative to the original interpreter:
++16.38% for Slice 1 and +17.49% for Slice 2 (three-run medians on the
+same 3,360-frame route). Dropping unused low selector bits alone still
+cost +15.86%. These are route-specific results, not a whole-suite estimate.
+GBA now preserves carry on Thumb LSL #0 and includes it in ARM
+scaled-address RRX. The unpublished guest's `arm::ops` helpers changed
+without compatibility wrappers; the BIOS copy loops use the new signature.

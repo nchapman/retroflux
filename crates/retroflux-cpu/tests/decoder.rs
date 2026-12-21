@@ -141,6 +141,32 @@ fn complete_maps_mix_literal_opcodes_and_noncontiguous_fields() {
 }
 
 #[test]
+fn grouped_dispatch_keeps_full_operands_and_noncontiguous_masks() {
+    #[decoder(16, group = 2, identify = label)]
+    const fn decode(word: u16) -> u32 {
+        match word {
+            First("00 n:u14") => n,
+            Second("01 n:u14") => n + 1,
+            Even("10 . 0 n:u12") => n + 2,
+            Odd("10 . 1 n:u12") => n + 3,
+            Last("11 n:u14") => n + 4,
+        }
+    }
+    for word in 0..=u16::MAX {
+        let n = u32::from(word);
+        let (name, expected) = match n >> 14 {
+            0 => ("First", n),
+            1 => ("Second", (n & 0x3fff) + 1),
+            2 if n & 0x1000 == 0 => ("Even", (n & 0xfff) + 2),
+            2 => ("Odd", (n & 0xfff) + 3),
+            _ => ("Last", (n & 0x3fff) + 4),
+        };
+        assert_eq!(decode(word), expected);
+        assert_eq!(label(word), Some(name));
+    }
+}
+
+#[test]
 fn generated_locals_are_hygienic() {
     #[decoder(8)]
     const fn nibbles(byte: u8) -> (u32, u32) {
