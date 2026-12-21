@@ -118,6 +118,20 @@ Run with `cargo test --frozen --release -p retroflux-native --features full --li
 in the corresponding private source tree. These are lifecycle checks, not
 proof of in-game saves, real controllers or sustained frame pacing.
 
+## Private macOS package
+
+The subsequent full build at `5a75ed2` used the [private package recipe](playtest-packaging.md)
+with the native guest revisions above, including NES `c5b67fe` and PSX
+`fe830e6`. All 724 SHA-256 entries verified. The packaged `run --help` listed
+all six systems and excluded ambiguous BIN. Repeating the comparison with
+these newly built exports matched the same 355 routes and 1,587,846 frames.
+This is a second native/export pass, not a second reference campaign.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Vendored source | `2561494d6d9e5cc640ad833451687eaaf9ac76a45eeefbef3335537d8a4a0111` |
+| macOS ARM64 desktop | `537ae0bab633c78fcde2a615ec804e87aae83721fde6c26b705b0eea774070f2` |
+
 **No release approval for any core.** Still required: investigate the SNES
 difference, test interactive windows and physical devices, qualify long-session
 pacing, memory and audio, repeat distribution checks with the actual final
