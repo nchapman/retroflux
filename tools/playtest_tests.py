@@ -20,6 +20,26 @@ class PlaytestTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
 
+    def test_native_pins_and_private_feature_selection(self):
+        native = self.root / 'crates/retroflux-native/Cargo.toml'
+        app = self.root / 'apps/retroflux/Cargo.toml'
+        for path in (native, app, self.root / 'apps/retroflux-android/Cargo.toml',
+                     self.root / 'apps/retroflux-handheld/Cargo.toml'):
+            path.parent.mkdir(parents=True)
+            path.write_text('[features]\nnintendo = []\n[dependencies]\n')
+        with native.open('a') as f:
+            for core in ('gb', 'nes', 'snes', 'gba'):
+                f.write(f'retroflux-{core} = {{ git = "https://github.com/nchapman/retroflux-{core}.git", rev = "{"a"*40}", optional = true }}\n')
+        package.redirect(native, 'retroflux')
+        package.native_previews(self.root, [*package.BASE, 'psx'])
+        deps = package.tomllib.loads(native.read_text())['dependencies']
+        for core in ('gb', 'nes', 'snes', 'gba', 'psx'):
+            self.assertEqual(deps[f'retroflux-{core}'], {'path': f'../../../{core}', 'optional': True})
+        self.assertNotIn('retroflux-genesis', deps)
+        features = package.tomllib.loads(app.read_text())['features']
+        self.assertEqual(features['playstation'], ['retroflux-native/playstation'])
+        self.assertNotIn('sega', features)
+
     def test_required_and_opt_in_projects(self):
         pins = dict.fromkeys(package.BASE, "a" * 40)
         self.assertEqual(package.projects(pins), list(package.BASE))

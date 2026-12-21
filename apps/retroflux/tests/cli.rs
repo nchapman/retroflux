@@ -319,3 +319,42 @@ fn runs_pulse_headlessly_with_and_without_content() {
         );
     }
 }
+
+#[test]
+fn native_requires_content_and_rejects_external_only_flags() {
+    for flags in [
+        &[][..],
+        &["test.gb", "--core", "plugin"],
+        &["test.gb", "--frames", "1"],
+        &["test.gb", "--headless", "--frames", "1"],
+        &["test.gb", "--system-dir", "."],
+        &["test.gb", "--no-save-ram"],
+        &["test.gb", "--list-options"],
+        &["test.gb", "--volume", "50"],
+    ] {
+        let output = run(&[&["run", "--native"][..], flags].concat());
+        assert_eq!(output.status.code(), Some(2), "{flags:?}: {output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("--native"), "{error}");
+    }
+}
+
+#[test]
+fn native_selection_validates_content_before_opening_a_window_or_library() {
+    let output = run(&[
+        "run",
+        "--native",
+        "unknown.so",
+        "--fullscreen",
+        "--mute",
+        "--no-gamepads",
+        "--save-dir",
+        ".",
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("unsupported native content"), "{error}");
+    for ext in retroflux_native::EXTENSIONS {
+        assert!(error.contains(ext), "{error}");
+    }
+}

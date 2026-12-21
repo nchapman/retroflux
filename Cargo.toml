@@ -71,7 +71,7 @@ retroflux-frontend = { path = "crates/retroflux-frontend", default-features = fa
 retroflux-native = { path = "crates/retroflux-native", default-features = false }
 retroflux-window = { path = "crates/retroflux-window" }
 
-# Share SDK types and a single CPU toolkit with the embedded GB core.
+# Share SDK types and a single CPU toolkit with the embedded cores.
 [patch."https://github.com/nchapman/retroflux.git"]
 retroflux-cpu = { path = "crates/retroflux-cpu" }
 retroflux-sdk = { path = "crates/retroflux-sdk" }

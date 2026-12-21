@@ -1,64 +1,143 @@
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use retroflux_core::{Host, Rtc, SaveRam};
-use retroflux_gb::GameBoy;
-use retroflux_pulse::Pulse;
+use retroflux_audio::Sound;
+use retroflux_core::{AvInfo, Host, Rtc, SaveRam};
+use retroflux_player::Player;
 use retroflux_runtime::{AutosaveError, SaveFile};
-use retroflux_sdk::{Emulator, NativeSession};
+use retroflux_sdk::{Content, CoreError, Emulator, NativeSession};
 
-/// Only compiled-in cores can be selected, never a library from the ROM directory.
-pub enum Cartridge {
-    Pulse { path: PathBuf, saves: PathBuf },
-    GameBoy { path: PathBuf, saves: PathBuf },
+use super::Worker;
+
+// Keep discovery and dispatch on the same compile-time list. Never open a
+// library supplied by a content directory. The SDK owns the extensions.
+macro_rules! register {
+    ($($(#[$attr:meta])* $variant:ident: $core:ty, $limit:expr, $load:ident;)+) => {
+        pub enum Cartridge {
+            $($(#[$attr])* $variant { path: PathBuf, saves: PathBuf },)+
+        }
+
+        const FORMATS: &[&[&str]] = &[
+            $($(#[$attr])* <$core as Emulator>::INFO.extensions,)+
+        ];
+
+        impl Cartridge {
+            pub fn new(path: PathBuf, saves: &Path) -> Result<Self, String> {
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+                if ambiguous(ext) {
+                    return Err("Ambiguous BIN: use .md for Genesis or .cue/.chd for PlayStation".into());
+                }
+                $(
+                    $(#[$attr])*
+                    if <$core as Emulator>::INFO.extensions.iter().any(|s| s.eq_ignore_ascii_case(ext)) {
+                        return Ok(Self::$variant { path, saves: saves.to_owned() });
+                    }
+                )+
+                Err("Unsupported cartridge for this build".into())
+            }
+
+            pub fn name(&self) -> &'static str {
+                match self {
+                    $($(#[$attr])* Self::$variant { .. } => <$core as Emulator>::INFO.name,)+
+                }
+            }
+
+            pub(super) fn paths(&self) -> (&Path, &Path) {
+                match self {
+                    $($(#[$attr])* Self::$variant { path, saves } => (path, saves),)+
+                }
+            }
+
+            fn limit(&self) -> u64 {
+                match self {
+                    $($(#[$attr])* Self::$variant { .. } => $limit,)+
+                }
+            }
+
+            pub(super) fn play(self, player: Player, worker: Worker<'_>, open: impl Fn(AvInfo, u8) -> Option<Sound>) -> Result<(), String> {
+                match self {
+                    $($(#[$attr])* Self::$variant { .. } => super::play::<$core>(self, player, worker, open, $load),)+
+                }
+            }
+        }
+    };
 }
 
+#[cfg(any(
+    feature = "gb",
+    feature = "gba",
+    feature = "nes",
+    feature = "snes",
+    feature = "sega"
+))]
+const MIB: u64 = 1024 * 1024;
+register! {
+    #[cfg(feature = "gb")]
+    GameBoy: retroflux_gb::GameBoy, 8 * MIB, cartridge;
+    #[cfg(feature = "gba")]
+    Advance: native_retroflux_gba::Core, 32 * MIB, cartridge;
+    #[cfg(feature = "nes")]
+    Nes: native_retroflux_nes::Core, 8 * MIB, cartridge;
+    #[cfg(feature = "snes")]
+    Snes: native_retroflux_snes::Core, 6 * MIB + 512, cartridge;
+    #[cfg(feature = "sega")]
+    Sega: native_retroflux_genesis::Core, 16 * MIB, cartridge;
+    #[cfg(feature = "playstation")]
+    PlayStation: native_retroflux_psx::Core, 0, disc;
+    Pulse: retroflux_pulse::Pulse, 1, cartridge;
+}
+
+fn ambiguous(ext: &str) -> bool {
+    FORMATS
+        .iter()
+        .filter(|list| list.iter().any(|s| s.eq_ignore_ascii_case(ext)))
+        .nth(1)
+        .is_some()
+}
+
+const fn extension_count() -> usize {
+    let mut n = 0;
+    let mut i = 0;
+    while i < FORMATS.len() {
+        n += FORMATS[i].len();
+        i += 1;
+    }
+    n
+}
+
+// Flatten SDK slices at compile time for hosts that need a static filter.
+// The two preview cores share .bin, which cannot select a unique core.
+pub const EXTENSIONS: &[&str] = &{
+    const COUNT: usize =
+        extension_count() - 2 * cfg!(all(feature = "sega", feature = "playstation")) as usize;
+    let mut out = [""; COUNT];
+    let (mut i, mut n) = (0, 0);
+    while i < FORMATS.len() {
+        let mut j = 0;
+        while j < FORMATS[i].len() {
+            let ext = FORMATS[i][j];
+            if !(cfg!(all(feature = "sega", feature = "playstation"))
+                && matches!(ext.as_bytes(), b"bin"))
+            {
+                out[n] = ext;
+                n += 1;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    out
+};
+
 impl Cartridge {
-    pub fn new(path: PathBuf, saves: &Path) -> Result<Self, String> {
-        let ext = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        if GameBoy::INFO
-            .extensions
-            .iter()
-            .any(|s| s.eq_ignore_ascii_case(ext))
-        {
-            Ok(Self::GameBoy {
-                path,
-                saves: saves.to_owned(),
-            })
-        } else if ext.eq_ignore_ascii_case("pulse") {
-            Ok(Self::Pulse {
-                path,
-                saves: saves.to_owned(),
-            })
-        } else {
-            Err("Expected a Game Boy or Pulse cartridge".into())
-        }
-    }
-
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::Pulse { .. } => Pulse::INFO.name,
-            Self::GameBoy { .. } => GameBoy::INFO.name,
-        }
-    }
-
-    pub(super) fn paths(&self) -> (&Path, &Path) {
-        match self {
-            Self::Pulse { path, saves } | Self::GameBoy { path, saves } => (path, saves),
-        }
-    }
-
     pub(super) fn read(&self) -> io::Result<Vec<u8>> {
-        let limit = match self {
-            Self::Pulse { .. } => 1,
-            Self::GameBoy { .. } => 8 * 1024 * 1024,
-        };
-        let file = std::fs::File::open(self.paths().0)?;
+        let path = self.paths().0;
+        if !path.metadata()?.is_file() {
+            return Err(io::Error::other("Expected a regular cartridge file"));
+        }
+        let file = std::fs::File::open(path)?;
         let size = file.metadata()?.len();
-        if size == 0 || size > limit {
+        if size == 0 || size > self.limit() {
             return Err(io::Error::other(format!(
                 "Invalid {} cartridge size: {size} bytes",
                 self.name()
@@ -71,6 +150,54 @@ impl Cartridge {
         }
         Ok(bytes)
     }
+}
+
+pub(super) type Loader<E> =
+    fn(&Cartridge, &[(&str, &str)]) -> Result<(NativeSession<E>, Vec<u8>), CoreError>;
+
+pub(super) fn cartridge<E: Emulator>(
+    cart: &Cartridge,
+    choices: &[(&str, &str)],
+) -> Result<(NativeSession<E>, Vec<u8>), CoreError> {
+    let bytes = cart.read()?;
+    let session = NativeSession::load_with_options(Content::Bytes(&bytes), choices)?;
+    Ok((session, bytes))
+}
+
+#[cfg(feature = "playstation")]
+fn disc(
+    cart: &Cartridge,
+    choices: &[(&str, &str)],
+) -> Result<(NativeSession<native_retroflux_psx::Core>, Vec<u8>), CoreError> {
+    use native_retroflux_psx::Core;
+    let (path, saves) = cart.paths();
+    let bios = &Core::FIRMWARE[0];
+    let file = saves.join("system").join(bios.name);
+    if !file
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == bios.size as u64)
+    {
+        return Err(format!(
+            "Place {} ({} bytes) in the system folder under saves",
+            bios.name, bios.size
+        )
+        .into());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)?
+        .take(bios.size as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    NativeSession::<Core>::load_path_with_metadata(
+        &std::path::absolute(path)?,
+        choices,
+        &[(bios.name, &bytes)],
+        |core| {
+            // A one-card image must never be opened as a two-card image.
+            let mut id = core.disc_id().to_vec();
+            id.extend_from_slice(&(core.save_ram_bytes() as u64).to_le_bytes());
+            id
+        },
+    )
 }
 
 /// Keep the runtime's content-keyed save locks across pause and resume.
@@ -89,9 +216,10 @@ impl Saves {
         host: &mut Host<'_>,
     ) -> Result<Self, retroflux_sdk::CoreError> {
         let mut files = Self::default();
-        let Cartridge::GameBoy { saves, .. } = cartridge else {
+        if matches!(cartridge, Cartridge::Pulse { .. }) {
             return Ok(files);
-        };
+        }
+        let (_, saves) = cartridge.paths();
         std::fs::create_dir_all(saves)?;
         if !session.battery().is_empty() {
             let ram = SaveFile::open(saves, E::INFO.name, bytes, session.battery().len())?;

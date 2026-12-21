@@ -515,3 +515,70 @@ fn changing_devices_keeps_the_page_but_discards_stale_touches() {
     assert_eq!(tap(&mut menu, Hit::Row(1)), (false, vec![]));
     assert!(menu.panel.page == Page::Emulator);
 }
+
+#[test]
+fn controls_prioritize_the_current_ports_layout_without_losing_other_bindings() {
+    use crate::settings::InputDescriptor;
+    use Button::{A, B, L, R, Select, Start, X, Y};
+
+    let common = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        A,
+        B,
+        Start,
+        Select,
+    ];
+    for (extra, expected) in [
+        // NES, GB, GBA and SNES respectively.
+        (vec![], vec![]),
+        (vec![(X, "Turbo A"), (Y, "Turbo B")], vec![X, Y]),
+        (
+            vec![(X, "Unused"), (Y, "Unused"), (L, "L"), (R, "R")],
+            vec![L, R],
+        ),
+        (
+            vec![(X, "X"), (Y, "Y"), (L, "L"), (R, "R")],
+            vec![X, Y, L, R],
+        ),
+    ] {
+        let mut snapshot = settings();
+        let descriptor = |button: Button, label: &str| InputDescriptor {
+            port: 0,
+            device: 1,
+            index: 0,
+            id: button as u32,
+            description: label.into(),
+        };
+        snapshot
+            .descriptors
+            .extend(common.map(|b| descriptor(b, &format!("{b:?}"))));
+        snapshot
+            .descriptors
+            .extend(extra.iter().map(|&(b, name)| descriptor(b, name)));
+        snapshot.descriptors.push(InputDescriptor {
+            port: 1,
+            ..descriptor(X, "Player two")
+        });
+        let rows = pages::rows(&Page::Controls, Some(&snapshot), 0, Platform::Android);
+        assert_eq!(rows.len(), 1 + Button::ALL.len());
+        let mut active = common[..6].to_vec();
+        active.extend(expected);
+        active.extend([Start, Select]);
+        for (row, button) in rows[1..].iter().zip(active) {
+            let Target::Choose(choice) = &row.target else {
+                panic!()
+            };
+            assert_eq!(choice.field, Field::Pad(0, button));
+            assert_eq!(choice.values.len(), 1 + Button::ALL.len());
+        }
+        if extra.contains(&(X, "Turbo A")) {
+            assert_eq!(rows[7].label, "X · Turbo A");
+        }
+        let second = pages::rows(&Page::Controls, Some(&snapshot), 1, Platform::MiyooMini);
+        assert_eq!(second[1].label, "X · Player two");
+        assert_eq!(second.len(), rows.len());
+    }
+}

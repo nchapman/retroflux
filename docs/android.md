@@ -12,6 +12,11 @@ These instructions are for local builds. The APK links the pinned
 against this checkout's SDK. Do not distribute the combined APK as MIT-only;
 review licensing, notices and corresponding source requirements first.
 
+GB/GBC and Pulse are the default. To add GBA, NES and SNES, use
+`mise run android:check -- nintendo` and `mise run android:build -- nintendo`
+with the same SDK setup. Use uncompressed cartridges. See the
+[native profiles](native-playback.md) for storage and validation limits.
+
 ## Build and install
 
 Use Linux or macOS with Rust, mise and an ARM64 Android device (API 26 or

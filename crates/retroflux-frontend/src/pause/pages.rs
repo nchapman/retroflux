@@ -336,6 +336,10 @@ pub(super) fn rows(
             );
             port.value = (player + 1).to_string();
             let mut rows = vec![port];
+            // RetroArch 69a4f0ea menu/menu_displaylist.c:6193-6232 uses port
+            // descriptors for remaps. Keep unlisted targets accessible too:
+            // external cores can provide partial labels. GBA marks X/Y unused.
+            let mut other = Vec::new();
             use Button::*;
             for target in [
                 Up, Down, Left, Right, A, B, X, Y, L, R, L2, R2, L3, R3, Start, Select,
@@ -350,20 +354,27 @@ pub(super) fn rows(
                             && d.index == 0
                             && d.id == target as u32
                     })
-                    .map(|d| d.description.as_str());
+                    .map(|d| d.description.trim())
+                    .filter(|desc| !desc.is_empty());
                 let name = match description {
                     Some(desc) if desc != label => format!("{label} · {desc}"),
                     _ => label,
                 };
-                rows.push(Row::choice(
+                let row = Row::choice(
                     &name,
                     "A to assign, X to clear. Used buttons swap places.",
                     Field::Pad(player, target),
                     &button_name(front.pads[player][target as usize]),
                     "None",
                     buttons(false),
-                ));
+                );
+                if matches!(description, None | Some("Unused")) {
+                    other.push(row);
+                } else {
+                    rows.push(row);
+                }
             }
+            rows.extend(other);
             rows
         }
         Shortcuts => {

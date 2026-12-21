@@ -16,7 +16,11 @@ fn prepare(device: Device, root: &Path, source: &Path) -> AppResult<Storage<Devi
         .unwrap_or_default()
         .to_ascii_lowercase();
     if !EXTENSIONS.contains(&ext.as_str()) || !source.is_file() {
-        return Err("Expected a .gb, .gbc or .pulse file".into());
+        return Err(format!(
+            "Expected a file with extension: .{}",
+            EXTENSIONS.join(", .")
+        )
+        .into());
     }
     // No Pulse seeding, user settings, prior history or adjacent saves.
     let storage = Storage::card(device, root);

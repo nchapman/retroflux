@@ -5,7 +5,16 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Keep the standalone interop binary free of bundled guest licenses.
+gb = ["retroflux-native/gb"]
+gba = ["retroflux-native/gba"]
+nes = ["retroflux-native/nes"]
+snes = ["retroflux-native/snes"]
+nintendo = ["retroflux-native/nintendo"]
+
 [dependencies]
+retroflux-native = { workspace = true, features = ["device"] }
 retroflux-library.workspace = true
 retroflux-frontend = { workspace = true, features = ["gpu"] }
 wgpu.workspace = true

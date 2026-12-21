@@ -23,6 +23,10 @@ Local and QEMU tests don't establish compatibility with physical hardware.
 For Mini controls and testing, follow the [Miyoo Mini guide](miyoo-mini.md).
 The rest of this page describes the SDL2 host.
 
+For a custom Linux build, add `nes` or `nintendo` to the `handheld` Cargo
+feature list. Native extensions are reserved before any external core mapping.
+See [native playback](native-playback.md) for profiles and qualification gaps.
+
 ## Try the handheld build on Linux
 
 Install mise, Mesa, and the SDL2 and ALSA development packages. Use a graphical

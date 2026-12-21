@@ -84,6 +84,31 @@ const DEFAULTS: [(&str, Option<KeyCode>); 16] = [
     ("r3", None),
 ];
 
+pub(super) fn default_button(code: KeyCode) -> Option<Button> {
+    Button::ALL
+        .into_iter()
+        .find(|&button| DEFAULTS[button as usize].1 == Some(code))
+}
+
+pub(super) fn menu_key(code: KeyCode) -> Option<retroflux_frontend::pause::Key> {
+    use retroflux_frontend::pause::Key;
+    Some(match code {
+        F1 => Key::Toggle,
+        Backspace => Key::Back,
+        ArrowUp => Key::Up,
+        ArrowDown => Key::Down,
+        ArrowLeft => Key::Left,
+        ArrowRight => Key::Right,
+        PageUp | KeyQ => Key::PageUp,
+        PageDown | KeyE => Key::PageDown,
+        Home => Key::First,
+        End => Key::Last,
+        Enter | Space => Key::Accept,
+        KeyX => Key::Clear,
+        _ => return None,
+    })
+}
+
 #[derive(Clone, Debug)]
 struct Binding<T> {
     port: usize,

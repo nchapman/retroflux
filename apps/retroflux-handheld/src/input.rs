@@ -206,6 +206,19 @@ mod tests {
     }
 
     #[test]
+    fn brick_maps_face_buttons_shoulders_and_system_buttons() {
+        use Button::*;
+        let mut controls = Controls::new(Device::Brick);
+        for (index, button) in [B, A, Y, X, L, R, Select, Start].into_iter().enumerate() {
+            assert_eq!(
+                controls.handle(&press(index as u8), Some(42)),
+                pad(&[button])
+            );
+            assert_eq!(controls.handle(&release(index as u8), Some(42)), pad(&[]));
+        }
+    }
+
+    #[test]
     fn hat_replaces_both_directions_without_disturbing_triggers() {
         let mut controls = Controls::new(Device::Brick);
         let mut send = |event| controls.handle(&event, Some(42));

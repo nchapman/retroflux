@@ -10,7 +10,7 @@ use retroflux_frontend::settings::{
 };
 use retroflux_input::PLAYERS;
 use retroflux_runtime::OptionFile;
-use retroflux_sdk::{Content, CoreError, Emulator, NativeSession};
+use retroflux_sdk::{CoreError, Emulator, NativeSession};
 
 type Choices = BTreeMap<String, String>;
 
@@ -31,11 +31,7 @@ fn fields(front: &Frontend) -> Choices {
 }
 
 impl Settings {
-    pub fn load<E: Emulator>(
-        path: &Path,
-        saves: &Path,
-        bytes: &[u8],
-    ) -> Result<(Self, NativeSession<E>), CoreError> {
+    pub fn open<E: Emulator>(path: &Path, saves: &Path) -> Result<Self, CoreError> {
         // Native cores have no library path. Namespace by the compiled-in core
         // name and use the stable saves root, not the cartridge, as identity.
         let directory = saves.join(E::INFO.name);
@@ -48,18 +44,20 @@ impl Settings {
         let mut core = files.core.clone();
         // Stale keys or removed choices from an older build must not prevent boot.
         core.retain(|key, value| valid::<E>(key, value));
-        let choices: Vec<_> = core.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        let session = NativeSession::load_with_options(Content::Bytes(bytes), &choices)?;
-        Ok((
-            Self {
-                directory,
-                files,
-                defaults,
-                core,
-                front,
-            },
-            session,
-        ))
+        Ok(Self {
+            directory,
+            files,
+            defaults,
+            core,
+            front,
+        })
+    }
+
+    pub fn choices(&self) -> Vec<(&str, &str)> {
+        self.core
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect()
     }
 
     pub fn snapshot<E: Emulator>(&self) -> Arc<Snapshot> {

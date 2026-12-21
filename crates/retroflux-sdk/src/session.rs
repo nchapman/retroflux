@@ -138,6 +138,20 @@ impl<E: Emulator> NativeSession<E> {
         })
     }
 
+    /// Load as in [`Self::load_path`] and query the mounted machine once,
+    /// before it can advance. A multi-file core can supply a save identity
+    /// covering its tracks, not just the bytes of the selected descriptor.
+    pub fn load_path_with_metadata<T>(
+        path: &Path,
+        choices: &[(&str, &str)],
+        files: &[(&str, &[u8])],
+        metadata: impl FnOnce(&E) -> T,
+    ) -> Result<(Self, T), CoreError> {
+        let session = Self::load_path(path, choices, files)?;
+        let value = metadata(&session.emulator);
+        Ok((session, value))
+    }
+
     fn construct(
         choices: &[(&str, &str)],
         files: &[(&str, &[u8])],

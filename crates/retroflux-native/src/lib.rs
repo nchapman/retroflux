@@ -1,5 +1,6 @@
 //! Native playback sessions for the Retroflux application. No window or OS
 //! handles cross this boundary; the host provides storage and a wake callback.
+#![forbid(unsafe_code)]
 mod playback;
 #[cfg(test)]
 mod tests;
@@ -11,10 +12,10 @@ use std::time::Instant;
 use playback::{Cartridge, Command, Playback};
 use retroflux_frontend::pad::{self, Input, MenuPad};
 use retroflux_frontend::{Backend, Control, GameScreen, Launch, Status};
-use retroflux_input::Pad;
+use retroflux_input::{PLAYERS, Pad};
 use retroflux_video::FrameReceiver;
 
-pub const EXTENSIONS: &[&str] = &["gb", "gbc", "pulse"];
+pub use playback::EXTENSIONS;
 
 /// Share a monotonic timeline between the window and playback threads.
 /// Use fixed stage names so timing logs never need game titles or paths.
@@ -107,17 +108,26 @@ impl Game {
         self.screen.control.player.finished()
     }
 
-    pub fn pad(&mut self, mut pad: Pad) -> bool {
+    pub fn pad(&mut self, pad: Pad) -> bool {
+        let mut pads = [Pad::default(); PLAYERS];
+        pads[0] = pad;
+        self.pads(pads)
+    }
+
+    /// Publish one coherent sample for every port. Only player one navigates the menu.
+    pub fn pads(&mut self, mut pads: [Pad; PLAYERS]) -> bool {
         let paused = self.screen.menu_open();
         let control = &mut self.screen.control;
-        if control.pad.sample(&mut pad, paused) {
+        if control.pad.sample(&mut pads[0], paused) {
             // Don't coalesce down/up pairs or let a chord enter the game.
-            control.player.send(Command::Pad(Pad::default()));
+            control
+                .player
+                .send(Command::Pads([Pad::default(); PLAYERS]));
             self.screen.process_input();
             return true;
         }
         if !paused {
-            control.player.send(Command::Pad(pad));
+            control.player.send(Command::Pads(pads));
         }
         false
     }

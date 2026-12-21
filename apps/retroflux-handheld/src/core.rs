@@ -97,7 +97,13 @@ mod tests {
     use super::*;
     #[test]
     fn explicit_mapping_cannot_replace_native_cores_or_match_arbitrary_files() {
-        assert_eq!(extensions("GDI,chd").unwrap(), ["gdi", "chd"]);
+        assert_eq!(extensions("GDI,cdi").unwrap(), ["gdi", "cdi"]);
+        for ext in EXTENSIONS {
+            assert!(extensions(&ext.to_ascii_uppercase()).is_err(), "{ext}");
+        }
+        for ext in ["gba", "nes", "sfc", "smc", "chd", "cue", "md", "gg"] {
+            assert_eq!(extensions(ext).is_ok(), !EXTENSIONS.contains(&ext), "{ext}");
+        }
         for invalid in ["", "*", "zip,", "GBC", "pulse", "chd,gb", ".cue", "../lib"] {
             assert!(extensions(invalid).is_err(), "{invalid}");
         }

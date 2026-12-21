@@ -46,13 +46,18 @@ Add `--pin genesis "$GENESIS_SHA" ../retroflux-genesis` and/or
 `--pin psx "$PSX_SHA" ../retroflux-psx` **only** for explicitly selected
 technical previews. Genesis Plus GX has non-commercial and file-specific
 terms. PSX metadata identifies the required user-supplied BIOS; none is
-included. Neither preview gets a playback qualification.
+included. Neither preview gets a playback qualification from packaging.
+For [native playback](native-playback.md), use the guest revisions tested
+there, including PSX `fe830e6ac08d03b4e108219e8a87c9051153d4f0` for mounted
+disc identity. New desktop packages link the Nintendo cores by default and
+any selected previews into **the executable**, not just the separate exports.
+Removing a preview library does not remove it from that executable.
 
 Use `--source-only` to stop before compilation, e.g. to retain the archive
 before an expensive rebuild. The builder checks HEAD and Git status (including
 untracked, non-ignored files), then exports commits with `git archive`. It
 never copies worktree directories. In those temporary exports only, the
-frontend's native GB dependency and the ports' Git SDK dependencies become
+frontend's native core dependencies and the ports' Git SDK dependencies become
 relative paths to the selected siblings. These explicit pins take precedence
 over the original Git edges. Cargo reconciles locks offline; registry packages
 must match a name, version, source and checksum from the input locks. One

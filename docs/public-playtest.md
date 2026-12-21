@@ -3,6 +3,9 @@
 **Not a download or a compatibility promise.** [0.1.0](releases.md) remains
 the public release. Each host, core and platform needs a separate decision.
 A successful build, a matching route and a finished game are different results.
+The [native integration report](native-playback.md) covers a subsequent
+application build, including a failing SNES diagnostic outside acceptance.
+The original private RC1 packages do not include that desktop mode.
 
 ## Starting safely
 

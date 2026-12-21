@@ -251,6 +251,49 @@ pub fn verify_state(game: &mut Game, end: Instant, mut wait: impl FnMut()) -> Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handheld_library_accepts_profile_and_explicit_external_formats() -> AppResult<()> {
+        #[derive(Clone, Copy)]
+        struct TestDevice;
+        impl Profile for TestDevice {
+            fn data_directory(self) -> &'static str {
+                "data"
+            }
+            fn platform(self) -> retroflux_frontend::Platform {
+                retroflux_frontend::Platform::TrimuiBrick
+            }
+        }
+
+        for ext in [
+            "gb",
+            "gbc",
+            "pulse",
+            "gdi",
+            #[cfg(any(feature = "nes", feature = "nintendo"))]
+            "nes",
+            #[cfg(feature = "nintendo")]
+            "gba",
+            #[cfg(feature = "nintendo")]
+            "sfc",
+            #[cfg(feature = "nintendo")]
+            "smc",
+        ] {
+            let root = tempfile::tempdir()?;
+            let storage = Storage::card(TestDevice, root.path());
+            std::fs::create_dir(&storage.roms)?;
+            std::fs::write(storage.roms.join(format!("Only.{ext}")), [])?;
+            let mut app = storage.application(["gdi"])?;
+            let end = Instant::now() + Duration::from_secs(5);
+            while !app.playable() {
+                assert!(Instant::now() < end, "missing .{ext}");
+                app.update();
+                std::thread::yield_now();
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn ready_follows_the_first_successful_presentation_only() -> AppResult<()> {
         let dir = tempfile::tempdir()?;

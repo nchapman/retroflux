@@ -5,8 +5,8 @@ mod settings;
 mod transport;
 
 use crate::log_launch;
-pub use cartridge::Cartridge;
 use cartridge::Saves;
+pub use cartridge::{Cartridge, EXTENSIONS};
 use settings::Settings;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,16 +20,18 @@ use retroflux_audio::Output;
 use retroflux_audio::{Sound, SoundStats};
 use retroflux_core::{AudioSink, AvInfo, Host, Session, StereoSample};
 use retroflux_frontend::{Command as Action, Status};
+#[cfg(all(test, feature = "gb"))]
 use retroflux_gb::GameBoy;
 use retroflux_input::{LiveInput, PLAYERS, Pad};
 use retroflux_player::{Command as Transport, Player, State, Stats};
+#[cfg(test)]
 use retroflux_pulse::Pulse;
 use retroflux_runtime::StateSlots;
 use retroflux_sdk::Emulator;
 use retroflux_video::FrameReceiver;
 
 pub enum Command {
-    Pad(Pad),
+    Pads([Pad; PLAYERS]),
     Pause,
     Suspend,
     Resume,
@@ -49,9 +51,8 @@ impl Playback {
         wake: impl Fn() + Send + 'static,
         open: impl Fn(AvInfo, u8) -> Option<Sound> + Send + 'static,
     ) -> std::io::Result<(Self, FrameReceiver)> {
-        Self::worker(wake, move |player, worker| match cartridge {
-            Cartridge::Pulse { .. } => play::<Pulse>(cartridge, player, worker, open),
-            Cartridge::GameBoy { .. } => play::<GameBoy>(cartridge, player, worker, open),
+        Self::worker(wake, move |player, worker| {
+            cartridge.play(player, worker, open)
         })
     }
 
@@ -92,16 +93,16 @@ impl Playback {
     pub fn send(&self, cmd: Command) {
         let mut state = self.controls.state.lock().unwrap();
         match cmd {
-            Command::Pad(pad) => {
+            Command::Pads(pads) => {
                 if state.running {
-                    state.pad = pad;
+                    state.pads = pads;
                 }
                 // Sample at the next deadline, not at the touch event rate.
                 return;
             }
             Command::Pause | Command::Suspend => {
                 state.running = false;
-                state.pad = Pad::default();
+                state.pads = [Pad::default(); PLAYERS];
             }
             Command::Resume if state.running => return,
             Command::Resume => state.running = true,
@@ -178,7 +179,7 @@ struct Controls {
 
 #[derive(Default)]
 struct Pending {
-    pad: Pad,
+    pads: [Pad; PLAYERS],
     running: bool,
     queue: VecDeque<Event>,
     updates: VecDeque<Status>,
@@ -211,7 +212,7 @@ impl Controls {
             if let Some(due) = deadline {
                 let wait = due.saturating_duration_since(Instant::now());
                 if wait.is_zero() {
-                    return Event::Control(Command::Pad(state.pad));
+                    return Event::Control(Command::Pads(state.pads));
                 }
                 state = self.changed.wait_timeout(state, wait).unwrap().0;
             } else {
@@ -258,13 +259,12 @@ fn play<E: Emulator>(
     mut player: Player,
     worker: Worker<'_>,
     open: impl Fn(AvInfo, u8) -> Option<Sound>,
+    load: cartridge::Loader<E>,
 ) -> Result<(), String> {
-    let bytes = cartridge.read().map_err(|e| e.to_string())?;
-    log_launch("cartridge read");
     let (path, directory) = cartridge.paths();
     std::fs::create_dir_all(directory).map_err(|e| format!("Opening saves: {e}"))?;
-    let (settings, mut session) =
-        Settings::load::<E>(path, directory, &bytes).map_err(|e| e.to_string())?;
+    let settings = Settings::open::<E>(path, directory).map_err(|e| e.to_string())?;
+    let (mut session, bytes) = load(&cartridge, &settings.choices()).map_err(|e| e.to_string())?;
     log_launch("settings and core loaded");
     let slots = StateSlots::new(
         directory,
@@ -275,9 +275,10 @@ fn play<E: Emulator>(
     .map_err(|e| format!("Opening state slots: {e}"))?;
     let name = E::INFO.name;
     // The host controls media volume. Only attenuate Pulse's continuous test tone.
-    let volume = match cartridge {
-        Cartridge::Pulse { .. } => 10,
-        Cartridge::GameBoy { .. } => 100,
+    let volume = if E::INFO.name == retroflux_pulse::Pulse::INFO.name {
+        10
+    } else {
+        100
     };
     let mode = session.av_info();
     if !player.configure(mode) {
@@ -440,15 +441,13 @@ where
                 });
                 player.command(Transport::Resume, now);
             }
-            Event::Control(Command::Pad(pad)) => {
+            Event::Control(Command::Pads(pads)) => {
                 let now = Instant::now();
                 let audible = menu.audible();
                 if audible && let Some(delay) = sound.as_mut().and_then(|s| s.pressure_delay(now)) {
                     player.restart(now + delay);
                     continue;
                 }
-                let mut pads = [Pad::default(); PLAYERS];
-                pads[0] = pad;
                 input.set_pads(pads);
                 let tick = player
                     .tick_with(now, &mut Discard, input, |mut host, mode, stalled| {

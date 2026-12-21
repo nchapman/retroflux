@@ -18,10 +18,21 @@ export AR_aarch64_linux_android="$bin/llvm-ar"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS='-C link-arg=-Wl,-z,max-page-size=16384'
 
+# Usage: build.sh [check] [nintendo]. Never opt in via an ambient setting.
+check=false
 if [ "${1:-}" = check ]; then
-    exec cargo clippy --locked --target "$target" --release -p retroflux-android -- -D warnings
+    check=true
+    shift
 fi
-cargo build --locked --release --target "$target" -p retroflux-android
+case "$#:${1:-}" in
+    0:) ;;
+    1:nintendo|1:full) set -- --features "$1" ;; # full exists only in private archives
+    *) echo 'Usage: build.sh [check] [nintendo]' >&2; exit 1 ;;
+esac
+if "$check"; then
+    exec cargo clippy --locked --target "$target" --release -p retroflux-android "$@" -- -D warnings
+fi
+cargo build --locked --release --target "$target" -p retroflux-android "$@"
 mkdir -p "$out/lib/arm64-v8a"
 lib=libretroflux_android.so
 "$bin/llvm-strip" -o "$out/lib/arm64-v8a/$lib" "${CARGO_TARGET_DIR:-target}/$target/release/$lib"
