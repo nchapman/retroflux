@@ -229,6 +229,8 @@ impl Bench<'_> {
         row: &mut CaseReport<'_>,
         totals: &mut BTreeMap<Side, Pool>,
     ) -> AppResult<()> {
+        let rumble =
+            super::super::channels(&case.compare)?.contains(&super::super::Channel::Rumble);
         let mut order: Vec<_> = self.cores.iter().collect();
         let mut pools: BTreeMap<Side, Pool> = BTreeMap::new();
         for trial in 1..=self.trials {
@@ -237,6 +239,8 @@ impl Bench<'_> {
                 let side = core.side;
                 core.checked()?;
                 let request = Request {
+                    rumble,
+                    reference: side == "reference",
                     core: core.path.to_owned(),
                     options: core.options.to_vec(),
                     content: case.content.as_ref().map(|p| self.root.join(p)),

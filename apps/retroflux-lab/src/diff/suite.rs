@@ -326,8 +326,17 @@ fn generate(
         argv.push(format!("--goal={}", case.goal).into());
         argv.push(format!("--endpoint={endpoint}").into());
     }
+    if super::channels(&case.compare)?.contains(&super::Channel::Rumble) {
+        argv.push("--rumble".into());
+    }
     if case.single_pad {
         argv.push("--single-pad".into());
+    }
+    for value in &case.reference_controllers {
+        argv.push(format!("--reference-controller={value}").into());
+    }
+    for value in &case.candidate_controllers {
+        argv.push(format!("--candidate-controller={value}").into());
     }
     for choice in &case.choices {
         argv.push(format!("--choice={choice}").into());

@@ -22,6 +22,8 @@ use crate::{
 };
 
 pub(super) struct Request {
+    pub rumble: bool,
+    pub reference: bool,
     pub core: PathBuf,
     pub options: Vec<String>,
     pub content: Option<PathBuf>,
@@ -48,6 +50,8 @@ pub(super) struct Measurement {
 // frozen metadata and interval travel together as one JSON line.
 #[derive(Deserialize, Serialize)]
 struct Interval {
+    rumble: bool,
+    reference: bool,
     recording_checksum: String,
     recording_frames: u64,
     content_id: String,
@@ -137,6 +141,8 @@ pub(super) fn measure(
     drop(command);
     let exchange = || -> AppResult<String> {
         let interval = Interval {
+            rumble: request.rumble,
+            reference: request.reference,
             recording_checksum: request.recording_checksum.clone(),
             recording_frames: request.recording_frames,
             content_id: request.content_id.clone(),
@@ -254,11 +260,16 @@ fn replay(
         system: path("work").join("system"),
         save: path("work").join("save"),
     };
+    let mut feedback = crate::diff::rumble::Feedback::default();
     let mut host = Host {
         input: &mut Frame::default(),
         video: &mut Video::default(),
         audio: &mut Discard,
-        av: &mut Discard,
+        av: if interval.rumble {
+            &mut feedback
+        } else {
+            &mut Discard
+        },
     };
     let requested = retroflux_libretro::parse_option_overrides(
         args.get_many::<String>("set-option")
@@ -278,6 +289,17 @@ fn replay(
         recording.check_content(id)?;
         if recording.single_pad {
             session.set_single_pad(&mut host)?;
+        }
+        let devices = if interval.reference {
+            &recording.layout.reference
+        } else {
+            &recording.layout.candidate
+        };
+        for &(port, device) in devices {
+            session.set_controller(&mut host, port, device)?;
+        }
+        if interval.rumble && !session.rumble_available() {
+            return Err("rumble unavailable at frame 0".into());
         }
         if blake3::Hash::from(id).to_string() != interval.content_id {
             return Err("content changed since freeze".into());

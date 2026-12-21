@@ -39,6 +39,12 @@ impl InputInfo {
         &self.controllers
     }
 
+    pub(super) fn advertises_controller(&self, port: u32, device: u32) -> bool {
+        self.controllers
+            .iter()
+            .any(|c| c.port == port && (device == RETRO_DEVICE_NONE || c.id == device))
+    }
+
     // Some cores label standard buttons without registering selectable types.
     // Infer only this fixed layout, never arbitrary devices or extra ports.
     pub(super) fn describes_pad_pair(&self) -> bool {
@@ -280,11 +286,24 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        assert!(env.input.rumble.is_none());
+        env = new_session();
         host.av = &mut init;
         let rumble = callbacks::invoke(&mut env, Some(&mut host), false, negotiate)
             .unwrap()
             .unwrap();
         host.av = &mut run;
+        // Owner-thread calls are events, including identical writes and stops.
+        for (strong, weak) in [(1, 1), (1, 1), (32000, 16000), (0, 0), (0, 0)] {
+            callbacks::invoke(&mut env, Some(&mut host), true, || {
+                // SAFETY: The negotiated callback takes only ABI scalars.
+                unsafe {
+                    assert!(rumble(2, RETRO_RUMBLE_STRONG, strong));
+                    assert!(rumble(2, RETRO_RUMBLE_WEAK, weak));
+                }
+            })
+            .unwrap();
+        }
         // The worker can run even between exports. Queuing cannot confirm
         // device support, so it must not report success.
         std::thread::spawn(move || {
@@ -347,6 +366,16 @@ mod tests {
         assert_eq!(
             run.0,
             [
+                (2, RumbleMotor::Strong, 1),
+                (2, RumbleMotor::Weak, 1),
+                (2, RumbleMotor::Strong, 1),
+                (2, RumbleMotor::Weak, 1),
+                (2, RumbleMotor::Strong, 32000),
+                (2, RumbleMotor::Weak, 16000),
+                (2, RumbleMotor::Strong, 0),
+                (2, RumbleMotor::Weak, 0),
+                (2, RumbleMotor::Strong, 0),
+                (2, RumbleMotor::Weak, 0),
                 (1, RumbleMotor::Strong, u16::MAX),
                 (2, RumbleMotor::Strong, 1000),
                 (2, RumbleMotor::Weak, 0),
@@ -491,6 +520,27 @@ mod tests {
             description: "Special pad".into(),
         });
         assert!(!info.describes_pad_pair());
+    }
+
+    #[test]
+    fn explicit_controller_requires_the_exact_choice_on_the_requested_port() {
+        let mut info = InputInfo::default();
+        assert!(!info.advertises_controller(0, RETRO_DEVICE_NONE));
+        assert!(!info.advertises_controller(0, RETRO_DEVICE_JOYPAD));
+        for (port, id) in [(0, RETRO_DEVICE_JOYPAD), (1, 0x101)] {
+            info.controllers.push(ControllerType {
+                port,
+                id,
+                description: "Pad".into(),
+            });
+            assert!(info.advertises_controller(port, id));
+            assert!(info.advertises_controller(port, RETRO_DEVICE_NONE));
+        }
+        assert!(!info.advertises_controller(0, 0x101));
+        assert!(!info.advertises_controller(1, RETRO_DEVICE_JOYPAD));
+        assert!(!info.advertises_controller(1, 0x201));
+        assert!(!info.advertises_controller(2, RETRO_DEVICE_NONE));
+        assert!(!info.advertises_controller(u32::MAX, 0x101));
     }
 
     #[test]

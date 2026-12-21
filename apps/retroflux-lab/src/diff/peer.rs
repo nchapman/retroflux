@@ -91,7 +91,8 @@ pub(super) struct Summary {
 }
 
 #[derive(Default)]
-pub(super) struct WorkerSettings {
+pub(super) struct WorkerSettings<'a> {
+    pub devices: &'a [(u32, u32)],
     pub recording: bool,
     pub single_pad: bool,
     // None leaves the loader default intact for non-suite commands.
@@ -104,6 +105,7 @@ impl Peer {
         side: &'static str,
         firmware: &Firmware,
         replay: Option<&super::Replay>,
+        devices: &[(u32, u32)],
     ) -> AppResult<Self> {
         Self::launch(
             side,
@@ -114,7 +116,14 @@ impl Peer {
             args.get_one::<PathBuf>("content"),
             args.get_one::<Vec<Channel>>("compare").unwrap(),
             WorkerSettings {
-                recording: replay.is_some(),
+                devices,
+                recording: replay.is_some()
+                    || args.contains_id("reference-controller")
+                    || args.contains_id("candidate-controller")
+                    || args
+                        .get_one::<Vec<Channel>>("compare")
+                        .unwrap()
+                        .contains(&Channel::Rumble),
                 single_pad: replay.is_some_and(|r| r.single_pad),
                 ..Default::default()
             },
@@ -122,15 +131,25 @@ impl Peer {
         )
     }
 
-    pub fn oracle(args: &ArgMatches, label: &'static str, firmware: &Firmware) -> AppResult<Self> {
+    pub fn oracle(
+        args: &ArgMatches,
+        label: &'static str,
+        firmware: &Firmware,
+        devices: &[(u32, u32)],
+    ) -> AppResult<Self> {
         // Video first: playtest uses observation 0 for novelty.
         Self::launch(
             label,
             args.get_one::<PathBuf>("core").unwrap(),
             args.get_many::<String>("set-option").into_iter().flatten(),
             args.get_one::<PathBuf>("content"),
-            &[Channel::Video, Channel::Audio, Channel::Av],
+            if args.get_flag("rumble") {
+                &[Channel::Video, Channel::Audio, Channel::Av, Channel::Rumble]
+            } else {
+                &[Channel::Video, Channel::Audio, Channel::Av]
+            },
             WorkerSettings {
+                devices,
                 recording: true,
                 single_pad: args.get_flag("single-pad"),
                 ..Default::default()
@@ -145,7 +164,7 @@ impl Peer {
         options: impl Iterator<Item = &'a String>,
         content: Option<&PathBuf>,
         channels: &[Channel],
-        settings: WorkerSettings,
+        settings: WorkerSettings<'_>,
         firmware: &Firmware,
     ) -> AppResult<Self> {
         let (socket, remote) = UnixStream::pair()?;
@@ -172,6 +191,11 @@ impl Peer {
         if let Some(verbose) = settings.verbose_core_logs {
             command.arg("--verbose-core-logs").arg(verbose.to_string());
         }
+        for &(port, device) in settings.devices {
+            command
+                .arg("--controller")
+                .arg(format!("{}={device}", port + 1));
+        }
         if settings.single_pad {
             command.arg("--single-pad");
         }
@@ -187,13 +211,29 @@ impl Peer {
         let child = command
             .spawn()
             .map_err(|e| format!("starting {side}: {e}"))?;
-        Ok(Self {
+        let mut peer = Self {
             side,
             child,
             socket: Socket::new(socket),
             count: channels.len(),
             _directory: directory,
-        })
+        };
+        // Surface device errors in machine-readable suite reports, not just
+        // the child's stderr. An unavailable device must never look like EOF.
+        if !settings.devices.is_empty() {
+            let mut status = [0];
+            peer.socket
+                .read_exact(&mut status)
+                .map_err(|e| format!("{side} worker selecting controllers: {e}"))?;
+            if status[0] != 0 {
+                let (port, device) = settings
+                    .devices
+                    .get(usize::from(status[0]) - 1)
+                    .ok_or("invalid worker controller response")?;
+                return Err(format!("{side} failed to select controller P{} device {device}; check advertised devices",port+1).into());
+            }
+        }
+        Ok(peer)
     }
 
     pub fn receive(&mut self, frame: u64) -> AppResult<Summary> {
@@ -396,7 +436,7 @@ pub(crate) fn worker(path: &Path, args: &ArgMatches) -> AppResult<()> {
             .flatten()
             .map(String::as_str),
     )?;
-    let mut capture = Capture::new(args.get_flag("recording"));
+    let mut capture = Capture::new(args.get_flag("recording"), channels);
     let mut core = open(path)?;
     if let Some(&verbose) = args.get_one::<bool>("verbose-core-logs") {
         core.set_log_level(super::suite::replay_log_level(verbose));
@@ -407,6 +447,17 @@ pub(crate) fn worker(path: &Path, args: &ArgMatches) -> AppResult<()> {
         session.validate_options(&requested)?;
         if args.get_flag("single-pad") {
             session.set_single_pad(&mut capture.host())?;
+        }
+        let devices =
+            super::controllers::parse(args.get_many::<String>("controller").into_iter().flatten())?;
+        if !devices.is_empty() {
+            for (index, &(port, device)) in devices.iter().enumerate() {
+                if let Err(error) = session.set_controller(&mut capture.host(), port, device) {
+                    socket.write_all(&[index as u8 + 1])?;
+                    return Err(error.into());
+                }
+            }
+            socket.write_all(&[0])?;
         }
         serve(&mut socket, &mut session, &mut capture, channels)
     })();
@@ -592,8 +643,15 @@ fn serve(
         summary.clear();
         summary.push(u8::from(step == Step::Shutdown));
         summary.push(unavailable);
-        for bytes in &snapshot {
-            summary.extend_from_slice(blake3::hash(bytes).as_bytes());
+        for (channel, bytes) in channels.iter().zip(&snapshot) {
+            // A transition probe may need the original levels after restore,
+            // when INSPECT can no longer fetch them. They fit in a digest slot.
+            if *channel == Channel::Rumble {
+                summary.extend_from_slice(bytes);
+                summary.resize(summary.len() + (32 - bytes.len()), 0);
+            } else {
+                summary.extend_from_slice(blake3::hash(bytes).as_bytes());
+            }
         }
         socket.write_all(&summary)?;
         let command = loop {

@@ -64,7 +64,7 @@ fn same_failure(original: &Value, trial: &Value) -> bool {
 
 fn encode(path: &Path, source: &Replay, frames: &[Frame]) -> AppResult<Recording> {
     let mut recording =
-        Recording::create_with_controllers(path, source.content(), source.single_pad)?;
+        Recording::create_with_layout(path, source.content(), source.single_pad, &source.layout)?;
     for &frame in frames {
         recording.push(frame)?;
     }

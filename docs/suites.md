@@ -149,6 +149,14 @@ For example, after reviewing a recording you already have:
   any necessary core options separately and verify the resulting devices.
   Use `.rfr`; inspection and freeze reject a layout mismatch. Omit the field
   for core defaults.
+- For [two controllers](playtest.md#two-controllers), set e.g.
+  `"reference_controllers": ["1=517", "2=517"]` in the case. Supply
+  `candidate_controllers` independently or omit it and pass startup options
+  with `--candidate-option` at comparison time. Both lists are pinned in the
+  plan and recording, not the option values. Don't combine with `single_pad`.
+  Generation, inspection and freeze use only reference devices. The candidate
+  must advertise its pinned devices when run. Include `rumble` in `compare`
+  to negotiate feedback during generation and check it offline.
 - `compare` defaults to `video,audio,av`. Use the same exact channels and
   semantics as [diff](diff.md). Include `system`, `vram`, `save` or `rtc`
   only when available and deterministic. These comparisons don't inform the
@@ -223,7 +231,7 @@ For a tool-assisted speedrun (TAS) converted outside Lab:
 ### Generation fields
 
 Skip generation for existing recordings. Otherwise supply `decisions` (1–128),
-`hold` (1–60 steps per decision) and `choices` (2–8 distinct P1 chords, e.g.
+`hold` (1–60 steps per decision) and `choices` (2–8 distinct snapshots, e.g.
 `["idle", "start", "right", "right+a"]`). Create the parent directories.
 Leave milestones out until review. A declared budget must match the recording
 length exactly. For a manual recording, omit all three generation fields.

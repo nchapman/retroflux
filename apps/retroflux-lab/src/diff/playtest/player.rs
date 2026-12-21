@@ -316,6 +316,13 @@ impl Decision<'_> {
             self.hold
         ));
 
+        if self.choices.iter().any(|c| c.buttons.contains([':', '='])) {
+            state.push_str(" + combines simultaneous inputs. Each term targets P1 unless prefixed (e.g. p2:b targets P2). Unlisted controls are neutral.");
+        }
+        if self.choices.iter().any(|c| c.buttons.contains('=')) {
+            state.push_str(" lx/ly and rx/ry are left and right stick axes (-32768 to 32767; negative is left/up).");
+        }
+
         let hints = if prefer_new_views {
             self.view_hints()
         } else {
@@ -367,7 +374,37 @@ fn selection(response: &Value, count: usize) -> AppResult<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::Picture;
+    use super::{Choice, Decision, Filmstrip, Picture};
+
+    #[test]
+    fn mixed_actions_reach_model_options_and_history_verbatim() {
+        let label = "p1:lx=-123+p1:a+p2:ry=400+p2:b";
+        let mut filmstrip = Filmstrip::new(None);
+        filmstrip.advance(label, 3, None);
+        let choice = |buttons| Choice {
+            buttons,
+            steps: Vec::new(),
+            new_images: 0,
+            changes: 0,
+            shutdown: false,
+            screen: None,
+        };
+        let turn = Decision {
+            held: Some(1),
+            hold: 3,
+            filmstrip: &filmstrip,
+            choices: vec![choice("idle"), choice(label)],
+        };
+        let request = turn.request("goal", false);
+        let state = request["state"].as_str().unwrap();
+        assert!(state.contains(label));
+        assert!(state.contains("P1"));
+        assert!(state.contains("rx/ry"));
+        assert_eq!(
+            request["decisions"][0]["options"][1]["description"],
+            format!("hold {label} → no image")
+        );
+    }
 
     #[test]
     fn view_similarity_ignores_less_than_one_percent_of_pixels() {

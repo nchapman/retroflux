@@ -255,10 +255,14 @@ fn prepare_playback(
 )> {
     let saves = persistence::Persistence::restore(session, host, args)?;
     let recording = recording::RecordingMode::start(args.recording.as_ref(), session)?;
-    if let recording::RecordingMode::Play(replay) = &recording
-        && replay.single_pad
-    {
-        session.set_single_pad(host)?;
+    if let recording::RecordingMode::Play(replay) = &recording {
+        if replay.single_pad {
+            session.set_single_pad(host)?;
+        }
+        // Watching a Lab recording reproduces the original reference run.
+        for &(port, device) in &replay.layout.reference {
+            session.set_controller(host, port, device)?;
+        }
     }
     let budget = recording.budget(args.frames)?;
     Ok((saves, recording, budget))

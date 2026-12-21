@@ -2,7 +2,7 @@ use retroflux_compare::capture::Capture as OutputCapture;
 use retroflux_core::{Control, Device, Host, InputSource, Joypad};
 use retroflux_libretro::{CoreError, LibretroSession, MemoryRegion};
 
-use super::{AppResult, ByteDifference, Channel, Difference, Frame};
+use super::{AppResult, ByteDifference, Channel, Difference, Frame, rumble};
 
 // The coordinator advances this mask once per step, not once per poll. A
 // difference in polling frequency must not shift the rest of the input script.
@@ -49,21 +49,27 @@ pub(super) struct Capture {
     input: Pad,
     recording: Option<Frame>,
     output: OutputCapture,
+    feedback: Option<rumble::Feedback>,
 }
 
 impl Capture {
-    pub fn new(recording: bool) -> Self {
+    pub fn new(recording: bool, channels: &[Channel]) -> Self {
         Self {
             recording: recording.then(Frame::default),
+            feedback: channels.contains(&Channel::Rumble).then(Default::default),
             ..Self::default()
         }
     }
 
     pub fn host(&mut self) -> Host<'_> {
-        self.output.host(match &mut self.recording {
+        let mut host = self.output.host(match &mut self.recording {
             Some(frame) => frame,
             None => &mut self.input,
-        })
+        });
+        if let Some(feedback) = &mut self.feedback {
+            host.av = feedback;
+        }
+        host
     }
 
     pub fn begin(&mut self, input: Frame) {
@@ -106,13 +112,25 @@ impl Capture {
                 data.push(Cow::Borrowed(&[][..]));
             }
         }
+        // Use the shared AV encoder even when feedback owns the host AV sink.
+        if let Some(mode) = self.feedback.as_mut().and_then(|f| f.mode.take())
+            && !self.output.host(&mut self.input).av.configure(mode)
+        {
+            return Err("invalid AV mode".into());
+        }
         let output = self.output.finish()?;
-        for (&channel, value) in channels.iter().zip(&mut data) {
+        for (data_index, (&channel, value)) in channels.iter().zip(&mut data).enumerate() {
             *value = match channel {
                 Channel::Video => Cow::Borrowed(output.video),
                 Channel::Audio => Cow::Borrowed(output.audio),
                 Channel::Av => Cow::Borrowed(output.av.ok_or("missing AV mode")?),
-                _ => continue,
+                Channel::Rumble => {
+                    if !session.rumble_available() {
+                        unavailable |= 1 << data_index;
+                    }
+                    Cow::Borrowed(&self.feedback.as_ref().unwrap().levels)
+                }
+                Channel::Memory(_) => continue,
             };
         }
         Ok(Snapshot::Data {
@@ -126,6 +144,7 @@ impl Capture {
 pub(super) fn difference(channel: Channel, a: &[u8], b: &[u8]) -> Difference {
     use retroflux_compare::Channel as Shared;
     let kind = match channel {
+        Channel::Rumble => return rumble::difference(a, b),
         Channel::Video => Shared::Video,
         Channel::Audio => Shared::Audio,
         Channel::Av => Shared::Av,
@@ -142,6 +161,7 @@ pub(super) fn difference(channel: Channel, a: &[u8], b: &[u8]) -> Difference {
             reference: byte.reference,
             candidate: byte.candidate,
         }),
+        rumble: None,
         detail: diff.detail,
     }
 }

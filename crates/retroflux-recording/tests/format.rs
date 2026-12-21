@@ -2,7 +2,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use retroflux_recording::{Frame, Recording, Replay};
+use retroflux_recording::{ControllerLayout, Frame, Recording, Replay};
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -137,5 +137,144 @@ fn single_pad_is_part_of_verified_input_identity() -> Result {
     bytes[7] = 1;
     fs::write(&path, bytes)?;
     assert!(Replay::open(&path).is_err());
+    Ok(())
+}
+
+fn record_layout(path: &Path, single_pad: bool, layout: &ControllerLayout) -> Result {
+    let mut writer = Recording::create_with_layout(path, [42; 32], single_pad, layout)?;
+    writer.push(sample(0))?;
+    writer.publish(1, |_| Ok(()))
+}
+
+#[test]
+fn empty_layout_preserves_v1_and_v2_headers_payloads_and_pins() -> Result {
+    let dir = tempfile::tempdir()?;
+    let legacy = dir.path().join("legacy.rfm");
+    let empty = ControllerLayout::default();
+    record_layout(&legacy, false, &empty)?;
+    let raw = fs::read(&legacy)?;
+    Replay::open(&legacy)?.check_layout(false, &empty)?;
+    for single_pad in [false, true] {
+        let path = dir.path().join(format!("{single_pad}.rfr"));
+        record_layout(&path, single_pad, &empty)?;
+        let replay = Replay::open(&path)?;
+        assert_eq!(replay.layout, empty);
+        replay.check_layout(single_pad, &empty)?;
+        let version = if single_pad { 2 } else { 1 };
+        let mut logical = b"RFXINPT".to_vec();
+        logical.push(version);
+        logical.extend_from_slice(&[42; 32]);
+        if single_pad {
+            logical.push(1);
+        }
+        logical.extend_from_slice(&sample(0).0);
+        assert_eq!(&replay.checksum, blake3::hash(&logical).as_bytes());
+        if !single_pad {
+            assert_eq!(&raw[..80], logical);
+        }
+        let mut expected = b"RFXRECD".to_vec();
+        expected.push(version);
+        expected.extend_from_slice(&[42; 32]);
+        expected.push(1);
+        if single_pad {
+            expected.push(1);
+        }
+        let payload = zstd::bulk::compress(&sample(0).0, 3)?;
+        expected.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        expected.extend_from_slice(&payload);
+        expected.extend_from_slice(&1u64.to_le_bytes());
+        expected.extend_from_slice(&replay.checksum);
+        assert_eq!(fs::read(path)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn v3_canonicalizes_per_side_ports_and_verifies_the_entire_layout() -> Result {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("explicit.rfr");
+    let other = dir.path().join("sorted.rfr");
+    let layout = ControllerLayout {
+        reference: vec![(3, 0x87654321), (0, 0)],
+        candidate: vec![(0, u32::MAX)],
+    };
+    record_layout(&path, false, &layout)?;
+    let mut replay = Replay::open(&path)?;
+    assert_eq!(replay.encoding(), "zstd");
+    assert!(!replay.single_pad);
+    assert_eq!(replay.layout.reference, [(0, 0), (3, 0x87654321)]);
+    assert_eq!(replay.layout.candidate, layout.candidate);
+    assert_eq!(replay.read_frame()?, sample(0).0);
+    replay.check_layout(false, &layout)?;
+    assert!(replay.check_layout(true, &layout).is_err());
+    assert!(replay.check_controllers(false).is_err());
+    assert!(replay.check_controllers(true).is_err());
+    record_layout(&other, false, &replay.layout)?;
+    let good = fs::read(&path)?;
+    assert_eq!(good, fs::read(other)?);
+    assert_eq!(&good[..8], b"RFXRECD\x03");
+    let config = [9, 0, 0, 0, 0, 0x21, 0x43, 0x65, 0x87, 1, 255, 255, 255, 255];
+    assert_eq!(&good[41..55], config);
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"RFXINPT\x03")
+        .update(&[42; 32])
+        .update(&config)
+        .update(&sample(0).0);
+    assert_eq!(hash.finalize().as_bytes(), &replay.checksum);
+    for (offset, value) in [(41, 10), (42, 1), (50, 2), (54, 0)] {
+        let mut bad = good.clone();
+        bad[offset] = value;
+        fs::write(&path, bad)?;
+        assert_eq!(
+            Replay::open(&path).err().unwrap().to_string(),
+            "input recording checksum mismatch"
+        );
+    }
+    for config in [&[0, 0][..], &[16, 0], &[0, 16]] {
+        let mut bad = good.clone();
+        bad.splice(41..55, config.iter().copied());
+        fs::write(&path, bad)?;
+        assert!(Replay::open(&path).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn one_sided_disconnects_are_distinct_and_invalid_overrides_fail_closed() -> Result {
+    let dir = tempfile::tempdir()?;
+    let reference = ControllerLayout {
+        reference: vec![(0, 0)],
+        candidate: vec![],
+    };
+    let candidate = ControllerLayout {
+        reference: vec![],
+        candidate: vec![(0, 0)],
+    };
+    let path = dir.path().join("ref.rfr");
+    let other = dir.path().join("candidate.rfr");
+    record_layout(&path, false, &reference)?;
+    record_layout(&other, false, &candidate)?;
+    let replay = Replay::open(&path)?;
+    let second = Replay::open(&other)?;
+    assert_eq!(replay.layout, reference);
+    assert_eq!(second.layout, candidate);
+    assert_ne!(replay.checksum, second.checksum);
+    assert!(replay.check_layout(false, &candidate).is_err());
+    let bad = dir.path().join("bad.rfr");
+    assert!(record_layout(&bad, true, &reference).is_err());
+    assert!(record_layout(&bad.with_extension("RFM"), false, &candidate).is_err());
+    for layout in [
+        ControllerLayout {
+            reference: vec![(0, 0), (0, 1)],
+            candidate: vec![],
+        },
+        ControllerLayout {
+            reference: vec![],
+            candidate: vec![(4, 1)],
+        },
+    ] {
+        assert!(record_layout(&bad, false, &layout).is_err());
+        assert!(replay.check_layout(false, &layout).is_err());
+    }
     Ok(())
 }
