@@ -11,10 +11,10 @@ fn rejection(arms: Tokens) -> String {
 }
 
 #[test]
-fn plan_options_reject_typos_and_duplicates() {
+fn decoder_options_reject_typos_and_duplicates() {
     for options in [
         quote!(32, plans = Plan),
-        quote!(32, plan = A, plan = B),
+        quote!(32, group = 4, group = 2),
         quote!(8, identify = a, identify = b),
     ] {
         assert!(syn::parse2::<Options>(options).is_err());
@@ -27,10 +27,82 @@ fn specialization_is_only_for_direct_byte_dispatch() {
         quote!(16, specialize),
         quote!(32, specialize),
         quote!(8, specialize, specialize),
-        quote!(8, specialize, plan = Plan),
-        quote!(8, plan = Plan, specialize),
+        quote!(8, specialize, group = 1),
+        quote!(8, group = 1, specialize),
     ] {
         assert!(syn::parse2::<Options>(options).is_err());
+    }
+}
+
+#[test]
+fn incomplete_maps_report_the_lowest_missing_word() {
+    let message = rejection(quote! {
+        Evens(".......0") => (),
+        LowOdds("0......1") => (),
+        FirstHighOdd(0x81) => (),
+    });
+    assert!(
+        message.contains("63 uncovered words; first: 0x83"),
+        "{message}"
+    );
+
+    let sparse = parse_quote! {
+        fn decode(op: u16) {
+            match op { First(0) => (), Next(1) => () }
+        }
+    };
+    let message = expand(parse_quote!(16), sparse).unwrap_err().to_string();
+    assert!(
+        message.contains("65534 uncovered words; first: 0x0002"),
+        "{message}"
+    );
+
+    // Cover every word except u32::MAX with 32 disjoint rows.
+    let rows = (0..32).map(|i| {
+        let name = Ident::new(&format!("Row{i}"), Span::call_site());
+        let pattern = format!("{}0{}", "1".repeat(i), ".".repeat(31 - i));
+        quote!(#name(#pattern) => (),)
+    });
+    let wide = parse_quote! {
+        fn decode(op: u32) { match op { #(#rows)* } }
+    };
+    let message = expand(parse_quote!(32), wide).unwrap_err().to_string();
+    assert!(
+        message.contains("1 uncovered word; first: 0xffffffff"),
+        "{message}"
+    );
+}
+
+#[test]
+fn fields_cannot_hide_parameters_or_predecoded_locals() {
+    for field in ["cpu:r8", "r#source:b8"] {
+        let function = parse_quote! {
+            fn decode(op: u8, cpu: &mut Cpu) {
+                let source: usize = cpu.index();
+                match op { Load(#field) => () }
+            }
+        };
+        let message = expand(parse_quote!(8), function).unwrap_err().to_string();
+        assert!(message.contains("shadows"), "{message}");
+    }
+}
+
+#[test]
+fn shadowing_checks_destructuring_but_not_locals_in_finished_scopes() {
+    for field in ["index:b8", "value:r8", "temporary:b8"] {
+        let function = parse_quote! {
+            fn decode(op: u8, (index, _): (u8, u8)) {
+                let [value, _] = [1, 2];
+                { let temporary = 1; }
+                match op { Load(#field) => () }
+            }
+        };
+        let result = expand(parse_quote!(8), function);
+        if field == "temporary:b8" {
+            result.unwrap();
+        } else {
+            assert!(result.unwrap_err().to_string().contains("shadows"));
+        }
     }
 }
 

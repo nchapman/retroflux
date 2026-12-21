@@ -27,7 +27,7 @@ use alloc::boxed::Box;
 use alloc::rc::Rc as Shared;
 #[cfg(target_has_atomic = "ptr")]
 use alloc::sync::Arc as Shared;
-use core::ops::{BitAnd, BitOr, BitXor};
+use core::ops::{BitAnd, BitOr, BitXor, Not};
 
 /// Arithmetic on `T`-wide words with guest-chosen input identifiers `I`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,12 +107,24 @@ pub enum Flag<T, I> {
     /// Unsigned carry out of the masked low bits.
     Carry(Expr<T, I>, Expr<T, I>, T),
     /// Signed sum out of range.
-    SignedOverflow(Expr<T, I>, Expr<T, I>),
+    SignedAddOverflow(Expr<T, I>, Expr<T, I>),
+    /// Signed difference out of range.
+    SignedSubOverflow(Expr<T, I>, Expr<T, I>),
+    /// Logical inversion of a predicate.
+    Not(Box<Self>),
 }
 
 impl<T, I> From<bool> for Flag<T, I> {
     fn from(bit: bool) -> Self {
         Self::Constant(bit)
+    }
+}
+
+impl<T, I> Not for Flag<T, I> {
+    type Output = Self;
+
+    fn not(self) -> Self {
+        Self::Not(Box::new(self))
     }
 }
 
@@ -175,8 +187,12 @@ impl<T: Word<Bits = T, Flag = bool> + Copy, I: Copy> Word for Expr<T, I> {
         Chain::Sub(self, rhs, borrow, mask).outputs()
     }
     fn overflowing_signed_add(self, rhs: Self) -> (Self, Self::Flag) {
-        let overflow = Flag::SignedOverflow(self.clone(), rhs.clone());
+        let overflow = Flag::SignedAddOverflow(self.clone(), rhs.clone());
         (self.wrapping_add(rhs), overflow)
+    }
+    fn overflowing_signed_sub(self, rhs: Self) -> (Self, Self::Flag) {
+        let overflow = Flag::SignedSubOverflow(self.clone(), rhs.clone());
+        (self.wrapping_sub(rhs), overflow)
     }
 }
 
@@ -224,7 +240,9 @@ impl<T: Word<Bits = T, Flag = bool> + Copy, I: Copy> Flag<T, I> {
             Self::Zero(x) => x.eval(read).is_zero(),
             Self::HighBit(x) => x.eval(read).high_bit(),
             Self::Carry(a, b, mask) => a.eval(read).carry_out(&b.eval(read), *mask),
-            Self::SignedOverflow(a, b) => a.eval(read).overflowing_signed_add(b.eval(read)).1,
+            Self::SignedAddOverflow(a, b) => a.eval(read).overflowing_signed_add(b.eval(read)).1,
+            Self::SignedSubOverflow(a, b) => a.eval(read).overflowing_signed_sub(b.eval(read)).1,
+            Self::Not(flag) => !flag.eval(read),
         }
     }
 }

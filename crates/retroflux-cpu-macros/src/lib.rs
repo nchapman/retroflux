@@ -16,7 +16,6 @@ struct Options {
     width: u32,
     ty: Ident,
     identify: Option<Ident>,
-    plan: Option<Ident>,
     specialize: bool,
     group: Option<u32>,
 }
@@ -30,15 +29,18 @@ impl Parse for Options {
         }
         let ty = Ident::new(&format!("u{width}"), size.span());
         let mut identify = None;
-        let mut plan = None;
         let mut specialize = false;
         let mut group = None;
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
             let key: Ident = input.parse()?;
-            let slot = match key.to_string().as_str() {
-                "identify" => &mut identify,
-                "plan" => &mut plan,
+            match key.to_string().as_str() {
+                "identify" => {
+                    input.parse::<Token![=]>()?;
+                    if identify.replace(input.parse()?).is_some() {
+                        return Err(Error::new(key.span(), "duplicate decoder option"));
+                    }
+                }
                 "group" => {
                     input.parse::<Token![=]>()?;
                     let bits: LitInt = input.parse()?;
@@ -52,38 +54,29 @@ impl Parse for Options {
                     if group.replace(count).is_some() {
                         return Err(Error::new(key.span(), "duplicate decoder option"));
                     }
-                    continue;
                 }
                 "specialize" => {
                     if specialize {
                         return Err(Error::new(key.span(), "duplicate decoder option"));
                     }
                     specialize = true;
-                    continue;
                 }
                 _ => {
                     return Err(Error::new(
                         key.span(),
-                        "expected identify = function_name, plan = TypeName, group = bits or specialize",
+                        "expected identify = function_name, group = bits or specialize",
                     ));
                 }
             };
-            input.parse::<Token![=]>()?;
-            if slot.replace(input.parse()?).is_some() {
-                return Err(Error::new(key.span(), "duplicate decoder option"));
-            }
         }
-        if specialize && (width != 8 || plan.is_some()) {
+        if specialize && width != 8 {
             return Err(Error::new(
                 size.span(),
-                "specialize requires a direct 8-bit decoder",
+                "specialize requires an 8-bit decoder",
             ));
         }
-        if group.is_some() && (specialize || plan.is_some()) {
-            return Err(Error::new(
-                size.span(),
-                "group requires direct, unspecialized dispatch",
-            ));
+        if group.is_some() && specialize {
+            return Err(Error::new(size.span(), "choose either group or specialize"));
         }
         Ok(Self {
             group,
@@ -91,7 +84,6 @@ impl Parse for Options {
             width,
             ty,
             identify,
-            plan,
         })
     }
 }
@@ -129,41 +121,8 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
     let opcode = path.path.require_ident()?;
     let word = Ident::new("__retroflux_word", Span::mixed_site());
     let ty = options.ty;
-    let (rows, fallback) = rows(&decoder.arms, options.width, opcode, &word)?;
-    let (plan, setup, selector) = if let Some(name) = &options.plan {
-        let vis = &function.vis;
-        let tags = rows.iter().zip(1u32..).map(|(row, tag)| {
-            let pattern = row.pattern(&word, options.width, 0);
-            quote!(#pattern => #tag,)
-        });
-        let definition = quote! {
-            #[doc = "A decoded word and its row, without any live operand values."]
-            #[derive(Clone, Copy)]
-            #vis struct #name { word: #ty, tag: u32 }
-            impl #name {
-                #[doc = "Classify a word without executing it, including fallback."]
-                #[inline(always)]
-                #vis const fn decode(input: #ty) -> Self {
-                    let #word = input as u32;
-                    let tag = match #word { #(#tags)* _ => 0 };
-                    Self { word: input, tag }
-                }
-                #[doc = "Compare with the actual fetched word before reusing this plan."]
-                #vis const fn word(self) -> #ty { self.word }
-            }
-        };
-        (
-            definition,
-            quote!(let #word = #name::word(#opcode) as u32;),
-            quote!(#opcode.tag),
-        )
-    } else {
-        (
-            quote!(),
-            quote!(let #word: #ty = #opcode; let #word = #word as u32;),
-            quote!(#word),
-        )
-    };
+    let reserved = binding_names(&function, opcode);
+    let (rows, fallback) = rows(&decoder.arms, options.width, opcode, &word, &reserved)?;
     let (selector, execute) = if let Some(count) = options.group {
         if fallback.is_some() {
             return Err(Error::new_spanned(
@@ -181,20 +140,15 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
             specialized_arms(&rows, &word)
         } else {
             rows.iter()
-                .zip(1u32..)
-                .map(|(row, tag)| {
+                .map(|row| {
                     let Row { encoding, body, .. } = row;
                     let bindings = &encoding.bindings;
-                    let pattern = if options.plan.is_some() {
-                        quote!(#tag)
-                    } else {
-                        row.pattern(&word, options.width, 0)
-                    };
+                    let pattern = row.pattern(&word, options.width, 0);
                     quote!(#pattern => { #bindings #body },)
                 })
                 .collect::<Tokens>()
         };
-        (selector, execute)
+        (quote!(#word), execute)
     };
     let identify = options.identify.map(|name| {
         let visibility = &function.vis;
@@ -217,12 +171,13 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
     };
     function.block.stmts.push(Stmt::Expr(
         Expr::Verbatim(quote!({
-            #setup
+            let #word: #ty = #opcode;
+            let #word = #word as u32;
             match #selector { #execute _ => #fallback }
         })),
         semi,
     ));
-    Ok(quote!(#plan #function #identify))
+    Ok(quote!(#function #identify))
 }
 
 // Split on a fixed prefix without duplicating bodies or changing the word
@@ -300,11 +255,40 @@ impl Row<'_> {
     }
 }
 
+// Only patterns whose bindings are in scope at the final match count.
+// Visiting entire statements would also reserve names inside closed blocks.
+fn binding_names(function: &ItemFn, opcode: &Ident) -> Vec<Ident> {
+    use syn::visit::{self, Visit};
+
+    struct Bindings(Vec<Ident>);
+
+    impl<'ast> Visit<'ast> for Bindings {
+        fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+            self.0.push(pat.ident.unraw());
+            visit::visit_pat_ident(self, pat);
+        }
+    }
+
+    let mut names = Bindings(vec![opcode.unraw()]);
+    for arg in &function.sig.inputs {
+        if let syn::FnArg::Typed(typed) = arg {
+            names.visit_pat(&typed.pat);
+        }
+    }
+    for stmt in &function.block.stmts {
+        if let Stmt::Local(local) = stmt {
+            names.visit_pat(&local.pat);
+        }
+    }
+    names.0
+}
+
 fn rows<'a>(
     arms: &'a [Arm],
     width: u32,
     opcode: &Ident,
     word: &Ident,
+    reserved: &[Ident],
 ) -> Result<(Vec<Row<'a>>, Option<&'a Expr>)> {
     for arm in arms {
         if !arm.attrs.is_empty() || arm.guard.is_some() {
@@ -345,7 +329,7 @@ fn rows<'a>(
             return Err(invalid());
         }
         let encoding = match &literal.lit {
-            Lit::Str(text) => Encoding::parse(text, width, opcode, word)?,
+            Lit::Str(text) => Encoding::parse(text, width, reserved, word)?,
             Lit::Int(value) => Encoding::fixed(value, width)?,
             _ => return Err(invalid()),
         };
@@ -375,15 +359,42 @@ fn rows<'a>(
             .sum();
         let missing = (1u64 << width) - covered;
         if missing != 0 {
+            let first = first_gap(&rows, width);
+            let digits = (width / 4) as usize;
+            let plural = if missing == 1 { "" } else { "s" };
             return Err(Error::new(
                 opcode.span(),
                 format!(
-                    "incomplete decoder: {missing} uncovered words; add rows or a `_` fallback arm"
+                    "incomplete decoder: {missing} uncovered word{plural}; first: 0x{first:0digits$x}; add rows or a `_` fallback arm"
                 ),
             ));
         }
     }
     Ok((rows, fallback))
+}
+
+// Called only for incomplete maps. Descend one bit at a time into a prefix
+// known to contain a hole, preferring its lower half. Overlap checks make
+// the row counts additive, so even the last hole in a 32-bit map is cheap.
+fn first_gap(rows: &[Row<'_>], width: u32) -> u32 {
+    let mut first = 0;
+    for bit in (0..width).rev() {
+        let prefix = u32::MAX << bit;
+        let covered: u64 = rows
+            .iter()
+            .map(|row| {
+                let Encoding { bits, mask, .. } = row.encoding;
+                if (first ^ bits) & mask & prefix != 0 {
+                    return 0;
+                }
+                1u64 << (!(mask | prefix)).count_ones()
+            })
+            .sum();
+        if covered == 1u64 << bit {
+            first |= 1 << bit;
+        }
+    }
+    first
 }
 
 #[cfg(test)]

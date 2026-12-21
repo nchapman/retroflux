@@ -1,18 +1,17 @@
 use retroflux_cpu::decoder;
 
-#[decoder(32, plan = Plan, identify = mnemonic)]
-fn issue(plan: Plan, source: u32) -> Option<u32> {
-    match plan {
+#[decoder(32, identify = mnemonic)]
+fn issue(word: u32, source: u32) -> Option<u32> {
+    match word {
         Add("001001 .......... imm:s16") => Some(source.wrapping_add(imm)),
         Shift("000000 ............... shift:u5 000000") => Some(source << shift),
-        Special("11111111111111111111111111111111") => Some(plan.word()),
+        Special("11111111111111111111111111111111") => Some(word),
         _ => None,
     }
 }
 
 #[test]
-fn plans_retain_the_entire_fetched_word_but_not_operands() {
-    assert_eq!(size_of::<Plan>(), 8);
+fn wide_dispatch_uses_the_fetched_word_and_live_operands() {
     for (word, name, first, second) in [
         (0x243f_ffff, Some("Add"), Some(u32::MAX), Some(1)),
         (0x2422_7fff, Some("Add"), Some(32767), Some(32769)),
@@ -21,16 +20,14 @@ fn plans_retain_the_entire_fetched_word_but_not_operands() {
         (0xffff_ffff, Some("Special"), Some(u32::MAX), Some(u32::MAX)),
         (0x0022_0041, None, None, None),
     ] {
-        let plan = Plan::decode(word);
-        assert_eq!(plan.word(), word);
         assert_eq!(mnemonic(word), name);
-        assert_eq!(issue(plan, 0), first);
-        assert_eq!(issue(plan, 2), second);
+        assert_eq!(issue(word, 0), first);
+        assert_eq!(issue(word, 2), second);
     }
 }
 
-#[decoder(8, plan = Byte)]
-fn apply(slot: Byte, writes: &mut usize) -> u8 {
+#[decoder(8, identify = identify)]
+fn apply(slot: u8, writes: &mut usize) -> u8 {
     match slot {
         Increment("10 n:u6") => {
             *writes += 1;
@@ -38,21 +35,22 @@ fn apply(slot: Byte, writes: &mut usize) -> u8 {
         }
         _ => {
             *writes += 2;
-            slot.word()
+            slot
         }
     }
 }
 
 #[test]
-fn decoding_never_executes_the_handler_or_fallback() {
+fn dispatch_executes_exactly_one_handler_or_fallback() {
     let mut writes = 0;
     for byte in 0..=u8::MAX {
-        let plan = Byte::decode(byte);
         let before = writes;
-        let value = apply(plan, &mut writes);
+        let value = apply(byte, &mut writes);
         if (128..192).contains(&byte) {
+            assert_eq!(identify(byte), Some("Increment"));
             assert_eq!((value, writes), (byte - 128, before + 1));
         } else {
+            assert_eq!(identify(byte), None);
             assert_eq!((value, writes), (byte, before + 2));
         }
     }

@@ -31,6 +31,19 @@ fn byte_sums_distinguish_carry_from_signed_overflow() {
 }
 
 #[test]
+fn byte_differences_distinguish_borrow_from_signed_overflow() {
+    for a in 0..=u8::MAX {
+        for b in 0..=u8::MAX {
+            let signed = i16::from(a as i8) - i16::from(b as i8);
+            assert_eq!(
+                a.overflowing_signed_sub(b),
+                (signed as u8, i8::try_from(signed).is_err())
+            );
+        }
+    }
+}
+
+#[test]
 fn carry_and_borrow_include_the_input_even_at_both_boundaries() {
     for a in 0..=u8::MAX {
         for b in 0..=u8::MAX {
@@ -96,6 +109,43 @@ mod recorded {
                 assert_eq!(word.eval(|_| value as u16), bit == index % 16);
                 assert_eq!(long.eval(|_| value), bit == index % 32);
             }
+        }
+    }
+
+    #[test]
+    fn signed_subtraction_rebinds_at_both_limits() {
+        let (value, overflow) = Expr::<u32, _>::Input(0).overflowing_signed_sub(Expr::Input(1));
+        for ([a, b], expected) in [
+            ([0x8000_0000, 1], (0x7fff_ffff, true)),
+            ([0x7fff_ffff, u32::MAX], (0x8000_0000, true)),
+            ([0, 1], (u32::MAX, false)),
+            ([0x8000_0000, 0x8000_0000], (0, false)),
+            ([0x8000, 1], (0x7fff, false)),
+        ] {
+            let read = |i: usize| [a, b][i];
+            assert_eq!(a.overflowing_signed_sub(b), expected);
+            assert_eq!((value.eval(read), overflow.eval(read)), expected);
+        }
+    }
+
+    #[test]
+    fn no_borrow_carry_inverts_at_both_status_boundaries() {
+        fn subtract<W: Word<Bits = u32> + Clone>(lhs: W, rhs: W, carry: W::Flag) -> (W, W::Flag) {
+            let diff = lhs.sub_flags(rhs, !carry, 0);
+            (diff.value, !diff.borrow)
+        }
+
+        let carry = Expr::Input(2).wrapping_bit(29);
+        let (value, carry_out) = subtract(Expr::Input(0), Expr::Input(1), carry);
+        for ([a, b, status], expected) in [
+            ([5, 5, 1 << 29], (0, true)),
+            ([5, 5, 0], (u32::MAX, false)),
+            ([0, u32::MAX, 0], (0, false)),
+            ([6, 5, 0], (0, true)),
+        ] {
+            let read = |i: usize| [a, b, status][i];
+            assert_eq!(subtract(a, b, status != 0), expected);
+            assert_eq!((value.eval(read), carry_out.eval(read)), expected);
         }
     }
 

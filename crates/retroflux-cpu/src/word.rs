@@ -1,6 +1,6 @@
 //! Fixed-width arithmetic, independent of registers, timing and fault handling.
 
-use core::ops::{BitAnd, BitOr, BitXor};
+use core::ops::{BitAnd, BitOr, BitXor, Not};
 
 /// Binary addition before the guest packs or preserves status bits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -51,7 +51,7 @@ pub trait Word:
     /// The bit pattern of an immediate at this width.
     type Bits;
     /// A one-bit result, such as carry or signed overflow.
-    type Flag: From<bool>;
+    type Flag: From<bool> + Not<Output = Self::Flag>;
 
     /// Lift an immediate without reading machine state.
     fn constant(value: Self::Bits) -> Self;
@@ -114,7 +114,18 @@ pub trait Word:
     }
 
     /// Like [`Word::sub_with_borrow`], with signed overflow as well.
-    /// Pass a borrow, not a no-borrow flag.
+    /// Pass a borrow, not a no-borrow flag. Invert a no-borrow carry at
+    /// both boundaries; the same code works for recorded predicates.
+    ///
+    /// ```
+    /// use retroflux_cpu::Word;
+    /// fn sbc<W: Word<Bits = u8> + Clone>(a: W, b: W, carry: W::Flag) -> (W, W::Flag) {
+    ///     let diff = a.sub_flags(b, !carry, 0);
+    ///     (diff.value, !diff.borrow)
+    /// }
+    /// assert_eq!(sbc(1u8, 1, true), (0, true));
+    /// assert_eq!(sbc(1u8, 1, false), (255, false));
+    /// ```
     fn sub_flags(
         self,
         rhs: Self,
@@ -136,6 +147,8 @@ pub trait Word:
 
     /// Return the wrapped sum and **signed** two's-complement overflow.
     fn overflowing_signed_add(self, rhs: Self) -> (Self, Self::Flag);
+    /// Return the wrapped difference and **signed** two's-complement overflow.
+    fn overflowing_signed_sub(self, rhs: Self) -> (Self, Self::Flag);
 }
 
 macro_rules! integer {
@@ -182,6 +195,10 @@ macro_rules! integer {
             fn overflowing_signed_add(self, rhs: Self) -> (Self, bool) {
                 let (sum, overflow) = (self as $signed).overflowing_add(rhs as $signed);
                 (sum as Self, overflow)
+            }
+            fn overflowing_signed_sub(self, rhs: Self) -> (Self, bool) {
+                let (diff, overflow) = (self as $signed).overflowing_sub(rhs as $signed);
+                (diff as Self, overflow)
             }
         }
     };

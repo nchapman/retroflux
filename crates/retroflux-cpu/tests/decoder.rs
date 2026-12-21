@@ -56,7 +56,7 @@ fn specialized_bytes_keep_fields_effects_and_holes() {
 }
 
 #[test]
-fn byte_selectors_and_boolean_fields_agree_in_every_dispatch_mode() {
+fn byte_selectors_and_boolean_fields_preserve_every_bit() {
     #[decoder(8, specialize, identify = family)]
     fn specialized(op: u8) -> (bool, u8, bool) {
         match op {
@@ -65,14 +65,6 @@ fn byte_selectors_and_boolean_fields_agree_in_every_dispatch_mode() {
         }
     }
     retroflux_cpu::assert_byte_map!(family);
-
-    #[decoder(8, plan = Plan)]
-    fn planned(plan: Plan) -> (bool, u8, bool) {
-        match plan {
-            Both("high:bool mid:b6 low:bool") => (high, mid, low),
-            _ => unreachable!(),
-        }
-    }
 
     #[decoder(16)]
     fn direct(op: u16) -> (u8, bool) {
@@ -85,7 +77,6 @@ fn byte_selectors_and_boolean_fields_agree_in_every_dispatch_mode() {
     for byte in 0..=255 {
         let expected = (byte >= 128, byte >> 1 & 63, byte & 1 != 0);
         assert_eq!(specialized(byte), expected);
-        assert_eq!(planned(Plan::decode(byte)), expected);
         assert_eq!(direct(u16::from_be_bytes([byte, byte])), (byte, expected.2));
     }
 }
@@ -129,15 +120,15 @@ fn complete_maps_mix_literal_opcodes_and_noncontiguous_fields() {
     assert_eq!(label(0x4e71), Some("Nop"));
     assert_eq!(fixed(0x4e72), 0);
 
-    #[decoder(32, plan = Full)]
-    fn all(op: Full) -> bool {
+    #[decoder(32)]
+    fn all(op: u32) -> bool {
         match op {
             Low("0 ........ ........ ........ .......") => false,
             High("1 ........ ........ ........ .......") => true,
         }
     }
-    assert!(all(Full::decode(u32::MAX)));
-    assert!(!all(Full::decode(0)));
+    assert!(all(u32::MAX));
+    assert!(!all(0));
 }
 
 #[test]

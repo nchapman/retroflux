@@ -71,8 +71,11 @@ fn execute(op: u8, regs: &mut [u8; 4], carry: &mut bool) -> Result<(), u8> {
 - Use `rN` for array indices, `bN` for small selectors, `bool` for a flag,
   and `uN` or `sN` for unsigned or sign-extended 32-bit operands. A dot
   ignores a bit. Omit the fallback on complete maps so gaps fail to compile.
-  Overlapping rows are errors. Keep exceptional encodings out of broad
-  families or explicitly handle them before reading operands.
+  Overlaps include an example word; a gap reports its size and first
+  missing word. Use unsuffixed literals for irregular maps, as on the
+  65C816. A field binds a local, so give it a distinct name. The macro
+  rejects collisions with parameters and preceding `let` bindings,
+  including destructured names. It cannot see inside other macros.
 - Resolve an operand into a small guest value when reading it has side
   effects. For example, fetch an indexed displacement once, retain the
   address through read-modify-write, and place dummy reads and cycle charges
@@ -81,8 +84,9 @@ fn execute(op: u8, regs: &mut [u8; 4], carry: &mut bool) -> Result<(), u8> {
   in the guest loop, not in the decoder.
 - Select the **word width** before computing flags. The last argument of
   `add_flags` selects a low-bit mask, not the sign bit. For a four-bit
-  half carry use `0x0f`. `sub_flags` takes a borrow and returns a borrow;
-  invert both at a no-borrow status register. Use ordinary integers unless
+  half carry use `0x0f`. For a trapping ADD or SUB without a carry input,
+  use `overflowing_signed_add` or `overflowing_signed_sub`; handle the
+  trap before writeback, as on R3000A. Use ordinary integers unless
   a calculation also needs a symbolic test. Only then make the pure part
   generic over `Word` and enable `record` in dev-dependencies.
 - Check the map against independent encodings, not just `mnemonic` output.
@@ -93,13 +97,52 @@ fn execute(op: u8, regs: &mut [u8; 4], carry: &mut bool) -> Result<(), u8> {
   rather than calculating a width-dependent shift. Compare the rebound
   calculation **and** a real instruction with an independent expectation.
   The expression does not fetch, charge cycles or commit a result.
-  Assert the first differing
-  register, flag, ordered bus event or cycle before comparing whole routes.
-  Measure plain dispatch first. Try `specialize` for a hot byte map or
-  `group = 3` for a complete map whose rows fix at least three leading
-  bits. Both trade code layout against speed; neither is a runtime switch.
+  Assert the first differing register, flag, ordered bus event or cycle
+  before comparing whole routes.
+
+### Choose a dispatch shape
+
+Start with a direct match. Change the shape only for an architectural
+reason or a measured bottleneck. None of these choices is a runtime switch.
+
+| Shape | When to use it | Example |
+| --- | --- | --- |
+| Direct rows | Bind fields in the handler. Try `specialize` for hot byte maps when constant selectors eliminate inner matches. | NES and Z80 |
+| Whole-step specialization | If the common retirement tail dominates, a single `Step("byte:b8")` row with `specialize` can inline execution and retirement for each byte. Check the code-size cost. | SM83 |
+| Const table | A `const fn` decoder can build guest-owned handlers when the scheduler can suspend an instruction between bus operations. | SPC700 |
+| Nested selectors | Preserve the fetched word, then match a small selector or split families before binding operands. Try `group = 3` on a complete map if every row fixes the top three bits. | R3000A and ARM7TDMI |
+
+**Nested maps are checked separately.** If an outer map consumes a
+prefix, don't let an adjacent row silently claim it. For example, Thumb
+resolves conditional branches before advancing the pipeline. The inner
+map uses `BlockTransfer("1100 load:bool rb:r3 list:b8")` and a separate
+`AlreadyIssued("1101 ............")` arm that fails loudly if reached.
+Test the boundary through the outer entry point. Use a real guest trap,
+not `unreachable!`, for reserved words that can reach the map.
+
+### Match the guest's carry convention
+
+- **Borrow set** (Z80): pass the incoming bit to `sub_flags` and read
+  `diff.borrow` directly.
+- **Carry means no borrow** (ARM, 2A03): pass `!carry` and write
+  `!diff.borrow`. In a generic helper accept `carry: W::Flag`, not a
+  status word. A recording can pass `Expr::Input(status).wrapping_bit(29)`
+  for ARM C; the same `!` works for concrete and recorded predicates.
+- **Complement and add** (SNES): when the reference defines carry through
+  the adder, supply the complemented operand at the guest width and use
+  the adder's carries. Keep decimal correction local.
 
 See the [adoption results](cpu-toolkit-results.md) for measured examples.
+
+### Updating a pilot
+
+The unused `plan = Type` decoder option was retired after the eight
+ports moved to direct dispatch. Match the timed fetch itself; use
+`identify` if you need a label without executing anything. This does not
+affect `record::Expr`. Custom `Word` implementations now provide
+`overflowing_signed_sub` and a flag type supporting logical negation.
+Code matching recorded flags should handle `SignedAddOverflow` (formerly
+`SignedOverflow`), `SignedSubOverflow` and `Not`.
 
 ## Load firmware separately from game content
 

@@ -29,7 +29,7 @@ impl Encoding {
         })
     }
 
-    pub fn parse(pattern: &LitStr, width: u32, opcode: &Ident, word: &Ident) -> Result<Self> {
+    pub fn parse(pattern: &LitStr, width: u32, reserved: &[Ident], word: &Ident) -> Result<Self> {
         let error = |message: &str| Error::new(pattern.span(), message);
         let mut remaining = width;
         let mut mask = 0;
@@ -58,9 +58,9 @@ impl Encoding {
 
             let mut id = syn::parse_str::<Ident>(name).map_err(|_| error("invalid field name"))?;
             id.set_span(pattern.span());
-            if id.unraw() == opcode.unraw() || names.contains(&id.unraw()) {
+            if reserved.contains(&id.unraw()) || names.contains(&id.unraw()) {
                 return Err(error(&format!(
-                    "field `{id}` shadows the opcode or another field"
+                    "field `{id}` shadows a decoder binding or another field"
                 )));
             }
             let (kind, digits) = if spec == "bool" {

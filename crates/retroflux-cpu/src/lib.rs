@@ -66,14 +66,14 @@
 //! duplicates the arm bodies (including any local statics), so put shared
 //! state outside the match and measure code size and runtime before opting
 //! in. Missing bytes still execute the single fallback. This option combines
-//! with `identify`, not with `plan` or wider words.
+//! with `identify`, but not with wider words.
 //!
 //! For complete maps with a common fixed prefix **width**, try
 //! `#[decoder(16, group = 3)]` to dispatch on the top three bits first.
 //! Each row must specify those bits literally. This changes only the
 //! shape of the match; operands still come from the full fetched word.
-//! Measure the result on real workloads. Do not combine with `specialize`,
-//! `plan` or a fallback arm.
+//! Measure the result on real workloads. Do not combine with `specialize`
+//! or a fallback arm.
 //!
 //! ```compile_fail
 //! #[retroflux_cpu::decoder(16, group = 2)]
@@ -85,25 +85,25 @@
 //! }
 //! ```
 //!
-//! For an optional split between classification and execution, use `plan`
-//! on a **free function** and match a plan instead of a raw word. The macro
-//! generates the named type with the function's visibility. `decode` only
-//! selects a row (including fallback); the handler still extracts fields
-//! and reads live state each time. Plans are local to this build, not a
-//! serialized format. Only construct them with `decode`. On reuse, compare
-//! the entire timed fetch with `word()` **before** changing machine state.
+//! A missing row reports the **first uncovered word** as well as the
+//! number missing, even on a 32-bit map. Fields cannot reuse the opcode,
+//! another field in the row, a parameter or a preceding `let` binding.
+//! This check includes destructuring but cannot see inside other macros.
+//!
+//! Each map is checked independently. If the caller already handled a
+//! prefix, name it explicitly rather than widening an adjacent row:
 //!
 //! ```
-//! #[retroflux_cpu::decoder(8, plan = Plan)]
-//! fn execute(plan: Plan, reg: u8) -> u8 {
-//!     match plan {
-//!         Add("0000 n:b4") => reg.wrapping_add(n),
-//!         _ => reg,
+//! use retroflux_cpu::decoder;
+//! #[decoder(8, group = 1)]
+//! fn sequential(word: u8) -> u8 {
+//!     match word {
+//!         Immediate("0 value:b7") => value,
+//!         Register("10 reg:b6") => reg,
+//!         AlreadyIssued("11 ......") => unreachable!("branch handled before fetch"),
 //!     }
 //! }
-//! let plan = Plan::decode(3);
-//! assert_eq!(execute(plan, 7), 10);
-//! assert_eq!(execute(plan, 255), 2);
+//! assert_eq!(sequential(0x81), 1);
 //! ```
 //!
 //! ```compile_fail
