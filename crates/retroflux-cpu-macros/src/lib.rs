@@ -137,6 +137,7 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
         .profile
         .map(|profile| profile.instrument(&mut rows, &mut fallback))
         .transpose()?;
+    let direct = Selector::new(rows.iter(), options.width);
     let (selector, execute) = if let Some(count) = options.group {
         if fallback.is_some() {
             return Err(Error::new_spanned(
@@ -149,25 +150,16 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
             quote!(#word >> #shift),
             grouped_arms(&rows, &word, options.width, shift)?,
         )
+    } else if options.specialize {
+        (quote!(#word), specialized_arms(&rows, &word))
     } else {
-        let execute = if options.specialize {
-            specialized_arms(&rows, &word)
-        } else {
-            rows.iter()
-                .map(|row| {
-                    let Row { encoding, body, .. } = row;
-                    let bindings = &encoding.bindings;
-                    let pattern = row.pattern(&word, options.width, 0);
-                    quote!(#pattern => { #bindings #body },)
-                })
-                .collect::<Tokens>()
-        };
-        (quote!(#word), execute)
+        (direct.expression(&word), direct.arms(rows.iter(), &word))
     };
     let identify = options.identify.map(|name| {
         let visibility = &function.vis;
+        let selector = direct.expression(&word);
         let arms = rows.iter().map(|row| {
-            let pattern = row.pattern(&word, options.width, 0);
+            let pattern = direct.pattern(row, &word);
             let label = row.label();
             quote!(#pattern => ::core::option::Option::Some(#label),)
         });
@@ -177,7 +169,7 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
                 -> ::core::option::Option<&'static ::core::primitive::str>
             {
                 let #word = #opcode as ::core::primitive::u32;
-                match #word { #(#arms)* _ => ::core::option::Option::None }
+                match #selector { #(#arms)* _ => ::core::option::Option::None }
             }
         }
     });
@@ -200,33 +192,24 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
 // used for field bindings. Only the inner selector may discard operand bits.
 fn grouped_arms(rows: &[Row<'_>], word: &Ident, width: u32, shift: u32) -> Result<Tokens> {
     let prefix = (u32::MAX >> (32 - width)) & (u32::MAX << shift);
-    let mut groups = std::collections::BTreeMap::<u32, Tokens>::new();
-    let low = rows
-        .iter()
-        .map(|row| row.encoding.mask.trailing_zeros())
-        .min()
-        .unwrap_or(0);
+    let mut groups = std::collections::BTreeMap::<u32, Vec<_>>::new();
     for row in rows {
-        let Row {
-            name,
-            encoding,
-            body,
-        } = row;
-        if encoding.mask & prefix != prefix {
-            return Err(Error::new(name.span(), "row must fix every group bit"));
+        if row.encoding.mask & prefix != prefix {
+            return Err(Error::new(row.name.span(), "row must fix every group bit"));
         }
-        let bindings = &encoding.bindings;
-        let pattern = row.pattern(word, width, low);
         groups
-            .entry(encoding.bits >> shift)
+            .entry(row.encoding.bits >> shift)
             .or_default()
-            .extend(quote!(#pattern => { #bindings #body },));
+            .push(row);
     }
     Ok(groups
         .into_iter()
-        .map(|(key, arms)| {
+        .map(|(key, group)| {
+            let selector = Selector::new(group.iter().copied(), shift);
+            let value = selector.expression(word);
+            let arms = selector.arms(group, word);
             quote! {
-                #key => match #word >> #low { #arms _ => ::core::unreachable!() },
+                #key => match #value { #arms _ => ::core::unreachable!() },
             }
         })
         .collect())
@@ -258,19 +241,54 @@ impl Row<'_> {
     fn label(&self) -> String {
         self.name.unraw().to_string()
     }
+}
 
-    fn pattern(&self, word: &Ident, width: u32, shift: u32) -> Tokens {
-        let Encoding { mask, bits, .. } = self.encoding;
-        let variable = (!mask & (u32::MAX >> (32 - width))) >> shift;
-        let bits = bits >> shift;
-        let end = bits | variable;
-        if variable == 0 {
-            quote!(#bits)
-        } else if variable & variable.wrapping_add(1) == 0 {
-            // A fixed prefix and variable suffix form one contiguous range.
-            quote!(#bits..=#end)
+// Only bits tested by at least one row can influence selection. Inside a
+// group the outer match already checked the prefix. Never narrow the word
+// used by bindings, guest code or the fallback.
+struct Selector {
+    mask: u32,
+    shift: u32,
+}
+
+impl Selector {
+    fn new<'a>(rows: impl Iterator<Item = &'a Row<'a>>, width: u32) -> Self {
+        let mask = rows.fold(0, |mask, row| mask | row.encoding.mask) & (u32::MAX >> (32 - width));
+        let shift = if mask == 0 { 0 } else { mask.trailing_zeros() };
+        Self { mask, shift }
+    }
+
+    fn expression(&self, word: &Ident) -> Tokens {
+        let Self { mask, shift } = *self;
+        if mask == 0 {
+            quote!(0u32)
         } else {
-            quote!(_ if (#word & #mask) >> #shift == #bits)
+            quote!((#word & #mask) >> #shift)
+        }
+    }
+
+    fn arms<'a>(&self, rows: impl IntoIterator<Item = &'a Row<'a>>, word: &Ident) -> Tokens {
+        rows.into_iter()
+            .map(|row| {
+                let pattern = self.pattern(row, word);
+                let bindings = &row.encoding.bindings;
+                let body = row.body;
+                quote!(#pattern => { #bindings #body },)
+            })
+            .collect()
+    }
+
+    fn pattern(&self, row: &Row<'_>, word: &Ident) -> Tokens {
+        let Encoding { mask, bits, .. } = row.encoding;
+        let variable = (!mask & self.mask) >> self.shift;
+        let start = (bits & self.mask) >> self.shift;
+        if variable == 0 {
+            quote!(#start)
+        } else if variable & variable.wrapping_add(1) == 0 {
+            let end = start | variable;
+            quote!(#start..=#end)
+        } else {
+            quote!(_ if #word & #mask == #bits)
         }
     }
 }

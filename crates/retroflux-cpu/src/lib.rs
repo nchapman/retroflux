@@ -67,7 +67,9 @@
 //! remove secondary dispatch on register and operation selectors. It also
 //! duplicates the arm bodies (including any local statics), so put shared
 //! state outside the match and measure code size and runtime before opting
-//! in. Missing bytes still execute the single fallback. This option combines
+//! in. Use a `byte:b8` field for a constant copy of the entire opcode;
+//! the original binding keeps its Rust semantics. Missing bytes still
+//! execute the single fallback. This option combines
 //! with `identify`, but not with wider words.
 //!
 //! For complete maps with a common fixed prefix **width**, try

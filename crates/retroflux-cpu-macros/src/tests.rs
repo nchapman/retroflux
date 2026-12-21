@@ -98,10 +98,18 @@ fn fields_cannot_hide_parameters_or_predecoded_locals() {
 
 #[test]
 fn shadowing_checks_destructuring_but_not_locals_in_finished_scopes() {
-    for field in ["index:b8", "value:r8", "temporary:b8"] {
+    for field in [
+        "index:b8",
+        "value:r8",
+        "address:b8",
+        "offset:b8",
+        "temporary:b8",
+    ] {
         let function = parse_quote! {
             fn decode(op: u8, (index, _): (u8, u8)) {
                 let [value, _] = [1, 2];
+                let &address: &u8 = &value;
+                let (Some((offset, 0)) | Some((offset, 1))) = Some((1, 0)) else { return };
                 { let temporary = 1; }
                 match op { Load(#field) => () }
             }

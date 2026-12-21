@@ -56,6 +56,24 @@ fn specialized_bytes_keep_fields_effects_and_holes() {
 }
 
 #[test]
+fn specialization_keeps_the_original_opcode_binding() {
+    #[decoder(8, specialize)]
+    fn decode(mut op: u8) -> u8 {
+        let original = &op;
+        match op {
+            Pair("0000000 bit:b1") => {
+                assert!(core::ptr::eq(original, &op));
+                op += bit;
+                op
+            }
+            _ => *original,
+        }
+    }
+    assert_eq!(decode(1), 2);
+    assert_eq!(decode(2), 2);
+}
+
+#[test]
 fn byte_selectors_and_boolean_fields_preserve_every_bit() {
     #[decoder(8, specialize, identify = family)]
     fn specialized(op: u8) -> (bool, u8, bool) {
@@ -154,6 +172,28 @@ fn grouped_dispatch_keeps_full_operands_and_noncontiguous_masks() {
         };
         assert_eq!(decode(word), expected);
         assert_eq!(label(word), Some(name));
+    }
+}
+
+#[test]
+fn middle_selectors_keep_outer_fields_and_fallback_words() {
+    #[decoder(16, identify = row)]
+    const fn decode(word: u16) -> u16 {
+        match word {
+            Family("top:u4 0... low:u8") => (top << 8 | low) as u16,
+            Split(".... 1.01 ........") => word.rotate_left(4),
+            Exact(".... 1010 ........") => 0,
+            _ => word,
+        }
+    }
+    for word in 0..=u16::MAX {
+        let expected = match (word >> 8) & 15 {
+            0..=7 => (Some("Family"), (word >> 12) << 8 | (word & 255)),
+            9 | 13 => (Some("Split"), word.rotate_left(4)),
+            10 => (Some("Exact"), 0),
+            _ => (None, word),
+        };
+        assert_eq!((row(word), decode(word)), expected, "{word:#x}");
     }
 }
 

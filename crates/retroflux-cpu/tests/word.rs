@@ -164,6 +164,29 @@ mod recorded {
     }
 
     #[test]
+    fn recorded_overflow_reads_each_operand_and_incoming_bit_once() {
+        let lhs = Expr::<u8, _>::Input(0).wrapping_add(Expr::constant(1));
+        let rhs = Expr::Input(1);
+        let input = Expr::Input(2).wrapping_bit(0);
+        let sum = lhs.clone().add_flags(rhs.clone(), input.clone(), 15);
+        let diff = lhs.sub_flags(rhs, input, 15);
+        for values in [[126, 0, 1], [127, 0, 1], [126, 0, 0], [127, 0, 0]] {
+            let [a, b, c] = values;
+            let lhs = i16::from(a.wrapping_add(1) as i8);
+            let rhs = i16::from(b as i8) + i16::from(c);
+            for (flag, wide) in [(&sum.overflow, lhs + rhs), (&diff.overflow, lhs - rhs)] {
+                let reads = [const { core::cell::Cell::new(0) }; 3];
+                let overflow = flag.eval(|i: usize| {
+                    reads[i].set(reads[i].get() + 1);
+                    values[i]
+                });
+                assert_eq!(overflow, i8::try_from(wide).is_err());
+                assert_eq!(reads.map(core::cell::Cell::into_inner), [1, 1, 1]);
+            }
+        }
+    }
+
+    #[test]
     fn carry_chain_retains_one_operation_per_digit() {
         use retroflux_cpu::record::Flag;
         let mut carry = Flag::Constant(true);

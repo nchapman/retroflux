@@ -146,7 +146,9 @@ ports moved to direct dispatch. Match the timed fetch itself; use
 affect `record::Expr`. Custom `Word` implementations now provide
 `overflowing_signed_sub` and a flag type supporting logical negation.
 Code matching recorded flags should handle `SignedAddOverflow` (formerly
-`SignedOverflow`), `SignedSubOverflow` and `Not`.
+`SignedOverflow`), `SignedSubOverflow` and `Not`. For `add_flags` and
+`sub_flags`, `Overflow` shares the same `Chain` as the result, low flag
+and full flag. Each output is evaluated independently against the snapshot.
 
 ## Load firmware separately from game content
 

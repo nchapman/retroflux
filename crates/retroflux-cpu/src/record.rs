@@ -21,7 +21,7 @@
 //! assert_eq!(plan.eval(|i| [7][i]), decrement(7));
 //! ```
 
-use crate::Word;
+use crate::{Difference, Sum, Word};
 use alloc::boxed::Box;
 #[cfg(not(target_has_atomic = "ptr"))]
 use alloc::rc::Rc as Shared;
@@ -54,7 +54,7 @@ pub enum Expr<T, I> {
     RotateLeft(Box<Self>, u32),
 }
 
-/// One arithmetic operation with three outputs. The incoming bit can
+/// One arithmetic operation shared by the result and flags. The incoming bit can
 /// itself be a predicate on a live operand.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Chain<T, I> {
@@ -100,6 +100,8 @@ pub enum Flag<T, I> {
     Low(Shared<Chain<T, I>>),
     /// Carry or borrow from the entire word.
     Full(Shared<Chain<T, I>>),
+    /// Signed overflow including the incoming carry or borrow.
+    Overflow(Shared<Chain<T, I>>),
     /// All bits clear.
     Zero(Expr<T, I>),
     /// Most significant bit set.
@@ -186,6 +188,26 @@ impl<T: Word<Bits = T, Flag = bool> + Copy, I: Copy> Word for Expr<T, I> {
     ) -> (Self, Self::Flag, Self::Flag) {
         Chain::Sub(self, rhs, borrow, mask).outputs()
     }
+    // Record overflow as another output of the same operation. Expanding the
+    // default sign-bit formulas would traverse the operands multiple times.
+    fn add_flags(self, rhs: Self, carry: Self::Flag, mask: T) -> Sum<Self, Self::Flag> {
+        let op = Shared::new(Chain::Add(self, rhs, carry, mask));
+        Sum {
+            value: Expr::Chain(op.clone()),
+            low_carry: Flag::Low(op.clone()),
+            carry: Flag::Full(op.clone()),
+            overflow: Flag::Overflow(op),
+        }
+    }
+    fn sub_flags(self, rhs: Self, borrow: Self::Flag, mask: T) -> Difference<Self, Self::Flag> {
+        let op = Shared::new(Chain::Sub(self, rhs, borrow, mask));
+        Difference {
+            value: Expr::Chain(op.clone()),
+            low_borrow: Flag::Low(op.clone()),
+            borrow: Flag::Full(op.clone()),
+            overflow: Flag::Overflow(op),
+        }
+    }
     fn overflowing_signed_add(self, rhs: Self) -> (Self, Self::Flag) {
         let overflow = Flag::SignedAddOverflow(self.clone(), rhs.clone());
         (self.wrapping_add(rhs), overflow)
@@ -237,6 +259,18 @@ impl<T: Word<Bits = T, Flag = bool> + Copy, I: Copy> Flag<T, I> {
             Self::Constant(bit) => *bit,
             Self::Low(op) => op.eval(read).1,
             Self::Full(op) => op.eval(read).2,
+            Self::Overflow(op) => match &**op {
+                Chain::Add(a, b, c, mask) => {
+                    a.eval(read)
+                        .add_flags(b.eval(read), c.eval(read), *mask)
+                        .overflow
+                }
+                Chain::Sub(a, b, c, mask) => {
+                    a.eval(read)
+                        .sub_flags(b.eval(read), c.eval(read), *mask)
+                        .overflow
+                }
+            },
             Self::Zero(x) => x.eval(read).is_zero(),
             Self::HighBit(x) => x.eval(read).high_bit(),
             Self::Carry(a, b, mask) => a.eval(read).carry_out(&b.eval(read), *mask),
