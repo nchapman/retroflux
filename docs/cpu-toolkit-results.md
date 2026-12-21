@@ -53,3 +53,30 @@ cost +15.86%. These are route-specific results, not a whole-suite estimate.
 GBA now preserves carry on Thumb LSL #0 and includes it in ARM
 scaled-address RRX. The unpublished guest's `arm::ops` helpers changed
 without compatibility wrappers; the BIOS copy loops use the new signature.
+
+## 3. Addressing and memory order
+
+At SDK `b26a31f`, NES dummy reads and wrapping pointers and SNES emulation
+direct-page indexing use `add_in_page`. A resolved operand is a small guest
+value, not a shared read/write trait: the Z80 keeps the indexed displacement
+stable, the 68000 retains the access size, and the 65C816 pairs addresses
+with their wrap rules. The SPC700 now wraps direct-page pointer reads at
+$FF on both pages. R3000A partial accesses keep the actual strobe width.
+
+GBA profile counters on the affected route agreed between the baseline and
+Slice 2: 43,616,527 ARM and 82,183,745 Thumb dispatches, including 43,369,370
+ARM IWRAM dispatches. Masking the selector still cost +14.34%; splitting
+the same checked Thumb map into eight major families measured −0.12%
+in an isolated Slice 1 build. This motivated `#[decoder(16, group = 3)]`.
+The integrated GBA build measured −0.46% vs. the original on that route,
+with a separate grouped Slice 2 build at +0.18% (three-run medians).
+The identified slowdown did not reproduce after grouping on this sample.
+
+| Guest | Revision | Matched routes | Sample elapsed time vs. Slice 2 |
+| --- | --- | --- | --- |
+| GB | 6f15375 | 59 | DMG +8.24%, CGB +2.82% |
+| Genesis | 866072a | 100 | SMS +3.69%, GG +3.66%, MD +0.78% |
+| NES | 2459f6e | 57 | NTSC +2.26% |
+| GBA | 1584ec1 | 50 | −14.04% |
+| SNES | 67d6049 | 50 | NTSC −0.20% |
+| PSX | 78f13c0 | 20 | 120-frame boot +0.74% |
