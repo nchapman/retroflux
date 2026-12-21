@@ -128,8 +128,10 @@ ambiguous edits, including two registered system directories like `gb/` and
 - **Read from disk.** Play counts and elapsed seconds are added to the values
   in the file being edited, not a cached listing.
 - **Replace once.** Retroflux verifies and syncs a temporary file in the
-  same directory before replacing the original. The rename commits the
-  change. On Unix, Retroflux also tries to sync the directory. A failure
+  same directory before replacing the original. It checks both the edited
+  fields and a checksum of all bytes read back, including unrelated games.
+  The checksum is not stored in the library. The rename commits the change.
+  On Unix, Retroflux also tries to sync the directory. A failure
   there is logged as a power-loss risk, not a reason to repeat a play.
 - **Refresh from the commit.** The browser updates the game and its affected
   parent folder in retained pages. It waits for pending favorite toggles to
@@ -338,6 +340,12 @@ iteration, committed favorite and play updates, and recent-game resolution. To m
 RSS on Linux, run `/usr/bin/time -v target/release/examples/library_bench`
 with the same flags after building, not around Cargo. RSS includes fixture
 generation but excludes the UI, artwork decoding and emulator.
+
+The library tests interrupt child processes just before and after replacement
+and reopen the library. They also simulate truncated or altered temporary
+files, conflicting destination changes and failed renames. These tests cover
+process interruption, not power loss or a device that falsely reports data
+as synced.
 
 The Linux oracle uses the
 [same prerequisites as the theme oracle](emulationstation-themes.md#comparing-the-compilers).

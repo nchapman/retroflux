@@ -8,6 +8,15 @@ use std::io::{BufWriter, Write};
 use std::time::Duration;
 use tempfile::NamedTempFile;
 
+// Per-catalog test hooks let a child process stop at a precise file boundary
+// without races, timers, or replacing any of the filesystem operations.
+#[cfg(test)]
+pub(super) enum SavePoint<'a> {
+    Written(&'a Path),
+    Verified(&'a Path),
+    Replaced,
+}
+
 pub(super) const TIMESTAMP: &str = "%Y%m%dT%H%M%S";
 
 /// A single operation on the current on-disk game, not a replacement snapshot.
@@ -23,6 +32,43 @@ pub enum Change {
 pub struct Committed {
     pub game: Game,
     pub parent: Option<Folder>,
+}
+
+// Check the exact byte stream as it crosses each buffered I/O boundary.
+// Parsing and comparing only the edited fields can't detect damage elsewhere
+// that still leaves a valid document.
+struct Checked<T> {
+    inner: T,
+    hash: blake3::Hasher,
+}
+
+impl<T> Checked<T> {
+    fn new(inner: T) -> Self {
+        Self {
+            inner,
+            hash: blake3::Hasher::new(),
+        }
+    }
+}
+
+impl<T: Write> Write for Checked<T> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(bytes)?;
+        self.hash.update(&bytes[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<T: Read> Read for Checked<T> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.hash.update(&buf[..n]);
+        Ok(n)
+    }
 }
 
 impl Catalog {
@@ -62,19 +108,7 @@ impl Catalog {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        let source = existing
-            .as_ref()
-            .filter(|m| m.len() > 0)
-            .map(|_| fs::File::open(&path))
-            .transpose()?;
-        let mut temp = NamedTempFile::new_in(&dir)?;
-        {
-            let mut out = BufWriter::new(&mut temp);
-            metadata::rewrite(source, &mut out, &system.root, &mut edits)?;
-            out.flush()?;
-        }
-        // Never replace a readable library with a document we cannot reopen.
-        let changes = Gamelist::verify(temp.path(), &system.root, &edits)?;
+        let (temp, changes) = self.stage(&path, existing.as_ref(), &system.root, &mut edits)?;
         let updated = changes.get(relative, false).cloned().unwrap_or_default();
         let parent = edits.iter().find(|edit| edit.folder).map(|edit| {
             let metadata = changes
@@ -86,10 +120,8 @@ impl Catalog {
                 metadata.clone(),
             )
         });
-        if let Some(meta) = &existing {
-            temp.as_file().set_permissions(meta.permissions())?;
-        }
-        temp.as_file().sync_all()?;
+        #[cfg(test)]
+        (self.on_save)(SavePoint::Verified(temp.path()));
         let mut cache = self.cache.lock().unwrap();
         if let Some(meta) = &existing {
             let latest = path.symlink_metadata()?;
@@ -106,6 +138,8 @@ impl Catalog {
         } else {
             temp.persist_noclobber(path)?;
         }
+        #[cfg(test)]
+        (self.on_save)(SavePoint::Replaced);
         // Rename is the commit point. Even a size/mtime match can't prove
         // that the other records in a cached index came from this file.
         if cache
@@ -120,6 +154,41 @@ impl Catalog {
             game: Game::with_metadata(game.path.clone(), system.clone(), updated),
             parent,
         })
+    }
+
+    fn stage(
+        &self,
+        path: &Path,
+        existing: Option<&fs::Metadata>,
+        root: &Path,
+        edits: &mut [Edit<'_>],
+    ) -> io::Result<(NamedTempFile, Gamelist)> {
+        let source = existing
+            .filter(|m| m.len() > 0)
+            .map(|_| fs::File::open(path))
+            .transpose()?;
+        let temp = NamedTempFile::new_in(path.parent().expect("gamelist directory"))?;
+        let mut written = Checked::new(temp.as_file());
+        {
+            let mut out = BufWriter::new(&mut written);
+            metadata::rewrite(source, &mut out, root, edits)?;
+            out.flush()?;
+        }
+        #[cfg(test)]
+        (self.on_save)(SavePoint::Written(temp.path()));
+        if let Some(meta) = existing {
+            temp.as_file().set_permissions(meta.permissions())?;
+        }
+        temp.as_file().sync_all()?;
+        let mut readback = Checked::new(fs::File::open(temp.path())?);
+        let changes = Gamelist::verify(&mut readback, root, edits)?;
+        if written.hash.finalize() != readback.hash.finalize() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "staged gamelist changed",
+            ));
+        }
+        Ok((temp, changes))
     }
 
     fn check_game<'a>(&self, game: &'a Game) -> io::Result<&'a Path> {

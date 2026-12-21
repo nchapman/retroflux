@@ -1,6 +1,8 @@
 use super::*;
 use std::time::Duration;
 
+mod publication;
+
 fn first(catalog: &Catalog) -> Game {
     catalog.games(&["*"]).next().unwrap().unwrap()
 }
@@ -69,6 +71,96 @@ fn cloned_catalogs_apply_changes_to_current_values_not_the_launch_snapshot() {
     let fresh = Catalog::new(catalog.root.clone(), Default::default());
     assert_eq!(first(&fresh), removed);
     assert_eq!(fresh.recent_report(&["*"], 24).unwrap().games, [removed]);
+}
+
+#[test]
+fn simultaneous_clones_count_each_play_once_from_the_same_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb"]);
+    let game = first(&catalog);
+    let when = SystemTime::now();
+    let start = std::sync::Barrier::new(6);
+    let mut counts = std::thread::scope(|scope| {
+        let jobs: Vec<_> = (0..6)
+            .map(|_| {
+                let writer = catalog.clone();
+                let (start, game) = (&start, &game);
+                scope.spawn(move || {
+                    start.wait();
+                    writer.record_play(game, when).unwrap().play_count()
+                })
+            })
+            .collect();
+        jobs.into_iter()
+            .map(|job| job.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    counts.sort_unstable();
+    assert_eq!(counts, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(game.play_count(), 0);
+    assert_eq!(first(&catalog).play_count(), 6);
+    assert_eq!(
+        first(&Catalog::new(catalog.root, Default::default())).play_count(),
+        6
+    );
+}
+
+#[test]
+fn subsecond_finish_updates_both_timestamps_but_overflow_updates_neither() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/Set/A.gb"]);
+    gamelist(
+        home.path(),
+        "<game><path>./Set/A.gb</path><playcount>4</playcount>\
+        <playtime>18446744073709551615</playtime></game>",
+    );
+    let game = first(&catalog);
+    let now = SystemTime::now();
+    let saved = catalog
+        .commit(&game, Change::Finished(now, Duration::from_millis(999)))
+        .unwrap();
+    assert_eq!(saved.game.play_count(), 4);
+    assert_eq!(saved.game.play_time().as_secs(), u64::MAX);
+    assert!(saved.game.last_played().is_some());
+    assert_eq!(
+        saved.parent.unwrap().metadata.get("lastplayed"),
+        saved.game.metadata.get("lastplayed")
+    );
+    let path = catalog.data.join("gamelists/gb/gamelist.xml");
+    let before = fs::read(&path).unwrap();
+    let second = Duration::from_secs(1);
+    let error = catalog
+        .finish_play(&game, now + second, second)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(fs::read(path).unwrap(), before);
+    assert_eq!(first(&catalog), saved.game);
+}
+
+#[test]
+fn invalid_times_and_disappearing_roms_never_create_a_gamelist() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb"]);
+    let game = first(&catalog);
+    let epoch = SystemTime::UNIX_EPOCH;
+    for when in [
+        epoch.checked_sub(Duration::from_secs(1)),
+        epoch.checked_add(Duration::from_secs(253_402_300_800)),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        assert_eq!(
+            catalog.record_play(&game, when).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    fs::remove_file(&game.path).unwrap();
+    assert_eq!(
+        catalog.set_favorite(&game, true).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert!(!catalog.data.exists());
 }
 
 #[test]

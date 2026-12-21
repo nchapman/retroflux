@@ -174,6 +174,8 @@ pub struct Catalog {
     show_discs: bool,
     cache: Arc<Mutex<Option<Cached>>>,
     writer: Arc<Mutex<()>>,
+    #[cfg(test)]
+    on_save: fn(edits::SavePoint<'_>),
 }
 
 struct Cached {
@@ -194,6 +196,8 @@ impl Catalog {
             show_discs: options.show_discs,
             cache: Arc::default(),
             writer: Arc::default(),
+            #[cfg(test)]
+            on_save: |_| {},
         }
     }
 

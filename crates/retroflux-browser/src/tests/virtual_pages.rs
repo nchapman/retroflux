@@ -260,6 +260,31 @@ fn failed_refavorite_prunes_only_after_the_last_result_and_reports_failure() {
 }
 
 #[test]
+fn recent_breaks_same_second_ties_by_path_until_the_next_second() {
+    let temp = tempfile::tempdir().unwrap();
+    games(temp.path(), "gb", &["A.gb", "B.gb"]);
+    gamelist(temp.path(), "<game><path>./A.gb</path><playcount>1</playcount><lastplayed>20190101T000000</lastplayed></game>
+        <game><path>./B.gb</path><playcount>1</playcount><lastplayed>20180101T000000</lastplayed></game>");
+    let mut browser = es_de(temp.path());
+    wait_for_page(&mut browser);
+    enter(&mut browser, 0);
+    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for (name, offset, position) in [("B", 0, 0), ("A", 0, 0), ("B", 0, 1), ("B", 1, 0)] {
+        let game = browser.open(1, true).unwrap();
+        assert_eq!(game.name, name);
+        browser.save(game, Action::Started(time + Duration::from_secs(offset)));
+        wait_for_page(&mut browser);
+        assert_eq!(browser.notice(), None);
+        assert_eq!(browser.index(), position);
+        let committed = browser.open(position, true).unwrap();
+        assert_eq!(committed.name, name);
+        browser.reload();
+        wait_for_page(&mut browser);
+        assert_eq!(browser.open(position, true), Some(committed));
+    }
+}
+
+#[test]
 fn recent_reorders_only_after_commit_and_follows_the_selected_game() {
     let temp = tempfile::tempdir().unwrap();
     let dir = games(temp.path(), "gb", &["A.gb", "B.gb"]);
@@ -281,4 +306,113 @@ fn recent_reorders_only_after_commit_and_follows_the_selected_game() {
     assert_eq!(browser.notice(), Some(Notice::RecentSave));
     assert_eq!(browser.index(), 1);
     assert_eq!(browser.open(0, true).unwrap().name, "B");
+}
+
+#[test]
+fn failed_removal_between_two_commits_keeps_the_right_favorite_and_details() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut browser = favorites(temp.path(), &["A.gb", "B.gb", "C.gb"]);
+    let missing = temp.path().join("roms/gb/B.gb");
+    std::fs::remove_file(&missing).unwrap();
+    for index in 0..3 {
+        browser.select(index);
+        browser.toggle_favorite();
+    }
+    browser.open(1, false);
+    while browser.saves.as_ref().is_some_and(Saves::busy) {
+        wait_for_page(&mut browser);
+    }
+    assert_eq!(browser.notice(), Some(Notice::FavoritesSave));
+    assert_eq!(browser.index(), 0);
+    let remaining = browser.details().unwrap().clone();
+    assert_eq!(remaining.path, missing);
+    assert!(remaining.is_favorite());
+    browser.back();
+    assert_eq!(browser.open(0, true), Some(remaining.clone()));
+    assert!(browser.open(1, true).is_none());
+
+    std::fs::write(missing, []).unwrap();
+    browser.reload();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.open(0, true), Some(remaining));
+    assert!(browser.open(1, true).is_none());
+}
+
+#[test]
+fn saturated_favorites_leave_room_for_launch_and_return_before_reload() {
+    let temp = tempfile::tempdir().unwrap();
+    games(temp.path(), "gb", &["A.gb", "B.gb"]);
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    enter(&mut browser, 0);
+    for index in [0, 1, 0, 1, 0, 1] {
+        browser.select(index);
+        browser.toggle_favorite();
+        assert_eq!(browser.notice(), None);
+    }
+    browser.toggle_favorite();
+    assert_eq!(browser.notice(), Some(Notice::FavoritesSave));
+    browser.played();
+    assert!(browser.select(0));
+    browser.finished_playing(Duration::from_secs(37));
+    assert_eq!(browser.notice(), None);
+
+    browser.reload();
+    while browser.loading() {
+        wait_for_page(&mut browser);
+    }
+    let a = browser.open(0, true).unwrap();
+    let b = browser.open(1, true).unwrap();
+    assert!(a.is_favorite() && b.is_favorite());
+    assert_eq!((a.play_count(), a.play_time().as_secs()), (0, 0));
+    assert_eq!((b.play_count(), b.play_time().as_secs()), (1, 37));
+    browser.back();
+    enter(&mut browser, 0);
+    assert_eq!(browser.location(), &Location::Recent);
+    assert_eq!(browser.open(0, true), Some(b));
+    assert!(browser.open(1, true).is_none());
+}
+
+#[test]
+fn only_the_successful_half_of_a_play_survives_reload() {
+    for fail_start in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = games(temp.path(), "gb", &["A.gb"]).join("A.gb");
+        let mut browser = start(temp.path());
+        wait_for_page(&mut browser);
+        enter(&mut browser, 0);
+        if fail_start {
+            std::fs::remove_file(&path).unwrap();
+        }
+        browser.played();
+        wait_for_page(&mut browser);
+        assert_eq!(browser.notice(), fail_start.then_some(Notice::RecentSave));
+        if fail_start {
+            std::fs::write(&path, []).unwrap();
+        } else {
+            std::fs::remove_file(&path).unwrap();
+        }
+        browser.finished_playing(Duration::from_secs(19));
+        wait_for_page(&mut browser);
+        assert_eq!(browser.notice(), Some(Notice::RecentSave));
+        let game = browser.open(0, true).unwrap();
+        let expected = if fail_start { (0, 19) } else { (1, 0) };
+        assert_eq!((game.play_count(), game.play_time().as_secs()), expected);
+
+        if !fail_start {
+            std::fs::write(path, []).unwrap();
+        }
+        browser.reload();
+        wait_for_page(&mut browser);
+        assert_eq!(browser.open(0, true), Some(game.clone()));
+        browser.back();
+        enter(&mut browser, 0);
+        assert_eq!(browser.location(), &Location::Recent);
+        // A finish records elapsed time but cannot supply the missing launch count.
+        if fail_start {
+            assert!(matches!(browser.listing(), Listing::Ready(entries) if entries.is_empty()));
+        } else {
+            assert_eq!(browser.open(0, true), Some(game));
+        }
+    }
 }

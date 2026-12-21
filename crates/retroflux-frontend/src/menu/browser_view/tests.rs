@@ -261,7 +261,7 @@ fn startup_zoom_overrides_saved_size_and_survives_restart() {
 }
 
 #[test]
-fn only_played_games_enter_recents_and_replaying_moves_the_same_copy_to_the_top() {
+fn only_played_games_enter_recents_and_replaying_keeps_the_same_copy_selected() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
     let root = base.join("roms/gb");
@@ -300,16 +300,29 @@ fn only_played_games_enter_recents_and_replaying_moves_the_same_copy_to_the_top(
     browser.played();
     browser.set_zoom(115);
     wait_for_saves(&mut browser);
-    assert_eq!(selection(&mut browser), 0);
-    assert_eq!(selected_name(&browser), "B");
+    let index = selection(&mut browser);
+    let Listing::Ready(entries) = browser.listing() else {
+        panic!()
+    };
+    let Entry::Game(replayed) = entries[index].clone() else {
+        panic!()
+    };
+    assert_eq!(replayed.path, b.path);
+    assert_eq!(replayed.play_count(), 2);
+    // B moves ahead of A only if its timestamp advanced past A's second.
+    assert_eq!(
+        index,
+        usize::from(replayed.last_played() <= recent.last_played())
+    );
     drop(browser);
 
     let mut browser = start(base);
     wait_for_page(&mut browser);
     wait_for_page(&mut browser);
     assert_eq!(browser.zoom(), Some(115));
-    assert_eq!(selected_name(&browser), "B");
-    let other = 1 - browser.index();
+    assert_eq!(selection(&mut browser), index);
+    assert_eq!(browser.open(index, true).unwrap(), replayed);
+    let other = 1 - index;
     assert_eq!(browser.open(other, true).unwrap(), recent);
     browser.toggle_favorite();
     wait_for_saves(&mut browser);

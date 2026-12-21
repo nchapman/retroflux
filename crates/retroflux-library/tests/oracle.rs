@@ -277,6 +277,39 @@ fn retroflux_writes_are_readable_by_es_de() {
 
 #[test]
 #[ignore = "requires the pinned headless ES-DE executable"]
+fn es_de_reads_updates_to_preexisting_late_path_records() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("ROMs");
+    let files = ["Set/A & B.gb", "Other.gb"];
+    for file in files {
+        write(&root.join("gb").join(file), "");
+    }
+    let path = home.path().join("ES-DE/gamelists/gb/gamelist.xml");
+    write(
+        &path,
+        r#"<gameList>
+      <game><favorite>true</favorite><playcount>009</playcount><playtime>40</playtime>
+        <desc><![CDATA[Keep <this> & that]]></desc><path>./Set/A &amp; B.gb</path></game>
+      <folder><name>Custom Set</name><lastplayed/><path>./Set</path></folder>
+      <game><path>./Other.gb</path><favorite>true</favorite></game>
+    </gameList>"#,
+    );
+    let catalog = Catalog::new(root, Default::default());
+    let game = catalog.games(&["*"]).next().unwrap().unwrap();
+    assert_eq!(game.name, "A & B");
+    let now = std::time::SystemTime::now();
+    catalog.set_favorite(&game, false).unwrap();
+    catalog.record_play(&game, now).unwrap();
+    let saved = catalog
+        .finish_play(&game, now, std::time::Duration::from_secs(2))
+        .unwrap();
+    assert!(!saved.is_favorite());
+    assert_eq!((saved.play_count(), saved.play_time().as_secs()), (10, 42));
+    compare("gb", &files, &fs::read_to_string(path).unwrap(), &[], 3);
+}
+
+#[test]
+#[ignore = "requires the pinned headless ES-DE executable"]
 fn collection_eligibility() {
     compare(
         "gb",

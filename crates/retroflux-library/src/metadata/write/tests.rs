@@ -79,6 +79,52 @@ fn sparse_new_entries_round_trip_and_disappear_when_reset() {
 }
 
 #[test]
+fn splice_is_byte_exact_across_split_utf8_entities_and_tag_boundaries() {
+    let xml = "\u{feff}<gameList>\r\n<game><desc><![CDATA[<favorite/>]]></desc>\
+        <favorite/><path>./É &amp; 漢.gb</path><source key='α'/></game>\r\n\
+        <game><path>B.gb</path><favorite>true</favorite></game>\r\n</gameList>";
+    let expected = xml
+        .replacen("<favorite/><path>", "<favorite>true</favorite><path>", 1)
+        .replace(
+            "<game><path>B.gb</path><favorite>true</favorite></game>",
+            "",
+        );
+    // Reversal of edit order must not affect byte offsets in the source.
+    let specs = [
+        (Path::new("B.gb"), false, &[("favorite", "false")][..]),
+        (Path::new("É & 漢.gb"), false, &[("favorite", "true")][..]),
+    ];
+    for capacity in 4..=32 {
+        let input = BufReader::with_capacity(capacity, io::Cursor::new(xml.as_bytes()));
+        let mut output = Vec::new();
+        splice(input, &mut output, Path::new("/roms"), &mut edits(&specs)).unwrap();
+        assert_eq!(output, expected.as_bytes(), "buffer size {capacity}");
+    }
+}
+
+#[test]
+fn short_output_cannot_silently_drop_a_patch_or_the_unedited_tail() {
+    let xml = "<gameList><game><path>A.gb</path><favorite/></game></gameList><!--tail-->";
+    let expected = xml.replace("<favorite/>", "<favorite>true</favorite>");
+    let update = (Path::new("A.gb"), false, &[("favorite", "true")][..]);
+    for limit in 0..=expected.len() {
+        let mut output = vec![0; limit];
+        let result = splice(
+            io::Cursor::new(xml.as_bytes()),
+            &mut output.as_mut_slice(),
+            Path::new("/roms"),
+            &mut edits(&[update]),
+        );
+        assert_eq!(
+            result.is_ok(),
+            limit == expected.len(),
+            "output limit {limit}"
+        );
+        assert_eq!(output, &expected.as_bytes()[..limit]);
+    }
+}
+
+#[test]
 fn removal_preserves_unrelated_data_and_the_other_entry_type() {
     let path = Path::new("x");
     for extra in [
@@ -106,6 +152,9 @@ fn malformed_or_ambiguous_edits_fail_closed() {
         "<game><path>x</path><favorite>&bogus;</favorite></game>",
         "<game><path>x</path><favorite/><favorite/></game>",
         "<game><path>x</path><favorite><extension/></favorite></game>",
+        "<game><path>x</path><favorite>true<!--keep--></favorite></game>",
+        "<game><path>./x</path></game><game><path>/roms/&#120;</path></game>",
+        "<game><path>x</path></game><game><path>y</path><name>&bad;</name></game>",
         "<game><path>y</path><path>x</path></game>",
         "<game><path>x</path></game><game><path>./x</path></game>",
     ] {

@@ -2457,6 +2457,7 @@ dependencies = [
 name = "retroflux-library"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "chrono",
  "quick-xml",
  "tempfile",

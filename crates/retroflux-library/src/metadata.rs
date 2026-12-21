@@ -182,9 +182,13 @@ impl Gamelist {
 
     // Validate the entire replacement, but retain only changed records. This
     // keeps verification independent of the size of the active catalog index.
-    pub(crate) fn verify(path: &Path, root: &Path, edits: &[Edit<'_>]) -> io::Result<Self> {
+    pub(crate) fn verify(
+        input: impl io::Read,
+        root: &Path,
+        edits: &[Edit<'_>],
+    ) -> io::Result<Self> {
         let mut changed = Self::default();
-        for item in stream::records(BufReader::new(fs::File::open(path)?), root) {
+        for item in stream::records(BufReader::new(input), root) {
             let (key, value) = item?;
             if edits
                 .iter()
