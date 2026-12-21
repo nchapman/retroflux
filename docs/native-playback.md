@@ -15,9 +15,9 @@ target/release/retroflux run --help
 ```
 
 Use only trusted checkouts. Cargo needs the pinned guest Git objects even for
-optional dependencies when resolving the workspace. Until these commits are
-published use authorized local mirrors or the private vendored source bundle;
-for the latter follow `REBUILD.txt` with `--frozen`. Do not publish these
+optional dependencies when resolving the workspace. Cargo fetches the pinned
+revisions from GitHub. For an offline build from a private vendored source
+bundle, follow `REBUILD.txt` with `--frozen`. Do not publish these
 binaries or assume a combined application has just the SDK's license.
 
 - Build `-p retroflux` alone for Pulse and external libretro. Select `gb`,

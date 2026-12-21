@@ -1,7 +1,11 @@
-# v0.1 release qualification
+# Retroflux releases
 
-For the next candidate's scope and upgrade precautions, see
-[public playtest qualification](public-playtest.md).
+[Source v0.2.0](https://github.com/nchapman/retroflux/tree/v0.2.0) is available as a Git tag, not a binary release.
+Follow the [quick start](../README.md#quick-start) to build the frontend or
+[choose a native build](native-playback.md#choose-a-build). See the
+[playtest notes](public-playtest.md) for scope and upgrade precautions.
+
+## Install v0.1.0 binaries
 
 **[Download v0.1.0](https://github.com/nchapman/retroflux/releases/tag/v0.1.0).**
 Choose the ZIP for your operating system and CPU. Verify its SHA-256 using

@@ -1,7 +1,8 @@
 # Public playtest qualification — 0.2.0 candidates
 
-**Not a download or a compatibility promise.** [0.1.0](releases.md) remains
-the public release. Each host, core and platform needs a separate decision.
+**Qualification record, not a compatibility promise.** All seven repositories
+have public v0.2.0 source tags. [v0.1.0](releases.md) remains the latest
+binary release. Each host, core and platform needs a separate decision.
 A successful build, a matching route and a finished game are different results.
 The [native integration report](native-playback.md) covers a subsequent
 application build, including a failing SNES diagnostic outside acceptance.
@@ -46,10 +47,10 @@ gameplay. Leave private filenames, assets, recordings and machine paths out.
 
 ## Baseline and decisions
 
-The five public repositories have v0.1.0 releases. At inventory, the root
+At the start of qualification, five repositories had v0.1.0 releases. The root
 CPU toolkit and coverage workflows passed at `4f1fbee`; guest CI passed at
 GB `ffe7c8b`, GBA `7114177`, NES `3228a4f` and SNES `259d798`. No issues were
-open on those four guest repositories. Genesis and PSX are local previews.
+open on those four guest repositories. Genesis and PSX were local previews.
 These CI results do **not** cover later local commits.
 
 [Previous CPU campaign](cpu-toolkit-results.md#11-cross-core-performance-gate):
