@@ -1,5 +1,6 @@
 //! SDL 1.2 host for Miyoo Mini handhelds and windowed Linux development.
 mod audio;
+mod bench;
 mod display;
 mod input;
 mod sdl;
@@ -88,11 +89,17 @@ fn events(
     true
 }
 
-fn run(storage: Storage<Device>, smoke: bool) -> AppResult<()> {
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Interactive,
+    Smoke,
+    Bench,
+}
+
+fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
     let device = storage.device;
     let size = device.size();
     let mut screen = Screen::new(device)?;
-    let mut controls = Controls::default();
     // SDL 1.2 has no timed event wait. Coalesce frame wakes without delaying
     // playback for a polling interval, and pump physical keys at least every 8 ms.
     let (notify, wakes) = mpsc::sync_channel(1);
@@ -108,11 +115,37 @@ fn run(storage: Storage<Device>, smoke: bool) -> AppResult<()> {
             audio::open,
         )
     });
-    if smoke {
+    if mode == Mode::Smoke {
         return smoke::exercise(&mut host, &mut screen, &wakes, device);
     }
-    while events(&mut host, &mut controls, &mut screen.video, device.plus) {
-        let delay = host.update(&mut screen)?;
+    let result = play(&mut host, &mut screen, &wakes, device, mode);
+    let closed = host.app.close();
+    result?;
+    closed?;
+    if mode == Mode::Bench {
+        eprintln!("Miyoo benchmark complete");
+    }
+    Ok(())
+}
+
+fn play(
+    host: &mut Session<impl Fn(Launch) -> Result<Game, String>>,
+    screen: &mut Screen,
+    wakes: &mpsc::Receiver<()>,
+    device: Device,
+    mode: Mode,
+) -> AppResult<()> {
+    let mut controls = Controls::default();
+    let mut trial = (mode == Mode::Bench).then(bench::Trial::new);
+    loop {
+        if let Some(trial) = &mut trial {
+            if trial.complete(host, &mut screen.video)? {
+                break;
+            }
+        } else if !events(host, &mut controls, &mut screen.video, device.plus) {
+            break;
+        }
+        let delay = host.update(screen)?;
         if wakes
             .recv_timeout(Duration::from_millis(delay.min(8).into()))
             .is_ok()
@@ -120,14 +153,13 @@ fn run(storage: Storage<Device>, smoke: bool) -> AppResult<()> {
             host.dirty |= host.app.playing();
         }
     }
-    host.app.close()?;
     Ok(())
 }
 
 fn main() -> AppResult<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let flag = args.first().and_then(|s| s.to_str());
-    let onion = matches!(flag, Some("--onion" | "--smoke-onion"));
+    let onion = matches!(flag, Some("--onion" | "--smoke-onion" | "--bench-onion"));
     let local = Device {
         onion,
         high_resolution: matches!(flag, Some("--local-560p" | "--smoke-560p")),
@@ -136,23 +168,26 @@ fn main() -> AppResult<()> {
     match (flag, args.len()) {
         (Some("--smoke" | "--smoke-560p" | "--smoke-onion"), 1) => {
             let temp = tempfile::tempdir()?;
-            run(Storage::local(local, temp.path())?, true)
+            run(Storage::local(local, temp.path())?, Mode::Smoke)
         }
         (Some("--local" | "--local-560p"), 2) => {
-            run(Storage::local(local, Path::new(&args[1]))?, false)
+            run(Storage::local(local, Path::new(&args[1]))?, Mode::Interactive)
         }
-        (Some("--onion"), 2) => {
+        (Some(command @ ("--bench-onion" | "--onion")), 2) => {
             if std::env::var("DEVICE_ID").as_deref() != Ok("354") {
                 return Err("Expected a Miyoo Mini Plus running Onion".into());
             }
-            run(Storage::local(local, Path::new(&args[1]))?, false)
+            if command == "--bench-onion" {
+                return bench::run(local, Path::new(&args[1]));
+            }
+            run(Storage::local(local, Path::new(&args[1]))?, Mode::Interactive)
         }
         (Some("--lessui"), 1) => {
             let device = Device::lessui(&std::env::var("LESSUI_DEVICE")?)?;
-            run(Storage::lessui(device)?, false)
+            run(Storage::lessui(device)?, Mode::Interactive)
         }
         _ => Err(
-            "Usage: retroflux-miyoo --local[-560p] SD_DIRECTORY | --onion DEV_DIRECTORY | --lessui | --smoke[-560p|-onion]".into(),
+            "Usage: retroflux-miyoo --local[-560p] SD_DIRECTORY | --onion DEV_DIRECTORY | --bench-onion ROM | --lessui | --smoke[-560p|-onion]".into(),
         ),
     }
 }

@@ -91,6 +91,21 @@ second framebuffer owner alongside MainUI.
 `--smoke-onion` runs the temporary-library diagnostic with Plus controls.
 With SDL's dummy video driver it also checks the rotated 32-bit output.
 
+### Repeat a cold-start benchmark
+
+Run `./retroflux-miyoo --bench-onion "$rom"` from the same Onion App
+context, using an authorized `.gb`, `.gbc` or `.pulse` file. The host copies
+only that file into a temporary card, confirms the single library entry,
+runs the normal display and audio loop for 20 seconds without game input,
+then closes the session and removes the card. A key press interrupts the
+trial. Keep the source file and temporary storage separate from user saves.
+
+Capture stderr. Compare the frame rate, stalls, audio underruns, drops and
+timeouts only for completed runs with an audio report. A repeated title
+sequence measures startup and idle emulation, not active gameplay. Alternate
+conditions across runs, keep VNC off, and verify the CPU governor before and
+after testing. The benchmark itself never changes clocks or startup files.
+
 ## Try the LessUI package
 
 Run `mise run miyoo:package`. Back up the card and copy **only**
