@@ -255,7 +255,9 @@ pub(super) fn rows(
                 "Aspect",
                 ["Aspect", "Integer"].map(|s| (s.into(), s.into())).into(),
             )];
-            if let Some(enabled) = front.video.scanlines {
+            if platform != Platform::MiyooMini
+                && let Some(enabled) = front.video.scanlines
+            {
                 rows.push(Row::toggle(
                     "Screen Effect",
                     "Add horizontal lines to the game image.",
@@ -370,7 +372,9 @@ pub(super) fn rows(
                 match platform {
                     Platform::Desktop => "Both stick clicks and F1 always work.",
                     Platform::Android => "Both stick clicks and Android Back always work.",
-                    Platform::TrimuiBrick | Platform::Rg40xxV => "The Menu button always works.",
+                    Platform::TrimuiBrick | Platform::Rg40xxV | Platform::MiyooMini => {
+                        "The Menu button always works."
+                    }
                 },
                 Field::Menu,
                 front.shortcuts.start_select,

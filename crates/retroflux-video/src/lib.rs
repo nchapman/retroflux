@@ -1,14 +1,16 @@
-//! Headless capture, software pixel conversion and GPU presentation.
+//! Headless capture, software pixel conversion and CPU or GPU presentation.
 
 pub mod notification;
 #[cfg(feature = "gpu")]
 mod presenter;
+mod rgb565;
 mod software;
 
 #[cfg(feature = "gpu")]
 pub use presenter::{PassSize, Presenter, ShaderPass};
 #[cfg(feature = "gpu")]
 use retroflux_gpu::open_device;
+pub use rgb565::{Rgb565, Rgb565Scaler};
 #[cfg(feature = "gles")]
 pub use software::GlesFrame;
 pub use software::channel::{FramePublisher, FrameReceiver, FrameTiming, frame_channel};

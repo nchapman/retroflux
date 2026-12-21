@@ -234,12 +234,13 @@ fn invalid_cartridge_wakes_host_without_opening_audio_or_publishing() {
     let file = cartridge();
     std::fs::write(file.path(), [16]).unwrap();
     let (wake, wakes) = mpsc::channel();
-    let (playback, mut frames) = Playback::start(
+    let (playback, mut frames) = Playback::spawn(
         Cartridge::Pulse {
             path: file.path().into(),
             saves: dir.path().to_path_buf(),
         },
         move || wake.send(()).unwrap(),
+        |_, _| panic!("unexpected audio open"),
     )
     .unwrap();
     wakes.recv_timeout(TIMEOUT).unwrap();
@@ -363,12 +364,13 @@ fn stop_while_paused_notifies_completion_without_a_frame() {
     let (wake, wakes) = mpsc::channel();
     let dir = tempfile::tempdir().unwrap();
     let file = cartridge();
-    let (playback, mut frames) = Playback::start(
+    let (playback, mut frames) = Playback::spawn(
         Cartridge::Pulse {
             path: file.path().into(),
             saves: dir.path().to_path_buf(),
         },
         move || wake.send(()).unwrap(),
+        |_, _| panic!("unexpected audio open"),
     )
     .unwrap();
     assert!(!playback.finished());
@@ -384,12 +386,13 @@ fn drop_stops_a_sleeping_worker() {
     let (wake, wakes) = mpsc::channel();
     let dir = tempfile::tempdir().unwrap();
     let file = cartridge();
-    let (playback, _) = Playback::start(
+    let (playback, _) = Playback::spawn(
         Cartridge::Pulse {
             path: file.path().into(),
             saves: dir.path().to_path_buf(),
         },
         move || wake.send(()).unwrap(),
+        |_, _| panic!("unexpected audio open"),
     )
     .unwrap();
     drop(playback);

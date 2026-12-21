@@ -55,10 +55,9 @@ fn thumbnails_scale_with_nearest_neighbors_and_blend_straight_alpha() {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut renderer = Renderer::new(&device, format);
     let mut ui = Ui::default();
-    let pixels = [0, 255, 0, 255, 0, 0, 255, 128, 0, 0, 0, 0, 12, 34, 56, 255];
     let frame = ui.layout(
         Viewport::new(256, 4, 4.0, 1.0).unwrap(),
-        column([image::<()>(2, 2, pixels.into()).width(6.0).height(4.0)]),
+        column([thumbnail().width(6.0).height(4.0)]),
     );
     renderer.prepare(&device, &queue, &mut ui, &frame).unwrap();
     let pixels = render_strip(&device, &queue, &renderer, format, 256, 4);
@@ -73,6 +72,63 @@ fn thumbnails_scale_with_nearest_neighbors_and_blend_straight_alpha() {
             assert_eq!(rgba[3..6], [[12, 34, 56, 255]; 3]);
         }
         assert_eq!(rgba[6], red);
+    }
+}
+
+fn thumbnail() -> retroflux_ui::Element<'static, ()> {
+    let pixels = [0, 255, 0, 255, 0, 0, 255, 128, 0, 0, 0, 0, 12, 34, 56, 255];
+    image(2, 2, pixels.into())
+}
+
+#[cfg(feature = "software")]
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn software_matches_unorm_preview_and_notification() {
+    use retroflux_ui::{Color, SoftwareRenderer};
+
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = Renderer::new(&device, format);
+    let mut ui = Ui::with_font(
+        "Inter Tight",
+        include_bytes!("../fonts/InterTight.ttf").to_vec(),
+    );
+    let frame = ui.layout(
+        Viewport::new(256, 96, 96.0, 1.0).unwrap(),
+        column([
+            column([thumbnail().width(64.0).height(32.0)]).width(51.0),
+            text("State saved", 23.0)
+                .padding(6.0)
+                .center_text()
+                .color(Color([182, 250, 239, 215]))
+                .background(Color([19, 38, 87, 196]))
+                .radius(15.5),
+        ])
+        .gap(4.0)
+        .padding(5.0),
+    );
+    renderer.prepare(&device, &queue, &mut ui, &frame).unwrap();
+    let gpu = render_strip(&device, &queue, &renderer, format, 256, 96);
+    let mut cpu = vec![0xf800; 256 * 96];
+    SoftwareRenderer::default()
+        .draw(&mut ui, &frame, &mut cpu, 256)
+        .unwrap();
+
+    // Allow one RGB565 step per channel for intermediate quantization when
+    // compositing translucent ink over the rounded notification background.
+    for (i, (pixel, rgba)) in cpu.into_iter().zip(gpu.as_chunks::<4>().0).enumerate() {
+        let rgb = [pixel >> 11, (pixel >> 5) & 63, pixel & 31];
+        for ((channel, &reference), max) in rgb.into_iter().zip(rgba).zip([31, 63, 31]) {
+            let expected = (u16::from(reference) * max + 127) / 255;
+            assert!(
+                channel.abs_diff(expected) <= 1,
+                "({}, {}): RGB565 {rgb:?} vs RGBA8 {rgba:?}",
+                i % 256,
+                i / 256
+            );
+        }
     }
 }
 

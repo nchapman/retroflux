@@ -24,8 +24,9 @@ Starting a core doesn't establish gameplay accuracy. The desktop frontend
 doesn't support hardware-rendered cores. RetroArch isn't required.
 
 [Retroflux Handheld](docs/handheld.md) is the experimental Linux frontend for
-the TrimUI Brick and Anbernic RG40XX V. It uses SDL2 and GLES 2 and has
-separate builds for each device.
+the TrimUI Brick and Anbernic RG40XX V (SDL2 and GLES 2) and the
+[Miyoo Mini and Mini Plus](docs/miyoo-mini.md) (SDL 1.2 and software rendering).
+The Mini build has been tested locally and under QEMU, not on hardware.
 
 ## Quick start
 

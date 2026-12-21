@@ -3,9 +3,7 @@
 use std::time::{Duration, Instant};
 
 use retroflux_core::Geometry;
-use retroflux_frontend::{
-    AppResult, Backend, Command, Control, Event, Presentation, preview::Preview,
-};
+use retroflux_frontend::{AppResult, Event, Presentation};
 use retroflux_input::Button;
 use retroflux_native::Game;
 use retroflux_ui::{Frame, Ui};
@@ -28,8 +26,8 @@ fn exercise(surface: &mut impl Presentation, count: u64) -> AppResult<()> {
     let wakes = host::Wakes::default();
     let mut pump = sdl.event_pump()?;
     let temp = tempfile::tempdir()?;
-    let storage = Storage::local(temp.path())?;
-    let mut app = storage.application(None)?;
+    let storage = Storage::local(crate::Device::Brick, temp.path())?;
+    let mut app = storage.application([])?;
     let end = Instant::now() + Duration::from_secs(30);
     while !app.playable() {
         if Instant::now() >= end {
@@ -74,29 +72,11 @@ fn exercise(surface: &mut impl Presentation, count: u64) -> AppResult<()> {
     );
     app.input(Event::Back);
     app.draw(surface, storage.device.size(), || {})?;
-    let screen = app.game().unwrap().screen().ok_or("Missing game screen")?;
-    if !screen.menu_open() {
-        return Err("Pause failed".into());
-    }
-    screen.control.command(Command::Save);
-    screen.control.command(Command::Load);
-    let mut preview = false;
-    loop {
-        if Instant::now() >= end {
-            return Err("Pulse state round trip timed out".into());
-        }
-        if let Some(status) = screen.control.status() {
-            preview |= matches!(status.slot.preview, Preview::Image(..));
-            if status.loaded && preview {
-                break;
-            }
-            if status.message.contains("failed") {
-                return Err(status.message.into());
-            }
-        } else if let Some(event) = pump.wait_event_timeout(50) {
+    retroflux_handheld::verify_state(app.game().unwrap(), end, || {
+        if let Some(event) = pump.wait_event_timeout(50) {
             wakes.received(&event);
         }
-    }
+    })?;
     app.close()?;
     app.draw(surface, storage.device.size(), || {})?;
     println!(

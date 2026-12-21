@@ -102,8 +102,9 @@ fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
         Platform::Android,
         Platform::TrimuiBrick,
         Platform::Rg40xxV,
+        Platform::MiyooMini,
     ] {
-        let size = if platform == Platform::Rg40xxV {
+        let size = if matches!(platform, Platform::Rg40xxV | Platform::MiyooMini) {
             (640, 480)
         } else {
             (1024, 768)

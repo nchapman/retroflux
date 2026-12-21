@@ -209,3 +209,41 @@ fn benchmark_stereo_pipeline() {
         );
     }
 }
+
+#[test]
+fn custom_stereo_uses_negotiated_rate_volume_and_stream_lifetime() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut output = Output::custom(32768.0, 48000, 32, 50, 512, |reader| {
+        tx.send(reader).unwrap();
+        tx
+    })
+    .unwrap();
+    let mut reader = rx.recv().unwrap();
+    let mut block = [1; 1024];
+    reader.render(&mut block);
+    assert_eq!(block, [0; 1024]);
+    output.write(32768.0, &[SAMPLE; 1638]).unwrap();
+    reader.render(&mut block);
+    assert!(block[1000].abs_diff(4096) < 10);
+    assert!(block[1001].abs_diff(-8192) < 10);
+    assert_eq!(output.stats().played, 512);
+    output.reset();
+    reader.render(&mut block);
+    assert_eq!(block, [0; 1024]);
+    assert!(matches!(
+        rx.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
+    drop(output);
+    assert!(matches!(
+        rx.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    ));
+}
+
+#[test]
+fn custom_output_rejects_invalid_period_before_starting() {
+    for frames in [0, 3001] {
+        assert!(Output::custom(48000.0, 48000, 32, 100, frames, |_| panic!("started")).is_err());
+    }
+}

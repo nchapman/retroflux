@@ -205,8 +205,18 @@ impl Writer {
     }
 }
 
+/// Consumer for a custom signed 16-bit stereo device. Move it to the audio callback.
+pub struct StereoReader(pub(super) Reader);
+
+impl StereoReader {
+    /// Fill interleaved left/right samples, including silence during priming or underrun.
+    pub fn render(&mut self, output: &mut [i16]) {
+        self.0.render_with(output, 2, 0, |x| (x * 32768.0) as i16);
+    }
+}
+
 impl Reader {
-    #[cfg(not(feature = "device"))]
+    #[cfg(all(not(feature = "device"), any(test, feature = "simulation")))]
     pub(super) fn render(&mut self, output: &mut [f32], channels: usize) {
         self.render_with(output, channels, 0.0, std::convert::identity);
     }

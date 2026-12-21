@@ -67,6 +67,20 @@ fn options() -> Menu {
 }
 
 #[test]
+fn mini_omits_the_effect_picker_even_with_saved_scanlines() {
+    let mut settings = settings();
+    settings.front.video.scanlines = Some(true);
+    for platform in [Platform::MiyooMini, Platform::TrimuiBrick] {
+        let rows = pages::rows(&Page::Frontend, Some(&settings), 0, platform);
+        assert!(rows.iter().any(|row| row.label == "Screen Scaling"));
+        assert_eq!(
+            rows.iter().any(|row| row.label == "Screen Effect"),
+            platform == Platform::TrimuiBrick
+        );
+    }
+}
+
+#[test]
 fn pause_actions_fit_on_one_screen_with_the_slot_preview() {
     let mut menu = Menu::new("Test Game", Platform::Desktop);
     menu.update(Arc::new(settings()));

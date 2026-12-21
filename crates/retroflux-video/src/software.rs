@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use retroflux_core::{Geometry, PixelFormat, VideoFrame, VideoSink};
 
@@ -43,11 +43,43 @@ impl External {
     }
 }
 
-/// Converts borrowed software frames immediately, retaining only the latest upload.
+// Channel slots recycle the original allocation. An RGB565 image only needs
+// an expanded copy if an RGBA consumer (e.g. a save preview) requests one.
+#[derive(Default)]
+struct Pixels {
+    bytes: Vec<u8>,
+    expanded: Option<OnceLock<Option<Vec<u8>>>>,
+}
+
+impl Pixels {
+    fn rgba(&self) -> Option<&[u8]> {
+        let Some(cache) = &self.expanded else {
+            return Some(&self.bytes);
+        };
+        cache
+            .get_or_init(|| {
+                let mut rgba = Vec::new();
+                rgba.try_reserve_exact(self.bytes.len() * 2).ok()?;
+                for &bytes in self.bytes.as_chunks::<2>().0 {
+                    rgba.extend_from_slice(&expand565(u16::from_ne_bytes(bytes)));
+                }
+                Some(rgba)
+            })
+            .as_deref()
+    }
+}
+
+pub(crate) enum Image<'a> {
+    Rgb565(&'a [[u8; 2]]),
+    Rgba(&'a [[u8; 4]]),
+}
+
+/// Retains only the latest software frame, copying borrowed pixels on submission.
 #[derive(Clone, Default)]
 pub struct SoftwareVideo {
     external: Option<External>,
-    rgba: Arc<Vec<u8>>,
+    pixels: Arc<Pixels>,
+    prefer_rgb565: bool,
     dimensions: Option<(u32, u32)>,
     pending: bool,
     presentations: usize,
@@ -66,7 +98,7 @@ impl SoftwareVideo {
     }
 
     /// A new or cleared renderer has no cached image, even if a previous
-    /// renderer consumed the upload. Borrow the same pixels without copying.
+    /// renderer consumed the upload. Packed RGB565 expands on first RGBA access.
     pub fn take_upload_if_needed(
         &mut self,
         renderer_empty: bool,
@@ -75,8 +107,27 @@ impl SoftwareVideo {
         if !self.pending && !renderer_empty {
             return Ok(None);
         }
+        let Some((w, h)) = self.dimensions else {
+            return Ok(None);
+        };
+        let rgba = self
+            .pixels
+            .rgba()
+            .ok_or("cannot allocate converted video frame")?;
         self.pending = false;
-        Ok(self.dimensions.map(|(w, h)| (w, h, self.rgba.as_slice())))
+        Ok(Some((w, h, rgba)))
+    }
+
+    pub(crate) fn image(&mut self) -> Result<(u32, u32, Image<'_>), &'static str> {
+        self.check()?;
+        let (w, h) = self.dimensions.ok_or("no software video frame")?;
+        self.pending = false;
+        let image = if self.pixels.expanded.is_some() {
+            Image::Rgb565(self.pixels.bytes.as_chunks().0)
+        } else {
+            Image::Rgba(self.pixels.bytes.as_chunks().0)
+        };
+        Ok((w, h, image))
     }
 
     /// Consume a newly published GPU image without scheduling a readback.
@@ -130,22 +181,31 @@ impl SoftwareVideo {
         }
 
         // Never copy an old shared image just to overwrite every pixel.
-        let rgba = match Arc::get_mut(&mut self.rgba) {
-            Some(rgba) => rgba,
+        let pixels = match Arc::get_mut(&mut self.pixels) {
+            Some(pixels) => pixels,
             None => {
-                self.rgba = Arc::default();
-                Arc::get_mut(&mut self.rgba).expect("new pixel buffer is exclusive")
+                self.pixels = Arc::default();
+                Arc::get_mut(&mut self.pixels).expect("new pixel buffer is exclusive")
             }
         };
-        rgba.try_reserve_exact(size.saturating_sub(rgba.len()))
+        let native = self.prefer_rgb565 && frame.format == PixelFormat::Rgb565;
+        let size = if native { size / 2 } else { size };
+        pixels.expanded = native.then(OnceLock::new);
+        let output = &mut pixels.bytes;
+        output
+            .try_reserve_exact(size.saturating_sub(output.len()))
             .map_err(|_| "cannot allocate converted video frame")?;
-        rgba.resize(size, 0);
+        output.resize(size, 0);
         for (src, dst) in frame
             .data
             .chunks(frame.pitch)
-            .zip(rgba.chunks_exact_mut(width * 4))
+            .zip(output.chunks_exact_mut(size / height))
         {
             let src = &src[..row];
+            if native {
+                dst.copy_from_slice(src);
+                continue;
+            }
             let dst = dst.as_chunks_mut::<4>().0;
             match frame.format {
                 PixelFormat::Xrgb8888 => {
@@ -157,13 +217,16 @@ impl SoftwareVideo {
                 PixelFormat::Xrgb1555 | PixelFormat::Rgb565 => {
                     for (&bytes, pixel) in src.as_chunks::<2>().0.iter().zip(dst) {
                         let value = u16::from_ne_bytes(bytes);
-                        let (r, g) = if frame.format == PixelFormat::Rgb565 {
-                            let green = ((value >> 5) & 63) as u8;
-                            (expand5(value >> 11), (green << 2) | (green >> 4))
+                        *pixel = if frame.format == PixelFormat::Rgb565 {
+                            expand565(value)
                         } else {
-                            (expand5(value >> 10), expand5(value >> 5))
+                            [
+                                expand5(value >> 10),
+                                expand5(value >> 5),
+                                expand5(value),
+                                255,
+                            ]
                         };
-                        *pixel = [r, g, expand5(value), 255];
                     }
                 }
             }
@@ -172,6 +235,16 @@ impl SoftwareVideo {
         self.pending = true;
         Ok(())
     }
+}
+
+fn expand565(value: u16) -> [u8; 4] {
+    let green = ((value >> 5) & 63) as u8;
+    [
+        expand5(value >> 11),
+        (green << 2) | (green >> 4),
+        expand5(value),
+        255,
+    ]
 }
 
 fn expand5(value: u16) -> u8 {
@@ -339,13 +412,13 @@ mod tests {
             format: PixelFormat::Xrgb8888,
         };
         video.submit_frame(frame);
-        let storage = video.rgba.as_ptr();
+        let storage = video.pixels.bytes.as_ptr();
         video.submit_frame(VideoFrame {
             data: &[0; 8],
             height: 1,
             ..frame
         });
-        assert_eq!(video.rgba.as_ptr(), storage);
+        assert_eq!(video.pixels.bytes.as_ptr(), storage);
         let expected = [0, 0, 0, 255, 0, 0, 0, 255];
         assert_eq!(video.take_upload(), Ok(Some((2, 1, expected.as_slice()))));
         video.submit_frame(frame);

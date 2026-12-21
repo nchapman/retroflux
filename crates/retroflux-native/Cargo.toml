@@ -6,10 +6,12 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-libretro = ["dep:retroflux-libretro"]
+default = ["device"]
+device = ["retroflux-audio/device"]
+libretro = ["device", "dep:retroflux-libretro"]
 
 [dependencies]
-retroflux-audio = { workspace = true, features = ["device"] }
+retroflux-audio = { workspace = true, features = ["playback"] }
 retroflux-core.workspace = true
 retroflux-gb = { git = "https://github.com/nchapman/retroflux-gb.git", rev = "981b24a4b14e0108921547cd644478283cf08207" }
 retroflux-input.workspace = true
