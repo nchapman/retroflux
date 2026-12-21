@@ -56,14 +56,14 @@ or distinct-title counts. The screening target is 600 distinct authorized
 titles (100 per Nintendo core, 150 Sega, 50 PSX); report missing coverage,
 never manufacture inputs to meet a quota.
 
-| Core | Routes / save probes | Candidate scope | Decision pending qualification |
+| Core / state format | Routes / save probes | Candidate scope | RC1 release decision and next test |
 | --- | ---: | --- | --- |
-| GB/GBC | 59 / 6 | Supported DMG/CGB mappers; no link or camera | Hold for packaged RTC, rumble and restore checks |
-| GBA | 50 / 29 | Standard cartridges, marked clock boards | Hold for save-type restart and new clock replay |
-| NES | 57 / 0 | NTSC mappers 0–5 and 7; two pads | Hold for real battery coverage; synthetic tests aren't a substitute |
-| SNES | 50 / 1 | Plain NTSC LoROM/HiROM | Hold for geometry and broader battery checks; no PAL or DSP-1 claim |
-| Genesis/SMS/GG | 100 / 6 | Standard NTSC-U carts, no Sega CD | Hold for distribution review, six-button and Genesis save checks |
-| PSX | 20 / 18 | Single-disc NTSC-U, US BIOS, digital input | Hold for card, media, controller and mode-change checks |
+| GB/GBC v8 | 59 / 6 | Supported DMG/CGB mappers; no link or camera | Private test only. Check wall-clock restart, model selection and physical rumble. |
+| GBA v4 | 50 / 29 | Standard cartridges, marked clock boards | Private test only. Verify in-game SRAM, Flash, EEPROM and clock restart separately. |
+| NES v1 | 57 / 0 | NTSC mappers 0–5 and 7; two pads | Hold. Obtain a battery-backed route. No new board justified by the frozen set. |
+| SNES v2 | 50 / 1 | Plain NTSC LoROM/HiROM | Hold. Test width changes on screen and more saves. PAL excluded; DSP-1 requires separate work, not a fallback to plain ROM. |
+| Genesis/SMS/GG v2 | 100 / 6 | Standard NTSC-U carts, no Sega CD | Private preview only. Clear distribution terms; exercise both 3/6-button ports and Genesis SRAM. |
+| PSX v6 | 20 / 18 | Single-disc NTSC-U, US BIOS, digital input | Private preview only. Verify second pad/card, BIN/CUE and live AV changes in both hosts. |
 
 Genesis Plus GX terms restrict commercial use and require corresponding
 source for redistributed modifications. Do not include this core in a public
@@ -105,6 +105,80 @@ regression. Watch: irregular-byte +2.50%, GB LCD-on halt +1.68%, GBA mode 3
 Genesis sample route +1.98%. This does not benchmark all changes relative
 to the previous guest releases. The release audio pipeline ran at 294–601×
 real time; no amplifier or listening measurement was made.
+
+### Locked tests and review
+
+`mise run check` passed in all seven workspaces. Counts below are the locked
+workspace test phase only (passed / ignored, zero failures), not sums across
+feature reruns. Sega and PSX used `--all-features` for this phase.
+
+| Root | GB | GBA | NES | SNES | Sega | PSX |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,005 / 26 | 458 / 4 | 277 / 0 | 223 / 0 | 250 / 1 | 175 / 0 | 260 / 5 |
+
+Independent reviews covered the changes. The CPU gate review flagged
+non-inline Cargo declarations: the [supported matrix](cpu-performance.md)
+requires a single-line inline dependency, not arbitrary Cargo TOML. All six
+pins meet that constraint. Recheck it on any new pin.
+
+- Regression tests covered interrupted save rotation, external edits during
+  publication, independent RAM/RTC recovery, menu stream retention, device
+  loss and reopening, and rapid pause ramps. Nonempty wrong-size saves still
+  require manual repair; an empty file is not proof of recoverable progress.
+- An SDK opt-in preserves a session after an atomic rejection. Never assume
+  a third-party decoder is atomic. The generic host can stop after a failed
+  load to avoid committing a partially restored machine. Tests covered
+  partial mutation detection, controller subclasses, optional rumble,
+  option fallback, memory ownership and live mode rejection.
+- Guest regressions include MBC3 rollover, GPIO and keypad IRQ selection,
+  DMC restart, SNES battery preservation, six-button timeout, independent
+  PSX sockets, unsafe CUE rejection and BIOS diagnostics. These tests do not
+  establish physical input or media compatibility. No additional screening
+  was authorized. Even if every matched route represented a different title,
+  at least 264 of the 600 target titles would remain unverified.
+
+## Private package evidence — 2026-12-21
+
+[Built from source](playtest-packaging.md) on macOS ARM64 with Rust 1.99.0,
+root `c391cfc` (including its SDK and Lab) and the six guest revisions above.
+The two sets are independent: never substitute libraries between them.
+`BUILD.json` pins the inputs; verify `SHA256SUMS` before checking its entries.
+
+| Set | Entries checked | SHA-256 of `SHA256SUMS` |
+| --- | ---: | --- |
+| Four Nintendo cores + Pulse | 691 | `3328c6ec3608ec5c55f03b653ab9c5b5a744ad1544294df465207d0b67cbc88a` |
+| Same scope plus private previews | 724 | `d4818537aebfeddd8c212812e52b80c212e2472efc2869f538a8787a69b00e4d` |
+
+- A second build from each verified vendored archive with an empty Cargo
+  home passed the build probes and all its own checksums. The frontend, Lab,
+  source and metadata were identical. All five first-set and seven second-set
+  dynamic libraries differed in bytes. The build works offline; it does **not**
+  reproduce identical binaries. Retain the original manifests and qualify
+  replacements separately.
+- Packaged Lab replayed the Nintendo exports from the first set and only
+  Sega and PSX from the second. The table above was reproduced: 336 matches,
+  1,182,119 frames, zero differences or blocks, 288 reset/full restores and
+  60 save-discovery ownership checks. This adds no new routes.
+- Retroflux, first set: each Nintendo export saved slot 2, loaded it in two
+  fresh processes and produced identical slot 3 and persistent files. A
+  checksum-damaged slot failed without changing the checked files. The next
+  launch could still use slot 2. Each core then ran 216,000 headless frames
+  and restored the resulting slot 4 in a fresh process. Separately, each
+  rejected slots from all three other cores and an unknown envelope version
+  without changing any files in the test save directory, then accepted its
+  original slot. These are synthetic cartridges, not in-game save tests or
+  evidence of migration from a historical build.
+- RetroArch 1.22.2 (`69a4f0ea`), first set: each Nintendo export completed
+  two 120-frame launches with Metal, RGUI, Cocoa input and audio disabled.
+  Checked a nonempty auto-state, success logs and the loading operation on
+  restart. No state errors. Null-video attempts timed out; do not count
+  those configurations as passing. No controller or listening claim.
+- **Frontend: hold public release.** No Windows, Linux, Android or handheld
+  RC1 sign-off. Missing physical audio and power-loss checks, extended player
+  sessions, controller switching, historical states and RetroArch foreign
+  state rejection.
+  Real-time fast-forward, rewind and run-ahead are unqualified. No preview
+  has RetroArch sign-off. No distribution clearance or notarization implied.
 
 ## Shared issues
 
