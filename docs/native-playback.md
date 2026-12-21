@@ -6,20 +6,6 @@ settings, video, audio, state slots and save-file code are shared. The external
 libretro path stays available. A match between two builds of the same machine
 does not establish accuracy against an independent reference.
 
-## Play on a Mac
-
-Open **Retroflux.app**, choose a game, and click **Play**. Esc closes the game
-and returns to the picker. Cancel the picker to quit. Use the arrow keys to
-move, Z/X and A/S for the face buttons, Q/W for shoulders, Return for Start
-and right Shift for Select. P opens the menu. On Mac keyboards you may need
-Fn with F2 (save) or F4 (load).
-
-**Show Saves** opens `~/Library/Application Support/Retroflux/Playtest/Saves`.
-Keep this folder when replacing the app. For the PSX preview, place your own
-matching `scph5501.bin` in its `system` subfolder. No games or BIOS are bundled.
-This local Apple silicon build is ad-hoc signed, not notarized or cleared for
-redistribution. See [packaging](playtest-packaging.md#finder-playtest) to rebuild.
-
 ## Choose a build
 
 ```sh

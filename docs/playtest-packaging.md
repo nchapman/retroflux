@@ -6,23 +6,6 @@ Core versions remain independent. No snapshot formats or versions are rewritten.
 Keep the entire output private. No installer, upload, tag or distribution
 approval is produced.
 
-## Finder playtest
-
-After making a native macOS package as described below, use Swift 6 and the
-Apple command line tools on Apple silicon to wrap the **trusted local** player:
-
-```sh
-python3 -B tools/mac_playtest.py target/private-rc1/retroflux-0.2.0-rc.1 target/finder-playtest
-open target/finder-playtest/Retroflux.app
-```
-
-Use a fresh output directory. The wrapper checks the source, metadata, notices
-and player against the supplied checksums, embeds the player and notices, and
-verifies the ad-hoc signature after unzipping. It does not establish provenance:
-use the checkout and package you built, not an arbitrary download. Keep the
-vendored source with the original private package. Neither the app nor its ZIP
-is for redistribution. See [controls and saves](native-playback.md#play-on-a-mac).
-
 ## Prepare the inputs
 
 - Use Python 3.12+, Git, Rust and Cargo 1.99.0 on a native macOS ARM64,

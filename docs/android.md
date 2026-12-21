@@ -22,7 +22,9 @@ with the same SDK setup. Use uncompressed cartridges. See the
 Use Linux or macOS with Rust, mise and an ARM64 Android device (API 26 or
 newer) with a compatible GPU. The tasks use the mise Android SDK and Temurin
 11. In that SDK, install platform-tools, build-tools 30.0.3, platform android-31
-and NDK 26.1.10909125. `ANDROID_NDK_HOME` can override the NDK location.
+and NDK 26.1.10909125. `ANDROID_NDK_HOME` can override the NDK location. Set
+`ANDROID_PLATFORM=android-35` to link resources against an installed API 35
+platform instead of API 31.
 
 ```sh
 rustup target add aarch64-linux-android

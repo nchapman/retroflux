@@ -37,7 +37,7 @@ mkdir -p "$out/lib/arm64-v8a"
 lib=libretroflux_android.so
 "$bin/llvm-strip" -o "$out/lib/arm64-v8a/$lib" "${CARGO_TARGET_DIR:-target}/$target/release/$lib"
 aapt2 compile --dir "$app/res" -o "$out/resources.zip"
-aapt2 link --manifest "$app/AndroidManifest.xml" -I "$sdk/platforms/android-31/android.jar" \
+aapt2 link --manifest "$app/AndroidManifest.xml" -I "$sdk/platforms/${ANDROID_PLATFORM:-android-31}/android.jar" \
     -o "$out/base.apk" "$out/resources.zip"
 jar uf "$out/base.apk" -C "$out" "lib/arm64-v8a/$lib"
 zipalign -f 4 "$out/base.apk" "$out/aligned.apk"
