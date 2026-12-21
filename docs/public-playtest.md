@@ -60,7 +60,7 @@ never manufacture inputs to meet a quota.
 | --- | ---: | --- | --- |
 | GB/GBC v8 | 59 / 6 | Supported DMG/CGB mappers; no link or camera | Private test only. Check wall-clock restart, model selection and physical rumble. |
 | GBA v4 | 50 / 29 | Standard cartridges, marked clock boards | Private test only. Verify in-game SRAM, Flash, EEPROM and clock restart separately. |
-| NES v1 | 57 / 0 | NTSC mappers 0–5 and 7; two pads | Hold. Obtain a battery-backed route. No new board justified by the frozen set. |
+| NES v1 | 57 / 0 + [battery pilot](#nes-battery-follow-up) | NTSC mappers 0–5 and 7; two pads | Private test only. Verify visible progress after restart. No new board justified by the frozen set. |
 | SNES v2 | 50 / 1 | Plain NTSC LoROM/HiROM | Hold. Test width changes on screen and more saves. PAL excluded; DSP-1 requires separate work, not a fallback to plain ROM. |
 | Genesis/SMS/GG v2 | 100 / 6 | Standard NTSC-U carts, no Sega CD | Private preview only. Clear distribution terms; exercise both 3/6-button ports and Genesis SRAM. |
 | PSX v6 | 20 / 18 | Single-disc NTSC-U, US BIOS, digital input | Private preview only. Verify second pad/card, BIN/CUE and live AV changes in both hosts. |
@@ -78,7 +78,7 @@ passed using SDK/Lab `5f0edbb`, frontend tree `4997753` and the prerelease
 CPU dependency override in the [gate](cpu-performance.md). Lab rebuilt the
 locked release libraries in the guest checkouts. These are **not** the
 separately packaged libraries. Recordings were replayed offline, not newly
-played. No additional titles were recorded. Routes can overlap and must not
+played for this baseline. Routes can overlap and must not
 be counted as distinct titles toward the 600-title target.
 
 | Guest revision | Matched routes | Frames | Acceptance reset + full restore | Save ownership exercised |
@@ -133,9 +133,28 @@ pins meet that constraint. Recheck it on any new pin.
 - Guest regressions include MBC3 rollover, GPIO and keypad IRQ selection,
   DMC restart, SNES battery preservation, six-button timeout, independent
   PSX sockets, unsafe CUE rejection and BIOS diagnostics. These tests do not
-  establish physical input or media compatibility. No additional screening
-  was authorized. Even if every matched route represented a different title,
-  at least 264 of the 600 target titles would remain unverified.
+  establish physical input or media compatibility.
+
+### NES battery follow-up
+
+After the baseline, an authorized model pilot on pinned FCEUmm `fb919fb`
+added Kirby’s Adventure (MMC3). At frame 1,530 Kirby was airborne beside the
+right wall in Vegetable Valley. The inspected recording had 1,628 distinct
+video observations. Reference self-replay, the local export and the packaged
+macOS NES export independently matched 3,300 frames on video, audio and AV.
+The frozen `battery` compatibility plan and hashes are in the NES repository
+at `c5b67fe`. No acceptance pin or RC1 binary was changed.
+
+Reset, full-context restore, battery cold reload and save ownership passed.
+The first change occurred at frame 4, during initialization. Both later
+windows (691–2,590 and 1,351–3,250) also exercised save ownership and full
+restore; changed RAM survived cold reload. This is not proof of completing a
+stage and reopening it through the game’s file menu. Count this route once,
+not once per checkpoint: **337 matched routes, zero differences or blocks**
+including the baseline. Deduplicating the frozen locks’ content digests per
+core gives 321 inputs: GB 50, GBA 50, NES 51, SNES 50, Sega 100 and PSX 20.
+Revisions can share a title. This leaves at least 279 titles unverified
+against the 600-title target.
 
 ## Private package evidence — 2026-12-21
 
@@ -173,12 +192,54 @@ The two sets are independent: never substitute libraries between them.
   Checked a nonempty auto-state, success logs and the loading operation on
   restart. No state errors. Null-video attempts timed out; do not count
   those configurations as passing. No controller or listening claim.
-- **Frontend: hold public release.** No Windows, Linux, Android or handheld
-  RC1 sign-off. Missing physical audio and power-loss checks, extended player
+- **Frontend: hold public release.** Windows and physical handheld checks
+  are deferred. No Android sign-off or general Linux compatibility claim.
+  Missing physical audio and power-loss checks, extended player
   sessions, controller switching, historical states and RetroArch foreign
   state rejection.
   Real-time fast-forward, rewind and run-ahead are unqualified. No preview
   has RetroArch sign-off. No distribution clearance or notarization implied.
+
+## Linux x86-64 follow-up
+
+The same four-core vendored source archive as on macOS was rebuilt offline
+on native CachyOS (glibc 2.44). All 691 checksums verified. Each Nintendo
+export passed conformance, 60 headless frames and the Retroflux synthetic
+slot checks (two deterministic restores, corruption rejection and 3,600
+further frames). `SHA256SUMS` digest:
+`1c3205f440b7725ea2f61e66068d548520da4c5d4db1705470a441ba204a9477`.
+
+**Do not distribute the CachyOS build as a generic Linux package.** It
+failed to start in Debian 13: `libm` lacked `GLIBC_2.43` and `GLIBC_2.44`.
+Checksums passed there too; the failure is a runtime dependency mismatch.
+
+Prefer the **Debian 13 build** for further testing. Built offline in an
+x86-64 container on ARM64 macOS with an isolated home, it passed the same
+build probes. The default container home triggered the private-path guard;
+no artifact from that attempt was used. The replacement passed all 691
+checksums and all four Retroflux slot checks on both Debian 13 (glibc 2.41)
+and native CachyOS. `SHA256SUMS` digest:
+`63343ec567b0c861800f868b649717c628e5efb4af50457fe4d5e590331705a0`.
+Do not infer a minimum supported glibc from these two systems.
+
+On Debian’s RetroArch 1.20.0 (`b2ceb50`), launching with `-L` alone in the
+isolated test environment exited successfully but produced no auto-state for
+any Nintendo core. `command_event_save_auto_state` in `command.c` checks
+`core_info_current_supports_savestate` in `core_info.c`. Configure both
+`libretro_directory` and `libretro_info_path` with the matching libraries and
+`.info` files before testing. Allow the host to write its core info cache in
+the installation copy, not the verified source package. Do not bypass the
+host’s capability check or treat a clean exit as proof of saving.
+
+With that installation, all four cores passed separate 120-frame save and
+reload launches in RetroArch 1.20.0. Windowed Retroflux also passed all
+eight launches on Debian. On Ubuntu 24.04 (glibc 2.39), the same Debian
+package passed all 16 launches across Retroflux and RetroArch 1.22.2. The
+first Ubuntu run failed audio initialization despite creating state files.
+For the passing run, the isolated processes shared a private PulseAudio
+runtime directory, socket and cookie. No log validation was disabled.
+Both container tests used Xvfb and PulseAudio, not a physical display,
+speakers or gamepad. CachyOS was tested headlessly only.
 
 ## Shared issues
 
