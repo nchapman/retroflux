@@ -411,3 +411,73 @@ Guest checks, locked workspace and release all-features tests passed.
 The acceptance lock was unchanged from §8: 50 route matches, 50 resets,
 50 restores and 29 exercised save-ownership checks, no failures or
 blockers. No new holdouts.
+
+## 10. Selector and recorded flag audit
+
+All six guests pin the CPU toolkit, SDK and Lab to
+`e06995439b1b34cd99218abf67a425bdcdecceb3`. Checked the locked native and
+libretro dependency graphs separately: all eight CPUs use the same macro
+revision, and only the test graphs enable `record`. The Android player
+still pins published GB `981b24a`; all 14 `retroflux-native` tests also
+passed with the new GB substituted in an isolated checkout. That is a
+host integration check, not an Android device run.
+
+The decoder selects on the bits that at least one row tests, separately
+inside each prefix group. Operands, sparse guards and fallback bodies
+still see the original word. That lets the 68000 effective-address maps
+ignore upper bits without a second guest API. It doesn't guarantee a jump
+table. The 68000 `AddSub` row spans two lines and cannot use `group = 4`
+as written. The Z80 consumes timed prefixes before dispatch and checks
+that only those four bytes are missing from its base map. ARM checks
+conditions before its family map; Thumb groups its sequential map.
+R3000A uses byte maps for six-bit selectors.
+
+Two suspicious encodings matched the pinned sources. In mGBA `26b7884`,
+[`isa-thumb.c`](https://github.com/mgba-emu/mgba/blob/26b7884bc25a5933960f3cdcd98bac1ae14d42e2/src/arm/isa-thumb.c#L235)
+times MUL using the old destination. The Thumb test now swaps `1` and
+`0x100` to distinguish two cycles from three with the same product. In
+Beetle `0e58788`, `mednafen/psx/cpu_run.h` accepts both COP0 branch
+selectors 8 and 12, and tests REGIMM by parity with link only for 16 and
+17. The existing PSX instruction tests already cover those aliases.
+
+Keep the SM83 whole-step wrapper: specializing the base map instead and
+sharing retirement slowed the DMG and CGB busy loops by 4.89% and 5.52%
+respectively over 40 alternating pairs. The 2A03 already specializes
+individual opcode families. Its release `BusView::execute` disassembly
+matched the previous pin after normalizing Rust symbol hashes. The 65C816
+uses direct rows; the SPC700 builds a const table so it can suspend between
+bus operations. No common retirement policy was introduced.
+
+For recorded addition and subtraction, evaluating overflow alone now
+reads the two operands and the incoming bit once each, down from three,
+three and two reads. This shares the operation, not a cache across output
+evaluations. No change to concrete guest flag conventions was needed.
+
+Compared locked release builds against the previous pins (`393598a`
+for GBA, `ae7e1ff` elsewhere). All 261 native workload digests matched
+(603,752 frames), as did 14 synthetic probes and the separate PSX boot.
+The digest pass overlapped other work. In a separate timing screen the
+median paired elapsed changes across the synthetic and boot probes ranged
+from −2.70% to +1.64% (16 alternating pairs for GB, eight for PSX, ten
+elsewhere). Six pairs each on GBA positions 3, 36 and 40 and Sega positions
+1, 50 and 100 ranged from −1.05% to +1.46%. These small samples don't
+establish a suite-wide speedup.
+
+Ran `mise run check` in Retroflux and each guest, CPU release tests with
+recording, and locked workspace and release all-features tests in the
+guests. Built release exports and ran Lab doctor, frozen comparisons,
+acceptance transitions and configured save discovery. The [§7 lock
+prefixes](#7-authoring-polish) are unchanged. All 336 routes matched (288
+acceptance plus 48 GB compatibility), with no failures or blocks. All 288
+acceptance routes passed reset and full-context restore. Save counts are
+exercised ownership probes, not scanned routes. All five ignored PSX
+tests also passed in release mode; GB private sample tests were not run.
+
+| Guest | Revision | Matched | Reset and restore | Saves |
+| --- | --- | ---: | ---: | ---: |
+| GB | `8307c87` | 59 | 11 | 6 |
+| GBA | `e7eac29` | 50 | 50 | 29 |
+| Genesis | `bf1382a` | 100 | 100 | 6 |
+| NES | `46eaf65` | 57 | 57 | — |
+| SNES | `9d6b553` | 50 | 50 | 1 |
+| PSX | `b19b54f` | 20 | 20 | 18 |
