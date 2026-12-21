@@ -17,7 +17,7 @@ use transport::Actions;
 
 #[cfg(any(feature = "device", test))]
 use retroflux_audio::Output;
-use retroflux_audio::Sound;
+use retroflux_audio::{Sound, SoundStats};
 use retroflux_core::{AudioSink, AvInfo, Host, Session, StereoSample};
 use retroflux_frontend::{Command as Action, Status};
 use retroflux_gb::GameBoy;
@@ -31,6 +31,7 @@ use retroflux_video::FrameReceiver;
 pub enum Command {
     Pad(Pad),
     Pause,
+    Suspend,
     Resume,
     Stop,
 }
@@ -98,7 +99,7 @@ impl Playback {
                 // Sample at the next deadline, not at the touch event rate.
                 return;
             }
-            Command::Pause => {
+            Command::Pause | Command::Suspend => {
                 state.running = false;
                 state.pad = Pad::default();
             }
@@ -318,7 +319,7 @@ fn log_mode(name: &str, version: &str, mode: AvInfo) {
 trait Menu<S: Session> {
     fn speed(&self) -> Option<f32>;
     fn audible(&self) -> bool;
-    fn status(&self, paused: bool) -> Status;
+    fn status(&mut self, paused: bool) -> Status;
     fn execute(
         &mut self,
         action: Action,
@@ -390,12 +391,26 @@ where
                 wake();
             }
             Event::Control(Command::Stop) => break,
-            Event::Control(Command::Pause) => {
-                player.command(Transport::Pause, Instant::now());
-                if let Some((start, before)) = started.take() {
-                    report(name, start, before, player.stats(), sound.as_ref());
+            Event::Control(command @ (Command::Pause | Command::Suspend)) => {
+                // RetroArch 69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576:
+                // retroarch.c:4774-4797 and audio/drivers/alsa.c:459-494
+                // separate menu stop from freeing the PCM. Our callback
+                // stays live and silent unless the host loses focus.
+                if let Some(interval) = started.take() {
+                    report(name, interval, player.stats(), sound.as_ref());
                 }
-                sound = None;
+                if matches!(command, Command::Suspend) {
+                    if let Some(active) = sound.take() {
+                        active.close();
+                    }
+                } else if let Some(active) = &mut sound {
+                    active.pause();
+                }
+                if player.state() == State::Paused {
+                    // Focus lost inside the menu: already checkpointed.
+                    continue;
+                }
+                player.command(Transport::Pause, Instant::now());
                 menu.pause(session, &mut player.host(&mut Discard, input))?;
                 controls.publish(menu.status(true));
                 wake();
@@ -403,15 +418,26 @@ where
             Event::Control(Command::Resume) => {
                 // Announce after the first step, even if it only repeats the last image.
                 announce = true;
-                log_launch("opening audio");
-                sound = open(player.mode().ok_or("Missing AV settings on resume")?);
-                log_launch(if sound.is_some() {
-                    "audio ready"
+                if sound.as_ref().is_some_and(Sound::failed) {
+                    sound = None; // Release the failed device before reopening.
+                }
+                if sound.is_none() {
+                    log_launch("opening audio");
+                    sound = open(player.mode().ok_or("Missing AV settings on resume")?);
+                    log_launch(if sound.is_some() {
+                        "audio ready"
+                    } else {
+                        "audio unavailable"
+                    });
                 } else {
-                    "audio unavailable"
-                });
+                    log_launch("audio retained");
+                }
                 let now = Instant::now();
-                started = Some((now, player.stats()));
+                started = Some(Interval {
+                    start: now,
+                    player: player.stats(),
+                    sound: sound.as_ref().map(Sound::stats),
+                });
                 player.command(Transport::Resume, now);
             }
             Event::Control(Command::Pad(pad)) => {
@@ -455,32 +481,42 @@ where
             }
         }
     }
-    if let Some((start, before)) = started {
-        report(name, start, before, player.stats(), sound.as_ref());
+    if let Some(interval) = started {
+        report(name, interval, player.stats(), sound.as_ref());
+    }
+    if let Some(active) = sound {
+        active.close();
     }
     Ok(())
 }
 
-fn report(name: &str, start: Instant, before: Stats, after: Stats, sound: Option<&Sound>) {
-    let seconds = start.elapsed().as_secs_f64();
-    let frames = after.steps - before.steps;
+// A stream can now span several reported gameplay intervals.
+struct Interval {
+    start: Instant,
+    player: Stats,
+    sound: Option<SoundStats>,
+}
+
+fn report(name: &str, before: Interval, after: Stats, sound: Option<&Sound>) {
+    let seconds = before.start.elapsed().as_secs_f64();
+    let frames = after.steps - before.player.steps;
     let fps = frames as f64 / seconds.max(f64::EPSILON);
     eprintln!(
         "{name}: {frames} frames in {seconds:.2}s, {fps:.1} fps, {} stalls",
-        after.stalls - before.stalls
+        after.stalls - before.player.stalls
     );
-    if let Some(sound) = sound {
+    if let (Some(sound), Some(start)) = (sound, before.sound) {
         let stats = sound.stats();
         let output = stats.output;
         eprintln!(
             "{name} audio: {} Hz, {} played, {} underruns, {} dropped, {} xruns, {} waits, {} timeouts",
             output.rate,
-            output.played,
-            output.underruns,
-            output.dropped,
-            output.xruns,
-            stats.waits,
-            stats.timeouts
+            output.played - start.output.played,
+            output.underruns - start.output.underruns,
+            output.dropped - start.output.dropped,
+            output.xruns - start.output.xruns,
+            stats.waits - start.waits,
+            stats.timeouts - start.timeouts
         );
     }
 }

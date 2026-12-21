@@ -253,3 +253,188 @@ fn unexpected_prefix_lengths_require_exact_full_image_transfers() {
         });
     }
 }
+
+#[test]
+fn empty_ram_keeps_core_initialization_until_checkpoint_and_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SaveFile::open(dir.path(), "core", &b"rom"[..], 8192);
+    let path = open().unwrap().path().to_owned();
+    fs::write(&path, []).unwrap();
+    let mut file = open().unwrap();
+    assert!(!file.has_snapshot());
+    file.restore_with::<()>(|_| panic!("overwrote core initialization"))
+        .unwrap();
+    assert!(open().is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"");
+    file.autosave(copy(&[7; 8192])).unwrap();
+    assert!(open().is_err());
+    drop(file);
+    assert_eq!(open().unwrap().original.unwrap(), [7; 8192]);
+}
+
+#[test]
+fn empty_rtc_recovers_previous_checkpoint_even_when_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SaveFile::open_rtc(dir.path(), "core", &b"rom"[..], 4).unwrap();
+    let mut file = open();
+    let path = file.path().to_owned();
+    for image in [b"old1", b"old2", b"last"] {
+        file.autosave(copy(image)).unwrap();
+    }
+    drop(file);
+    fs::write(&path, []).unwrap();
+    let mut recovered = open();
+    assert_eq!(recovered.original.as_deref(), Some(b"old2".as_slice()));
+    assert_eq!(fs::read(&path).unwrap(), b"");
+    recovered.autosave(copy(b"old2")).unwrap();
+    drop(recovered);
+    assert_eq!(open().original.unwrap(), b"old2");
+}
+
+#[test]
+fn empty_missing_and_populated_are_distinct_conflict_baselines() {
+    for (before, after) in [
+        (None, Some(b"".as_slice())),
+        (Some(b"".as_slice()), None),
+        (Some(b"".as_slice()), Some(b"edit".as_slice())),
+        (Some(b"safe".as_slice()), Some(b"".as_slice())),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || SaveFile::open(dir.path(), "core", &b"rom"[..], 4).unwrap();
+        let path = open().path().to_owned();
+        if let Some(initial) = before {
+            fs::write(&path, initial).unwrap();
+        }
+        let mut file = open();
+        if let Some(edit) = after {
+            fs::write(&path, edit).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+        }
+        assert!(matches!(
+            file.autosave(copy(b"next")),
+            Err(AutosaveError::Publish(_))
+        ));
+        assert_eq!(fs::read(&path).ok().as_deref(), after);
+        assert!(!previous_path(&path).exists());
+    }
+}
+
+#[test]
+fn recovery_rejects_wrong_region_corruption_and_competing_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SaveFile::open(dir.path(), "core", &b"rom"[..], 4);
+    let mut file = open().unwrap();
+    let path = file.path().to_owned();
+    let backup = previous_path(&path);
+    file.autosave(copy(b"safe")).unwrap();
+    file.autosave(copy(b"last")).unwrap();
+    drop(file);
+    let mut image = fs::read(&backup).unwrap();
+    let rtc = path.with_extension("rtc");
+    fs::write(&rtc, []).unwrap();
+    fs::write(previous_path(&rtc), &image).unwrap();
+    assert!(SaveFile::open_rtc(dir.path(), "core", &b"rom"[..], 4).is_err());
+
+    for malformed in [b"abc".as_slice(), b"abcde"] {
+        fs::write(&path, malformed).unwrap();
+        assert!(open().is_err());
+        assert_eq!(fs::read(&path).unwrap(), malformed);
+    }
+    fs::write(&path, []).unwrap();
+    let mut recovered = open().unwrap();
+    image[0] ^= 1;
+    fs::write(&backup, &image).unwrap();
+    assert!(recovered.autosave(copy(b"play")).is_err());
+    drop(recovered);
+    assert!(open().is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"");
+    fs::write(&path, b"good").unwrap();
+    let mut usable = open().unwrap();
+    assert!(usable.warning().is_some());
+    usable.autosave(copy(b"play")).unwrap();
+    assert_eq!(fs::read(backup).unwrap(), image);
+}
+
+#[test]
+fn directories_are_not_empty_images_or_missing_checkpoints() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SaveFile::open(dir.path(), "core", &b"rom"[..], 4);
+    let path = open().unwrap().path().to_owned();
+    fs::create_dir(&path).unwrap();
+    assert!(open().is_err());
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, []).unwrap();
+    fs::create_dir(previous_path(&path)).unwrap();
+    assert!(open().is_err());
+}
+
+#[cfg(all(debug_assertions, feature = "storage-simulation"))]
+#[test]
+fn interrupted_rotation_and_repair_preserve_the_recovery_source() {
+    use crate::{PUBLISH_PROBE, PublishStage};
+    for stage in [PublishStage::Staged, PublishStage::Replaced] {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || SaveFile::open(dir.path(), "core", &b"rom"[..], 4).unwrap();
+        let mut file = open();
+        let path = file.path().to_owned();
+        let backup = previous_path(&path);
+        file.autosave(copy(b"safe")).unwrap();
+        let fail: fn(&Path, PublishStage) -> io::Result<()> = match stage {
+            PublishStage::Staged => |_, at| {
+                if at == PublishStage::Staged {
+                    return Err(io::Error::other("before rename"));
+                }
+                Ok(())
+            },
+            PublishStage::Replaced => |_, at| {
+                if at == PublishStage::Replaced {
+                    return Err(io::Error::other("after rename"));
+                }
+                Ok(())
+            },
+        };
+        let reset = PUBLISH_PROBE.replace(fail);
+        let result = file.autosave(copy(b"next"));
+        PUBLISH_PROBE.set(reset);
+        assert!(matches!(result, Err(AutosaveError::Publish(_))));
+        assert_eq!(fs::read(&path).unwrap(), b"safe");
+        assert_eq!(backup.exists(), stage == PublishStage::Replaced);
+        drop(file);
+        open().autosave(copy(b"next")).unwrap();
+        let source = fs::read(&backup).unwrap();
+        fs::write(&path, []).unwrap();
+        let mut recovered = open();
+        PUBLISH_PROBE.set(fail);
+        let result = recovered.autosave(copy(b"play"));
+        PUBLISH_PROBE.set(reset);
+        assert!(matches!(result, Err(AutosaveError::Publish(_))));
+        drop(recovered);
+        assert_eq!(fs::read(backup).unwrap(), source);
+        let expected = if stage == PublishStage::Staged {
+            b"safe"
+        } else {
+            b"play"
+        };
+        assert_eq!(open().original.unwrap(), expected);
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "storage-simulation"))]
+#[test]
+fn truncation_after_staging_does_not_replace_the_external_edit() {
+    use crate::{PUBLISH_PROBE, PublishStage};
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = SaveFile::open(dir.path(), "core", &b"rom"[..], 4).unwrap();
+    file.autosave(copy(b"safe")).unwrap();
+    let reset = PUBLISH_PROBE.replace(|path, stage| {
+        if stage == PublishStage::Staged && path.extension().unwrap() == "srm" {
+            fs::write(path, [])?;
+        }
+        Ok(())
+    });
+    let result = file.autosave(copy(b"play"));
+    PUBLISH_PROBE.set(reset);
+    assert!(matches!(result, Err(AutosaveError::Publish(_))));
+    assert_eq!(fs::read(file.path()).unwrap(), b"");
+}

@@ -355,8 +355,31 @@ fn losing_the_audio_device_keeps_video_running_and_resume_reopens_sound() {
     assert!(devices.try_recv().is_err(), "do not reopen on every step");
     playback.send(Command::Pause);
     assert_eq!(next(&playback, &wakes).indicator, Some("Paused"));
-    let _device = resume();
-    playback.join().unwrap();
+    let mut device = resume();
+    playback.send(Command::Pause);
+    assert_eq!(next(&playback, &wakes).indicator, Some("Paused"));
+    let mut samples = [1.0; 1024];
+    device(&mut samples);
+    assert!(samples[..480].iter().any(|&x| x != 0.0));
+    assert!(samples[480..].iter().all(|&x| x == 0.0));
+    device(&mut samples);
+    assert_eq!(samples, [0.0; 1024]);
+    playback.send(Command::Resume);
+    assert_eq!(next(&playback, &wakes).indicator, None);
+    assert!(devices.try_recv().is_err(), "menu reopened healthy audio");
+
+    playback.send(Command::Pause);
+    assert_eq!(next(&playback, &wakes).indicator, Some("Paused"));
+    drop(device); // Loss while blocked in the menu: no step can detect it.
+    // Keep the reader alive but don't run another callback. Bound the join
+    // itself so even a broken drain can't hang the test in Playback::drop.
+    let _unresponsive = resume();
+    let (done, joined) = mpsc::channel();
+    thread::spawn(move || done.send(playback.join()).unwrap());
+    joined
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap()
+        .unwrap();
 }
 
 #[test]
@@ -428,6 +451,35 @@ fn next(playback: &Playback, wakes: &mpsc::Receiver<()>) -> Status {
             .recv_timeout(end.saturating_duration_since(Instant::now()))
             .unwrap();
     }
+}
+
+#[test]
+fn empty_battery_and_clock_warn_once_on_native_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Test.gb");
+    std::fs::write(&path, gb_image()).unwrap();
+    let launch = || worker(Cartridge::new(path.clone(), dir.path()).unwrap());
+    let (playback, wakes) = launch();
+    playback.send(Command::Resume);
+    assert!(next(&playback, &wakes).message.is_empty());
+    playback.join().unwrap();
+    for entry in dir.path().read_dir().unwrap() {
+        let file = entry.unwrap().path();
+        if matches!(
+            file.extension().and_then(|s| s.to_str()),
+            Some("srm" | "rtc")
+        ) {
+            std::fs::write(file, []).unwrap();
+        }
+    }
+    let (playback, wakes) = launch();
+    playback.send(Command::Resume);
+    let warning = next(&playback, &wakes).message;
+    assert!(warning.contains("RAM: Empty save"), "{warning}");
+    assert!(warning.contains("RTC: Empty save"), "{warning}");
+    playback.send(Command::Pause);
+    assert!(next(&playback, &wakes).message.is_empty());
+    playback.join().unwrap();
 }
 
 #[test]

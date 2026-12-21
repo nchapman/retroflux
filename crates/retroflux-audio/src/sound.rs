@@ -138,9 +138,9 @@ impl Sound {
         self.opening.started = false;
     }
 
-    fn flush(&mut self) {
+    fn flush(&mut self, fade: bool) {
         self.pressure.waiting = None;
-        self.output.reset();
+        self.output.reset_queue(fade);
         if self.pressure.resume_after.is_some() {
             // Protect the first new burst even if the callback returns during
             // its write. The FIFO remains bounded; don't wait again until
@@ -150,17 +150,25 @@ impl Sound {
         }
     }
 
+    /// Discard the old timeline immediately. The callback ramps to silence
+    /// and fades in fresh samples without stopping the stream.
     pub fn pause(&mut self) {
-        self.flush();
+        self.flush(true);
         self.drift = DriftControl::default();
         self.correction = 0.0;
         self.previous = self.output.stats();
     }
 
+    /// Give the callback a short opportunity to finish the tail before
+    /// releasing the device. Never wait for a drain or for menu pauses.
+    pub fn close(self) {
+        self.output.close();
+    }
+
     fn prepare(&mut self, mode: AvInfo, stalled: bool) -> Result<(), Box<dyn std::error::Error>> {
         let stats = self.output.stats();
         if stalled {
-            self.flush();
+            self.flush(false);
         }
         if stalled
             || !stats.running

@@ -45,8 +45,9 @@ impl Game {
         Self::start_with_audio(launch, saves, wake, playback::open_sound)
     }
 
-    /// Open audio on the playback worker at each resume. Returning `None`
-    /// continues muted; pausing or stopping drops the current stream.
+    /// Open audio on the playback worker. Menu pauses retain healthy streams;
+    /// loss of focus and shutdown release them. Returning `None` continues
+    /// muted until the next resume.
     pub fn start_with_audio(
         launch: Launch,
         saves: &Path,
@@ -100,7 +101,7 @@ impl Game {
     }
 
     pub fn running(&self) -> bool {
-        self.screen.control.state.running
+        self.screen.control.state.phase == Phase::Playing
     }
     pub fn finished(&self) -> bool {
         self.screen.control.player.finished()
@@ -150,21 +151,33 @@ struct Activity {
     active: bool,
     paused: bool,
     stopping: bool,
-    running: bool,
+    phase: Phase,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Inactive,
+    Menu,
+    Playing,
 }
 
 impl Activity {
     fn transition(&mut self) -> Option<Command> {
-        let running = self.active && !self.paused && !self.stopping;
-        if self.running == running {
-            return None;
-        }
-        self.running = running;
-        Some(if running {
-            Command::Resume
+        let next = if !self.active || self.stopping {
+            Phase::Inactive
+        } else if self.paused {
+            Phase::Menu
         } else {
-            Command::Pause
-        })
+            Phase::Playing
+        };
+        let previous = std::mem::replace(&mut self.phase, next);
+        match (previous, &self.phase) {
+            (Phase::Playing, Phase::Menu) => Some(Command::Pause),
+            (Phase::Playing | Phase::Menu, Phase::Inactive) => Some(Command::Suspend),
+            (Phase::Menu | Phase::Inactive, Phase::Playing) => Some(Command::Resume),
+            _ => None,
+        }
     }
 }
 
@@ -215,13 +228,13 @@ fn lifecycle_never_resumes_the_menu_or_a_stopping_game() {
     state.paused = true;
     assert!(matches!(state.transition(), Some(Command::Pause)));
     state.active = false;
-    assert!(state.transition().is_none());
+    assert!(matches!(state.transition(), Some(Command::Suspend)));
     state.active = true;
     assert!(state.transition().is_none());
     state.paused = false;
     assert!(matches!(state.transition(), Some(Command::Resume)));
     state.active = false;
-    assert!(matches!(state.transition(), Some(Command::Pause)));
+    assert!(matches!(state.transition(), Some(Command::Suspend)));
     state.stopping = true;
     state.active = true;
     assert!(state.transition().is_none());

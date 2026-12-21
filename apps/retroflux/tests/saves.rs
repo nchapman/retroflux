@@ -32,6 +32,16 @@ impl Game {
     }
 
     fn run(&self, scenario: &str, frames: u32, flags: &[&str], code: i32) -> String {
+        self.run_with_stderr(scenario, frames, flags, code).0
+    }
+
+    fn run_with_stderr(
+        &self,
+        scenario: &str,
+        frames: u32,
+        flags: &[&str],
+        code: i32,
+    ) -> (String, String) {
         let trace = self.dir.0.join("events");
         fs::write(&trace, []).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
@@ -53,7 +63,7 @@ impl Game {
             Some(code),
             "{scenario}: {output:?}\n{events}"
         );
-        events
+        (events, String::from_utf8(output.stderr).unwrap())
     }
 
     fn files(&self) -> Vec<PathBuf> {
@@ -253,6 +263,33 @@ fn opt_out_neither_creates_nor_restores_a_save() {
     let events = game.run("save-normal", 1, OPT_OUT, 0);
     assert!(events.contains("initial=[0, 10, 20, 255]"), "{events}");
     assert_eq!(fs::read(path).unwrap(), [2, 12, 22, 1]);
+}
+
+#[test]
+fn empty_images_warn_and_recover_each_region_independently() {
+    let game = Game::new();
+    let ram = game.seed(HEADLESS);
+    let rtc = ram.with_extension("rtc");
+    fs::write(&ram, []).unwrap();
+    fs::write(&rtc, [7, 8]).unwrap();
+    let (events, warnings) = game.run_with_stderr("save-rtc", 1, HEADLESS, 0);
+    assert!(events.contains("initial=[0, 10, 20, 255]"), "{events}");
+    assert!(events.contains("rtc=[7, 8]"), "{events}");
+    assert!(
+        warnings.contains("Save RAM: Empty save; starting fresh"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("RTC: Empty save"));
+    fs::write(&rtc, []).unwrap();
+    let (events, warnings) = game.run_with_stderr("save-rtc", 1, HEADLESS, 0);
+    assert!(events.contains("initial=[1, 11, 21, 0]"), "{events}");
+    assert!(events.contains("rtc=[7, 8]"), "{events}");
+    assert!(
+        warnings.contains("RTC: Empty save; using the previous checkpoint"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("Save RAM: Empty save"));
+    assert_eq!(fs::read(rtc).unwrap(), [8, 9]);
 }
 
 #[test]

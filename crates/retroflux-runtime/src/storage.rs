@@ -60,9 +60,9 @@ pub(super) fn publish(
         temp.write_all(part)?;
     }
     temp.as_file().sync_all()?;
-    recheck()?;
     #[cfg(all(debug_assertions, feature = "storage-simulation"))]
     PUBLISH_PROBE.get()(path, PublishStage::Staged)?;
+    recheck()?;
     temp.persist(path).map_err(|e| e.error)?;
     #[cfg(any(unix, all(debug_assertions, feature = "storage-simulation")))]
     {

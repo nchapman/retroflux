@@ -84,7 +84,7 @@ impl Menu<LibretroSession> for LibretroMenu {
         !self.muted && self.fast.is_none()
     }
 
-    fn status(&self, paused: bool) -> Status {
+    fn status(&mut self, paused: bool) -> Status {
         let mut status = Status::default();
         status.slot.preview = Preview::Unavailable;
         status.indicator = if paused {

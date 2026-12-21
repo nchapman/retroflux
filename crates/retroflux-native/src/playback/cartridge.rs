@@ -76,6 +76,7 @@ impl Cartridge {
 /// Keep the runtime's content-keyed save locks across pause and resume.
 #[derive(Default)]
 pub(super) struct Saves {
+    pub warning: String,
     ram: Option<SaveFile>,
     rtc: Option<SaveFile>,
 }
@@ -102,6 +103,14 @@ impl Saves {
             rtc.restore_rtc(session, host)?;
             files.rtc = Some(rtc);
         }
+        files.warning = [("RAM", &files.ram), ("RTC", &files.rtc)]
+            .into_iter()
+            .filter_map(|(label, file)| {
+                let warning = file.as_ref()?.warning()?;
+                Some(format!("{label}: {warning}"))
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
         Ok(files)
     }
 

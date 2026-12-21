@@ -109,7 +109,7 @@ fn menu_binding_from_worker_survives_focus_changes_and_quit() {
 }
 
 #[test]
-fn custom_audio_closes_on_pause_and_reopens_until_game_drop() {
+fn custom_audio_survives_the_menu_but_closes_on_focus_loss_and_game_drop() {
     use retroflux_audio::{Output, Sound};
 
     let dir = tempfile::tempdir().unwrap();
@@ -134,12 +134,15 @@ fn custom_audio_closes_on_pause_and_reopens_until_game_drop() {
     assert!(matches!(devices.try_recv(), Err(mpsc::TryRecvError::Empty)));
     game.set_active(true);
     let first = devices.recv_timeout(TIMEOUT).unwrap();
+    game.screen().unwrap().control.set_paused(true);
     game.set_active(false);
     assert_eq!(
         first.recv_timeout(TIMEOUT),
         Err(mpsc::RecvTimeoutError::Disconnected)
     );
     game.set_active(true);
+    assert!(!game.running());
+    game.screen().unwrap().control.set_paused(false);
     let second = devices.recv_timeout(TIMEOUT).unwrap();
     drop(game);
     assert_eq!(second.try_recv(), Err(mpsc::TryRecvError::Disconnected));

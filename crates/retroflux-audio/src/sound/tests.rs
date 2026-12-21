@@ -231,11 +231,74 @@ fn pausing_discards_buffered_sound_before_the_next_callback() {
     callback(&mut block);
     assert!(block.iter().any(|&s| s != 0.0));
     assert!(sound.stats().output.queued > 0);
+    let last = block[126];
     sound.pause();
     callback(&mut block);
-    assert_eq!(block, [0.0; 128]);
+    assert!(block[0] > last * 0.95 && block[0] < last);
+    assert_eq!(block[1], -block[0]);
+    assert_eq!(&block[78..], &[0.0; 50]);
+    for _ in 0..20 {
+        callback(&mut block);
+        assert_eq!(block, [0.0; 128]);
+    }
     assert_eq!(sound.stats().output.queued, 0);
     assert_eq!(sound.stats().output.underruns, 0);
+}
+
+#[test]
+fn rapid_pause_releases_pressure_and_ramps_only_fresh_audio() {
+    for rate in [8_000, 48_000] {
+        let (output, mut render) = Output::simulated(rate as f64, rate, 16).unwrap();
+        let mut sound = Sound::new(output, MODE);
+        let mode = AvInfo {
+            sample_rate_hz: rate as f64,
+            ..MODE
+        };
+        sound.prepare(mode, false).unwrap();
+        let ramp = rate as usize / 200; // 5 ms at the device rate.
+        let write = |sound: &mut Sound, left| {
+            let samples = vec![StereoSample { left, right: 0 }; ramp * 18 + 1];
+            sound.output.write(rate as f64, &samples).unwrap();
+        };
+        write(&mut sound, 8192);
+        let mut block = vec![0.0; ramp];
+        for _ in 0..4 {
+            render(&mut block);
+        }
+        assert!(sound.pressure_delay(Instant::now()).is_some());
+        sound.pause();
+        assert!(sound.pressure_delay(Instant::now()).is_none());
+        sound.prepare(mode, false).unwrap();
+        assert_eq!(sound.stats().correction, 0.0);
+        // Resume before the reader has seen the flush. The old FIFO must
+        // never supply the tail, even across several device callbacks.
+        write(&mut sound, -8192);
+        for half in 0..2 {
+            render(&mut block);
+            for (i, pair) in block.as_chunks::<2>().0.iter().enumerate() {
+                let frame = half * ramp / 2 + i + 1;
+                let expected = 0.25 * (1.0 - frame as f32 / ramp as f32);
+                assert!((pair[0] - expected).abs() < 0.001);
+                assert_eq!(pair[1], 0.0);
+            }
+        }
+        // Compare against a clean converter, including its startup delay.
+        let (output, mut reference) = Output::simulated(rate as f64, rate, 16).unwrap();
+        let mut clean = Sound::new(output, MODE);
+        write(&mut clean, -8192);
+        let mut expected = vec![0.0; ramp];
+        for half in 0..8 {
+            render(&mut block);
+            reference(&mut expected);
+            for (i, (&actual, &fresh)) in block.iter().zip(&expected).enumerate() {
+                let frame = half * ramp / 2 + i / 2 + 1;
+                let gain = (frame as f32 / ramp as f32).min(1.0);
+                assert!((actual - fresh * gain).abs() < 0.00001);
+            }
+        }
+        assert!((block[ramp - 2] + 0.25).abs() < 0.001);
+        assert_eq!(sound.stats().output.underruns, 0);
+    }
 }
 
 #[test]

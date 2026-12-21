@@ -468,10 +468,21 @@ the final copies only after successful emulation and teardown. Once the worker c
 a presentation error alone does not discard its progress. The CLI still reports
 the display error and any save errors. Unchanged saves aren't rewritten.
 For updates, sync a temporary file in the same directory, recheck the old bytes
-for external changes, then atomically replace the destination. A missing save
-leaves initialization to the core. A mismatched length stops startup rather
-than truncating or padding. Raw saves have no checksum: same-size corruption
-cannot be detected. Each file is atomic, not the pair. Cores own RTC format
+for external changes, then atomically replace the destination. The same lock
+and publication protocol protect one [previous generation](autosaves.md#recovery-at-launch)
+per region, synced before replacing a full image. Its trailer is the BLAKE3
+digest of the primary filename followed by the image bytes. Raw primaries
+remain unchanged in format: same-size corruption cannot be detected.
+
+[RetroArch 1.22.2 at 69a4f0e](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/save.c#L344-L390)
+copies no bytes for an empty file but permits partial loads and truncation.
+Its [RAM and RTC paths](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/save.c#L512-L543)
+are separate. These are source observations, not libretro requirements.
+[Retroflux](../crates/retroflux-runtime/src/save/tests.rs) leaves missing
+regions to the core and recovers only confirmed zero-byte regular files.
+A nonempty mismatch stops startup. During publication, empty, missing and
+full images remain distinct conflict baselines, including during recovery.
+Each file is atomic, not the pair. Cores own RTC format
 and clock behavior. Optional [autosaves](autosaves.md) update the conflict baseline
 between steps while retaining the locks. No-content and zero-step
 runs skip both regions. `--no-save-ram` skips

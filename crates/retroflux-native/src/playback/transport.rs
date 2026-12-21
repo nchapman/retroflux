@@ -77,8 +77,11 @@ impl<E: Emulator> Menu<NativeSession<E>> for Actions {
         !self.muted() && self.fast_ratio().is_none()
     }
 
-    fn status(&self, paused: bool) -> Status {
-        self.snapshot(paused)
+    fn status(&mut self, paused: bool) -> Status {
+        Status {
+            message: std::mem::take(&mut self.saves.warning),
+            ..self.snapshot(paused)
+        }
     }
 
     fn published(&mut self) {

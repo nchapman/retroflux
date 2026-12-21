@@ -75,7 +75,7 @@ impl Output {
     }
 
     /// Start a host's negotiated S16 stereo stream. The returned guard must
-    /// stop callbacks and release the reader on drop, including on pause.
+    /// stop callbacks and release the reader on drop. Menu pause keeps it live.
     pub fn custom<G: Send + 'static>(
         input_rate: f64,
         rate: u32,
@@ -161,8 +161,22 @@ impl Output {
         Ok(())
     }
 
+    pub(super) fn close(mut self) {
+        use std::time::{Duration, Instant};
+
+        self.writer.flush(true);
+        let deadline = Instant::now() + Duration::from_millis(20);
+        while self.writer.rendering() && !self.failed() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     pub fn reset(&mut self) {
-        self.writer.flush();
+        self.reset_queue(false);
+    }
+
+    pub(super) fn reset_queue(&mut self, fade: bool) {
+        self.writer.flush(fade);
         self.converter.reset();
     }
 }
