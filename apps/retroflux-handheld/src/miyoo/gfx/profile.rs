@@ -13,24 +13,21 @@ pub struct Submission {
 }
 
 pub(super) struct Blit {
-    pub acquired: Instant,
-    pub copied: Instant,
     pub flushed: Instant,
     pub submitted: Instant,
     pub ready: Instant,
 }
 
 const LIMIT: usize = 4096;
-const LABELS: [&str; 15] = [
+const LABELS: [&str; 14] = [
     "step",
     "dispatch",
     "draw",
     "handoff",
-    "mailbox",
-    "copy",
     "flush",
     "submit",
     "fence",
+    "mailbox",
     "pan",
     "draw_to_pan",
     "age",
@@ -54,7 +51,7 @@ pub(super) struct Profile {
 }
 
 impl Profile {
-    pub fn record(&mut self, s: Submission, b: Blit, end: Instant) {
+    pub fn record(&mut self, s: Submission, b: Blit, pan: Instant, end: Instant) {
         if self.rows.len() == LIMIT {
             self.omitted += 1;
             return;
@@ -79,12 +76,11 @@ impl Profile {
                 s.start - s.frame.published,
                 s.drawn - s.start,
                 s.queued - s.drawn,
-                b.acquired - s.queued,
-                b.copied - b.acquired,
-                b.flushed - b.copied,
+                b.flushed - s.queued,
                 b.submitted - b.flushed,
                 b.ready - b.submitted,
-                end - b.ready,
+                pan - b.ready,
+                end - pan,
                 end - s.start,
                 end - s.frame.sampled,
                 s.frame.sampled - prior.sampled,
@@ -147,7 +143,7 @@ impl Profile {
         out.flush()
     }
 
-    fn csv(&self, out: &mut impl Write) -> std::io::Result<()> {
+    pub(super) fn csv(&self, out: &mut impl Write) -> std::io::Result<()> {
         writeln!(out, "sequence,elapsed_us,{}_us", LABELS.join("_us,"))?;
         for row in &self.rows {
             write!(out, "{},{}", row.sequence, row.elapsed)?;
@@ -178,13 +174,11 @@ mod tests {
             queued: at(10),
         };
         let blit = Blit {
-            acquired: at(15),
-            copied: at(21),
             flushed: at(28),
             submitted: at(36),
             ready: at(45),
         };
-        profile.record(submission, blit, at(55));
+        profile.record(submission, blit, at(49), at(55));
     }
 
     #[test]
@@ -199,13 +193,13 @@ mod tests {
         profile.csv(&mut out).unwrap();
         let csv = String::from_utf8(out).unwrap();
         let mut lines = csv.lines();
-        assert_eq!(lines.next().unwrap().split(',').count(), 17);
-        assert_eq!(lines.next(), Some("3,55,1,2,3,4,5,6,7,8,9,10,52,55,0,0,0"));
+        assert_eq!(lines.next().unwrap().split(',').count(), 16);
+        assert_eq!(lines.next(), Some("3,55,1,2,3,4,18,8,9,4,6,52,55,0,0,0"));
         assert_eq!(
             lines.next(),
-            Some("5,155,1,2,3,4,5,6,7,8,9,10,52,55,100,100,100")
+            Some("5,155,1,2,3,4,18,8,9,4,6,52,55,100,100,100")
         );
-        assert_eq!(lines.next(), Some("6,555,1,2,3,4,5,6,7,8,9,10,52,55,0,0,0"));
+        assert_eq!(lines.next(), Some("6,555,1,2,3,4,18,8,9,4,6,52,55,0,0,0"));
     }
 
     #[test]

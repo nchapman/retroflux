@@ -93,7 +93,7 @@ impl Surface {
 pub struct Video {
     display: Surface,
     native: Option<super::gfx::Presenter>,
-    // Only Onion needs a separate logical RGB565 frame.
+    // Only the SDL fallback on Onion needs a separate logical RGB565 frame.
     logical: Option<Vec<u16>>,
     timing: Option<super::bench::Timing>,
 }
@@ -116,9 +116,7 @@ impl Video {
         let mut video = Self {
             native: None,
             display: Surface { screen, size },
-            logical: device
-                .onion
-                .then(|| vec![0; size.0 as usize * size.1 as usize]),
+            logical: (device.onion && !native).then(|| vec![0; size.0 as usize * size.1 as usize]),
             timing: None,
         };
         if native {
@@ -183,22 +181,26 @@ impl Video {
         before: impl FnOnce(),
     ) -> AppResult<()> {
         let start = self.timing.as_ref().map(|_| Instant::now());
-        let drawn = if let Some(logical) = &mut self.logical {
-            let width = self.display.size.0 as usize;
-            draw(logical, width)?;
+        let width = self.display.size.0 as usize;
+        if let Some(native) = &mut self.native {
+            draw(native.pixels()?, width)?;
             let drawn = start.map(|_| Instant::now());
-            if let Some(native) = &mut self.native {
-                before();
-                let times = start.zip(drawn).zip(frame).map(|((start, drawn), frame)| {
-                    super::gfx::Submission {
+            before();
+            let times =
+                start
+                    .zip(drawn)
+                    .zip(frame)
+                    .map(|((start, drawn), frame)| super::gfx::Submission {
                         frame,
                         start,
                         drawn,
                         queued: Instant::now(),
-                    }
-                });
-                return native.submit(logical, times);
-            }
+                    });
+            return native.submit(times);
+        }
+        let drawn = if let Some(logical) = &mut self.logical {
+            draw(logical, width)?;
+            let drawn = start.map(|_| Instant::now());
             self.display.with_pixels(|display, pitch| {
                 super::scanout::present(logical, width, display, pitch, width);
                 Ok(())

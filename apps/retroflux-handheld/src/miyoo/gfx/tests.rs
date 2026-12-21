@@ -1,84 +1,173 @@
 use super::*;
+use std::sync::mpsc;
+use std::time::Duration;
+
+const LIMIT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, PartialEq)]
+enum Event {
+    Blit(u32, u16),
+    Pan(u32),
+    Close,
+}
 
 struct Display {
-    events: mpsc::Sender<(u32, u16)>,
-    fence: mpsc::Receiver<Result<()>>,
-    cleanup: Result<()>,
+    events: mpsc::Sender<Event>,
+    pixel: u16,
+    fail_fence: bool,
+    fail_close: bool,
 }
 
 impl Panel for Display {
-    fn blit(&mut self, page: u32, pixels: &[u16], _: bool) -> Result<Option<Blit>> {
-        self.events.send((page, pixels[0])).unwrap();
-        self.fence.recv().unwrap().map(|_| None)
+    fn pixels(&mut self) -> &mut [u16] {
+        std::slice::from_mut(&mut self.pixel)
     }
-    fn pan(&mut self, page: u32) -> Result<()> {
-        self.events.send((page, 0)).unwrap();
+
+    fn blit(&mut self, page: u32, profile: bool) -> Result<Option<Blit>> {
+        self.events.send(Event::Blit(page, self.pixel)).unwrap();
+        if self.fail_fence {
+            return Err("fence failed".into());
+        }
+        Ok(profile.then(|| Blit {
+            flushed: Instant::now(),
+            submitted: Instant::now(),
+            ready: Instant::now(),
+        }))
+    }
+
+    fn close(self: Box<Self>) -> Result<()> {
+        self.events.send(Event::Close).unwrap();
+        if self.fail_close {
+            return Err("cleanup failed".into());
+        }
         Ok(())
-    }
-    fn close(self) -> Result<()> {
-        self.events.send((0, 0)).unwrap();
-        self.cleanup
     }
 }
 
 #[test]
-fn latest_pending_frame_wins_and_shutdown_drains_it() {
+fn blocked_pan_keeps_both_visible_pages_out_of_the_renderer() {
+    use Event::*;
     let (events, log) = mpsc::channel();
-    let (release, fence) = mpsc::channel();
-    let mut video = Presenter::start(|| {
-        Ok(Display {
-            events,
-            fence,
-            cleanup: Ok(()),
-        })
+    let (release, gate) = mpsc::channel();
+    let panel = Display {
+        events: events.clone(),
+        pixel: 0,
+        fail_close: false,
+        fail_fence: false,
+    };
+    let mut video = Presenter::start(panel, move |page| {
+        events.send(Pan(page)).unwrap();
+        gate.recv_timeout(LIMIT).unwrap();
+        Ok(())
     })
     .unwrap();
-    let mut frame = vec![1; PIXELS];
-    video.submit(&mut frame, None).unwrap();
-    assert_eq!(log.recv().unwrap(), (1, 1));
-    for id in 2..=3 {
-        frame[0] = id;
-        video.submit(&mut frame, None).unwrap();
+    for (id, page) in [(1, 1), (2, 2), (3, 2), (4, 0), (5, 1)] {
+        video.pixels().unwrap()[0] = id;
+        video.submit(None).unwrap();
+        assert_eq!(log.recv_timeout(LIMIT).unwrap(), Blit(page, id));
+        // Keep the 0 -> 1 pan blocked while submitting frames 2 and 3.
+        // Only page 2 is free. Frame 3 supersedes 2 before either can pan.
+        if id == 2 {
+            continue;
+        }
+        if id > 1 {
+            release.send(()).unwrap();
+        }
+        assert_eq!(log.recv_timeout(LIMIT).unwrap(), Pan(page));
     }
-    for (page, next, id) in [(1, 2, 3), (2, 0, 4), (0, 1, 5)] {
-        release.send(Ok(())).unwrap();
-        assert_eq!(log.recv().unwrap(), (page, 0));
-        assert_eq!(log.recv().unwrap(), (next, id));
-        frame[0] = id + 1;
-        video.submit(&mut frame, None).unwrap();
-    }
-    release.send(Ok(())).unwrap();
-    release.send(Ok(())).unwrap();
+    video.pixels().unwrap()[0] = 6;
+    video.submit(None).unwrap();
+    release.send(()).unwrap();
+    release.send(()).unwrap();
     video.finish(false).unwrap();
-    assert_eq!(
-        log.iter().collect::<Vec<_>>(),
-        [(1, 0), (2, 6), (2, 0), (0, 0)]
-    );
+    assert_eq!(log.iter().collect::<Vec<_>>(), [Blit(2, 6), Pan(2), Close]);
+}
+
+#[test]
+fn worker_records_only_timed_pans_and_breaks_intervals_at_menus() {
+    let (events, _log) = mpsc::channel();
+    let (pan, ack) = mpsc::channel();
+    let panel = Display {
+        events,
+        pixel: 0,
+        fail_fence: false,
+        fail_close: false,
+    };
+    let mut video = Presenter::start(panel, move |_| {
+        pan.send(()).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    for sequence in [Some(1), None, Some(3)] {
+        let now = Instant::now();
+        video
+            .submit(sequence.map(|sequence| Submission {
+                frame: retroflux_video::FrameTiming {
+                    sequence,
+                    sampled: now,
+                    published: now,
+                },
+                start: now,
+                drawn: now,
+                queued: now,
+            }))
+            .unwrap();
+        ack.recv_timeout(LIMIT).unwrap();
+    }
+    let worker = video.worker.take().unwrap();
+    video.slot.lock().unwrap().stop = true;
+    worker.thread().unpark();
+    let profile = worker.join().unwrap().unwrap();
+    video.panel.take().unwrap().close().unwrap();
+    let mut csv = Vec::new();
+    profile.csv(&mut csv).unwrap();
+    let csv = String::from_utf8(csv).unwrap();
+    let rows: Vec<_> = csv.lines().skip(1).collect();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].starts_with("1,"));
+    assert!(rows[1].starts_with("3,"));
+    assert!(rows[1].ends_with(",0,0,0"));
 }
 
 #[test]
 fn failed_fence_never_pans_and_still_closes() {
     let (events, log) = mpsc::channel();
-    let (release, fence) = mpsc::channel();
-    let mut video = Presenter::start(|| {
-        Ok(Display {
-            events,
-            fence,
-            cleanup: Err("cleanup failed".into()),
-        })
-    })
-    .unwrap();
-    video.submit(&mut vec![7; PIXELS], None).unwrap();
-    release.send(Err("fence failed".into())).unwrap();
+    let panel = Display {
+        events,
+        pixel: 7,
+        fail_close: true,
+        fail_fence: true,
+    };
+    let mut video = Presenter::start(panel, |_| panic!("unfenced pan")).unwrap();
     assert_eq!(
-        video.finish(false).unwrap_err().to_string(),
+        video.submit(None).unwrap_err().to_string(),
         "fence failed; cleanup failed"
     );
-    assert_eq!(log.iter().collect::<Vec<_>>(), [(1, 7), (0, 0)]);
+    assert!(video.pixels().is_err());
+    video.finish(false).unwrap();
+    assert_eq!(
+        log.iter().collect::<Vec<_>>(),
+        [Event::Blit(1, 7), Event::Close]
+    );
 }
 
 #[test]
-fn initialization_error_reaches_caller_before_first_draw() {
-    let result = Presenter::start::<Display>(|| Err("no framebuffer".into()));
-    assert_eq!(result.err().unwrap().to_string(), "no framebuffer");
+fn pan_failure_is_reported_before_teardown_completes() {
+    let (events, log) = mpsc::channel();
+    let panel = Display {
+        events,
+        pixel: 1,
+        fail_close: true,
+        fail_fence: false,
+    };
+    let mut video = Presenter::start(panel, |_| Err("pan failed".into())).unwrap();
+    video.submit(None).unwrap();
+    assert_eq!(
+        video.finish(false).unwrap_err().to_string(),
+        "pan failed; cleanup failed"
+    );
+    assert_eq!(
+        log.iter().collect::<Vec<_>>(),
+        [Event::Blit(1, 1), Event::Close]
+    );
 }

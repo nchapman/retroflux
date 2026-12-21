@@ -102,15 +102,16 @@ against the software rotation and expansion. Errors stop the run rather
 than silently benchmarking SDL. Check that the original virtual geometry
 and offset return after exit; forced termination bypasses cleanup.
 
-The [presentation worker](../apps/retroflux-handheld/src/miyoo/gfx.rs)
-takes the newest complete frame from a one-frame mailbox. It copies into
-a cached DMA buffer, flushes it, asks MI_GFX to rotate and expand into a
-hidden page, waits for the fence, then pans. Three pages cycle starting
-at page 1. The [ABI adapter](../apps/retroflux-handheld/src/miyoo/gfx.c)
-loads the device libraries at runtime. Unlike Onion's RetroArch patch,
-one thread owns both blitting and panning. The UI never accesses DMA
-memory or waits on a flip during playback. SDL still handles input and
-audio. This does not change emulation pacing or guarantee VSync.
+The renderer draws directly into a cached RGB565 DMA buffer, flushes it
+and waits for MI_GFX to rotate and expand into a hidden page. Only the
+completed page number and timings go to the [pan worker](../apps/retroflux-handheld/src/miyoo/gfx.rs).
+Like Onion RetroArch `f9e959f7`, this lets the next blit overlap a blocking
+pan. While a pan is in flight, both its target and the preceding page are
+reserved. The renderer can withdraw an unclaimed flip and reuse the third
+page. Shutdown joins the worker before restoring the display mode.
+The [ABI adapter](../apps/retroflux-handheld/src/miyoo/gfx.c) loads the
+device libraries at runtime. SDL still handles input and audio. This does
+not change emulation pacing or guarantee VSync.
 
 ### Repeat a cold-start benchmark
 
@@ -150,10 +151,10 @@ The summary prints p50/p95/p99/max in microseconds.
 | `dispatch` | Publication to start of drawing the selected image |
 | `draw` | Scale and composite into the logical RGB565 surface |
 | `handoff` | End of drawing through the frontend pre-present callback |
-| `mailbox` | Submission start to worker starting the DMA copy, including scheduling and any previous pan wait |
-| `copy`, `flush` | Copy to DMA memory, then flush CPU cache |
+| `flush` | Acquire a hidden page and flush the CPU cache (no separate DMA copy) |
 | `submit`, `fence` | Issue MI_GFX blit, then wait for its fence |
-| `pan` | Fence return to framebuffer pan return |
+| `mailbox` | Fence return to worker starting the pan, including scheduling and any previous pan wait |
+| `pan` | Worker starting the pan to framebuffer pan return |
 | `draw_to_pan`, `age` | Draw start or player tick, respectively, to pan return |
 | `sample_interval`, `publish_interval`, `interval` | Time between consecutive recorded tick starts, publications or pan returns |
 
@@ -215,6 +216,15 @@ later mailbox replacement, without a corresponding long pan interval.
 The copy into DMA memory took a median 0.79–0.81 ms, separate from the
 roughly 2 ms fence wait. These are title-sequence results, not estimates
 of battery life or physical display latency.
+
+Three alternating pairs against `7306290` tested direct DMA drawing,
+overlapping blits with pans and clearing bars during scaling. Process CPU
+per 20-second trial fell from 10.45–10.61 s to 9.36–9.43 s (11% less on
+average). Median `draw` fell from 1.391–1.395 ms to 1.157–1.160 ms.
+All six ran at 59.7 fps without stalls or audio underruns. Pan intervals
+over 25 ms increased from four to six across the three trials per build,
+all by publication 26. Median frame age varied in both directions; the
+benefit was CPU headroom, not a demonstrated latency reduction.
 
 ## Try the LessUI package
 

@@ -95,16 +95,6 @@ impl<'a> Rgb565<'a> {
         let (w, h, image) = video.image()?;
         let rect =
             Viewport::fit(self.size, (w, h), geometry, scale).ok_or("invalid video viewport")?;
-        // Clear only the bars, not the pixels we're about to overwrite.
-        for (y, row) in self.pixels.chunks_mut(self.stride).enumerate() {
-            let row = &mut row[..self.size.0 as usize];
-            if (rect.y..rect.y + rect.height).contains(&(y as u32)) {
-                row[..rect.x as usize].fill(0);
-                row[(rect.x + rect.width) as usize..].fill(0);
-            } else {
-                row.fill(0);
-            }
-        }
         match image {
             Image::Rgb565(pixels) => self.blit(rect, (w, h), pixels, scaler),
             Image::Rgba(pixels) => self.blit(rect, (w, h), pixels, scaler),
@@ -116,8 +106,16 @@ impl<'a> Rgb565<'a> {
     pub fn notification(&mut self, message: &str) -> Result<(), &'static str> {
         if !message.is_empty() {
             let (w, h, rgba) = notification::rasterize(message);
-            self.blit(
-                notification::viewport(self.size, (w, h)),
+            // Restrict all writes, including repeated rows, to the overlay.
+            let rect = notification::viewport(self.size, (w, h));
+            let first = rect.y as usize * self.stride + rect.x as usize;
+            let mut overlay = Rgb565::new(
+                (rect.width, rect.height),
+                &mut self.pixels[first..],
+                self.stride,
+            )?;
+            overlay.blit(
+                Viewport { x: 0, y: 0, ..rect },
                 (w, h),
                 &rgba,
                 &mut Rgb565Scaler::default(),
@@ -134,14 +132,17 @@ impl<'a> Rgb565<'a> {
         scaler: &mut Rgb565Scaler,
     ) {
         let columns = scaler.columns(w as usize, rect.width as usize);
-        let rows = self
-            .pixels
-            .chunks_mut(self.stride)
-            .skip(rect.y as usize)
-            .take(rect.height as usize);
+        let width = self.size.0 as usize;
+        let left = rect.x as usize;
+        let right = left + rect.width as usize;
+        let mut rows = self.pixels.chunks_mut(self.stride);
+        for row in rows.by_ref().take(rect.y as usize) {
+            row[..width].fill(0);
+        }
+        // Clear bars while the row is hot; copy the whole visible width on repeats.
         let mut previous: Option<(usize, &[u16])> = None;
-        for (row, sy) in rows.zip(centers(h as usize, rect.height as usize)) {
-            let dst = &mut row[rect.x as usize..(rect.x + rect.width) as usize];
+        for (sy, row) in centers(h as usize, rect.height as usize).zip(rows.by_ref()) {
+            let dst = &mut row[..width];
             if let Some((last, pixels)) = previous
                 && last == sy
             {
@@ -149,8 +150,13 @@ impl<'a> Rgb565<'a> {
                 continue;
             }
             let src = &pixels[sy * w as usize..(sy + 1) * w as usize];
-            scale_row(src, dst, columns);
+            dst[..left].fill(0);
+            dst[right..].fill(0);
+            scale_row(src, &mut dst[left..right], columns);
             previous = Some((sy, dst));
+        }
+        for row in rows {
+            row[..width].fill(0);
         }
     }
 }

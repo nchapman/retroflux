@@ -1,5 +1,5 @@
-// Linux fbdev and SigmaStar SDK ABI for the Mini Plus. Only the presentation
-// worker touches this handle. Load the vendor DSOs only on explicit request:
+// Linux fbdev and SigmaStar SDK ABI for the Mini Plus. Only the renderer
+// touches the panel handle. Load the vendor DSOs only on explicit request:
 // the same ARM executable must still start on LessUI and under QEMU.
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -96,14 +96,16 @@ struct panel *mini_panel_open(void) {
     REQUIRE(!p->MI_SYS_MMA_Alloc(NULL, SOURCE, &p->src.phyAddr));
     p->allocated = 1;
     REQUIRE(!p->MI_SYS_Mmap(p->src.phyAddr, SOURCE, &p->pixels, TRUE) && p->pixels);
+    REQUIRE(!((uintptr_t)p->pixels % sizeof(uint16_t)));
+    memset(p->pixels, 0, SOURCE);
     return p;
 fail:
     if (mini_panel_close(p)) fprintf(stderr, "MI_GFX: rollback failed\n");
     return NULL;
 }
 
-void mini_panel_copy(struct panel *p, const uint16_t *pixels) {
-    memcpy(p->pixels, pixels, SOURCE);
+uint16_t *mini_panel_pixels(struct panel *p) {
+    return p->pixels;
 }
 
 int mini_panel_flush(struct panel *p) {
@@ -111,7 +113,7 @@ int mini_panel_flush(struct panel *p) {
 }
 
 int mini_panel_blit(struct panel *p, unsigned page, MI_U16 *fence) {
-    if (page >= 3 || page * H == p->mode.yoffset) return -1;
+    if (page >= 3) return -1;
     MI_GFX_Surface_t dst = p->dst;
     dst.phyAddr += page * PAGE;
     MI_GFX_Rect_t rect = {.u32Width = W, .u32Height = H};
@@ -123,10 +125,11 @@ int mini_panel_wait(struct panel *p, MI_U16 fence) {
     return p->MI_GFX_WaitAllDone(FALSE, fence);
 }
 
-int mini_panel_pan(struct panel *p, unsigned page) {
-    if (page >= 3) return -1;
-    p->mode.yoffset = page * H;
-    return ioctl(p->fd, FBIOPAN_DISPLAY, &p->mode);
+int mini_panel_pan(int fd, unsigned page) {
+    struct fb_var_screeninfo mode;
+    if (page >= 3 || ioctl(fd, FBIOGET_VSCREENINFO, &mode)) return -1;
+    mode.yoffset = page * H;
+    return ioctl(fd, FBIOPAN_DISPLAY, &mode);
 }
 
 // Read only the hidden test page, never the panel being scanned out.
