@@ -113,3 +113,143 @@ penalty with execution. Preserved differences from the pinned references
 include displacement reads on untaken SM83 and 2A03 branches, live rather
 than saved I for 2A03 IRQ polling, and GBA STM base-in-list and empty Thumb
 LDM writeback behavior. Frozen agreement does not settle these edge cases.
+
+## 5. Verification and semantic reuse
+
+SDK `725bad6` adds `operand_cases` for boundary values and incoming states,
+including a pending load on PSX. The common iterator also drives exhaustive
+byte checks. Tests rebind the **calculation**, not a recorded CPU or bus.
+For example, 2A03 BIT checks both real addressing forms and evaluates the
+same flag helper with symbolic inputs against an independent N/V table.
+The recorder never decides whether to fetch or retire an instruction.
+Preserve those boundaries even if a future compiler lowers the arithmetic.
+
+| Guest | Revision | Matched routes | Sample elapsed time vs. Slice 4 |
+| --- | --- | --- | --- |
+| GB | e5c2805 | 59 | DMG +0.38%, CGB +0.08% |
+| Genesis | 33e2f56 | 100 | SMS +4.13%, GG +4.36%, MD −1.41% |
+| NES | 1f319e3 | 57 | NTSC +0.23% |
+| GBA | b45a09e | 50 | −0.62% |
+| SNES | 5af779b | 50 | NTSC −0.47% |
+| PSX | 3803d80 | 20 | 120-frame boot −0.53% |
+
+One pair except GBA (three-pair median; a −68% sample under load did
+not reproduce). Each round used the guest check task, locked workspace
+tests, release all-features tests, and frozen replay. Timings during
+integration are smoke tests only. No new holdouts or network play.
+
+## 6. Consolidation
+
+The SDK and Lab pin is `7acdbb24bb406b2a426a9c1ad5082a7c3d2a9a0d`.
+SM83 carry, Z80 carry and 68000 extend now use
+`Expr::wrapping_bit` rather than width-dependent shifts or rotations.
+This lowers to existing nodes. No new backend, instruction representation
+or execution switch is needed. Status packing and carry polarity still
+belong to the guest. See [writing a CPU](authoring-patterns.md#write-a-cpu).
+
+### Dispatch audit
+
+| Processor | Execution root in guest source | Optimized execution |
+| --- | --- | --- |
+| SM83 | `cpu/mod.rs` → `cpu/decode.rs` | Single step and frame loops share specialized dispatch, CB map and retirement. |
+| Z80 | `z80.rs` → `z80/toolkit.rs` | Prefix loop selects base, ED or CB; indexed CB uses the same result logic. |
+| 68000 | `m68k.rs` → `m68k/decode.rs` | Timing checks legality before nested control, ALU and address maps. |
+| 2A03 | `cpu.rs` → `cpu/dispatch.rs` | Disabling idle batching still reaches the same specialized byte map. |
+| 65C816 | `cpu/mod.rs` → `cpu/table.rs` | Guarded port polling now passes the selected register and width directly to comparison. |
+| SPC700 | `apu/smp.rs` → `PROGRAMS` | Const decoder emits step handlers shared by single-cycle and batched schedules. |
+| ARM7TDMI | `arm/mod.rs` → `arm/a32.rs` or `arm/t16.rs` | IWRAM uses the ARM map; early Thumb branches resolve before sequential fetch. |
+| R3000A | `cpu.rs` → `cpu/toolkit.rs` | Six-bit selectors route to checked primary and special maps, retaining the full word. |
+
+The ARM map now separates register extensions before selecting the
+shifter form. This avoids emitting three copies of status classification
+in the IWRAM hot loop. The R3000A derives MMIO dispatch from bus arrival,
+using the same device wait for elapsed time and the SPU/serial strobe.
+
+### Final checks
+
+`mise run check` includes locked workspace tests in Retroflux. Also ran
+release tests with recording for the CPU crates. In each guest, ran
+`mise run check`, locked workspace tests, release all-features workspace
+tests, release benchmark and export builds, Lab doctor and frozen candidate
+verification. Reset and full-context replay cover acceptance inputs;
+GB also has 48 compatibility routes outside that set. Save counts below
+are **exercised** ownership probes in dedicated save runs, not every
+route that was scanned. NES has separate persistence tests. The GB save
+command was rerun without the unsupported `--group` option.
+
+| Guest | Baseline | Final | Frozen | Reset and restore | Saves | Release bench text, KiB |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| GB | 5c29383 | 0533b4a | 59 | 11 | 6 | 1136 → 1152 |
+| Genesis | fe4680d | 75f6224 | 100 | 100 | 6 | 928 → 944 |
+| NES | ca73584 | 797337c | 57 | 57 | — | 928 → 928 |
+| SNES | 0bbe1f6 | 741d70c | 50 | 50 | 1 | 1152 → 1136 |
+| GBA | e1328bb | 77aed1a | 50 | 50 | 29 | 832 → 832 |
+| PSX | 79b3c06 | ae58e44 | 20 | 20 | 18 | 800 → 816 |
+
+All 336 frozen routes matched with no failures or blocks. The 288
+acceptance routes exercised reset and full-context restore; 60 exercised
+save ownership in save discovery. Native/export coverage includes GB
+frame parity, Sega system switching, NES snapshot and battery behavior,
+SNES counter-cartridge restore, GBA export parity and PSX cross-restore.
+Ran all four ignored PSX firmware/disc tests separately in release mode
+with trusted inputs, including BIOS display mode changes. This is not
+a claim that every optional test ran: for example the GB private sample
+ROM checks and shared windowed frontend tests were outside this campaign.
+
+Review found the MSR mask issue described above. The NES review expected a
+production recording decoder, which would contradict the design: the
+recorded BIT calculation and concrete execution have independent checks.
+The last GBA review returned no findings but its automated test-coverage
+lens failed. Manually checked the operand-form matrix and the shared SBC
+calculation, then ran the integrated tests and replay.
+
+### Whole-machine performance
+
+Apple M4 Max, macOS 27.0.1 arm64, Rust 1.99.0. Compared the default
+release `bench` examples, without profiling, from the historical commits
+above and the final builds. Text sizes are rounded Mach-O segments from
+`size`, not isolated CPU code. For each suite, ran the same private
+`--workload` input on the baseline then the candidate. Checked route
+identity, frame count and digest, including the benchmark's untimed
+verification pass. Numbers are elapsed time changes in percent, not FPS:
+positive is slower. Total compares sums, median weights routes equally.
+The last column repeats the slowest initial delta by **one-based input
+position**, reporting the median of three new pairs in alternating order.
+
+| Workload | Routes | Frames | Median | Total | Range | Worst route repeat |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| GB v1 | 6 | 18,848 | +3.10 | +4.51 | +0.84 to +5.91 | 1: +1.04 |
+| GB cgb-v1 | 5 | 18,944 | +1.91 | +2.03 | +0.72 to +3.23 | 3: +1.79 |
+| Master System | 25 | 46,470 | −4.42 | −4.85 | −10.54 to +1.05 | 25: −2.98 |
+| Game Gear | 25 | 65,940 | −8.57 | −8.79 | −16.30 to −3.23 | 25: −1.42 |
+| Genesis | 50 | 102,310 | +0.67 | −0.28 | −13.35 to +5.98 | 9: +4.17 |
+| NES NTSC | 50 | 96,000 | +4.85 | +4.78 | −4.73 to +17.85 | 37: +4.97 |
+| SNES NTSC | 50 | 106,560 | +1.00 | +0.59 | −5.15 to +7.19 | 37: +7.00 |
+| GBA | 50 | 148,680 | +5.96 | +6.09 | −1.59 to +16.09 | 36: +11.50 |
+
+All 261 workload digests matched (603,752 frames). This subset excludes
+GB compatibility and NES TAS inputs. PSX uses a separate 120-frame boot
+benchmark, not gameplay: −3.72% over five alternating pairs with matching
+digests. Its 20 gameplay checks are frozen replay, not throughput results.
+
+The sampled GBA route improved 3.15% against Slice 5 but was still 7.02%
+slower than the historical build (three pairs each). Repeating the middle
+route alone also missed larger slowdowns on SNES (+1.43%) and NES (+2.15%).
+These are development-host measurements, not confidence intervals. Ran
+the benchmark suites serially; some guest work continued during the first
+pass. The initial 211-route batch took 6m57s. Repeating selected positions
+took 89s. The GBA pass and initial GBA/PSX samples took 187s together.
+
+Synthetic probes also matched digests. Three-pair median changes:
+
+- GB (120 frames): DMG HALT LCD off/on +0.99/+1.67%, busy DMG/CGB
+  double speed +8.25/+10.02%.
+- NES (600 frames): NROM render/blank −2.16/−2.30%.
+- SNES (600 frames): LoROM BG1/wide +4.35/+3.91%.
+- Sega (600 frames): bar/SMS/GG/Genesis −0.52/−4.09/−4.91/+4.13%.
+- GBA (600 frames): ARM Mode 3 −5.94%, Thumb keypad +5.71%.
+
+The busy loops, GBA, and individual SNES and NES outliers remain targets
+for profiling. Neither a fast synthetic probe nor an aggregate gain
+establishes parity on every route. Keep tuning the checked path, not
+a second interpreter.

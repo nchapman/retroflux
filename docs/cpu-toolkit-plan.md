@@ -2,11 +2,11 @@
 
 **Decision:** Adopt [`retroflux-cpu`](../crates/retroflux-cpu/src/lib.rs) as the single CPU implementation framework for eight CPUs across six emulator repositories. Commit to the architecture, not the current API. Develop the API by porting the same substantial slice across all eight CPUs, reviewing the results together, then improving the framework **and** its callers before starting the next slice.
 
-**Status:** Proposed execution plan. Start with [Slice 1](#slice-1-instruction-definitions-and-dispatch). Work locally on `feature/cpu-toolkit` in Retroflux and each participating emulator repository. Create the branch from the port’s current tip where it does not exist. Do not merge to `main` or push. **Pico is out of scope.**
+**Status:** Six slices completed locally on `feature/cpu-toolkit` in Retroflux and the six guest repositories. See [adoption results](cpu-toolkit-results.md) for revisions, checks and remaining performance gaps. Do not merge to `main` or push. **Pico is out of scope.**
 
 ## Starting point
 
-The SM83 and Z80 pilots have complete opt-in interpreters. The R3000A pilot covers only part of the instruction set. The other ports bring existing implementations, not blank slates. Use what is already correct; replacing a decoder does not require rewriting the machine.
+At the start, the SM83 and Z80 pilots had complete opt-in interpreters. The R3000A pilot covered only part of the instruction set. The other ports brought existing implementations, not blank slates. Use what is already correct; replacing a decoder does not require rewriting the machine.
 
 At shared revision `a13f4ae`, the refined Game Boy and Sega pilots matched all 159 frozen routes (504,383 frames). Of the 109 routes with completed paired timings, 105 were faster than stock and none exceeded +2%. The 50 Genesis routes passed correctness replay but their refined timings were not saved. Two Game Boy synthetic busy loops still exceeded +2%. These are pilot results, not qualification of the other ports or a promise of uniform speedups.
 
