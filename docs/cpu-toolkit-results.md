@@ -80,3 +80,36 @@ The identified slowdown did not reproduce after grouping on this sample.
 | GBA | 1584ec1 | 50 | −14.04% |
 | SNES | 67d6049 | 50 | NTSC −0.20% |
 | PSX | 78f13c0 | 20 | 120-frame boot +0.74% |
+
+## 4. Control flow, timing and retirement
+
+At SDK `b26a31f`, the same checked maps serve normal and optimized
+execution. For ARM this meant removing a second IWRAM dispatch loop's
+independent opcode decisions, not removing deferred pipeline publication.
+MSR switching to Thumb without a refill now exposes both halfword offsets:
+the new IWRAM test got 2 instead of 3 before the fix. Checks and all 50
+GBA replays passed again after it. The earlier early-return guard in
+`set_execution_mode` already skipped mask updates after installing T.
+
+| Guest | Revision | Matched routes | Sample elapsed time vs. Slice 3 |
+| --- | --- | --- | --- |
+| GB | 081aa1c | 59 | DMG −0.76%, CGB −1.96% |
+| Genesis | cd395b5 | 100 | SMS +3.05%, GG −2.87%, MD −0.44% |
+| NES | 585e6d3 | 57 | NTSC +0.25% |
+| GBA | 14d89c8 | 50 | +10.13% |
+| SNES | 4f51995 | 50 | NTSC +4.28% |
+| PSX | f512660 | 20 | 120-frame boot −2.02% |
+
+Three alternating pairs for GB and GBA (median per route), one elsewhere.
+An initial DMG +20.36% did not repeat. The GBA regression did, motivating
+further work on the shared dispatcher. The samples are not suite timings.
+
+No universal retirement API: the SM83 defers IME, the Z80 can interrupt a
+repeating ED instruction, the 68000 charges a delayed interrupt before base
+cycles, and even an untaken R3000A branch creates a delay slot. The 65C816
+must restore fetch mappings across block-move retries; the SPC700 suspends
+between timed steps. NES idle batching shares the branch test and page
+penalty with execution. Preserved differences from the pinned references
+include displacement reads on untaken SM83 and 2A03 branches, live rather
+than saved I for 2A03 IRQ polling, and GBA STM base-in-list and empty Thumb
+LDM writeback behavior. Frozen agreement does not settle these edge cases.

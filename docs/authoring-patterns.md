@@ -86,7 +86,14 @@ fn execute(op: u8, regs: &mut [u8; 4], carry: &mut bool) -> Result<(), u8> {
   a calculation also needs a symbolic test. Only then make the pure part
   generic over `Word` and enable `record` in dev-dependencies.
 - Check the map against independent encodings, not just `mnemonic` output.
-  Use `byte_cases` for binary byte operations. Assert the first differing
+  Use `byte_cases` for binary byte operations and `operand_cases` with
+  chosen boundaries for wider operands. Include mixed status bytes: all
+  clear and all set cannot distinguish carry from an adjacent bit.
+  In recorded tests, use `Expr::Input(status).wrapping_bit(4)` for bit 4
+  rather than calculating a width-dependent shift. Compare the rebound
+  calculation **and** a real instruction with an independent expectation.
+  The expression does not fetch, charge cycles or commit a result.
+  Assert the first differing
   register, flag, ordered bus event or cycle before comparing whole routes.
   Measure plain dispatch first. Try `specialize` for a hot byte map or
   `group = 3` for a complete map whose rows fix at least three leading
