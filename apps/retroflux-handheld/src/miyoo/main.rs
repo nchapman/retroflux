@@ -2,6 +2,7 @@
 mod audio;
 mod bench;
 mod display;
+mod gfx;
 mod input;
 mod scanout;
 mod sdl;
@@ -100,7 +101,16 @@ enum Mode {
 fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
     let device = storage.device;
     let size = device.size();
-    let mut screen = Screen::new(device)?;
+    let native = if device.onion && mode != Mode::Smoke {
+        match std::env::var("RETROFLUX_MIYOO_VIDEO").as_deref() {
+            Ok("gfx") => true,
+            Ok("sdl") | Err(std::env::VarError::NotPresent) => false,
+            _ => return Err("Expected RETROFLUX_MIYOO_VIDEO=gfx or sdl".into()),
+        }
+    } else {
+        false
+    };
+    let mut screen = Screen::new(device, native)?;
     // SDL 1.2 has no timed event wait. Coalesce frame wakes without delaying
     // playback for a polling interval, and pump physical keys at least every 8 ms.
     let (notify, wakes) = mpsc::sync_channel(1);
@@ -123,8 +133,8 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
     let closed = host.app.close();
     result?;
     closed?;
+    screen.video.finish(mode == Mode::Bench)?;
     if mode == Mode::Bench {
-        screen.video.report();
         eprintln!("Miyoo benchmark complete");
     }
     Ok(())

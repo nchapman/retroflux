@@ -91,6 +91,27 @@ second framebuffer owner alongside MainUI.
 `--smoke-onion` runs the temporary-library diagnostic with Plus controls.
 With SDL's dummy video driver it also checks the rotated 32-bit output.
 
+### Native scanout trial
+
+Set `RETROFLUX_MIYOO_VIDEO=gfx` for `--onion` or `--bench-onion` to try
+MI_GFX. Unset it or use `sdl` for the default. Smoke, LessUI and local
+modes always use SDL. This is for a 640×480 Mini Plus only. Test from the
+Onion launcher, not at boot. Before the first pan, the native backend
+checks the mode and compares a hidden page containing all RGB565 values
+against the software rotation and expansion. Errors stop the run rather
+than silently benchmarking SDL. Check that the original virtual geometry
+and offset return after exit; forced termination bypasses cleanup.
+
+The [presentation worker](../apps/retroflux-handheld/src/miyoo/gfx.rs)
+takes the newest complete frame from a one-frame mailbox. It copies into
+a cached DMA buffer, flushes it, asks MI_GFX to rotate and expand into a
+hidden page, waits for the fence, then pans. Three pages cycle starting
+at page 1. The [ABI adapter](../apps/retroflux-handheld/src/miyoo/gfx.c)
+loads the device libraries at runtime. Unlike Onion's RetroArch patch,
+one thread owns both blitting and panning. The UI never accesses DMA
+memory or waits on a flip during playback. SDL still handles input and
+audio. This does not change emulation pacing or guarantee VSync.
+
 ### Repeat a cold-start benchmark
 
 Run `./retroflux-miyoo --bench-onion "$rom"` from the same Onion App
@@ -108,6 +129,11 @@ elapsed time between consecutive flip returns, not the panel refresh period.
 The first presentation establishes the baseline. Only benchmark mode takes
 these timestamps. These numbers exclude the core and its source conversion
 from `total`, and do not measure input-to-photon latency.
+
+For `gfx`, `convert` includes mailbox delay, copy and fence completion;
+`flip` measures the pan ioctl. `total` is elapsed time from draw start to
+pan return, not CPU time. `replaced` counts pending benchmark frames
+superseded before the worker took them; these are excluded from timings.
 
 Compare the frame rate, stalls, audio underruns, drops and
 timeouts only for completed runs with an audio report. A repeated title
@@ -129,6 +155,26 @@ trials, with `total` at 6.00–6.09 ms instead of 9.76–9.87 ms in C.
 These measurements are workload-specific: menu overlays and other cores
 may have fewer repeated rows. SDL reported single buffering; a fast flip
 return doesn't establish synchronization with the LCD.
+
+On the same Mini Plus, three alternating pairs of 20-second GB trials
+with a single build gave the following ranges (`ondemand`, VNC off).
+
+| Measurement | SDL | MI_GFX |
+| --- | ---: | ---: |
+| Median interval between returns | 19.37–19.42 ms | 16.76 ms |
+| p99 interval | 23.50–24.26 ms | 16.97–17.02 ms |
+| Median draw start to return | 6.03–6.08 ms | 21.69–22.01 ms |
+| Process CPU time (user + system) | 13.79–13.88 s | 11.58–11.74 s |
+
+All six trials ran at 59.6–59.7 fps with no stalls or audio underruns.
+Each native trial replaced one pending frame. The native pan blocked the
+worker for a median 13.60–13.63 ms, while SDL returned almost immediately.
+The steadier pan cadence came with about one extra frame of elapsed time
+to return. Neither signal establishes physical latency or absence of tearing.
+The hidden-page check passed when mapping the framebuffer from offset zero
+and indexing page 1; mapping at page 1's offset returned incorrect pixels.
+The launcher supplied 640×1440 at offset zero before and after each run;
+MainUI resumed with 640×960.
 
 ## Try the LessUI package
 

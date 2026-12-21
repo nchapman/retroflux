@@ -16,9 +16,9 @@ pub struct Screen {
 }
 
 impl Screen {
-    pub fn new(device: Device) -> AppResult<Self> {
+    pub fn new(device: Device, native: bool) -> AppResult<Self> {
         Ok(Self {
-            video: Video::open(device)?,
+            video: Video::open(device, native)?,
             ui: SoftwareRenderer::default(),
             scale: Scale::Fit,
             scaler: Rgb565Scaler::default(),

@@ -92,13 +92,14 @@ impl Surface {
 
 pub struct Video {
     display: Surface,
+    native: Option<super::gfx::Presenter>,
     // Only Onion needs a separate logical RGB565 frame.
     logical: Option<Vec<u16>>,
     timing: Option<super::bench::Timing>,
 }
 
 impl Video {
-    pub fn open(device: Device) -> AppResult<Self> {
+    pub fn open(device: Device, native: bool) -> AppResult<Self> {
         if ACTIVE.swap(true, Ordering::Acquire) {
             return Err("SDL video is already open".into());
         }
@@ -112,23 +113,31 @@ impl Video {
             ACTIVE.store(false, Ordering::Release);
             return Err(message.into());
         };
-        Ok(Self {
+        let mut video = Self {
+            native: None,
             display: Surface { screen, size },
             logical: device
                 .onion
                 .then(|| vec![0; size.0 as usize * size.1 as usize]),
             timing: None,
-        })
+        };
+        if native {
+            video.native = Some(super::gfx::Presenter::open()?);
+        }
+        Ok(video)
     }
 
     pub fn profile(&mut self) {
         self.timing = Some(super::bench::Timing::new());
     }
 
-    pub fn report(&mut self) {
-        if let Some(timing) = self.timing.take() {
+    pub fn finish(&mut self, report: bool) -> AppResult<()> {
+        if let Some(mut native) = self.native.take() {
+            native.finish(report)?;
+        } else if report && let Some(timing) = self.timing.take() {
             timing.report();
         }
+        Ok(())
     }
 
     pub fn check_scanout(&mut self) -> AppResult<()> {
@@ -177,6 +186,10 @@ impl Video {
             let width = self.display.size.0 as usize;
             draw(logical, width)?;
             let drawn = start.map(|_| Instant::now());
+            if let Some(native) = &mut self.native {
+                before();
+                return native.submit(logical, start.zip(drawn));
+            }
             self.display.with_pixels(|display, pitch| {
                 super::scanout::present(logical, width, display, pitch, width);
                 Ok(())
@@ -203,6 +216,8 @@ impl Video {
 
 impl Drop for Video {
     fn drop(&mut self) {
+        // Stop direct framebuffer access before SDL restores the video mode.
+        drop(self.native.take());
         // SAFETY: Video is the unique SDL owner. The host joins playback first.
         unsafe { SDL_Quit() };
         ACTIVE.store(false, Ordering::Release);
