@@ -4,12 +4,16 @@
 use std::ffi::{c_int, c_void};
 use std::ptr::NonNull;
 
-use super::{PIXELS, Panel, Result};
+use super::{Blit, PIXELS, Panel, Result};
+use std::time::Instant;
 
 unsafe extern "C" {
     fn mini_panel_open() -> *mut c_void;
     fn mini_panel_close(handle: *mut c_void) -> c_int;
-    fn mini_panel_blit(handle: *mut c_void, page: u32, pixels: *const u16) -> c_int;
+    fn mini_panel_copy(handle: *mut c_void, pixels: *const u16);
+    fn mini_panel_flush(handle: *mut c_void) -> c_int;
+    fn mini_panel_blit(handle: *mut c_void, page: u32, fence: *mut u16) -> c_int;
+    fn mini_panel_wait(handle: *mut c_void, fence: u16) -> c_int;
     fn mini_panel_readback(handle: *mut c_void, pixels: *mut u32) -> c_int;
     fn mini_panel_pan(handle: *mut c_void, page: u32) -> c_int;
 }
@@ -29,7 +33,7 @@ impl Device {
         // Exercise all 65536 colors, row boundaries and rotation before the
         // first pan. Fail closed if the hardware expands colors differently.
         let source: Vec<_> = (0..PIXELS).map(|i| i as u16).collect();
-        self.blit(1, &source)?;
+        self.blit(1, &source, false)?;
         let mut actual = vec![0; PIXELS];
         // SAFETY: The completed hidden page contains exactly PIXELS u32s.
         if unsafe { mini_panel_readback(self.0.as_ptr(), actual.as_mut_ptr()) } != 0 {
@@ -47,14 +51,36 @@ impl Device {
 }
 
 impl Panel for Device {
-    fn blit(&mut self, page: u32, pixels: &[u16]) -> Result<()> {
+    fn blit(&mut self, page: u32, pixels: &[u16], profile: bool) -> Result<Option<Blit>> {
         assert_eq!(pixels.len(), PIXELS);
-        // SAFETY: The shim copies one entire frame into its own DMA mapping
-        // and waits for completion before the next blit or pan.
-        if unsafe { mini_panel_blit(self.0.as_ptr(), page, pixels.as_ptr()) } != 0 {
-            return Err("MI_GFX blit or fence failed".into());
+        let handle = self.0.as_ptr();
+        let mut fence = 0;
+        let stamp = || profile.then(Instant::now);
+        let acquired = stamp();
+        // SAFETY: The worker exclusively owns the live mapping and copies one
+        // full frame. The fence returned by this blit is waited before reuse.
+        unsafe {
+            mini_panel_copy(handle, pixels.as_ptr());
+            let copied = stamp();
+            if mini_panel_flush(handle) != 0 {
+                return Err("DMA flush failed".into());
+            }
+            let flushed = stamp();
+            if mini_panel_blit(handle, page, &mut fence) != 0 {
+                return Err("MI_GFX blit failed".into());
+            }
+            let submitted = stamp();
+            if mini_panel_wait(handle, fence) != 0 {
+                return Err("MI_GFX fence failed".into());
+            }
+            Ok(acquired.map(|acquired| Blit {
+                acquired,
+                copied: copied.unwrap(),
+                flushed: flushed.unwrap(),
+                submitted: submitted.unwrap(),
+                ready: Instant::now(),
+            }))
         }
-        Ok(())
     }
 
     fn pan(&mut self, page: u32) -> Result<()> {

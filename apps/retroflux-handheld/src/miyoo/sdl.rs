@@ -178,6 +178,7 @@ impl Video {
 
     pub fn present(
         &mut self,
+        frame: Option<retroflux_video::FrameTiming>,
         draw: impl FnOnce(&mut [u16], usize) -> AppResult<()>,
         before: impl FnOnce(),
     ) -> AppResult<()> {
@@ -188,7 +189,15 @@ impl Video {
             let drawn = start.map(|_| Instant::now());
             if let Some(native) = &mut self.native {
                 before();
-                return native.submit(logical, start.zip(drawn));
+                let times = start.zip(drawn).zip(frame).map(|((start, drawn), frame)| {
+                    super::gfx::Submission {
+                        frame,
+                        start,
+                        drawn,
+                        queued: Instant::now(),
+                    }
+                });
+                return native.submit(logical, times);
             }
             self.display.with_pixels(|display, pitch| {
                 super::scanout::present(logical, width, display, pitch, width);

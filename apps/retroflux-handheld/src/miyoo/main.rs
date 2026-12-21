@@ -111,6 +111,15 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
         false
     };
     let mut screen = Screen::new(device, native)?;
+    let profile = native
+        && mode == Mode::Interactive
+        && std::env::var("RETROFLUX_MIYOO_PROFILE")
+            .or_else(|_| std::env::var("RETROFLUX_LAUNCH_LOG"))
+            .as_deref()
+            == Ok("1");
+    if profile {
+        screen.video.profile();
+    }
     // SDL 1.2 has no timed event wait. Coalesce frame wakes without delaying
     // playback for a polling interval, and pump physical keys at least every 8 ms.
     let (notify, wakes) = mpsc::sync_channel(1);
@@ -133,7 +142,7 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
     let closed = host.app.close();
     result?;
     closed?;
-    screen.video.finish(mode == Mode::Bench)?;
+    screen.video.finish(profile || mode == Mode::Bench)?;
     if mode == Mode::Bench {
         eprintln!("Miyoo benchmark complete");
     }

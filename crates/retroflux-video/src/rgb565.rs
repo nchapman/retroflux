@@ -91,9 +91,8 @@ impl<'a> Rgb565<'a> {
         scale: Scale,
         scaler: &mut Rgb565Scaler,
     ) -> Result<(), &'static str> {
-        let (w, h, rgba) = video
-            .take_upload_if_needed(true)?
-            .ok_or("no software video frame")?;
+        use crate::software::Image;
+        let (w, h, image) = video.image()?;
         let rect =
             Viewport::fit(self.size, (w, h), geometry, scale).ok_or("invalid video viewport")?;
         // Clear only the bars, not the pixels we're about to overwrite.
@@ -106,7 +105,10 @@ impl<'a> Rgb565<'a> {
                 row.fill(0);
             }
         }
-        self.blit(rect, (w, h), rgba.as_chunks::<4>().0, scaler);
+        match image {
+            Image::Rgb565(pixels) => self.blit(rect, (w, h), pixels, scaler),
+            Image::Rgba(pixels) => self.blit(rect, (w, h), pixels, scaler),
+        }
         Ok(())
     }
 
@@ -128,7 +130,7 @@ impl<'a> Rgb565<'a> {
         &mut self,
         rect: Viewport,
         (w, h): (u32, u32),
-        rgba: &[[u8; 4]],
+        pixels: &[impl SourcePixel],
         scaler: &mut Rgb565Scaler,
     ) {
         let columns = scaler.columns(w as usize, rect.width as usize);
@@ -146,21 +148,34 @@ impl<'a> Rgb565<'a> {
                 dst.copy_from_slice(pixels);
                 continue;
             }
-            let src = &rgba[sy * w as usize..(sy + 1) * w as usize];
+            let src = &pixels[sy * w as usize..(sy + 1) * w as usize];
             scale_row(src, dst, columns);
             previous = Some((sy, dst));
         }
     }
 }
 
-fn pack([r, g, b, _]: [u8; 4]) -> u16 {
-    (u16::from(r & 0xf8) << 8) | (u16::from(g & 0xfc) << 3) | u16::from(b >> 3)
+trait SourcePixel: Copy {
+    fn rgb565(self) -> u16;
 }
 
-fn scale_row(src: &[[u8; 4]], dst: &mut [u16], columns: &[usize]) {
+impl SourcePixel for [u8; 2] {
+    fn rgb565(self) -> u16 {
+        u16::from_ne_bytes(self)
+    }
+}
+
+impl SourcePixel for [u8; 4] {
+    fn rgb565(self) -> u16 {
+        let [r, g, b, _] = self;
+        (u16::from(r & 0xf8) << 8) | (u16::from(g & 0xfc) << 3) | u16::from(b >> 3)
+    }
+}
+
+fn scale_row(src: &[impl SourcePixel], dst: &mut [u16], columns: &[usize]) {
     if !columns.is_empty() {
         for (pixel, &x) in dst.iter_mut().zip(columns) {
-            *pixel = pack(src[x]);
+            *pixel = src[x].rgb565();
         }
         return;
     }
@@ -172,14 +187,14 @@ fn scale_row(src: &[[u8; 4]], dst: &mut [u16], columns: &[usize]) {
         4 => repeat_pixels::<4>(src, dst),
         _ => {
             for (d, &s) in dst.chunks_exact_mut(repeat).zip(src) {
-                d.fill(pack(s));
+                d.fill(s.rgb565());
             }
         }
     }
 }
 
-fn repeat_pixels<const N: usize>(src: &[[u8; 4]], dst: &mut [u16]) {
+fn repeat_pixels<const N: usize>(src: &[impl SourcePixel], dst: &mut [u16]) {
     for (group, &pixel) in dst.as_chunks_mut::<N>().0.iter_mut().zip(src) {
-        *group = [pack(pixel); N];
+        *group = [pixel.rgb565(); N];
     }
 }

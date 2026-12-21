@@ -102,16 +102,24 @@ fail:
     return NULL;
 }
 
-int mini_panel_blit(struct panel *p, unsigned page, const uint16_t *pixels) {
-    if (page >= 3 || page * H == p->mode.yoffset) return -1;
+void mini_panel_copy(struct panel *p, const uint16_t *pixels) {
     memcpy(p->pixels, pixels, SOURCE);
-    if (p->MI_SYS_FlushInvCache(p->pixels, SOURCE)) return -1;
+}
+
+int mini_panel_flush(struct panel *p) {
+    return p->MI_SYS_FlushInvCache(p->pixels, SOURCE);
+}
+
+int mini_panel_blit(struct panel *p, unsigned page, MI_U16 *fence) {
+    if (page >= 3 || page * H == p->mode.yoffset) return -1;
     MI_GFX_Surface_t dst = p->dst;
     dst.phyAddr += page * PAGE;
     MI_GFX_Rect_t rect = {.u32Width = W, .u32Height = H};
     MI_GFX_Opt_t opt = {.eRotate = E_MI_GFX_ROTATE_180, .eSrcDfbBldOp = E_MI_GFX_DFB_BLD_ONE};
-    MI_U16 fence;
-    if (p->MI_GFX_BitBlit(&p->src, &rect, &dst, &rect, &opt, &fence)) return -1;
+    return p->MI_GFX_BitBlit(&p->src, &rect, &dst, &rect, &opt, fence);
+}
+
+int mini_panel_wait(struct panel *p, MI_U16 fence) {
     return p->MI_GFX_WaitAllDone(FALSE, fence);
 }
 

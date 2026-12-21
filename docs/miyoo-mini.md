@@ -121,7 +121,7 @@ runs the normal display and audio loop for 20 seconds without game input,
 then closes the session and removes the card. A key press interrupts the
 trial. Keep the source file and temporary storage separate from user saves.
 
-Completed trials print `Video` timings to stderr in microseconds (median,
+Completed SDL trials print `Video` timings to stderr in microseconds (median,
 p95 and p99). `draw` includes rendering into the logical RGB565 frame;
 `convert` includes locking the display, rotating and expanding to XRGB8888;
 `flip` measures the SDL call. `total` covers all three. `interval` is the
@@ -130,10 +130,40 @@ The first presentation establishes the baseline. Only benchmark mode takes
 these timestamps. These numbers exclude the core and its source conversion
 from `total`, and do not measure input-to-photon latency.
 
-For `gfx`, `convert` includes mailbox delay, copy and fence completion;
-`flip` measures the pan ioctl. `total` is elapsed time from draw start to
-pan return, not CPU time. `replaced` counts pending benchmark frames
-superseded before the worker took them; these are excluded from timings.
+For `gfx`, benchmarks automatically profile individual gameplay frames.
+For interactive sessions set `RETROFLUX_MIYOO_PROFILE=1` before launch
+(defaults to `RETROFLUX_LAUNCH_LOG`; use `0` to disable). On clean exit
+look for `Video` in stderr. To retain a chronological CSV as well, set
+`RETROFLUX_MIYOO_TRACE` to a **new** file in a writable directory, e.g.
+`/tmp/retroflux-trial-01.csv`. Existing files are never overwritten. Export
+failures warn without failing gameplay. Interrupted trials are not reported. The
+worker retains the first 4,096 gameplay pans and counts later omissions.
+No file writes or percentile sorting occur during play.
+
+Each row has a publication sequence, elapsed microseconds from the first
+recorded tick to pan return, and the following wall times (not CPU time).
+The summary prints p50/p95/p99/max in microseconds.
+
+| Stage | Boundaries |
+| --- | --- |
+| `step` | Player tick to publication, including emulation, audio and source frame handling |
+| `dispatch` | Publication to start of drawing the selected image |
+| `draw` | Scale and composite into the logical RGB565 surface |
+| `handoff` | End of drawing through the frontend pre-present callback |
+| `mailbox` | Submission start to worker starting the DMA copy, including scheduling and any previous pan wait |
+| `copy`, `flush` | Copy to DMA memory, then flush CPU cache |
+| `submit`, `fence` | Issue MI_GFX blit, then wait for its fence |
+| `pan` | Fence return to framebuffer pan return |
+| `draw_to_pan`, `age` | Draw start or player tick, respectively, to pan return |
+| `sample_interval`, `publish_interval`, `interval` | Time between consecutive recorded tick starts, publications or pan returns |
+
+Intervals are zero in the CSV and excluded from percentiles at the start
+of a sequence and after a presented menu. Sequence gaps count publications
+not represented between those pans; they can include mailbox replacements,
+so don't add the two counts. `replaced` counts timed submissions superseded
+before the worker took them. Intervals over 25 ms flag long gaps for the
+roughly 60 Hz GB workload, not proof that the LCD missed a refresh. Neither
+`age` nor `pan` measures physical input-to-photon latency.
 
 Compare the frame rate, stalls, audio underruns, drops and
 timeouts only for completed runs with an audio report. A repeated title
@@ -176,6 +206,16 @@ and indexing page 1; mapping at page 1's offset returned incorrect pixels.
 The launcher supplied 640×1440 at offset zero before and after each run;
 MainUI resumed with 640×960.
 
+Three further alternating pairs with MI_GFX compared RGBA handoff against
+packed RGB565. Across the six cold starts, median `draw` went from
+2.147–2.154 ms to 1.388–1.390 ms and process CPU time from 11.66–11.75 s
+to 10.35–10.37 s. Median pan intervals stayed at 16.76 ms. All nine gaps
+above 25 ms occurred in the first eight publications. Each trial had one
+later mailbox replacement, without a corresponding long pan interval.
+The copy into DMA memory took a median 0.79–0.81 ms, separate from the
+roughly 2 ms fence wait. These are title-sequence results, not estimates
+of battery life or physical display latency.
+
 ## Try the LessUI package
 
 Run `mise run miyoo:package`. Back up the card and copy **only**
@@ -202,8 +242,10 @@ audio underruns aren't measurements of the device.
 
 The two executables share [storage and session lifecycle](../apps/retroflux-handheld/src/lib.rs)
 and the same [presentation contract](../crates/retroflux-frontend/src/ui/graphics.rs).
-The GB core publishes RGB565. The shared [software path](../crates/retroflux-video/src/software.rs)
-normalizes to RGBA before frame handoff. [Video](../crates/retroflux-video/src/rgb565.rs)
+The GB core publishes RGB565. The Miyoo requests packed RGB565 from the
+[software path](../crates/retroflux-video/src/software.rs) so the renderer
+can sample it directly. An RGBA upload or save preview expands those pixels
+on demand. Other formats and default consumers still use RGBA. [Video](../crates/retroflux-video/src/rgb565.rs)
 scales into RGB565; the [software UI](../crates/retroflux-ui/src/render/software.rs)
 reuses the GPU renderers' prepared quads and glyphs. On LessUI the renderer
 writes directly into the SDL surface and SDL handles rotation. On Onion the

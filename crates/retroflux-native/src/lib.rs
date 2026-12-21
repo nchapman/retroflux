@@ -78,6 +78,9 @@ impl Game {
         player: Playback,
         frames: FrameReceiver,
     ) -> Self {
+        if platform == retroflux_frontend::Platform::MiyooMini {
+            frames.prefer_rgb565();
+        }
         let (pad, inputs) = pad::channel();
         let control = NativeControl {
             player,

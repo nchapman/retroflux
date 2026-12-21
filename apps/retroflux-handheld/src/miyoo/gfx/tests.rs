@@ -7,9 +7,9 @@ struct Display {
 }
 
 impl Panel for Display {
-    fn blit(&mut self, page: u32, pixels: &[u16]) -> Result<()> {
+    fn blit(&mut self, page: u32, pixels: &[u16], _: bool) -> Result<Option<Blit>> {
         self.events.send((page, pixels[0])).unwrap();
-        self.fence.recv().unwrap()
+        self.fence.recv().unwrap().map(|_| None)
     }
     fn pan(&mut self, page: u32) -> Result<()> {
         self.events.send((page, 0)).unwrap();

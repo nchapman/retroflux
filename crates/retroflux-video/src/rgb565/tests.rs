@@ -61,6 +61,36 @@ fn repeats_redraw_into_fresh_pitched_rows_with_centered_bars() {
 }
 
 #[test]
+fn packed_and_rgba_handoffs_match_for_all_colors_and_fractional_scaling() {
+    let data: Vec<_> = (0..=u16::MAX).map(u16::to_ne_bytes).collect();
+    let render = |packed, size| {
+        let (mut tx, mut rx) = crate::frame_channel();
+        if packed {
+            rx.prefer_rgb565();
+        }
+        tx.submit_frame(VideoFrame {
+            data: data.as_flattened(),
+            width: 256,
+            height: 256,
+            pitch: 512,
+            format: PixelFormat::Rgb565,
+        });
+        tx.publish(SQUARE).unwrap();
+        let mut out = vec![PAD; size * size];
+        let mut surface = Rgb565::new((size as u32, size as u32), &mut out, size).unwrap();
+        let (video, geometry) = rx.latest().unwrap();
+        surface
+            .video(video, geometry, Scale::Fit, &mut Rgb565Scaler::default())
+            .unwrap();
+        assert_eq!(video.take_upload(), Ok(None));
+        out
+    };
+    for size in [256, 533] {
+        assert_eq!(render(true, size), render(false, size));
+    }
+}
+
+#[test]
 fn nearest_samples_centers_at_integer_fractional_and_reduced_widths() {
     let mut scaler = Rgb565Scaler::default();
     // Change source widths without resizing the target, and vice versa.
@@ -110,6 +140,7 @@ fn benchmark_rgb565_fit() {
     use std::{hint::black_box, time::Instant};
 
     let (mut tx, mut rx) = crate::frame_channel();
+    rx.prefer_rgb565();
     let geometry = Geometry {
         width: 160,
         height: 144,

@@ -3,27 +3,34 @@
 //! Only ordinary RGB565 frames cross the thread boundary.
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+#[cfg(any(target_arch = "arm", test))]
 use std::time::Instant;
 #[cfg(any(target_arch = "arm", test))]
 use std::{sync::mpsc, thread};
 
 use retroflux_frontend::AppResult;
 
-use super::bench::Timing;
+// The presentation worker only runs on ARM and in host tests.
+#[cfg_attr(not(any(target_arch = "arm", test)), allow(dead_code))]
+mod profile;
+#[cfg(any(target_arch = "arm", test))]
+use profile::Blit;
+use profile::Profile;
+pub use profile::Submission;
 
 const PIXELS: usize = 640 * 480;
 type Result<T> = std::result::Result<T, String>;
 
 #[cfg(any(target_arch = "arm", test))]
 trait Panel {
-    fn blit(&mut self, page: u32, pixels: &[u16]) -> Result<()>;
+    fn blit(&mut self, page: u32, pixels: &[u16], profile: bool) -> Result<Option<Blit>>;
     fn pan(&mut self, page: u32) -> Result<()>;
     fn close(self) -> Result<()>;
 }
 
 struct Frame {
     pixels: Vec<u16>,
-    times: Option<(Instant, Instant)>,
+    times: Option<Submission>,
 }
 
 #[derive(Default)]
@@ -35,7 +42,7 @@ struct Mailbox {
 }
 
 impl Mailbox {
-    fn submit(&mut self, pixels: &mut Vec<u16>, times: Option<(Instant, Instant)>) {
+    fn submit(&mut self, pixels: &mut Vec<u16>, times: Option<Submission>) {
         // Never queue stale frames behind a slow pan. Keep a spare allocation
         // so that the producer, worker and mailbox each own one frame.
         if let Some(old) = self.pending.take() {
@@ -50,7 +57,7 @@ impl Mailbox {
 
 pub struct Presenter {
     slot: Arc<Mutex<Mailbox>>,
-    worker: Option<JoinHandle<Result<Timing>>>,
+    worker: Option<JoinHandle<Result<Profile>>>,
 }
 
 impl Presenter {
@@ -88,11 +95,7 @@ impl Presenter {
         Ok(presenter)
     }
 
-    pub fn submit(
-        &mut self,
-        pixels: &mut Vec<u16>,
-        times: Option<(Instant, Instant)>,
-    ) -> AppResult<()> {
+    pub fn submit(&mut self, pixels: &mut Vec<u16>, times: Option<Submission>) -> AppResult<()> {
         let worker = self.worker.as_ref().ok_or("MI_GFX stopped")?;
         if worker.is_finished() {
             self.finish(false)?;
@@ -114,7 +117,7 @@ impl Presenter {
                     "Video MI_GFX: {} replaced",
                     self.slot.lock().unwrap().replaced
                 );
-                timing.report();
+                timing.report(std::env::var_os("RETROFLUX_MIYOO_TRACE").as_deref());
             }
         }
         Ok(())
@@ -130,8 +133,8 @@ impl Drop for Presenter {
 }
 
 #[cfg(any(target_arch = "arm", test))]
-fn present(panel: &mut impl Panel, shared: &Mutex<Mailbox>) -> Result<Timing> {
-    let mut timing = Timing::new();
+fn present(panel: &mut impl Panel, shared: &Mutex<Mailbox>) -> Result<Profile> {
+    let mut timing = Profile::default();
     let mut page = 1;
     let mut spare = Vec::new();
     loop {
@@ -148,11 +151,12 @@ fn present(panel: &mut impl Panel, shared: &Mutex<Mailbox>) -> Result<Timing> {
             slot.spare = spare;
             frame
         };
-        panel.blit(page, &frame.pixels)?;
-        let converted = frame.times.map(|_| Instant::now());
+        let stages = panel.blit(page, &frame.pixels, frame.times.is_some())?;
         panel.pan(page)?;
-        if let (Some((start, drawn)), Some(converted)) = (frame.times, converted) {
-            timing.record(start, drawn, converted, Instant::now());
+        if let (Some(submission), Some(blit)) = (frame.times, stages) {
+            timing.record(submission, blit, Instant::now());
+        } else {
+            timing.break_interval();
         }
         spare = frame.pixels;
         page = (page + 1) % 3;

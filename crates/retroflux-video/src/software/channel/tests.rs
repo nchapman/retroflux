@@ -143,16 +143,50 @@ fn geometry_only_publications_share_pixels_even_when_the_image_was_skipped() {
     assert_eq!(tx.publish(BASE), Ok(true));
     receive(&mut rx, BASE, 1);
     submit(&mut tx, 2);
-    let pixels = tx.latest.rgba.as_ptr();
+    let pixels = tx.latest.pixels.bytes.as_ptr();
     assert_eq!(tx.publish(BASE), Ok(true));
     assert!(tx.repeat_frame());
     assert_eq!(tx.publish(WIDE), Ok(true));
     receive(&mut rx, WIDE, 2);
-    assert_eq!(rx.latest().unwrap().0.rgba.as_ptr(), pixels);
+    assert_eq!(rx.latest().unwrap().0.pixels.bytes.as_ptr(), pixels);
     assert_eq!(tx.publish(BASE), Ok(true));
     receive(&mut rx, BASE, 2);
-    assert_eq!(rx.latest().unwrap().0.rgba.as_ptr(), pixels);
+    assert_eq!(rx.latest().unwrap().0.pixels.bytes.as_ptr(), pixels);
     assert_eq!(tx.presentations(), 3);
+}
+
+#[test]
+fn packed_frames_keep_pitch_snapshot_and_upload_semantics_across_reuse() {
+    let (mut tx, mut rx) = frame_channel();
+    rx.prefer_rgb565();
+    let geometry = Geometry { height: 2, ..BASE };
+    for i in 0..12u16 {
+        // Odd pitch and no final padding. Vary pixels to catch stale expansions.
+        let [a, b] = i.to_ne_bytes();
+        let [c, d] = 0xf800u16.to_ne_bytes();
+        let now = Instant::now();
+        tx.submit_frame(VideoFrame {
+            data: &[a, b, 99, c, d],
+            width: 1,
+            height: 2,
+            pitch: 3,
+            format: PixelFormat::Rgb565,
+        });
+        assert!(tx.snapshot().is_none());
+        tx.publish_sampled(geometry, now).unwrap();
+        let (video, _, timing) = rx.latest_timed().unwrap();
+        assert_eq!(timing.unwrap().sampled, now);
+        let expected = [0, 0, (i * 33 / 4) as u8, 255, 255, 0, 0, 255];
+        assert_eq!(tx.snapshot(), Some(((1, 2, expected.as_slice()), geometry)));
+        assert_eq!(
+            video.take_upload().unwrap(),
+            Some((1, 2, expected.as_slice()))
+        );
+        assert_eq!(video.take_upload(), Ok(None));
+    }
+    submit(&mut tx, 77);
+    tx.publish(BASE).unwrap();
+    receive(&mut rx, BASE, 77);
 }
 
 #[test]
@@ -181,7 +215,10 @@ fn recycles_three_allocations_with_skips_and_geometry_changes() {
     let mut storage = Vec::new();
     for blue in 0..=255 {
         submit(&mut tx, blue);
-        let buffer = (Arc::as_ptr(&tx.latest.rgba), tx.latest.rgba.as_ptr());
+        let buffer = (
+            Arc::as_ptr(&tx.latest.pixels),
+            tx.latest.pixels.bytes.as_ptr(),
+        );
         if blue < 3 {
             assert!(!storage.contains(&buffer));
             storage.push(buffer);

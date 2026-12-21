@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use triple_buffer::{Input, Output, TripleBuffer};
@@ -51,7 +52,9 @@ pub struct FrameTiming {
 /// ```
 pub fn frame_channel() -> (FramePublisher, FrameReceiver) {
     let (input, output) = TripleBuffer::default().split();
+    let prefer_rgb565 = Arc::new(AtomicBool::new(false));
     let publisher = FramePublisher {
+        prefer_rgb565: prefer_rgb565.clone(),
         input,
         latest: SoftwareVideo::default(),
         spare: Default::default(),
@@ -59,14 +62,21 @@ pub fn frame_channel() -> (FramePublisher, FrameReceiver) {
         dirty: false,
         sequence: 0,
     };
-    (publisher, FrameReceiver { output })
+    (
+        publisher,
+        FrameReceiver {
+            output,
+            prefer_rgb565,
+        },
+    )
 }
 
-/// Converts core callbacks immediately and publishes at the end of a step.
+/// Copies core callbacks immediately and publishes at the end of a step.
 pub struct FramePublisher {
     input: Input<Slot>,
     latest: SoftwareVideo,
-    spare: [Arc<Vec<u8>>; 2],
+    spare: [Arc<Pixels>; 2],
+    prefer_rgb565: Arc<AtomicBool>,
     geometry: Option<Geometry>,
     dirty: bool,
     sequence: u64,
@@ -132,7 +142,7 @@ impl FramePublisher {
             ));
         }
         let (width, height) = self.latest.dimensions?;
-        Some(((width, height, &self.latest.rgba), self.geometry?))
+        Some(((width, height, self.latest.pixels.rgba()?), self.geometry?))
     }
 
     /// Count submissions and accepted repeats, including coalesced callbacks.
@@ -145,14 +155,15 @@ impl VideoSink for FramePublisher {
     fn submit_frame(&mut self, frame: VideoFrame<'_>) {
         // Multiple submissions in one step overwrite the same unpublished image.
         if !self.dirty
-            && Arc::strong_count(&self.latest.rgba) > 1
+            && Arc::strong_count(&self.latest.pixels) > 1
             && let Some(free) = self
                 .spare
                 .iter_mut()
-                .find(|rgba| Arc::strong_count(rgba) == 1)
+                .find(|pixels| Arc::strong_count(pixels) == 1)
         {
-            std::mem::swap(&mut self.latest.rgba, free);
+            std::mem::swap(&mut self.latest.pixels, free);
         }
+        self.latest.prefer_rgb565 = self.prefer_rgb565.load(Ordering::Relaxed);
         self.latest.submit_frame(frame);
         self.dirty = true;
     }
@@ -182,9 +193,16 @@ impl VideoSink for FramePublisher {
 /// The presentation side of a frame channel.
 pub struct FrameReceiver {
     output: Output<Slot>,
+    prefer_rgb565: Arc<AtomicBool>,
 }
 
 impl FrameReceiver {
+    /// Keep future RGB565 submissions packed until an RGBA upload or snapshot
+    /// is requested. Existing publications and other formats are unaffected.
+    pub fn prefer_rgb565(&self) {
+        self.prefer_rgb565.store(true, Ordering::Relaxed);
+    }
+
     #[cfg(feature = "gpu")]
     pub(crate) fn has_frame(&self) -> bool {
         self.output.output_buffer().is_some() || self.output.updated()
@@ -192,9 +210,16 @@ impl FrameReceiver {
 
     /// Keep the current video and its upload state until a newer publication arrives.
     pub fn latest(&mut self) -> Option<(&mut SoftwareVideo, Geometry)> {
+        self.latest_timed()
+            .map(|(video, geometry, _)| (video, geometry))
+    }
+
+    /// Select the image and its timestamps together, even if the producer
+    /// publishes another frame while the renderer borrows the pixels.
+    pub fn latest_timed(&mut self) -> Option<(&mut SoftwareVideo, Geometry, Option<FrameTiming>)> {
         self.output.update();
-        let (video, geometry, _) = self.output.output_buffer_mut().as_mut()?;
-        Some((video, *geometry))
+        let (video, geometry, timing) = self.output.output_buffer_mut().as_mut()?;
+        Some((video, *geometry, *timing))
     }
 
     /// Timing for the last [Self::latest] selection. Never advances to a newer frame.

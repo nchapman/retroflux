@@ -31,10 +31,12 @@ impl Screen {
         &mut self,
         size: (u32, u32),
         background: Option<(&mut SoftwareVideo, Geometry)>,
+        timing: Option<retroflux_video::FrameTiming>,
         overlay: impl FnOnce(&mut SoftwareRenderer, &mut [u16], usize) -> AppResult<()>,
         before: impl FnOnce(),
     ) -> AppResult<()> {
         self.video.present(
+            timing,
             |pixels, stride| {
                 let mut surface = Rgb565::new(size, pixels, stride)?;
                 if let Some((video, geometry)) = background {
@@ -80,10 +82,16 @@ impl Presentation for Screen {
         frames: &mut FrameReceiver,
         before: impl FnOnce(),
     ) -> AppResult<bool> {
-        let Some(frame) = frames.latest() else {
+        let Some((video, geometry, timing)) = frames.latest_timed() else {
             return Ok(false);
         };
-        self.present(size, Some(frame), |_, _, _| Ok(()), before)?;
+        self.present(
+            size,
+            Some((video, geometry)),
+            timing,
+            |_, _, _| Ok(()),
+            before,
+        )?;
         Ok(true)
     }
     fn draw_ui<M>(
@@ -97,6 +105,7 @@ impl Presentation for Screen {
         self.present(
             size,
             background,
+            None,
             |renderer, pixels, stride| {
                 renderer.draw(ui, frame, pixels, stride)?;
                 Ok(())
