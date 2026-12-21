@@ -85,6 +85,32 @@
 //! }
 //! ```
 //!
+//! To measure selections use `profile(cfg_predicate, "group", NAMES, callback)`.
+//! The predicate is evaluated in the guest, e.g. `feature = "profile"`.
+//! When enabled, the decoder emits a crate-visible array of Lab counter
+//! names and calls `callback(index: usize)` once before the selected handler.
+//!
+//! ```
+//! use retroflux_cpu::decoder;
+//! #[decoder(8, profile(all(), "cpu.example", ROWS, hit))]
+//! fn execute(op: u8, mut hit: impl FnMut(usize)) -> bool {
+//!     match op {
+//!         Halt(0x76) => true,
+//!         _ => false,
+//!     }
+//! }
+//! let mut counts = [0u64; ROWS.len()];
+//! execute(0x76, |row| counts[row] += 1);
+//! assert_eq!(ROWS, ["dist.cpu.example.Halt", "dist.cpu.example._"]);
+//! assert_eq!(counts, [1, 0]);
+//! ```
+//!
+//! Indices follow source order, **not** opcode order. Use names across
+//! builds. The explicit fallback is `_`; an implicit unreachable arm has
+//! no entry. Specialization preserves one bucket per original row.
+//! Neither `identify` nor a disabled probe calls the hook. For a const
+//! decoder that builds a table, count at runtime in the guest instead.
+//!
 //! A missing row reports the **first uncovered word** as well as the
 //! number missing, even on a 32-bit map. Fields cannot reuse the opcode,
 //! another field in the row, a parameter or a preceding `let` binding.

@@ -14,6 +14,15 @@ fn rejection(arms: Tokens) -> String {
 fn decoder_options_reject_typos_and_duplicates() {
     for options in [
         quote!(32, plans = Plan),
+        quote!(8, profile(test, "", N, hit)),
+        quote!(8, profile(test, "cpu..op", N, hit)),
+        quote!(8, profile(test, "cpu/arm", N, hit)),
+        quote!(8, profile(test, "cpu", N, hit, extra)),
+        quote!(
+            8,
+            profile(test, "cpu", N, hit),
+            profile(test, "cpu", N, hit)
+        ),
         quote!(32, group = 4, group = 2),
         quote!(8, identify = a, identify = b),
     ] {

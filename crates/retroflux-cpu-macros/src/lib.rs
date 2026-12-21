@@ -1,6 +1,7 @@
 //! Host-side expansion for `retroflux-cpu`. No guest runtime or dispatch table.
 
 mod encoding;
+mod profile;
 
 use encoding::Encoding;
 use proc_macro::TokenStream;
@@ -16,6 +17,7 @@ struct Options {
     width: u32,
     ty: Ident,
     identify: Option<Ident>,
+    profile: Option<profile::Profile>,
     specialize: bool,
     group: Option<u32>,
 }
@@ -29,6 +31,7 @@ impl Parse for Options {
         }
         let ty = Ident::new(&format!("u{width}"), size.span());
         let mut identify = None;
+        let mut profile = None;
         let mut specialize = false;
         let mut group = None;
         while !input.is_empty() {
@@ -38,6 +41,11 @@ impl Parse for Options {
                 "identify" => {
                     input.parse::<Token![=]>()?;
                     if identify.replace(input.parse()?).is_some() {
+                        return Err(Error::new(key.span(), "duplicate decoder option"));
+                    }
+                }
+                "profile" => {
+                    if profile.replace(input.parse()?).is_some() {
                         return Err(Error::new(key.span(), "duplicate decoder option"));
                     }
                 }
@@ -64,7 +72,7 @@ impl Parse for Options {
                 _ => {
                     return Err(Error::new(
                         key.span(),
-                        "expected identify = function_name, group = bits or specialize",
+                        "expected identify = function_name, group = bits, specialize or profile(...)",
                     ));
                 }
             };
@@ -84,6 +92,7 @@ impl Parse for Options {
             width,
             ty,
             identify,
+            profile,
         })
     }
 }
@@ -122,7 +131,12 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
     let word = Ident::new("__retroflux_word", Span::mixed_site());
     let ty = options.ty;
     let reserved = binding_names(&function, opcode);
-    let (rows, fallback) = rows(&decoder.arms, options.width, opcode, &word, &reserved)?;
+    let (mut rows, fallback) = rows(&decoder.arms, options.width, opcode, &word, &reserved)?;
+    let mut fallback = fallback.map(|body| quote!(#body));
+    let counters = options
+        .profile
+        .map(|profile| profile.instrument(&mut rows, &mut fallback))
+        .transpose()?;
     let (selector, execute) = if let Some(count) = options.group {
         if fallback.is_some() {
             return Err(Error::new_spanned(
@@ -177,7 +191,7 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
         })),
         semi,
     ));
-    Ok(quote!(#function #identify))
+    Ok(quote!(#function #identify #counters))
 }
 
 // Split on a fixed prefix without duplicating bodies or changing the word

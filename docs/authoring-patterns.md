@@ -120,6 +120,10 @@ map uses `BlockTransfer("1100 load:bool rb:r3 list:b8")` and a separate
 Test the boundary through the outer entry point. Use a real guest trap,
 not `unreachable!`, for reserved words that can reach the map.
 
+To see which rows execute on a frozen workload, use the
+[decoder profiling workflow](profiling.md#profile-a-cpu-decoder).
+Count work separately from timing it.
+
 ### Match the guest's carry convention
 
 - **Borrow set** (Z80): pass the incoming bit to `sub_flags` and read
