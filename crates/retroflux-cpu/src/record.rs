@@ -181,6 +181,22 @@ impl<T: Word<Bits = T, Flag = bool> + Copy, I: Copy> Word for Expr<T, I> {
 }
 
 impl<T: Word<Bits = T, Flag = bool> + Copy, I: Copy> Expr<T, I> {
+    /// Select a live status bit, counted from the least significant bit.
+    /// Like wrapping shifts, the index is reduced modulo the operand width.
+    /// This records a rotation and a high-bit test, not a new operation.
+    ///
+    /// ```
+    /// use retroflux_cpu::record::Expr;
+    /// let carry = Expr::<u8, _>::Input("flags").wrapping_bit(4);
+    /// assert!(carry.eval(|_| 0x10));
+    /// assert!(!carry.eval(|_| 0xe0));
+    /// ```
+    pub fn wrapping_bit(self, index: u32) -> Flag<T, I> {
+        // Rotate right by index + 1 to put the selected bit at the top.
+        let count = u32::MAX - index;
+        Flag::HighBit(self.rotate_left(count))
+    }
+
     /// Evaluate with current inputs. No values survive into the next call.
     pub fn eval(&self, read: impl Fn(I) -> T + Copy) -> T {
         match self {

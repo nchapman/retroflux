@@ -85,6 +85,21 @@ mod recorded {
     use retroflux_cpu::record::Expr;
 
     #[test]
+    fn status_bits_rebind_and_wrap_at_the_input_width() {
+        for index in (0..64).chain([u32::MAX]) {
+            let byte = Expr::<u8, _>::Input(()).wrapping_bit(index);
+            let word = Expr::<u16, _>::Input(()).wrapping_bit(index);
+            let long = Expr::<u32, _>::Input(()).wrapping_bit(index);
+            for bit in 0..32 {
+                let value = 1u32 << bit;
+                assert_eq!(byte.eval(|_| value as u8), bit == index % 8);
+                assert_eq!(word.eval(|_| value as u16), bit == index % 16);
+                assert_eq!(long.eval(|_| value), bit == index % 32);
+            }
+        }
+    }
+
+    #[test]
     fn signed_overflow_tracks_the_live_incoming_bit() {
         let input = Expr::Input(0).high_bit();
         let sum = Expr::constant(0x7fff_u16).add_flags(Expr::constant(0), input.clone(), 0);
