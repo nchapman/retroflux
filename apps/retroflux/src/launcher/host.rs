@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use retroflux_frontend::WgpuDisplay;
-use retroflux_frontend::{Application, Event, Library, Platform, menu::Menu};
+use retroflux_frontend::{Application, Event, Platform, menu::Menu};
 use retroflux_input::{Button, Gamepads};
 use retroflux_video::{Presenter, Scale};
 use winit::application::ApplicationHandler;
@@ -19,14 +19,10 @@ use crate::windowed::{Game, Notice, SharedPads};
 
 const TITLE: &str = "Retroflux · Library";
 
-pub fn run(
-    library: Option<Library>,
-    player: Option<Player>,
-    fullscreen: bool,
-) -> Result<(), Box<dyn Error>> {
+pub fn run(menu: Menu, player: Option<Player>, fullscreen: bool) -> Result<(), Box<dyn Error>> {
     let events = EventLoop::<Notice>::with_user_event().build()?;
     let mut app = App {
-        library,
+        menu: Some(menu),
         player,
         fullscreen,
         proxy: events.create_proxy(),
@@ -42,7 +38,7 @@ pub fn run(
 
 struct App {
     proxy: EventLoopProxy<Notice>,
-    library: Option<Library>,
+    menu: Option<Menu>,
     player: Option<Player>,
     fullscreen: bool,
     launcher: Option<Launcher>,
@@ -64,7 +60,7 @@ impl Launcher {
     fn new(
         events: &ActiveEventLoop,
         proxy: EventLoopProxy<Notice>,
-        library: Option<Library>,
+        menu: Menu,
         player: Option<Player>,
         fullscreen: bool,
     ) -> Result<Self, Box<dyn Error>> {
@@ -80,7 +76,7 @@ impl Launcher {
         let mut launcher = Self {
             window,
             presenter,
-            frontend: Application::new(Platform::Desktop, Menu::new(library, player.is_some())),
+            frontend: Application::new(Platform::Desktop, menu),
             player,
             warmup: None,
             proxy,
@@ -229,7 +225,7 @@ impl ApplicationHandler<Notice> for App {
             match Launcher::new(
                 events,
                 self.proxy.clone(),
-                self.library.take(),
+                self.menu.take().expect("first resume"),
                 self.player.take(),
                 self.fullscreen,
             ) {

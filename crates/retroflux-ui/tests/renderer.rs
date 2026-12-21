@@ -208,3 +208,46 @@ fn render_strip(
         .unwrap();
     strip.slice(..).get_mapped_range().unwrap().to_vec()
 }
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn canvas_artwork_keeps_its_pixels_and_paint_order_when_scrolled() {
+    use retroflux_ui::{Color, Rect};
+    use std::sync::Arc;
+
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = Renderer::new(&device, format);
+    let mut ui = Ui::default();
+    let viewport = Viewport::new(256, 1, 1., 1.).unwrap();
+    let images: Vec<Arc<[u8]>> = (0..32)
+        .map(|i| [i, 99, 0, 255].repeat(256 * 256).into())
+        .collect();
+    let rect = |x, width| Rect {
+        x,
+        y: 0.,
+        width,
+        height: 1.,
+    };
+    for offset in [0, 3] {
+        let mut canvas = ui.canvas::<()>(viewport);
+        canvas.fill(rect(0., 256.), Color::WHITE, 0.);
+        for i in 0..32 {
+            let x = (i * 8) as f32;
+            canvas.set_clip(Some(rect(x, 7.)));
+            canvas.image(rect(x, 8.), 256, 256, images[(i + offset) % 32].clone());
+            canvas.fill(rect(x, 1.), Color::BLACK, 0.);
+        }
+        let frame = canvas.finish();
+        renderer.prepare(&device, &queue, &mut ui, &frame).unwrap();
+        let pixels = render_strip(&device, &queue, &renderer, format, 256, 1);
+        for (i, cell) in pixels.as_chunks::<32>().0.iter().enumerate() {
+            let rgba = cell.as_chunks::<4>().0;
+            assert_eq!(rgba[0], Color::BLACK.0);
+            assert_eq!(rgba[1..7], [[((i + offset) % 32) as u8, 99, 0, 255]; 6]);
+            assert_eq!(rgba[7], Color::WHITE.0);
+        }
+    }
+}

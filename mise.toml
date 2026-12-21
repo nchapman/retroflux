@@ -180,6 +180,10 @@ run = "python3 -B tools/package_core.py"
 [tasks.run]
 run = "cargo run --locked --release -p retroflux --"
 
+[tasks."theme:oracle"]
+description = "Compare resolved themes against the pinned headless ES-DE parser"
+run = "bash tools/theme-oracle/check.sh"
+
 [tasks.ui]
 description = "Open the launcher (optional ROM root and --emulators DIR)"
 run = "cargo run --locked --release -p retroflux -- ui"

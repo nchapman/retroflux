@@ -1,4 +1,7 @@
 mod browser_view;
+mod theme;
+pub use retroflux_theme::Settings as ThemeSettings;
+use retroflux_ui::{Frame, Ui, Viewport};
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -29,6 +32,16 @@ const SYSTEMS: [&str; 10] = [
     "WonderSwan",
 ];
 
+fn demo_name(index: usize) -> String {
+    match index {
+        0 => "Moon Garden".into(),
+        1 => "L'été à Kyoto · 京都の夏".into(),
+        2 => "The Clockwork Observatory and the Very Long Journey Home".into(),
+        3 => "قطار الليل".into(),
+        _ => format!("Cartridge {:05}", index + 1),
+    }
+}
+
 type View<'a> = Element<'a, Message>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,6 +61,8 @@ pub enum Message {
 #[derive(Clone, Copy)]
 pub enum Movement {
     List(Navigation),
+    Left,
+    Right,
     PreviousGroup,
     NextGroup,
 }
@@ -57,8 +72,8 @@ impl Movement {
         // The demo and size picker have no alphabetic index. Keep shoulder paging.
         let direction = match self {
             Self::List(direction) => direction,
-            Self::PreviousGroup => Navigation::PageUp,
-            Self::NextGroup => Navigation::PageDown,
+            Self::Left | Self::PreviousGroup => Navigation::PageUp,
+            Self::Right | Self::NextGroup => Navigation::PageDown,
         };
         if repeat {
             state.navigate(direction)
@@ -72,6 +87,7 @@ impl Movement {
 pub struct Menu {
     browser: Option<Browser>,
     browser_view: BrowserView,
+    theme: Option<theme::Runtime>,
     play: bool,
     error: Option<String>,
     systems: ListState,
@@ -114,6 +130,27 @@ impl Menu {
         }
     }
 
+    /// Opt into a trusted, immutable ES-DE directory. On manifest failure
+    /// leave the previous theme (or the stock menu) intact.
+    pub fn set_theme(
+        &mut self,
+        path: &std::path::Path,
+        settings: ThemeSettings,
+    ) -> crate::AppResult<()> {
+        self.theme = Some(theme::Runtime::new(path, settings)?);
+        Ok(())
+    }
+
+    /// For hosts without a command line: installing a Theme directory is
+    /// optional, and a damaged theme must not prevent the app from opening.
+    pub fn load_optional_theme(&mut self, path: &std::path::Path) {
+        if path.is_dir()
+            && let Err(error) = self.set_theme(path, ThemeSettings::default())
+        {
+            eprintln!("Could not load theme: {error}");
+        }
+    }
+
     pub fn can_go_back(&self) -> bool {
         self.error.is_some()
             || self.system.is_some()
@@ -129,21 +166,31 @@ impl Menu {
     }
 
     pub fn loading(&self) -> bool {
-        self.browser
-            .as_ref()
-            .is_some_and(|browser| browser.loading() || browser.polling_history())
+        self.theme.as_ref().is_some_and(theme::Runtime::pending)
+            || self
+                .browser
+                .as_ref()
+                .is_some_and(|browser| browser.loading() || browser.polling_history())
     }
 
     pub fn update(&mut self) -> bool {
+        let themed = self.theme.as_mut().is_some_and(theme::Runtime::update);
         let Some(browser) = &mut self.browser else {
-            return false;
+            return themed;
         };
-        let changed = self.power.update(std::time::Instant::now());
+        let changed = self.power.update(std::time::Instant::now()) || themed;
         browser.update() || changed
     }
 
     pub fn deadline(&self) -> Option<std::time::Instant> {
-        self.power.deadline()
+        self.theme
+            .as_ref()
+            .filter(|theme| theme.pending())
+            .map(|_| std::time::Instant::now() + std::time::Duration::from_millis(5))
+            .into_iter()
+            .chain(self.power.deadline())
+            .chain(self.theme.as_ref().and_then(|t| t.deadline))
+            .min()
     }
 
     fn starting(&self) -> bool {
@@ -173,6 +220,23 @@ impl Menu {
     pub fn navigate(&mut self, movement: Movement, repeat: bool) -> bool {
         if self.error.is_some() {
             return false;
+        }
+        if self.sizes.is_none()
+            && let Some(theme) = &self.theme
+        {
+            let cursor = if let Some(browser) = &self.browser {
+                self.browser_view.cursor(browser)
+            } else if self.system.is_some() {
+                &mut self.games
+            } else {
+                &mut self.systems
+            };
+            if let Some(moved) = theme.navigate(cursor, movement, repeat) {
+                if moved && let Some(browser) = &mut self.browser {
+                    return browser.select(cursor.selected().unwrap());
+                }
+                return moved;
+            }
         }
         let state = match (&mut self.sizes, &mut self.browser, self.system) {
             (Some((sizes, _)), _, _) => sizes,
@@ -244,7 +308,23 @@ impl Menu {
         None
     }
 
+    /// Lay out a browser frame, including the optional absolute theme layer.
+    pub fn layout(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
+        if let Some(mut theme) = self.theme.take() {
+            let themed = theme.layout(self, ui, viewport);
+            self.theme = Some(theme);
+            if let Some(frame) = themed {
+                return frame;
+            }
+        }
+        ui.layout(viewport, self.view(viewport.logical_size().0))
+    }
+
     pub fn view(&mut self, width: f32) -> View<'_> {
+        self.stock_view(width, true)
+    }
+
+    fn stock_view(&mut self, width: f32, hints: bool) -> View<'_> {
         if self.starting() {
             return column([
                 spacer(),
@@ -312,13 +392,7 @@ impl Menu {
                 10_000,
                 48.0,
                 move |index, selected| {
-                    let name = match index {
-                        0 => "Moon Garden".into(),
-                        1 => "L'été à Kyoto · 京都の夏".into(),
-                        2 => "The Clockwork Observatory and the Very Long Journey Home".into(),
-                        3 => "قطار الليل".into(),
-                        _ => format!("Cartridge {:05}", index + 1),
-                    };
+                    let name = demo_name(index);
                     let status = if favorites.contains(&(system, index)) {
                         "Saved"
                     } else {
@@ -348,11 +422,13 @@ impl Menu {
         if let Some(action) = action {
             primary.push(button("A", action).on_click(Message::Confirm));
         }
-        body.push(
+        body.push(if hints {
             row([hint_group(secondary), spacer(), hint_group(primary)])
                 .gap(4.0)
-                .height(HINT_HEIGHT),
-        );
+                .height(HINT_HEIGHT)
+        } else {
+            row([]).height(HINT_HEIGHT)
+        });
         column(body)
             .padding(20.0)
             .color(PAPER)

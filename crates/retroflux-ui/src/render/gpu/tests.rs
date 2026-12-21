@@ -3,7 +3,7 @@ use crate::{Primitive, Rect};
 
 // Noop validates the pass and resource bindings, not the resulting pixels.
 #[test]
-fn glyph_cache_is_local_to_each_page_and_smaller_frames_reuse_the_first_page() {
+fn repeated_artwork_reuses_one_texture_across_paint_positions_and_frames() {
     use crate::{Viewport, column, image, text};
 
     let (device, queue) = wgpu::Device::noop(&Default::default());
@@ -29,8 +29,7 @@ fn glyph_cache_is_local_to_each_page_and_smaller_frames_reuse_the_first_page() {
     let viewport = Viewport::new(256, 256, 256.0, 1.0).unwrap();
     let pixels: std::sync::Arc<[u8]> = vec![128; 512 * 512 * 4].into();
     let thumbnail = || image::<()>(512, 512, pixels.clone()).width(8.0).height(8.0);
-    // Three thumbnails leave room for text. Four more fill the next page
-    // exactly, so the repeated glyph needs a fresh raster on a third page.
+    // Images interleaved with glyphs must preserve their paint positions.
     let frame = ui.layout(
         viewport,
         column([
@@ -55,10 +54,14 @@ fn glyph_cache_is_local_to_each_page_and_smaller_frames_reuse_the_first_page() {
             wgpu::LoadOp::Clear(wgpu::Color::BLACK),
         )
         .unwrap();
-    assert_eq!(renderer.pages.len(), 3);
-    assert_eq!(renderer.pages[0].range, 0..4);
-    assert_eq!(renderer.pages[1].range, 4..8);
-    assert_eq!(renderer.pages[2].range, 8..9);
+    assert_eq!(renderer.pages.len(), 1);
+    assert_eq!(renderer.pages[0].range, 0..9);
+    assert_eq!(renderer.images.len(), 1);
+    assert_eq!(
+        renderer.image_draws.iter().map(|i| i.0).collect::<Vec<_>>(),
+        [0, 1, 2, 4, 5, 6, 7]
+    );
+    let artwork = renderer.images.values().next().unwrap().1.texture.clone();
     let first = renderer.pages[0].texture.clone();
     assert_eq!(first.format(), format);
 
@@ -69,12 +72,14 @@ fn glyph_cache_is_local_to_each_page_and_smaller_frames_reuse_the_first_page() {
     assert_eq!(renderer.pages.len(), 1);
     assert_eq!(renderer.pages[0].range, 0..1);
     assert_eq!(renderer.pages[0].texture, first);
+    assert_eq!(renderer.images.values().next().unwrap().1.texture, artwork);
 
     let frame = ui.layout(viewport, column::<()>([]));
     renderer
         .render_to_view(&device, &queue, &view, &mut ui, &frame, wgpu::LoadOp::Load)
         .unwrap();
     assert!(renderer.pages.is_empty());
+    assert!(renderer.images.is_empty());
 }
 
 #[test]

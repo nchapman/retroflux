@@ -11,6 +11,11 @@ gpu = ["dep:wgpu", "retroflux-ui/gpu", "retroflux-video/gpu"]
 
 [dependencies]
 blake3.workspace = true
+chrono.workspace = true
+retroflux-theme.workspace = true
+png.workspace = true
+resvg.workspace = true
+zune-jpeg.workspace = true
 retroflux-input.workspace = true
 retroflux-runtime.workspace = true
 retroflux-browser.workspace = true
@@ -22,6 +27,7 @@ wgpu = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
+retroflux-ui = { workspace = true, features = ["software"] }
 
 [lints]
 workspace = true

@@ -30,6 +30,11 @@ impl Viewport {
         .then_some(viewport)
     }
 
+    /// Physical pixels per logical unit, for sizing raster assets.
+    pub fn scale(self) -> f32 {
+        self.scale
+    }
+
     pub fn logical_size(self) -> (f32, f32) {
         (
             self.width as f32 / self.scale,
@@ -51,7 +56,7 @@ impl Viewport {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Rect {
+pub struct Rect {
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -77,7 +82,7 @@ impl Rect {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[cfg_attr(
     not(any(feature = "gpu", feature = "gles", feature = "software")),
     allow(dead_code)
@@ -105,6 +110,7 @@ pub(crate) enum Primitive {
 
 /// The result of one layout. Pointer coordinates are physical window pixels,
 /// just like the positions reported by the host window system.
+#[derive(Clone)]
 pub struct Frame<M> {
     pub(crate) viewport: Viewport,
     pub(crate) paint: Vec<Primitive>,
@@ -113,6 +119,54 @@ pub struct Frame<M> {
 }
 
 impl<M> Frame<M> {
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+
+    /// Move a complete layer in logical coordinates, snapping the translation
+    /// once so adjacent edges stay together. Includes its clips and targets.
+    pub fn translate(&mut self, x: f32, y: f32) {
+        let dx = (x * self.viewport.scale).round();
+        let dy = (y * self.viewport.scale).round();
+        let shift = |rect: &mut Rect| {
+            rect.x += dx;
+            rect.y += dy;
+        };
+        for primitive in &mut self.paint {
+            match primitive {
+                Primitive::Image { bounds, clip, .. } | Primitive::Rect { bounds, clip, .. } => {
+                    shift(bounds);
+                    shift(clip);
+                }
+                Primitive::Glyph { x, y, clip, .. } => {
+                    *x = x.saturating_add(dx as i32);
+                    *y = y.saturating_add(dy as i32);
+                    shift(clip);
+                }
+            }
+        }
+        for (bounds, _) in &mut self.targets {
+            shift(bounds);
+        }
+    }
+
+    /// Retain only the presentation of an outgoing view, not its actions.
+    pub fn clear_targets(&mut self) {
+        self.targets.clear();
+        self.focus = None;
+    }
+
+    /// Paint another layer on this viewport. Its targets take precedence,
+    /// but a non-focused overlay does not steal keyboard focus.
+    pub fn overlay(&mut self, other: Self) {
+        assert_eq!(self.viewport, other.viewport);
+        if let Some(index) = other.focus {
+            self.focus = Some(self.targets.len() + index);
+        }
+        self.paint.extend(other.paint);
+        self.targets.extend(other.targets);
+    }
+
     /// The same message a click on the focused target would produce.
     pub fn confirm(&self) -> Option<&M> {
         self.focus.map(|i| &self.targets[i].1)

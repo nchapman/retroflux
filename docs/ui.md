@@ -7,6 +7,10 @@ Without arguments it generates 10,000 entries per system, keeps favorites in
 memory and never opens a ROM or loads a core. Pass a folder to browse real
 files, or add `--emulators DIR` to [launch games](library.md#launch-games).
 
+Use `mise run ui -- --theme DIR` to try an unpacked
+[ES-DE theme](emulationstation-themes.md#using-a-theme). On a grid or
+carousel, left and right move between entries rather than paging.
+
 | Action | Keyboard | Controller |
 | --- | --- | --- |
 | Move | Up / Down | D-pad up / down |

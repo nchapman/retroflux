@@ -6,9 +6,10 @@ observations from two pinned checkouts: the ES-DE engine at the head of
 its 3.5 generation and Art Book Next, a theme written for it. The older
 EmulationStation lineage (RetroPie's and Batocera's forks) has a
 different engine that ES-DE cannot load and is out of scope here.
-Retroflux doesn't load ES-DE themes; its [UI toolkit](ui.md#compose-an-interface)
-builds elements in Rust. The notes record the engine's choices so a
-future theming design can cite them.
+Retroflux can load these themes directly. See [using a theme](#using-a-theme)
+and [comparing the compilers](#comparing-the-compilers) for the implementation,
+its limits and the headless compatibility check. The engine notes below
+describe upstream behavior, not a claim of rendering parity.
 
 **Short version.** A theme is a directory of XML files plus assets with a
 mandatory `capabilities.xml` manifest. The "language" is a small
@@ -35,6 +36,93 @@ guide.
   `systemstatus` element from 3.2.0, so it needs 3.4 or later. The author
   ships [separate ports][abn-readme] for Batocera and RetroPie because
   those engines differ.
+
+## Using a theme
+
+Point the [launcher](ui.md) at an unpacked, trusted **ES-DE edition** directory
+containing `capabilities.xml`. No conversion, ROMs, core or installation
+required. Retroflux ships no third-party themes. For example:
+
+```sh
+mise run ui -- --theme "$ARTBOOK"
+mise run ui -- --theme "$ARTBOOK" --variant gamelist-grid-cover --aspect-ratio 4:3
+mise run ui -- --theme "$ARTBOOK" --font-size large --transitions slide "$ROMS"
+```
+
+Use names, not translated labels, from the manifest. Also available:
+`--color-scheme` and `--language`. Without a selection, the first declared
+options, automatic aspect and English locale apply. On Android place the
+directory named `Theme` next to the ROM library directory. On Linux handhelds
+use `Theme` inside Retroflux's data directory. These hosts use the defaults.
+Restart after changing files. Remove the directory to restore the stock browser.
+
+The [compiler](../crates/retroflux-theme/src/lib.rs) reads the manifest once.
+A worker resolves the active system, conditionals, includes and typed
+properties. A second worker decodes static PNG, JPEG and SVG images to bounded
+sizes. The [browser](../crates/retroflux-frontend/src/menu/theme.rs) binds
+visible entries and draws the result with the shared UI canvas. Grids and
+carousels use left/right for individual entries. Settings, errors and empty
+pages keep the stock UI. An invalid manifest is an error with explicit
+`--theme`; optional installs fail back to stock.
+
+- System IDs come from folder labels without core hints (for example
+  `Game Boy (gb)` → `gb`). Cover art beside `Game.gb` is
+  `.res/Game.gb.png`; other media use e.g. `.res/screenshot/Game.gb.png`.
+  Missing metadata uses the theme's defaults or placeholders. Counts,
+  ratings, badges, date fields and system-level game selection are incomplete.
+- This is **not yet pixel or playback parity**. Video uses still artwork;
+  GIF/Lottie, navigation sounds, rotating wheels, reflections, scrolling
+  containers and some alignment, transition and icon options are not reproduced.
+  Text shaping and rasterization use Retroflux fonts and renderers. Image
+  rasters are limited to a 512-pixel long edge (1024 on 64-bit GPU builds);
+  the decoded cache is 4 MiB on 32-bit hosts and 16 MiB on 64-bit hosts.
+- Use immutable local themes. Unlike ES-DE, Retroflux confines paths to the
+  theme directory, limits expansion, rejects include cycles and does not
+  provide ES-DE's built-in `:/` resources. These checks are not a sandbox.
+
+For headless timing on the **current host**, run:
+
+```sh
+cargo run --release -p retroflux-frontend --no-default-features --example theme_bench -- "$ARTBOOK" gamelist-list-basic 640 480
+```
+
+This separates cold compilation, cached compilation, settling async work,
+warm selection/layout and RGB565 drawing. Set `THEME_PREVIEW_DIR` to an
+existing directory to inspect the two PPM frames. Desktop results do not
+measure handheld frame rates.
+
+## Comparing the compilers
+
+On Linux, use trusted local Git clones containing [ES-DE][esde-tree] and
+[pugixml 1.15](https://github.com/zeux/pugixml/tree/ee86beb30e4973f5feffe3ce63bfa4fbadf72f38).
+Install a C++17 compiler (GCC), pkg-config and development packages for
+SDL2, HarfBuzz, FreeType and ICU. No ES-DE build, display, ROMs or core needed.
+
+```sh
+export ESDE=/path/to/emulationstation-de PUGIXML=/path/to/pugixml
+mise run theme:oracle
+THEME="$ARTBOOK" THEME_SYSTEMS="gb gba gc psx" mise run theme:oracle
+```
+
+The [task](../tools/theme-oracle/check.sh) exports exact Git objects into a
+temporary directory. It builds upstream `ThemeData.cpp`, filesystem, string,
+resource and logging code unchanged. A [host adapter](../tools/theme-oracle/main.cpp)
+supplies settings, screen aspect and system variables without starting either
+app. Each case uses a fresh process to isolate ES-DE's static state; the Rust
+compiler reuses its caches. The reference runs native code and **does not**
+enforce Retroflux's path or recursion limits. Never pass an untrusted theme.
+
+The [differential test](../crates/retroflux-theme/src/oracle.rs) runs a
+fixture generated from the C++ property map, the three bundled upstream
+themes and optionally `THEME`. It crosses variants with aspect selections
+and palettes with font sizes, then probes automatic aspect, languages,
+transition profiles, empty-media overrides and system IDs. It compares
+manifest choices and labels, selections, six transition routes, view and
+element keys, and all emitted properties including **type and value**.
+Floats compare by IEEE-754 bits; paths are lexically normalized relative
+to the theme. The first differing case reports keys and both values.
+Diagnostics, malformed-input recovery, media decoding, layout and rendered
+pixels are not part of this oracle.
 
 ## What a theme is
 
@@ -98,13 +186,13 @@ properties as child tags. Names are arbitrary; the same `(view, type,
 name)` defined in several files merges property by property, and a
 comma-separated `name` styles several elements at once. One *primary*
 element per view — `textlist`, `carousel` or `grid` — owns navigation;
-every other element type may appear any number of times. A component only
-exists if the theme defines it: `GamelistView` [iterates the theme's
+every other element type may appear any number of times. With the exception of the default system carousel and gamelist text list,
+a component only exists if the theme defines it: `GamelistView` [iterates the theme's
 elements][esde-gamelistview] and creates one component per `type`, so
 Art Book Next, which never defines `gamelistinfo`, shows no game-count
 line.
 
-Properties are typed by a static table of [16 element types and 456
+Properties are typed by a static table of [16 element types and 472
 properties][esde-map]: `carousel`, `grid`, `textlist` (primary);
 `image`, `video`, `animation`, `badges`, `text`, `datetime`,
 `gamelistinfo`, `rating` (secondary); `gameselector`, `helpsystem`,

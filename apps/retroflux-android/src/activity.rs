@@ -48,16 +48,17 @@ struct Host {
 impl Host {
     fn new(storage: PathBuf, external: Option<PathBuf>) -> Result<Self> {
         let root = crate::library_root(&storage, external.as_deref())?;
+        let theme = root.with_file_name("Theme");
         let library = Library {
             root,
             options: Default::default(),
         };
+        let saves = storage.join("Saves");
+        let mut menu = Menu::with_storage(library, storage, true, EXTENSIONS);
+        menu.load_optional_theme(&theme);
         Ok(Self {
-            saves: storage.join("Saves"),
-            frontend: Application::new(
-                Platform::Android,
-                Menu::with_storage(library, storage, true, EXTENSIONS),
-            ),
+            saves,
+            frontend: Application::new(Platform::Android, menu),
             controls: Controls::default(),
             surface: None,
             resumed: false,

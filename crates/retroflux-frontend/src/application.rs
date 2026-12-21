@@ -174,10 +174,8 @@ impl<B: Backend> Application<B> {
     fn layout(&mut self) {
         if self.frame.is_none() {
             let zoom = f32::from(self.menu.layout_percent()) / 100.0;
-            self.frame = Viewport::new(self.size.0, self.size.1, 480.0, zoom).map(|viewport| {
-                self.ui
-                    .layout(viewport, self.menu.view(viewport.logical_size().0))
-            });
+            self.frame = Viewport::new(self.size.0, self.size.1, 480.0, zoom)
+                .map(|viewport| self.menu.layout(&mut self.ui, viewport));
         }
     }
 
@@ -285,8 +283,10 @@ impl<B: Backend> Application<B> {
             Event::Button(button, repeat) => match button {
                 Up => return self.navigate(Movement::List(Navigation::Up), repeat),
                 Down => return self.navigate(Movement::List(Navigation::Down), repeat),
-                Left | L2 => return self.navigate(Movement::List(Navigation::PageUp), repeat),
-                Right | R2 => return self.navigate(Movement::List(Navigation::PageDown), repeat),
+                Left => return self.navigate(Movement::Left, repeat),
+                L2 => return self.navigate(Movement::List(Navigation::PageUp), repeat),
+                Right => return self.navigate(Movement::Right, repeat),
+                R2 => return self.navigate(Movement::List(Navigation::PageDown), repeat),
                 L => return self.navigate(Movement::PreviousGroup, repeat),
                 R => return self.navigate(Movement::NextGroup, repeat),
                 _ if repeat => return None,

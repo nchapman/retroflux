@@ -18,7 +18,7 @@ impl Color {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[cfg_attr(
     not(any(feature = "gpu", feature = "gles", feature = "software")),
     allow(dead_code)
@@ -27,6 +27,26 @@ pub(crate) struct Image {
     pub width: u32,
     pub height: u32,
     pub pixels: Arc<[u8]>,
+}
+
+impl Image {
+    #[track_caller]
+    pub(crate) fn new(width: u32, height: u32, pixels: Arc<[u8]>) -> Self {
+        assert!(
+            (1..=1024).contains(&width) && (1..=1024).contains(&height),
+            "expected image dimensions in 1..=1024"
+        );
+        assert_eq!(
+            pixels.len(),
+            (width * height * 4) as usize,
+            "expected four bytes per image pixel"
+        );
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
 }
 
 pub(crate) enum Content<'a, M> {
@@ -79,21 +99,12 @@ pub fn spacer<'a, M>() -> Element<'a, M> {
 #[track_caller]
 pub fn image<'a, M>(width: u32, height: u32, pixels: Arc<[u8]>) -> Element<'a, M> {
     assert!(
-        (1..=512).contains(&width) && (1..=512).contains(&height),
+        width <= 512 && height <= 512,
         "expected image dimensions in 1..=512"
     );
-    assert_eq!(
-        pixels.len(),
-        (width * height * 4) as usize,
-        "expected four bytes per image pixel"
-    );
-    Element::new(Content::Image(Image {
-        width,
-        height,
-        pixels,
-    }))
-    .width(width as f32)
-    .height(height as f32)
+    Element::new(Content::Image(Image::new(width, height, pixels)))
+        .width(width as f32)
+        .height(height as f32)
 }
 
 /// A single line, ellipsized at the available width.

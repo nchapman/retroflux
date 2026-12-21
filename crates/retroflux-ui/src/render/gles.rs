@@ -114,7 +114,8 @@ impl GlesRenderer {
         if frame.paint.len() > 16_384 {
             return Err("UI exceeds GLES primitive budget".into());
         }
-        let prepared = prepare(&mut self.swash, ui, frame, 4)?;
+        let prepared = prepare(&mut self.swash, ui, frame, Some(4), true)?;
+        debug_assert!(prepared.images.is_empty());
         let [width, height] = prepared.viewport.map(i32::try_from);
         let (Ok(width), Ok(height)) = (width, height) else {
             return Err("UI viewport exceeds GLES range".into());

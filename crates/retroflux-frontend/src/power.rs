@@ -9,8 +9,8 @@ use crate::ui::{INK, PAPER};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Battery {
-    percent: u8,
-    charging: bool,
+    pub(crate) percent: u8,
+    pub(crate) charging: bool,
 }
 
 impl Battery {

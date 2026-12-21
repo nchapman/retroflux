@@ -79,7 +79,8 @@ impl<D: Profile> Storage<D> {
         std::fs::create_dir_all(&self.saves)?;
         let mut extensions = EXTENSIONS.to_vec();
         extensions.extend(extra);
-        let menu = Menu::with_storage(self.library(), self.data.clone(), true, &extensions);
+        let mut menu = Menu::with_storage(self.library(), self.data.clone(), true, &extensions);
+        menu.load_optional_theme(&self.data.join("Theme"));
         let platform = self.device.platform();
         Ok(Application::new(platform, menu))
     }

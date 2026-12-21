@@ -97,17 +97,23 @@ fn glyph_masks_tint_ink_and_repeated_draws_are_deterministic() {
 }
 
 #[test]
-fn atlas_budget_failure_does_not_partially_draw() {
+fn image_budget_failure_does_not_partially_draw() {
     let mut ui = crate::tests::ui();
-    let rgba: std::sync::Arc<[u8]> = vec![255; 512 * 512 * 4].into();
-    let thumbnail = || image::<()>(512, 512, rgba.clone()).width(1.0).height(1.0);
+    let thumbnail = || {
+        image::<()>(512, 512, vec![255; 512 * 512 * 4].into())
+            .width(1.0)
+            .height(1.0)
+    };
     let frame = ui.layout(
         Viewport::new(1, 9, 9.0, 1.0).unwrap(),
         column((0..9).map(|_| thumbnail())),
     );
     let mut pixels = [0; 9];
     let mut renderer = SoftwareRenderer::default();
-    assert!(renderer.draw(&mut ui, &frame, &mut pixels, 1).is_err());
+    assert_eq!(
+        renderer.draw(&mut ui, &frame, &mut pixels, 1).unwrap_err(),
+        "UI exceeds software image budget"
+    );
     assert_eq!(pixels, [0; 9]);
     let frame = ui.layout(
         Viewport::new(1, 8, 8.0, 1.0).unwrap(),
@@ -116,4 +122,104 @@ fn atlas_budget_failure_does_not_partially_draw() {
     renderer.draw(&mut ui, &frame, &mut pixels, 1).unwrap();
     assert_eq!(&pixels[..8], &[0xffff; 8]);
     assert_eq!(pixels[8], 0);
+}
+
+#[test]
+fn direct_blits_match_packed_sampling_in_paint_order() {
+    use super::prepare;
+    use cosmic_text::SwashCache;
+    let mut ui = crate::tests::ui();
+    let viewport = Viewport::new(31, 19, 19., 1.).unwrap();
+    let rgba: std::sync::Arc<[u8]> = (0..16 * 16)
+        .flat_map(|i| {
+            [
+                i as u8,
+                (3 * i) as u8,
+                (7 * i) as u8,
+                [0, 1, 123, 254, 255][i % 5],
+            ]
+        })
+        .collect();
+    for (width, height) in [(16., 16.), (7., 8.), (34., 29.), (32., 16.)] {
+        let mut canvas = ui.canvas::<()>(viewport);
+        let bounds = Rect {
+            x: -2.,
+            y: -1.,
+            width,
+            height,
+        };
+        canvas.image(bounds, 16, 16, rgba.clone());
+        canvas.fill(bounds, Color::rgb(19, 40, 55), 3.);
+        canvas.image(
+            Rect {
+                x: 1.,
+                y: 2.,
+                ..bounds
+            },
+            1,
+            1,
+            [21, 67, 159, 97].into(),
+        );
+        canvas.image(bounds, 16, 16, rgba.clone());
+        let mut frame = canvas.finish();
+        for fractional in [false, true] {
+            if fractional {
+                let Primitive::Image { clip, .. } = frame.paint.last_mut().unwrap() else {
+                    panic!()
+                };
+                clip.x += 0.25;
+                clip.height -= 0.5;
+            }
+            let packed = prepare(&mut SwashCache::new(), &mut ui, &frame, Some(2), true).unwrap();
+            let mut expected = [0x8b54; 33 * 19 - 2];
+            let mut actual = expected;
+            for (atlas, range) in packed.batches {
+                for quad in &packed.quads[range] {
+                    super::draw_quad(
+                        &mut expected,
+                        33,
+                        packed.viewport,
+                        quad,
+                        &atlas.pixels,
+                        super::SIDE as usize,
+                    );
+                }
+            }
+            SoftwareRenderer::default()
+                .draw(&mut ui, &frame, &mut actual, 33)
+                .unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
+}
+
+#[test]
+fn shared_images_count_once_and_do_not_consume_glyph_pages() {
+    let mut ui = crate::tests::ui();
+    let mut canvas = ui.canvas::<()>(Viewport::new(32, 32, 32., 1.).unwrap());
+    let bounds = Rect {
+        width: 32.,
+        height: 32.,
+        ..Rect::default()
+    };
+    for _ in 0..8 {
+        let pixels: std::sync::Arc<[u8]> = vec![255; 512 * 512 * 4].into();
+        canvas.image(bounds, 512, 512, pixels.clone());
+        canvas.image(bounds, 512, 512, pixels);
+    }
+    canvas.text(
+        bounds,
+        "A",
+        crate::TextStyle {
+            color: Color::BLACK,
+            ..Default::default()
+        },
+    );
+    let mut pixels = [0; 32 * 32];
+    let frame = canvas.finish();
+    SoftwareRenderer::default()
+        .draw(&mut ui, &frame, &mut pixels, 32)
+        .unwrap();
+    assert!(pixels.contains(&0xffff));
+    assert!(pixels.iter().any(|&p| p != 0xffff));
 }

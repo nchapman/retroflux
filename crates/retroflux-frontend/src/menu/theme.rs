@@ -1,0 +1,264 @@
+//! ES-DE browsing is absolute, unlike the flex layouts used for stock menus.
+//! Only layout invalidation runs the bindings. The application retains the
+//! resulting display list while idle, just as it does for the stock browser.
+mod assets;
+mod chrome;
+mod data;
+mod layers;
+mod motion;
+mod primary;
+mod scenes;
+
+use std::path::Path;
+use std::time::{Duration, Instant, SystemTime};
+
+use retroflux_theme::{Element, Settings, Theme};
+use retroflux_ui::{Canvas, Color, Frame, ListState, Navigation, Rect, Ui, Viewport};
+
+use super::{Menu, Message, Movement};
+use assets::Assets;
+use data::Page;
+use scenes::Scenes;
+
+pub(super) struct Runtime {
+    scenes: Scenes,
+    assets: Assets,
+    navigation: NavigationMode,
+    motion: motion::Motion,
+    pub deadline: Option<Instant>,
+}
+
+#[derive(Default, Clone, Copy)]
+enum NavigationMode {
+    #[default]
+    List,
+    Carousel,
+    Grid(usize),
+}
+
+impl Runtime {
+    pub fn new(path: &Path, settings: Settings) -> crate::AppResult<Self> {
+        let theme = Theme::open(path)?;
+        Ok(Self {
+            scenes: Scenes::new(theme, settings)?,
+            assets: Assets::default(),
+            navigation: NavigationMode::List,
+            motion: motion::Motion::default(),
+            deadline: None,
+        })
+    }
+
+    pub fn pending(&self) -> bool {
+        self.scenes.pending || self.assets.pending()
+    }
+
+    pub fn update(&mut self) -> bool {
+        let scenes = self.scenes.update();
+        let assets = self.assets.update();
+        let tick = self.deadline.is_some_and(|at| Instant::now() >= at);
+        if tick {
+            self.deadline = None;
+        }
+        scenes || assets || tick
+    }
+
+    pub fn navigate(
+        &self,
+        cursor: &mut ListState,
+        movement: Movement,
+        repeat: bool,
+    ) -> Option<bool> {
+        use Movement::*;
+        let direction = match (self.navigation, movement) {
+            (NavigationMode::List, _) => return None,
+            (_, Left) => Navigation::Up,
+            (_, Right) => Navigation::Down,
+            (
+                NavigationMode::Grid(columns),
+                List(direction @ (Navigation::Up | Navigation::Down)),
+            ) => {
+                let index = cursor.selected()?;
+                if direction == Navigation::Up {
+                    if index >= columns {
+                        cursor.select(index - columns);
+                    }
+                } else {
+                    cursor.select(index + columns);
+                }
+                return Some(cursor.selected() != Some(index));
+            }
+            _ => return None,
+        };
+        Some(List(direction).apply(cursor, repeat))
+    }
+
+    pub fn layout(
+        &mut self,
+        menu: &mut Menu,
+        ui: &mut Ui,
+        viewport: Viewport,
+    ) -> Option<Frame<Message>> {
+        self.navigation = NavigationMode::List;
+        self.deadline = None;
+        self.assets.begin_frame();
+        if menu.error.is_some() {
+            return None;
+        }
+        let overlay = menu.sizes.is_some();
+        let can_back = menu.can_go_back();
+        let play = menu.playable();
+        let (page, cursor, index) = if let Some(browser) = &mut menu.browser {
+            if !overlay
+                && matches!(
+                    browser.listing(),
+                    retroflux_browser::Listing::Queued | retroflux_browser::Listing::Reading
+                )
+            {
+                return self.motion.waiting(viewport);
+            }
+            let page = Page::library(browser)?;
+            (page, menu.browser_view.cursor(browser), browser.index())
+        } else {
+            let cursor = if menu.system.is_some() {
+                &mut menu.games
+            } else {
+                &mut menu.systems
+            };
+            let index = cursor.selected().unwrap_or_default();
+            (Page::Demo(menu.system, &menu.favorites), cursor, index)
+        };
+        let key = page.key(index);
+        let (width, height) = viewport.logical_size();
+        self.scenes.begin(width / height);
+        let scene = self.scenes.get(&key);
+        let Some(scene) = scene else {
+            self.scenes.submit();
+            if self.scenes.pending && !overlay {
+                return self.motion.waiting(viewport);
+            }
+            return None;
+        };
+        let status = chrome::Status {
+            menu: overlay,
+            system: key.systems,
+            battery: menu.power.battery,
+            can_back,
+            play,
+            favorite: page.favorite(index),
+        };
+        let mut p = Painter {
+            canvas: ui.canvas(viewport),
+            assets: &mut self.assets,
+            width,
+            height,
+            scale: viewport.scale(),
+        };
+        if !overlay {
+            p.canvas.fill(p.screen(), Color::BLACK, 0.);
+            for (i, e) in scene.layers.iter().enumerate() {
+                if i == scene.primary {
+                    self.navigation = p.primary(e, &page, index, cursor, &mut self.scenes);
+                } else {
+                    p.layer(e, &page, index, &key);
+                }
+            }
+        }
+        self.scenes.submit();
+        let content = p.canvas.finish();
+        let mut frame = if overlay {
+            let help = scene
+                .layers
+                .iter()
+                .any(|e| e.kind == "helpsystem" && e.string("scope") != Some("view"));
+            ui.layout(viewport, menu.stock_view(width, !help))
+        } else {
+            // An off-screen or empty primary must not strand the user.
+            if content.confirm().is_none() {
+                self.navigation = NavigationMode::List;
+                return None;
+            }
+            let (frame, tick) =
+                self.motion
+                    .compose(ui, key, &scene.transitions, content, Instant::now());
+            self.deadline = tick;
+            frame
+        };
+        let mut p = Painter {
+            canvas: ui.canvas(viewport),
+            assets: &mut self.assets,
+            width,
+            height,
+            scale: viewport.scale(),
+        };
+        for e in &scene.layers {
+            if e.kind == "clock" {
+                let seconds = e
+                    .string("format")
+                    .is_some_and(|s| s.contains("%S") || s.contains("%T") || s.contains("%r"));
+                let period = if seconds { 1000 } else { 60_000 };
+                let now = SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                let tick = Instant::now() + Duration::from_millis(period - now % period);
+                self.deadline = Some(self.deadline.map_or(tick, |other| tick.min(other)));
+            }
+            if matches!(e.kind.as_str(), "clock" | "helpsystem" | "systemstatus") {
+                chrome::draw(&mut p, e, status);
+            }
+        }
+        frame.overlay(p.canvas.finish());
+        Some(frame)
+    }
+}
+
+struct Painter<'a> {
+    canvas: Canvas<'a, Message>,
+    assets: &'a mut Assets,
+    width: f32,
+    height: f32,
+    scale: f32,
+}
+
+impl Painter<'_> {
+    fn screen(&self) -> Rect {
+        Rect {
+            width: self.width,
+            height: self.height,
+            ..Rect::default()
+        }
+    }
+
+    fn pixels(&self, [w, h]: [f32; 2]) -> [u32; 2] {
+        [w, h].map(|x| (x * self.scale).round().clamp(0., 8192.) as u32)
+    }
+
+    fn dimensions(&self, [w, h]: [f32; 2]) -> [f32; 2] {
+        [self.width * w.clamp(0., 4.), self.height * h.clamp(0., 4.)]
+    }
+
+    fn place(&self, e: &Element, [width, height]: [f32; 2], default: [f32; 2]) -> Rect {
+        let [x, y] = e.pair("pos").unwrap_or(default);
+        let [ox, oy] = e
+            .pair("origin")
+            .unwrap_or_default()
+            .map(|n| n.clamp(0., 1.));
+        Rect {
+            x: x * self.width - width * ox,
+            y: y * self.height - height * oy,
+            width,
+            height,
+        }
+    }
+}
+
+fn alpha(rgba: u32, opacity: f32) -> u32 {
+    (rgba & !255) | ((rgba & 255) as f32 * opacity.clamp(0., 1.)).round() as u32
+}
+
+fn color(rgba: u32) -> Color {
+    Color(rgba.to_be_bytes())
+}
+
+#[cfg(test)]
+mod tests;

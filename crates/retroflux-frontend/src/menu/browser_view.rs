@@ -6,14 +6,14 @@ use crate::power::Battery;
 use crate::ui::{MUTED, item, menu_list, title};
 use retroflux_browser::{Browser, Entry, Listing, Location, Notice};
 
-fn entry_name(entry: &Entry) -> &str {
+pub(super) fn entry_name(entry: &Entry) -> &str {
     match entry {
         Entry::Folder(location) => location_name(location),
         Entry::Game(game) => &game.name,
     }
 }
 
-fn location_name(location: &Location) -> &str {
+pub(super) fn location_name(location: &Location) -> &str {
     match location {
         Location::Root => "Library",
         Location::Folder(folder) => &folder.name,
@@ -70,7 +70,7 @@ pub(super) struct BrowserView {
 }
 
 impl BrowserView {
-    fn cursor(&mut self, browser: &Browser) -> &mut ListState {
+    pub(super) fn cursor(&mut self, browser: &Browser) -> &mut ListState {
         self.cursors
             .resize_with(browser.depth() + 1, ListState::default);
         let cursor = self.cursors.last_mut().unwrap();
@@ -114,7 +114,7 @@ impl BrowserView {
                 // Preserve curated and chronological order instead of jumping by initial.
                 movement.apply(cursor, repeat);
             }
-            Movement::List(_) => {
+            Movement::List(_) | Movement::Left | Movement::Right => {
                 movement.apply(cursor, repeat);
             }
             Movement::PreviousGroup if index > 0 => {

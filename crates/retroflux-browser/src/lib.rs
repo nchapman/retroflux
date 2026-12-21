@@ -575,6 +575,15 @@ impl Browser {
         &self.page.location
     }
 
+    /// The root-level system or collection containing this page, even when
+    /// restored directly into a nested directory. None on the root page.
+    pub fn system(&self) -> Option<&Location> {
+        self.parents
+            .get(1)
+            .map(|page| &page.location)
+            .or_else(|| (!self.parents.is_empty()).then_some(&self.page.location))
+    }
+
     /// Read the current page state without starting any work.
     pub fn listing(&self) -> &Listing {
         &self.page.listing

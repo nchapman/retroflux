@@ -75,7 +75,8 @@ impl ListState {
         before != self.selected
     }
 
-    pub(crate) fn fit(&mut self, count: usize, page: usize) {
+    /// Refresh item count and page capacity for a custom, virtualized layout.
+    pub fn fit(&mut self, count: usize, page: usize) {
         self.count = count;
         self.page = page.max(1);
         self.select(self.selected);
