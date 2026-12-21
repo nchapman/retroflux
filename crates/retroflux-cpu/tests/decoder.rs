@@ -104,6 +104,43 @@ fn byte_cases_cover_each_flag_for_every_pair_in_order() {
 }
 
 #[test]
+fn complete_maps_mix_literal_opcodes_and_noncontiguous_fields() {
+    #[decoder(8, specialize, identify = row)]
+    fn dispatch(op: u8) -> u8 {
+        match op {
+            Even(".......0") => 0,
+            OddLow("0......1") => 1,
+            OddHigh("1......1") => 2,
+        }
+    }
+    for op in 0..=255 {
+        assert!(row(op).is_some());
+        assert_eq!(dispatch(op), if op & 1 == 0 { 0 } else { 1 + (op >> 7) });
+    }
+
+    #[decoder(16, identify = label)]
+    fn fixed(op: u16) -> u16 {
+        match op {
+            Nop(0x4e71) => 4,
+            _ => 0,
+        }
+    }
+    assert_eq!(fixed(0x4e71), 4);
+    assert_eq!(label(0x4e71), Some("Nop"));
+    assert_eq!(fixed(0x4e72), 0);
+
+    #[decoder(32, plan = Full)]
+    fn all(op: Full) -> bool {
+        match op {
+            Low("0 ........ ........ ........ .......") => false,
+            High("1 ........ ........ ........ .......") => true,
+        }
+    }
+    assert!(all(Full::decode(u32::MAX)));
+    assert!(!all(Full::decode(0)));
+}
+
+#[test]
 fn generated_locals_are_hygienic() {
     #[decoder(8)]
     fn nibbles(byte: u8) -> (u32, u32) {

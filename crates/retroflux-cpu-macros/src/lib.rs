@@ -172,6 +172,10 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
             }
         }
     });
+    let fallback = match fallback {
+        Some(body) => quote!(#body),
+        None => quote!(::core::unreachable!("complete instruction map")),
+    };
     function.block.stmts.push(Stmt::Expr(
         Expr::Verbatim(quote!({
             #setup
@@ -225,7 +229,7 @@ fn rows<'a>(
     width: u32,
     opcode: &Ident,
     word: &Ident,
-) -> Result<(Vec<Row<'a>>, &'a Expr)> {
+) -> Result<(Vec<Row<'a>>, Option<&'a Expr>)> {
     for arm in arms {
         if !arm.attrs.is_empty() || arm.guard.is_some() {
             return Err(Error::new_spanned(
@@ -234,19 +238,16 @@ fn rows<'a>(
             ));
         }
     }
-    let Some((
-        Arm {
-            pat: Pat::Wild(_),
-            body: fallback,
-            ..
-        },
-        instructions,
-    )) = arms.split_last()
-    else {
-        return Err(Error::new(
-            opcode.span(),
-            "end the decoder with a `_` fallback arm",
-        ));
+    let (instructions, fallback) = match arms.split_last() {
+        Some((
+            Arm {
+                pat: Pat::Wild(_),
+                body,
+                ..
+            },
+            instructions,
+        )) => (instructions, Some(body.as_ref())),
+        _ => (arms, None),
     };
     if instructions.is_empty() {
         return Err(Error::new(
@@ -264,13 +265,14 @@ fn rows<'a>(
         let Some(Pat::Lit(literal)) = pattern.elems.first() else {
             return Err(invalid());
         };
-        let Lit::Str(text) = &literal.lit else {
-            return Err(invalid());
-        };
         if pattern.elems.len() != 1 {
             return Err(invalid());
         }
-        let encoding = Encoding::parse(text, width, opcode, word)?;
+        let encoding = match &literal.lit {
+            Lit::Str(text) => Encoding::parse(text, width, opcode, word)?,
+            Lit::Int(value) => Encoding::fixed(value, width)?,
+            _ => return Err(invalid()),
+        };
         for earlier in &rows {
             if earlier.name.unraw() == name.unraw() {
                 return Err(Error::new(name.span(), "duplicate instruction name"));
@@ -278,7 +280,7 @@ fn rows<'a>(
             if encoding.overlaps(&earlier.encoding) {
                 let example = encoding.bits | earlier.encoding.bits;
                 let message = format!("{name} overlaps {} at {example:#x}", earlier.name);
-                let mut error = Error::new(text.span(), message);
+                let mut error = Error::new(literal.lit.span(), message);
                 error.combine(Error::new(earlier.name.span(), "first encoding here"));
                 return Err(error);
             }
@@ -288,6 +290,22 @@ fn rows<'a>(
             encoding,
             body: &arm.body,
         });
+    }
+    if fallback.is_none() {
+        // Disjoint cubes can be counted exactly, even for 32-bit instructions.
+        let covered: u64 = rows
+            .iter()
+            .map(|row| 1u64 << (width - row.encoding.mask.count_ones()))
+            .sum();
+        let missing = (1u64 << width) - covered;
+        if missing != 0 {
+            return Err(Error::new(
+                opcode.span(),
+                format!(
+                    "incomplete decoder: {missing} uncovered words; add rows or a `_` fallback arm"
+                ),
+            ));
+        }
     }
     Ok((rows, fallback))
 }

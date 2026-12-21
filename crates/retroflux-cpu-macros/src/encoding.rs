@@ -10,6 +10,25 @@ pub struct Encoding {
 }
 
 impl Encoding {
+    pub fn fixed(value: &syn::LitInt, width: u32) -> Result<Self> {
+        if !value.suffix().is_empty() {
+            return Err(Error::new(value.span(), "use an unsuffixed opcode literal"));
+        }
+        let bits = value.base10_parse::<u32>()?;
+        let mask = u32::MAX >> (32 - width);
+        if bits > mask {
+            return Err(Error::new(
+                value.span(),
+                format!("opcode exceeds {width} bits"),
+            ));
+        }
+        Ok(Self {
+            mask,
+            bits,
+            bindings: TokenStream::new(),
+        })
+    }
+
     pub fn parse(pattern: &LitStr, width: u32, opcode: &Ident, word: &Ident) -> Result<Self> {
         let error = |message: &str| Error::new(pattern.span(), message);
         let mut remaining = width;

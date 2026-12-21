@@ -50,7 +50,9 @@
 //! | `amount:u5` | Five-bit unsigned value as `u32` |
 //! | `offset:s12` | Twelve-bit value sign-extended to the `u32` bit pattern |
 //!
-//! The final `_` arm is mandatory. Overlaps are errors, not priority rules.
+//! Fixed opcodes can also use unsuffixed Rust integers, e.g. `Halt(0x76)`.
+//! Omit the final `_` arm to require complete coverage at compile time.
+//! Otherwise it handles unclaimed words. Overlaps are errors, not priority rules.
 //! Use ordinary Rust inside an arm for exceptions within a family. The optional
 //! `identify = name` emits a function of the same visibility taking just the
 //! word and returning `Option<&'static str>` without executing guest code.

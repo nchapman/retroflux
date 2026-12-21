@@ -45,7 +45,18 @@ fn overlap_reports_both_names_and_a_witness_word() {
 }
 
 #[test]
-fn requires_distinct_names_and_a_fallback() {
+fn rejects_incomplete_and_ambiguous_maps() {
+    assert!(rejection(quote! { A(0x100) => (), _ => () }).contains("exceeds 8 bits"));
+    assert!(rejection(quote! { A(0xffu8) => (), _ => () }).contains("unsuffixed"));
+    assert_eq!(
+        rejection(quote! { A("1.......") => (), B(0xf0) => () }),
+        "B overlaps A at 0xf0"
+    );
+    assert!(rejection(quote! { A("..0.....") => (), B(0xff) => () }).contains("127 uncovered"));
+}
+
+#[test]
+fn requires_distinct_names_and_a_fallback_for_holes() {
     assert_eq!(
         rejection(quote! { A("0.......") => (), A("1.......") => (), _ => () }),
         "duplicate instruction name"
