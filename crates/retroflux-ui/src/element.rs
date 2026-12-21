@@ -27,6 +27,9 @@ pub(crate) struct Image {
     pub width: u32,
     pub height: u32,
     pub pixels: Arc<[u8]>,
+    pub rotation: [f32; 2], // cosine, sine
+    pub opacity: [f32; 2],
+    pub flip_y: bool,
 }
 
 impl Image {
@@ -45,6 +48,9 @@ impl Image {
             width,
             height,
             pixels,
+            rotation: [1., 0.],
+            opacity: [1.; 2],
+            flip_y: false,
         }
     }
 }

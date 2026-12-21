@@ -65,7 +65,25 @@ fn repeated_artwork_reuses_one_texture_across_paint_positions_and_frames() {
     let first = renderer.pages[0].texture.clone();
     assert_eq!(first.format(), format);
 
-    let frame = ui.layout(viewport, thumbnail());
+    let mut canvas = ui.canvas::<()>(viewport);
+    canvas.transformed_image(
+        Rect {
+            x: 16.,
+            y: 12.,
+            width: 16.,
+            height: 16.,
+        },
+        512,
+        512,
+        pixels.clone(),
+        crate::ImageTransform {
+            degrees: -32.,
+            flip_y: true,
+            opacity: [0.6, 0.],
+            ..Default::default()
+        },
+    );
+    let frame = canvas.finish();
     renderer
         .render_to_view(&device, &queue, &view, &mut ui, &frame, wgpu::LoadOp::Load)
         .unwrap();
@@ -73,6 +91,15 @@ fn repeated_artwork_reuses_one_texture_across_paint_positions_and_frames() {
     assert_eq!(renderer.pages[0].range, 0..1);
     assert_eq!(renderer.pages[0].texture, first);
     assert_eq!(renderer.images.values().next().unwrap().1.texture, artwork);
+
+    // A fresh video frame can upload into the retired image's texture.
+    let frame = ui.layout(
+        viewport,
+        image::<()>(512, 512, vec![255; 512 * 512 * 4].into()),
+    );
+    renderer.prepare(&device, &queue, &mut ui, &frame).unwrap();
+    assert_eq!(renderer.images.values().next().unwrap().1.texture, artwork);
+    assert_eq!(renderer.images.values().next().unwrap().0[0], 255);
 
     let frame = ui.layout(viewport, column::<()>([]));
     renderer

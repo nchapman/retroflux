@@ -37,7 +37,7 @@ impl Renderer {
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![
                         0 => Float32x4, 1 => Float32x4, 2 => Float32x2,
-                        3 => Float32x4, 4 => Float32, 5 => Unorm8x4
+                        3 => Float32x4, 4 => Float32, 5 => Unorm8x4, 6 => Float32x4
                     ],
                 })],
             },
@@ -111,16 +111,29 @@ impl Renderer {
         // resize and change paint order without re-packing or uploading them.
         let mut previous = std::mem::take(&mut self.images);
         self.image_draws.clear();
-        for (index, image) in images {
+        // Reserve exact matches before recycling: a new video frame must not
+        // overwrite same-sized artwork that occurs later in paint order.
+        for &(index, image) in &images {
             let key = image_key(image);
             self.image_draws.push((index as u32, key));
-            self.images.entry(key).or_insert_with(|| {
-                previous.remove(&key).unwrap_or_else(|| {
-                    let page =
-                        Page::new(device, &self.pipeline, self.srgb, image.width, image.height);
-                    page.upload(queue, &image.pixels, image.height);
-                    (image.pixels.clone(), page)
-                })
+            if let Some(entry) = previous.remove(&key) {
+                self.images.insert(key, entry);
+            }
+        }
+        let mut retired = HashMap::<_, Vec<Page>>::new();
+        for ((_, w, h), (_, page)) in previous {
+            retired.entry((w, h)).or_default().push(page);
+        }
+        for (_, image) in images {
+            self.images.entry(image_key(image)).or_insert_with(|| {
+                let page = retired
+                    .get_mut(&(image.width, image.height))
+                    .and_then(Vec::pop)
+                    .unwrap_or_else(|| {
+                        Page::new(device, &self.pipeline, self.srgb, image.width, image.height)
+                    });
+                page.upload(queue, &image.pixels, image.height);
+                (image.pixels.clone(), page)
             });
         }
         self.viewport = viewport;

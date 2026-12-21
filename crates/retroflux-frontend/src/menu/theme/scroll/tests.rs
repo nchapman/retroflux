@@ -26,6 +26,8 @@ fn draw(e: &Element, previous: Option<Scroll>, now: Instant, index: usize) -> (S
     let mut p = Painter {
         canvas: ui.canvas(viewport),
         assets: &mut Default::default(),
+        playback: &mut Default::default(),
+        now,
         width: 320.,
         height: 160.,
         scale: 1.,
@@ -56,7 +58,7 @@ fn marquee_sleeps_then_moves_and_restarts_on_selection() {
     let now = start + Duration::from_secs(2);
     let (scroll, moved) = draw(&e, Some(scroll), now, 0);
     assert_ne!(first, moved);
-    assert_eq!(scroll.deadline, Some(now + Duration::from_millis(16)));
+    assert_eq!(scroll.deadline, Some(now + super::super::motion::FRAME));
     let (scroll, reset) = draw(&e, Some(scroll), now, 1);
     assert_eq!(reset, first);
     assert_eq!(scroll.deadline, Some(now + Duration::from_millis(1500)));

@@ -58,8 +58,9 @@ Restart after changing files. Remove the directory to restore the stock browser.
 
 Press **Start** (keyboard **S**) to open **Appearance**. The installed
 manifest supplies selectable variants, color schemes, font sizes, aspect
-ratios, transitions and languages. Choose a value, then Back to see the
-updated view. With a library, Retroflux saves choices locally in
+ratios, transitions and languages. You can also turn off **Video Previews**,
+**Animations** (GIF, Lottie and carousel motion) and **Navigation Sounds**
+(on builds with device audio). Choose a value, then Back to see the updated view. With a library, Retroflux saves choices locally in
 `.retroflux/theme-*.txt` per theme directory. Explicit launch options take
 precedence. Demo mode and unavailable storage use session-only changes.
 
@@ -85,9 +86,9 @@ pages keep the stock UI. An invalid manifest is an error with explicit
   Large systems can take time to survey. Totals describe the whole system
   or collection, not the current search. See the [XML profiles](xml-contracts.md)
   for offline authoring checks.
-- This is **not yet pixel or playback parity**. Video uses still artwork;
-  GIF/Lottie, navigation sounds, rotating wheels, reflections, system game
-  selectors and some alignment, transition and icon options are not reproduced.
+- This is **not pixel or playback parity**. See [motion and sound](#motion-and-sound)
+  for media limits. System game selectors and some alignment, transition and
+  icon options are not reproduced.
   Scrolling text has bounded layout work and may wrap differently from ES-DE.
   Text shaping and rasterization use Retroflux fonts and renderers. Image
   rasters are limited to a 512-pixel long edge (1024 on 64-bit GPU builds);
@@ -95,6 +96,57 @@ pages keep the stock UI. An invalid manifest is an error with explicit
 - Use immutable local themes. Unlike ES-DE, Retroflux confines paths to the
   theme directory, limits expansion, rejects include cycles and does not
   provide ES-DE's built-in `:/` resources. These checks are not a sandbox.
+
+### Motion and sound
+
+- **Previews:** put a local MP4 next to the other downloaded media, e.g.
+  `ES-DE/downloaded_media/gb/videos/Game.mp4`. Select a game in a layout with
+  a `<video>` element and wait for its delay. In Art Book Next's media lists
+  this is three seconds; its basic list and grids don't request video. Themes
+  can also supply a fixed `path` or `default`. Retroflux supports fades, loops
+  and returning to the still (`onIterationsDone=image`). Unsupported or missing
+  clips leave the still in place. **Video is silent**; the embedded audio track,
+  pillarboxes and scanline options aren't implemented.
+- The decoder accepts a subset of **progressive 8-bit H.264, 4:2:0** in
+  self-contained, non-fragmented MP4s. Use short, square-pixel clips; 640×360
+  at 24 or 30 fps is a good starting point. Limits include 64 MiB, 7,200 frames,
+  1 MiB each for the index and any sample, four frames of reordering, and a
+  coded pixel budget of 1280×720 (864×480 on 32-bit). Not every encoder setting
+  is supported. No system codecs, FFmpeg installation or network access needed.
+- **Animations:** `<animation>` accepts GIF or vector Lottie JSON. Speed,
+  direction (including reverse and alternating), iteration count, sizing and
+  tint are supported. GIFs use frame delays and disposal; scaled frames share
+  a per-animation 8 MiB budget (4 MiB on 32-bit). Lottie supports keyframes,
+  paths, fills, strokes, masks and precompositions, not scripts, external images,
+  text or all effects. Complex files may be skipped. Both formats are limited
+  to 8 MiB input and ten minutes per cycle.
+- **Carousels:** horizontal and vertical lists and wheels use a shared eased
+  camera that can reverse mid-move. `itemTransitions=instant` skips the tween.
+  Artwork supports rotation, off-center pivots, diagonal offsets, scale,
+  opacity, stacking and horizontal reflections. Wheel geometry, rotated hit
+  boxes and crop/rotation combinations are approximate; text fallback stays
+  upright. Large jumps snap rather than animating through every entry.
+- **Sounds:** desktop, Android and device-audio handheld builds play the
+  `all` view's `systembrowse`, `scroll`, `select`, `back` and `favorite` WAVs.
+  One voice restarts on navigation; absent assets or unavailable output are
+  silent. Use mono or stereo PCM or float32 WAVs (2 MiB, four seconds and
+  192,000 frames maximum). The menu releases the device before starting a
+  game rather than mixing a launch cue with it.
+
+The [player](../crates/retroflux-frontend/src/menu/theme/media.rs) runs at most
+one video and two animations, each with a lazy worker and one picture of
+lookahead, up to 512 pixels per axis. Deadlines coalesce overlapping updates;
+pauses and completed animations don't need continuous redraws. Leaving the
+view cancels outstanding presentations. The renderer reuses unchanged artwork
+and can upload new frames into retired same-size GPU textures.
+
+Implementation references: ES-DE `0b2897d` `CarouselComponent`, `VideoComponent`,
+`VideoFFmpegComponent`, `GIFAnimComponent`, `LottieAnimComponent` and `Sound.cpp`;
+[RetroArch `69a4f0e`](https://github.com/libretro/RetroArch/tree/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576)
+`menu/drivers/xmb.c` and `audio/audio_driver.c`. These are frontend choices,
+not part of the libretro contract.
+
+### Rendering checks and timing
 
 To check software rendering with trusted ES-DE and Art Book Next checkouts
 at the revisions above, run:
@@ -115,7 +167,9 @@ cargo run --release -p retroflux-frontend --no-default-features --example theme_
 ```
 
 This separates cold compilation, cached compilation, settling async work,
-warm selection/layout and RGB565 drawing. Set `THEME_PREVIEW_DIR` to an
+warm selection/layout and RGB565 drawing. It also counts redraws for a single
+move in a one-second window and reports median and p95 main-thread time,
+excluding background decoding, display and idle waits. Set `THEME_PREVIEW_DIR` to an
 existing directory to inspect the two PPM frames. Desktop results do not
 measure handheld frame rates.
 

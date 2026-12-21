@@ -8,6 +8,55 @@ use retroflux_ui::{Color, Frame, Rect, Ui, Viewport};
 
 use super::{Message, data::Key};
 
+/// Shared cadence for continuous motion. Media and pauses use their exact deadlines.
+pub(super) const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
+
+/// Travel in item units relative to the current selection. This avoids
+/// subpixel precision loss on large lists and needs no per-item timelines.
+/// ES-DE 0b2897d CarouselComponent::onCursorChanged: quadratic ease-out,
+/// shortest wrap, shorten the remaining leg when reversing mid-flight.
+#[derive(Default)]
+pub(super) struct Camera {
+    target: Option<(bool, usize, usize)>,
+    leg: Option<(Instant, Duration, f32)>,
+    pub deadline: Option<Instant>,
+}
+
+impl Camera {
+    pub fn sample(&mut self, systems: bool, len: usize, index: usize, now: Instant) -> f32 {
+        let mut offset = 0.;
+        if let Some((start, duration, distance)) = self.leg {
+            let elapsed = now.saturating_duration_since(start);
+            if elapsed >= duration {
+                self.leg = None;
+            } else {
+                offset = distance * (1. - elapsed.as_secs_f32() / duration.as_secs_f32()).powi(2);
+            }
+        }
+        let target = (systems, len, index);
+        if let Some((root, count, old)) = self.target.replace(target)
+            && (root, count, old) != target
+        {
+            let mut delta = index as isize - old as isize;
+            if delta.unsigned_abs() > len / 2 {
+                delta -= delta.signum() * len as isize;
+            }
+            // Snap page jumps and listing changes, don't sweep a library.
+            if root == systems && count == len && delta.unsigned_abs() == 1 {
+                offset = (offset + delta as f32).clamp(-2., 2.);
+            } else {
+                offset = 0.;
+            }
+            let ms = (offset.abs() * 600.).clamp(200., 400.);
+            self.leg = (offset != 0.).then_some((now, Duration::from_millis(ms as u64), offset));
+        }
+        self.deadline = self
+            .leg
+            .map(|(start, duration, _)| (now + FRAME).min(start + duration));
+        offset
+    }
+}
+
 type Layer = Frame<Message>;
 
 #[derive(Default)]
@@ -82,7 +131,11 @@ impl Motion {
             self.active = None;
             return (frame, None);
         }
-        let next = now + Duration::from_millis(16);
+        let next = if transition.animation == Animation::Fade && (120.0..320.0).contains(&elapsed) {
+            transition.start + Duration::from_millis(320)
+        } else {
+            now + FRAME
+        };
         (transition.render(ui, frame, elapsed), Some(next))
     }
 }

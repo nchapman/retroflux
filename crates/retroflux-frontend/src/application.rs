@@ -52,6 +52,7 @@ pub struct Application<B> {
     ui: Ui,
     size: (u32, u32),
     frame: Option<Frame<Message>>,
+    repaint: bool,
     press: Option<Press<Message>>,
     held: Option<Held<Button>>,
     wait_release: bool,
@@ -67,6 +68,7 @@ impl<B: Backend> Application<B> {
             ui: ui::new(),
             size: (0, 0),
             frame: None,
+            repaint: false,
             press: None,
             held: None,
             wait_release: false,
@@ -127,6 +129,16 @@ impl<B: Backend> Application<B> {
         self.invalidate();
     }
 
+    /// Drop menu media work and release its audio device while hidden.
+    /// On return, rebuild even if no user input has arrived.
+    pub fn set_menu_active(&mut self, active: bool) -> bool {
+        if self.menu.set_active(active) && active {
+            self.invalidate();
+            return true;
+        }
+        false
+    }
+
     pub fn reset_input(&mut self) {
         self.held = None;
         self.cancel_pointer();
@@ -147,11 +159,17 @@ impl<B: Backend> Application<B> {
     }
 
     pub fn update(&mut self) -> bool {
-        if !self.playing() && self.menu.update() {
-            self.invalidate();
-            return true;
+        if self.playing() {
+            return false;
         }
-        false
+        let (changed, structural) = self.menu.poll_updates();
+        if structural {
+            self.invalidate();
+        } else if changed {
+            // Keep the visible hit targets live until the host draws again.
+            self.repaint = true;
+        }
+        changed
     }
 
     pub fn deadline(&mut self) -> Option<Instant> {
@@ -193,7 +211,8 @@ impl<B: Backend> Application<B> {
     }
 
     fn layout(&mut self) {
-        if self.frame.is_none() {
+        if self.repaint || self.frame.is_none() {
+            self.repaint = false;
             let zoom = f32::from(self.menu.layout_percent()) / 100.0;
             self.frame = Viewport::new(self.size.0, self.size.1, 480.0, zoom)
                 .map(|viewport| self.menu.layout(&mut self.ui, viewport));

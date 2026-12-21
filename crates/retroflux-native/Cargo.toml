@@ -7,7 +7,7 @@ publish.workspace = true
 
 [features]
 default = ["device"]
-device = ["retroflux-audio/device"]
+device = ["retroflux-audio/device", "retroflux-frontend/theme-sounds"]
 libretro = ["device", "dep:retroflux-libretro"]
 
 [dependencies]

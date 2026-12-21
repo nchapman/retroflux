@@ -1,0 +1,123 @@
+use super::*;
+
+#[test]
+fn camera_wraps_retargets_without_a_jump_and_stops_on_time() {
+    let mut camera = motion::Camera::default();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    assert_eq!(camera.sample(true, 10, 9, start), 0.);
+    assert!(camera.deadline.is_none());
+    assert_eq!(camera.sample(true, 10, 0, start), 1.);
+    assert_eq!(camera.deadline, Some(start + motion::FRAME));
+    assert_eq!(camera.sample(true, 10, 0, at(200)), 0.25);
+    assert_eq!(camera.sample(true, 10, 9, at(200)), -0.75);
+    assert_eq!(camera.sample(true, 10, 9, at(599)).signum(), -1.);
+    assert_eq!(camera.deadline, Some(at(600)));
+    assert_eq!(camera.sample(true, 10, 9, at(600)), 0.);
+    assert!(camera.deadline.is_none());
+    for (systems, len, index) in [(true, 10, 3), (false, 10, 4), (false, 12, 5)] {
+        assert_eq!(camera.sample(systems, len, index, at(610)), 0.);
+        assert!(camera.deadline.is_none());
+    }
+}
+
+#[test]
+fn single_card_keeps_confirm_on_the_incoming_item_and_instant_has_no_timer() {
+    for mode in ["animate", "instant"] {
+        let dir = fixture(&format!(
+            r#"<view name="system"><carousel name="cards">
+            <pos>0 0</pos><size>1 1</size><maxItemCount>1</maxItemCount>
+            <itemSize>1 1</itemSize><itemTransitions>{mode}</itemTransitions>
+        </carousel></view>"#
+        ));
+        let mut menu = Menu::default();
+        menu.set_theme(dir.path(), Settings::default()).unwrap();
+        let mut ui = crate::ui::new();
+        settle(&mut menu, &mut ui);
+        menu.navigate(Movement::Right, false);
+        let frame = settle(&mut menu, &mut ui);
+        assert_eq!(frame.confirm(), Some(&Message::Open(1)));
+        assert_eq!(menu.deadline().is_some(), mode == "animate");
+        menu.apply(Message::Settings);
+        assert!(menu.deadline().is_none());
+    }
+}
+
+#[test]
+fn carousel_mirrors_artwork_with_falloff_inside_the_primary_clip() {
+    let dir = fixture(
+        r#"<view name="system"><carousel name="cards">
+        <pos>0 0</pos><size>1 1</size><itemSize>0.25 0.25</itemSize><itemScale>1</itemScale>
+        <staticImage>./red.svg</staticImage><imageFit>fill</imageFit>
+        <reflections>true</reflections><reflectionsOpacity>1</reflectionsOpacity>
+        <reflectionsFalloff>1</reflectionsFalloff></carousel></view>"#,
+    );
+    fs::write(dir.path().join("red.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#).unwrap();
+    let mut menu = Menu::default();
+    menu.set_theme(dir.path(), Settings::default()).unwrap();
+    let mut ui = crate::ui::new();
+    let frame = settle(&mut menu, &mut ui);
+    let mut pixels = vec![0; 640 * 480];
+    SoftwareRenderer::default()
+        .draw(&mut ui, &frame, &mut pixels, 640)
+        .unwrap();
+    let red = |y: usize| pixels[y * 640 + 320] >> 11;
+    assert_eq!(red(180), 31);
+    assert!(red(250) > red(300) && red(300) > red(350));
+    assert_eq!(red(361), 0);
+    assert!(menu.deadline().is_none());
+}
+
+#[test]
+fn selected_game_plays_its_local_mp4_alongside_lottie_and_stops_when_hidden() {
+    let dir = fixture(
+        r#"<view name="system"><textlist name="systems"/></view>
+        <view name="gamelist"><textlist name="games"><size>1 0.25</size></textlist>
+        <video name="movie"><pos>0.5 0.5</pos><size>0.5 0.5</size><fadeInTime>0</fadeInTime></video>
+        <animation name="shape"><path>./green.json</path><pos>0 0.5</pos><size>0.5 0.5</size></animation>
+        </view>"#,
+    );
+    let base = dir.path();
+    let root = base.join("roms");
+    fs::create_dir_all(root.join("gb")).unwrap();
+    for game in ["A.gb", "B.gb"] {
+        fs::write(root.join("gb").join(game), []).unwrap();
+    }
+    let videos = base.join("ES-DE/downloaded_media/gb/videos");
+    fs::create_dir_all(&videos).unwrap();
+    fs::write(videos.join("A.mp4"), media::preview()).unwrap();
+    fs::write(base.join("green.json"),r#"{"w":20,"h":20,"ip":0,"op":1,"fr":30,"layers":[{"ty":4,"ip":0,"op":1,"ks":{},"shapes":[{"ty":"el","p":{"k":[10,10]},"s":{"k":[16,16]}},{"ty":"fl","c":{"k":[0,1,0,1]},"o":{"k":100}}]}]}"#).unwrap();
+    let mut menu = Menu::with_storage(
+        Library {
+            root,
+            options: Default::default(),
+        },
+        base.into(),
+        true,
+        EXTENSIONS,
+    );
+    menu.set_theme(base, Settings::default()).unwrap();
+    let mut ui = crate::ui::new();
+    settle(&mut menu, &mut ui);
+    menu.apply(Message::Browse(0));
+    let mut draw = |menu: &mut Menu| {
+        let frame = settle(menu, &mut ui);
+        let mut pixels = vec![0; 640 * 480];
+        SoftwareRenderer::default()
+            .draw(&mut ui, &frame, &mut pixels, 640)
+            .unwrap();
+        [160, 480].map(|x| pixels[360 * 640 + x])
+    };
+    let [shape, clip] = draw(&mut menu);
+    assert_eq!(shape, 0x07e0);
+    assert_eq!(clip, 0xf800);
+    assert!(menu.theme.as_ref().unwrap().deadline().is_some());
+    menu.set_active(false);
+    assert!(menu.theme.as_ref().unwrap().deadline().is_none());
+    assert_eq!(draw(&mut menu), [0, 0]);
+    menu.set_active(true);
+    assert_eq!(draw(&mut menu), [shape, clip]);
+    menu.navigate(Movement::List(Navigation::Down), false);
+    assert_eq!(draw(&mut menu), [shape, 0]);
+    assert!(menu.theme.as_ref().unwrap().deadline().is_none());
+}

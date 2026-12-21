@@ -81,7 +81,7 @@ impl Scroll {
         } else if phase >= delay + travel {
             Duration::from_secs_f32(cycle - phase)
         } else {
-            Duration::from_millis(16)
+            super::motion::FRAME
         };
         let next = self.now + wait.max(Duration::from_millis(1));
         self.deadline = Some(self.deadline.map_or(next, |d| d.min(next)));

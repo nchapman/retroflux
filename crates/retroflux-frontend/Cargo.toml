@@ -7,13 +7,21 @@ publish.workspace = true
 
 [features]
 default = ["gpu"]
+theme-sounds = ["dep:cpal"]
 gpu = ["dep:wgpu", "retroflux-ui/gpu", "retroflux-video/gpu"]
 
 [dependencies]
 blake3.workspace = true
 chrono.workspace = true
+cpal = { workspace = true, optional = true }
+gif = { version = "=0.14.2", default-features = false, features = ["std", "raii_no_panic"] }
+peniko = "0.6"
+serde_json.workspace = true
+velato = { version = "=0.13.0", default-features = false }
 retroflux-theme.workspace = true
 resvg.workspace = true
+rusty_h264-common = { version = "=0.19.0", default-features = false, features = ["std"] }
+rusty_h264-decoder = { version = "=0.19.0", default-features = false, features = ["std"] }
 retroflux-input.workspace = true
 retroflux-runtime.workspace = true
 retroflux-browser.workspace = true

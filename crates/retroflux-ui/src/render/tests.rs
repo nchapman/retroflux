@@ -66,11 +66,7 @@ fn preparation_preserves_paint_order_and_unclipped_source_bounds() {
     frame.paint.push(Primitive::Image {
         bounds,
         clip,
-        image: crate::element::Image {
-            width: 1,
-            height: 1,
-            pixels: [12, 34, 56, 78].into(),
-        },
+        image: Image::new(1, 1, [12, 34, 56, 78].into()),
     });
     let prepared = prepare(&mut SwashCache::new(), &mut ui, &frame, Some(1), true).unwrap();
     assert_eq!(prepared.viewport, [64, 32]);

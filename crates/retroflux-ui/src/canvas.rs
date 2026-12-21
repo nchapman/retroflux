@@ -12,6 +12,31 @@ use cosmic_text::{
 use crate::element::Image;
 use crate::{Color, Frame, Primitive, Rect, Ui, Viewport};
 
+/// Image-local effects, applied before clipping to the canvas.
+#[derive(Clone, Copy, Debug)]
+pub struct ImageTransform {
+    /// Clockwise rotation in screen coordinates.
+    pub degrees: f32,
+    /// Pivot relative to the image, from top left [0, 0] to bottom right
+    /// [1, 1]. Values outside the image are allowed. Defaults to the center.
+    pub origin: [f32; 2],
+    /// Mirror the source vertically, without reversing the opacity ramp.
+    pub flip_y: bool,
+    /// Straight-alpha multipliers at the top and bottom edges, clamped to 0..1.
+    pub opacity: [f32; 2],
+}
+
+impl Default for ImageTransform {
+    fn default() -> Self {
+        Self {
+            degrees: 0.,
+            origin: [0.5; 2],
+            flip_y: false,
+            opacity: [1.; 2],
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TextAlign {
     #[default]
@@ -113,15 +138,84 @@ impl<M> Canvas<'_, M> {
     /// sampling rules as [`crate::image`], but accepts up to 1024×1024 pixels.
     #[track_caller]
     pub fn image(&mut self, bounds: Rect, width: u32, height: u32, pixels: Arc<[u8]>) {
-        let image = Image::new(width, height, pixels);
-        let bounds = self.frame.viewport.pixels(bounds);
-        if let Some(clip) = self.clip.intersect(bounds) {
+        self.transformed_image(bounds, width, height, pixels, ImageTransform::default());
+    }
+
+    /// Like [`Self::image`], rotating the snapped destination about its pivot.
+    /// The clip stays screen-aligned. Non-finite transforms draw nothing.
+    #[track_caller]
+    pub fn transformed_image(
+        &mut self,
+        bounds: Rect,
+        width: u32,
+        height: u32,
+        pixels: Arc<[u8]>,
+        transform: ImageTransform,
+    ) {
+        let mut image = Image::new(width, height, pixels);
+        let mut bounds = self.frame.viewport.pixels(bounds);
+        if bounds.width <= 0.
+            || bounds.height <= 0.
+            || !transform.degrees.is_finite()
+            || !transform
+                .origin
+                .iter()
+                .chain(&transform.opacity)
+                .all(|v| v.is_finite())
+        {
+            return;
+        }
+        image.flip_y = transform.flip_y;
+        image.opacity = transform.opacity.map(|v| v.clamp(0., 1.));
+        if image.opacity == [0.; 2] {
+            return;
+        }
+        let mut extent = bounds;
+        if transform.degrees != 0. {
+            // Keep quarter turns exact, including their pixel boundaries.
+            let (sin, cos) = match transform.degrees % 360. {
+                0. => (0., 1.),
+                90. | -270. => (1., 0.),
+                180. | -180. => (0., -1.),
+                270. | -90. => (-1., 0.),
+                angle => angle.to_radians().sin_cos(),
+            };
+            image.rotation = [cos, sin];
+            // Store the rotated top left and the original dimensions. Frame
+            // translations then move the image and its clip by the same delta.
+            let (w, h) = (bounds.width, bounds.height);
+            let px = w * transform.origin[0];
+            let py = h * transform.origin[1];
+            bounds.x += (1. - cos) * px + sin * py;
+            bounds.y += (1. - cos) * py - sin * px;
+            if !bounds.x.is_finite() || !bounds.y.is_finite() {
+                return;
+            }
+            let x = (bounds.x + (cos * w).min(0.) + (-sin * h).min(0.)).floor();
+            let y = (bounds.y + (sin * w).min(0.) + (cos * h).min(0.)).floor();
+            let right = bounds.x + (cos * w).max(0.) + (-sin * h).max(0.);
+            let bottom = bounds.y + (sin * w).max(0.) + (cos * h).max(0.);
+            extent = Rect {
+                x,
+                y,
+                width: right.ceil() - x,
+                height: bottom.ceil() - y,
+            };
+        }
+        if let Some(clip) = self.clip.intersect(extent) {
             self.frame.paint.push(Primitive::Image {
                 bounds,
                 clip,
                 image,
             });
         }
+    }
+
+    /// Keep keyboard/controller focus on an incoming item while its pointer
+    /// target is still outside the visible clip during a transition.
+    pub fn focus_only(&mut self, action: M) {
+        self.frame.focus = Some(self.frame.targets.len());
+        self.frame.targets.push((Rect::default(), action));
     }
 
     pub fn target(&mut self, bounds: Rect, action: M, focused: bool) {

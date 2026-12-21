@@ -85,7 +85,7 @@ fn save(file: &Path, rows: &[Row]) -> io::Result<()> {
 
 struct Row {
     title: &'static str,
-    field: fn(&mut Settings) -> &mut String,
+    field: Option<fn(&mut Settings) -> &mut String>,
     choices: Vec<Choice>,
     current: Option<usize>,
     saved: Option<blake3::Hash>,
@@ -122,7 +122,32 @@ pub(super) struct Options {
     rows: Vec<Row>,
 }
 
+fn preference(text: &str, title: &str) -> Option<blake3::Hash> {
+    text.lines()
+        .filter_map(|s| s.split_once('='))
+        .find(|(key, _)| *key == title)
+        .and_then(|(_, hash)| blake3::Hash::from_hex(hash).ok())
+}
+
 impl Options {
+    pub fn enabled(&self, title: &str) -> bool {
+        self.rows
+            .iter()
+            .any(|row| row.title == title && row.current == Some(0))
+    }
+
+    pub fn toggle(&mut self, index: usize, value: usize) -> bool {
+        if self
+            .rows
+            .get(index)
+            .is_some_and(|row| row.field.is_none() && value < row.choices.len())
+        {
+            self.commit(index, value, self.settings.clone());
+            return true;
+        }
+        false
+    }
+
     pub fn new(
         path: &Path,
         caps: &Capabilities,
@@ -141,11 +166,7 @@ impl Options {
             if choices.is_empty() {
                 return;
             }
-            let saved = text
-                .lines()
-                .filter_map(|s| s.split_once('='))
-                .find(|(key, _)| *key == title)
-                .and_then(|(_, hash)| blake3::Hash::from_hex(hash).ok());
+            let saved = preference(&text, title);
             let value = field(settings);
             // Explicit host settings override local preferences for this run.
             if value.is_empty()
@@ -159,7 +180,7 @@ impl Options {
             let current = choices.iter().position(|c| c.name == *value).or(default);
             rows.push(Row {
                 title,
-                field,
+                field: Some(field),
                 choices,
                 current,
                 saved,
@@ -195,6 +216,19 @@ impl Options {
         }
         add("Transitions", |s| &mut s.transitions, transitions);
         add("Language", |s| &mut s.language, names(&caps.languages));
+        for title in ["Video Previews", "Animations", "Navigation Sounds"] {
+            if title == "Navigation Sounds" && !cfg!(feature = "theme-sounds") {
+                continue;
+            }
+            let saved = preference(&text, title);
+            rows.push(Row {
+                title,
+                field: None,
+                choices: vec![simple("On"), simple("Off")],
+                current: Some(usize::from(saved == Some(blake3::hash(b"Off")))),
+                saved,
+            });
+        }
         Self {
             path: path.to_owned(),
             file,
@@ -206,7 +240,7 @@ impl Options {
     pub fn selection(&self, index: usize, value: usize) -> Option<Settings> {
         let row = self.rows.get(index)?;
         let mut settings = self.settings.clone();
-        (row.field)(&mut settings).clone_from(&row.choices.get(value)?.name);
+        (row.field?)(&mut settings).clone_from(&row.choices.get(value)?.name);
         Some(settings)
     }
 

@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 retroflux-library.workspace = true
-retroflux-frontend = { workspace = true, features = ["gpu"] }
+retroflux-frontend = { workspace = true, features = ["gpu", "theme-sounds"] }
 wgpu.workspace = true
 winit.workspace = true
 blake3.workspace = true

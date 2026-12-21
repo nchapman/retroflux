@@ -1,5 +1,7 @@
 //! Visible-range geometry from ES-DE's primary components at 0b2897d.
 //! Don't build one widget, string or texture handle per game.
+mod carousel;
+use carousel::Card;
 use retroflux_theme::Element;
 use retroflux_ui::{ListState, Rect, TextAlign, TextStyle};
 
@@ -32,6 +34,7 @@ impl Painter<'_> {
         selected: usize,
         cursor: &mut ListState,
         scenes: &mut Scenes,
+        offset: f32,
     ) -> NavigationMode {
         let carousel = e.kind == "carousel";
         let (pos, size) = if carousel {
@@ -52,7 +55,7 @@ impl Painter<'_> {
         };
         self.canvas.set_clip(Some(bounds));
         let mode = match e.kind.as_str() {
-            "carousel" => self.carousel(&items, cursor, scenes),
+            "carousel" => self.carousel(&items, cursor, scenes, offset),
             "grid" => self.grid(&items, cursor, scenes),
             _ => self.list(&items, cursor),
         };
@@ -161,84 +164,6 @@ impl Painter<'_> {
         NavigationMode::List
     }
 
-    fn carousel(
-        &mut self,
-        items: &Items<'_>,
-        cursor: &mut ListState,
-        scenes: &mut Scenes,
-    ) -> NavigationMode {
-        let Items {
-            e,
-            bounds,
-            page,
-            selected,
-        } = *items;
-        let vertical = matches!(e.string("type"), Some("vertical" | "verticalWheel"));
-        let count = e.float("maxItemCount").unwrap_or(3.).clamp(0.5, 30.);
-        let step = if vertical {
-            bounds.height
-        } else {
-            bounds.width
-        } / count;
-        let [w, h] = self.dimensions(
-            e.pair("itemSize")
-                .unwrap_or([0.25, 0.155])
-                .map(|v| v.clamp(0.05, 1.)),
-        );
-        let x = bounds.x
-            + (bounds.width - w) * 0.5
-            + bounds.width * e.float("horizontalOffset").unwrap_or(0.);
-        let y = bounds.y
-            + (bounds.height - h) * 0.5
-            + bounds.height * e.float("verticalOffset").unwrap_or(0.);
-        let radius = (count * 0.5).ceil() as i32;
-        let before = e
-            .uint("itemsBeforeCenter")
-            .map_or(radius, |v| v.min(16) as i32);
-        let after = e
-            .uint("itemsAfterCenter")
-            .map_or(radius, |v| v.min(16) as i32);
-        cursor.fit(page.len(), count.ceil() as usize);
-        self.canvas
-            .fill(bounds, color(e.color("color").unwrap_or(0)), 0.);
-        // Farther cards first. Touch only the cell, not the entire bounding
-        // box of a full-screen card with a narrow, centered image.
-        for delta in (-before..0).chain((1..=after).rev()).chain([0]) {
-            let index =
-                (selected as isize + delta as isize).rem_euclid(page.len() as isize) as usize;
-            let shift = step * delta as f32;
-            let mut tile = Rect {
-                x: x + if vertical { 0. } else { shift },
-                y: y + if vertical { shift } else { 0. },
-                width: w,
-                height: h,
-            };
-            let hit = if vertical {
-                Rect {
-                    y: tile.y + (h - step) / 2.,
-                    height: step,
-                    ..bounds
-                }
-            } else {
-                Rect {
-                    x: tile.x + (w - step) / 2.,
-                    width: step,
-                    ..bounds
-                }
-            };
-            let active = delta == 0;
-            if active {
-                tile = scaled(tile, e.float("itemScale").unwrap_or(1.2).clamp(0.2, 3.));
-                let [dx, dy] = e.pair("selectedItemOffset").unwrap_or_default();
-                tile.x += dx * self.width;
-                tile.y += dy * self.height;
-            }
-            self.tile(items, index, tile, active, scenes);
-            self.canvas.target(hit, page.action(index), active);
-        }
-        NavigationMode::Carousel
-    }
-
     fn grid(
         &mut self,
         items: &Items<'_>,
@@ -304,33 +229,27 @@ impl Painter<'_> {
                     (bounds.y + bounds.height - tile.height).max(bounds.y),
                 );
             }
-            self.tile(items, index, tile, active, scenes);
+            self.tile(items, index, Card::grid(tile, active), scenes);
             self.canvas.target(cell, page.action(index), active);
         }
         NavigationMode::Grid(cols)
     }
 
-    fn tile(
-        &mut self,
-        items: &Items<'_>,
-        index: usize,
-        tile: Rect,
-        active: bool,
-        scenes: &mut Scenes,
-    ) {
+    fn tile(&mut self, items: &Items<'_>, index: usize, card: Card, scenes: &mut Scenes) {
         let Items {
             page, e, bounds, ..
         } = *items;
-        if tile.intersect(bounds).is_none() {
+        let tile = card.rect;
+        let active = index == items.selected;
+        if tile.intersect(bounds).is_none() && card.degrees == 0. && !card.reflect {
             return;
         }
         let carousel = e.kind == "carousel";
-        let opacity = if active {
-            1.
-        } else {
-            e.float("unfocusedItemOpacity")
-                .unwrap_or(if carousel { 0.5 } else { 1. })
-        };
+        let dim = e
+            .float("unfocusedItemOpacity")
+            .unwrap_or(if carousel { 0.5 } else { 1. })
+            .clamp(0., 1.);
+        let opacity = dim + (1. - dim) * card.focus;
         let tint = |normal, selected, default| {
             alpha(
                 if active { e.color(selected) } else { None }
@@ -381,16 +300,24 @@ impl Painter<'_> {
             e.float("imageRelativeScale").unwrap_or(1.).clamp(0.2, 1.),
         );
         let size = [area.width, area.height];
-        let target = self.pixels(size);
-        let image_color = tint("imageColor", "imageSelectedColor", u32::MAX);
+        // Cache the largest requested raster for every frame of the tween,
+        // not a different bitmap for each fractional position and opacity.
+        let target = self.pixels(
+            card.raster
+                .map(|v| v * e.float("imageRelativeScale").unwrap_or(1.).clamp(0.2, 1.)),
+        );
+        let image_color = active
+            .then(|| e.color("imageSelectedColor"))
+            .flatten()
+            .or_else(|| e.color("imageColor"))
+            .unwrap_or(u32::MAX);
         let nearest = e.string("imageInterpolation") == Some("nearest");
         let mut raster = super::assets::Raster::new(target, image_color, nearest);
         raster.contain = !matches!(e.string("imageFit"), Some("cover" | "fill"));
         raster.end = active
             .then(|| e.color("imageSelectedColorEnd"))
             .flatten()
-            .or_else(|| e.color("imageColorEnd"))
-            .map(|c| alpha(c, opacity));
+            .or_else(|| e.color("imageColorEnd"));
         raster.vertical = active
             .then(|| e.string("imageSelectedGradientType"))
             .flatten()
@@ -452,10 +379,55 @@ impl Painter<'_> {
                 width,
                 height,
             };
-            self.canvas
-                .set_clip(Some(area.intersect(bounds).unwrap_or_default()));
-            self.canvas.image(rect, b.width, b.height, b.pixels);
+            if let Fit::Cover(_) = fit {
+                self.canvas
+                    .set_clip(Some(area.intersect(bounds).unwrap_or_default()));
+            }
+            self.canvas.transformed_image(
+                rect,
+                b.width,
+                b.height,
+                b.pixels.clone(),
+                retroflux_ui::ImageTransform {
+                    degrees: card.degrees,
+                    opacity: [opacity; 2],
+                    ..Default::default()
+                },
+            );
             self.canvas.set_clip(Some(bounds));
+            if card.reflect {
+                let strength = opacity * e.float("reflectionsOpacity").unwrap_or(0.5).clamp(0., 1.);
+                let falloff = e.float("reflectionsFalloff").unwrap_or(1.).clamp(0., 1.);
+                let mirror = Rect {
+                    y: if matches!(fit, Fit::Cover(_)) {
+                        2. * (area.y + area.height) - rect.y - rect.height
+                    } else {
+                        rect.y + rect.height
+                    },
+                    ..rect
+                };
+                if matches!(fit, Fit::Cover(_)) {
+                    let mirror_area = Rect {
+                        y: area.y + area.height,
+                        ..area
+                    };
+                    self.canvas
+                        .set_clip(Some(mirror_area.intersect(bounds).unwrap_or_default()));
+                }
+                self.canvas.transformed_image(
+                    mirror,
+                    b.width,
+                    b.height,
+                    b.pixels,
+                    retroflux_ui::ImageTransform {
+                        degrees: -card.degrees,
+                        opacity: [strength, strength * (1. - falloff)],
+                        flip_y: true,
+                        ..Default::default()
+                    },
+                );
+                self.canvas.set_clip(Some(bounds));
+            }
         } else {
             let label = scaled(
                 tile,

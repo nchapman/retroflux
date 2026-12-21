@@ -165,3 +165,20 @@ fn explicit_file_beats_installed_family_and_bad_paths_fall_back() {
     assert_eq!(ui.fonts.db().faces().count(), 2);
     assert!(load_face(Path::new("fonts/InterTight.ttf"), 1).is_none());
 }
+
+#[test]
+#[should_panic(expected = "expected image dimensions in 1..=1024")]
+fn transformed_image_validates_even_invisible_sources() {
+    let mut ui = ui();
+    let mut canvas = ui.canvas::<()>(viewport());
+    canvas.transformed_image(
+        BOX,
+        1025,
+        1,
+        [0; 4].into(),
+        ImageTransform {
+            opacity: [0.; 2],
+            ..Default::default()
+        },
+    );
+}

@@ -53,6 +53,7 @@ struct Launcher {
     presenter: WgpuDisplay,
     window: Arc<Window>,
     cursor: Option<(f32, f32)>,
+    occluded: bool,
     pads: SharedPads,
 }
 
@@ -81,6 +82,7 @@ impl Launcher {
             warmup: None,
             proxy,
             cursor: None,
+            occluded: false,
             pads: Arc::new(Mutex::new(
                 Gamepads::new()
                     .map_err(|e| eprintln!("Gamepad input unavailable: {e}"))
@@ -271,7 +273,13 @@ impl ApplicationHandler<Notice> for App {
                     _ => (),
                 }
             }
-            WindowEvent::Resized(_) | WindowEvent::Occluded(false) => app.refresh(),
+            WindowEvent::Resized(_) => app.refresh(),
+            WindowEvent::Occluded(hidden) => {
+                app.occluded = hidden;
+                if !hidden {
+                    app.refresh();
+                }
+            }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
@@ -329,7 +337,10 @@ impl ApplicationHandler<Notice> for App {
             events.set_control_flow(flow);
             return;
         }
-        if app.frontend.update() {
+        let resumed = app
+            .frontend
+            .set_menu_active(!app.occluded && app.window.has_focus());
+        if app.frontend.update() || resumed {
             app.refresh();
         }
         // No worker remains after join, so the backend can be sampled without
@@ -343,7 +354,9 @@ impl ApplicationHandler<Notice> for App {
             if let Some(event) = app.frontend.poll(now, pad) {
                 app.input(event);
             }
-            events.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
+            let poll = now + Duration::from_nanos(1_000_000_000 / 60);
+            let wake = app.frontend.deadline().map_or(poll, |due| due.min(poll));
+            events.set_control_flow(ControlFlow::WaitUntil(wake));
         } else {
             events.set_control_flow(
                 app.frontend

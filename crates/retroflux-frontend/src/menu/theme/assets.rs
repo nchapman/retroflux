@@ -33,6 +33,29 @@ pub(super) struct Bitmap {
     pub aspect: f32,
 }
 
+impl Raster {
+    // Dynamic media shares static image effects, but its normal path is
+    // zero-copy: opacity and rotation are applied by the compositor.
+    pub(super) fn decorate(&self, width: u32, height: u32, pixels: &mut Arc<[u8]>) {
+        if self.tint == u32::MAX
+            && self.end.is_none()
+            && self.saturation == 1.
+            && self.brightness == 0.
+            && self.radius == 0.
+        {
+            return;
+        }
+        let mut size = Size {
+            width,
+            height,
+            aspect: width as f32 / height as f32,
+        };
+        let mut bytes = pixels.to_vec();
+        self.apply(&mut size, &mut bytes);
+        *pixels = bytes.into();
+    }
+}
+
 #[derive(Clone, PartialEq)]
 enum Source {
     Theme(PathBuf),

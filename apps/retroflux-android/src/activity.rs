@@ -219,6 +219,9 @@ pub fn run(app: AndroidApp) -> Result<()> {
                 }
             }
         }
+        host.dirty |= host
+            .frontend
+            .set_menu_active(host.focused && host.resumed && visible);
         if !host.focused || !host.resumed || !visible {
             host.reset_input();
         }

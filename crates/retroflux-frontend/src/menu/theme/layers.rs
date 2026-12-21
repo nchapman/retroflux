@@ -103,7 +103,8 @@ impl Painter<'_> {
             return;
         }
         match e.kind.as_str() {
-            "image" | "video" => self.image_layer(e, page, index),
+            "image" => self.image_layer(e, page, index),
+            "animation" | "video" => self.moving_layer(e, page, index),
             "datetime" | "text" | "gamelistinfo" => {
                 let text = if e.kind == "gamelistinfo" {
                     counts.map(|counts| {
@@ -236,6 +237,76 @@ impl Painter<'_> {
             })
     }
 
+    fn moving_layer(&mut self, e: &Element, page: &Page<'_>, index: usize) {
+        use super::media::Display;
+        let opacity = e.float("opacity").unwrap_or(1.).clamp(0., 1.);
+        if opacity == 0. {
+            return;
+        }
+        let (size, fit) = if let Some(size) = e.pair("size") {
+            (size, Fit::Exact)
+        } else if let Some(size) = e.pair("maxSize") {
+            (size, Fit::Contain)
+        } else if let Some(size) = e.pair("cropSize") {
+            (size, Fit::Cover(e.pair("cropPos").unwrap_or([0.5; 2])))
+        } else {
+            (
+                e.pair("imageMaxSize")
+                    .or_else(|| e.pair("imageSize"))
+                    .unwrap_or_default(),
+                Fit::Contain,
+            )
+        };
+        let size = self.dimensions(size);
+        if !size.contains(&0.)
+            && self
+                .place(e, size, [0.; 2])
+                .intersect(self.screen())
+                .is_none()
+        {
+            if e.kind == "video" {
+                self.image_layer(e, page, index);
+            }
+            return;
+        }
+        let mut raster = Raster::new(
+            self.pixels(size),
+            e.color("color").unwrap_or(u32::MAX),
+            false,
+        );
+        raster.end = e.color("colorEnd");
+        raster.vertical = e.string("gradientType") == Some("vertical");
+        raster.saturation = e.float("saturation").unwrap_or(1.).clamp(0., 1.);
+        raster.brightness = e.float("brightness").unwrap_or(0.).clamp(-2., 2.);
+        raster.radius = e
+            .float("videoCornerRadius")
+            .or_else(|| e.float("cornerRadius"))
+            .unwrap_or(0.)
+            .clamp(0., 0.5)
+            * self.width
+            * self.scale;
+        match self.playback.display(e, page, index, raster, self.now) {
+            Display::Still if e.kind == "video" => self.image_layer(e, page, index),
+            Display::Still | Display::Blank => (),
+            Display::Moving(b, fade) => {
+                if fade < 1. && e.string("fadeInType") != Some("transparent") {
+                    let area = self.place(
+                        e,
+                        if matches!(fit, Fit::Cover(_)) {
+                            size
+                        } else {
+                            fit.size(size, &b, self.scale)
+                        },
+                        [0.; 2],
+                    );
+                    self.canvas
+                        .fill(area, color(alpha(0x000000ff, opacity)), 0.);
+                }
+                self.bitmap(e, b, size, fit, opacity * fade);
+            }
+        }
+    }
+
     fn image_layer(&mut self, e: &Element, page: &Page<'_>, index: usize) {
         // VideoComponent::applyTheme sizes the still independently of the
         // movie. Don't let a movie's exact size override a contained cover.
@@ -290,6 +361,10 @@ impl Painter<'_> {
         let Some(b) = image else {
             return;
         };
+        self.bitmap(e, b, size, fit, 1.);
+    }
+
+    fn bitmap(&mut self, e: &Element, b: Bitmap, size: [f32; 2], fit: Fit, opacity: f32) {
         let dimensions = fit.size(size, &b, self.scale);
         let mut bounds = self.place(e, dimensions, [0.; 2]);
         if let Fit::Cover(pos) = fit {
@@ -298,14 +373,29 @@ impl Painter<'_> {
             bounds.y = clip.y + (clip.height - bounds.height) * pos[1].clamp(0., 1.);
             self.canvas.set_clip(Some(clip));
         }
-        if let Ok(rgba) = b.pixels.as_ref().try_into() {
+        let degrees = e.float("rotation").unwrap_or(0.);
+        if let Ok(rgba) = b.pixels.as_ref().try_into()
+            && degrees == 0.
+            && opacity == 1.
+        {
             self.canvas.fill(
                 bounds,
                 retroflux_ui::Color(rgba),
                 e.float("cornerRadius").unwrap_or(0.) * self.width,
             );
         } else {
-            self.canvas.image(bounds, b.width, b.height, b.pixels);
+            self.canvas.transformed_image(
+                bounds,
+                b.width,
+                b.height,
+                b.pixels,
+                retroflux_ui::ImageTransform {
+                    degrees,
+                    origin: e.pair("rotationOrigin").unwrap_or([0.5; 2]),
+                    opacity: [opacity; 2],
+                    flip_y: false,
+                },
+            );
         }
         self.canvas.set_clip(None);
     }

@@ -1,0 +1,337 @@
+//! A bounded, demand-driven media player. A lane owns at most one displayed
+//! picture and one future picture. Decoders never run on the display thread.
+//! The host wakes at the next presentation time, not at the decoder's speed.
+mod animation;
+mod stream;
+mod video;
+
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use retroflux_library::Media;
+use retroflux_theme::Element;
+
+use super::assets::Raster;
+use super::data::Page;
+use stream::{Frame, Session, Worker};
+
+#[derive(Clone)]
+struct Picture {
+    width: u32,
+    height: u32,
+    pixels: Arc<[u8]>,
+}
+
+#[derive(PartialEq, Clone)]
+enum Source {
+    Animation {
+        path: PathBuf,
+        speed: f32,
+        direction: String,
+    },
+    Video {
+        file: Option<PathBuf>,
+        game: Option<Media>,
+        fallback: Option<PathBuf>,
+    },
+}
+
+#[derive(PartialEq, Clone)]
+struct Spec {
+    source: Source,
+    raster: Raster,
+    iterations: u32,
+}
+
+// Independent lanes keep an expensive H.264 frame from freezing the interface
+// animation. Fixed limits bound both worker stacks and the working set.
+#[derive(Default)]
+pub(super) struct Playback {
+    video: Lane,
+    animations: [Lane; 2],
+    // Coalesce independent decoder clocks into at most one presentation per
+    // display interval. Input, newly loaded assets and first frames bypass it.
+    not_before: Option<Instant>,
+    pub fade: Option<Instant>,
+    pub videos: bool,
+    pub animated: bool,
+}
+
+#[derive(Default)]
+struct Lane {
+    worker: Option<Worker>,
+    track: Option<Track>,
+    used: bool,
+}
+
+struct Track {
+    spec: Spec,
+    session: Option<Session>,
+    start: Option<Instant>,
+    due: Option<Instant>,
+    elapsed: Duration,
+    picture: Option<Picture>,
+    ended: bool,
+}
+
+pub(super) enum Display {
+    Still,
+    Blank,
+    Moving(super::assets::Bitmap, f32),
+}
+
+impl Playback {
+    pub fn begin(&mut self) {
+        self.fade = None;
+        for lane in self.lanes() {
+            lane.used = false;
+        }
+    }
+
+    fn lanes(&mut self) -> impl Iterator<Item = &mut Lane> {
+        std::iter::once(&mut self.video).chain(&mut self.animations)
+    }
+
+    pub fn finish(&mut self) {
+        for lane in self.lanes().filter(|lane| !lane.used) {
+            lane.track = None;
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.not_before = None;
+        self.begin();
+        self.finish();
+    }
+
+    // First-frame work is asynchronous like asset discovery. Once started,
+    // steady playback uses only absolute deadlines (no loading indicator).
+    pub fn pending(&self) -> bool {
+        std::iter::once(&self.video)
+            .chain(&self.animations)
+            .any(|lane| {
+                lane.track
+                    .as_ref()
+                    .is_some_and(|t| t.start.is_none() && t.session.is_some())
+            })
+    }
+
+    pub fn presented(&mut self, now: Instant) {
+        // Input can force faster redraws. Don't let that continually push
+        // out the next scheduled frame and starve an active decoder.
+        if self.not_before.is_none_or(|due| due <= now) {
+            self.not_before = Some(now + super::motion::FRAME);
+        }
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        std::iter::once(&self.video)
+            .chain(&self.animations)
+            .filter_map(|lane| lane.track.as_ref()?.wake(self.not_before))
+            .min()
+    }
+
+    pub fn update(&mut self, now: Instant) -> bool {
+        let mut changed = false;
+        let not_before = self.not_before;
+        for lane in self.lanes() {
+            if let Some(track) = &mut lane.track
+                && track.wake(not_before).is_some_and(|due| now >= due)
+            {
+                track.advance(&mut lane.worker, now);
+                if track.due.is_some_and(|due| due <= now) {
+                    // Poll only a late decoder, without invalidating the display list.
+                    track.due = Some(now + Duration::from_millis(4));
+                } else {
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn display(
+        &mut self,
+        e: &Element,
+        page: &Page<'_>,
+        index: usize,
+        raster: Raster,
+        now: Instant,
+    ) -> Display {
+        let (lane, source, delay) = if e.kind == "animation" {
+            if !self.animated {
+                return Display::Blank;
+            }
+            let Some(path) = e.path("path") else {
+                return Display::Blank;
+            };
+            let Some(lane) = self.animations.iter_mut().find(|lane| !lane.used) else {
+                return Display::Blank;
+            };
+            (
+                lane,
+                Source::Animation {
+                    path: path.to_owned(),
+                    speed: e.float("speed").unwrap_or(1.).clamp(0.1, 10.),
+                    direction: e.string("direction").unwrap_or("normal").to_owned(),
+                },
+                Duration::ZERO,
+            )
+        } else {
+            if self.video.used || !self.videos {
+                return Display::Still;
+            }
+            let file = e.path("path").map(PathBuf::from);
+            let game = if file.is_none() {
+                page.media(index, "video")
+            } else {
+                None
+            };
+            let fallback = e.path("default").map(PathBuf::from);
+            if file.is_none() && game.is_none() && fallback.is_none() {
+                return Display::Still;
+            }
+            let delay = if e.string("imageType").is_some() {
+                Duration::from_secs_f32(e.float("delay").unwrap_or(1.5).clamp(0., 15.))
+            } else {
+                Duration::ZERO
+            };
+            (
+                &mut self.video,
+                Source::Video {
+                    file,
+                    game,
+                    fallback,
+                },
+                delay,
+            )
+        };
+        let spec = Spec {
+            source,
+            raster,
+            iterations: e.uint("iterationCount").unwrap_or(0).min(10),
+        };
+        lane.used = true;
+        if lane.track.as_ref().is_none_or(|t| t.spec != spec) {
+            lane.track = Some(Track::new(spec, now + delay));
+        }
+        let track = lane.track.as_mut().unwrap();
+        if track.session.is_none() && track.due.is_some_and(|due| now >= due) {
+            track.advance(&mut lane.worker, now);
+        }
+        let Some(picture) = &track.picture else {
+            return if track.ended && e.string("onIterationsDone") != Some("image") {
+                Display::Blank
+            } else {
+                Display::Still
+            };
+        };
+        let mut opacity = 1.;
+        if e.kind == "video" {
+            let duration = e.float("fadeInTime").unwrap_or(1.).clamp(0., 8.);
+            let elapsed = now
+                .saturating_duration_since(track.start.unwrap())
+                .as_secs_f32();
+            if elapsed < duration {
+                opacity = elapsed / duration;
+                self.fade = Some(now + super::motion::FRAME);
+            }
+        }
+        Display::Moving(
+            super::assets::Bitmap {
+                width: picture.width,
+                height: picture.height,
+                pixels: picture.pixels.clone(),
+                aspect: picture.width as f32 / picture.height as f32,
+            },
+            opacity,
+        )
+    }
+}
+
+impl Track {
+    fn wake(&self, not_before: Option<Instant>) -> Option<Instant> {
+        let due = self.due?;
+        Some(if self.start.is_some() {
+            due.max(not_before.unwrap_or(due))
+        } else {
+            due
+        })
+    }
+
+    fn new(spec: Spec, due: Instant) -> Self {
+        Self {
+            spec,
+            due: Some(due),
+            start: None,
+            elapsed: Duration::ZERO,
+            picture: None,
+            session: None,
+            ended: false,
+        }
+    }
+
+    fn advance(&mut self, worker: &mut Option<Worker>, now: Instant) {
+        if self.session.is_none() {
+            if worker.is_none() {
+                *worker = Worker::start();
+            }
+            let Some(owner) = worker else {
+                self.due = None;
+                return;
+            };
+            match owner.open(self.spec.clone()) {
+                Ok(session) => self.session = Some(session),
+                Err(mpsc::TrySendError::Full(_)) => (), // previous selection retiring
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    *worker = None;
+                    self.due = None;
+                }
+            }
+            return;
+        }
+        let session = self.session.as_ref().unwrap();
+        let frame = match session.frames.try_recv() {
+            Ok(frame) => frame,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Frame::Failed,
+        };
+        self.due = None;
+        match frame {
+            Frame::Picture(picture, next) => {
+                self.picture = Some(picture);
+                let start = *self.start.get_or_insert(now);
+                if let Some(next) = next {
+                    // Recover after stalls without decoding a backlog. Animations
+                    // sample the clock directly; video continues in decode order.
+                    let elapsed = now.saturating_duration_since(start);
+                    // A high-speed animation can request submillisecond
+                    // samples. Skip over those rather than waking above 60 Hz.
+                    let next = next.max(self.elapsed + super::motion::FRAME);
+                    let next = if next <= elapsed {
+                        elapsed + super::motion::FRAME
+                    } else {
+                        next
+                    };
+                    if session.request.try_send(next).is_ok() {
+                        self.elapsed = next;
+                        self.due = start.checked_add(next);
+                    }
+                }
+            }
+            Frame::End | Frame::Failed => {
+                self.ended = matches!(frame, Frame::End);
+                self.picture = None;
+            }
+        }
+        if self.due.is_none() {
+            self.session = None;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) use video::tests::red as preview;
+#[cfg(test)]
+mod tests;

@@ -192,6 +192,20 @@ impl Menu {
             .is_some_and(|b| b.game_selected() && b.details().is_none())
     }
 
+    pub(super) fn set_active(&mut self, active: bool) -> bool {
+        let Some(theme) = &mut self.theme else {
+            return false;
+        };
+        if theme.suspended != active {
+            return false;
+        }
+        theme.suspended = !active;
+        if !active {
+            theme.stop();
+        }
+        true
+    }
+
     pub fn loading(&self) -> bool {
         self.theme.as_ref().is_some_and(theme::Runtime::pending)
             || self
@@ -201,12 +215,16 @@ impl Menu {
     }
 
     pub fn update(&mut self) -> bool {
-        let themed = self.theme.as_mut().is_some_and(theme::Runtime::update);
-        let Some(browser) = &mut self.browser else {
-            return themed;
-        };
-        let changed = self.power.update(std::time::Instant::now()) || themed;
-        browser.update() || changed
+        self.poll_updates().0
+    }
+
+    // Visual-only updates (including every preview frame) must not cancel
+    // a tap. Structural browser changes can reuse indices for different rows.
+    pub(super) fn poll_updates(&mut self) -> (bool, bool) {
+        let animation = self.theme.as_mut().is_some_and(theme::Runtime::update);
+        let battery = self.browser.is_some() && self.power.update(std::time::Instant::now());
+        let listing = self.browser.as_mut().is_some_and(Browser::update);
+        (animation || battery || listing, listing)
     }
 
     pub fn deadline(&self) -> Option<std::time::Instant> {
@@ -216,7 +234,7 @@ impl Menu {
             .map(|_| std::time::Instant::now() + std::time::Duration::from_millis(5))
             .into_iter()
             .chain(self.power.deadline())
-            .chain(self.theme.as_ref().and_then(|t| t.deadline))
+            .chain(self.theme.as_ref().and_then(theme::Runtime::deadline))
             .min()
     }
 
@@ -253,6 +271,20 @@ impl Menu {
     }
 
     pub fn navigate(&mut self, movement: Movement, repeat: bool) -> bool {
+        let moved = self.move_cursor(movement, repeat);
+        if moved && let Some(theme) = &mut self.theme {
+            let root = self.picker.is_none()
+                && self.sizes.is_none()
+                && self
+                    .browser
+                    .as_ref()
+                    .map_or(self.system.is_none(), |b| b.depth() == 0);
+            theme.sound(if root { "systembrowse" } else { "scroll" });
+        }
+        moved
+    }
+
+    fn move_cursor(&mut self, movement: Movement, repeat: bool) -> bool {
         if self.error.is_some() {
             return false;
         }
@@ -297,6 +329,25 @@ impl Menu {
 
     /// Resolve `Confirm` and `Fresh` to the focused row action in the host before calling this.
     pub fn apply(&mut self, message: Message) -> Option<retroflux_library::Game> {
+        let launch = self.dispatch(message);
+        if let Some(theme) = &mut self.theme {
+            if launch.is_some() {
+                theme.stop();
+            } else {
+                if self.picker.is_some() {
+                    theme.hide();
+                }
+                theme.sound(match message {
+                    Message::Favorite(..) | Message::ToggleFavorite => "favorite",
+                    Message::Back => "back",
+                    _ => "select",
+                });
+            }
+        }
+        launch
+    }
+
+    fn dispatch(&mut self, message: Message) -> Option<retroflux_library::Game> {
         if self.error.is_some() {
             if message == Message::Back {
                 self.error = None;

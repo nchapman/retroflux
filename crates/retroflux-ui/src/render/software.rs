@@ -83,7 +83,10 @@ impl SoftwareRenderer {
 fn draw_image(pixels: &mut [u16], stride: usize, viewport: [u32; 2], quad: &Quad, image: &Image) {
     let src: &[[u8; 4]] = bytemuck::cast_slice(&image.pixels);
     let pitch = image.width as usize;
-    if src.len() == 1 {
+    if image.rotation != [1., 0.] {
+        return draw_rotated(pixels, stride, viewport, quad, image, src);
+    }
+    if src.len() == 1 && image.opacity == [1.; 2] {
         let solid = Quad {
             radius: 0.,
             color: src[0],
@@ -110,6 +113,18 @@ fn draw_image(pixels: &mut [u16], stride: usize, viewport: [u32; 2], quad: &Quad
     let dx = (x0 - left) as u32;
     let dy = (y0 - top) as u32;
     let rows = (y0 as usize..bottom).enumerate();
+    // Reflections use the same column lookup and contiguous spans as artwork.
+    // Only the source row and alpha change per scanline.
+    let source_row = |row: usize| {
+        if image.flip_y {
+            image.height as usize - 1 - row
+        } else {
+            row
+        }
+    };
+    let [a, b] = image.opacity;
+    let slope = (b - a) / height;
+    let opacity = |i: usize| a + slope * (dy as f32 + i as f32 + 0.5);
     // At very large coordinates f32 can round a clipped edge past the
     // original box. Only walk contiguous rows if the entire span fits.
     if width == image.width as f32
@@ -120,11 +135,9 @@ fn draw_image(pixels: &mut [u16], stride: usize, viewport: [u32; 2], quad: &Quad
         && rows.len() <= (image.height - dy) as usize
     {
         for (i, y) in rows {
-            let offset = (dy as usize + i) * pitch + dx as usize;
+            let offset = source_row(dy as usize + i) * pitch + dx as usize;
             let dst = &mut pixels[y * stride + start..y * stride + end];
-            for (pixel, &sample) in dst.iter_mut().zip(&src[offset..]) {
-                composite(pixel, sample);
-            }
+            composite_row(dst, src[offset..].iter().copied(), opacity(i));
         }
         return;
     }
@@ -138,10 +151,66 @@ fn draw_image(pixels: &mut [u16], stride: usize, viewport: [u32; 2], quad: &Quad
         .map(|i| nearest(dx, i, image.width, width as u32) as u16)
         .collect();
     for (i, y) in rows {
-        let offset = nearest(dy, i, image.height, height as u32) * pitch;
+        let offset = source_row(nearest(dy, i, image.height, height as u32)) * pitch;
         let dst = &mut pixels[y * stride + start..y * stride + end];
-        for (pixel, &x) in dst.iter_mut().zip(&columns) {
-            composite(pixel, src[offset + usize::from(x)]);
+        let samples = columns.iter().map(|&x| src[offset + usize::from(x)]);
+        composite_row(dst, samples, opacity(i));
+    }
+}
+
+fn composite_row(dst: &mut [u16], samples: impl Iterator<Item = [u8; 4]>, opacity: f32) {
+    let pairs = dst.iter_mut().zip(samples);
+    if opacity == 1. {
+        for (pixel, sample) in pairs {
+            composite(pixel, sample);
+        }
+    } else {
+        for (pixel, mut sample) in pairs {
+            sample[3] = (f32::from(sample[3]) * opacity + 0.5) as u8;
+            composite(pixel, sample);
+        }
+    }
+}
+
+fn draw_rotated(
+    pixels: &mut [u16],
+    stride: usize,
+    viewport: [u32; 2],
+    quad: &Quad,
+    image: &Image,
+    src: &[[u8; 4]],
+) {
+    let [left, top, width, height] = quad.bounds;
+    let [x0, y0, x1, y1] = quad.visible;
+    let start = x0 as usize;
+    let end = (x1 as usize).min(viewport[0] as usize);
+    if start >= end {
+        return;
+    }
+    let [cos, sin] = image.rotation;
+    let [a, b] = image.opacity;
+    let pitch = image.width as usize;
+    let last = image.height as usize - 1;
+    let sx = image.width as f32 / width;
+    let sy = image.height as f32 / height;
+    let slope = (b - a) / height;
+    for y in y0 as usize..(y1 as usize).min(viewport[1] as usize) {
+        let dy = y as f32 + 0.5 - top;
+        let row = &mut pixels[y * stride + start..y * stride + end];
+        for (x, pixel) in (start..end).zip(row) {
+            // Inverse-map centers without accumulating error across the row.
+            let dx = x as f32 + 0.5 - left;
+            let u = dx * cos + dy * sin;
+            let v = dy * cos - dx * sin;
+            if u < 0. || u >= width || v < 0. || v >= height {
+                continue;
+            }
+            let tx = ((u * sx) as usize).min(pitch - 1);
+            let ty = ((v * sy) as usize).min(last);
+            let ty = if image.flip_y { last - ty } else { ty };
+            let mut sample = src[ty * pitch + tx];
+            sample[3] = (f32::from(sample[3]) * (a + slope * v) + 0.5) as u8;
+            composite(pixel, sample);
         }
     }
 }
@@ -199,7 +268,15 @@ fn draw_quad(
                 // Sample relative to the unclipped box, never a neighboring region.
                 let [u, v, w, h] = quad.atlas;
                 let tx = u as usize + (dx * w / width).clamp(0.0, w - 1.0) as usize;
-                let ty = v as usize + (dy * h / height).clamp(0.0, h - 1.0) as usize;
+                let mut row = (dy * h / height).clamp(0.0, h - 1.0) as usize;
+                if radius < -1. {
+                    let [_, _, a, b] = quad.transform;
+                    coverage *= a + (b - a) * (dy / height).clamp(0., 1.);
+                    if radius == -2. {
+                        row = h as usize - 1 - row;
+                    }
+                }
+                let ty = v as usize + row;
                 for (channel, sample) in color.iter_mut().zip(texels[ty * pitch + tx]) {
                     *channel = ((u16::from(*channel) * u16::from(sample) + 127) / 255) as u8;
                 }

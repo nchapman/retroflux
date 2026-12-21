@@ -5,10 +5,12 @@ mod assets;
 mod chrome;
 mod data;
 mod layers;
+mod media;
 mod motion;
 mod primary;
 mod scenes;
 mod scroll;
+mod sounds;
 
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
@@ -23,10 +25,14 @@ use scenes::Scenes;
 
 pub(super) struct Runtime {
     pub options: appearance::Options,
+    pub suspended: bool,
     scenes: Scenes,
     assets: Assets,
     navigation: NavigationMode,
     motion: motion::Motion,
+    playback: media::Playback,
+    sounds: sounds::Sounds,
+    camera: motion::Camera,
     scroll: Option<scroll::Scroll>,
     pub deadline: Option<Instant>,
 }
@@ -49,41 +55,75 @@ impl Runtime {
         let options = appearance::Options::new(path, theme.capabilities(), &mut settings, storage);
         Ok(Self {
             options,
+            suspended: false,
             scenes: Scenes::new(theme, settings)?,
             assets: Assets::default(),
             navigation: NavigationMode::List,
             motion: motion::Motion::default(),
+            playback: Default::default(),
+            sounds: Default::default(),
+            camera: Default::default(),
             scroll: None,
             deadline: None,
         })
     }
 
     pub fn choose(&mut self, option: usize, value: usize) -> crate::AppResult<()> {
+        if self.options.toggle(option, value) {
+            self.stop();
+            return Ok(());
+        }
         let Some(settings) = self.options.selection(option, value) else {
             return Ok(());
         };
         // Keep the current scenes and preferences if reopening the theme fails.
         self.scenes = Scenes::new(Theme::open(&self.options.path)?, settings.clone())?;
-        self.motion = motion::Motion::default();
+        self.stop();
         self.scroll = None;
         self.navigation = NavigationMode::List;
-        self.deadline = None;
         self.options.commit(option, value, settings);
         Ok(())
     }
 
+    pub fn stop(&mut self) {
+        self.hide();
+        self.sounds.stop();
+        self.motion = Default::default();
+    }
+
+    pub fn hide(&mut self) {
+        self.playback.stop();
+        self.camera = Default::default();
+        self.deadline = None;
+    }
+
+    pub fn sound(&mut self, event: &str) {
+        if !self.suspended && self.options.enabled("Navigation Sounds") {
+            self.sounds.play(event);
+        }
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+            .into_iter()
+            .chain(self.playback.deadline())
+            .min()
+    }
+
     pub fn pending(&self) -> bool {
-        self.scenes.pending || self.assets.pending()
+        self.scenes.pending || self.assets.pending() || self.playback.pending()
     }
 
     pub fn update(&mut self) -> bool {
         let scenes = self.scenes.update();
         let assets = self.assets.update();
-        let tick = self.deadline.is_some_and(|at| Instant::now() >= at);
+        let now = Instant::now();
+        let media = self.playback.update(now);
+        let tick = self.deadline.is_some_and(|at| now >= at);
         if tick {
             self.deadline = None;
         }
-        scenes || assets || tick
+        scenes || assets || media || tick
     }
 
     pub fn navigate(
@@ -117,6 +157,23 @@ impl Runtime {
     }
 
     pub fn layout(
+        &mut self,
+        menu: &mut Menu,
+        ui: &mut Ui,
+        viewport: Viewport,
+    ) -> Option<Frame<Message>> {
+        self.playback.begin();
+        self.playback.videos = !self.suspended && self.options.enabled("Video Previews");
+        self.playback.animated = !self.suspended && self.options.enabled("Animations");
+        let frame = self.paint(menu, ui, viewport);
+        self.playback.finish();
+        if self.suspended || frame.is_none() {
+            self.hide();
+        }
+        frame
+    }
+
+    fn paint(
         &mut self,
         menu: &mut Menu,
         ui: &mut Ui,
@@ -164,6 +221,8 @@ impl Runtime {
             }
             return None;
         };
+        self.sounds.bind(&scene.sounds);
+        let now = Instant::now();
         let status = chrome::Status {
             menu: overlay,
             system: key.systems,
@@ -175,17 +234,29 @@ impl Runtime {
         let mut p = Painter {
             canvas: ui.canvas(viewport),
             assets: &mut self.assets,
+            playback: &mut self.playback,
+            now,
             width,
             height,
             scale: viewport.scale(),
         };
-        let now = Instant::now();
         let mut scroll = scroll::Scroll::begin(previous, &page, index, &key, viewport, now);
+        let primary = &scene.layers[scene.primary];
+        let offset = if !overlay
+            && primary.kind == "carousel"
+            && p.playback.animated
+            && primary.string("itemTransitions") != Some("instant")
+        {
+            self.camera.sample(key.systems, page.len(), index, now)
+        } else {
+            self.camera = Default::default();
+            0.
+        };
         if !overlay {
             p.canvas.fill(p.screen(), Color::BLACK, 0.);
             for (i, e) in scene.layers.iter().enumerate() {
                 if i == scene.primary {
-                    self.navigation = p.primary(e, &page, index, cursor, &mut self.scenes);
+                    self.navigation = p.primary(e, &page, index, cursor, &mut self.scenes, offset);
                 } else {
                     p.layer(e, &page, index, &key, scene.counts, &mut scroll);
                 }
@@ -205,16 +276,24 @@ impl Runtime {
                 self.navigation = NavigationMode::List;
                 return None;
             }
-            let (frame, tick) =
-                self.motion
-                    .compose(ui, key, &scene.transitions, content, Instant::now());
-            self.deadline = tick.into_iter().chain(scroll.deadline).min();
+            let (frame, tick) = self
+                .motion
+                .compose(ui, key, &scene.transitions, content, now);
+            self.deadline = tick
+                .into_iter()
+                .chain(scroll.deadline)
+                .chain(self.playback.fade)
+                .chain(self.camera.deadline)
+                .min();
+            self.playback.presented(now);
             self.scroll = Some(scroll);
             frame
         };
         let mut p = Painter {
             canvas: ui.canvas(viewport),
             assets: &mut self.assets,
+            playback: &mut self.playback,
+            now,
             width,
             height,
             scale: viewport.scale(),
@@ -244,6 +323,8 @@ impl Runtime {
 struct Painter<'a> {
     canvas: Canvas<'a, Message>,
     assets: &'a mut Assets,
+    playback: &'a mut media::Playback,
+    now: Instant,
     width: f32,
     height: f32,
     scale: f32,

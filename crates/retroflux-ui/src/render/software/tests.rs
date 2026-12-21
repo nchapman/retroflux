@@ -223,3 +223,119 @@ fn shared_images_count_once_and_do_not_consume_glyph_pages() {
     assert!(pixels.contains(&0xffff));
     assert!(pixels.iter().any(|&p| p != 0xffff));
 }
+
+#[test]
+fn rotation_about_external_pivot_moves_offscreen_art_into_translated_clip() {
+    let mut ui = crate::tests::ui();
+    let mut canvas = ui.canvas::<()>(Viewport::new(7, 5, 5., 1.).unwrap());
+    // Clockwise about (0, 2) moves the top left to (4, 2), with the
+    // source rows running from right to left. Clip off the bottom row.
+    canvas.set_clip(Some(Rect {
+        x: 0.,
+        y: 0.,
+        width: 7.,
+        height: 3.,
+    }));
+    canvas.transformed_image(
+        Rect {
+            x: 0.,
+            y: -2.,
+            width: 2.,
+            height: 2.,
+        },
+        2,
+        2,
+        [
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ]
+        .into(),
+        crate::ImageTransform {
+            degrees: 90.,
+            origin: [0., 2.],
+            ..Default::default()
+        },
+    );
+    let mut frame = canvas.finish();
+    frame.translate(1., -1.);
+    let mut pixels = [0; 8 * 5];
+    SoftwareRenderer::default()
+        .draw(&mut ui, &frame, &mut pixels, 8)
+        .unwrap();
+    let mut expected = [0; 8 * 5];
+    expected[11..13].copy_from_slice(&[0x001f, 0xf800]);
+    assert_eq!(pixels, expected);
+}
+
+#[test]
+fn reflection_flips_texels_not_the_clipped_alpha_ramp() {
+    let mut ui = crate::tests::ui();
+    let mut canvas = ui.canvas::<()>(Viewport::new(4, 5, 5., 1.).unwrap());
+    canvas.set_clip(Some(Rect {
+        x: 1.,
+        y: 1.,
+        width: 2.,
+        height: 3.,
+    }));
+    canvas.transformed_image(
+        Rect {
+            x: 0.,
+            y: 0.,
+            width: 4.,
+            height: 4.,
+        },
+        1,
+        2,
+        [255, 0, 0, 128, 0, 255, 0, 255].into(),
+        crate::ImageTransform {
+            flip_y: true,
+            opacity: [1., 0.],
+            ..Default::default()
+        },
+    );
+    let mut pixels = [0; 4 * 5];
+    let frame = canvas.finish();
+    SoftwareRenderer::default()
+        .draw(&mut ui, &frame, &mut pixels, 4)
+        .unwrap();
+    // Pixel centers at 3/8, 5/8 and 7/8; red already has half opacity.
+    assert_eq!(
+        pixels.as_chunks::<4>().0,
+        [
+            [0; 4],
+            [0, 39 << 5, 39 << 5, 0],
+            [0, 6 << 11, 6 << 11, 0],
+            [0, 2 << 11, 2 << 11, 0],
+            [0; 4],
+        ]
+    );
+}
+
+#[test]
+fn single_texel_rotation_leaves_bounding_box_corners_untouched() {
+    let mut ui = crate::tests::ui();
+    let mut canvas = ui.canvas::<()>(Viewport::new(7, 7, 7., 1.).unwrap());
+    canvas.transformed_image(
+        Rect {
+            x: 2.,
+            y: 2.,
+            width: 3.,
+            height: 3.,
+        },
+        1,
+        1,
+        [255; 4].into(),
+        crate::ImageTransform {
+            degrees: -45.,
+            ..Default::default()
+        },
+    );
+    let frame = canvas.finish();
+    let mut pixels = [0; 49];
+    SoftwareRenderer::default()
+        .draw(&mut ui, &frame, &mut pixels, 7)
+        .unwrap();
+    for (i, pixel) in pixels.into_iter().enumerate() {
+        let distance = (i % 7).abs_diff(3) + (i / 7).abs_diff(3);
+        assert_eq!(pixel, if distance <= 2 { 0xffff } else { 0 }, "pixel {i}");
+    }
+}

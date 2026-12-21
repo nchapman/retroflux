@@ -150,7 +150,12 @@ fn local_preferences_are_theme_scoped_and_never_override_explicit_settings() {
         |settings| super::super::theme::Runtime::new(&path, settings, Some(&storage)).unwrap();
     let mut runtime = load(Settings::default());
     runtime.choose(0, 1).unwrap();
-    assert_eq!(load(Settings::default()).options.settings.variant, "half");
+    assert!(runtime.options.enabled("Video Previews"));
+    runtime.choose(6, 1).unwrap();
+    let reloaded = load(Settings::default());
+    assert!(!reloaded.options.enabled("Video Previews"));
+    assert!(reloaded.options.enabled("Animations"));
+    assert_eq!(reloaded.options.settings.variant, "half");
     let mut explicit = load(Settings {
         variant: "full".into(),
         ..Settings::default()

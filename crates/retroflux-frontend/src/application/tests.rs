@@ -106,6 +106,51 @@ fn settle(app: &mut Application<GameScreen<Recorder>>) {
 }
 
 #[test]
+fn a_theme_redraw_between_press_and_release_keeps_an_unchanged_button_live() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("capabilities.xml"), "<themeCapabilities/>").unwrap();
+    std::fs::write(
+        dir.path().join("theme.xml"),
+        r#"<theme><view name="system">
+        <textlist name="list"/><text name="ticker"><text>A very long title</text>
+        <size>0.04 0.1</size><container>true</container><containerType>horizontal</containerType>
+        <containerStartDelay>0</containerStartDelay></text></view></theme>"#,
+    )
+    .unwrap();
+    let mut menu = Menu::default();
+    menu.set_theme(dir.path(), Default::default()).unwrap();
+    let mut app: Application<GameScreen<Recorder>> = Application::new(Platform::Desktop, menu);
+    let mut surface = Surface::default();
+    let draw = |app: &mut Application<GameScreen<Recorder>>, surface: &mut Surface| {
+        app.draw(surface, (640, 480), || {}).unwrap();
+    };
+    draw(&mut app, &mut surface);
+    settle(&mut app);
+    draw(&mut app, &mut surface);
+    let tap = |down| Event::Pointer {
+        down,
+        x: 24.,
+        y: 58.,
+    };
+    let tick = |app: &mut Application<GameScreen<Recorder>>| {
+        let end = Instant::now() + Duration::from_secs(1);
+        while !app.update() {
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+    };
+    tick(&mut app);
+    // The window can deliver a new press before honoring a redraw request.
+    app.input(tap(true));
+    assert!(app.press.is_some());
+    draw(&mut app, &mut surface);
+    tick(&mut app);
+    draw(&mut app, &mut surface);
+    app.input(tap(false));
+    assert!(app.can_go_back());
+}
+
+#[test]
 fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
     for platform in [
         Platform::Desktop,

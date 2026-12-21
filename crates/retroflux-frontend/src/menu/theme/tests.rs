@@ -37,6 +37,7 @@ fn settle_at(menu: &mut Menu, ui: &mut Ui, target: Viewport) -> Frame<Message> {
 }
 
 mod compatibility;
+mod motion_and_media;
 
 #[test]
 fn implicit_primary_keeps_themes_with_only_secondary_layers_navigable() {

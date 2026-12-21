@@ -32,6 +32,45 @@ fn measure(label: &str, n: u32, mut run: impl FnMut()) {
     println!("{label}: {:?} mean ({n} iterations)", start.elapsed() / n);
 }
 
+// Model the host's deadline-driven rendering separately from the tight
+// layout loop. Include a single move and the idle tail after it settles.
+fn motion(
+    menu: &mut Menu,
+    ui: &mut Ui,
+    viewport: Viewport,
+    renderer: &mut SoftwareRenderer,
+    pixels: &mut [u16],
+    width: usize,
+) -> retroflux_frontend::AppResult<()> {
+    let start = Instant::now();
+    let end = start + Duration::from_secs(1);
+    let mut costs = Vec::new();
+    let mut dirty = menu.navigate(Movement::List(Navigation::Down), false);
+    while Instant::now() < end {
+        let before = Instant::now();
+        if menu.update() || dirty {
+            dirty = false;
+            let frame = menu.layout(ui, viewport);
+            renderer.draw(ui, &frame, pixels, width)?;
+            costs.push(before.elapsed());
+        }
+        let Some(deadline) = menu.deadline().filter(|d| *d < end) else {
+            break;
+        };
+        std::thread::park_timeout(deadline.saturating_duration_since(Instant::now()));
+    }
+    costs.sort_unstable();
+    if !costs.is_empty() {
+        println!(
+            "one move, 1s window: {} redraws, median {:?}, p95 {:?} (update + layout + RGB565)",
+            costs.len(),
+            costs[costs.len() / 2],
+            costs[costs.len() * 95 / 100]
+        );
+    }
+    Ok(())
+}
+
 fn main() -> retroflux_frontend::AppResult<()> {
     let mut args = std::env::args().skip(1);
     let dir = args
@@ -96,6 +135,14 @@ fn main() -> retroflux_frontend::AppResult<()> {
                 .draw(&mut ui, &frame, black_box(&mut pixels), w as usize)
                 .unwrap()
         });
+        motion(
+            &mut menu,
+            &mut ui,
+            viewport,
+            &mut renderer,
+            &mut pixels,
+            w as usize,
+        )?;
         let movement = Movement::List(Navigation::Down);
         for _ in 0..10 {
             menu.navigate(movement, false);

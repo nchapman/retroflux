@@ -14,7 +14,7 @@ mod list;
 #[cfg(any(feature = "gpu", feature = "gles", feature = "software"))]
 mod render;
 
-pub use canvas::{Canvas, TextAlign, TextStyle};
+pub use canvas::{Canvas, ImageTransform, TextAlign, TextStyle};
 pub use element::{Color, Element, column, image, paragraph, row, spacer, text};
 pub use frame::{Frame, Press, Rect, Viewport};
 pub use layout::Ui;

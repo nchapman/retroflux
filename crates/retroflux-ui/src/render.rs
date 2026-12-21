@@ -36,8 +36,10 @@ struct Quad {
     visible: [f32; 4],
     viewport: [f32; 2],
     atlas: [f32; 4], // Texel origin and source size.
-    radius: f32,     // Negative for textured quads.
+    // Negative selects the shader path: -1 plain texture, -2 flipped, -3 other effects.
+    radius: f32,
     color: [u8; 4],
+    transform: [f32; 4], // cosine, sine, top and bottom opacity
 }
 
 // GLES packs artwork alongside glyphs. Desktop and software use the frame
@@ -85,27 +87,34 @@ fn prepare<'a, M>(
                 }
             }
         };
-        let (bounds, clip, color, radius, region) = match *primitive {
+        let mut transform = [1., 0., 1., 1.];
+        let (bounds, visible, color, radius, region) = match *primitive {
             Primitive::Rect {
                 bounds,
                 clip,
                 color,
                 radius,
-            } => (bounds, clip, color, radius.max(0.0), [0.0; 4]),
+            } => (
+                bounds,
+                bounds.intersect(clip).and_then(|r| r.intersect(screen)),
+                color,
+                radius.max(0.0),
+                [0.0; 4],
+            ),
             Primitive::Image {
                 bounds,
                 clip,
                 ref image,
             } => {
+                let [cos, sin] = image.rotation;
+                let [top, bottom] = image.opacity;
+                transform = [cos, sin, top, bottom];
+                // Image clips already include the (possibly rotated) extent.
+                let Some(visible) = clip.intersect(screen) else {
+                    continue;
+                };
                 let key = image_key(image);
                 let region = if !pack_images {
-                    if bounds
-                        .intersect(clip)
-                        .and_then(|r| r.intersect(screen))
-                        .is_none()
-                    {
-                        continue;
-                    }
                     images.push((quads.len(), image));
                     [0., 0., image.width as f32, image.height as f32]
                 } else if let Some(&region) = regions.get(&key) {
@@ -122,7 +131,14 @@ fn prepare<'a, M>(
                     regions.insert(key, region);
                     region
                 };
-                (bounds, clip, crate::Color::WHITE, -1.0, region)
+                let radius = if image.flip_y {
+                    -2.
+                } else if transform != [1., 0., 1., 1.] {
+                    -3.
+                } else {
+                    -1.
+                };
+                (bounds, Some(visible), crate::Color::WHITE, radius, region)
             }
             Primitive::Glyph {
                 key,
@@ -168,10 +184,16 @@ fn prepare<'a, M>(
                 if content == SwashContent::Color {
                     color.0[..3].fill(255);
                 }
-                (bounds, clip, color, -1.0, region)
+                (
+                    bounds,
+                    bounds.intersect(clip).and_then(|r| r.intersect(screen)),
+                    color,
+                    -1.0,
+                    region,
+                )
             }
         };
-        if let Some(r) = bounds.intersect(clip).and_then(|r| r.intersect(screen)) {
+        if let Some(r) = visible {
             quads.push(Quad {
                 bounds: [bounds.x, bounds.y, bounds.width, bounds.height],
                 visible: [r.x, r.y, r.x + r.width, r.y + r.height],
@@ -179,6 +201,7 @@ fn prepare<'a, M>(
                 atlas: region,
                 radius,
                 color: color.0,
+                transform,
             });
         }
     }

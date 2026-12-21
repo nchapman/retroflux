@@ -22,6 +22,7 @@ fn diagnostics_escape_control_characters_from_folder_names_and_expanded_paths() 
 
 pub(super) struct Scene {
     pub layers: Vec<Element>,
+    pub sounds: Vec<Element>,
     pub primary: usize,
     pub transitions: retroflux_theme::Profile,
     pub counts: Option<Counts>,
@@ -57,6 +58,12 @@ fn compile(
     };
     let compiled = theme.compile(folder, &key.name, &settings, aspect)?;
     let transitions = compiled.transitions.clone();
+    let sounds = compiled
+        .view("all")
+        .iter()
+        .filter(|e| e.kind == "sound")
+        .cloned()
+        .collect();
     let mut layers = compiled.into_browser_view(key.systems);
     let mut found = false;
     layers.retain(|e| {
@@ -71,6 +78,7 @@ fn compile(
         .position(Element::is_primary)
         .map(|primary| Scene {
             counts: None,
+            sounds,
             needs_counts: layers.iter().any(|e| {
                 e.kind == "gamelistinfo"
                     || e.string("systemdata")

@@ -197,6 +197,7 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         {
             self.sample();
         }
+        self.dirty |= self.app.set_menu_active(self.focused);
         self.dirty |= self.app.update();
         if self.dirty || self.app.deadline().is_some_and(|due| due <= now) {
             draw(&mut self.ready, |before| {
