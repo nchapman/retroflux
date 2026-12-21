@@ -25,6 +25,7 @@ impl Emulator for Counter {
     };
     const SAVE_RAM_BYTES: usize = 2;
     const STATE_BYTES: usize = 2;
+    const ATOMIC_RESTORE: bool = true;
     const OPTIONS: &'static [CoreOption] = &[CoreOption {
         key: "counter_step",
         description: "Increment",
@@ -76,6 +77,9 @@ impl Emulator for Counter {
     }
 
     fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        if bytes == [254; 2] {
+            return Err("wrong game".into());
+        }
         self.value.copy_from_slice(bytes);
         assert_ne!(self.value, [255; 2], "probe state panic");
         Ok(())
@@ -253,6 +257,11 @@ fn options_battery_and_states_follow_the_loaded_session() {
         }
         assert!(retro_serialize(bytes.cast(), 2));
         assert_eq!(bytes.sub(1).cast::<[u8; 4]>().read(), [0xaa, 2, 0, 0xaa]);
+        assert!(!retro_unserialize([254_u8; 2].as_ptr().cast(), 2));
+        assert!(!SHUTDOWN.get());
+        assert_eq!(retro_get_memory_data(RAM), ram.cast());
+        assert!(retro_serialize(bytes.cast(), 2));
+        assert_eq!(bytes.cast::<[u8; 2]>().read(), [2, 0]);
         CHOICE.set(Some(c"3"));
         retro_run();
         assert_eq!(*ram.add(1), 14); // No update signalled yet.

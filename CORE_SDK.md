@@ -138,6 +138,9 @@ See [authoring patterns](docs/authoring-patterns.md) for runnable examples,
 shared codecs, time, signal integration, conformance and native diagnostics.
 On a rejected restore leave the live machine unchanged; session failure
 alone doesn't guarantee this. Test it with [rejects_corruption](docs/conformance.md).
+Once all rejection paths preserve the live machine, set `ATOMIC_RESTORE` to
+`true` to keep the session playable after a rejected snapshot. Panics and
+unannounced AV changes still end the session.
 
 Cores that omit these hooks keep the original behavior. The SDK owns the
 buffers and the host chooses storage locations. No file or C API is required
@@ -288,7 +291,14 @@ once per frame, forwards device queries, and prefers interleaved stereo batches
 with a single-sample fallback when no batch callback is installed.
 
 - `frame.joypad(port)` uses a negotiated mask or queries the 16 buttons
-  individually. A disconnected port reads as neutral.
+  individually. A disconnected port reads as neutral. For consecutive joypad
+  ports starting at zero, declare labels in `INPUT_DESCRIPTORS`. Return extra
+  pad names from `joypad_subclasses()` and implement `set_joypad_subclass` to
+  switch the selected port. `None` restores the loaded default. The exporter
+  advertises RetroPad plus the loaded system's choices and retains host
+  selections across loads. Following [RetroArch's port setup](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/command.c#L1220-L1275),
+  selection uses full device IDs (257 and 513 for subclasses 0 and 1), but
+  polling still uses the base joypad device.
 - For unchanged video, try `frame.repeat_frame()`. Loading, resetting, restoring
   state, applying a live option or accepting a new AV configuration requires
   a fresh presentation before a repeat. Submit pixels if it returns

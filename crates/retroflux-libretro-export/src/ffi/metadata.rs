@@ -72,18 +72,38 @@ fn joypad_ports(inputs: &[InputDescriptor]) -> Option<usize> {
     (count > 0 && ports.iter().all(|&port| (port as usize) < count)).then_some(count)
 }
 
-pub(super) fn register_controllers<E: Emulator>(env: sys::retro_environment_t) {
+pub(super) fn register_controllers<E: Emulator>(
+    env: sys::retro_environment_t,
+    subclasses: &[&str],
+) {
     let Some(env) = env else { return };
     let Some(count) = joypad_ports(E::INPUT_DESCRIPTORS) else {
         return;
     };
-    let pad = sys::retro_controller_description {
+    // Keep subclass IDs stable even if a label cannot be exported.
+    let names: Vec<_> = subclasses
+        .iter()
+        .take(256)
+        .enumerate()
+        .map(|(id, name)| {
+            CString::new(*name).unwrap_or_else(|_| {
+                CString::new(format!("Joypad subclass {id}")).expect("numeric label")
+            })
+        })
+        .collect();
+    let mut choices = vec![sys::retro_controller_description {
         desc: c"RetroPad".as_ptr(),
         id: sys::RETRO_DEVICE_JOYPAD,
-    };
+    }];
+    for (index, name) in names.iter().enumerate() {
+        choices.push(sys::retro_controller_description {
+            desc: name.as_ptr(),
+            id: ((index as u32 + 1) << 8) | sys::RETRO_DEVICE_JOYPAD,
+        });
+    }
     let port = sys::retro_controller_info {
-        types: &pad,
-        num_types: 1,
+        types: choices.as_ptr(),
+        num_types: choices.len() as u32,
     };
     let mut table = Vec::with_capacity(count + 1);
     table.resize(count, port);
@@ -92,7 +112,7 @@ pub(super) fn register_controllers<E: Emulator>(env: sys::retro_environment_t) {
         num_types: 0,
     });
     // SAFETY: libretro.h requires the frontend to copy the terminated table
-    // and all subobjects during this call. Ports may share one choice.
+    // and all subobjects during this call. Ports share the same choices.
     unsafe {
         env(
             sys::RETRO_ENVIRONMENT_SET_CONTROLLER_INFO,

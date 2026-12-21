@@ -11,7 +11,8 @@ use retroflux_sdk::{
     InputDescriptor, Step,
 };
 
-struct Pads;
+#[derive(Default)]
+struct Pads([Option<u8>; 2]);
 
 impl Emulator for Pads {
     const INFO: CoreInfo = CoreInfo {
@@ -39,7 +40,13 @@ impl Emulator for Pads {
     ];
 
     fn load(_: Content<'_>) -> Result<Self, CoreError> {
-        Ok(Self)
+        Ok(Self::default())
+    }
+    fn joypad_subclasses(&self) -> &'static [&'static str] {
+        &["Three button", "Six button\0invalid"]
+    }
+    fn set_joypad_subclass(&mut self, port: u32, subclass: Option<u8>) {
+        self.0[port as usize] = subclass;
     }
     fn av_info(&self) -> AvInfo {
         AvInfo {
@@ -55,7 +62,10 @@ impl Emulator for Pads {
     fn reset(&mut self) {}
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         let buttons = frame.joypad(1).0;
-        LOG.with_borrow_mut(|log| log.buttons.push(buttons));
+        LOG.with_borrow_mut(|log| {
+            log.buttons.push(buttons);
+            log.pads.push(self.0);
+        });
         Ok(Step::Continue)
     }
 }
@@ -80,6 +90,7 @@ struct Log {
     descriptors: usize,
     tables: Vec<Vec<(u32, Vec<u8>)>>,
     buttons: Vec<u16>,
+    pads: Vec<[Option<u8>; 2]>,
 }
 thread_local! { static LOG: RefCell<Log> = RefCell::default(); }
 
@@ -103,16 +114,17 @@ unsafe extern "C" fn environment<const ACCEPT: bool>(cmd: u32, data: *mut c_void
                     LOG.with_borrow_mut(|log| log.tables.push(ports));
                     break;
                 }
-                if port.types.is_null() || port.num_types != 1 {
+                if port.types.is_null() || port.num_types != 3 {
                     return false;
                 }
-                // SAFETY: this port provides one choice with a C string label.
-                unsafe {
-                    let choice = *port.types;
+                // SAFETY: each advertised choice has a C string label.
+                for choice in unsafe { std::slice::from_raw_parts(port.types, 3) } {
                     if choice.desc.is_null() {
                         return false;
                     }
-                    ports.push((choice.id, CStr::from_ptr(choice.desc).to_bytes().to_vec()));
+                    // SAFETY: verified non-null and valid through this callback.
+                    let name = unsafe { CStr::from_ptr(choice.desc) };
+                    ports.push((choice.id, name.to_bytes().to_vec()));
                 }
             }
             ACCEPT
@@ -142,8 +154,11 @@ fn controllers_are_optional_and_advertised_once_per_load_not_per_button() {
         retro_unload_game();
         retro_set_environment(Some(environment::<true>));
         LOG.with_borrow(|log| assert_eq!(log.tables.len(), 1));
+        retro_set_controller_port_device(0, 257);
         retro_set_controller_port_device(1, sys::RETRO_DEVICE_NONE);
         assert!(retro_load_game(ptr::null()));
+        retro_run();
+        retro_set_controller_port_device(1, 513);
         retro_run();
         retro_set_controller_port_device(1, sys::RETRO_DEVICE_JOYPAD);
         retro_run();
@@ -165,7 +180,24 @@ fn controllers_are_optional_and_advertised_once_per_load_not_per_button() {
     }
     let log = LOG.take();
     assert_eq!(log.descriptors, 2);
-    let ports = vec![(sys::RETRO_DEVICE_JOYPAD, b"RetroPad".to_vec()); 2];
+    let mut ports = Vec::new();
+    for _ in 0..2 {
+        ports.extend([
+            (1, b"RetroPad".to_vec()),
+            (257, b"Three button".to_vec()),
+            (513, b"Joypad subclass 1".to_vec()),
+        ]);
+    }
     assert_eq!(log.tables, vec![ports; 3]);
-    assert_eq!(log.buttons, [0x8000, 0, 0x8000, 0x8000]);
+    assert_eq!(log.buttons, [0x8000, 0, 0x8000, 0x8000, 0x8000]);
+    assert_eq!(
+        log.pads,
+        [
+            [None, None],
+            [Some(0), None],
+            [Some(0), Some(1)],
+            [Some(0), None],
+            [Some(0), None]
+        ]
+    );
 }
