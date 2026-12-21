@@ -1,6 +1,7 @@
 use super::*;
 
 mod collections;
+mod edits;
 mod playlists;
 
 fn files(root: &Path, paths: &[&str]) {

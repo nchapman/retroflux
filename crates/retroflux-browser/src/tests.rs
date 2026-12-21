@@ -180,7 +180,7 @@ fn show_discs_keeps_direct_launch_and_favorites_available_beside_the_playlist() 
     assert_eq!(browser.open(0, true).unwrap().path, system.join("Set.m3u"));
     assert!(browser.open(1, true).is_none());
     browser.back();
-    browser.open(1, false);
+    browser.open(2, false);
     wait_for_page(&mut browser);
     assert_eq!(browser.open(0, true).unwrap().path, disc.path);
 }
@@ -193,7 +193,7 @@ fn startup_unavailable_storage_warns_about_history_without_blocking_browsing() {
     std::fs::write(base.join(".retroflux"), []).unwrap();
     let mut browser = start(base);
     wait_for_page(&mut browser);
-    assert_eq!(browser.notice(), Some(Notice::LocalUnavailable));
+    assert_eq!(browser.notice(), Some(Notice::HistoryUnavailable));
     enter(&mut browser, 0);
     assert_eq!(browser.open(0, true).unwrap().name, "A");
 }
@@ -218,49 +218,25 @@ fn recents_are_bounded_and_missing_games_do_not_block_the_list() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
     let system = games(base, "gb", &[]);
-    for i in 0..25 {
+    for i in 0..26 {
         std::fs::write(system.join(format!("{i:02}.gb")), []).unwrap();
     }
-    let mut browser = start(base);
-    wait_for_page(&mut browser);
-    enter(&mut browser, 0);
-    for i in 0..25 {
-        assert!(browser.open(i, true).is_some());
-        browser.played();
-    }
-    drop(browser);
+    let data = base.join("ES-DE/gamelists/gb");
+    std::fs::create_dir_all(&data).unwrap();
+    let entries: String = (0..26).map(|i| format!("<game><path>./{i:02}.gb</path><playcount>1</playcount><lastplayed>20251101T1200{i:02}</lastplayed></game>")).collect();
+    std::fs::write(
+        data.join("gamelist.xml"),
+        format!("<gameList>{entries}</gameList>"),
+    )
+    .unwrap();
     std::fs::remove_file(system.join("23.gb")).unwrap();
     let mut browser = start(base);
     wait_for_page(&mut browser);
-    wait_for_page(&mut browser);
-    browser.back();
     enter(&mut browser, 0);
-    assert_eq!(browser.open(0, true).unwrap().name, "24");
-    assert_eq!(browser.open(1, true).unwrap().name, "22");
-    assert_eq!(browser.open(22, true).unwrap().name, "01");
-    assert!(browser.open(23, true).is_none());
-}
-
-#[test]
-fn unreadable_favorites_warn_without_blocking_browsing_or_overwriting_the_file() {
-    let temp = tempfile::tempdir().unwrap();
-    let base = temp.path();
-    games(base, "gb", &["A.gb"]);
-    let root = base.join("roms");
-    let file = history::LocalDir::new(&root, base, &base.join("ES-DE"))
-        .unwrap()
-        .path("favorites");
-    std::fs::create_dir(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, [0xff]).unwrap();
-
-    let mut browser = start(base);
-    wait_for_page(&mut browser);
-    assert_eq!(browser.notice(), Some(Notice::FavoritesUnavailable));
-    enter(&mut browser, 0);
-    assert_eq!(browser.open(0, true).unwrap().name, "A");
-    browser.toggle_favorite();
-    assert!(!browser.loading());
-    assert_eq!(std::fs::read(file).unwrap(), [0xff]);
+    assert_eq!(browser.open(0, true).unwrap().name, "25");
+    assert_eq!(browser.open(1, true).unwrap().name, "24");
+    assert_eq!(browser.open(23, true).unwrap().name, "01");
+    assert!(browser.open(24, true).is_none());
 }
 
 #[test]
@@ -268,16 +244,10 @@ fn failed_favorite_write_keeps_the_existing_listing() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
     games(base, "gb", &["A.gb"]);
-    let root = base.join("roms");
     let mut browser = start(base);
     wait_for_page(&mut browser);
     enter(&mut browser, 0);
-    std::fs::create_dir_all(
-        history::LocalDir::new(&root, base, &base.join("ES-DE"))
-            .unwrap()
-            .path("favorites"),
-    )
-    .unwrap();
+    std::fs::create_dir_all(base.join("ES-DE/gamelists/gb/gamelist.xml")).unwrap();
     browser.toggle_favorite();
     wait_for_page(&mut browser);
     assert_eq!(browser.notice(), Some(Notice::FavoritesSave));
@@ -407,7 +377,7 @@ fn custom_extensions_and_local_base_are_independent_of_the_library() {
     wait_for_page(&mut browser);
     assert_eq!(browser.favorite_selected(), Some(true));
     browser.back();
-    enter(&mut browser, 1);
+    enter(&mut browser, 2);
     assert_eq!(browser.open(0, true).unwrap().name, "B");
 }
 
@@ -487,23 +457,22 @@ fn imported_favorites_are_discovered_when_opened_not_at_startup() {
         base,
         "<game><path>./A.gb</path><favorite>true</favorite></game>",
     );
-    enter(&mut browser, 1);
+    enter(&mut browser, 2);
     assert_eq!(browser.location(), &Location::Favorites);
     assert_eq!(browser.open(0, true).unwrap().name, "A");
 }
 
 #[test]
-fn imported_favorites_can_be_removed_locally_without_copying_the_gamelist() {
+fn imported_favorites_are_updated_in_place_and_follow_later_external_edits() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
     games(base, "gb", &["A.gb", "B.gb", "C.gb"]);
     let first = "<game><path>./A.gb</path><favorite>true</favorite></game>";
     let second = "<game><path>./B.gb</path><favorite>true</favorite></game>";
     let path = gamelist(base, &format!("{first}{second}"));
-    let original = std::fs::read(&path).unwrap();
     let mut browser = es_de(base);
     wait_for_page(&mut browser);
-    enter(&mut browser, 1);
+    enter(&mut browser, 2);
     assert_eq!(browser.location(), &Location::Favorites);
     assert_eq!(browser.open(0, true).unwrap().name, "A");
     assert_eq!(browser.favorite_selected(), Some(true));
@@ -511,28 +480,28 @@ fn imported_favorites_can_be_removed_locally_without_copying_the_gamelist() {
     wait_for_page(&mut browser);
     assert_eq!(browser.open(0, true).unwrap().name, "B");
     browser.back();
-    enter(&mut browser, 0);
+    enter(&mut browser, 1);
     assert_eq!(browser.favorite_selected(), Some(false));
     assert!(browser.select(2));
     browser.toggle_favorite();
     wait_for_page(&mut browser);
     drop(browser);
-    assert_eq!(std::fs::read(path).unwrap(), original);
-
-    // A local exclusion wins, C is locally added, and B follows ES-DE.
+    let saved = std::fs::read_to_string(path).unwrap();
+    assert!(!saved.contains("./A.gb"));
+    assert!(saved.contains(second) && saved.contains("./C.gb"));
     gamelist(base, first);
     let mut browser = es_de(base);
     wait_for_page(&mut browser);
     wait_for_page(&mut browser);
-    assert_eq!(browser.favorite_selected(), Some(true));
+    assert_eq!(browser.favorite_selected(), Some(false));
     browser.back();
-    enter(&mut browser, 1);
-    assert_eq!(browser.open(0, true).unwrap().name, "C");
+    enter(&mut browser, 2);
+    assert_eq!(browser.open(0, true).unwrap().name, "A");
     assert!(browser.open(1, true).is_none());
     browser.toggle_favorite();
     wait_for_page(&mut browser);
     assert_eq!(browser.location(), &Location::Root);
-    assert!(matches!(browser.listing(), Listing::Ready(entries) if entries.len() == 2));
+    assert!(matches!(browser.listing(), Listing::Ready(entries) if entries.len() == 3));
 }
 
 #[test]
@@ -555,12 +524,13 @@ fn imported_favorites_are_readable_with_unavailable_local_storage() {
         },
     );
     wait_for_page(&mut browser);
-    assert_eq!(browser.notice(), Some(Notice::LocalUnavailable));
-    enter(&mut browser, 1);
+    assert_eq!(browser.notice(), Some(Notice::HistoryUnavailable));
+    enter(&mut browser, 2);
     assert_eq!(browser.location(), &Location::Favorites);
     assert_eq!(browser.favorite_selected(), Some(true));
     browser.toggle_favorite();
-    assert_eq!(browser.notice(), Some(Notice::FavoritesUnavailable));
+    wait_for_page(&mut browser);
+    assert_eq!(browser.location(), &Location::Root);
     assert!(!browser.loading());
     drop(browser);
     assert!(!data.join(".retroflux").exists());
@@ -577,7 +547,7 @@ fn restored_folder_and_game_follow_physical_paths_after_metadata_changes() {
     );
     let mut browser = es_de(base);
     wait_for_page(&mut browser);
-    enter(&mut browser, 0);
+    enter(&mut browser, 1);
     enter(&mut browser, 0);
     assert!(browser.select(1));
     drop(browser);

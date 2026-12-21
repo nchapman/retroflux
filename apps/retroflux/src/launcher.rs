@@ -27,7 +27,7 @@ pub fn command() -> Command {
         .arg(Arg::new("roms").value_name("ROMS").value_parser(value_parser!(PathBuf)))
         .arg(Arg::new("es-de").long("es-de").value_name("DIR")
             .value_parser(value_parser!(PathBuf)).requires("roms")
-            .help("Read library data from the ES-DE data root DIR"))
+            .help("Use DIR for ES-DE library data, including favorite and play history updates"))
         .arg(Arg::new("emulator-preferences").long("emulator-preferences").value_name("PATH")
             .value_parser(value_parser!(PathBuf)).requires("emulators")
             .help("Read trusted Retroflux TOML mapping [games] ROM-relative paths and [systems] IDs to emulator IDs"))

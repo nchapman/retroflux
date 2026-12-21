@@ -108,10 +108,10 @@ Like `--lessui`, this mode requires a controller and an existing library.
 It never adds Pulse.
 Paths relative to the card root are:
 
-- `ROMs/` — [system directories](library.md#library-layout), with optional sibling `ES-DE/` data.
+- `ROMs/` — [system directories](library.md#library-layout), with favorites and play statistics in sibling `ES-DE/` data.
 - `Saves/Retroflux/` — battery saves, states and session settings.
 - `.userdata/tg5040/Retroflux/` (Brick) or `.userdata/anbernic/Retroflux/`
-  (RG40XX V) — history, favorites and UI size.
+  (RG40XX V) — navigation history and UI size.
 
 Only `--device` reads `RETROFLUX_READY`. If the launcher needs a readiness
 signal, it can supply an absolute file path in a private temporary directory.
@@ -242,6 +242,7 @@ opening a real device. It cannot verify speaker routing or volume controls.
    counts, frame rates and audio underruns. Verify sleep/wake separately on
    hardware; don't rely on it to preserve unsaved progress.
 5. Remove the pak to uninstall. The library is `$SDCARD_PATH/ROMs`; battery,
-   states and session settings use `$SAVES_PATH/Retroflux`. History, favorites
-   and UI size use `$USERDATA_PATH/Retroflux`. Keep those directories if you
+   states and session settings use `$SAVES_PATH/Retroflux`. Navigation and UI
+   size use `$USERDATA_PATH/Retroflux`. Keep `$SDCARD_PATH/ES-DE` for favorites
+   and play statistics. Keep those directories if you
    want to retain your data. Existing LessUI save files aren't imported.

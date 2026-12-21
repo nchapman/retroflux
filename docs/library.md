@@ -1,7 +1,8 @@
 # Browse a game library
 
-Retroflux reads an ES-DE library without importing, rewriting or launching
-anything. Pass the **ROM directory**, not an individual system folder.
+Retroflux browses an ES-DE library in place. Browsing alone does not write
+gamelists. **Favoriting or playing a game updates the shared library.** Pass
+the **ROM directory**, not an individual system folder.
 With no directory the [launcher](ui.md) runs its generated demo.
 
 ```sh
@@ -77,15 +78,17 @@ header. You can still browse and adjust UI size for the current session.
 
 ## Recently Played
 
-Once a game produces a frame, **Recently Played** appears first in the
-library. It keeps up to 24 distinct games in last-played order. Opening
-details or failing to start a game doesn't count. Playing the same file
-from another list moves it to the front without creating another save.
-Use **A** to resume or **X** to start fresh, just as in the original folder.
+The first presented game frame counts as a launch. Opening details or failing
+to start a game doesn't count. Retroflux increments the play count and records
+the local last-played time. Returning normally or closing the application
+after successful play adds elapsed whole seconds (including pauses) and
+updates the timestamp again, including on the immediate parent folder.
 
-The launcher stores relative paths in a local `.retroflux/recent-*.txt`
-file per library. Missing games are skipped. Delete the file with the
-launcher closed to clear the list without losing any saves.
+**Recently Played** appears first after a launch. When a gamelists directory
+already exists, Recently Played and Favorites are both available at startup,
+even if empty. Opening Recently Played resolves up to 24 visible games with
+a play count, newest first. Timestamps have second precision; ties use path
+order. Missing files are skipped without erasing their metadata.
 
 ## Artwork
 
@@ -101,17 +104,30 @@ not every format discovered by the library can be rendered yet.
 
 ## Favorites
 
-Highlight a game and open **Actions** (Y) → **Favorite** or **Unfavorite**. The shortcut
-follows the systems. When the gamelists directory exists it stays available,
-even if empty: imported favorites are resolved when you open the shortcut,
-not by parsing every XML file at startup. Stars on individual games are
-available immediately. Imported favorites must have `favorite=true` and
-not `nogamecount=true`. Explicit additions and exclusions in the local
-`.retroflux/favorites-*.txt` override imported values without editing them.
-While a change saves, you can browse other systems. Opening Favorites or
-refreshing the root waits for that save to finish. Missing games are skipped,
-not deleted from your lists. An unreadable local file disables editing
-instead of overwriting it.
+Highlight a game and open **Actions** (Y) → **Favorite** or **Unfavorite**.
+Favorites follows the systems. Stars reflect each game's own favorite flag.
+As in ES-DE, games with `nogamecount=true` don't appear in either automatic
+collection. Opening a shortcut reads the relevant games on demand; startup
+doesn't parse every system to count them.
+
+## Saving library changes
+
+The launcher queues updates to `ES-DE/gamelists/<system>/gamelist.xml`,
+including changes made from virtual pages. On a fresh library, only games
+and folders with data to save need entries. Unfavoriting an otherwise
+unchanged game can remove its entry; the ROM remains visible. These files,
+not local favorites or recent-path overrides, carry changes between frontends.
+Navigation and zoom remain private to Retroflux.
+
+Use a trusted writable data root outside the ROM tree. **Use one writer at
+a time**: close ES-DE before making changes here, and vice versa. Retroflux
+preserves unrelated records, extension fields and comments. It verifies a
+temporary file before replacing the original. Ambiguous or malformed edits
+fail rather than overwrite the file. The launcher reports failed saves and
+continues browsing. Affected pages wait for pending changes; unrelated
+systems can still load. The queue is bounded; a full queue reports a save failure rather than
+blocking input. Shutdown waits up to two seconds for pending edits. A forced
+exit or stalled device may lose changes that haven't committed yet.
 
 ## Collections
 
@@ -251,12 +267,32 @@ mise run ui -- "$demo/ROMs" --emulators "$demo/Emulators" --emulator-preferences
 
 [retroflux-library](../crates/retroflux-library/src/lib.rs) has no window,
 controller, player or emulator dependency. Create a `Catalog` from the ROM
-root and `ListingOptions`. Use `read_root`, `read_folder`, `discover_collections`,
-`read_collection`, `favorites` and `resolve` on a worker. To detect partial
-results, use `read_collection_report`, `favorites_report` or `resolve_report`
-and inspect `skipped_systems`. Clones share one parsed system index, invalidated
-by a change in file size or modification time. Both `Game::media` and
-`Folder::media` create deferred lookups; `Media::resolve` does I/O.
+root and `ListingOptions`. Use it on a worker. Each game is an owned snapshot
+with its display title, metadata and media lookups, whether or not it has
+stored metadata. No parsing or merging is required by the caller:
+
+```rust
+for game in catalog.games(&["*"]) {
+    let game = game?;
+    if game.is_favorite() {
+        println!("{}: {} plays", game.name, game.play_count());
+    }
+}
+```
+
+Iteration follows browsing order and reads each folder only when reached.
+Sorting requires a folder listing, and visibility requires the current
+system's index. A read error skips that subtree if the caller continues.
+For paged browsing use `read_root` and `read_folder`. For virtual pages use
+`favorites_report`, `recent_report`, `read_collection_report` or
+`resolve_report` and inspect `skipped_systems`.
+
+`catalog.set_favorite(&game, true)?`, `record_play` and `finish_play` return
+the committed game snapshot. They update the physical game even when given
+a collection entry. Catalog clones serialize edits and share one system
+index, invalidated by changes in file size or modification time. Both
+`Game::media` and `Folder::media` create deferred lookups; `Media::resolve`
+does I/O.
 See the [window example](../crates/retroflux-window/examples/library_browser.rs)
 and [asynchronous browser](../crates/retroflux-browser/src/lib.rs).
 
@@ -266,7 +302,7 @@ The reference is [ES-DE at 0b2897d](https://gitlab.com/es-de/emulationstation-de
 ([MIT notice](../crates/retroflux-library/NOTICE)). This is **data compatibility**,
 not a port of its launcher or every configuration option. Retroflux doesn't
 load custom system XML, execute scripts, expand arcade names, interpret
-directories as games or write back play statistics. It uses the same
+directories as games or use alternative emulator labels for launching. It uses the same
 Unix registry across hosts rather than copying platform launch rules.
 
 For [strict XML validation](xml-contracts.md) and headless checks:
@@ -283,7 +319,8 @@ The benchmark defaults to 10,000 empty files and a pretty-printed gamelist
 with multiline descriptions and 16 or more fields per game. Use `--compact`
 for the smaller baseline, `--games` for 1–50,000 games per system, `--systems`
 for 1–5 systems and `--media` for cover lookups. Timings exclude fixture
-generation and use a warm OS cache, not real device latency. To measure peak
+generation and use a warm OS cache, not real device latency. They include
+iteration, committed favorite and play updates, and recent-game resolution. To measure peak
 RSS on Linux, run `/usr/bin/time -v target/release/examples/library_bench`
 with the same flags after building, not around Cargo. RSS includes fixture
 generation but excludes the UI, artwork decoding and emulator.
@@ -295,5 +332,6 @@ pinned C++ folder scanner, gamelist parser, sorting and file methods with a
 minimal host. The [shared fixtures](../crates/retroflux-library/tests/oracle.rs)
 compare discovery, sorted order, metadata, visibility, nested and flattened
 paths, counts and media precedence on NES, SNES, Game Boy and PlayStation.
-They check collection eligibility, not the complete collection manager,
+They also load Retroflux-written game and folder metadata in ES-DE. They
+check collection eligibility, not the complete collection manager,
 ES-DE UI, configuration discovery or launch commands.

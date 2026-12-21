@@ -130,10 +130,10 @@ impl<'a> Page<'a> {
 
     pub fn favorite(&self, index: usize) -> Option<bool> {
         match self {
-            Self::Library(browser, entries) => match &entries[index] {
-                Entry::Game(game) => browser.is_favorite(game),
+            Self::Library(_, entries) => match &entries[index] {
+                Entry::Game(game) => Some(game.is_favorite()),
                 Entry::Folder(Location::Folder(folder)) if !self.systems() => {
-                    Some(folder.metadata.flag("favorite"))
+                    Some(folder.metadata.is_favorite())
                 }
                 _ => None,
             },

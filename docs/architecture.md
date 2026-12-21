@@ -31,8 +31,8 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-video](../crates/retroflux-video/src/lib.rs) | Capture, software conversion, latest-frame exchange and optional GPU presentation |
 | [retroflux-audio](../crates/retroflux-audio/src/lib.rs) | Stereo capture, streaming resampling, bounded queue and device output |
 | [retroflux-input](../crates/retroflux-input/src/lib.rs) | Physical gamepads, bindings, polled snapshots and scripted input |
-| [retroflux-library](library.md) | Read-only ES-DE system registry, on-demand discovery, gamelists, collections and media; no UI or player dependency |
-| [retroflux-browser](../crates/retroflux-browser/src/lib.rs) | Asynchronous library navigation, local history, favorites and artwork without a UI or player |
+| [retroflux-library](library.md) | ES-DE system registry, on-demand discovery, shared metadata edits, collections and media; no UI or player dependency |
+| [retroflux-browser](../crates/retroflux-browser/src/lib.rs) | Asynchronous library navigation, shared play history, favorites and artwork without a UI or player |
 | [retroflux-ui](ui.md) | Scalable controller-first elements, virtual lists, activation and optional GPU drawing; no window or core dependency |
 | [retroflux-frontend](../crates/retroflux-frontend/src/lib.rs) | Application, library, in-game UI, input policy, settings and GPU drawing |
 | [retroflux-native](../crates/retroflux-native/src/lib.rs) | Playback backend for compiled-in SDK cores, including native option metadata, audio and save handling |

@@ -38,7 +38,7 @@ fn lists_only_read_custom_cfgs_and_resolve_visible_games_inside_the_root() {
     );
     assert_eq!(
         catalog
-            .favorites(&Default::default(), &["gb"])
+            .favorites(&["gb"])
             .unwrap()
             .into_iter()
             .map(|game| game.path)
@@ -48,7 +48,7 @@ fn lists_only_read_custom_cfgs_and_resolve_visible_games_inside_the_root() {
 }
 
 #[test]
-fn recent_order_survives_system_grouping_and_missing_or_duplicate_paths() {
+fn input_order_survives_system_grouping_and_missing_or_duplicate_paths() {
     let home = tempfile::tempdir().unwrap();
     let catalog = library(home.path(), &["gb/A.gb", "nes/B.nes", "gb/C.gb"]);
     let paths = [
@@ -97,30 +97,75 @@ fn links_never_authorize_collection_rom_or_gamelist_reads() {
 }
 
 #[test]
-fn imported_favorites_exclude_non_games_but_local_additions_win() {
+fn non_games_keep_the_favorite_flag_but_are_excluded_from_virtual_pages() {
     let home = tempfile::tempdir().unwrap();
     let catalog = library(home.path(), &["gb/A.gb"]);
     gamelist(
         home.path(),
-        "<game><path>./A.gb</path><favorite>true</favorite><nogamecount>true</nogamecount></game>",
+        "<game><path>./A.gb</path><favorite>true</favorite><nogamecount>true</nogamecount>
+            <playcount>1</playcount><lastplayed>20250101T000000</lastplayed></game>",
     );
-    assert!(
-        catalog
-            .favorites(&Default::default(), &["gb"])
-            .unwrap()
-            .is_empty()
-    );
-    let overrides = [(PathBuf::from("gb/A.gb"), true)].into();
-    assert_eq!(catalog.favorites(&overrides, &["gb"]).unwrap()[0].name, "A");
+    let games = catalog
+        .resolve(&["gb/A.gb".into()], &["gb"], false)
+        .unwrap();
+    assert!(games[0].is_favorite());
+    assert!(catalog.favorites(&["gb"]).unwrap().is_empty());
+    assert!(catalog.recent_report(&["gb"], 10).unwrap().games.is_empty());
 }
 
 #[test]
-fn virtual_pages_skip_unreadable_systems_even_for_local_additions() {
+fn imported_recents_limit_visible_games_across_systems_newest_first() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(
+        home.path(),
+        &[
+            "gb/A.gb",
+            "gb/B.gb",
+            "gb/C.gb",
+            "gb/Cleared.gb",
+            "gb/Hidden.gb",
+            "gb/Secret/D.gb",
+            "gb/Disabled/noload.txt",
+            "gb/Disabled/E.gb",
+            "nes/Z.nes",
+        ],
+    );
+    gamelist(home.path(), "
+        <game><path>./A.gb</path><playcount>1</playcount><lastplayed>20240101T000000</lastplayed></game>
+        <game><path>./B.gb</path><playcount>1</playcount><lastplayed>20250101T000001</lastplayed></game>
+        <game><path>./C.gb</path><playcount>1</playcount><lastplayed>20250101T000001</lastplayed></game>
+        <game><path>./Cleared.gb</path><playcount>4</playcount><lastplayed>0</lastplayed></game>
+        <game><path>./Missing.gb</path><playcount>1</playcount><lastplayed>20260101T000000</lastplayed></game>
+        <game><path>./Hidden.gb</path><hidden>true</hidden><playcount>1</playcount><lastplayed>20260101T000000</lastplayed></game>
+        <folder><path>./Secret</path><hidden>true</hidden></folder>
+        <game><path>./Secret/D.gb</path><playcount>1</playcount><lastplayed>20260101T000000</lastplayed></game>
+        <game><path>./Disabled/E.gb</path><playcount>1</playcount><lastplayed>20260101T000000</lastplayed></game>");
+    let nes = catalog.data.join("gamelists/nes");
+    fs::create_dir_all(&nes).unwrap();
+    fs::write(
+        nes.join("gamelist.xml"),
+        "<gameList><game><path>./Z.nes</path>
+        <playcount>1</playcount><lastplayed>20250101T000002</lastplayed></game></gameList>",
+    )
+    .unwrap();
+    let names = |extensions: &[&str], limit| {
+        let read = catalog.recent_report(extensions, limit).unwrap();
+        assert_eq!(read.skipped_systems, 0);
+        read.games.into_iter().map(|g| g.name).collect::<Vec<_>>()
+    };
+    assert!(names(&["*"], 0).is_empty());
+    assert_eq!(names(&["*"], 2), ["Z", "B"]);
+    assert_eq!(names(&["*"], 10), ["Z", "B", "C", "A", "Cleared"]);
+    assert_eq!(names(&["gb"], 10), ["B", "C", "A", "Cleared"]);
+}
+
+#[test]
+fn virtual_pages_skip_unreadable_systems() {
     let home = tempfile::tempdir().unwrap();
     let catalog = library(home.path(), &["gb/A.gb", "nes/B.nes", "snes/C.sfc"]);
     gamelist(
         home.path(),
-        "<game><path>./A.gb</path><favorite>true</favorite></game>",
+        "<game><path>./A.gb</path><favorite>true</favorite><playcount>1</playcount><lastplayed>20250101T000000</lastplayed></game>",
     );
     files(
         &catalog.data,
@@ -142,9 +187,9 @@ fn virtual_pages_skip_unreadable_systems_even_for_local_additions() {
     )
     .unwrap();
     let paths = ["nes/B.nes", "gb/A.gb", "snes/C.sfc"].map(PathBuf::from);
-    let overrides = [(paths[0].clone(), true), (paths[2].clone(), true)].into();
     for result in [
-        catalog.favorites_report(&overrides, &["*"]),
+        catalog.favorites_report(&["*"]),
+        catalog.recent_report(&["*"], 10),
         catalog.resolve_report(&paths, &["*"], false),
         catalog.read_collection_report(&list, &["*"]),
     ] {

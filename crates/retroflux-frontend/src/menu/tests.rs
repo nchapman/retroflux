@@ -138,6 +138,7 @@ fn launch_failure_and_size_picker_block_game_actions_until_dismissed() {
     let retry = focused(&mut ui, &mut menu).unwrap();
     assert_eq!(menu.apply(retry).unwrap().path, root.join("Blue.gb"));
     menu.played();
+    settle(&mut menu);
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(1)));
     menu.apply(Message::Back);
     // Recently Played precedes the system; Favorites follows it.
@@ -163,7 +164,7 @@ fn retry_recovers_an_invalid_library_and_browse_only_details_restore_the_row() {
     settle(&mut menu);
     assert!(matches!(
         menu.browser.as_ref().unwrap().notice(),
-        Some(retroflux_browser::Notice::LocalUnavailable)
+        Some(retroflux_browser::Notice::HistoryUnavailable)
     ));
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(0)));
     assert!(menu.apply(Message::Browse(usize::MAX)).is_none());

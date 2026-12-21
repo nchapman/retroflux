@@ -190,9 +190,10 @@ fn benchmark(config: Config) -> io::Result<()> {
     let entries = measure("Reopen (cached XML)", 5, first)?;
     assert_eq!(entries.len(), config.games);
     let matches = measure("Filter visible listing", 100, || {
-        Ok(entries.iter().filter(|e| {
-            matches!(e, Entry::Game(g) if g.metadata.flag("favorite") && g.name.contains("Game"))
-        }).count())
+        Ok(entries
+            .iter()
+            .filter(|e| matches!(e, Entry::Game(g) if g.is_favorite() && g.name.contains("Game")))
+            .count())
     })?;
     assert_eq!(matches, config.games.div_ceil(100));
     if config.media {
@@ -222,7 +223,7 @@ fn benchmark(config: Config) -> io::Result<()> {
     let favorites = measure(
         "Resolve favorites (all systems)",
         if config.systems == 1 { 5 } else { 1 },
-        || catalog.favorites(&Default::default(), extensions),
+        || catalog.favorites(extensions),
     )?;
     assert_eq!(favorites.len(), matches * config.systems);
     assert_eq!(favorites[0].name, "Game 00000");
@@ -232,6 +233,26 @@ fn benchmark(config: Config) -> io::Result<()> {
         assert_eq!(metadata.get("lastplayed"), Some("20250201T133000"));
         assert!(metadata.get("desc").unwrap().contains("\n\nPlay alone"));
     }
+    let games = measure("Iterate games (all systems)", 1, || {
+        catalog
+            .games(extensions)
+            .try_fold(0, |count, game| game.map(|_| count + 1))
+    })?;
+    assert_eq!(games, config.games * config.systems);
+    let game = &favorites[0];
+    let updated = measure("Unfavorite + commit", 1, || {
+        catalog.set_favorite(game, false)
+    })?;
+    assert!(!updated.is_favorite());
+    let played = measure("Record play + commit", 1, || {
+        catalog.record_play(game, std::time::SystemTime::now())
+    })?;
+    assert_eq!(played.play_count(), game.play_count() + 1);
+    assert!(!played.is_favorite());
+    let recent = measure("Recent (all systems)", 1, || {
+        catalog.recent_report(extensions, 24)
+    })?;
+    assert_eq!(recent.games.first(), Some(&played));
     Ok(())
 }
 

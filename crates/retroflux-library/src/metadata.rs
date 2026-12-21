@@ -1,4 +1,4 @@
-//! Read-only ES-DE gamelists. References at ES-DE 0b2897d (MIT), es-app/src:
+//! ES-DE gamelists. References at ES-DE 0b2897d (MIT), es-app/src:
 //! MetaData.cpp (declarations and createFromXML), GamelistFileParser.cpp
 //! (parseGamelist), FileData.cpp (flag comparisons and sort-name fallback).
 
@@ -9,6 +9,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 mod stream;
+mod write;
+pub(crate) use write::rewrite;
 
 const MAX_BYTES: u64 = 96 * 1024 * 1024;
 
@@ -99,8 +101,49 @@ impl Metadata {
         FIELDS[index].1
     }
 
-    /// XML text or the ES-DE default. Undeclared fields return `None`.
-    /// Empty `name` and `sortname` leave display and sort fallbacks to the caller.
+    pub fn description(&self) -> Option<&str> {
+        self.get("desc").filter(|s| !s.is_empty())
+    }
+
+    pub fn developer(&self) -> Option<&str> {
+        self.known("developer")
+    }
+
+    pub fn publisher(&self) -> Option<&str> {
+        self.known("publisher")
+    }
+
+    pub fn genre(&self) -> Option<&str> {
+        self.known("genre")
+    }
+
+    pub fn players(&self) -> Option<&str> {
+        self.known("players")
+    }
+
+    fn known(&self, field: &str) -> Option<&str> {
+        self.get(field).filter(|s| !s.is_empty() && *s != "unknown")
+    }
+
+    /// Normalized score in the range 0–1.
+    pub fn rating(&self) -> f32 {
+        self.get("rating")
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|s| s.is_finite())
+            .unwrap_or_default()
+            .clamp(0., 1.)
+    }
+
+    pub fn is_favorite(&self) -> bool {
+        self.flag("favorite")
+    }
+
+    pub fn is_suppressed(&self) -> bool {
+        self.flag("hidemetadata")
+    }
+
+    /// Dynamic field lookup for theme bindings. For display and sorting use
+    /// the materialized entry's name and sort title instead.
     pub fn get(&self, field: &str) -> Option<&str> {
         field_index(field, self.folder).map(|index| self.value(index))
     }
@@ -137,8 +180,55 @@ impl Gamelist {
         Self::parse(BufReader::new(fs::File::open(path)?), system_root)
     }
 
+    // Validate the entire replacement, but retain only changed records. This
+    // keeps verification independent of the size of the active catalog index.
+    pub(crate) fn verify(path: &Path, root: &Path, edits: &[write::Edit<'_>]) -> io::Result<Self> {
+        let mut changed = Self::default();
+        for item in stream::records(BufReader::new(fs::File::open(path)?), root) {
+            let (key, value) = item?;
+            if edits
+                .iter()
+                .any(|&(p, folder, _)| p == key && folder == value.folder)
+            {
+                let entries = if value.folder {
+                    &mut changed.folders
+                } else {
+                    &mut changed.games
+                };
+                entries.insert(key, value);
+            }
+        }
+        for &(key, folder, fields) in edits {
+            let default = Metadata::empty(folder);
+            let record = changed.get(key, folder).unwrap_or(&default);
+            if fields
+                .iter()
+                .any(|&(name, value)| record.get(name) != Some(value))
+            {
+                return Err(stream::invalid("game update did not round-trip"));
+            }
+        }
+        Ok(changed)
+    }
+
+    pub(crate) fn apply(&mut self, changed: Self, game: &Path) {
+        // A removed last favorite can disappear entirely. The only folder
+        // mutation is a non-default last-played timestamp.
+        self.games.remove(game);
+        self.games.extend(changed.games);
+        self.folders.extend(changed.folders);
+    }
+
     pub(crate) fn get(&self, relative: &Path, folder: bool) -> Option<&Metadata> {
         if folder { &self.folders } else { &self.games }.get(relative)
+    }
+
+    pub(crate) fn played(&self) -> impl Iterator<Item = (&Path, &str)> {
+        self.games.iter().filter_map(|(path, metadata)| {
+            let when = metadata.get("lastplayed")?;
+            (metadata.get("playcount")? > "0" && !metadata.flag("nogamecount"))
+                .then_some((path.as_path(), when))
+        })
     }
 
     pub(crate) fn favorites(&self) -> impl Iterator<Item = &Path> {

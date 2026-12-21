@@ -15,12 +15,10 @@ use super::{Entry, Location, Page};
 // One opaque key per logical folder, then a cursor key (or '-' for a new page).
 // Saved data can only match entries returned by discovery, never supply a path.
 const MAX_BYTES: u64 = 16 * 1024;
-const MAX_RECENT: usize = 24;
 
 #[derive(Ord, PartialOrd, Eq, PartialEq)]
 pub(super) enum File {
     Navigation,
-    Recent,
     Zoom,
 }
 
@@ -35,7 +33,6 @@ pub(super) struct History {
     root: PathBuf,
     restore: VecDeque<Hash>,
     cursor: Option<Hash>,
-    pub recent: Vec<PathBuf>,
     pub zoom: Option<u16>,
     writes: Arc<Mutex<Writes>>,
     wake: Option<mpsc::SyncSender<()>>,
@@ -64,27 +61,11 @@ impl History {
     pub fn load(root: &Path, local: &LocalDir) -> io::Result<Self> {
         let dir = local.dir.clone();
         let navigation = local.path("library");
-        let played = local.path("recent");
         let scale = local.path("zoom");
         let (restore, cursor) = read(&navigation).unwrap_or_default();
         let zoom = read_text(&scale, 16)
             .and_then(|s| s.trim().parse::<u16>().ok())
             .filter(|n| (75..=125).contains(n) && n.is_multiple_of(5));
-        let mut recent = Vec::new();
-        if let Some(text) = read_text(&played, 1024 * 1024) {
-            for path in text
-                .lines()
-                .filter(|line| !line.is_empty())
-                .map(PathBuf::from)
-            {
-                if !recent.contains(&path) {
-                    recent.push(path);
-                    if recent.len() == MAX_RECENT {
-                        break;
-                    }
-                }
-            }
-        }
         let writes = Arc::new(Mutex::new(Writes::default()));
         let pending = writes.clone();
         let (wake, rx) = mpsc::sync_channel(1);
@@ -102,7 +83,6 @@ impl History {
                     for (file, text) in batch {
                         let path = match file {
                             File::Navigation => &navigation,
-                            File::Recent => &played,
                             File::Zoom => &scale,
                         };
                         if let Err(error) = write(&dir, path, &text) {
@@ -118,7 +98,6 @@ impl History {
             root: root.to_owned(),
             restore,
             cursor,
-            recent,
             zoom,
             writes,
             wake: Some(wake),
@@ -177,24 +156,6 @@ impl History {
         self.enqueue(File::Zoom, percent.to_string());
     }
 
-    pub fn played(&mut self, path: &Path) {
-        let Ok(relative) = path.strip_prefix(&self.root) else {
-            return;
-        };
-        if !relative.to_str().is_some_and(|s| !s.contains(['\n', '\r'])) {
-            return;
-        }
-        self.recent.retain(|p| p != relative);
-        self.recent.insert(0, relative.to_owned());
-        self.recent.truncate(MAX_RECENT);
-        let mut text = String::new();
-        for path in &self.recent {
-            text.push_str(path.to_str().unwrap());
-            text.push('\n');
-        }
-        self.enqueue(File::Recent, text);
-    }
-
     pub fn needs_poll(&self) -> bool {
         let writes = self.writes.lock().unwrap();
         writes.active || !writes.latest.is_empty() || writes.failure.is_some()
@@ -228,7 +189,6 @@ fn shutdown_does_not_wait_forever_for_history_storage() {
             root: PathBuf::new(),
             restore: VecDeque::new(),
             cursor: None,
-            recent: Vec::new(),
             zoom: None,
             writes: Arc::default(),
             wake: Some(wake),
@@ -291,8 +251,7 @@ fn read(path: &Path) -> Option<(VecDeque<Hash>, Option<Hash>)> {
     Some((restore, cursor))
 }
 
-pub(super) fn write(dir: &Path, path: &Path, state: &str) -> io::Result<()> {
-    // History and the first favorite may be saved concurrently.
+fn write(dir: &Path, path: &Path, state: &str) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     if !dir.symlink_metadata()?.is_dir() {
         return Err(io::ErrorKind::PermissionDenied.into());

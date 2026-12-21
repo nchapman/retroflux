@@ -21,6 +21,15 @@ fn wait_for_page(browser: &mut Browser) {
     }
 }
 
+fn wait_for_saves(browser: &mut Browser) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while browser.polling_history() {
+        assert!(std::time::Instant::now() < deadline, "save timed out");
+        browser.update();
+        thread::yield_now();
+    }
+}
+
 fn enter_system(browser: &mut Browser) {
     browser.open(0, false);
     wait_for_page(browser);
@@ -63,7 +72,7 @@ fn grouped_hints_keep_separate_click_targets_at_handheld_sizes() {
     browser.open(0, false);
     wait_for_page(&mut browser);
     browser.toggle_favorite();
-    wait_for_page(&mut browser);
+    wait_for_saves(&mut browser);
     assert_eq!(browser.favorite_selected(), Some(true));
     let mut menu = Menu {
         browser: Some(browser),
@@ -148,10 +157,31 @@ fn a_shortcut_can_shift_the_last_row_past_the_previous_layout() {
     ui.layout(viewport, view.view(&mut browser, 640.0, None).0);
     enter_system(&mut browser);
     browser.played();
+    wait_for_saves(&mut browser);
     browser.back();
     let frame = ui.layout(viewport, view.view(&mut browser, 640.0, None).0);
     assert_eq!(frame.confirm(), Some(&Message::Browse(1)));
     assert_eq!(browser.index(), 1);
+}
+
+#[test]
+fn existing_gamelists_offer_empty_recent_and_favorites_pages_around_the_system() {
+    let temp = tempfile::tempdir().unwrap();
+    let system = temp.path().join("roms/gb");
+    std::fs::create_dir_all(&system).unwrap();
+    std::fs::write(system.join("Example.gb"), []).unwrap();
+    std::fs::create_dir_all(temp.path().join("ES-DE/gamelists")).unwrap();
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    let mut view = BrowserView::default();
+    for (index, location) in [(0, Location::Recent), (2, Location::Favorites)] {
+        browser.open(index, false);
+        assert_eq!(browser.location(), &location);
+        wait_for_page(&mut browser);
+        assert_eq!(view.view(&mut browser, 640., None).1, Some("Refresh"));
+        browser.back();
+        assert_eq!(selection(&mut browser), index);
+    }
 }
 
 #[test]
@@ -245,36 +275,44 @@ fn only_played_games_enter_recents_and_replaying_moves_the_same_copy_to_the_top(
     browser.open(2, false);
     browser.back();
     browser.open(2, true); // failed launch: no frame
-    let a = browser.open(0, true).unwrap();
-    browser.played();
-    assert_eq!(selection(&mut browser), 0);
-    assert_eq!(selected_name(&browser), "A");
+    // B then A: ties at the gamelist's one-second precision also put A first.
     let b = browser.open(1, true).unwrap();
     browser.played();
-    browser.toggle_favorite();
-    wait_for_page(&mut browser);
+    wait_for_saves(&mut browser);
     assert_eq!(selection(&mut browser), 1);
+    assert_eq!(selected_name(&browser), "B");
+    let a = browser.open(0, true).unwrap();
+    browser.played();
+    wait_for_saves(&mut browser);
+    browser.toggle_favorite();
+    wait_for_saves(&mut browser);
+    assert_eq!(selection(&mut browser), 0);
     browser.back();
     assert_eq!(selection(&mut browser), 1);
     browser.open(0, false);
     wait_for_page(&mut browser);
     assert_eq!(location_name(browser.location()), "Recently Played");
-    assert_eq!(browser.open(0, true), Some(b.clone()));
+    let recent = browser.open(0, true).unwrap();
+    assert_eq!(recent.path, a.path);
+    assert!(recent.is_favorite());
     assert!(browser.open(2, true).is_none());
-    assert_eq!(browser.open(1, true), Some(a.clone()));
+    assert_eq!(browser.open(1, true).unwrap().path, b.path);
     browser.played();
     browser.set_zoom(115);
+    wait_for_saves(&mut browser);
     assert_eq!(selection(&mut browser), 0);
+    assert_eq!(selected_name(&browser), "B");
     drop(browser);
 
     let mut browser = start(base);
     wait_for_page(&mut browser);
     wait_for_page(&mut browser);
     assert_eq!(browser.zoom(), Some(115));
-    assert_eq!(browser.open(0, true), Some(a));
-    assert_eq!(browser.open(1, true), Some(b));
+    assert_eq!(selected_name(&browser), "B");
+    let other = 1 - browser.index();
+    assert_eq!(browser.open(other, true).unwrap(), recent);
     browser.toggle_favorite();
-    wait_for_page(&mut browser);
+    wait_for_saves(&mut browser);
     browser.back();
     assert_eq!(selection(&mut browser), 0);
     assert_eq!(selected_name(&browser), "Recently Played");
@@ -304,8 +342,8 @@ fn custom_collections_use_collection_sort_names_and_restore_the_same_launch_targ
 
     let mut browser = start(base);
     wait_for_page(&mut browser);
-    assert_eq!(selected_name(&browser), "Collections");
-    browser.open(0, false);
+    assert_eq!(selected_name(&browser), "Recently Played");
+    browser.open(1, false);
     wait_for_page(&mut browser);
     assert_eq!(selected_name(&browser), "Series");
     browser.open(0, false);
@@ -315,7 +353,7 @@ fn custom_collections_use_collection_sort_names_and_restore_the_same_launch_targ
     assert_eq!(game.path, folder.join("A.gb"));
     assert_eq!(game.system.id, "gb");
     browser.toggle_favorite();
-    wait_for_page(&mut browser);
+    wait_for_saves(&mut browser);
     assert_eq!(browser.favorite_selected(), Some(true));
     drop(browser);
 
@@ -324,15 +362,18 @@ fn custom_collections_use_collection_sort_names_and_restore_the_same_launch_targ
         wait_for_page(&mut browser);
     }
     assert_eq!(selection(&mut browser), 1);
-    assert_eq!(browser.open(1, true), Some(game.clone()));
+    let restored = browser.open(1, true).unwrap();
+    assert_eq!(restored.path, game.path);
+    assert!(restored.is_favorite());
     browser.back();
     browser.back();
-    assert_eq!(selection(&mut browser), 0);
-    browser.open(2, false);
+    assert_eq!(selection(&mut browser), 1);
+    assert_eq!(selected_name(&browser), "Collections");
+    browser.open(3, false);
     wait_for_page(&mut browser);
-    assert_eq!(browser.open(0, true), Some(game.clone()));
+    assert_eq!(browser.open(0, true), Some(restored));
     browser.toggle_favorite();
-    wait_for_page(&mut browser);
+    wait_for_saves(&mut browser);
     assert!(!browser.can_go_back());
     assert_eq!(selected_name(&browser), "Favorites");
     assert_eq!(std::fs::read_to_string(list).unwrap(), contents);
@@ -353,13 +394,13 @@ fn favorites_preserve_a_missing_game_and_the_current_library_selection() {
     enter_system(&mut browser);
     browser.open(1, true);
     browser.toggle_favorite();
-    wait_for_page(&mut browser);
+    wait_for_saves(&mut browser);
     assert_eq!(selection(&mut browser), 1);
     assert_eq!(selected_name(&browser), "B");
     std::fs::remove_file(root.join("B.gb")).unwrap();
     browser.open(0, true);
     browser.toggle_favorite();
-    wait_for_page(&mut browser);
+    wait_for_saves(&mut browser);
     browser.back();
     browser.open(1, false);
     wait_for_page(&mut browser);
@@ -374,7 +415,7 @@ fn favorites_preserve_a_missing_game_and_the_current_library_selection() {
     wait_for_page(&mut browser);
     assert_eq!(browser.open(1, true).unwrap().name, "B");
     browser.toggle_favorite();
-    wait_for_page(&mut browser);
+    wait_for_saves(&mut browser);
     assert_eq!(selected_name(&browser), "A");
     assert_eq!(selection(&mut browser), 0);
 }
@@ -448,7 +489,8 @@ fn group_jumps_follow_sorted_display_names_and_remember_the_selected_group() {
     let mut view = BrowserView::default();
     assert!(!view.navigate(&mut browser, NextGroup, false));
     wait_for_page(&mut browser);
-    enter_system(&mut browser);
+    browser.open(1, false);
+    wait_for_page(&mut browser);
     let mut ui = crate::ui::new();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     assert_eq!(

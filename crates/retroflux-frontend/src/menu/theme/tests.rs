@@ -221,7 +221,7 @@ fn broken_theme_leaves_stock_browser_usable() {
 }
 
 #[test]
-fn collection_bindings_keep_source_metadata_and_honor_local_favorite_changes() {
+fn collection_bindings_share_source_metadata_and_favorite_changes() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("custom-data");
     let root = dir.path().join("roms");
@@ -250,11 +250,12 @@ fn collection_bindings_keep_source_metadata_and_honor_local_favorite_changes() {
     let mut ui = crate::ui::new();
     settle(&mut menu, &mut ui);
     let page = Page::library(menu.browser.as_ref().unwrap()).unwrap();
-    let key = page.key(0);
+    assert_eq!(page.key(0).id, "recent");
+    let key = page.key(1);
     assert_eq!(key.id, "astrocde");
     assert_eq!(key.theme, "astrocade");
     assert_eq!(key.name, "Bally Astrocade");
-    menu.apply(Message::Browse(1));
+    menu.apply(Message::Browse(2));
     settle(&mut menu, &mut ui);
     let page = Page::library(menu.browser.as_ref().unwrap()).unwrap();
     let key = page.key(0);
@@ -283,11 +284,11 @@ fn collection_bindings_keep_source_metadata_and_honor_local_favorite_changes() {
     }
     menu.apply(Message::ToggleFavorite);
     settle(&mut menu, &mut ui);
-    menu.apply(Message::Browse(0));
+    menu.apply(Message::Browse(1));
     settle(&mut menu, &mut ui);
     let page = Page::library(menu.browser.as_ref().unwrap()).unwrap();
     assert_eq!(page.favorite(0), Some(false));
-    assert!(page.metadata(0).unwrap().flag("favorite"));
+    assert!(!page.metadata(0).unwrap().flag("favorite"));
 }
 
 #[test]
@@ -354,7 +355,7 @@ fn nested_media_selects_the_variant_and_renders_half_stars_and_badges() {
     menu.set_theme(dir.path(), Settings::default()).unwrap();
     let mut ui = crate::ui::new();
     settle(&mut menu, &mut ui);
-    menu.apply(Message::Browse(0));
+    menu.apply(Message::Browse(1));
     settle(&mut menu, &mut ui);
     let page = Page::library(menu.browser.as_ref().unwrap()).unwrap();
     assert_eq!(page.name(0), "Set");

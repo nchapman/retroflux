@@ -115,7 +115,7 @@ impl Menu {
         }
     }
 
-    /// Store history, favorites and UI size in `storage/.retroflux`.
+    /// Store navigation history and UI size in `storage/.retroflux`.
     /// Pass an existing directory outside the ROM library.
     pub fn with_storage(
         library: Library,
@@ -227,6 +227,12 @@ impl Menu {
     pub fn played(&mut self) {
         if let Some(browser) = &mut self.browser {
             browser.played();
+        }
+    }
+
+    pub(crate) fn finished_playing(&mut self, duration: std::time::Duration) {
+        if let Some(browser) = &mut self.browser {
+            browser.finished_playing(duration);
         }
     }
 

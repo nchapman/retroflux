@@ -36,6 +36,35 @@ pub(super) fn disabled(path: &Path) -> bool {
 }
 
 impl Catalog {
+    /// Walk the physical library in browsing order, descending into folders.
+    /// Each step yields a complete game, including defaults, or a discovery
+    /// error. Continue after an error to skip the affected subtree. No reads
+    /// happen before the first step; unopened folders are never materialized.
+    pub fn games(&self, extensions: &[&str]) -> impl Iterator<Item = io::Result<Game>> {
+        let mut start = true;
+        let mut stack = Vec::new();
+        std::iter::from_fn(move || {
+            if std::mem::take(&mut start) {
+                match self.read_root(extensions) {
+                    Ok(entries) => stack.push(entries.into_iter()),
+                    Err(error) => return Some(Err(error)),
+                }
+            }
+            loop {
+                match stack.last_mut()?.next() {
+                    Some(Entry::Game(game)) => return Some(Ok(game)),
+                    Some(Entry::Folder(folder)) => match self.read_folder(&folder, extensions) {
+                        Ok(entries) => stack.push(entries.into_iter()),
+                        Err(error) => return Some(Err(error)),
+                    },
+                    None => {
+                        stack.pop();
+                    }
+                }
+            }
+        })
+    }
+
     /// Discover systems with a candidate file or visible subfolder. Pass
     /// extensions without dots. `*` enables all registered extensions, never
     /// arbitrary files in unregistered folders. An empty list enables none.

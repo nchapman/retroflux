@@ -76,7 +76,7 @@ impl Painter<'_> {
     pub(super) fn layer(&mut self, e: &Element, page: &Page<'_>, index: usize, key: &Key) {
         let metadata = page.metadata(index);
         if !key.systems
-            && metadata.is_some_and(|m| m.flag("hidemetadata"))
+            && metadata.is_some_and(retroflux_library::Metadata::is_suppressed)
             && (e.boolean("metadataElement") == Some(true)
                 || matches!(e.kind.as_str(), "rating" | "badges" | "datetime")
                 || e.string("metadata").is_some_and(|field| {

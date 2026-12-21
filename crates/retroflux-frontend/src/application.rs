@@ -37,6 +37,15 @@ pub enum Event {
     Pointer { down: bool, x: f32, y: f32 },
 }
 
+// A host can also start a backend directly, without a library launch.
+#[derive(Default)]
+enum LibrarySession {
+    #[default]
+    Idle,
+    AwaitingFrame,
+    Playing(Instant),
+}
+
 pub struct Application<B> {
     platform: Platform,
     menu: Menu,
@@ -47,7 +56,7 @@ pub struct Application<B> {
     held: Option<Held<Button>>,
     wait_release: bool,
     game: Option<B>,
-    awaiting_frame: bool,
+    session: LibrarySession,
 }
 
 impl<B: Backend> Application<B> {
@@ -62,7 +71,7 @@ impl<B: Backend> Application<B> {
             held: None,
             wait_release: false,
             game: None,
-            awaiting_frame: false,
+            session: LibrarySession::Idle,
         }
     }
 
@@ -83,17 +92,29 @@ impl<B: Backend> Application<B> {
         match result {
             Ok(game) => {
                 self.game = Some(game);
-                self.awaiting_frame = true;
                 self.wait_release = true;
                 self.held = None;
             }
-            Err(error) => self.menu.failed(error),
+            Err(error) => {
+                self.session = LibrarySession::Idle;
+                self.menu.failed(error);
+            }
         }
         self.invalidate();
     }
 
     pub fn close(&mut self) -> Result<(), String> {
-        self.game.take().map_or(Ok(()), Backend::finish)
+        // Count wall time through the return request, not backend teardown.
+        // Like ES-DE 0b2897d FileData::setPlayMetadata, consume the start once.
+        let end = Instant::now();
+        let session = std::mem::take(&mut self.session);
+        if let Some(game) = self.game.take() {
+            game.finish()?;
+            if let LibrarySession::Playing(start) = session {
+                self.menu.finished_playing(end.duration_since(start));
+            }
+        }
+        Ok(())
     }
 
     pub fn finished(&mut self, presenter: Option<&mut impl Presentation>) {
@@ -194,8 +215,8 @@ impl<B: Backend> Application<B> {
                 return Ok(Draw::default());
             };
             let draw = screen.draw(presenter, size, before_present)?;
-            if self.awaiting_frame && draw.presented.is_some() {
-                self.awaiting_frame = false;
+            if matches!(self.session, LibrarySession::AwaitingFrame) && draw.presented.is_some() {
+                self.session = LibrarySession::Playing(Instant::now());
                 self.menu.played();
             }
             return Ok(draw);
@@ -304,7 +325,9 @@ impl<B: Backend> Application<B> {
             message = *self.frame.as_ref()?.confirm()?;
         }
         self.invalidate();
-        self.menu.apply(message).map(|game| Launch {
+        let game = self.menu.apply(message)?;
+        self.session = LibrarySession::AwaitingFrame;
+        Some(Launch {
             game,
             fresh: fresh || message == Message::StartFresh,
             platform: self.platform,

@@ -1,7 +1,8 @@
-//! Read-only custom collections. See ES-DE CollectionSystemsManager.cpp
+//! Automatic and custom collections. See ES-DE CollectionSystemsManager.cpp
 //! (0b2897d7d266607cf239138e0a374a4f69a814ed). Resolve only nominated paths;
 //! a ten-game collection should not require crawling the entire ROM tree.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 
 use super::*;
@@ -19,22 +20,6 @@ pub struct Collection {
 pub struct CollectionRead {
     pub games: Vec<Game>,
     pub skipped_systems: usize,
-}
-
-impl Game {
-    /// ES-DE's AUTO_FAVORITES also requires FileData::getCountAsGame().
-    /// Explicit local additions and exclusions take priority over both flags.
-    pub fn favorite_with_overrides(
-        &self,
-        root: &Path,
-        overrides: &BTreeMap<PathBuf, bool>,
-    ) -> bool {
-        self.path.strip_prefix(root).is_ok_and(|path| {
-            overrides.get(path).copied().unwrap_or_else(|| {
-                self.metadata.flag("favorite") && !self.metadata.flag("nogamecount")
-            })
-        })
-    }
 }
 
 fn collection_name(path: &Path) -> Option<&str> {
@@ -114,34 +99,69 @@ impl Catalog {
     }
 
     /// Skip unreadable gamelists. Use [`Self::favorites_report`] to detect omissions.
-    pub fn favorites(
-        &self,
-        overrides: &BTreeMap<PathBuf, bool>,
-        extensions: &[&str],
-    ) -> io::Result<Vec<Game>> {
-        Ok(self.favorites_report(overrides, extensions)?.games)
+    pub fn favorites(&self, extensions: &[&str]) -> io::Result<Vec<Game>> {
+        Ok(self.favorites_report(extensions)?.games)
     }
 
-    /// Merge a local overlay with imported favorites. Resolve each system from
-    /// one snapshot rather than looking it up again in the shared one-slot cache.
-    pub fn favorites_report(
-        &self,
-        overrides: &BTreeMap<PathBuf, bool>,
-        extensions: &[&str],
-    ) -> io::Result<CollectionRead> {
-        let mut result = CollectionRead::default();
-        let mut additions = BTreeMap::new();
-        for (path, &favorite) in overrides {
-            if favorite
-                && visible(path)
-                && let Some(folder) = path.iter().next()
-            {
-                additions
-                    .entry(folder)
-                    .or_insert_with(Vec::new)
-                    .push(path.strip_prefix(folder).unwrap());
+    /// Like ES-DE's AUTO_FAVORITES, exclude favorites not counted as games.
+    pub fn favorites_report(&self, extensions: &[&str]) -> io::Result<CollectionRead> {
+        let mut games = Vec::new();
+        let skipped_systems = self.visit_gamelists(extensions, |system, list, filter| {
+            for relative in list.favorites() {
+                if let Some(game) = resolve_game(system, list, filter, relative)?
+                    && game.is_favorite()
+                    && !game.metadata.flag("nogamecount")
+                {
+                    games.push(game);
+                }
             }
+            Ok(())
+        })?;
+        sort_games(&mut games, false);
+        Ok(CollectionRead {
+            games,
+            skipped_systems,
+        })
+    }
+
+    /// Newest visible games by gamelist `lastplayed`, including imported timestamps.
+    pub fn recent_report(&self, extensions: &[&str], limit: usize) -> io::Result<CollectionRead> {
+        if limit == 0 {
+            return Ok(CollectionRead::default());
         }
+        // FileSorts::compareLastPlayed compares ISO strings directly. Break ties
+        // by path so the cutoff doesn't depend on directory or hash map order.
+        let mut recent = BTreeMap::<(Reverse<String>, PathBuf), Game>::new();
+        let skipped_systems = self.visit_gamelists(extensions, |system, list, filter| {
+            for (relative, played) in list.played() {
+                if recent.len() == limit
+                    && let Some(((Reverse(oldest), _), _)) = recent.last_key_value()
+                    && played < oldest.as_str()
+                {
+                    continue;
+                }
+                if let Some(game) = resolve_game(system, list, filter, relative)? {
+                    recent.insert((Reverse(played.to_owned()), game.path.clone()), game);
+                    if recent.len() > limit {
+                        recent.pop_last();
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(CollectionRead {
+            games: recent.into_values().collect(),
+            skipped_systems,
+        })
+    }
+
+    // Resolve each system from one snapshot before the single-system cache turns over.
+    fn visit_gamelists(
+        &self,
+        extensions: &[&str],
+        mut visit: impl FnMut(&Arc<System>, &Gamelist, &Filter<'_>) -> io::Result<()>,
+    ) -> io::Result<usize> {
+        let mut skipped_systems = 0;
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
             let folder = entry.file_name();
@@ -156,24 +176,12 @@ impl Catalog {
                 continue;
             }
             let Ok(list) = self.gamelist(&system) else {
-                result.skipped_systems += 1;
+                skipped_systems += 1;
                 continue;
             };
-            let filter = Filter::new(&system, extensions);
-            let local = additions.remove(folder.as_os_str()).unwrap_or_default();
-            let imported = list
-                .favorites()
-                .filter(|path| !overrides.contains_key(&Path::new(&folder).join(path)));
-            for relative in local.into_iter().chain(imported) {
-                if let Some(game) = resolve_game(&system, &list, &filter, relative)?
-                    && game.favorite_with_overrides(&self.root, overrides)
-                {
-                    result.games.push(game);
-                }
-            }
+            visit(&system, &list, &Filter::new(&system, extensions))?;
         }
-        sort_games(&mut result.games, false);
-        Ok(result)
+        Ok(skipped_systems)
     }
 
     /// Skip unreadable gamelists. Use [`Self::resolve_report`] to detect omissions.

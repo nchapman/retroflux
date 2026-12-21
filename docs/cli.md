@@ -8,7 +8,8 @@ repository root. They use macOS library names; on Linux use `.so` instead of
 
 `retroflux ui ROMS` browses [system folders](library.md#library-layout) without
 loading native code. Use `--es-de DIR` if the ES-DE data directory isn't beside
-`ROMS`. Add `--emulators DIR` to [play from a trusted directory](library.md#launch-games).
+`ROMS`. [Favorite and play updates](library.md#saving-library-changes) write to that
+directory. Add `--emulators DIR` to [play from a trusted directory](library.md#launch-games).
 `--emulator-preferences PATH` selects an optional Retroflux TOML mapping.
 Games use the windowed `run` defaults with `--game-menu` enabled, in the
 same process and window. **Esc** ends the game and returns to the library.

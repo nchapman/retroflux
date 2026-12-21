@@ -7,11 +7,11 @@ use quick_xml::{Reader, XmlVersion, escape::resolve_xml_entity};
 use std::io::BufRead;
 use std::ops::Range;
 
-const MAX_TOKEN: u64 = 1024 * 1024;
-const MAX_ENTRIES: usize = 100_000;
+pub(super) const MAX_TOKEN: u64 = 1024 * 1024;
+pub(super) const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 32;
 
-fn invalid(message: impl std::fmt::Display) -> io::Error {
+pub(super) fn invalid(message: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
 }
 
@@ -41,8 +41,8 @@ impl Record {
         }
     }
 
-    fn finish(&mut self, list: &mut Gamelist, folder: bool) {
-        if let Some(path) = self.path.take() {
+    fn finish(&mut self, folder: bool) -> Option<(PathBuf, Metadata)> {
+        let item = self.path.take().map(|path| {
             let values = (!self.text.is_empty()).then(|| {
                 let mut text = String::with_capacity(self.text.len());
                 let ends = std::array::from_fn(|i| {
@@ -56,16 +56,12 @@ impl Record {
                     ends,
                 })
             });
-            let entries = if folder {
-                &mut list.folders
-            } else {
-                &mut list.games
-            };
-            entries.insert(path, Metadata { folder, values });
-        }
+            (path, Metadata { folder, values })
+        });
         self.text.clear();
         self.fields.fill(None);
         self.saw_path = false;
+        item
     }
 }
 
@@ -104,7 +100,7 @@ impl Text {
     }
 }
 
-fn valid_char(ch: char) -> bool {
+pub(super) fn valid_char(ch: char) -> bool {
     matches!(ch, '\t' | '\n' | '\r' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
 }
 
@@ -134,13 +130,11 @@ fn validate_start(start: &BytesStart<'_>) -> io::Result<()> {
 
 #[derive(Default)]
 struct Parser {
-    list: Gamelist,
     seen_list: bool,
     in_list: bool,
     depth: usize,
     entries: usize,
     folder: Option<bool>,
-    record: Record,
     text: Text,
 }
 
@@ -177,21 +171,10 @@ impl Parser {
         Ok(())
     }
 
-    fn end(&mut self, name: &str, system_root: &Path) {
+    fn end(&mut self) {
         match self.depth {
             1 => self.in_list = false,
-            2 => {
-                if let Some(folder) = self.folder.take() {
-                    self.record.finish(&mut self.list, folder);
-                }
-            }
-            3 => {
-                if let Some(folder) = self.folder {
-                    self.text.boundary();
-                    self.record
-                        .field(name, &self.text.value, folder, system_root);
-                }
-            }
+            2 => self.folder = None,
             _ => (),
         }
         self.depth -= 1;
@@ -200,70 +183,145 @@ impl Parser {
 
 impl Gamelist {
     pub(super) fn parse(input: impl BufRead, system_root: &Path) -> io::Result<Self> {
-        let mut reader = Reader::from_reader(input.take(MAX_TOKEN + 1));
-        reader.config_mut().expand_empty_elements = true;
-        reader.config_mut().check_comments = true;
-        let mut state = Parser::default();
-        let mut buf = Vec::new();
-        loop {
-            buf.clear();
-            // Bound the read itself, not just the resulting buffer: a missing
-            // closing delimiter must not allocate the remainder of the file.
-            reader.get_mut().set_limit(MAX_TOKEN + 1);
-            let first = reader.buffer_position() == 0;
-            let event = reader.read_event_into(&mut buf).map_err(invalid)?;
-            if reader.get_ref().limit() == 0 || reader.buffer_position() > MAX_BYTES {
-                return Err(invalid("gamelist exceeds token or document limit"));
-            }
-            let raw = std::str::from_utf8(&event).map_err(invalid)?;
-            if !raw.chars().all(valid_char) {
-                return Err(invalid("invalid XML character"));
-            }
-            let depth = state.depth;
-            match event {
-                Event::Start(ref start) => {
-                    validate_start(start)?;
-                    state.start(start.name().as_ref())?;
-                }
-                Event::End(_) => state.end(raw, system_root),
-                Event::Text(_) if raw.contains("]]>") => return Err(invalid("invalid XML text")),
-                Event::Text(ref text) => state
-                    .text
-                    .append(depth, &text.xml10_content().map_err(invalid)?)?,
-                Event::GeneralRef(ref entity) => {
-                    let mut bytes = [0; 4];
-                    let value = match entity.resolve_char_ref().map_err(invalid)? {
-                        Some(ch) if valid_char(ch) => ch.encode_utf8(&mut bytes),
-                        Some(_) => return Err(invalid("invalid character reference")),
-                        None => {
-                            resolve_xml_entity(raw).ok_or_else(|| invalid("unknown XML entity"))?
-                        }
-                    };
-                    state.text.append(depth, value)?;
-                    if depth == 3 {
-                        state.text.explicit = true;
-                    }
-                }
-                Event::CData(ref text) => {
-                    state.text.boundary();
-                    state
-                        .text
-                        .append(depth, &text.xml10_content().map_err(invalid)?)?;
-                    if depth == 3 {
-                        state.text.complete = true;
-                    }
-                }
-                Event::Decl(decl) if first => {
-                    decl.xml_version().map_err(invalid)?;
-                }
-                Event::Comment(_) | Event::PI(_) => state.text.boundary(),
-                Event::Eof if depth == 0 && state.seen_list => return Ok(state.list),
-                Event::Eof => return Err(invalid("incomplete gamelist")),
-                Event::DocType(_) | Event::Decl(_) => {
-                    return Err(invalid("unexpected XML declaration or DTD"));
-                }
-                Event::Empty(_) => unreachable!("empty elements expanded by reader"),
+        let mut list = Self::default();
+        for item in records(input, system_root) {
+            let (path, metadata) = item?;
+            let entries = if metadata.folder {
+                &mut list.folders
+            } else {
+                &mut list.games
+            };
+            entries.insert(path, metadata);
+        }
+        Ok(list)
+    }
+}
+
+// The decoder yields owned records, not XML events. A later malformed record
+// fails the index as a whole, so hidden entries cannot leak into a listing.
+pub(super) fn records(
+    input: impl BufRead,
+    system_root: &Path,
+) -> impl Iterator<Item = io::Result<(PathBuf, Metadata)>> {
+    let mut record = Record::default();
+    stream(input, move |folder, depth, event, _, value| {
+        if let (Some(folder), Event::End(end)) = (folder, event) {
+            match depth {
+                3 => record.field(
+                    std::str::from_utf8(end).map_err(invalid)?,
+                    value,
+                    folder,
+                    system_root,
+                ),
+                2 => return Ok(record.finish(folder)),
+                _ => (),
             }
         }
-    }
+        Ok(None)
+    })
+}
+
+// Depth includes the element for both start and end events. An expanded
+// empty element has a zero-length end span. Field text is ready at its end.
+pub(super) fn walk(
+    input: impl BufRead,
+    mut visit: impl FnMut(Option<bool>, usize, &Event<'_>, Range<u64>, &str) -> io::Result<()>,
+) -> io::Result<()> {
+    stream::<()>(input, |folder, depth, event, span, value| {
+        visit(folder, depth, event, span, value)?;
+        Ok(None)
+    })
+    .try_for_each(|result| result)
+}
+
+fn stream<T>(
+    input: impl BufRead,
+    mut visit: impl FnMut(Option<bool>, usize, &Event<'_>, Range<u64>, &str) -> io::Result<Option<T>>,
+) -> impl Iterator<Item = io::Result<T>> {
+    let mut reader = Reader::from_reader(input.take(MAX_TOKEN + 1));
+    reader.config_mut().expand_empty_elements = true;
+    reader.config_mut().check_comments = true;
+    let mut state = Parser::default();
+    let mut buf = Vec::new();
+    let mut next = move || loop {
+        buf.clear();
+        // Bound the read itself, not just the resulting buffer: a missing
+        // closing delimiter must not allocate the remainder of the file.
+        reader.get_mut().set_limit(MAX_TOKEN + 1);
+        let start = reader.buffer_position();
+        let event = reader.read_event_into(&mut buf).map_err(invalid)?;
+        if reader.get_ref().limit() == 0 || reader.buffer_position() > MAX_BYTES {
+            return Err(invalid("gamelist exceeds token or document limit"));
+        }
+        let raw = std::str::from_utf8(&event).map_err(invalid)?;
+        if !raw.chars().all(valid_char) {
+            return Err(invalid("invalid XML character"));
+        }
+        let depth = state.depth;
+        match event {
+            Event::Start(ref start) => {
+                validate_start(start)?;
+                state.start(start.name().as_ref())?;
+            }
+            Event::End(_) if depth == 3 => state.text.boundary(),
+            Event::End(_) => (),
+            Event::Text(_) if raw.contains("]]>") => return Err(invalid("invalid XML text")),
+            Event::Text(ref text) => state
+                .text
+                .append(depth, &text.xml10_content().map_err(invalid)?)?,
+            Event::GeneralRef(ref entity) => {
+                let mut bytes = [0; 4];
+                let value = match entity.resolve_char_ref().map_err(invalid)? {
+                    Some(ch) if valid_char(ch) => ch.encode_utf8(&mut bytes),
+                    Some(_) => return Err(invalid("invalid character reference")),
+                    None => resolve_xml_entity(raw).ok_or_else(|| invalid("unknown XML entity"))?,
+                };
+                state.text.append(depth, value)?;
+                if depth == 3 {
+                    state.text.explicit = true;
+                }
+            }
+            Event::CData(ref text) => {
+                state.text.boundary();
+                state
+                    .text
+                    .append(depth, &text.xml10_content().map_err(invalid)?)?;
+                if depth == 3 {
+                    state.text.complete = true;
+                }
+            }
+            Event::Decl(ref decl) if start == 0 => {
+                decl.xml_version().map_err(invalid)?;
+            }
+            Event::Comment(_) | Event::PI(_) => state.text.boundary(),
+            Event::Eof if depth == 0 && state.seen_list => return Ok(None),
+            Event::Eof => return Err(invalid("incomplete gamelist")),
+            Event::DocType(_) | Event::Decl(_) => {
+                return Err(invalid("unexpected XML declaration or DTD"));
+            }
+            Event::Empty(_) => unreachable!("empty elements expanded by reader"),
+        }
+        let item = visit(
+            state.folder,
+            state.depth,
+            &event,
+            start..reader.buffer_position(),
+            &state.text.value,
+        )?;
+        if matches!(event, Event::End(_)) {
+            state.end();
+        }
+        if item.is_some() {
+            return Ok(item);
+        }
+    };
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let item = next();
+        done = !matches!(item, Ok(Some(_)));
+        item.transpose()
+    })
 }

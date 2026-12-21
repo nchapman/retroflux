@@ -26,12 +26,7 @@ pub(super) fn location_name(location: &Location) -> &str {
 
 // ES-DE 0b2897d RatingComponent::getRatingValue uses half-star increments.
 pub(super) fn rating(metadata: &retroflux_library::Metadata) -> f32 {
-    let score = metadata
-        .get("rating")
-        .and_then(|s| s.parse::<f32>().ok())
-        .filter(|s| s.is_finite())
-        .unwrap_or_default();
-    (score.clamp(0., 1.) * 10.).round() * 0.5
+    (metadata.rating() * 10.).round() * 0.5
 }
 
 fn empty_message(location: &Location) -> &'static str {
@@ -48,12 +43,10 @@ fn empty_message(location: &Location) -> &'static str {
 fn notice_label(notice: Notice) -> &'static str {
     match notice {
         Notice::NavigationSave => "Could not save library position",
-        Notice::RecentSave => "Could not save recent games",
+        Notice::RecentSave => "Could not save play statistics",
         Notice::ZoomSave => "Could not save UI size",
         Notice::FavoritesSave => "Could not save favorites",
-        Notice::LocalUnavailable => "History and favorites unavailable",
         Notice::HistoryUnavailable => "History and UI size won't save",
-        Notice::FavoritesUnavailable => "Could not load favorites",
         Notice::PartialRead => "Some gamelists could not be read",
     }
 }
@@ -167,11 +160,10 @@ impl BrowserView {
                 text(filename, 18.0).color(MUTED),
             ];
             let metadata = &game.metadata;
-            if !metadata.flag("hidemetadata") {
-                let mut summary: Vec<_> = ["developer", "genre"]
+            if !metadata.is_suppressed() {
+                let mut summary: Vec<_> = [metadata.developer(), metadata.genre()]
                     .into_iter()
-                    .filter_map(|field| metadata.get(field))
-                    .filter(|s| !s.is_empty() && *s != "unknown")
+                    .flatten()
                     .map(str::to_owned)
                     .collect();
                 let stars = rating(metadata);
@@ -181,7 +173,7 @@ impl BrowserView {
                 if !summary.is_empty() {
                     fields.push(text(summary.join(" · "), 20.0));
                 }
-                if let Some(desc) = metadata.get("desc").filter(|s| !s.is_empty()) {
+                if let Some(desc) = metadata.description() {
                     fields.push(paragraph(desc, 18., 4).color(MUTED));
                 }
             }
@@ -226,7 +218,7 @@ impl BrowserView {
                                 status = browser.system_label(game);
                             }
                             if !matches!(browser.location(), Location::Favorites)
-                                && browser.is_favorite(game) == Some(true)
+                                && game.is_favorite()
                             {
                                 if !status.is_empty() {
                                     status.push_str("  ");
@@ -236,7 +228,7 @@ impl BrowserView {
                             status
                         }
                         Entry::Folder(Location::Folder(folder))
-                            if folder.metadata.flag("favorite") =>
+                            if folder.metadata.is_favorite() =>
                         {
                             "Folder  ★".into()
                         }

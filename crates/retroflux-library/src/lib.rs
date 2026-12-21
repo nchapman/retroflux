@@ -1,9 +1,10 @@
-//! Read-only, headless ES-DE library access. Supply trusted, stable ROM and
+//! Headless ES-DE library access. Supply trusted, stable ROM and
 //! data roots. Content beneath them is data, never launch configuration.
 //! Catalog operations do blocking I/O; run them on a worker, not in a view.
 
 pub mod collections;
 mod discovery;
+mod edits;
 mod media;
 mod metadata;
 mod playlists;
@@ -77,6 +78,32 @@ impl Game {
         }
     }
 
+    pub fn is_favorite(&self) -> bool {
+        self.metadata.is_favorite()
+    }
+
+    pub fn play_count(&self) -> u64 {
+        self.metadata
+            .get("playcount")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    }
+
+    pub fn play_time(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(
+            self.metadata
+                .get("playtime")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+        )
+    }
+
+    /// Local date and time, as recorded by the player.
+    pub fn last_played(&self) -> Option<chrono::NaiveDateTime> {
+        chrono::NaiveDateTime::parse_from_str(self.metadata.get("lastplayed")?, edits::TIMESTAMP)
+            .ok()
+    }
+
     pub fn sort_title(&self) -> &str {
         self.metadata
             .get("sortname")
@@ -124,6 +151,7 @@ pub struct Catalog {
     data: PathBuf,
     show_discs: bool,
     cache: Arc<Mutex<Option<Cached>>>,
+    writer: Arc<Mutex<()>>,
 }
 
 struct Cached {
@@ -143,6 +171,7 @@ impl Catalog {
             data,
             show_discs: options.show_discs,
             cache: Arc::default(),
+            writer: Arc::default(),
         }
     }
 
@@ -151,7 +180,7 @@ impl Catalog {
     }
 
     /// Cheap shortcut availability check; never parse all systems to build the root page.
-    pub fn has_gamelists(&self) -> bool {
+    pub fn has_activity(&self) -> bool {
         directory(&self.data.join("gamelists")).unwrap_or(false)
     }
 

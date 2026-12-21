@@ -1,7 +1,7 @@
 //! Differential against ES-DE 0b2897d discovery, gamelist parsing, sorting and media.
 //! Run with ESDE and PUGIXML pointing to checkouts via tools/library-oracle/check.sh.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 use std::{env, fs};
@@ -71,11 +71,11 @@ fn compare(id: &str, files: &[&str], xml: &str, media: &[&str], visible: usize) 
     let lists = catalog.discover_collections().unwrap();
     let games = catalog.read_collection(&lists[0], &["*"]).unwrap();
     let eligible = games.iter().map(|g| &g.path).collect::<BTreeSet<_>>();
-    let favorites = catalog.favorites(&BTreeMap::new(), &["*"]).unwrap();
+    let favorites = catalog.favorites(&["*"]).unwrap();
     assert!(
         favorites
             .iter()
-            .all(|game| eligible.contains(&game.path) && game.metadata.flag("favorite"))
+            .all(|game| eligible.contains(&game.path) && game.is_favorite())
     );
     let reference = String::from_utf8(output.stdout).unwrap();
     let mut fields = reference.split_terminator('\0');
@@ -250,6 +250,29 @@ fn discovery_without_gamelist() {
         &["covers/Demo.v2.webp"],
         4,
     );
+}
+
+#[test]
+#[ignore = "requires the pinned headless ES-DE executable"]
+fn retroflux_writes_are_readable_by_es_de() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("ROMs");
+    let files = ["Set & Co/One.gb", "Unplayed.gb"];
+    for file in files {
+        write(&root.join("gb").join(file), "");
+    }
+    let catalog = Catalog::new(root, Default::default());
+    let game = catalog.games(&["*"]).next().unwrap().unwrap();
+    assert_eq!(game.name, "One");
+    let when = std::time::SystemTime::now();
+    catalog.set_favorite(&game, true).unwrap();
+    catalog.record_play(&game, when).unwrap();
+    catalog
+        .finish_play(&game, when, std::time::Duration::from_secs(321))
+        .unwrap();
+    let document = fs::read_to_string(home.path().join("ES-DE/gamelists/gb/gamelist.xml")).unwrap();
+    assert!(!document.contains("Unplayed"));
+    compare("gb", &files, &document, &[], 3);
 }
 
 #[test]

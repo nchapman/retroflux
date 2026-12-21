@@ -18,8 +18,9 @@ pub use retroflux_library::{Folder, Game, ListingOptions};
 mod artwork;
 use artwork::Artwork;
 pub use artwork::Image;
-mod favorites;
-use favorites::{Favorites, PendingSave};
+mod saves;
+use saves::{Action, Saves};
+use std::time::{Duration, SystemTime};
 mod history;
 use history::History;
 
@@ -55,28 +56,19 @@ pub enum Location {
 
 struct Local {
     history: Option<History>,
-    favorites: Option<Favorites>,
 }
 
 impl Location {
-    fn read(
-        self,
-        root: &Path,
-        base: &Path,
-        favorites: Option<&Favorites>,
-        paths: Vec<PathBuf>,
-        extensions: &[&str],
-        catalog: &Catalog,
-    ) -> ReadResult {
+    fn read(self, root: &Path, base: &Path, extensions: &[&str], catalog: &Catalog) -> ReadResult {
         let mut local = None;
         let entries = match self {
             Self::Root => {
                 let files = catalog.read_root(extensions)?;
                 let dir = history::LocalDir::new(root, base, catalog.data_dir()).ok();
                 let history = dir.as_ref().and_then(|dir| History::load(root, dir).ok());
-                let favorites = Favorites::load(dir.as_ref(), catalog);
+                let activity = catalog.has_activity();
                 let mut entries = Vec::new();
-                if history.as_ref().is_some_and(|h| !h.recent.is_empty()) {
+                if activity {
                     entries.push(Entry::Folder(Location::Recent));
                 }
                 if catalog
@@ -86,10 +78,10 @@ impl Location {
                     entries.push(Entry::Folder(Location::Collections));
                 }
                 entries.extend(files.into_iter().map(Entry::from));
-                if favorites.as_ref().is_some_and(Favorites::show_shortcut) {
+                if activity {
                     entries.push(Entry::Folder(Location::Favorites));
                 }
-                local = Some(Local { history, favorites });
+                local = Some(Local { history });
                 entries
             }
             Self::Folder(folder) => catalog
@@ -108,17 +100,10 @@ impl Location {
                     .map(PageRead::games);
             }
             Self::Favorites => {
-                return catalog
-                    .favorites_report(
-                        &favorites.ok_or(io::ErrorKind::NotFound)?.overrides,
-                        extensions,
-                    )
-                    .map(PageRead::games);
+                return catalog.favorites_report(extensions).map(PageRead::games);
             }
             Self::Recent => {
-                return catalog
-                    .resolve_report(&paths, extensions, false)
-                    .map(PageRead::games);
+                return catalog.recent_report(extensions, 24).map(PageRead::games);
             }
         };
         Ok(PageRead {
@@ -186,9 +171,7 @@ pub enum Notice {
     RecentSave,
     ZoomSave,
     FavoritesSave,
-    LocalUnavailable,
     HistoryUnavailable,
-    FavoritesUnavailable,
     /// One or more systems had unreadable gamelists on a virtual page.
     PartialRead,
 }
@@ -206,8 +189,8 @@ pub struct Browser {
     pending_zoom: Option<u16>,
     catalog: Catalog,
     restoring: bool,
-    favorites: Option<Favorites>,
-    saving: Option<PendingSave>,
+    saves: Option<Saves>,
+    playing: Option<Game>,
     notice: Option<Notice>,
     artwork: Artwork,
 }
@@ -226,7 +209,7 @@ impl Browser {
     ///
     /// Saves are best effort. Browsing can continue without storage; see
     /// [`Self::notice`]. To drain writes, poll until both [`Self::loading`] and
-    /// [`Self::polling_history`] are false. Drop allows only a short grace period.
+    /// [`Self::polling_history`] are false. Drop allows up to two seconds for library edits and a short grace period for local state.
     pub fn new(
         root: PathBuf,
         local_base: PathBuf,
@@ -245,8 +228,8 @@ impl Browser {
             history: None,
             pending_zoom: None,
             restoring: false,
-            favorites: None,
-            saving: None,
+            saves: None,
+            playing: None,
             notice: None,
             artwork: Artwork::default(),
         }
@@ -262,7 +245,8 @@ impl Browser {
     /// Whether history or favorite writes or their failures still need polling. Separate from
     /// [`Self::loading`] so a slow save need not delay presenting a page.
     pub fn polling_history(&self) -> bool {
-        self.saving.is_some() || self.history.as_ref().is_some_and(History::needs_poll)
+        self.saves.as_ref().is_some_and(Saves::busy)
+            || self.history.as_ref().is_some_and(History::needs_poll)
     }
 
     /// Whether page discovery or artwork needs more updates.
@@ -277,7 +261,6 @@ impl Browser {
         if let Some(file) = self.history.as_ref().and_then(History::take_failure) {
             self.notice = Some(match file {
                 history::File::Navigation => Notice::NavigationSave,
-                history::File::Recent => Notice::RecentSave,
                 history::File::Zoom => Notice::ZoomSave,
             });
             return true;
@@ -285,11 +268,10 @@ impl Browser {
         if self.artwork.update() {
             return true;
         }
-        if let Some(result) = self.saving.as_mut().and_then(PendingSave::result) {
-            self.saving = None;
+        if let Some(result) = self.saves.as_mut().and_then(Saves::result) {
             match result {
-                Ok(saved) => self.saved(saved),
-                Err(_) => self.notice = Some(Notice::FavoritesSave),
+                Ok(game) => self.saved(game),
+                Err(notice) => self.notice = Some(notice),
             }
             return true;
         }
@@ -310,18 +292,13 @@ impl Browser {
                         }
                         if let Some(local) = page.local {
                             self.history = local.history;
-                            self.favorites = local.favorites;
-                            let writable = self.favorites.as_ref().is_some_and(Favorites::writable);
-                            self.notice = match (&mut self.history, writable) {
-                                (None, false) => Some(Notice::LocalUnavailable),
-                                (None, _) => Some(Notice::HistoryUnavailable),
-                                (Some(history), writable) => {
-                                    if let Some(percent) = self.pending_zoom.take() {
-                                        history.set_zoom(percent);
-                                    }
-                                    (!writable).then_some(Notice::FavoritesUnavailable)
+                            if let Some(history) = &mut self.history {
+                                if let Some(percent) = self.pending_zoom.take() {
+                                    history.set_zoom(percent);
                                 }
-                            };
+                            } else {
+                                self.notice = Some(Notice::HistoryUnavailable);
+                            }
                         }
                         self.loaded(page.entries);
                     }
@@ -332,42 +309,23 @@ impl Browser {
         }
 
         if matches!(self.page.listing, Listing::Queued) {
-            // Root reloads the overlay from disk; Favorites resolves a snapshot.
-            // Only these reads depend on the pending atomic replacement.
-            if self.saving.is_some()
-                && matches!(self.page.location, Location::Root | Location::Favorites)
+            // Only pages that could include an edited game need to wait.
+            if self
+                .saves
+                .as_ref()
+                .is_some_and(|s| s.affects(&self.page.location))
             {
                 return false;
             }
             let (tx, rx) = mpsc::channel();
             let request = self.page.location.clone();
             let base = self.base.clone();
-            let favorites = if matches!(request, Location::Favorites) {
-                self.favorites.clone()
-            } else {
-                None
-            };
             let root = self.root.clone();
-            let paths = if matches!(request, Location::Recent) {
-                self.history
-                    .as_ref()
-                    .map(|h| h.recent.clone())
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
             let catalog = self.catalog.clone();
             let extensions = self.extensions.clone();
             let worker = thread::Builder::new().spawn(move || {
                 let extensions: Vec<_> = extensions.iter().map(String::as_str).collect();
-                let _ = tx.send(request.read(
-                    &root,
-                    &base,
-                    favorites.as_ref(),
-                    paths,
-                    &extensions,
-                    &catalog,
-                ));
+                let _ = tx.send(request.read(&root, &base, &extensions, &catalog));
             });
             if let Err(error) = worker {
                 self.failed(error.kind());
@@ -479,8 +437,7 @@ impl Browser {
         }
     }
 
-    /// Favorite status for the selected row, or `None` in details, without a
-    /// selected game, or when favorites are unavailable.
+    /// Favorite status for the selected game outside details mode.
     pub fn favorite_selected(&self) -> Option<bool> {
         if self.details.is_some() {
             return None;
@@ -488,30 +445,36 @@ impl Browser {
         let Entry::Game(game) = self.page.selected()? else {
             return None;
         };
-        self.is_favorite(game)
+        Some(game.is_favorite())
     }
 
-    /// Queue a change for the selected game. Ignore requests in details or
-    /// while another save is pending. Only successful saves change the list.
+    /// Queue a change to the physical game, even when selected on a virtual page.
     pub fn toggle_favorite(&mut self) {
-        if self.saving.is_some() || self.details.is_some() {
+        if self.details.is_some() {
             return;
         }
         let Some(Entry::Game(game)) = self.page.selected() else {
             return;
         };
-        let Some(favorites) = self.favorites.as_ref().filter(|f| f.writable()) else {
-            // Never replace an unreadable list with a new, empty one.
-            self.notice = Some(Notice::FavoritesUnavailable);
-            return;
-        };
-        let Ok(path) = game.path.strip_prefix(&self.root) else {
-            return;
-        };
+        let favorite = self
+            .saves
+            .as_ref()
+            .and_then(|s| s.favorite(game))
+            .unwrap_or_else(|| game.is_favorite());
         self.notice = None;
-        match favorites.toggle(path, !favorites.contains(&self.root, game)) {
-            Ok(pending) => self.saving = Some(pending),
-            Err(_) => self.notice = Some(Notice::FavoritesSave),
+        self.save(game.clone(), Action::Favorite(!favorite));
+    }
+
+    fn save(&mut self, game: Game, action: Action) {
+        if self.saves.is_none() {
+            self.saves = Saves::new(self.catalog.clone()).ok();
+        }
+        if !self
+            .saves
+            .as_mut()
+            .is_some_and(|s| s.push(game, action).is_ok())
+        {
+            self.notice = Some(action.failure());
         }
     }
 
@@ -537,14 +500,11 @@ impl Browser {
     /// Record the selected game in recents. Call once after a successful launch
     /// (e.g. first frame), before changing the selection. Opening alone never counts.
     pub fn played(&mut self) {
-        let (Some(history), Some(Entry::Game(game))) = (&mut self.history, self.page.selected())
-        else {
+        let Some(Entry::Game(game)) = self.page.selected() else {
             return;
         };
-        history.played(&game.path);
-        if history.recent.is_empty() {
-            return;
-        }
+        self.playing = Some(game.clone());
+        self.save(game.clone(), Action::Started(SystemTime::now()));
         if matches!(self.page.location, Location::Recent)
             && let Listing::Ready(entries) = &mut self.page.listing
         {
@@ -552,62 +512,65 @@ impl Browser {
             entries[..=index].rotate_right(1);
             self.page.index = 0;
         }
-        self.sync_shortcuts();
+        self.shortcut(Location::Recent);
         self.remember();
     }
 
-    // Keep the physical selection stable when the first game is played or
-    // the first/last favorite changes while a parent page is cached.
-    fn sync_shortcuts(&mut self) {
+    /// Finish the last successful launch, even if the selection changed.
+    pub fn finished_playing(&mut self, duration: Duration) {
+        if let Some(game) = self.playing.take() {
+            self.save(game, Action::Finished(SystemTime::now(), duration));
+        }
+    }
+
+    fn shortcut(&mut self, location: Location) {
         let root = self.parents.first_mut().unwrap_or(&mut self.page);
         let Listing::Ready(entries) = &mut root.listing else {
             return;
         };
-        let recent = self.history.as_ref().is_some_and(|h| !h.recent.is_empty());
-        let favorites = self
-            .favorites
-            .as_ref()
-            .is_some_and(Favorites::show_shortcut);
-        let mut index = root.index;
-        if recent && !matches!(entries.first(), Some(Entry::Folder(Location::Recent))) {
-            entries.insert(0, Entry::Folder(Location::Recent));
-            index += 1;
+        if location == Location::Recent {
+            if !matches!(entries.first(), Some(Entry::Folder(Location::Recent))) {
+                entries.insert(0, Entry::Folder(location));
+                root.index += 1;
+            }
+        } else if !matches!(entries.last(), Some(Entry::Folder(Location::Favorites))) {
+            entries.push(Entry::Folder(location));
         }
-        let present = matches!(entries.last(), Some(Entry::Folder(Location::Favorites)));
-        if favorites && !present {
-            entries.push(Entry::Folder(Location::Favorites));
-        } else if !favorites && present {
-            entries.pop();
-        }
-        root.index = index.min(entries.len().saturating_sub(1));
     }
 
-    fn saved(&mut self, favorites: Favorites) {
-        if matches!(self.page.location, Location::Favorites)
-            && let Listing::Ready(entries) = &mut self.page.listing
-        {
-            let index = self.page.index;
-            // A single save can remove one item. The user may already have
-            // moved elsewhere in the list while it was being written.
-            let Some(removed) = entries.iter().position(|entry| match entry {
-                Entry::Game(game) => !favorites.contains(&self.root, game),
-                _ => false,
-            }) else {
-                return;
-            };
-            entries.remove(removed);
-            let next = index - usize::from(removed < index);
-            if entries.is_empty() {
-                self.details = None;
-                self.back();
-            } else {
-                let target = next.min(entries.len() - 1);
-                self.page.index = target;
-            }
+    fn saved(&mut self, game: Game) {
+        if game.is_favorite() {
+            self.shortcut(Location::Favorites);
         }
-        self.favorites = Some(favorites);
-        self.sync_shortcuts();
-        self.remember();
+        if let Some(details) = &mut self.details
+            && details.path == game.path
+        {
+            *details = game.clone();
+        }
+        let Listing::Ready(entries) = &mut self.page.listing else {
+            return;
+        };
+        let Some(row) = entries
+            .iter()
+            .position(|entry| matches!(entry, Entry::Game(g) if g.path == game.path))
+        else {
+            return;
+        };
+        if self.page.location != Location::Favorites || game.is_favorite() {
+            entries[row] = Entry::Game(game);
+            return;
+        }
+        entries.remove(row);
+        if row == self.page.index {
+            self.details = None;
+        }
+        if entries.is_empty() {
+            self.back();
+        } else {
+            self.page.index =
+                (self.page.index - usize::from(row < self.page.index)).min(entries.len() - 1);
+            self.remember();
+        }
     }
 
     /// Whether the current index identifies a game, including in details.
@@ -652,11 +615,6 @@ impl Browser {
     /// Latest storage warning, if any. Navigation can dismiss it.
     pub fn notice(&self) -> Option<Notice> {
         self.notice
-    }
-
-    /// Check a discovered game against loaded favorites, or `None` if unavailable.
-    pub fn is_favorite(&self, game: &Game) -> Option<bool> {
-        Some(self.favorites.as_ref()?.contains(&self.root, game))
     }
 
     /// Get the library system label for a discovered game.

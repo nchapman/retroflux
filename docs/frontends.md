@@ -70,7 +70,7 @@ Select the layout only when you know the adapter's storage behavior.
   flag. Handle the step result separately from audio errors; don't step twice.
   Flush with `pause` on a discontinuity, `soft_reset` on a successful reset.
 - **Browsing:** [retroflux-library](library.md#use-without-the-launcher) gives
-  you blocking discovery with no writes. For asynchronous navigation, artwork,
+  you blocking discovery and explicit library edits. For asynchronous navigation, artwork,
   favorites and history use [retroflux-browser](../crates/retroflux-browser/src/lib.rs)
   with a trusted local storage base separate from the ROM tree. Poll `update`
   while loading or saving. Render `listing()` and `index()` with your own
