@@ -78,25 +78,20 @@ impl Favorites {
     }
 
     pub fn contains(&self, root: &Path, game: &retroflux_library::Game) -> bool {
-        game.path.strip_prefix(root).is_ok_and(|path| {
-            self.overrides
-                .get(path)
-                .copied()
-                .unwrap_or_else(|| game.metadata.flag("favorite"))
-        })
+        game.favorite_with_overrides(root, &self.overrides)
     }
 
     pub fn toggle(&self, relative: &Path, favorite: bool) -> io::Result<PendingSave> {
         let mut next = self.clone();
         let relative = relative.to_owned();
-        let (tx, rx) = mpsc::channel();
+        let (tx, pending) = PendingSave::channel();
         thread::Builder::new()
             .name("retroflux-favorites".into())
             .spawn(move || {
                 Arc::make_mut(&mut next.overrides).insert(relative, favorite);
                 let _ = tx.send(next.save().map(|()| next));
             })?;
-        Ok(PendingSave(rx))
+        Ok(pending)
     }
 
     fn save(&self) -> io::Result<()> {
@@ -122,12 +117,21 @@ impl Favorites {
 
 // Only publish a new set after the atomic replace has succeeded. Like history,
 // allow a short grace period if the user closes the window immediately.
-pub(super) struct PendingSave(Receiver<io::Result<Favorites>>);
+pub(super) struct PendingSave(Option<Receiver<io::Result<Favorites>>>);
 
 impl PendingSave {
-    pub fn result(&self) -> Option<io::Result<Favorites>> {
-        match self.0.try_recv() {
-            Ok(saved) => Some(saved),
+    pub fn channel() -> (mpsc::Sender<io::Result<Favorites>>, Self) {
+        let (tx, rx) = mpsc::channel();
+        (tx, Self(Some(rx)))
+    }
+
+    pub fn result(&mut self) -> Option<io::Result<Favorites>> {
+        match self.0.as_ref()?.try_recv() {
+            Ok(saved) => {
+                // No shutdown grace period on the UI thread after completion.
+                self.0 = None;
+                Some(saved)
+            }
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => Some(Err(io::ErrorKind::Other.into())),
         }
@@ -136,6 +140,8 @@ impl PendingSave {
 
 impl Drop for PendingSave {
     fn drop(&mut self) {
-        let _ = self.0.recv_timeout(Duration::from_millis(250));
+        if let Some(rx) = &self.0 {
+            let _ = rx.recv_timeout(Duration::from_millis(250));
+        }
     }
 }

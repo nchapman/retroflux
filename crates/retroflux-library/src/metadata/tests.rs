@@ -1,7 +1,47 @@
 use super::*;
 
 fn parse(xml: &str) -> Gamelist {
-    Gamelist::parse(xml.to_owned(), Path::new("/roms/test")).unwrap()
+    Gamelist::parse(xml.as_bytes(), Path::new("/roms/test")).unwrap()
+}
+
+#[test]
+fn indentation_does_not_exhaust_the_budget_for_ten_thousand_scraped_games() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gamelist.xml");
+    let mut out = io::BufWriter::new(fs::File::create(&file).unwrap());
+    writeln!(out, "<gameList>").unwrap();
+    for i in 0..10_000 {
+        writeln!(
+            out,
+            "  <game>
+    <path>./{i}.gb</path>
+    <name>Game {i}</name>
+    <sortname>Title {i}</sortname>
+    <desc>Example.</desc>
+    <rating>0.7</rating>
+    <releasedate>19900101T000000</releasedate>
+    <developer>Team</developer>
+    <publisher>Publisher</publisher>
+    <genre>Platform</genre>
+    <players>1</players>
+    <favorite>true</favorite>
+    <kidgame>true</kidgame>
+    <completed>true</completed>
+    <playcount>3</playcount>
+    <playtime>7260</playtime>
+    <lastplayed>20250401T143000</lastplayed>
+  </game>"
+        )
+        .unwrap();
+    }
+    writeln!(out, "</gameList>").unwrap();
+    out.flush().unwrap();
+    let list = Gamelist::load(&file, dir.path()).unwrap();
+    assert_eq!(list.games.len(), 10_000);
+    let last = list.get(Path::new("9999.gb"), false).unwrap();
+    assert_eq!(last.get("name"), Some("Game 9999"));
+    assert_eq!(last.get("playtime"), Some("7260"));
 }
 
 #[test]
@@ -149,6 +189,45 @@ fn xml_paths_are_confined_and_never_need_to_exist() {
 }
 
 #[test]
+fn split_reads_preserve_first_text_node_and_do_not_leak_between_records() {
+    let input = r#"<gameList>
+        <game><name>É &#x2605; &amp; B<!-- stop -->ignored</name>
+          <desc><![CDATA[<b>&hi</b>]]>ignored</desc>
+          <path>./A.gb</path><path>./B.gb</path><favorite>true</favorite></game>
+        <game><path>./B.gb</path><name><x>nested</x>direct</name></game>
+        <extension><game><path>./bogus</path></game></extension>
+        <game><path/><path>./ignored</path></game>
+    </gameList>"#;
+    let reader = BufReader::with_capacity(3, input.as_bytes());
+    let list = Gamelist::parse(reader, Path::new("/roms")).unwrap();
+    assert_eq!(list.games.len(), 2);
+    let a = &list.games[Path::new("A.gb")];
+    assert_eq!(a.get("name"), Some("É ★ & B"));
+    assert_eq!(a.get("desc"), Some("<b>&hi</b>"));
+    assert!(a.flag("favorite"));
+    let b = &list.games[Path::new("B.gb")];
+    assert_eq!(b.get("name"), Some("direct"));
+    assert!(!b.flag("favorite"));
+    assert_eq!(b.get("desc"), Some(""));
+}
+
+#[test]
+fn reject_oversized_tokens_fields_nesting_and_record_counts() {
+    let block = "a".repeat(1024 * 1024);
+    let half = &block[..block.len() / 2];
+    for content in [
+        format!("<!--{block}-->"),
+        format!("<game><desc>{half}&amp;{half}</desc></game>"),
+        format!("{}{}", "<x>".repeat(32), "</x>".repeat(32)),
+        "<game/>".repeat(100_001),
+    ] {
+        let xml = format!("<gameList>{content}</gameList>");
+        let result = Gamelist::parse(xml.as_bytes(), Path::new("/roms"));
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
+    }
+}
+
+#[test]
 fn load_distinguishes_absent_or_empty_from_invalid() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gamelist.xml");
@@ -162,11 +241,22 @@ fn load_distinguishes_absent_or_empty_from_invalid() {
         "<gameList>",
         "<gamelist/>",
         "<gameList/><gameList/>",
+        "<gameList><game></folder></gameList>",
+        "<gameList><game><path>./x</path></game><game>",
+        "<gameList><game bad/></gameList>",
+        "<gameList><game>&#1;</game></gameList>",
+        "<gameList><game>&undeclared;</game></gameList>",
+        "<gameList><game><1bad/></game></gameList>",
+        "<gameList>invalid]]>text</gameList>",
         "garbage<gameList/>",
         "<!DOCTYPE gameList [<!ENTITY secret SYSTEM 'file:///missing'>]><gameList>&secret;</gameList>",
     ] {
         fs::write(&path, xml).unwrap();
-        assert_eq!(load().err().unwrap().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            load().err().map(|err| err.kind()),
+            Some(io::ErrorKind::InvalidData),
+            "{xml}"
+        );
     }
     fs::write(&path, [0xff]).unwrap();
     assert_eq!(load().err().unwrap().kind(), io::ErrorKind::InvalidData);

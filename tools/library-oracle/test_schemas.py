@@ -8,6 +8,7 @@ and commands are data only. Diagnostics refer to normalized XML.
 """
 
 import argparse
+from functools import lru_cache
 import os
 from pathlib import Path
 import re
@@ -70,7 +71,63 @@ def document(profile, data):
         raise
 
 
-def validate(profile, data):
+@lru_cache(maxsize=None)
+def choices(kind):
+    schema = ET.parse(SCHEMAS / "capabilities.xsd")
+    return {e.get("value") for e in schema.findall(
+        f"{{*}}simpleType[@name='{kind}']/{{*}}restriction/{{*}}enumeration"
+    )}
+
+
+def check_capabilities(root):
+    if root.findall("language") and not root.findall("language[.='en_US']"):
+        raise ValueError("language declarations require en_US")
+    if len(root.findall("themeName")) > 1:
+        raise ValueError("duplicate themeName")
+    for option in root:
+        name = option.get("name")
+        if option.tag in ("variant", "colorScheme") and re.search(r"[,\s]", name):
+            raise ValueError(f"{option.tag} name must be a single selector")
+        if (option.tag == "variant" and name == "all" or
+                option.tag == "transitions" and name in choices("Builtin")):
+            raise ValueError(f"reserved {option.tag} name {name!r}")
+        if option.tag not in ("variant", "transitions", "colorScheme"):
+            continue
+        seen = set()
+        for child in option:
+            key = child.tag
+            if key == "label":
+                key += " " + child.get("language", "en_US")
+            elif key == "override":
+                key += " " + child.findtext("trigger")
+            if key in seen:
+                raise ValueError(f"duplicate {key} in {option.tag} {name!r}")
+            seen.add(key)
+
+
+def check_selectors(root, caps):
+    allowed = {tag: {c.get("name", c.text) for c in caps.findall(tag)}
+               for tag in ("variant", "colorScheme", "language", "fontSize", "aspectRatio", "transitions")}
+    if allowed["variant"]:
+        allowed["variant"].add("all")
+    # Art Book ships dormant translations without enabling language selection.
+    if not allowed["language"]:
+        allowed["language"] = choices("Language")
+    # Only layout containers have selectors. Variables and view properties
+    # (notably fontSize) can have the very same tag names.
+    for path in (".", "variant", "aspectRatio", "variant/aspectRatio"):
+        for parent in root.findall(path):
+            for child in parent:
+                if child.tag not in allowed:
+                    continue
+                names = ([child.text] if child.tag == "transitions" else
+                         child.get("name").replace(",", " ").split())
+                for name in names or [""]:
+                    if name not in allowed[child.tag]:
+                        raise ValueError(f"{child.tag} {name!r} not declared in capabilities.xml")
+
+
+def validate(profile, data, caps=None):
     root = document(profile, data)
     if profile == "es_systems":
         # XSD 1.0 cannot condition an attribute on the sibling count.
@@ -89,6 +146,11 @@ def validate(profile, data):
         raise ValueError(result.stderr.decode(errors="replace").strip())
     if result.returncode:
         raise RuntimeError(result.stderr.decode(errors="replace").strip())
+    if profile == "capabilities":
+        check_capabilities(root)
+    elif profile == "theme" and caps is not None:
+        check_selectors(root, caps)
+    return root
 
 
 class SchemaTests(unittest.TestCase):
@@ -139,7 +201,42 @@ class SchemaTests(unittest.TestCase):
                      xml.replace('</system>', '<extra/></system>'),
                      multi.replace(' label="B"', ''), multi.replace('"B"', '"A"'))
 
+    def test_capabilities(self):
+        for child in ('<variant name="all"/>', '<language>de_DE</language>',
+                      '<variant name="one,two"/>',
+                      '<colorScheme name="dark"><label>A</label><label language="en_US">B</label></colorScheme>',
+                      '<variant name="a"><selectable>true</selectable><selectable>false</selectable></variant>',
+                      '<variant name="a">' + '<override><trigger>noVideos</trigger>'
+                      '<useVariant>b</useVariant></override>' * 2 + '</variant><variant name="b"/>',
+                      '<themeName>One</themeName><themeName>Two</themeName>',
+                      '<transitions name="builtin-slide"><startupToSystem>fade</startupToSystem></transitions>',
+                      '<transitions name="x"><startupToSystem>fade</startupToSystem>'
+                      '<startupToSystem>instant</startupToSystem></transitions>'):
+            self.rejects("capabilities", f'<themeCapabilities>{child}</themeCapabilities>')
+
+    def test_theme_selectors(self):
+        caps = validate("capabilities", b'''<themeCapabilities><variant name="one"/><variant name="two"/>
+            <language>en_US</language><aspectRatio>4:3</aspectRatio><fontSize>large</fontSize>
+            <colorScheme name="dark"/><transitions name="x"><startupToSystem>slide</startupToSystem>
+            </transitions></themeCapabilities>''')
+        theme = b'''<theme><variant name="one, two all"><transitions>x</transitions>
+            <aspectRatio name="4:3"><fontSize name="large"/><colorScheme name="dark"/>
+            <language name="en_US"/><variables><variant>variable</variant></variables>
+            <view name="system"><text name="t"><fontSize>0.1</fontSize></text></view>
+            <include>file:///missing.xml</include></aspectRatio></variant></theme>'''
+        validate("theme", theme, caps)
+        for value in (b'two', b'4:3', b'large', b'dark', b'en_US', b'>x<'):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "not declared"):
+                validate("theme", theme.replace(value, b'>bad<' if value == b'>x<' else b'bad'), caps)
+        empty = validate("capabilities", b'<themeCapabilities/>')
+        validate("theme", b'<theme><language name="en_GB"/></theme>', empty)
+        with self.assertRaisesRegex(ValueError, "not declared"):
+            validate("theme", b'<theme><language name="bad"/></theme>', empty)
+
     def test_external_resources(self):
+        self.rejects("theme", '<!DOCTYPE theme SYSTEM "file:///missing"><theme/>',
+                     '<theme xmlns:xi="http://www.w3.org/2001/XInclude">'
+                     '<xi:include href="file:///missing"/></theme>')
         self.rejects("gamelist", '<!DOCTYPE gameList SYSTEM "file:///missing"><gameList/>',
                      '<!DOCTYPE gameList [<!ENTITY a "hello">]><gameList/>',
                      '<?xml-stylesheet href="file:///missing"?><gameList/>',
@@ -179,10 +276,17 @@ if __name__ == "__main__":
     )
     parser.add_argument("profile", choices=PROFILES)
     parser.add_argument("files", nargs="+", type=Path, help="UTF-8 XML file(s)")
+    parser.add_argument("--capabilities", type=Path, help="check theme selectors against this manifest")
     args = parser.parse_args()
-    for path in args.files:
-        try:
-            validate(args.profile, path.read_bytes())
-        except (OSError, ValueError, ET.ParseError, RecursionError, RuntimeError) as error:
-            parser.exit(1, f"{path}: {error}\n")
-        print(f"{path}: valid ({args.profile})")
+    caps = None
+    try:
+        if args.capabilities:
+            if args.profile != "theme":
+                parser.error("--capabilities requires the theme profile")
+            path = args.capabilities
+            caps = validate("capabilities", path.read_bytes())
+        for path in args.files:
+            validate(args.profile, path.read_bytes(), caps)
+            print(f"{path}: valid ({args.profile})")
+    except (OSError, ValueError, ET.ParseError, RecursionError, RuntimeError) as error:
+        parser.exit(1, f"{path}: {error}\n")

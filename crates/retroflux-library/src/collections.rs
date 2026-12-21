@@ -13,6 +13,30 @@ pub struct Collection {
     pub path: PathBuf,
 }
 
+/// A virtual page can still be useful when one system's gamelist fails.
+/// Never fall back to unfiltered paths: the missing metadata may hide games.
+#[derive(Debug, Default)]
+pub struct CollectionRead {
+    pub games: Vec<Game>,
+    pub skipped_systems: usize,
+}
+
+impl Game {
+    /// ES-DE's AUTO_FAVORITES also requires FileData::getCountAsGame().
+    /// Explicit local additions and exclusions take priority over both flags.
+    pub fn favorite_with_overrides(
+        &self,
+        root: &Path,
+        overrides: &BTreeMap<PathBuf, bool>,
+    ) -> bool {
+        self.path.strip_prefix(root).is_ok_and(|path| {
+            overrides.get(path).copied().unwrap_or_else(|| {
+                self.metadata.flag("favorite") && !self.metadata.flag("nogamecount")
+            })
+        })
+    }
+}
+
 fn collection_name(path: &Path) -> Option<&str> {
     let name = path
         .file_name()?
@@ -44,7 +68,17 @@ impl Catalog {
         Ok(lists)
     }
 
+    /// Skip unreadable gamelists. Use [`Self::read_collection_report`] to detect omissions.
     pub fn read_collection(&self, list: &Collection, extensions: &[&str]) -> io::Result<Vec<Game>> {
+        Ok(self.read_collection_report(list, extensions)?.games)
+    }
+
+    /// Resolve a custom collection and report skipped systems.
+    pub fn read_collection_report(
+        &self,
+        list: &Collection,
+        extensions: &[&str],
+    ) -> io::Result<CollectionRead> {
         if list.path.parent() != Some(&self.data.join("collections"))
             || collection_name(&list.path).is_none()
             || regular(&self.data, list.path.strip_prefix(&self.data).unwrap())?.is_none()
@@ -71,20 +105,31 @@ impl Catalog {
                     .map(Path::to_owned)
             })
             .collect::<Vec<_>>();
-        let mut games = self.resolve(&paths, extensions, false)?;
-        games.retain(|game| !game.metadata.flag("nogamecount"));
-        sort_games(&mut games, true);
-        Ok(games)
+        let mut result = self.resolve_report(&paths, extensions, false)?;
+        result
+            .games
+            .retain(|game| !game.metadata.flag("nogamecount"));
+        sort_games(&mut result.games, true);
+        Ok(result)
     }
 
-    /// Merge a local overlay with imported favorites only on demand. Resolve
-    /// each system while its gamelist is hot; never retain the entire library.
+    /// Skip unreadable gamelists. Use [`Self::favorites_report`] to detect omissions.
     pub fn favorites(
         &self,
         overrides: &BTreeMap<PathBuf, bool>,
         extensions: &[&str],
     ) -> io::Result<Vec<Game>> {
-        let mut games = Vec::new();
+        Ok(self.favorites_report(overrides, extensions)?.games)
+    }
+
+    /// Merge a local overlay with imported favorites. Resolve each system from
+    /// one snapshot rather than looking it up again in the shared one-slot cache.
+    pub fn favorites_report(
+        &self,
+        overrides: &BTreeMap<PathBuf, bool>,
+        extensions: &[&str],
+    ) -> io::Result<CollectionRead> {
+        let mut result = CollectionRead::default();
         let mut additions = BTreeMap::new();
         for (path, &favorite) in overrides {
             if favorite
@@ -94,7 +139,7 @@ impl Catalog {
                 additions
                     .entry(folder)
                     .or_insert_with(Vec::new)
-                    .push(path.clone());
+                    .push(path.strip_prefix(folder).unwrap());
             }
         }
         for entry in fs::read_dir(&self.root)? {
@@ -106,34 +151,50 @@ impl Catalog {
             {
                 continue;
             }
-            let system = System::new(entry.path(), self.data.clone());
+            let system = Arc::new(System::new(entry.path(), self.data.clone()));
             if disabled(&system.root) {
                 continue;
             }
-            let mut paths = additions.remove(folder.as_os_str()).unwrap_or_default();
-            if let Ok(list) = self.gamelist(&system) {
-                paths.extend(
-                    list.favorites()
-                        .map(|path| Path::new(&folder).join(path))
-                        .filter(|path| !overrides.contains_key(path)),
-                );
-            }
-            if !paths.is_empty() {
-                games.extend(self.resolve(&paths, extensions, false)?);
+            let Ok(list) = self.gamelist(&system) else {
+                result.skipped_systems += 1;
+                continue;
+            };
+            let filter = Filter::new(&system, extensions);
+            let local = additions.remove(folder.as_os_str()).unwrap_or_default();
+            let imported = list
+                .favorites()
+                .filter(|path| !overrides.contains_key(&Path::new(&folder).join(path)));
+            for relative in local.into_iter().chain(imported) {
+                if let Some(game) = resolve_game(&system, &list, &filter, relative)?
+                    && game.favorite_with_overrides(&self.root, overrides)
+                {
+                    result.games.push(game);
+                }
             }
         }
-        sort_games(&mut games, false);
-        Ok(games)
+        sort_games(&mut result.games, false);
+        Ok(result)
     }
 
-    /// Resolve local favorites or ordered recents. Group reads by system to
-    /// avoid reparsing alternating gamelists with the single-system cache.
+    /// Skip unreadable gamelists. Use [`Self::resolve_report`] to detect omissions.
     pub fn resolve(
         &self,
         paths: &[PathBuf],
         extensions: &[&str],
         sorted: bool,
     ) -> io::Result<Vec<Game>> {
+        Ok(self.resolve_report(paths, extensions, sorted)?.games)
+    }
+
+    /// Group reads by system to avoid reparsing alternating gamelists with the
+    /// single-system cache. Preserve input order unless sorting was requested.
+    pub fn resolve_report(
+        &self,
+        paths: &[PathBuf],
+        extensions: &[&str],
+        sorted: bool,
+    ) -> io::Result<CollectionRead> {
+        let mut skipped_systems = 0;
         let mut groups = BTreeMap::new();
         let mut seen = HashSet::new();
         for (index, path) in paths.iter().enumerate() {
@@ -156,23 +217,14 @@ impl Catalog {
             }
             let system = Arc::new(System::new(root, self.data.clone()));
             let filter = Filter::new(&system, extensions);
-            let list = self.gamelist(&system)?;
+            let Ok(list) = self.gamelist(&system) else {
+                skipped_systems += 1;
+                continue;
+            };
             for (index, path) in group {
                 let relative = path.strip_prefix(folder).unwrap();
-                if !filter.accepts(relative) {
-                    continue;
-                }
-                let metadata = list.get(relative, false).cloned().unwrap_or_default();
-                if metadata.flag("hidden") {
-                    continue;
-                }
-                let parent = relative.parent().unwrap();
-                if !parent.as_os_str().is_empty() && !accessible(&system, parent, &list)? {
-                    continue;
-                }
-                let path = self.root.join(path);
-                if path.symlink_metadata().is_ok_and(|m| m.is_file()) {
-                    found.push((index, Game::with_metadata(path, system.clone(), metadata)));
+                if let Some(game) = resolve_game(&system, &list, &filter, relative)? {
+                    found.push((index, game));
                 }
             }
         }
@@ -183,6 +235,33 @@ impl Catalog {
         if sorted {
             sort_games(&mut games, false);
         }
-        Ok(games)
+        Ok(CollectionRead {
+            games,
+            skipped_systems,
+        })
     }
+}
+
+fn resolve_game(
+    system: &Arc<System>,
+    list: &Gamelist,
+    filter: &Filter<'_>,
+    relative: &Path,
+) -> io::Result<Option<Game>> {
+    if !visible(relative) || !filter.accepts(relative) {
+        return Ok(None);
+    }
+    let metadata = list.get(relative, false).cloned().unwrap_or_default();
+    if metadata.flag("hidden") {
+        return Ok(None);
+    }
+    let parent = relative.parent().unwrap();
+    if !parent.as_os_str().is_empty() && !accessible(system, parent, list)? {
+        return Ok(None);
+    }
+    let path = system.root.join(relative);
+    Ok(path
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file())
+        .then(|| Game::with_metadata(path, system.clone(), metadata)))
 }

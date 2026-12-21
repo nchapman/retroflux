@@ -619,3 +619,5 @@ fn custom_collection_opens_details_and_launches_the_discovered_game() {
     assert_eq!(browser.system_label(&game), "Nintendo Game Boy");
     assert_eq!(game.path, system.join("A.gb"));
 }
+
+mod virtual_pages;

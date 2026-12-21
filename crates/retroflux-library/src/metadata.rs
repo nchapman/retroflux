@@ -3,31 +3,60 @@
 //! (parseGamelist), FileData.cpp (flag comparisons and sort-name fallback).
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::fs;
+use std::io::{self, BufReader};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::{fs, io};
 
-use roxmltree::{Document, Node, ParsingOptions};
+mod stream;
 
-const MAX_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_NODES: u32 = 500_000;
+const MAX_BYTES: u64 = 96 * 1024 * 1024;
 
-// ES-DE stores even ratings, player counts/ranges and dates as strings. The
-// declaration determines the default, not a conversion of nonempty XML text.
-fn default_value(field: &str, folder: bool) -> Option<&'static str> {
-    Some(match field {
-        "name" | "desc" | "controller" => "",
-        "sortname" | "collectionsortname" | "screen" | "altemulator" if !folder => "",
-        "folderlink" if folder => "",
-        "rating" | "lastplayed" => "0",
-        "playcount" | "playtime" if !folder => "0",
-        "releasedate" => "19700101T000000",
-        "developer" | "publisher" | "genre" | "players" => "unknown",
-        "favorite" | "completed" | "kidgame" | "hidden" | "broken" | "nomultiscrape"
-        | "hidemetadata" => "false",
-        "nogamecount" if !folder => "false",
-        _ => return None,
+enum Scope {
+    Both,
+    Game,
+    Folder,
+}
+
+// Keep raw strings (including leading zeros and player ranges), not converted
+// numbers. Declaration order doubles as the index into each packed record.
+use Scope::*;
+const FIELDS: &[(&str, &str, Scope)] = &[
+    ("name", "", Both),
+    ("sortname", "", Game),
+    ("collectionsortname", "", Game),
+    ("desc", "", Both),
+    ("rating", "0", Both),
+    ("releasedate", "19700101T000000", Both),
+    ("developer", "unknown", Both),
+    ("publisher", "unknown", Both),
+    ("genre", "unknown", Both),
+    ("players", "unknown", Both),
+    ("favorite", "false", Both),
+    ("completed", "false", Both),
+    ("kidgame", "false", Both),
+    ("hidden", "false", Both),
+    ("broken", "false", Both),
+    ("nogamecount", "false", Game),
+    ("nomultiscrape", "false", Both),
+    ("hidemetadata", "false", Both),
+    ("controller", "", Both),
+    ("altemulator", "", Game),
+    ("screen", "", Game),
+    ("playcount", "0", Game),
+    ("playtime", "0", Game),
+    ("lastplayed", "0", Both),
+    ("folderlink", "", Folder),
+];
+
+fn field_index(field: &str, folder: bool) -> Option<usize> {
+    FIELDS.iter().position(|(name, _, scope)| {
+        *name == field
+            && match scope {
+                Both => true,
+                Game => !folder,
+                Folder => folder,
+            }
     })
 }
 
@@ -35,64 +64,52 @@ fn default_value(field: &str, folder: bool) -> Option<&'static str> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Metadata {
     folder: bool,
-    fields: Arc<[(Box<str>, Box<str>)]>,
+    values: Option<Arc<Values>>,
+}
+
+// One contiguous string per entry rather than separate allocations for every
+// key and value. An empty range means the ES-DE default. Offsets fit in u32
+// because even the entire input is bounded to less than 4 GiB.
+#[derive(Debug, PartialEq, Eq)]
+struct Values {
+    text: Box<str>,
+    ends: [u32; FIELDS.len()],
 }
 
 impl Metadata {
     pub(super) fn empty(folder: bool) -> Self {
         Self {
             folder,
-            ..Default::default()
+            values: None,
         }
     }
 
-    fn parse(node: Node<'_, '_>, folder: bool) -> Self {
-        let mut fields = Vec::new();
-        for child in node.children().filter(Node::is_element) {
-            let tag = child.tag_name();
-            let key = tag.name();
-            if tag.namespace().is_none()
-                && let Some(default) = default_value(key, folder)
-                && !fields.iter().any(|&(name, _)| name == key)
-            {
-                // First child wins, including when it's empty.
-                fields.push((key, child_text(child).unwrap_or(default)));
+    fn value(&self, index: usize) -> &str {
+        if let Some(values) = &self.values {
+            let start = if index == 0 {
+                0
+            } else {
+                values.ends[index - 1]
+            };
+            let end = values.ends[index];
+            if start != end {
+                return &values.text[start as usize..end as usize];
             }
         }
-        fields.retain(|&(key, value)| Some(value) != default_value(key, folder));
-        fields.sort_unstable_by_key(|&(key, _)| key);
-        Self {
-            folder,
-            fields: fields
-                .into_iter()
-                .map(|(key, value)| (key.into(), value.into()))
-                .collect(),
-        }
+        FIELDS[index].1
     }
 
     /// XML text or the ES-DE default. Undeclared fields return `None`.
     /// Empty `name` and `sortname` leave display and sort fallbacks to the caller.
     pub fn get(&self, field: &str) -> Option<&str> {
-        match self
-            .fields
-            .binary_search_by(|(key, _)| key.as_ref().cmp(field))
-        {
-            Ok(index) => Some(&self.fields[index].1),
-            Err(_) => default_value(field, self.folder),
-        }
+        field_index(field, self.folder).map(|index| self.value(index))
     }
 
     /// Only the literal `true` enables an ES-DE boolean field.
     pub fn flag(&self, field: &str) -> bool {
-        default_value(field, self.folder) == Some("false") && self.get(field) == Some("true")
+        field_index(field, self.folder)
+            .is_some_and(|index| FIELDS[index].1 == "false" && self.value(index) == "true")
     }
-}
-
-fn child_text<'a>(node: Node<'a, '_>) -> Option<&'a str> {
-    node.children()
-        .filter(Node::is_text)
-        .filter_map(|child| child.text())
-        .find(|text| !text.trim().is_empty())
 }
 
 #[derive(Default)]
@@ -111,84 +128,13 @@ impl Gamelist {
         if !info.is_file() || info.len() > MAX_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "expected a regular gamelist of at most 16 MiB",
+                "expected a regular gamelist of at most 96 MiB",
             ));
         }
-        // Leave room for the fragment wrapper without doubling the input buffer.
-        let mut xml = String::with_capacity(info.len() as usize + 32);
-        fs::File::open(path)?
-            .take(MAX_BYTES + 1)
-            .read_to_string(&mut xml)?;
-        if xml.len() as u64 > MAX_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "gamelist exceeds 16 MiB",
-            ));
-        }
-        if xml.is_empty() {
+        if info.len() == 0 {
             return Ok(Self::default());
         }
-        Self::parse(xml, system_root)
-    }
-
-    fn parse(mut xml: String, system_root: &Path) -> io::Result<Self> {
-        // ES-DE also writes alternativeEmulator as a sibling of gameList.
-        // Wrap the fragment after any XML declaration; neither system labels
-        // nor commands are game metadata, regardless of their placement.
-        let body = xml.trim_start_matches('\u{feff}');
-        let mut start = xml.len() - body.len();
-        if body.starts_with("<?xml")
-            && let Some(end) = body.find("?>")
-        {
-            start += end + 2;
-        }
-        xml.insert_str(start, "<fragment>");
-        xml.push_str("</fragment>");
-        let doc = Document::parse_with_options(
-            &xml,
-            ParsingOptions {
-                nodes_limit: MAX_NODES,
-                ..ParsingOptions::default()
-            },
-        )
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let mut root = None;
-        for node in doc.root_element().children() {
-            if node.has_tag_name("gameList") && root.is_none() {
-                root = Some(node);
-            } else if (node.is_element() && !node.has_tag_name("alternativeEmulator"))
-                || (node.is_text() && !node.text().unwrap_or_default().trim().is_empty())
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "unexpected gamelist content",
-                ));
-            }
-        }
-        let root =
-            root.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing gameList"))?;
-        let mut list = Self::default();
-        for node in root.children() {
-            let folder = node.has_tag_name("folder");
-            if !folder && !node.has_tag_name("game") {
-                continue;
-            }
-            let Some(path) = node
-                .children()
-                .find(|child| child.has_tag_name("path"))
-                .and_then(child_text)
-                .and_then(|raw| relative_key(raw, system_root))
-            else {
-                continue;
-            };
-            let entries = if folder {
-                &mut list.folders
-            } else {
-                &mut list.games
-            };
-            entries.insert(path, Metadata::parse(node, folder));
-        }
-        Ok(list)
+        Self::parse(BufReader::new(fs::File::open(path)?), system_root)
     }
 
     pub(crate) fn get(&self, relative: &Path, folder: bool) -> Option<&Metadata> {

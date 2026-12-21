@@ -2457,7 +2457,7 @@ dependencies = [
 name = "retroflux-library"
 version = "0.1.0"
 dependencies = [
- "roxmltree",
+ "quick-xml",
  "tempfile",
 ]
 

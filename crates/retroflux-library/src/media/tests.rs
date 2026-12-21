@@ -116,8 +116,57 @@ fn neither_lookup_nor_variant_detection_follows_links_at_any_level() {
         fs::rename(component, &target).unwrap();
         symlink(&target, component).unwrap();
         assert_eq!(game.media_path("cover"), None, "{component:?}");
+        assert_eq!(game.media_path("image"), None, "{component:?}");
         assert!(game.system.available_media().is_empty(), "{component:?}");
         fs::remove_file(component).unwrap();
         fs::rename(&target, component).unwrap();
+    }
+}
+
+#[test]
+fn derived_image_is_deferred_and_prioritizes_type_before_extension() {
+    let (_tmp, game) = fixture();
+    let image = game.media("image").unwrap();
+    let root = &game.system.media;
+    file(root.join("marquees/RPG/Japan/Game v1.2 (Disc 1).png"));
+    assert_eq!(image.resolve(), None);
+    for (dir, ext) in [
+        ("covers", "png"),
+        ("titlescreens", "jpg"),
+        ("screenshots", "png"),
+        ("miximages", "webp"),
+    ] {
+        let path = file(root.join(format!("{dir}/RPG/Japan/Game v1.2 (Disc 1).{ext}")));
+        assert_eq!(image.resolve().as_ref(), Some(&path));
+        assert_eq!(game.media_path("image"), Some(path));
+    }
+    assert_eq!(
+        game.system.available_media(),
+        ["miximage", "marquee", "screenshot", "titlescreen", "cover"]
+    );
+}
+
+#[test]
+fn folder_art_mirrors_parents_and_uses_the_full_physical_name() {
+    let (_tmp, game) = fixture();
+    let mut folder = Folder {
+        name: "Favorites".into(),
+        path: game.system.root.join("RPG/Vol. 2"),
+        system: game.system.clone(),
+        metadata: Default::default(),
+    };
+    fs::create_dir_all(&folder.path).unwrap();
+    let image = folder.media("image").unwrap();
+    let covers = folder.system.media.join("covers");
+    for wrong in ["Vol. 2.png", "RPG/Vol.png", "RPG/Favorites.png"] {
+        file(covers.join(wrong));
+    }
+    assert_eq!(image.resolve(), None);
+    let cover = file(covers.join("RPG/Vol. 2.png"));
+    assert_eq!(image.resolve().as_ref(), Some(&cover));
+    assert_eq!(folder.media("cover").unwrap().resolve(), Some(cover));
+    for relative in ["", "../RPG", "RPG/../Vol. 2", r"RPG\Vol. 2", "RPG/C:Vol. 2"] {
+        folder.path = folder.system.root.join(relative);
+        assert_eq!(folder.media("image"), None);
     }
 }

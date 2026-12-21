@@ -384,3 +384,58 @@ fn nested_media_selects_the_variant_and_renders_half_stars_and_badges() {
     assert_eq!(frame.hit_test(10., 60.), None);
     assert_eq!(plain.hit_test(10., 60.), Some(&Message::Browse(0)));
 }
+
+#[test]
+fn grid_image_and_video_still_use_derived_folder_and_game_art() {
+    let dir = fixture(
+        r#"
+        <view name="system"><textlist name="systems"/></view>
+        <view name="gamelist">
+            <grid name="games"><pos>0 0</pos><size>0.5 1</size><itemSize>0.25 0.25</itemSize><itemScale>1</itemScale><imageType>image</imageType></grid>
+            <image name="art"><pos>0.5 0</pos><size>0.25 0.25</size><imageType>image,cover</imageType></image>
+            <video name="preview"><pos>0.5 0.5</pos><imageSize>0.25 0.25</imageSize><imageType>image</imageType></video>
+        </view>"#,
+    );
+    let root = dir.path().join("roms");
+    fs::create_dir_all(root.join("gb/Series 1.2")).unwrap();
+    fs::write(root.join("gb/Series 1.2/Actual.gb"), []).unwrap();
+    let media = dir.path().join("ES-DE/downloaded_media/gb");
+    for (path, color) in [
+        ("screenshots/Series 1.2.png", [255, 0, 0]),
+        ("screenshots/Series 1.png", [0, 255, 0]),
+        ("covers/Series 1.2.png", [0, 255, 0]),
+        ("titlescreens/Series 1.2/Actual.png", [0, 0, 255]),
+    ] {
+        let path = media.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut png = png::Encoder::new(fs::File::create(path).unwrap(), 1, 1);
+        png.set_color(png::ColorType::Rgb);
+        png.write_header()
+            .unwrap()
+            .write_image_data(&color)
+            .unwrap();
+    }
+    let mut menu = Menu::with_storage(
+        Library {
+            root,
+            options: Default::default(),
+        },
+        dir.path().into(),
+        true,
+        EXTENSIONS,
+    );
+    menu.set_theme(dir.path(), Settings::default()).unwrap();
+    let mut ui = crate::ui::new();
+    settle(&mut menu, &mut ui);
+    for expected in [0xf800, 0x001f] {
+        menu.apply(Message::Browse(0));
+        let frame = settle(&mut menu, &mut ui);
+        let mut pixels = vec![0; 640 * 480];
+        SoftwareRenderer::default()
+            .draw(&mut ui, &frame, &mut pixels, 640)
+            .unwrap();
+        for (x, y) in [(80, 60), (400, 60), (400, 300)] {
+            assert_eq!(pixels[640 * y + x], expected, "at {x},{y}");
+        }
+    }
+}

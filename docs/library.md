@@ -54,11 +54,19 @@ containing `noload.txt` is skipped. No display label changes the launch path.
 
 Discovery probes each system for an eligible file or visible subfolder;
 it does not recursively index the library. A system can therefore turn out
-to be empty. Opening a system reads its XML on a worker (16 MiB, 500,000
-nodes maximum); malformed XML fails that listing. Back restores the cached
+to be empty. Opening a system streams XML on a worker. The index retains
+paths and non-default metadata, not the document tree or indentation. Each
+gamelist is limited to 96 MiB, 100,000 game and folder records, 32 levels of
+nesting and 1 MiB per XML token or field. DTDs are rejected. Malformed or
+over-limit gamelists fail that system's listing. Back restores the cached
 parent; reopening a folder rescans it. An empty folder offers Refresh and a
 failed read offers Retry. Keep the roots stable during use. Symlinks below
 them are skipped, not a sandbox against concurrent replacement.
+
+Recently Played, Favorites and custom collections skip systems whose
+gamelists couldn't be read and show a warning. They never expose games from
+those systems without their visibility metadata. Repair the gamelist and
+reopen the page to include that system again.
 
 On restart the launcher reopens the last folder and highlights the last
 selection, without starting a game. It matches opaque IDs from a local
@@ -83,10 +91,11 @@ launcher closed to clear the list without losing any saves.
 
 Mirror the ROM's subdirectories under the media type. Match the **original
 filename stem**, not a display name or a filename including its game extension.
-The stock browser tries miximages, screenshots, title screens and covers
-after selection settles. As in ES-DE, use lowercase media extensions on
-case-sensitive filesystems: `.png`, `.jpg` or `.webp` for images. Use PNG for
-the stock preview. The
+The stock browser and the theme property `imageType=image` try miximages,
+screenshots, title screens and covers in that order. Themed folder art uses
+the complete physical folder name: `Series.v2` looks up `Series.v2.png`.
+As in ES-DE, use lowercase media extensions on case-sensitive filesystems:
+`.png`, `.jpg` or `.webp` for images. Use PNG for the stock preview. The
 [theme engine](emulationstation-themes.md#using-a-theme) also handles JPEG;
 not every format discovered by the library can be rendered yet.
 
@@ -96,10 +105,13 @@ Highlight a game and open **Actions** (Y) → **Favorite** or **Unfavorite**. Th
 follows the systems. When the gamelists directory exists it stays available,
 even if empty: imported favorites are resolved when you open the shortcut,
 not by parsing every XML file at startup. Stars on individual games are
-available immediately. Additions and exclusions in the local
+available immediately. Imported favorites must have `favorite=true` and
+not `nogamecount=true`. Explicit additions and exclusions in the local
 `.retroflux/favorites-*.txt` override imported values without editing them.
-Missing games are skipped, not deleted from your lists. An unreadable local
-file disables editing instead of overwriting it.
+While a change saves, you can browse other systems. Opening Favorites or
+refreshing the root waits for that save to finish. Missing games are skipped,
+not deleted from your lists. An unreadable local file disables editing
+instead of overwriting it.
 
 ## Collections
 
@@ -240,9 +252,11 @@ mise run ui -- "$demo/ROMs" --emulators "$demo/Emulators" --emulator-preferences
 [retroflux-library](../crates/retroflux-library/src/lib.rs) has no window,
 controller, player or emulator dependency. Create a `Catalog` from the ROM
 root and `ListingOptions`. Use `read_root`, `read_folder`, `discover_collections`,
-`read_collection`, `favorites` and `resolve` on a worker. Clones share one
-parsed system index, invalidated by a change in file size or modification
-time. `Game::media` creates a deferred lookup; `Media::resolve` does I/O.
+`read_collection`, `favorites` and `resolve` on a worker. To detect partial
+results, use `read_collection_report`, `favorites_report` or `resolve_report`
+and inspect `skipped_systems`. Clones share one parsed system index, invalidated
+by a change in file size or modification time. Both `Game::media` and
+`Folder::media` create deferred lookups; `Media::resolve` does I/O.
 See the [window example](../crates/retroflux-window/examples/library_browser.rs)
 and [asynchronous browser](../crates/retroflux-browser/src/lib.rs).
 
@@ -260,15 +274,26 @@ For [strict XML validation](xml-contracts.md) and headless checks:
 ```sh
 mise run library:check
 mise run library:bench
+mise run library:bench -- --games 20000
+mise run library:bench -- --games 10000 --systems 5 --media
 ESDE=/path/to/emulationstation-de PUGIXML=/path/to/pugixml mise run library:oracle
 ```
 
-The benchmark generates 10,000 empty files and a synthetic gamelist. It
-measures root discovery, first and cached opens, filtering and favorites
-with a warm OS cache, not real device latency. The Linux oracle uses the
+The benchmark defaults to 10,000 empty files and a pretty-printed gamelist
+with multiline descriptions and 16 or more fields per game. Use `--compact`
+for the smaller baseline, `--games` for 1–50,000 games per system, `--systems`
+for 1–5 systems and `--media` for cover lookups. Timings exclude fixture
+generation and use a warm OS cache, not real device latency. To measure peak
+RSS on Linux, run `/usr/bin/time -v target/release/examples/library_bench`
+with the same flags after building, not around Cargo. RSS includes fixture
+generation but excludes the UI, artwork decoding and emulator.
+
+The Linux oracle uses the
 [same prerequisites as the theme oracle](emulationstation-themes.md#comparing-the-compilers).
 It checks the generated registry against upstream XML and builds the actual
-pinned C++ gamelist parser, metadata and file methods with a minimal host.
-The [shared fixtures](../crates/retroflux-library/tests/oracle.rs) compare
-metadata, visibility, nested paths and media precedence. They don't test
-the full ES-DE UI, configuration discovery or launch commands.
+pinned C++ folder scanner, gamelist parser, sorting and file methods with a
+minimal host. The [shared fixtures](../crates/retroflux-library/tests/oracle.rs)
+compare discovery, sorted order, metadata, visibility, nested and flattened
+paths, counts and media precedence on NES, SNES, Game Boy and PlayStation.
+They check collection eligibility, not the complete collection manager,
+ES-DE UI, configuration discovery or launch commands.

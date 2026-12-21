@@ -26,6 +26,7 @@ khronos-egl = { version = "6", features = ["dynamic"] }
 libloading = "=0.9.1"
 png = "0.18"
 resvg = { version = "0.51", default-features = false }
+quick-xml = "0.41"
 roxmltree = "0.21"
 zune-jpeg = "0.5"
 proc-macro2 = "1"

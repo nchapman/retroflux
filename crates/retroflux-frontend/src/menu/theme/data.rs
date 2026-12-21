@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use retroflux_browser::{Browser, Entry, Listing, Location};
-use retroflux_library::{Metadata, System};
+use retroflux_library::{Media, Metadata, System};
 use retroflux_theme::Collection;
 
 use super::super::browser_view::{entry_name, location_name, rating};
@@ -142,13 +142,14 @@ impl<'a> Page<'a> {
         }
     }
 
-    pub fn game(&self, index: usize) -> Option<&retroflux_browser::Game> {
-        if let Self::Library(_, entries) = self
-            && let Entry::Game(game) = &entries[index]
-        {
-            Some(game)
-        } else {
-            None
+    pub fn media(&self, index: usize, kind: &str) -> Option<Media> {
+        let Self::Library(_, entries) = self else {
+            return None;
+        };
+        match &entries[index] {
+            Entry::Game(game) => game.media(kind),
+            Entry::Folder(Location::Folder(folder)) if !self.systems() => folder.media(kind),
+            _ => None,
         }
     }
 

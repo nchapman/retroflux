@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Retroflux strict validation profile, not an official ES-DE schema.
      ES-DE 0b2897d7d266607cf239138e0a374a4f69a814ed: ThemeData.cpp, THEMES-DEV.md.
-     Use <themeCapabilities/> for the empty manifest. Runtime checks such as
-     reserved names and mandatory en_US when declaring languages still apply. -->
+     Use <themeCapabilities/> for the empty manifest. The CLI also checks
+     reserved names and mandatory en_US when declaring languages. -->
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
   <xs:simpleType name="Value">
     <xs:restriction base="xs:token"><xs:minLength value="1"/></xs:restriction>
@@ -27,6 +27,10 @@
         </xs:element>
       </xs:choice>
     </xs:complexType>
+    <xs:key name="aspects"><xs:selector xpath="aspectRatio"/><xs:field xpath="."/></xs:key>
+    <xs:key name="fonts"><xs:selector xpath="fontSize"/><xs:field xpath="."/></xs:key>
+    <xs:key name="languages"><xs:selector xpath="language"/><xs:field xpath="."/></xs:key>
+    <xs:key name="suppressed"><xs:selector xpath="suppressTransitionProfiles/entry"/><xs:field xpath="."/></xs:key>
     <xs:key name="variants"><xs:selector xpath="variant"/><xs:field xpath="@name"/></xs:key>
     <xs:key name="schemes"><xs:selector xpath="colorScheme"/><xs:field xpath="@name"/></xs:key>
     <xs:key name="profiles"><xs:selector xpath="transitions"/><xs:field xpath="@name"/></xs:key>

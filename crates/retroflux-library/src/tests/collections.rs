@@ -95,3 +95,71 @@ fn links_never_authorize_collection_rom_or_gamelist_reads() {
     assert_eq!(games.len(), 1);
     assert_eq!(games[0].name, "A");
 }
+
+#[test]
+fn imported_favorites_exclude_non_games_but_local_additions_win() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb"]);
+    gamelist(
+        home.path(),
+        "<game><path>./A.gb</path><favorite>true</favorite><nogamecount>true</nogamecount></game>",
+    );
+    assert!(
+        catalog
+            .favorites(&Default::default(), &["gb"])
+            .unwrap()
+            .is_empty()
+    );
+    let overrides = [(PathBuf::from("gb/A.gb"), true)].into();
+    assert_eq!(catalog.favorites(&overrides, &["gb"]).unwrap()[0].name, "A");
+}
+
+#[test]
+fn virtual_pages_skip_unreadable_systems_even_for_local_additions() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb", "nes/B.nes", "snes/C.sfc"]);
+    gamelist(
+        home.path(),
+        "<game><path>./A.gb</path><favorite>true</favorite></game>",
+    );
+    files(
+        &catalog.data,
+        &[
+            "gamelists/nes/gamelist.xml",
+            "gamelists/snes/gamelist.xml",
+            "collections/custom-Mixed.cfg",
+        ],
+    );
+    fs::write(catalog.data.join("gamelists/nes/gamelist.xml"), "<broken>").unwrap();
+    fs::File::create(catalog.data.join("gamelists/snes/gamelist.xml"))
+        .unwrap()
+        .set_len(96 * 1024 * 1024 + 1)
+        .unwrap();
+    let list = catalog.discover_collections().unwrap().pop().unwrap();
+    fs::write(
+        &list.path,
+        "%ROMPATH%/nes/B.nes\n%ROMPATH%/gb/A.gb\n%ROMPATH%/snes/C.sfc\n",
+    )
+    .unwrap();
+    let paths = ["nes/B.nes", "gb/A.gb", "snes/C.sfc"].map(PathBuf::from);
+    let overrides = [(paths[0].clone(), true), (paths[2].clone(), true)].into();
+    for result in [
+        catalog.favorites_report(&overrides, &["*"]),
+        catalog.resolve_report(&paths, &["*"], false),
+        catalog.read_collection_report(&list, &["*"]),
+    ] {
+        let read = result.unwrap();
+        assert_eq!(read.skipped_systems, 2);
+        assert_eq!(read.games.len(), 1);
+        assert_eq!(read.games[0].name, "A");
+    }
+    for entry in catalog.read_root(&["*"]).unwrap() {
+        let folder = folder(&entry);
+        if folder.system.id != "gb" {
+            assert_eq!(
+                catalog.read_folder(folder, &["*"]).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+}

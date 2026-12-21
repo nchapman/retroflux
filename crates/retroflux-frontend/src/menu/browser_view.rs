@@ -54,6 +54,7 @@ fn notice_label(notice: Notice) -> &'static str {
         Notice::LocalUnavailable => "History and favorites unavailable",
         Notice::HistoryUnavailable => "History and UI size won't save",
         Notice::FavoritesUnavailable => "Could not load favorites",
+        Notice::PartialRead => "Some gamelists could not be read",
     }
 }
 

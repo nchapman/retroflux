@@ -1,12 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Retroflux strict validation profile, not an official ES-DE schema.
      ES-DE 0b2897d7d266607cf239138e0a374a4f69a814ed: ThemeData.cpp, THEMES-DEV.md.
-     Validates one file (including fragments rooted at theme). Expansion, selector
-     membership and path resolution require the theme compiler. -->
+     Validates one file (including fragments rooted at theme). The CLI can
+     check selectors; expansion and path resolution require the theme compiler. -->
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
   <xs:simpleType name="Value">
     <xs:restriction base="xs:token"><xs:minLength value="1"/></xs:restriction>
   </xs:simpleType>
+  <!-- Keep the upstream property kinds distinct even where their lexical rules agree. -->
+  <xs:simpleType name="Path"><xs:restriction base="Value"/></xs:simpleType>
+  <xs:simpleType name="String"><xs:restriction base="Value"/></xs:simpleType>
   <xs:simpleType name="Expression">
     <xs:restriction base="xs:token"><xs:pattern value=".*\$\{[^}]+\}.*"/></xs:restriction>
   </xs:simpleType>
@@ -114,24 +117,24 @@
       <xs:element name="selectedItemMargins" type="Pair"/>
       <xs:element name="selectedItemOffset" type="Pair"/>
       <xs:element name="size" type="Pair"/>
-      <xs:element name="gradientType" type="Value"/>
-      <xs:element name="imageFit" type="Value"/>
-      <xs:element name="imageGradientType" type="Value"/>
-      <xs:element name="imageInterpolation" type="Value"/>
-      <xs:element name="imageSelectedGradientType" type="Value"/>
-      <xs:element name="imageType" type="Value"/>
-      <xs:element name="itemHorizontalAlignment" type="Value"/>
-      <xs:element name="itemStacking" type="Value"/>
-      <xs:element name="itemTransitions" type="Value"/>
-      <xs:element name="itemVerticalAlignment" type="Value"/>
-      <xs:element name="letterCase" type="Value"/>
-      <xs:element name="letterCaseAutoCollections" type="Value"/>
-      <xs:element name="letterCaseCustomCollections" type="Value"/>
-      <xs:element name="letterCaseSystemNameSuffix" type="Value"/>
-      <xs:element name="text" type="Value"/>
-      <xs:element name="type" type="Value"/>
-      <xs:element name="wheelHorizontalAlignment" type="Value"/>
-      <xs:element name="wheelVerticalAlignment" type="Value"/>
+      <xs:element name="gradientType" type="String"/>
+      <xs:element name="imageFit" type="String"/>
+      <xs:element name="imageGradientType" type="String"/>
+      <xs:element name="imageInterpolation" type="String"/>
+      <xs:element name="imageSelectedGradientType" type="String"/>
+      <xs:element name="imageType" type="String"/>
+      <xs:element name="itemHorizontalAlignment" type="String"/>
+      <xs:element name="itemStacking" type="String"/>
+      <xs:element name="itemTransitions" type="String"/>
+      <xs:element name="itemVerticalAlignment" type="String"/>
+      <xs:element name="letterCase" type="String"/>
+      <xs:element name="letterCaseAutoCollections" type="String"/>
+      <xs:element name="letterCaseCustomCollections" type="String"/>
+      <xs:element name="letterCaseSystemNameSuffix" type="String"/>
+      <xs:element name="text" type="String"/>
+      <xs:element name="type" type="String"/>
+      <xs:element name="wheelHorizontalAlignment" type="String"/>
+      <xs:element name="wheelVerticalAlignment" type="String"/>
       <xs:element name="color" type="Color"/>
       <xs:element name="colorEnd" type="Color"/>
       <xs:element name="imageColor" type="Color"/>
@@ -142,10 +145,10 @@
       <xs:element name="textColor" type="Color"/>
       <xs:element name="textSelectedBackgroundColor" type="Color"/>
       <xs:element name="textSelectedColor" type="Color"/>
-      <xs:element name="defaultFolderImage" type="Value"/>
-      <xs:element name="defaultImage" type="Value"/>
-      <xs:element name="fontPath" type="Value"/>
-      <xs:element name="staticImage" type="Value"/>
+      <xs:element name="defaultFolderImage" type="Path"/>
+      <xs:element name="defaultImage" type="Path"/>
+      <xs:element name="fontPath" type="Path"/>
+      <xs:element name="staticImage" type="Path"/>
       <xs:element name="fontSize" type="Float"/>
       <xs:element name="horizontalOffset" type="Float"/>
       <xs:element name="imageBrightness" type="Float"/>
@@ -188,21 +191,21 @@
       <xs:element name="origin" type="Pair"/>
       <xs:element name="pos" type="Pair"/>
       <xs:element name="size" type="Pair"/>
-      <xs:element name="backgroundGradientType" type="Value"/>
-      <xs:element name="imageFit" type="Value"/>
-      <xs:element name="imageGradientType" type="Value"/>
-      <xs:element name="imageInterpolation" type="Value"/>
-      <xs:element name="imageSelectedGradientType" type="Value"/>
-      <xs:element name="imageType" type="Value"/>
-      <xs:element name="itemTransitions" type="Value"/>
-      <xs:element name="letterCase" type="Value"/>
-      <xs:element name="letterCaseAutoCollections" type="Value"/>
-      <xs:element name="letterCaseCustomCollections" type="Value"/>
-      <xs:element name="letterCaseSystemNameSuffix" type="Value"/>
-      <xs:element name="rowTransitions" type="Value"/>
-      <xs:element name="selectorGradientType" type="Value"/>
-      <xs:element name="selectorLayer" type="Value"/>
-      <xs:element name="text" type="Value"/>
+      <xs:element name="backgroundGradientType" type="String"/>
+      <xs:element name="imageFit" type="String"/>
+      <xs:element name="imageGradientType" type="String"/>
+      <xs:element name="imageInterpolation" type="String"/>
+      <xs:element name="imageSelectedGradientType" type="String"/>
+      <xs:element name="imageType" type="String"/>
+      <xs:element name="itemTransitions" type="String"/>
+      <xs:element name="letterCase" type="String"/>
+      <xs:element name="letterCaseAutoCollections" type="String"/>
+      <xs:element name="letterCaseCustomCollections" type="String"/>
+      <xs:element name="letterCaseSystemNameSuffix" type="String"/>
+      <xs:element name="rowTransitions" type="String"/>
+      <xs:element name="selectorGradientType" type="String"/>
+      <xs:element name="selectorLayer" type="String"/>
+      <xs:element name="text" type="String"/>
       <xs:element name="backgroundColor" type="Color"/>
       <xs:element name="backgroundColorEnd" type="Color"/>
       <xs:element name="imageColor" type="Color"/>
@@ -215,12 +218,12 @@
       <xs:element name="textColor" type="Color"/>
       <xs:element name="textSelectedBackgroundColor" type="Color"/>
       <xs:element name="textSelectedColor" type="Color"/>
-      <xs:element name="backgroundImage" type="Value"/>
-      <xs:element name="defaultFolderImage" type="Value"/>
-      <xs:element name="defaultImage" type="Value"/>
-      <xs:element name="fontPath" type="Value"/>
-      <xs:element name="selectorImage" type="Value"/>
-      <xs:element name="staticImage" type="Value"/>
+      <xs:element name="backgroundImage" type="Path"/>
+      <xs:element name="defaultFolderImage" type="Path"/>
+      <xs:element name="defaultImage" type="Path"/>
+      <xs:element name="fontPath" type="Path"/>
+      <xs:element name="selectorImage" type="Path"/>
+      <xs:element name="staticImage" type="Path"/>
       <xs:element name="backgroundCornerRadius" type="Float"/>
       <xs:element name="backgroundRelativeScale" type="Float"/>
       <xs:element name="fontSize" type="Float"/>
@@ -255,14 +258,14 @@
       <xs:element name="pos" type="Pair"/>
       <xs:element name="selectedBackgroundMargins" type="Pair"/>
       <xs:element name="size" type="Pair"/>
-      <xs:element name="collectionIndicators" type="Value"/>
-      <xs:element name="horizontalAlignment" type="Value"/>
-      <xs:element name="indicators" type="Value"/>
-      <xs:element name="letterCase" type="Value"/>
-      <xs:element name="letterCaseAutoCollections" type="Value"/>
-      <xs:element name="letterCaseCustomCollections" type="Value"/>
-      <xs:element name="letterCaseSystemNameSuffix" type="Value"/>
-      <xs:element name="selectorGradientType" type="Value"/>
+      <xs:element name="collectionIndicators" type="String"/>
+      <xs:element name="horizontalAlignment" type="String"/>
+      <xs:element name="indicators" type="String"/>
+      <xs:element name="letterCase" type="String"/>
+      <xs:element name="letterCaseAutoCollections" type="String"/>
+      <xs:element name="letterCaseCustomCollections" type="String"/>
+      <xs:element name="letterCaseSystemNameSuffix" type="String"/>
+      <xs:element name="selectorGradientType" type="String"/>
       <xs:element name="primaryColor" type="Color"/>
       <xs:element name="secondaryColor" type="Color"/>
       <xs:element name="selectedBackgroundColor" type="Color"/>
@@ -271,8 +274,8 @@
       <xs:element name="selectedSecondaryColor" type="Color"/>
       <xs:element name="selectorColor" type="Color"/>
       <xs:element name="selectorColorEnd" type="Color"/>
-      <xs:element name="fontPath" type="Value"/>
-      <xs:element name="selectorImagePath" type="Value"/>
+      <xs:element name="fontPath" type="Path"/>
+      <xs:element name="selectorImagePath" type="Path"/>
       <xs:element name="fontSize" type="Float"/>
       <xs:element name="horizontalMargin" type="Float"/>
       <xs:element name="lineSpacing" type="Float"/>
@@ -302,18 +305,18 @@
       <xs:element name="rotationOrigin" type="Pair"/>
       <xs:element name="size" type="Pair"/>
       <xs:element name="tileSize" type="Pair"/>
-      <xs:element name="gameselector" type="Value"/>
-      <xs:element name="gradientType" type="Value"/>
-      <xs:element name="imageType" type="Value"/>
-      <xs:element name="interpolation" type="Value"/>
-      <xs:element name="stationary" type="Value"/>
-      <xs:element name="tileHorizontalAlignment" type="Value"/>
-      <xs:element name="tileVerticalAlignment" type="Value"/>
+      <xs:element name="gameselector" type="String"/>
+      <xs:element name="gradientType" type="String"/>
+      <xs:element name="imageType" type="String"/>
+      <xs:element name="interpolation" type="String"/>
+      <xs:element name="stationary" type="String"/>
+      <xs:element name="tileHorizontalAlignment" type="String"/>
+      <xs:element name="tileVerticalAlignment" type="String"/>
       <xs:element name="color" type="Color"/>
       <xs:element name="colorEnd" type="Color"/>
-      <xs:element name="default" type="Value"/>
-      <xs:element name="gameOverridePath" type="Value"/>
-      <xs:element name="path" type="Value"/>
+      <xs:element name="default" type="Path"/>
+      <xs:element name="gameOverridePath" type="Path"/>
+      <xs:element name="path" type="Path"/>
       <xs:element name="brightness" type="Float"/>
       <xs:element name="cornerRadius" type="Float"/>
       <xs:element name="opacity" type="Float"/>
@@ -347,18 +350,18 @@
       <xs:element name="pos" type="Pair"/>
       <xs:element name="rotationOrigin" type="Pair"/>
       <xs:element name="size" type="Pair"/>
-      <xs:element name="fadeInType" type="Value"/>
-      <xs:element name="gameselector" type="Value"/>
-      <xs:element name="gradientType" type="Value"/>
-      <xs:element name="imageType" type="Value"/>
-      <xs:element name="interpolation" type="Value"/>
-      <xs:element name="onIterationsDone" type="Value"/>
-      <xs:element name="stationary" type="Value"/>
+      <xs:element name="fadeInType" type="String"/>
+      <xs:element name="gameselector" type="String"/>
+      <xs:element name="gradientType" type="String"/>
+      <xs:element name="imageType" type="String"/>
+      <xs:element name="interpolation" type="String"/>
+      <xs:element name="onIterationsDone" type="String"/>
+      <xs:element name="stationary" type="String"/>
       <xs:element name="color" type="Color"/>
       <xs:element name="colorEnd" type="Color"/>
-      <xs:element name="default" type="Value"/>
-      <xs:element name="defaultImage" type="Value"/>
-      <xs:element name="path" type="Value"/>
+      <xs:element name="default" type="Path"/>
+      <xs:element name="defaultImage" type="Path"/>
+      <xs:element name="path" type="Path"/>
       <xs:element name="brightness" type="Float"/>
       <xs:element name="delay" type="Float"/>
       <xs:element name="fadeInTime" type="Float"/>
@@ -386,13 +389,13 @@
       <xs:element name="pos" type="Pair"/>
       <xs:element name="rotationOrigin" type="Pair"/>
       <xs:element name="size" type="Pair"/>
-      <xs:element name="direction" type="Value"/>
-      <xs:element name="gradientType" type="Value"/>
-      <xs:element name="interpolation" type="Value"/>
-      <xs:element name="stationary" type="Value"/>
+      <xs:element name="direction" type="String"/>
+      <xs:element name="gradientType" type="String"/>
+      <xs:element name="interpolation" type="String"/>
+      <xs:element name="stationary" type="String"/>
       <xs:element name="color" type="Color"/>
       <xs:element name="colorEnd" type="Color"/>
-      <xs:element name="path" type="Value"/>
+      <xs:element name="path" type="Path"/>
       <xs:element name="brightness" type="Float"/>
       <xs:element name="cornerRadius" type="Float"/>
       <xs:element name="opacity" type="Float"/>
@@ -416,14 +419,14 @@
       <xs:element name="pos" type="Pair"/>
       <xs:element name="rotationOrigin" type="Pair"/>
       <xs:element name="size" type="Pair"/>
-      <xs:element name="badgeIconGradientType" type="Value"/>
-      <xs:element name="controllerIconGradientType" type="Value"/>
-      <xs:element name="direction" type="Value"/>
-      <xs:element name="folderLinkIconGradientType" type="Value"/>
-      <xs:element name="horizontalAlignment" type="Value"/>
-      <xs:element name="interpolation" type="Value"/>
-      <xs:element name="slots" type="Value"/>
-      <xs:element name="stationary" type="Value"/>
+      <xs:element name="badgeIconGradientType" type="String"/>
+      <xs:element name="controllerIconGradientType" type="String"/>
+      <xs:element name="direction" type="String"/>
+      <xs:element name="folderLinkIconGradientType" type="String"/>
+      <xs:element name="horizontalAlignment" type="String"/>
+      <xs:element name="interpolation" type="String"/>
+      <xs:element name="slots" type="String"/>
+      <xs:element name="stationary" type="String"/>
       <xs:element name="badgeIconColor" type="Color"/>
       <xs:element name="badgeIconColorEnd" type="Color"/>
       <xs:element name="controllerIconColor" type="Color"/>
@@ -431,16 +434,16 @@
       <xs:element name="folderLinkIconColor" type="Color"/>
       <xs:element name="folderLinkIconColorEnd" type="Color"/>
       <xs:element name="customBadgeIcon">
-        <xs:complexType><xs:simpleContent><xs:extension base="Value">
+        <xs:complexType><xs:simpleContent><xs:extension base="Path">
           <xs:attribute name="badge" type="Value" use="required"/>
         </xs:extension></xs:simpleContent></xs:complexType>
       </xs:element>
       <xs:element name="customControllerIcon">
-        <xs:complexType><xs:simpleContent><xs:extension base="Value">
+        <xs:complexType><xs:simpleContent><xs:extension base="Path">
           <xs:attribute name="controller" type="Value" use="required"/>
         </xs:extension></xs:simpleContent></xs:complexType>
       </xs:element>
-      <xs:element name="customFolderLinkIcon" type="Value"/>
+      <xs:element name="customFolderLinkIcon" type="Path"/>
       <xs:element name="controllerSize" type="Float"/>
       <xs:element name="folderLinkSize" type="Float"/>
       <xs:element name="opacity" type="Float"/>
@@ -459,20 +462,20 @@
       <xs:element name="pos" type="Pair"/>
       <xs:element name="rotationOrigin" type="Pair"/>
       <xs:element name="size" type="Pair"/>
-      <xs:element name="containerType" type="Value"/>
-      <xs:element name="defaultValue" type="Value"/>
-      <xs:element name="gameselector" type="Value"/>
-      <xs:element name="horizontalAlignment" type="Value"/>
-      <xs:element name="letterCase" type="Value"/>
-      <xs:element name="letterCaseSystemNameSuffix" type="Value"/>
-      <xs:element name="metadata" type="Value"/>
-      <xs:element name="stationary" type="Value"/>
-      <xs:element name="systemdata" type="Value"/>
-      <xs:element name="text" type="Value"/>
-      <xs:element name="verticalAlignment" type="Value"/>
+      <xs:element name="containerType" type="String"/>
+      <xs:element name="defaultValue" type="String"/>
+      <xs:element name="gameselector" type="String"/>
+      <xs:element name="horizontalAlignment" type="String"/>
+      <xs:element name="letterCase" type="String"/>
+      <xs:element name="letterCaseSystemNameSuffix" type="String"/>
+      <xs:element name="metadata" type="String"/>
+      <xs:element name="stationary" type="String"/>
+      <xs:element name="systemdata" type="String"/>
+      <xs:element name="text" type="String"/>
+      <xs:element name="verticalAlignment" type="String"/>
       <xs:element name="backgroundColor" type="Color"/>
       <xs:element name="color" type="Color"/>
-      <xs:element name="fontPath" type="Value"/>
+      <xs:element name="fontPath" type="Path"/>
       <xs:element name="backgroundCornerRadius" type="Float"/>
       <xs:element name="containerResetDelay" type="Float"/>
       <xs:element name="containerScrollGap" type="Float"/>
@@ -499,17 +502,17 @@
       <xs:element name="pos" type="Pair"/>
       <xs:element name="rotationOrigin" type="Pair"/>
       <xs:element name="size" type="Pair"/>
-      <xs:element name="defaultValue" type="Value"/>
-      <xs:element name="format" type="Value"/>
-      <xs:element name="gameselector" type="Value"/>
-      <xs:element name="horizontalAlignment" type="Value"/>
-      <xs:element name="letterCase" type="Value"/>
-      <xs:element name="metadata" type="Value"/>
-      <xs:element name="stationary" type="Value"/>
-      <xs:element name="verticalAlignment" type="Value"/>
+      <xs:element name="defaultValue" type="String"/>
+      <xs:element name="format" type="String"/>
+      <xs:element name="gameselector" type="String"/>
+      <xs:element name="horizontalAlignment" type="String"/>
+      <xs:element name="letterCase" type="String"/>
+      <xs:element name="metadata" type="String"/>
+      <xs:element name="stationary" type="String"/>
+      <xs:element name="verticalAlignment" type="String"/>
       <xs:element name="backgroundColor" type="Color"/>
       <xs:element name="color" type="Color"/>
-      <xs:element name="fontPath" type="Value"/>
+      <xs:element name="fontPath" type="Path"/>
       <xs:element name="backgroundCornerRadius" type="Float"/>
       <xs:element name="fontSize" type="Float"/>
       <xs:element name="lineSpacing" type="Float"/>
@@ -528,12 +531,12 @@
       <xs:element name="pos" type="Pair"/>
       <xs:element name="rotationOrigin" type="Pair"/>
       <xs:element name="size" type="Pair"/>
-      <xs:element name="horizontalAlignment" type="Value"/>
-      <xs:element name="stationary" type="Value"/>
-      <xs:element name="verticalAlignment" type="Value"/>
+      <xs:element name="horizontalAlignment" type="String"/>
+      <xs:element name="stationary" type="String"/>
+      <xs:element name="verticalAlignment" type="String"/>
       <xs:element name="backgroundColor" type="Color"/>
       <xs:element name="color" type="Color"/>
-      <xs:element name="fontPath" type="Value"/>
+      <xs:element name="fontPath" type="Path"/>
       <xs:element name="fontSize" type="Float"/>
       <xs:element name="opacity" type="Float"/>
       <xs:element name="rotation" type="Float"/>
@@ -548,12 +551,12 @@
       <xs:element name="pos" type="Pair"/>
       <xs:element name="rotationOrigin" type="Pair"/>
       <xs:element name="size" type="Pair"/>
-      <xs:element name="gameselector" type="Value"/>
-      <xs:element name="interpolation" type="Value"/>
-      <xs:element name="stationary" type="Value"/>
+      <xs:element name="gameselector" type="String"/>
+      <xs:element name="interpolation" type="String"/>
+      <xs:element name="stationary" type="String"/>
       <xs:element name="color" type="Color"/>
-      <xs:element name="filledPath" type="Value"/>
-      <xs:element name="unfilledPath" type="Value"/>
+      <xs:element name="filledPath" type="Path"/>
+      <xs:element name="unfilledPath" type="Path"/>
       <xs:element name="opacity" type="Float"/>
       <xs:element name="rotation" type="Float"/>
       <xs:element name="zIndex" type="Float"/>
@@ -566,7 +569,7 @@
   </xs:complexType>
   <xs:complexType name="gameselector">
     <xs:choice minOccurs="0" maxOccurs="unbounded">
-      <xs:element name="selection" type="Value"/>
+      <xs:element name="selection" type="String"/>
       <xs:element name="allowDuplicates" type="Bool"/>
       <xs:element name="gameCount" type="Uint"/>
     </xs:choice>
@@ -581,11 +584,11 @@
       <xs:element name="pos" type="Pair"/>
       <xs:element name="posDimmed" type="Pair"/>
       <xs:element name="rotationOrigin" type="Pair"/>
-      <xs:element name="backgroundGradientType" type="Value"/>
-      <xs:element name="entries" type="Value"/>
-      <xs:element name="entryLayout" type="Value"/>
-      <xs:element name="letterCase" type="Value"/>
-      <xs:element name="scope" type="Value"/>
+      <xs:element name="backgroundGradientType" type="String"/>
+      <xs:element name="entries" type="String"/>
+      <xs:element name="entryLayout" type="String"/>
+      <xs:element name="letterCase" type="String"/>
+      <xs:element name="scope" type="String"/>
       <xs:element name="backgroundColor" type="Color"/>
       <xs:element name="backgroundColorEnd" type="Color"/>
       <xs:element name="iconColor" type="Color"/>
@@ -593,11 +596,11 @@
       <xs:element name="textColor" type="Color"/>
       <xs:element name="textColorDimmed" type="Color"/>
       <xs:element name="customButtonIcon">
-        <xs:complexType><xs:simpleContent><xs:extension base="Value">
+        <xs:complexType><xs:simpleContent><xs:extension base="Path">
           <xs:attribute name="button" type="Value" use="required"/>
         </xs:extension></xs:simpleContent></xs:complexType>
       </xs:element>
-      <xs:element name="fontPath" type="Value"/>
+      <xs:element name="fontPath" type="Path"/>
       <xs:element name="backgroundCornerRadius" type="Float"/>
       <xs:element name="entryRelativeScale" type="Float"/>
       <xs:element name="entrySpacing" type="Float"/>
@@ -619,18 +622,18 @@
       <xs:element name="origin" type="Pair"/>
       <xs:element name="pos" type="Pair"/>
       <xs:element name="rotationOrigin" type="Pair"/>
-      <xs:element name="backgroundGradientType" type="Value"/>
-      <xs:element name="entries" type="Value"/>
-      <xs:element name="scope" type="Value"/>
+      <xs:element name="backgroundGradientType" type="String"/>
+      <xs:element name="entries" type="String"/>
+      <xs:element name="scope" type="String"/>
       <xs:element name="backgroundColor" type="Color"/>
       <xs:element name="backgroundColorEnd" type="Color"/>
       <xs:element name="color" type="Color"/>
       <xs:element name="customIcon">
-        <xs:complexType><xs:simpleContent><xs:extension base="Value">
+        <xs:complexType><xs:simpleContent><xs:extension base="Path">
           <xs:attribute name="icon" type="Value" use="required"/>
         </xs:extension></xs:simpleContent></xs:complexType>
       </xs:element>
-      <xs:element name="fontPath" type="Value"/>
+      <xs:element name="fontPath" type="Path"/>
       <xs:element name="backgroundCornerRadius" type="Float"/>
       <xs:element name="entrySpacing" type="Float"/>
       <xs:element name="height" type="Float"/>
@@ -648,15 +651,15 @@
       <xs:element name="pos" type="Pair"/>
       <xs:element name="rotationOrigin" type="Pair"/>
       <xs:element name="size" type="Pair"/>
-      <xs:element name="backgroundGradientType" type="Value"/>
-      <xs:element name="format" type="Value"/>
-      <xs:element name="horizontalAlignment" type="Value"/>
-      <xs:element name="scope" type="Value"/>
-      <xs:element name="verticalAlignment" type="Value"/>
+      <xs:element name="backgroundGradientType" type="String"/>
+      <xs:element name="format" type="String"/>
+      <xs:element name="horizontalAlignment" type="String"/>
+      <xs:element name="scope" type="String"/>
+      <xs:element name="verticalAlignment" type="String"/>
       <xs:element name="backgroundColor" type="Color"/>
       <xs:element name="backgroundColorEnd" type="Color"/>
       <xs:element name="color" type="Color"/>
-      <xs:element name="fontPath" type="Value"/>
+      <xs:element name="fontPath" type="Path"/>
       <xs:element name="backgroundCornerRadius" type="Float"/>
       <xs:element name="fontSize" type="Float"/>
       <xs:element name="opacity" type="Float"/>
@@ -666,7 +669,7 @@
   </xs:complexType>
   <xs:complexType name="sound">
     <xs:choice minOccurs="0" maxOccurs="unbounded">
-      <xs:element name="path" type="Value"/>
+      <xs:element name="path" type="Path"/>
     </xs:choice>
     <xs:attributeGroup ref="Named"/>
   </xs:complexType>

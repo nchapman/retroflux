@@ -23,6 +23,7 @@ mise run xml:validate -- gamelist "$HOME/ES-DE/gamelists/gb/gamelist.xml"
 mise run xml:validate -- es_systems "$HOME/ES-DE/custom_systems/es_systems.xml"
 mise run xml:validate -- capabilities "$THEME/capabilities.xml"
 mise run xml:validate -- theme "$THEME/theme.xml" "$THEME/gb/theme.xml"
+mise run xml:validate -- theme "$THEME/theme.xml" --capabilities "$THEME/capabilities.xml"
 ```
 
 Pass one profile and one or more UTF-8 files. A nonzero exit means a file
@@ -33,12 +34,35 @@ includes, fetch resources or run commands. It normalizes ES-DE's optional
 `systemList` in memory. A generic XML editor will reject these two-root
 fragments before applying an XSD. Diagnostics refer to normalized XML.
 
-The profiles intentionally reject some input the C++ reader tolerates. For
-example, `folderLinkSize` is one float; two coordinates are invalid even if
-a reader consumes the first number. Date ranges are not full calendar
-validation. The CLI also checks command labels when multiple commands are
-present. A schema pass doesn't imply path safety, valid platform IDs,
-valid resolved theme expressions, existing assets or playable content.
+The capabilities profile rejects duplicate options and suppressed profiles.
+The CLI also rejects the reserved variant name `all`, built-in transition
+profile names, missing `en_US` when languages are declared, and duplicate
+labels per locale, override triggers, routes and singleton fields. It checks
+command labels for system definitions with multiple commands.
+
+For `theme`, pass `--capabilities` to check selectors against an explicit
+manifest. This checks each variant, aspect ratio, color scheme, font size,
+language and transition profile, even in inactive blocks. `all` selects
+all declared variants. If a theme declares no languages, ES-DE skips
+language blocks; we still check their names against the supported locale
+list. This allows dormant translations such as Art Book's. A standalone
+file check without the manifest validates structure and literal types only.
+
+## Strict literals versus runtime parsing
+
+For theme properties the profiles require decimal floats (no exponents),
+exactly two decimals for a pair, decimal `xs:unsignedInt` values, and
+`true`, `false`, `1` or `0` for booleans. The pinned `ThemeData.cpp` and
+Retroflux runtime accept numeric prefixes, exponents and base-prefixed
+integers. They read a boolean property as true when its first character
+is `1`, `t`, `T`, `y` or `Y`. The manifest's `selectable` uses a different
+first-character test for false; the profile still requires XML booleans.
+The bundled Linear theme's `folderLinkSize` of `0.48 0.5` fails validation:
+it is one float, even though the runtime consumes `0.48`.
+
+Values containing `${...}` are not evaluated. Date ranges are not full
+calendar validation. A schema pass doesn't imply path safety, valid platform
+IDs, valid resolved theme expressions, existing assets or playable content.
 The [theme compiler](emulationstation-themes.md) and [library](library.md)
 perform their own checks. Validating a custom system definition does **not**
 install it or authorize a launch.
@@ -52,8 +76,11 @@ ESDE=/path/to/emulationstation-de THEME=/path/to/art-book-next-es-de mise run xm
 
 The first command uses offline positive and negative fixtures and checks
 for drift from the Rust theme vocabulary. The optional `ESDE` check reads
-all seven system lists and compares the game and folder fields with
-`MetaData.cpp` from the pinned Git object, not the working tree.
-`THEME` checks a trusted local theme's manifest and XML files, including
-fragments not selected at runtime. To regenerate the theme vocabulary after
+pinned Git objects, not the working tree. It validates seven system lists,
+compares game and folder fields with `MetaData.cpp`, and checks the Rust
+and XSD component names, 472 property names and types, property attributes
+and capability lists against `ThemeData.cpp`.
+`THEME` checks a trusted local theme's manifest and all XML files under
+its directory, including selectors in fragments not selected at runtime.
+It does not follow `<include>` paths. To regenerate the theme vocabulary after
 reviewing an upstream change, run `python3 -B tools/theme-oracle/test_schemas.py -u`.

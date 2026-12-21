@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use crate::{Game, System};
+use crate::{Folder, Game, System};
 
 // Only these types participate in theme variant overrides.
 const VARIANTS: &[(&str, &str)] = &[
@@ -33,39 +33,27 @@ fn extensions(directory: &str) -> &'static [&'static str] {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Media {
     root: PathBuf,
-    directory: &'static str,
+    directories: &'static [&'static str],
+    folder: bool,
     rom: PathBuf,
 }
 
 impl Game {
     /// Build a lookup without touching the filesystem. The file may not exist.
     pub fn media(&self, kind: &str) -> Option<Media> {
-        let directory = match kind {
-            "manual" => "manuals",
-            "custom" => "custom",
-            _ => VARIANTS.iter().find(|(key, _)| *key == kind)?.1,
-        };
-        let rom = self.path.strip_prefix(&self.system.root).ok()?;
-        rom.file_name()?;
-        for component in rom.components() {
-            let Component::Normal(name) = component else {
-                return None;
-            };
-            // Each component is pushed separately; never reinterpret a drive prefix.
-            if name.as_encoded_bytes().contains(&b':') || name.as_encoded_bytes().contains(&b'\\') {
-                return None;
-            }
-        }
-        Some(Media {
-            root: self.system.media.clone(),
-            directory,
-            rom: rom.to_owned(),
-        })
+        Media::new(&self.system, &self.path, kind, false)
     }
 
     /// Blocking convenience lookup for a single media type.
     pub fn media_path(&self, kind: &str) -> Option<PathBuf> {
         self.media(kind)?.resolve()
+    }
+}
+
+impl Folder {
+    /// Defer lookup using the full directory name, even if it contains dots.
+    pub fn media(&self, kind: &str) -> Option<Media> {
+        Media::new(&self.system, &self.path, kind, true)
     }
 }
 
@@ -84,12 +72,43 @@ fn valid_root(root: &Path) -> bool {
 }
 
 impl Media {
+    fn new(system: &System, path: &Path, kind: &str, folder: bool) -> Option<Self> {
+        let directories: &'static [&str] = match kind {
+            // FileData::getImagePath is a lookup order, not a variant probe.
+            "image" => &["miximages", "screenshots", "titlescreens", "covers"],
+            "manual" => &["manuals"],
+            "custom" => &["custom"],
+            _ => std::slice::from_ref(&VARIANTS.iter().find(|(key, _)| *key == kind)?.1),
+        };
+        let rom = path.strip_prefix(&system.root).ok()?;
+        rom.file_name()?;
+        for component in rom.components() {
+            let Component::Normal(name) = component else {
+                return None;
+            };
+            // Each component is pushed separately; never reinterpret a drive prefix.
+            if name.as_encoded_bytes().contains(&b':') || name.as_encoded_bytes().contains(&b'\\') {
+                return None;
+            }
+        }
+        Some(Media {
+            root: system.media.clone(),
+            directories,
+            folder,
+            rom: rom.to_owned(),
+        })
+    }
+
     /// Blocking lookup in ES-DE extension order, mirroring ROM subfolders.
     pub fn resolve(&self) -> Option<PathBuf> {
         if !valid_root(&self.root) {
             return None;
         }
-        let mut path = self.root.join(self.directory);
+        self.directories.iter().find_map(|dir| self.resolve_in(dir))
+    }
+
+    fn resolve_in(&self, dir: &str) -> Option<PathBuf> {
+        let mut path = self.root.join(dir);
         if !directory(&path) {
             return None;
         }
@@ -100,7 +119,11 @@ impl Media {
             }
         }
         path.push(self.rom.file_name()?);
-        for extension in extensions(self.directory) {
+        if self.folder {
+            // Give set_extension an empty suffix to replace, preserving every dot.
+            path.as_mut_os_string().push(".");
+        }
+        for extension in extensions(dir) {
             path.set_extension(extension);
             if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
                 return Some(path);

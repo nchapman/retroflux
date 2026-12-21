@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 use retroflux_library::Catalog;
-use retroflux_library::collections::Collection;
+use retroflux_library::collections::{Collection, CollectionRead};
 pub use retroflux_library::{Folder, Game, ListingOptions};
 
 mod artwork;
@@ -68,12 +68,13 @@ impl Location {
         extensions: &[&str],
         catalog: &Catalog,
     ) -> ReadResult {
+        let mut local = None;
         let entries = match self {
             Self::Root => {
                 let files = catalog.read_root(extensions)?;
-                let local = history::LocalDir::new(root, base, catalog.data_dir()).ok();
-                let history = local.as_ref().and_then(|dir| History::load(root, dir).ok());
-                let favorites = Favorites::load(local.as_ref(), catalog);
+                let dir = history::LocalDir::new(root, base, catalog.data_dir()).ok();
+                let history = dir.as_ref().and_then(|dir| History::load(root, dir).ok());
+                let favorites = Favorites::load(dir.as_ref(), catalog);
                 let mut entries = Vec::new();
                 if history.as_ref().is_some_and(|h| !h.recent.is_empty()) {
                     entries.push(Entry::Folder(Location::Recent));
@@ -88,7 +89,8 @@ impl Location {
                 if favorites.as_ref().is_some_and(Favorites::show_shortcut) {
                     entries.push(Entry::Folder(Location::Favorites));
                 }
-                return Ok((entries, Some(Local { history, favorites })));
+                local = Some(Local { history, favorites });
+                entries
             }
             Self::Folder(folder) => catalog
                 .read_folder(&folder, extensions)?
@@ -100,26 +102,46 @@ impl Location {
                 .into_iter()
                 .map(|list| Entry::Folder(Location::Playlist(list)))
                 .collect(),
-            Self::Playlist(list) => catalog
-                .read_collection(&list, extensions)?
-                .into_iter()
-                .map(Entry::Game)
-                .collect(),
-            Self::Favorites => catalog
-                .favorites(
-                    &favorites.ok_or(io::ErrorKind::NotFound)?.overrides,
-                    extensions,
-                )?
-                .into_iter()
-                .map(Entry::Game)
-                .collect(),
-            Self::Recent => catalog
-                .resolve(&paths, extensions, false)?
-                .into_iter()
-                .map(Entry::Game)
-                .collect(),
+            Self::Playlist(list) => {
+                return catalog
+                    .read_collection_report(&list, extensions)
+                    .map(PageRead::games);
+            }
+            Self::Favorites => {
+                return catalog
+                    .favorites_report(
+                        &favorites.ok_or(io::ErrorKind::NotFound)?.overrides,
+                        extensions,
+                    )
+                    .map(PageRead::games);
+            }
+            Self::Recent => {
+                return catalog
+                    .resolve_report(&paths, extensions, false)
+                    .map(PageRead::games);
+            }
         };
-        Ok((entries, None))
+        Ok(PageRead {
+            entries,
+            local,
+            partial: false,
+        })
+    }
+}
+
+struct PageRead {
+    entries: Vec<Entry>,
+    local: Option<Local>,
+    partial: bool,
+}
+
+impl PageRead {
+    fn games(read: CollectionRead) -> Self {
+        Self {
+            entries: read.games.into_iter().map(Entry::Game).collect(),
+            local: None,
+            partial: read.skipped_systems != 0,
+        }
     }
 }
 
@@ -155,9 +177,9 @@ impl Page {
     }
 }
 
-type ReadResult = io::Result<(Vec<Entry>, Option<Local>)>;
+type ReadResult = io::Result<PageRead>;
 
-/// Nonfatal local storage warning for the host to present.
+/// Nonfatal library or local storage warning for the host to present.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Notice {
     NavigationSave,
@@ -167,6 +189,8 @@ pub enum Notice {
     LocalUnavailable,
     HistoryUnavailable,
     FavoritesUnavailable,
+    /// One or more systems had unreadable gamelists on a virtual page.
+    PartialRead,
 }
 
 /// A library navigation session with asynchronous discovery and best-effort persistence.
@@ -235,17 +259,15 @@ impl Browser {
             && matches!(self.page.listing, Listing::Queued | Listing::Reading)
     }
 
-    /// Whether history writes or their failures still need polling. Separate from
+    /// Whether history or favorite writes or their failures still need polling. Separate from
     /// [`Self::loading`] so a slow save need not delay presenting a page.
     pub fn polling_history(&self) -> bool {
-        self.history.as_ref().is_some_and(History::needs_poll)
+        self.saving.is_some() || self.history.as_ref().is_some_and(History::needs_poll)
     }
 
-    /// Whether page discovery, a favorites save or artwork needs more updates.
+    /// Whether page discovery or artwork needs more updates.
     pub fn loading(&self) -> bool {
-        self.artwork.pending()
-            || self.saving.is_some()
-            || matches!(self.page.listing, Listing::Queued | Listing::Reading)
+        self.artwork.pending() || matches!(self.page.listing, Listing::Queued | Listing::Reading)
     }
 
     /// Start queued work and poll workers. Returns true when the view should
@@ -263,10 +285,7 @@ impl Browser {
         if self.artwork.update() {
             return true;
         }
-        if let Some(pending) = &self.saving {
-            let Some(result) = pending.result() else {
-                return false;
-            };
+        if let Some(result) = self.saving.as_mut().and_then(PendingSave::result) {
             self.saving = None;
             match result {
                 Ok(saved) => self.saved(saved),
@@ -285,8 +304,11 @@ impl Browser {
             self.pending = None;
             if matches!(self.page.listing, Listing::Reading) {
                 match result {
-                    Ok((entries, local)) => {
-                        if let Some(local) = local {
+                    Ok(page) => {
+                        if page.partial {
+                            self.notice = Some(Notice::PartialRead);
+                        }
+                        if let Some(local) = page.local {
                             self.history = local.history;
                             self.favorites = local.favorites;
                             let writable = self.favorites.as_ref().is_some_and(Favorites::writable);
@@ -301,7 +323,7 @@ impl Browser {
                                 }
                             };
                         }
-                        self.loaded(entries);
+                        self.loaded(page.entries);
                     }
                     Err(error) => self.failed(error.kind()),
                 }
@@ -310,10 +332,21 @@ impl Browser {
         }
 
         if matches!(self.page.listing, Listing::Queued) {
+            // Root reloads the overlay from disk; Favorites resolves a snapshot.
+            // Only these reads depend on the pending atomic replacement.
+            if self.saving.is_some()
+                && matches!(self.page.location, Location::Root | Location::Favorites)
+            {
+                return false;
+            }
             let (tx, rx) = mpsc::channel();
             let request = self.page.location.clone();
             let base = self.base.clone();
-            let favorites = self.favorites.clone();
+            let favorites = if matches!(request, Location::Favorites) {
+                self.favorites.clone()
+            } else {
+                None
+            };
             let root = self.root.clone();
             let paths = if matches!(request, Location::Recent) {
                 self.history
@@ -418,6 +451,9 @@ impl Browser {
     /// Queue a fresh read of the current page, resetting its index. Reloading
     /// the root also reloads preferences and restores the saved position.
     pub fn reload(&mut self) {
+        if self.notice == Some(Notice::PartialRead) {
+            self.notice = None;
+        }
         self.page = Page::new(self.page.location.clone());
     }
 

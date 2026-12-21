@@ -406,7 +406,7 @@ impl Painter<'_> {
         raster.brightness = e.float("imageBrightness").unwrap_or(0.).clamp(-2., 2.);
         raster.radius =
             e.float("imageCornerRadius").unwrap_or(0.).clamp(0., 0.5) * self.width * self.scale;
-        let image = self.media(e, page.game(index), raster).or_else(|| {
+        let image = self.media(e, page, index, raster).or_else(|| {
             let fallback = if page.folder(index) && !page.systems() {
                 "defaultFolderImage"
             } else {

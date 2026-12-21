@@ -184,17 +184,17 @@ impl Painter<'_> {
     pub(super) fn media(
         &mut self,
         e: &Element,
-        game: Option<&retroflux_browser::Game>,
+        page: &Page<'_>,
+        index: usize,
         raster: Raster,
     ) -> Option<Bitmap> {
-        let game = game?;
         e.string("imageType")?
             .split(|c: char| c == ',' || c.is_whitespace())
             .find_map(|kind| {
                 if matches!(kind, "manual" | "video") {
                     return None;
                 }
-                self.assets.media(game.media(kind)?, raster)
+                self.assets.media(page.media(index, kind)?, raster)
             })
     }
 
@@ -245,7 +245,7 @@ impl Painter<'_> {
             raster.tile =
                 Some(self.pixels(self.dimensions(e.pair("tileSize").unwrap_or_default())));
         }
-        let image = self.media(e, page.game(index), raster).or_else(|| {
+        let image = self.media(e, page, index, raster).or_else(|| {
             let keys = if e.kind == "video" {
                 &["defaultImage"][..]
             } else {
@@ -342,7 +342,7 @@ impl Painter<'_> {
     }
 
     fn manual(&mut self, page: &Page<'_>, index: usize) -> Option<bool> {
-        self.assets.manual(page.game(index)?.media("manual")?)
+        self.assets.manual(page.media(index, "manual")?)
     }
 
     fn badges(&mut self, e: &Element, page: &Page<'_>, index: usize) {
