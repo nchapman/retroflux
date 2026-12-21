@@ -481,3 +481,37 @@ tests also passed in release mode; GB private sample tests were not run.
 | NES | `46eaf65` | 57 | 57 | — |
 | SNES | `9d6b553` | 50 | 50 | 1 |
 | PSX | `b19b54f` | 20 | 20 | 18 |
+
+## 11. Cross-core performance gate
+
+The [gate](cpu-performance.md) adds five toolkit probes and new guest CPU
+loops to the [pinned matrix](../tools/cpu_gate/matrix.toml). It exposed two
+separate effects on macOS ARM64 with Rust 1.99.0:
+
+- With different paths for the two CPU dependencies, even identical source
+  produced different text sizes and apparent 68000 regressions of 6.57% and
+  5.99% over 24 pairs. Rebuilding fresh sources at the same paths, still with
+  independent targets, gave equal text sizes and no confirmed slowdown in
+  the control. Do not interpret the original comparison as a toolkit delta.
+- With the expanded harness, comparing actual guest pins also showed a cost.
+  Ten pairs of `87ea52a` against `c1ae616` measured +10.65% on the Genesis
+  ADDQ loop and +7.54% on `m68k-ea`. Keeping the large opcode map out of
+  `step` (`1e653ec`) reduced these times by 9.07% and 5.47% versus `87ea52a`.
+  A separate ten-pair run versus `c1ae616` measured +1.29% and +0.29%.
+  Text size alone would have missed the improvement: the section grew by
+  64 bytes in the prototype. These are benchmark-specific results, not a claim about
+  performance across all games.
+
+With that change, five pairs on Sega workload positions 1, 25, 50, 51 and
+100 ranged from −0.85% to +0.56% versus the unmodified probe build. Digests
+matched. All 100 Sega frozen routes, resets and restores and six save probes
+passed with unchanged locks.
+
+The final `cpu:verify` run compared `008db18` with the `e069954` toolkit
+using six alternating pairs per case: five microbenchmarks, 21 guest probes
+and eight frozen samples. All digests matched. The only watch was the PSX
+integer loop (+1.39%); a separate 24-pair comparison measured −0.25%. No
+case met the regression threshold. Median paired changes on the eight timed
+routes ranged from −1.58% to +0.73%. All 336 frozen comparisons, 288 resets
+and full-context restores, and 60 exercised save-ownership checks passed.
+These results are for macOS ARM64, not an x86-64 or Linux validation.

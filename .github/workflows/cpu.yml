@@ -1,0 +1,24 @@
+name: CPU toolkit
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    name: ROM-free CPU checks (macOS ARM64)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: '2026.10.11'
+          cache: false
+      # No untrusted code on the private replay host. Hosted timings are noisy.
+      - run: mise run cpu:check

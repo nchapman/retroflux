@@ -81,6 +81,7 @@ a contrasting route **before** changing the hot code.
    without counters on the same inputs. Retain digests, code size, per-case
    changes and slowest windows. Repeat outliers. Recheck the full suite
    and [frozen parity](port-verification.md) before accepting a win.
+   For shared decoder changes run the [CPU performance gate](cpu-performance.md).
    See the [CPU results](cpu-toolkit-results.md) for past rounds.
 
 ## Rebuild an offline report

@@ -22,10 +22,30 @@ run = [
     "python3 -B tools/check_docs.py",
 ]
 
+[tasks."cpu:check"]
+description = "Check CPU semantics, gate tooling and ROM-free release code generation"
+run = [
+    "python3 -B -m unittest discover -s tools/cpu_gate -t .",
+    "cargo test --locked --release --all-features -p retroflux-cpu -p retroflux-cpu-macros",
+    "cargo test --locked --release -p retroflux-cpu --example cpu_bench",
+    "cargo build --locked --release -p retroflux-cpu --example cpu_bench",
+    "python3 -B -m tools.cpu_gate.smoke target/release/examples/cpu_bench",
+]
+
+[tasks."cpu:bench"]
+description = "Compare trusted CPU toolkit revisions in isolated release builds"
+run = "python3 -B -m tools.cpu_gate bench"
+
+[tasks."cpu:verify"]
+description = "Check all repinned guests and replay explicitly authorized frozen inputs"
+run = "python3 -B -m tools.cpu_gate verify"
+
 [tasks.check]
 run = [
     { task = "docs:check" },
     "python3 -B tools/test_native_bench.py",
+    "python3 -B -m unittest discover -s tools/cpu_gate -t .",
+    "cargo test --locked -p retroflux-cpu --example cpu_bench",
     "python3 -B tools/test_coverage.py",
     "python3 -B tools/test_package_core.py",
     "python3 -B tools/test_build_binaries.py",

@@ -1,0 +1,30 @@
+# Trusted guest snapshots. Change both sides of a toolkit comparison together.
+[gb]
+probes = ["DMG CPU CB arithmetic", "CGB busy 2x"]
+revision = "ffe7c8b7b61d8fa1baaccbb7d9017908b85b4359"
+cpus = ["SM83"]
+
+[gba]
+probes = ["thumb-keypad", "arm-iwram"]
+revision = "711417788650b977a8ac3b30a3526a62226b25b1"
+cpus = ["ARM7TDMI"]
+
+[genesis]
+probes = ["z80-prefix", "m68k-ea"]
+revision = "1e653ec172174212069c7ee9ba9e650895491476"
+cpus = ["Z80", "68000"]
+
+[nes]
+probes = ["nrom/cpu-indexed"]
+revision = "3228a4f2fbcdce3e483b8a386cd2d207d691a528"
+cpus = ["2A03"]
+
+[snes]
+probes = ["lorom-65c816-spc700"]
+revision = "259d7988944bd64545c91ac34f6f8ddaa9e0cc14"
+cpus = ["65C816", "SPC700"]
+
+[psx]
+probes = ["psx/cpu/integer-load-branch"]
+revision = "4895d71d7ebb3e233c963b40249b6978e4f9da8d"
+cpus = ["R3000A"]
