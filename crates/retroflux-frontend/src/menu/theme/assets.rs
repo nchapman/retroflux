@@ -9,6 +9,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 
 use resvg::{tiny_skia, usvg};
+use retroflux_library::Media;
 use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
 use zune_jpeg::{JpegDecoder, JpegScale};
 
@@ -38,17 +39,38 @@ pub(super) struct Bitmap {
     pub aspect: f32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
+enum Source {
+    Theme(PathBuf),
+    Media(Media),
+    Manual(Media),
+}
+
+#[derive(Clone, PartialEq)]
 struct Request {
-    path: PathBuf,
+    source: Source,
     raster: Raster,
-    media: bool,
+}
+
+#[derive(Clone)]
+enum Asset {
+    Image(Bitmap),
+    Manual(bool),
+}
+
+impl Asset {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Image(b) => b.pixels.len(),
+            Self::Manual(_) => 0,
+        }
+    }
 }
 
 struct Entry {
     request: Request,
     // Cache failures too, so missing fallback media doesn't spin the worker.
-    bitmap: Option<Bitmap>,
+    asset: Option<Asset>,
     last_frame: u64,
 }
 
@@ -78,28 +100,47 @@ impl Assets {
         tint: u32,
         nearest: bool,
     ) -> Option<Bitmap> {
-        self.request(path, Raster::new(target, tint, nearest), false)
+        self.request(path, Raster::new(target, tint, nearest))
     }
 
-    pub fn request(&mut self, path: &Path, raster: Raster, media: bool) -> Option<Bitmap> {
+    pub fn request(&mut self, path: &Path, raster: Raster) -> Option<Bitmap> {
         if path.as_os_str().len() > MAX_PATH_BYTES {
             return None;
         }
-        let matches = |r: &Request| {
-            r.raster == raster && r.media == media && r.path.as_os_str() == path.as_os_str()
+        self.image(Source::Theme(path.into()), raster)
+    }
+
+    pub fn media(&mut self, media: Media, raster: Raster) -> Option<Bitmap> {
+        self.image(Source::Media(media), raster)
+    }
+
+    pub fn manual(&mut self, media: Media) -> Option<bool> {
+        let Asset::Manual(available) = self.lookup(Request {
+            source: Source::Manual(media),
+            raster: Raster::new([0, 0], 0, false),
+        })?
+        else {
+            return None;
         };
-        if let Some(entry) = self.cache.iter_mut().rfind(|e| matches(&e.request)) {
+        Some(available)
+    }
+
+    fn image(&mut self, source: Source, raster: Raster) -> Option<Bitmap> {
+        let Asset::Image(bitmap) = self.lookup(Request { source, raster })? else {
+            return None;
+        };
+        Some(bitmap)
+    }
+
+    fn lookup(&mut self, request: Request) -> Option<Asset> {
+        if let Some(entry) = self.cache.iter_mut().rfind(|e| e.request == request) {
             entry.last_frame = self.frame;
-            return entry.bitmap.clone();
+            return entry.asset.clone();
         }
-        if let Some((_, wanted)) = self.active.iter_mut().find(|(r, _)| matches(r)) {
+        if let Some((_, wanted)) = self.active.iter_mut().find(|(r, _)| *r == request) {
             *wanted = true;
-        } else if self.waiting.len() < MAX_WAITING && !self.waiting.iter().any(matches) {
-            self.waiting.push_back(Request {
-                path: path.into(),
-                raster,
-                media,
-            });
+        } else if self.waiting.len() < MAX_WAITING && !self.waiting.contains(&request) {
+            self.waiting.push_back(request);
             self.dispatch();
         }
         None
@@ -149,8 +190,8 @@ impl Assets {
         let Some(worker) = &self.worker else {
             return false;
         };
-        let bitmap = match worker.results.try_recv() {
-            Ok(bitmap) => bitmap,
+        let asset = match worker.results.try_recv() {
+            Ok(asset) => asset,
             Err(mpsc::TryRecvError::Empty) => return false,
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.worker = None;
@@ -163,11 +204,11 @@ impl Assets {
             return false;
         };
         self.dispatch();
-        wanted && self.insert(request, bitmap)
+        wanted && self.insert(request, asset)
     }
 
-    fn insert(&mut self, request: Request, bitmap: Option<Bitmap>) -> bool {
-        let size = bitmap.as_ref().map_or(0, |b| b.pixels.len());
+    fn insert(&mut self, request: Request, asset: Option<Asset>) -> bool {
+        let size = asset.as_ref().map_or(0, Asset::bytes);
         while self.bytes + size > CACHE_BYTES || self.cache.len() >= MAX_ENTRIES {
             // Never evict visible images to make room for other visible images:
             // an over-budget view would otherwise reload and redraw forever.
@@ -180,15 +221,15 @@ impl Assets {
             else {
                 return false;
             };
-            if let Some(old) = self.cache.swap_remove(index).bitmap {
-                self.bytes -= old.pixels.len();
+            if let Some(old) = self.cache.swap_remove(index).asset {
+                self.bytes -= old.bytes();
             }
         }
         self.bytes += size;
-        let redraw = bitmap.is_some();
+        let redraw = asset.is_some();
         self.cache.push(Entry {
             request,
-            bitmap,
+            asset,
             last_frame: self.frame,
         });
         redraw
@@ -199,7 +240,7 @@ const PIPELINE: usize = 4;
 
 struct Worker {
     requests: mpsc::SyncSender<Request>,
-    results: mpsc::Receiver<Option<Bitmap>>,
+    results: mpsc::Receiver<Option<Asset>>,
 }
 
 impl Worker {
@@ -221,23 +262,18 @@ impl Worker {
 }
 
 impl Request {
-    fn load(&self) -> Option<Bitmap> {
-        if self.media {
-            // Unlike the immutable theme root, game media is library data.
-            // Reject links at the file and each level below the game directory.
-            let dir = self.path.parent()?;
-            if !dir.symlink_metadata().ok()?.is_dir()
-                || (dir.file_name()? != ".res" && !dir.parent()?.symlink_metadata().ok()?.is_dir())
-            {
-                return None;
-            }
-        }
-        let meta = self.path.symlink_metadata().ok()?;
+    fn load(&self) -> Option<Asset> {
+        let path = match &self.source {
+            Source::Theme(path) => path.as_path(),
+            Source::Media(media) => &media.resolve()?,
+            Source::Manual(media) => return Some(Asset::Manual(media.resolve().is_some())),
+        };
+        let meta = path.symlink_metadata().ok()?;
         if !meta.is_file() || meta.len() > MAX_FILE {
             return None;
         }
         let mut bytes = Vec::with_capacity(meta.len() as usize + 1);
-        fs::File::open(&self.path)
+        fs::File::open(path)
             .ok()?
             .take(MAX_FILE + 1)
             .read_to_end(&mut bytes)
@@ -249,8 +285,10 @@ impl Request {
             self.png(&bytes)?
         } else if bytes.starts_with(&[0xff, 0xd8]) {
             self.jpeg(&bytes)?
-        } else {
+        } else if matches!(self.source, Source::Theme(_)) {
             self.svg(&bytes)?
+        } else {
+            return None;
         };
         self.raster.apply(&mut size, &mut pixels);
         // A tiny white spacer tinted by a theme often represents a full
@@ -260,12 +298,12 @@ impl Request {
         if uniform {
             pixels.truncate(4);
         }
-        Some(Bitmap {
+        Some(Asset::Image(Bitmap {
             width: if uniform { 1 } else { size.width },
             height: if uniform { 1 } else { size.height },
             pixels: pixels.into(),
             aspect: size.aspect,
-        })
+        }))
     }
 
     fn png(&self, bytes: &[u8]) -> Option<(Size, Vec<u8>)> {

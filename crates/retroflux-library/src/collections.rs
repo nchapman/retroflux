@@ -1,14 +1,11 @@
-//! Read-only lists alongside a chosen ROM directory. As for folder browsing,
-//! the configured location is trusted; checks don't guard against concurrent
-//! replacement of files or directories.
+//! Read-only custom collections. See ES-DE CollectionSystemsManager.cpp
+//! (0b2897d7d266607cf239138e0a374a4f69a814ed). Resolve only nominated paths;
+//! a ten-game collection should not require crawling the entire ROM tree.
 
-use std::collections::{HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
-use std::{fs, io};
+use std::collections::{BTreeMap, HashSet};
 
-use crate::metadata::{Aliases, kind, text};
-use crate::names::Candidate;
-use crate::{Game, game, hidden, names, supported};
+use super::*;
+use discovery::{Filter, accessible, disabled, sort_games};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Collection {
@@ -16,203 +13,176 @@ pub struct Collection {
     pub path: PathBuf,
 }
 
-fn directory(root: &Path) -> io::Result<PathBuf> {
-    if root.file_name().is_some() {
-        Ok(root.with_file_name("Collections"))
-    } else {
-        // A root such as `.` has no lexical final component to replace.
-        Ok(root.canonicalize()?.with_file_name("Collections"))
-    }
+fn collection_name(path: &Path) -> Option<&str> {
+    let name = path
+        .file_name()?
+        .to_str()?
+        .strip_prefix("custom-")?
+        .strip_suffix(".cfg")?;
+    (!name.is_empty()).then_some(name)
 }
 
-fn list_file(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| {
-        !hidden(&name.to_string_lossy()) && !name.eq_ignore_ascii_case("map.txt")
-    }) && supported(path, &["txt"])
-}
-
-/// List direct text files in the sibling `Collections` directory, if present.
-pub fn discover(root: &Path) -> io::Result<Vec<Collection>> {
-    let dir = directory(root)?;
-    let mut lists = Vec::new();
-    if !kind(&dir)?.is_some_and(|k| k.is_dir()) {
-        return Ok(lists);
-    }
-    let aliases = Aliases::read(&dir)?;
-    for child in fs::read_dir(dir)? {
-        let child = child?;
-        let path = child.path();
-        if !list_file(&path) || !child.file_type()?.is_file() {
-            continue;
-        }
-        let name = match aliases.get(&path) {
-            Some(label) if label.starts_with('.') => continue,
-            Some(label) => label.to_owned(),
-            None => path.file_stem().unwrap().to_string_lossy().into_owned(),
-        };
-        lists.push(Collection { name, path });
-    }
-    lists.sort_by_cached_key(|list| (names::sort_key(&list.name), list.path.clone()));
-    let mut used = HashSet::new();
-    for list in &mut lists {
-        let title = names::unprefixed(&list.name);
-        let mut name = title.to_owned();
-        let mut n = 2;
-        while !used.insert(name.clone()) {
-            name = format!("{title} #{n}");
-            n += 1;
-        }
-        list.name = name;
-    }
-    Ok(lists)
-}
-
-impl Collection {
-    /// Read `/Roms/` entries relative to `root`. Preserve order and duplicates
-    /// unless a visible ROM alias calls for sorting by display name.
-    pub fn read(&self, root: &Path, extensions: &[&str]) -> io::Result<Vec<Game>> {
-        let dir = directory(root)?;
-        if self.path.parent() != Some(dir.as_path())
-            || !list_file(&self.path)
-            || !fs::symlink_metadata(&dir)?.is_dir()
-            || !fs::symlink_metadata(&self.path)?.is_file()
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid collection path",
-            ));
-        }
-        let aliases = Aliases::read(&dir)?;
-        let contents = text(&self.path)?;
-        let paths = contents
-            .lines()
-            .filter_map(|line| line.strip_prefix("/Roms/").map(Path::new));
-        let games = resolve(root, paths, extensions, Some(&aliases))?;
-        let renamed = games.iter().any(|g| g.explicit);
-        Ok(names::label_games(games, renamed))
-    }
-}
-
-/// Resolve only the listed relative paths. Missing or ineligible entries are
-/// omitted from this view, not removed from the caller's saved paths.
-pub fn favorites(root: &Path, paths: &[PathBuf], extensions: &[&str]) -> io::Result<Vec<Game>> {
-    let mut games = resolve(root, paths.iter().map(PathBuf::as_path), extensions, None)?;
-    games.sort_by(|a, b| a.game.path.cmp(&b.game.path));
-    Ok(names::label_games(games, true))
-}
-
-/// Like [`favorites`], but retain the caller's order, including duplicates.
-pub fn recent(root: &Path, paths: &[PathBuf], extensions: &[&str]) -> io::Result<Vec<Game>> {
-    let games = resolve(root, paths.iter().map(PathBuf::as_path), extensions, None)?;
-    Ok(names::label_games(games, false))
-}
-
-fn resolve<'a>(
-    root: &Path,
-    paths: impl Iterator<Item = &'a Path>,
-    extensions: &[&str],
-    collection: Option<&Aliases>,
-) -> io::Result<Vec<Candidate>> {
-    if !fs::symlink_metadata(root)?.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid ROM directory",
-        ));
-    }
-    let mut games = Vec::new();
-    let mut maps = HashMap::new();
-    for relative in paths {
-        if supported(relative, extensions)
-            && !relative
-                .file_name()
-                .is_some_and(|n| n.eq_ignore_ascii_case("map.txt"))
-            && !supported(relative, &["so", "dll", "dylib"])
-            && let Some(path) = regular_file(root, relative)?
-        {
-            let mut game = game(path, None);
-            if let Some(folder) = system(relative) {
-                game.emulator = names::system(&folder.to_string_lossy())
-                    .1
-                    .map(str::to_owned);
-                // A hidden folder stays accessible by explicit path, without its hide marker.
-                game.system_alias = maps
-                    .entry(root.to_owned())
-                    .or_insert_with(|| Aliases::read(root).unwrap_or_default())
-                    .get(folder)
-                    .filter(|label| !label.starts_with('.'))
-                    .map(str::to_owned);
-            }
-            let aliases = match collection {
-                Some(shared) => shared,
-                None => {
-                    let dir = game.path.parent().unwrap();
-                    maps.entry(dir.to_owned())
-                        .or_insert_with(|| Aliases::read(dir).unwrap_or_default())
+impl Catalog {
+    pub fn discover_collections(&self) -> io::Result<Vec<Collection>> {
+        let dir = self.data.join("collections");
+        let mut lists = Vec::new();
+        if directory(&dir)? {
+            for item in fs::read_dir(dir)? {
+                let item = item?;
+                let path = item.path();
+                if let Some(name) = collection_name(&path)
+                    && item.file_type()?.is_file()
+                {
+                    lists.push(Collection {
+                        name: name.into(),
+                        path,
+                    });
                 }
-            };
-            let alias = aliases.get(&game.path);
-            if !alias.is_some_and(|s| s.starts_with('.')) {
-                games.push(Candidate::new(game, alias));
             }
         }
+        lists.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(lists)
     }
-    Ok(games)
-}
 
-fn regular_file(root: &Path, relative: &Path) -> io::Result<Option<PathBuf>> {
-    // Check the raw segments too: components() normalizes away interior `.`
-    // and trailing separators. Never follow an unchecked directory.
-    if relative
-        .to_string_lossy()
-        .split(std::path::is_separator)
-        .any(|part| {
-            part.is_empty()
-                || hidden(part)
-                || part.contains(['\\', ':', '\0'])
-                || supported(Path::new(part), &["pak"])
-        })
-    {
-        return Ok(None);
-    }
-    let mut path = root.to_owned();
-    let mut components = relative.components().peekable();
-    while let Some(Component::Normal(name)) = components.next() {
-        path.push(name);
-        let Some(kind) = kind(&path)? else {
-            return Ok(None);
-        };
-        if components.peek().is_none() {
-            return Ok(kind.is_file().then_some(path));
+    pub fn read_collection(&self, list: &Collection, extensions: &[&str]) -> io::Result<Vec<Game>> {
+        if list.path.parent() != Some(&self.data.join("collections"))
+            || collection_name(&list.path).is_none()
+            || regular(&self.data, list.path.strip_prefix(&self.data).unwrap())?.is_none()
+        {
+            return Err(io::ErrorKind::NotFound.into());
         }
-        if !kind.is_dir() {
-            return Ok(None);
-        }
+        let content = text(&list.path)?;
+        let canonical = self.root.canonicalize()?;
+        let paths = content
+            .trim_start_matches('\u{feff}')
+            .lines()
+            .filter_map(|line| {
+                if let Some(path) = line.strip_prefix("%ROMPATH%/") {
+                    return Some(PathBuf::from(path.trim_start_matches('/')));
+                }
+                let absolute = Path::new(line);
+                if !absolute.is_absolute() {
+                    return None;
+                }
+                absolute
+                    .strip_prefix(&self.root)
+                    .or_else(|_| absolute.strip_prefix(&canonical))
+                    .ok()
+                    .map(Path::to_owned)
+            })
+            .collect::<Vec<_>>();
+        let mut games = self.resolve(&paths, extensions, false)?;
+        games.retain(|game| !game.metadata.flag("nogamecount"));
+        sort_games(&mut games, true);
+        Ok(games)
     }
-    Ok(None)
-}
 
-fn system(relative: &Path) -> Option<&Path> {
-    let mut parts = relative.components();
-    let Component::Normal(first) = parts.next()? else {
-        return None;
-    };
-    parts.next()?;
-    Some(Path::new(first))
-}
+    /// Merge a local overlay with imported favorites only on demand. Resolve
+    /// each system while its gamelist is hot; never retain the entire library.
+    pub fn favorites(
+        &self,
+        overrides: &BTreeMap<PathBuf, bool>,
+        extensions: &[&str],
+    ) -> io::Result<Vec<Game>> {
+        let mut games = Vec::new();
+        let mut additions = BTreeMap::new();
+        for (path, &favorite) in overrides {
+            if favorite
+                && visible(path)
+                && let Some(folder) = path.iter().next()
+            {
+                additions
+                    .entry(folder)
+                    .or_insert_with(Vec::new)
+                    .push(path.clone());
+            }
+        }
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let folder = entry.file_name();
+            if !entry.file_type()?.is_dir()
+                || !visible(Path::new(&folder))
+                || folder.to_str().is_none()
+            {
+                continue;
+            }
+            let system = System::new(entry.path(), self.data.clone());
+            if disabled(&system.root) {
+                continue;
+            }
+            let mut paths = additions.remove(folder.as_os_str()).unwrap_or_default();
+            if let Ok(list) = self.gamelist(&system) {
+                paths.extend(
+                    list.favorites()
+                        .map(|path| Path::new(&folder).join(path))
+                        .filter(|path| !overrides.contains_key(path)),
+                );
+            }
+            if !paths.is_empty() {
+                games.extend(self.resolve(&paths, extensions, false)?);
+            }
+        }
+        sort_games(&mut games, false);
+        Ok(games)
+    }
 
-/// The visible system name, or empty for loose files. Uses only listing data.
-pub fn system_label(root: &Path, game: &Game) -> String {
-    game.path
-        .strip_prefix(root)
-        .ok()
-        .and_then(system)
-        .map(|folder| {
-            let name = folder.to_string_lossy();
-            let label = game
-                .system_alias
-                .as_deref()
-                .unwrap_or_else(|| names::system(&name).0);
-            names::unprefixed(label).to_owned()
-        })
-        .unwrap_or_default()
+    /// Resolve local favorites or ordered recents. Group reads by system to
+    /// avoid reparsing alternating gamelists with the single-system cache.
+    pub fn resolve(
+        &self,
+        paths: &[PathBuf],
+        extensions: &[&str],
+        sorted: bool,
+    ) -> io::Result<Vec<Game>> {
+        let mut groups = BTreeMap::new();
+        let mut seen = HashSet::new();
+        for (index, path) in paths.iter().enumerate() {
+            if visible(path) && seen.insert(path) {
+                let mut parts = path.components();
+                let folder = parts.next().unwrap().as_os_str();
+                if folder.to_str().is_some() && parts.next().is_some() {
+                    groups
+                        .entry(folder)
+                        .or_insert_with(Vec::new)
+                        .push((index, path));
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for (folder, group) in groups {
+            let root = self.root.join(folder);
+            if !directory(&root)? || disabled(&root) {
+                continue;
+            }
+            let system = Arc::new(System::new(root, self.data.clone()));
+            let filter = Filter::new(&system, extensions);
+            let list = self.gamelist(&system)?;
+            for (index, path) in group {
+                let relative = path.strip_prefix(folder).unwrap();
+                if !filter.accepts(relative) {
+                    continue;
+                }
+                let metadata = list.get(relative, false).cloned().unwrap_or_default();
+                if metadata.flag("hidden") {
+                    continue;
+                }
+                let parent = relative.parent().unwrap();
+                if !parent.as_os_str().is_empty() && !accessible(&system, parent, &list)? {
+                    continue;
+                }
+                let path = self.root.join(path);
+                if path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                    found.push((index, Game::with_metadata(path, system.clone(), metadata)));
+                }
+            }
+        }
+        if !sorted {
+            found.sort_unstable_by_key(|(index, _)| *index);
+        }
+        let mut games = found.into_iter().map(|(_, game)| game).collect::<Vec<_>>();
+        if sorted {
+            sort_games(&mut games, false);
+        }
+        Ok(games)
+    }
 }

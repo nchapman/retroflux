@@ -25,9 +25,15 @@ pub fn command() -> Command {
             Arg::new(name).long(name).requires("theme").value_name("NAME")
                 .help("Select a value declared by the theme")))
         .arg(Arg::new("roms").value_name("ROMS").value_parser(value_parser!(PathBuf)))
+        .arg(Arg::new("es-de").long("es-de").value_name("DIR")
+            .value_parser(value_parser!(PathBuf)).requires("roms")
+            .help("Read library data from the ES-DE data root DIR"))
+        .arg(Arg::new("emulator-preferences").long("emulator-preferences").value_name("PATH")
+            .value_parser(value_parser!(PathBuf)).requires("emulators")
+            .help("Read trusted Retroflux TOML mapping [games] ROM-relative paths and [systems] IDs to emulator IDs"))
         .arg(Arg::new("emulators").long("emulators").value_name("DIR")
             .value_parser(value_parser!(PathBuf)).requires("roms")
-            .help("Trust native <id>_libretro libraries in DIR for repeated in-process use from System (id) folders; omit to browse only"))
+            .help("Trust native <id>_libretro libraries in DIR for repeated in-process use; omit to browse only"))
 }
 
 pub fn run(args: &ArgMatches) -> crate::AppResult<()> {
@@ -35,11 +41,18 @@ pub fn run(args: &ArgMatches) -> crate::AppResult<()> {
         root: root.clone(),
         options: retroflux_library::ListingOptions {
             show_discs: args.get_flag("show-discs"),
+            data_dir: args.get_one::<PathBuf>("es-de").cloned(),
         },
     });
     let player = args
         .get_one::<PathBuf>("emulators")
-        .map(|path| player::Player::new(path))
+        .map(|path| {
+            player::Player::new(
+                path,
+                args.get_one::<PathBuf>("emulator-preferences")
+                    .map(PathBuf::as_path),
+            )
+        })
         .transpose()?;
     let mut menu = Menu::new(library, player.is_some());
     if let Some(path) = args.get_one::<PathBuf>("theme") {

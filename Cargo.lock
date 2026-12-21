@@ -2277,7 +2277,9 @@ dependencies = [
  "retroflux-sdk",
  "retroflux-video",
  "retroflux-window",
+ "serde",
  "tempfile",
+ "toml",
  "triple_buffer",
  "wgpu",
  "winit",
@@ -2408,6 +2410,7 @@ dependencies = [
  "retroflux-core",
  "retroflux-frontend",
  "retroflux-input",
+ "retroflux-library",
  "retroflux-libretro",
  "retroflux-native",
  "retroflux-ui",
@@ -2454,6 +2457,7 @@ dependencies = [
 name = "retroflux-library"
 version = "0.1.0"
 dependencies = [
+ "roxmltree",
  "tempfile",
 ]
 

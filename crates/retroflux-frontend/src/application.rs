@@ -293,7 +293,7 @@ impl<B: Backend> Application<B> {
                 A => Message::Confirm,
                 B => Message::Back,
                 X if self.menu.playable() => Message::Fresh,
-                Y => Message::ToggleFavorite,
+                Y => Message::Actions,
                 Start => Message::Sizes,
                 _ => return None,
             },
@@ -306,7 +306,7 @@ impl<B: Backend> Application<B> {
         self.invalidate();
         self.menu.apply(message).map(|game| Launch {
             game,
-            fresh,
+            fresh: fresh || message == Message::StartFresh,
             platform: self.platform,
         })
     }

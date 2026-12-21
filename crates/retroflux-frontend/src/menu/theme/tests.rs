@@ -94,7 +94,7 @@ fn themed_browser_keeps_the_system_through_subfolders_and_launch() {
     fs::create_dir(&system).unwrap();
     fs::write(system.join("theme.xml"), r#"<theme><include>../theme.xml</include><view name="gamelist"><textlist name="games"><pos>0.5 0</pos><size>0.5 1</size></textlist></view></theme>"#).unwrap();
     let root = dir.path().join("roms");
-    let folder = root.join("Game Boy (gb)/Puzzles");
+    let folder = root.join("gb/Puzzles");
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("Shapes.gb"), []).unwrap();
     let mut menu = Menu::with_storage(
@@ -218,4 +218,169 @@ fn broken_theme_leaves_stock_browser_usable() {
         settle(&mut menu, &mut ui).confirm(),
         Some(&Message::Open(1))
     );
+}
+
+#[test]
+fn collection_bindings_keep_source_metadata_and_honor_local_favorite_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("custom-data");
+    let root = dir.path().join("roms");
+    fs::create_dir_all(root.join("astrocde")).unwrap();
+    fs::write(root.join("astrocde/Actual.7z"), []).unwrap();
+    fs::create_dir_all(data.join("gamelists/astrocde")).unwrap();
+    fs::write(
+        data.join("gamelists/astrocde/gamelist.xml"),
+        "<gameList><game><path>./Actual.7z</path><name>Stars</name><desc>Look up</desc>
+        <developer>Studio</developer><favorite>true</favorite><rating>0.7</rating>
+        <playtime>7500</playtime><kidgame>true</kidgame></game></gameList>",
+    )
+    .unwrap();
+    let mut menu = Menu::with_storage(
+        Library {
+            root,
+            options: retroflux_browser::ListingOptions {
+                data_dir: Some(data),
+                ..Default::default()
+            },
+        },
+        dir.path().into(),
+        true,
+        EXTENSIONS,
+    );
+    let mut ui = crate::ui::new();
+    settle(&mut menu, &mut ui);
+    let page = Page::library(menu.browser.as_ref().unwrap()).unwrap();
+    let key = page.key(0);
+    assert_eq!(key.id, "astrocde");
+    assert_eq!(key.theme, "astrocade");
+    assert_eq!(key.name, "Bally Astrocade");
+    menu.apply(Message::Browse(1));
+    settle(&mut menu, &mut ui);
+    let page = Page::library(menu.browser.as_ref().unwrap()).unwrap();
+    let key = page.key(0);
+    assert_eq!(key.theme, "auto-favorites");
+    assert_eq!(page.media_systems()[0].id, "astrocde");
+    for (field, value) in [
+        ("name", "Stars"),
+        ("physicalName", "Actual"),
+        ("physicalNameExtension", "Actual.7z"),
+        ("systemName", "favorites"),
+        ("sourceSystemName", "astrocde"),
+        ("sourceSystemFullname", "Bally Astrocade"),
+        ("description", "Look up"),
+        ("developer", "Studio"),
+        ("rating", "3.5"),
+        ("playtime", "2 hours"),
+        ("favorite", "yes"),
+        ("kidgame", "yes"),
+        ("broken", "no"),
+    ] {
+        assert_eq!(
+            page.binding(&key, 0, field).as_deref(),
+            Some(value),
+            "{field}"
+        );
+    }
+    menu.apply(Message::ToggleFavorite);
+    settle(&mut menu, &mut ui);
+    menu.apply(Message::Browse(0));
+    settle(&mut menu, &mut ui);
+    let page = Page::library(menu.browser.as_ref().unwrap()).unwrap();
+    assert_eq!(page.favorite(0), Some(false));
+    assert!(page.metadata(0).unwrap().flag("favorite"));
+}
+
+#[test]
+fn nested_media_selects_the_variant_and_renders_half_stars_and_badges() {
+    let dir = fixture(
+        r#"
+        <view name="system"><textlist name="systems"/></view>
+        <variant name="art"><view name="gamelist">
+            <textlist name="games"><pos>0.5 0</pos><size>0.5 1</size></textlist>
+            <image name="art"><size>0.25 0.25</size><imageType>miximage,cover</imageType></image>
+            <rating name="stars"><pos>0 0.5</pos><size>0 0.1</size>
+                <filledPath>./red.svg</filledPath><unfilledPath>./green.svg</unfilledPath></rating>
+            <badges name="badges"><pos>0 0.75</pos><size>0.3 0.1</size>
+                <itemsPerLine>3</itemsPerLine><slots>broken,completed manual</slots>
+                <customBadgeIcon badge="completed">./green.svg</customBadgeIcon>
+                <customBadgeIcon badge="manual">./red.svg</customBadgeIcon>
+            </badges>
+        </view></variant>
+        <variant name="plain"><view name="gamelist"><textlist name="games"/></view></variant>"#,
+    );
+    fs::write(
+        dir.path().join("capabilities.xml"),
+        r#"<themeCapabilities>
+        <variant name="art"><override><trigger>noMedia</trigger><mediaType>cover</mediaType>
+        <useVariant>plain</useVariant></override></variant><variant name="plain"/>
+        </themeCapabilities>"#,
+    )
+    .unwrap();
+    for (name, fill) in [("red", "red"), ("green", "lime")] {
+        fs::write(dir.path().join(format!("{name}.svg")), format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="{fill}"/></svg>"#)).unwrap();
+    }
+    let root = dir.path().join("roms");
+    let data = dir.path().join("ES-DE");
+    let media = data.join("downloaded_media/gb");
+    fs::create_dir_all(root.join("gb/Series")).unwrap();
+    fs::write(root.join("gb/Series/Actual.gb"), []).unwrap();
+    fs::create_dir_all(data.join("gamelists/gb")).unwrap();
+    fs::write(
+        data.join("gamelists/gb/gamelist.xml"),
+        "<gameList><folder><path>./Series</path><name>Set</name><favorite>true</favorite></folder>
+        <game><path>./Series/Actual.gb</path><name>Stars</name><rating>0.7</rating>
+        <completed>true</completed></game></gameList>",
+    )
+    .unwrap();
+    fs::create_dir_all(media.join("covers/Series")).unwrap();
+    fs::create_dir_all(media.join("manuals/Series")).unwrap();
+    fs::write(media.join("manuals/Series/Actual.pdf"), b"%PDF").unwrap();
+    let file = fs::File::create(media.join("covers/Series/Actual.png")).unwrap();
+    let mut png = png::Encoder::new(file, 1, 1);
+    png.set_color(png::ColorType::Rgb);
+    png.write_header()
+        .unwrap()
+        .write_image_data(&[0, 0, 255])
+        .unwrap();
+    let mut menu = Menu::with_storage(
+        Library {
+            root,
+            options: Default::default(),
+        },
+        dir.path().into(),
+        true,
+        EXTENSIONS,
+    );
+    menu.set_theme(dir.path(), Settings::default()).unwrap();
+    let mut ui = crate::ui::new();
+    settle(&mut menu, &mut ui);
+    menu.apply(Message::Browse(0));
+    settle(&mut menu, &mut ui);
+    let page = Page::library(menu.browser.as_ref().unwrap()).unwrap();
+    assert_eq!(page.name(0), "Set");
+    assert_eq!(page.favorite(0), Some(true));
+    menu.apply(Message::Browse(0));
+    let frame = settle(&mut menu, &mut ui);
+    let mut pixels = vec![0; 640 * 480];
+    SoftwareRenderer::default()
+        .draw(&mut ui, &frame, &mut pixels, 640)
+        .unwrap();
+    assert_eq!(pixels[640 * 60 + 80], 0x001f);
+    assert_eq!(pixels[640 * 264 + 167], 0xf800);
+    assert_eq!(pixels[640 * 264 + 168], 0x07e0);
+    assert_eq!(pixels[640 * 384 + 24], 0x07e0);
+    assert_eq!(pixels[640 * 384 + 72], 0xf800);
+
+    // Explicit host availability takes priority over probing downloaded_media.
+    menu.set_theme(
+        dir.path(),
+        Settings {
+            available_media: Some(Vec::new()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let plain = settle(&mut menu, &mut ui);
+    assert_eq!(frame.hit_test(10., 60.), None);
+    assert_eq!(plain.hit_test(10., 60.), Some(&Message::Browse(0)));
 }

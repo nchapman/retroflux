@@ -1,0 +1,194 @@
+use super::*;
+
+fn parse(xml: &str) -> Gamelist {
+    Gamelist::parse(xml.to_owned(), Path::new("/roms/test")).unwrap()
+}
+
+#[test]
+fn game_defaults_and_xml_text_follow_the_declarations() {
+    let game = Metadata::default();
+    for key in [
+        "name",
+        "sortname",
+        "collectionsortname",
+        "desc",
+        "screen",
+        "controller",
+        "altemulator",
+    ] {
+        assert_eq!(game.get(key), Some(""));
+    }
+    for key in ["rating", "playcount", "playtime", "lastplayed"] {
+        assert_eq!(game.get(key), Some("0"));
+    }
+    for key in ["developer", "publisher", "genre", "players"] {
+        assert_eq!(game.get(key), Some("unknown"));
+    }
+    for key in [
+        "favorite",
+        "completed",
+        "kidgame",
+        "hidden",
+        "broken",
+        "nogamecount",
+        "nomultiscrape",
+        "hidemetadata",
+    ] {
+        assert_eq!(game.get(key), Some("false"));
+        assert!(!game.flag(key));
+    }
+    assert_eq!(game.get("releasedate"), Some("19700101T000000"));
+    assert_eq!(game.get("folderlink"), None);
+
+    let list = parse(
+        r#"<gameList><game><path>./game</path>
+        <name>À &amp; B</name><name>ignored</name><sortname>B</sortname>
+        <collectionsortname>C</collectionsortname>
+        <desc><![CDATA[Line <one>
+Line two]]></desc><rating>0.80</rating><releasedate>19920229T000000</releasedate>
+        <players>1-4</players><developer/><developer>ignored</developer>
+        <favorite>true</favorite><hidden>True</hidden><completed>1</completed>
+        <kidgame> true </kidgame><genre>true</genre><broken>true</broken>
+        <altemulator>Label</altemulator><command>ignored</command>
+    </game></gameList>"#,
+    );
+    let game = list.get(Path::new("game"), false).unwrap();
+    assert_eq!(game.get("name"), Some("À & B"));
+    assert_eq!(game.get("sortname"), Some("B"));
+    assert_eq!(game.get("collectionsortname"), Some("C"));
+    assert_eq!(game.get("desc"), Some("Line <one>\nLine two"));
+    assert_eq!(game.get("rating"), Some("0.80"));
+    assert_eq!(game.get("releasedate"), Some("19920229T000000"));
+    assert_eq!(game.get("players"), Some("1-4"));
+    assert_eq!(game.get("developer"), Some("unknown"));
+    assert!(game.flag("favorite") && game.flag("broken"));
+    for key in ["hidden", "completed", "kidgame", "genre"] {
+        assert!(!game.flag(key));
+    }
+    assert_eq!(game.get("altemulator"), Some("Label"));
+    assert_eq!(game.get("command"), None);
+    assert_eq!(game.get("path"), None);
+}
+
+#[test]
+fn folder_and_file_keys_are_distinct_and_last_entry_wins() {
+    let list = parse(
+        r#"<gameList>
+        <folder><path>./sub/</path><folderlink>item</folderlink><sortname>ignored</sortname>
+        <favorite>true</favorite><hidden>true</hidden></folder>
+        <game><path>sub</path><favorite>true</favorite></game>
+        <game><path>./sub</path><rating/><name> </name></game>
+        <game><path>.\sub\item</path><favorite>true</favorite></game>
+    </gameList>"#,
+    );
+    let folder = list.get(Path::new("sub"), true).unwrap();
+    assert_eq!(folder.get("folderlink"), Some("item"));
+    for key in [
+        "sortname",
+        "collectionsortname",
+        "playcount",
+        "playtime",
+        "altemulator",
+        "screen",
+        "nogamecount",
+    ] {
+        assert_eq!(folder.get(key), None);
+    }
+    assert!(folder.flag("hidden") && folder.flag("favorite"));
+    assert_eq!(
+        list.get(Path::new("sub"), false),
+        Some(&Metadata::default())
+    );
+    assert_eq!(
+        list.favorites().collect::<Vec<_>>(),
+        [Path::new("sub/item")]
+    );
+}
+
+#[test]
+fn system_emulator_labels_in_either_location_do_not_override_games() {
+    let emulator = "<alternativeEmulator><label>System</label></alternativeEmulator>";
+    let game = "<game><path>./file</path></game>";
+    for fragment in [
+        format!("{emulator}<gameList>{game}</gameList>"),
+        format!("<gameList>{game}</gameList>{emulator}"),
+        format!("<gameList>{emulator}{game}</gameList>"),
+    ] {
+        let list = parse(&format!("\u{feff}<?xml version=\"1.0\"?>\n{fragment}"));
+        assert_eq!(
+            list.get(Path::new("file"), false),
+            Some(&Metadata::default())
+        );
+    }
+}
+
+#[test]
+fn xml_paths_are_confined_and_never_need_to_exist() {
+    let mut xml = String::from("<gameList>");
+    for path in [
+        "",
+        ".",
+        "..",
+        "../other",
+        "./sub/../../other",
+        "..\\other",
+        "./C:/other",
+        "C:\\other",
+        "/roms/test-other/file",
+        "/roms/test/../other",
+        "/roms/test",
+        "/roms/test/inside",
+    ] {
+        xml.push_str(&format!(
+            "<game><path>{path}</path><favorite>true</favorite></game>"
+        ));
+    }
+    xml.push_str("</gameList>");
+    let list = parse(&xml);
+    assert_eq!(list.favorites().collect::<Vec<_>>(), [Path::new("inside")]);
+}
+
+#[test]
+fn load_distinguishes_absent_or_empty_from_invalid() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gamelist.xml");
+    let load = || Gamelist::load(&path, dir.path());
+    assert!(load().unwrap().games.is_empty());
+    fs::write(&path, "").unwrap();
+    assert!(load().unwrap().games.is_empty());
+    fs::write(&path, "<gameList><game><path>./a</path></game></gameList>").unwrap();
+    assert!(load().unwrap().get(Path::new("a"), false).is_some());
+    for xml in [
+        "<gameList>",
+        "<gamelist/>",
+        "<gameList/><gameList/>",
+        "garbage<gameList/>",
+        "<!DOCTYPE gameList [<!ENTITY secret SYSTEM 'file:///missing'>]><gameList>&secret;</gameList>",
+    ] {
+        fs::write(&path, xml).unwrap();
+        assert_eq!(load().err().unwrap().kind(), io::ErrorKind::InvalidData);
+    }
+    fs::write(&path, [0xff]).unwrap();
+    assert_eq!(load().err().unwrap().kind(), io::ErrorKind::InvalidData);
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(MAX_BYTES + 1)
+        .unwrap();
+    assert_eq!(load().err().unwrap().kind(), io::ErrorKind::InvalidData);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(load().err().unwrap().kind(), io::ErrorKind::InvalidData);
+}
+
+#[cfg(unix)]
+#[test]
+fn load_rejects_symlinked_gamelists() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gamelist.xml");
+    fs::write(dir.path().join("other"), "<gameList/>").unwrap();
+    std::os::unix::fs::symlink("other", &path).unwrap();
+    assert_eq!(
+        Gamelist::load(&path, dir.path()).err().unwrap().kind(),
+        io::ErrorKind::InvalidData
+    );
+}

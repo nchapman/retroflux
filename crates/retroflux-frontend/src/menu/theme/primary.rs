@@ -414,7 +414,7 @@ impl Painter<'_> {
             };
             ["staticImage", fallback].iter().find_map(|k| {
                 let path = source?.path(k)?;
-                self.assets.request(path, raster, false)
+                self.assets.request(path, raster)
             })
         });
         if let Some(b) = image {

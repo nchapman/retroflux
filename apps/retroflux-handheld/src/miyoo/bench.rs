@@ -21,7 +21,9 @@ fn prepare(device: Device, root: &Path, source: &Path) -> AppResult<Storage<Devi
     // No Pulse seeding, user settings, prior history or adjacent saves.
     let storage = Storage::card(device, root);
     std::fs::create_dir(&storage.roms)?;
-    std::fs::copy(source, storage.roms.join(format!("Bench.{ext}")))?;
+    let system = storage.roms.join(&ext);
+    std::fs::create_dir(&system)?;
+    std::fs::copy(source, system.join(format!("Bench.{ext}")))?;
     Ok(storage)
 }
 
@@ -66,8 +68,8 @@ impl Trial {
                 if Instant::now() >= deadline {
                     return Err("Benchmark library timed out".into());
                 }
-                if host.app.playable() {
-                    // Confirm the sole library entry, never drive gameplay.
+                if retroflux_handheld::fixture_ready(&mut host.app) {
+                    // Confirm the sole game, never drive gameplay.
                     let mut pad = Pad::default();
                     pad.buttons[Button::A as usize] = true;
                     host.handle(Action::Pad(pad));
@@ -146,17 +148,26 @@ mod tests {
     #[test]
     fn trial_card_contains_only_the_requested_copy() {
         let source = tempfile::tempdir().unwrap();
-        let path = source.path().join("Example.GB");
-        std::fs::write(&path, [42]).unwrap();
-        std::fs::write(path.with_extension("sav"), [77]).unwrap();
-        let root = tempfile::tempdir().unwrap();
         let device = Device::lessui("miyoominiplus").unwrap();
-        let storage = prepare(device, root.path(), &path).unwrap();
-        assert_eq!(storage.roms.read_dir().unwrap().count(), 1);
-        assert_eq!(std::fs::read(storage.roms.join("Bench.gb")).unwrap(), [42]);
-        assert!(storage.saves.starts_with(root.path()));
-        assert!(storage.data.starts_with(root.path()));
-        assert!(!storage.saves.exists());
+        for ext in ["gb", "gbc", "pulse"] {
+            let path = source
+                .path()
+                .join(format!("Example.{}", ext.to_ascii_uppercase()));
+            std::fs::write(&path, [42]).unwrap();
+            std::fs::write(path.with_extension("sav"), [77]).unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let storage = prepare(device, root.path(), &path).unwrap();
+            assert_eq!(storage.roms.read_dir().unwrap().count(), 1);
+            let system = storage.roms.join(ext);
+            assert_eq!(system.read_dir().unwrap().count(), 1);
+            assert_eq!(
+                std::fs::read(system.join(format!("Bench.{ext}"))).unwrap(),
+                [42]
+            );
+            assert!(storage.saves.starts_with(root.path()));
+            assert!(storage.data.starts_with(root.path()));
+            assert!(!storage.saves.exists());
+        }
     }
 
     #[test]
@@ -170,6 +181,6 @@ mod tests {
             }
             assert!(prepare(device, root.path(), &path).is_err());
         }
-        assert!(!root.path().join("Roms").exists());
+        assert!(!root.path().join("ROMs").exists());
     }
 }

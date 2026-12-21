@@ -65,11 +65,12 @@ carousels use left/right for individual entries. Settings, errors and empty
 pages keep the stock UI. An invalid manifest is an error with explicit
 `--theme`; optional installs fail back to stock.
 
-- System IDs come from folder labels without core hints (for example
-  `Game Boy (gb)` → `gb`). Cover art beside `Game.gb` is
-  `.res/Game.gb.png`; other media use e.g. `.res/screenshot/Game.gb.png`.
-  Missing metadata uses the theme's defaults or placeholders. Counts,
-  ratings, badges, date fields and system-level game selection are incomplete.
+- The [catalog](library.md#library-layout) distinguishes a system ID from
+  its theme key, reads game and folder metadata and resolves artwork by
+  physical stem, e.g. `ES-DE/downloaded_media/gb/covers/Game.png`.
+  Ratings, badges and dates use gamelist fields. Some counters and
+  system-level game selection are incomplete. For offline authoring checks
+  see the [XML profiles](xml-contracts.md).
 - This is **not yet pixel or playback parity**. Video uses still artwork;
   GIF/Lottie, navigation sounds, rotating wheels, reflections, scrolling
   containers and some alignment, transition and icon options are not reproduced.

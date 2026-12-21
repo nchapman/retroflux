@@ -1,10 +1,13 @@
 //! A library-local set of references, never a writable ROM directory.
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 use std::{fs, thread};
+
+use retroflux_library::Catalog;
 
 use super::history;
 
@@ -12,13 +15,41 @@ const LIMIT: u64 = 1024 * 1024;
 
 #[derive(Clone)]
 pub(super) struct Favorites {
-    file: PathBuf,
-    pub paths: BTreeSet<PathBuf>,
+    file: Option<PathBuf>,
+    pub overrides: Arc<BTreeMap<PathBuf, bool>>,
+    imported: bool,
 }
 
 impl Favorites {
-    pub fn load(root: &Path, base: &Path) -> io::Result<Self> {
-        let file = history::local_path(root, base, "favorites")?;
+    pub fn load(local: Option<&history::LocalDir>, catalog: &Catalog) -> Option<Self> {
+        let imported = catalog.has_gamelists();
+        let (file, overrides) = match Self::read_overrides(local) {
+            Ok((file, overrides)) => (Some(file), overrides),
+            // Imported favorites remain available for browsing even without local storage.
+            Err(_) if imported => (None, BTreeMap::new()),
+            Err(_) => return None,
+        };
+        Some(Self {
+            file,
+            imported,
+            overrides: Arc::new(overrides),
+        })
+    }
+
+    pub fn show_shortcut(&self) -> bool {
+        self.imported || self.overrides.values().any(|&favorite| favorite)
+    }
+
+    pub fn writable(&self) -> bool {
+        self.file.is_some()
+    }
+
+    fn read_overrides(
+        local: Option<&history::LocalDir>,
+    ) -> io::Result<(PathBuf, BTreeMap<PathBuf, bool>)> {
+        let file = local
+            .ok_or(io::ErrorKind::PermissionDenied)?
+            .path("favorites");
         let mut text = String::new();
         match file.symlink_metadata() {
             Ok(meta) if meta.is_file() => {
@@ -33,29 +64,36 @@ impl Favorites {
             Err(e) => return Err(e),
             _ => return Err(io::ErrorKind::InvalidData.into()),
         }
-        let paths = text
-            .lines()
-            .filter(|line| !line.is_empty())
-            .map(PathBuf::from)
-            .collect();
-        Ok(Self { file, paths })
+        // A leading slash can't occur in a relative game path. Plain lines
+        // remain additions; only explicitly unfavorited games get a tombstone.
+        let mut overrides = BTreeMap::new();
+        for line in text.lines().filter(|line| !line.is_empty()) {
+            let (path, favorite) = match line.strip_prefix("/-/") {
+                Some(path) => (path, false),
+                None => (line, true),
+            };
+            overrides.insert(PathBuf::from(path), favorite);
+        }
+        Ok((file, overrides))
     }
 
     pub fn contains(&self, root: &Path, game: &retroflux_library::Game) -> bool {
-        game.path
-            .strip_prefix(root)
-            .is_ok_and(|path| self.paths.contains(path))
+        game.path.strip_prefix(root).is_ok_and(|path| {
+            self.overrides
+                .get(path)
+                .copied()
+                .unwrap_or_else(|| game.metadata.flag("favorite"))
+        })
     }
 
-    pub fn toggle(&self, relative: &Path) -> io::Result<PendingSave> {
+    pub fn toggle(&self, relative: &Path, favorite: bool) -> io::Result<PendingSave> {
         let mut next = self.clone();
-        if !next.paths.remove(relative) {
-            next.paths.insert(relative.to_owned());
-        }
+        let relative = relative.to_owned();
         let (tx, rx) = mpsc::channel();
         thread::Builder::new()
             .name("retroflux-favorites".into())
             .spawn(move || {
+                Arc::make_mut(&mut next.overrides).insert(relative, favorite);
                 let _ = tx.send(next.save().map(|()| next));
             })?;
         Ok(PendingSave(rx))
@@ -63,7 +101,10 @@ impl Favorites {
 
     fn save(&self) -> io::Result<()> {
         let mut data = String::new();
-        for path in &self.paths {
+        for (path, favorite) in self.overrides.iter() {
+            if !favorite {
+                data.push_str("/-/");
+            }
             let line = path
                 .to_str()
                 .filter(|s| !s.contains(['\r', '\n']))
@@ -74,7 +115,8 @@ impl Favorites {
         if data.len() as u64 > LIMIT {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        history::write(self.file.parent().unwrap(), &self.file, &data)
+        let file = self.file.as_ref().ok_or(io::ErrorKind::PermissionDenied)?;
+        history::write(file.parent().unwrap(), file, &data)
     }
 }
 

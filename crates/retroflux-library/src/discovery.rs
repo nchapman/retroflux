@@ -1,0 +1,192 @@
+//! SystemData::populateFolder, FileData::getSortName and FileSorts at ES-DE
+//! 0b2897d7d266607cf239138e0a374a4f69a814ed. Probe just the top level at
+//! startup rather than materializing an entire tree of FileData objects.
+
+use super::*;
+use systems::Definition;
+
+pub(super) struct Filter<'a> {
+    definition: Option<&'static Definition>,
+    extensions: &'a [&'a str],
+}
+
+impl<'a> Filter<'a> {
+    pub(super) fn new(system: &System, extensions: &'a [&'a str]) -> Self {
+        Self {
+            definition: systems::lookup(&system.id),
+            extensions,
+        }
+    }
+
+    pub(super) fn accepts(&self, path: &Path) -> bool {
+        match self.definition {
+            Some(def) => {
+                path.extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| def.supports(s))
+                    && (self.extensions.contains(&"*") || supported(path, self.extensions))
+            }
+            None => supported(path, self.extensions),
+        }
+    }
+}
+
+pub(super) fn disabled(path: &Path) -> bool {
+    path.join("noload.txt").is_file()
+}
+
+impl Catalog {
+    /// Discover systems with a candidate file or visible subfolder. Pass
+    /// extensions without dots. `*` enables all registered extensions, never
+    /// arbitrary files in unregistered folders. An empty list enables none.
+    pub fn read_root(&self, extensions: &[&str]) -> io::Result<Vec<Entry>> {
+        let mut folders = Vec::new();
+        for item in fs::read_dir(&self.root)? {
+            let item = item?;
+            if !item.file_type()?.is_dir()
+                || !visible(Path::new(&item.file_name()))
+                || item.file_name().to_str().is_none()
+            {
+                continue;
+            }
+            let path = item.path();
+            if disabled(&path) {
+                continue;
+            }
+            let system = Arc::new(System::new(path.clone(), self.data.clone()));
+            let filter = Filter::new(&system, extensions);
+            let mut candidates = fs::read_dir(&path)?;
+            if candidates.any(|entry| {
+                entry.is_ok_and(|file| {
+                    visible(Path::new(&file.file_name()))
+                        && file.file_type().is_ok_and(|kind| {
+                            (kind.is_file() && filter.accepts(&file.path()))
+                                || (kind.is_dir() && !disabled(&file.path()))
+                        })
+                })
+            }) {
+                folders.push(Folder {
+                    name: system.name.clone(),
+                    path,
+                    system,
+                    metadata: Metadata::empty(true),
+                });
+            }
+        }
+        sort_folders(&mut folders);
+        Ok(folders.into_iter().map(Entry::Folder).collect())
+    }
+
+    /// Read one physical folder, or a flattened system if explicitly requested
+    /// by `flatten.txt`. Keep actual paths for launches and media in both cases.
+    pub fn read_folder(&self, folder: &Folder, extensions: &[&str]) -> io::Result<Vec<Entry>> {
+        let system = &folder.system;
+        let relative = folder
+            .path
+            .strip_prefix(&system.root)
+            .map_err(|_| io::ErrorKind::InvalidInput)?;
+        if system.root.parent() != Some(self.root.as_path())
+            || system.root.file_name().is_none()
+            || !visible(Path::new(&system.id))
+            || !directory(&system.root)?
+            || disabled(&system.root)
+        {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let list = self.gamelist(system)?;
+        if !relative.as_os_str().is_empty() && !accessible(system, relative, &list)? {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let flatten = folder.path == system.root && system.root.join("flatten.txt").is_file();
+        let filter = Filter::new(system, extensions);
+        let mut pending = vec![folder.path.clone()];
+        let mut folders = Vec::new();
+        let mut games = Vec::new();
+        let mut siblings = Vec::new();
+        while let Some(dir) = pending.pop() {
+            for item in fs::read_dir(dir)? {
+                let item = item?;
+                if !visible(Path::new(&item.file_name())) {
+                    continue;
+                }
+                let kind = item.file_type()?;
+                let path = item.path();
+                if !kind.is_dir() && !(kind.is_file() && filter.accepts(&path)) {
+                    continue;
+                }
+                let relative = path.strip_prefix(&system.root).unwrap();
+                let metadata = list
+                    .get(relative, kind.is_dir())
+                    .cloned()
+                    .unwrap_or_else(|| Metadata::empty(kind.is_dir()));
+                if metadata.flag("hidden") {
+                    continue;
+                }
+                if kind.is_file() {
+                    siblings.push(Game::with_metadata(path, system.clone(), metadata));
+                } else if !disabled(&path) {
+                    if flatten {
+                        pending.push(path);
+                    } else {
+                        let name = metadata
+                            .get("name")
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| item.file_name().to_string_lossy().into_owned());
+                        folders.push(Folder {
+                            name,
+                            path,
+                            system: system.clone(),
+                            metadata,
+                        });
+                    }
+                }
+            }
+            if !self.show_discs {
+                playlists::group(&mut siblings);
+            }
+            games.append(&mut siblings);
+        }
+        sort_folders(&mut folders);
+        sort_games(&mut games, false);
+        Ok(folders
+            .into_iter()
+            .map(Entry::Folder)
+            .chain(games.into_iter().map(Entry::Game))
+            .collect())
+    }
+}
+
+pub(super) fn accessible(system: &System, relative: &Path, list: &Gamelist) -> io::Result<bool> {
+    if !visible(relative) {
+        return Ok(false);
+    }
+    let mut prefix = PathBuf::new();
+    for component in relative {
+        prefix.push(component);
+        let path = system.root.join(&prefix);
+        if !directory(&path)?
+            || disabled(&path)
+            || list.get(&prefix, true).is_some_and(|m| m.flag("hidden"))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn sort_folders(folders: &mut [Folder]) {
+    folders.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    folders.sort_by_cached_key(|f| f.name.to_uppercase());
+}
+
+pub(super) fn sort_games(games: &mut [Game], collection: bool) {
+    games.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    games.sort_by_cached_key(|game| {
+        game.metadata
+            .get("collectionsortname")
+            .filter(|s| collection && !s.is_empty())
+            .unwrap_or_else(|| game.sort_title())
+            .to_uppercase()
+    });
+}

@@ -10,12 +10,14 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 fn launch(path: &Path) -> Launch {
     Launch {
-        game: retroflux_library::Game {
-            name: "Test".into(),
-            path: path.into(),
-            emulator: None,
-            system_alias: None,
-        },
+        game: retroflux_library::Game::new(
+            path.into(),
+            retroflux_library::System::new(
+                path.parent().unwrap().into(),
+                path.with_file_name("ES-DE"),
+            )
+            .into(),
+        ),
         platform: Platform::TrimuiBrick,
         fresh: false,
     }

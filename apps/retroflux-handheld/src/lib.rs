@@ -25,7 +25,7 @@ impl<D: Profile> Storage<D> {
         let data = device.data_directory();
         Self {
             device,
-            roms: root.join("Roms"),
+            roms: root.join("ROMs"),
             data: root.join(data),
             saves: root.join("Saves/Retroflux"),
         }
@@ -33,8 +33,8 @@ impl<D: Profile> Storage<D> {
 
     pub fn local(device: D, root: &Path) -> AppResult<Self> {
         let storage = Self::card(device, root);
-        std::fs::create_dir_all(&storage.roms)?;
-        let pulse = storage.roms.join("Pulse.pulse");
+        std::fs::create_dir_all(storage.roms.join("pulse"))?;
+        let pulse = storage.roms.join("pulse/Pulse.pulse");
         if !pulse.try_exists()? {
             std::fs::write(pulse, [0])?;
         }
@@ -52,7 +52,7 @@ impl<D: Profile> Storage<D> {
         }
         Ok(Self {
             device,
-            roms: directory("SDCARD_PATH")?.join("Roms"),
+            roms: directory("SDCARD_PATH")?.join("ROMs"),
             data: directory("USERDATA_PATH")?.join("Retroflux"),
             saves: directory("SAVES_PATH")?.join("Retroflux"),
         })
@@ -73,7 +73,7 @@ impl<D: Profile> Storage<D> {
         extra: impl IntoIterator<Item = &'a str>,
     ) -> AppResult<Application<Game>> {
         if !self.roms.is_dir() {
-            return Err("No Roms directory on SD card".into());
+            return Err("No ROMs directory on SD card".into());
         }
         std::fs::create_dir_all(&self.data)?;
         std::fs::create_dir_all(&self.saves)?;
@@ -217,6 +217,17 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
             .unwrap_or(Duration::MAX);
         Ok(delay.as_micros().div_ceil(1000).clamp(1, 1000) as u32)
     }
+}
+
+/// Poll only in isolated smoke/benchmark libraries, after updating and drawing.
+/// Confirm at the root is inert until discovery finishes. Once inside the
+/// system, wait for its scan without sending another input or launching a game.
+pub fn fixture_ready(app: &mut Application<Game>) -> bool {
+    if app.can_go_back() {
+        return app.playable();
+    }
+    app.input(Event::Button(Button::A, false));
+    false
 }
 
 /// Both hosts run the same save/load assertions after opening Pulse's pause menu.

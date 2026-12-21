@@ -9,6 +9,13 @@ use crate::battery;
 
 const PHASE: &str = "RETROFLUX_TEST_UI_PHASE";
 
+fn install_guest(root: &Path) {
+    let guest = battery::build_guest(root);
+    fs::copy(guest, root.join(format!("guest_libretro{DLL_SUFFIX}"))).unwrap();
+    fs::write(root.join("preferences.toml"), "[systems]\ndiag = 'guest'").unwrap();
+    fs::create_dir(root.join("diag")).unwrap();
+}
+
 fn launch(root: &Path, file: &str, phase: &str, expected: &str) {
     let output = process::Command::new(env::current_exe().unwrap())
         .args([
@@ -35,9 +42,8 @@ fn launcher_only_resume() {
     }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let guest = battery::build_guest(root);
-    fs::copy(guest, root.join(format!("guest_libretro{DLL_SUFFIX}"))).unwrap();
-    fs::write(root.join("game.diag"), b"test").unwrap();
+    install_guest(root);
+    fs::write(root.join("diag/game.diag"), b"test").unwrap();
     let run = |phase, expected| launch(root, "game.diag", phase, expected);
     run("seed", "0 0 0");
     let slots = StateSlots::new(
@@ -79,14 +85,13 @@ fn launcher_only_resume() {
 fn playlists_with_identical_text_never_share_battery_or_resume() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let guest = battery::build_guest(root);
-    fs::copy(guest, root.join(format!("guest_libretro{DLL_SUFFIX}"))).unwrap();
+    install_guest(root);
     let playlist = b"Disc 1.chd\nDisc 2.chd\n";
     // Reproduce the old, unscoped playlist key without relying on a path hash.
-    fs::write(root.join("game.diag"), playlist).unwrap();
+    fs::write(root.join("diag/game.diag"), playlist).unwrap();
     for name in ["A", "B"] {
-        fs::create_dir(root.join(name)).unwrap();
-        fs::write(root.join(name).join("Set.M3U"), playlist).unwrap();
+        fs::create_dir(root.join("diag").join(name)).unwrap();
+        fs::write(root.join("diag").join(name).join("Set.M3U"), playlist).unwrap();
     }
     let run = |file, expected| launch(root, file, "resume", expected);
     run("A/Set.M3U", "0 0 0");
@@ -99,13 +104,15 @@ fn playlists_with_identical_text_never_share_battery_or_resume() {
 }
 
 fn worker(phase: &str) -> AppResult<()> {
-    let game = Game {
-        name: "Test".into(),
-        emulator: Some("guest".into()),
-        system_alias: None,
-        path: env::var_os("RETROFLUX_TEST_UI_FILE").unwrap().into(),
-    };
-    let player = Player::new(Path::new("."))?;
+    let system = retroflux_library::System::new("diag".into(), PathBuf::new());
+    let game = Game::new(
+        system
+            .root
+            .join(env::var_os("RETROFLUX_TEST_UI_FILE").unwrap()),
+        system.into(),
+    );
+    let preferences = Path::new("preferences.toml");
+    let player = Player::new(Path::new("."), Some(preferences))?;
     let args = match phase {
         "fresh" | "cancel-fresh" => player.settings_with_resume(&game, false)?,
         "menu" => {
@@ -116,7 +123,7 @@ fn worker(phase: &str) -> AppResult<()> {
                     "--game-menu",
                     "--core",
                     &format!("guest_libretro{DLL_SUFFIX}"),
-                    "game.diag",
+                    "diag/game.diag",
                 ])?
                 .remove_subcommand()
                 .unwrap()

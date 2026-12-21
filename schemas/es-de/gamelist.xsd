@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Retroflux validation profile, not an official ES-DE schema. XSD 1.0.
+     ES-DE 0b2897d7d266607cf239138e0a374a4f69a814ed: MetaData.cpp,
+     GamelistFileParser.cpp and INSTALL-DEV.md. Only declared metadata;
+     players is text (e.g. 1-2), and folders also support kidgame.
+     Use tools/library-oracle/test_schemas.py for a sibling alternativeEmulator.
+     Checks date shape and component ranges, not calendar validity. No path
+     resolution, controller lookup or emulator matching. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="nonblank">
+    <xs:restriction base="xs:token">
+      <xs:minLength value="1"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="flag">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="true"/>
+      <xs:enumeration value="false"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="screen">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="primary"/>
+      <xs:enumeration value="other"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="rating">
+    <xs:restriction base="xs:decimal">
+      <xs:minInclusive value="0"/>
+      <xs:maxInclusive value="1"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="timestamp">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])(T([01][0-9]|2[0-3])[0-5][0-9][0-5][0-9])?"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="lastPlayed">
+    <xs:union memberTypes="timestamp">
+      <xs:simpleType>
+        <xs:restriction base="xs:string">
+          <xs:enumeration value="0"/>
+        </xs:restriction>
+      </xs:simpleType>
+    </xs:union>
+  </xs:simpleType>
+  <xs:complexType name="game">
+    <xs:all>
+      <xs:element name="path" type="nonblank"/>
+      <xs:element name="name" type="xs:string" minOccurs="0"/>
+      <xs:element name="sortname" type="xs:string" minOccurs="0"/>
+      <xs:element name="collectionsortname" type="xs:string" minOccurs="0"/>
+      <xs:element name="desc" type="xs:string" minOccurs="0"/>
+      <xs:element name="rating" type="rating" minOccurs="0"/>
+      <xs:element name="releasedate" type="timestamp" minOccurs="0"/>
+      <xs:element name="developer" type="xs:string" minOccurs="0"/>
+      <xs:element name="publisher" type="xs:string" minOccurs="0"/>
+      <xs:element name="genre" type="xs:string" minOccurs="0"/>
+      <xs:element name="players" type="xs:string" minOccurs="0"/>
+      <xs:element name="favorite" type="flag" minOccurs="0"/>
+      <xs:element name="completed" type="flag" minOccurs="0"/>
+      <xs:element name="kidgame" type="flag" minOccurs="0"/>
+      <xs:element name="hidden" type="flag" minOccurs="0"/>
+      <xs:element name="broken" type="flag" minOccurs="0"/>
+      <xs:element name="nogamecount" type="flag" minOccurs="0"/>
+      <xs:element name="nomultiscrape" type="flag" minOccurs="0"/>
+      <xs:element name="hidemetadata" type="flag" minOccurs="0"/>
+      <xs:element name="playcount" type="xs:nonNegativeInteger" minOccurs="0"/>
+      <xs:element name="playtime" type="xs:nonNegativeInteger" minOccurs="0"/>
+      <xs:element name="screen" type="screen" minOccurs="0"/>
+      <xs:element name="controller" type="xs:string" minOccurs="0"/>
+      <xs:element name="altemulator" type="xs:string" minOccurs="0"/>
+      <xs:element name="lastplayed" type="lastPlayed" minOccurs="0"/>
+    </xs:all>
+  </xs:complexType>
+  <xs:complexType name="folder">
+    <xs:all>
+      <xs:element name="path" type="nonblank"/>
+      <xs:element name="name" type="xs:string" minOccurs="0"/>
+      <xs:element name="desc" type="xs:string" minOccurs="0"/>
+      <xs:element name="rating" type="rating" minOccurs="0"/>
+      <xs:element name="releasedate" type="timestamp" minOccurs="0"/>
+      <xs:element name="developer" type="xs:string" minOccurs="0"/>
+      <xs:element name="publisher" type="xs:string" minOccurs="0"/>
+      <xs:element name="genre" type="xs:string" minOccurs="0"/>
+      <xs:element name="players" type="xs:string" minOccurs="0"/>
+      <xs:element name="favorite" type="flag" minOccurs="0"/>
+      <xs:element name="completed" type="flag" minOccurs="0"/>
+      <xs:element name="kidgame" type="flag" minOccurs="0"/>
+      <xs:element name="hidden" type="flag" minOccurs="0"/>
+      <xs:element name="broken" type="flag" minOccurs="0"/>
+      <xs:element name="nomultiscrape" type="flag" minOccurs="0"/>
+      <xs:element name="hidemetadata" type="flag" minOccurs="0"/>
+      <xs:element name="controller" type="xs:string" minOccurs="0"/>
+      <xs:element name="folderlink" type="nonblank" minOccurs="0"/>
+      <xs:element name="lastplayed" type="lastPlayed" minOccurs="0"/>
+    </xs:all>
+  </xs:complexType>
+  <xs:complexType name="emulator">
+    <xs:sequence>
+      <xs:element name="label" type="nonblank"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:group name="entry">
+    <xs:choice>
+      <xs:element name="game" type="game"/>
+      <xs:element name="folder" type="folder"/>
+    </xs:choice>
+  </xs:group>
+  <!-- Each system-wide setting may appear once, anywhere among entries. -->
+  <xs:element name="gameList">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:group ref="entry" minOccurs="0" maxOccurs="unbounded"/>
+        <xs:choice minOccurs="0">
+          <xs:sequence>
+            <xs:element name="alternativeEmulator" type="emulator"/>
+            <xs:group ref="entry" minOccurs="0" maxOccurs="unbounded"/>
+            <xs:sequence minOccurs="0">
+              <xs:element name="launchOnOtherScreen" type="flag"/>
+              <xs:group ref="entry" minOccurs="0" maxOccurs="unbounded"/>
+            </xs:sequence>
+          </xs:sequence>
+          <xs:sequence>
+            <xs:element name="launchOnOtherScreen" type="flag"/>
+            <xs:group ref="entry" minOccurs="0" maxOccurs="unbounded"/>
+            <xs:sequence minOccurs="0">
+              <xs:element name="alternativeEmulator" type="emulator"/>
+              <xs:group ref="entry" minOccurs="0" maxOccurs="unbounded"/>
+            </xs:sequence>
+          </xs:sequence>
+        </xs:choice>
+      </xs:sequence>
+    </xs:complexType>
+    <xs:unique name="entryPaths">
+      <xs:selector xpath="game|folder"/>
+      <xs:field xpath="path"/>
+    </xs:unique>
+  </xs:element>
+</xs:schema>

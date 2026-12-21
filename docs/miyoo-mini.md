@@ -18,8 +18,9 @@ mise run miyoo:run -- --high-resolution
 ```
 
 These run the Mini host at 640×480 and 752×560 respectively. The local card
-is `target/miyoo/sd`; the host seeds `Roms/Pulse.pulse` if absent. Put test
-copies of uncompressed `.gb` or `.gbc` files in `Roms`. Local saves are in
+is `target/miyoo/sd`; the host seeds `ROMs/pulse/Pulse.pulse` if absent. Put test
+copies of uncompressed `.gb` or `.gbc` files in `ROMs/gb` or `ROMs/gbc`. Put optional
+[ES-DE data](library.md#library-layout) beside `ROMs`. Local saves are in
 `Saves/Retroflux` and preferences in `.userdata/miyoomini/Retroflux` under
 the same root. **Cleaning target removes this card.**
 
@@ -119,7 +120,7 @@ not change emulation pacing or guarantee VSync.
 
 Run `./retroflux-miyoo --bench-onion "$rom"` from the same Onion App
 context, using an authorized `.gb`, `.gbc` or `.pulse` file. The host copies
-only that file into a temporary card, confirms the single library entry,
+only that file into a temporary card, opens its system and confirms the game,
 runs the normal display and audio loop for 20 seconds without game input,
 then closes the session and removes the card. A key press interrupts the
 trial. Keep the source file and temporary storage separate from user saves.
@@ -238,9 +239,9 @@ firmware; the [same GB and font licensing considerations](handheld.md#build-for-
 apply. Move any customized staging pak aside before packaging again.
 
 Launch from **Tools → Retroflux**. The host requires a recognized
-`LESSUI_DEVICE` and an existing library in `$SDCARD_PATH/Roms`. It never
+`LESSUI_DEVICE` and an existing library in `$SDCARD_PATH/ROMs`. It never
 seeds Pulse on-device. For a no-ROM test copy the one-byte local Pulse file
-into that library. Saves use `$SAVES_PATH/Retroflux`; history and preferences
+into `ROMs/pulse/`. Saves use `$SAVES_PATH/Retroflux`; history and preferences
 use `$USERDATA_PATH/Retroflux`. Removing the pak leaves them in place.
 
 **Hardware checks still required:** verify loader compatibility (the build

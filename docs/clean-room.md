@@ -85,34 +85,22 @@ use at most two pairs per pill and a badge about two thirds of its height.
 shows Back and Okay; [settings](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/player/player.c#L6068-L6079)
 instead center the current description along the bottom.
 
-What makes a collection portable? The [LessUI instructions](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/skeleton/BASE/README.md#L292-L305)
-describe text lists of ROM paths. The [launcher](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/launcher.c#L376-L401)
-uses a shared filename map and skips the alphabet index. Its
-[directory indexing](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/directory_index.c#L184-L240)
-can hide or rename entries and sort renamed lists. Retroflux restricts
-[listed paths](../crates/retroflux-library/src/tests/collections.rs) to
-eligible games beneath the configured root, not arbitrary files or tools.
-These are source observations, not binary comparisons.
+Which files identify a system or a game? Retroflux's [library](library.md)
+uses [ES-DE at 0b2897d](https://gitlab.com/es-de/emulationstation-de/-/tree/0b2897d7d266607cf239138e0a374a4f69a814ed).
+The Unix system definitions provide canonical IDs, display names, theme keys
+and extensions. See the [notice](../crates/retroflux-library/NOTICE).
+We traced SystemData's folder and gamelist discovery, FileData's names
+and media paths, MetaData and GamelistFileParser's XML semantics, FileSorts
+and CollectionSystemsManager's sort and inclusion rules. The
+[library oracle](../tools/library-oracle/check.sh) exercises the actual
+upstream gamelist and media code with temporary fixtures. Discovery,
+[collections](../crates/retroflux-library/src/tests/collections.rs) and
+[XML profiles](xml-contracts.md) have separate contract tests.
 
-Should catalog articles remain at the end of a game title? Pastime’s
-[display-name tests](https://github.com/nchapman/Pastime/blob/1350fa06ef939fcfdf76e6a48b1344e5b6a35317/pastime/tests/test_display_name.c#L68-L86)
-put English articles first, including before subtitles. Its
-[scan tests](https://github.com/nchapman/Pastime/blob/1350fa06ef939fcfdf76e6a48b1344e5b6a35317/pastime/tests/test_scan.c#L578-L626)
-distinguish display labels from article-free sort keys and preserve aliases.
-LessUI’s [letter jumps](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/launcher_utils.c#L16-L37)
-also use the sort key. These are source observations, not binary comparisons.
-
-How many recent games should fit, and how is a thumbnail associated
-with a game? LessUI's [launcher](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/launcher.c#L521)
-keeps 24 entries. Its [file conventions](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/launcher_file_utils.h#L80-L90)
-describe a sibling `.res` directory and appending `.png` to the complete
-filename. Retroflux independently uses first-frame history, local relative
-paths and a bounded, asynchronous PNG reader.
-
-How do display conventions affect game identity? Building on the filename
-maps and sort keys described above, Retroflux treats local aliases and
-numeric ordering prefixes as [listing metadata](../crates/retroflux-library/src/tests.rs).
-They don't select an emulator or change a physical path. The
+Retroflux keeps folder scans lazy, allows only physical regular game files
+and uses local overrides rather than modifying the library. It stores up
+to 24 first-frame recent paths locally. Desktop launch policy comes only
+from trusted settings and installed defaults, not XML. The
 [libretro disk API](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h#L7389-L7407)
 notes that editing an M3U may change which image an index identifies.
 Retroflux [groups discs](../crates/retroflux-library/src/tests/)

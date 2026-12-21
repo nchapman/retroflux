@@ -1,5 +1,5 @@
 //! Launcher-specific labels, shoulder jumps and scroll positions.
-use retroflux_ui::{ListState, column, image, row, spacer, text};
+use retroflux_ui::{ListState, column, image, paragraph, row, spacer, text};
 
 use super::{Message, Movement, View};
 use crate::power::Battery;
@@ -24,9 +24,19 @@ pub(super) fn location_name(location: &Location) -> &str {
     }
 }
 
+// ES-DE 0b2897d RatingComponent::getRatingValue uses half-star increments.
+pub(super) fn rating(metadata: &retroflux_library::Metadata) -> f32 {
+    let score = metadata
+        .get("rating")
+        .and_then(|s| s.parse::<f32>().ok())
+        .filter(|s| s.is_finite())
+        .unwrap_or_default();
+    (score.clamp(0., 1.) * 10.).round() * 0.5
+}
+
 fn empty_message(location: &Location) -> &'static str {
     match location {
-        Location::Root => "No games or systems",
+        Location::Root => "No systems found",
         Location::Folder(_) => "Empty folder",
         Location::Collections => "No collections",
         Location::Playlist(_) => "No games in this collection",
@@ -48,7 +58,7 @@ fn notice_label(notice: Notice) -> &'static str {
 }
 
 // Folders and games are sorted independently. Adjacent non-letter initials
-// (including naturally sorted numbers) share a group within each section.
+// (including numbers) share a group within each section.
 fn group(entry: &Entry) -> (bool, Option<char>) {
     let title = match entry {
         Entry::Game(game) => game.sort_title(),
@@ -111,7 +121,7 @@ impl BrowserView {
                 Location::Recent | Location::Collections | Location::Playlist(_)
             ) =>
             {
-                // Preserve curated and chronological order instead of jumping by initial.
+                // Collections and history use page jumps rather than title initials.
                 movement.apply(cursor, repeat);
             }
             Movement::List(_) | Movement::Left | Movement::Right => {
@@ -150,17 +160,31 @@ impl BrowserView {
         let cursor = self.cursor(browser);
         if let Some(game) = browser.details() {
             let filename = game.path.file_name().unwrap_or_default().to_string_lossy();
-            let emulator = game.emulator.as_deref().unwrap_or("Not assigned");
-            let details = column([
+            let mut fields = vec![
                 title(&game.name),
-                text("File", 18.0).color(MUTED),
-                text(filename, 22.0),
-                text("Emulator hint", 18.0).color(MUTED),
-                text(emulator, 22.0),
-            ])
-            .gap(10.0)
-            .padding_x(16.0)
-            .grow();
+                text(game.system.name.as_str(), 22.0),
+                text(filename, 18.0).color(MUTED),
+            ];
+            let metadata = &game.metadata;
+            if !metadata.flag("hidemetadata") {
+                let mut summary: Vec<_> = ["developer", "genre"]
+                    .into_iter()
+                    .filter_map(|field| metadata.get(field))
+                    .filter(|s| !s.is_empty() && *s != "unknown")
+                    .map(str::to_owned)
+                    .collect();
+                let stars = rating(metadata);
+                if stars > 0. {
+                    summary.push(format!("{stars}/5 ★"));
+                }
+                if !summary.is_empty() {
+                    fields.push(text(summary.join(" · "), 20.0));
+                }
+                if let Some(desc) = metadata.get("desc").filter(|s| !s.is_empty()) {
+                    fields.push(paragraph(desc, 18., 4).color(MUTED));
+                }
+            }
+            let details = column(fields).gap(8.0).padding_x(16.0).grow();
             return (details, None);
         }
         let heading = browser
@@ -209,6 +233,11 @@ impl BrowserView {
                                 status.push('★');
                             }
                             status
+                        }
+                        Entry::Folder(Location::Folder(folder))
+                            if folder.metadata.flag("favorite") =>
+                        {
+                            "Folder  ★".into()
                         }
                         _ => "Folder".into(),
                     };

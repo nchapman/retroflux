@@ -23,7 +23,7 @@ fn size_menu_never_advertises_game_actions() {
         battery: None,
         can_back: true,
         play: true,
-        favorite: Some(true),
+        actions: true,
     };
     let actions = |s| {
         prompts(s)
@@ -37,7 +37,7 @@ fn size_menu_never_advertises_game_actions() {
             ("Play", Message::Confirm),
             ("Back", Message::Back),
             ("Start Fresh", Message::Fresh),
-            ("Unfavorite", Message::ToggleFavorite),
+            ("Actions", Message::Actions),
         ]
     );
     status.menu = true;
@@ -123,7 +123,7 @@ fn filtered_hints_are_clickable_without_stealing_focus() {
             battery: None,
             can_back: true,
             play: false,
-            favorite: None,
+            actions: false,
         };
         for e in theme.view("system") {
             draw(&mut p, e, status);

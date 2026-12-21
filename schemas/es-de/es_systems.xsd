@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Retroflux validation profile, not an official ES-DE schema. XSD 1.0.
+     ES-DE 0b2897d7d266607cf239138e0a374a4f69a814ed: SystemData.cpp,
+     INSTALL-DEV.md and resources/systems/*/es_systems.xml.
+     Requires documented field order, unlike the permissive reader. Repeated
+     system names are allowed for fallback definitions. The CLI checks labels
+     on multiple commands and handles the top-level loadExclusive sibling.
+     Does not resolve platform IDs, paths, variables or launch commands. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="nonblank">
+    <xs:restriction base="xs:token">
+      <xs:minLength value="1"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="extensions">
+    <xs:restriction base="xs:token">
+      <!-- A lone dot denotes extensionless files. All seven bundled PC-FX
+           definitions also contain the literal undotted token CUE. -->
+      <xs:pattern value="(\.[^ ,]*|CUE)([ ,]+(\.[^ ,]*|CUE))*"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:complexType name="command">
+    <xs:simpleContent>
+      <xs:extension base="nonblank">
+        <xs:attribute name="label" type="nonblank"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+  <xs:complexType name="system">
+    <xs:sequence>
+      <xs:element name="name" type="nonblank"/>
+      <xs:element name="fullname" type="nonblank"/>
+      <xs:element name="systemsortname" type="nonblank" minOccurs="0"/>
+      <xs:element name="path" type="nonblank"/>
+      <xs:element name="extension" type="extensions"/>
+      <xs:element name="command" type="command" maxOccurs="unbounded"/>
+      <xs:element name="platform" type="nonblank" minOccurs="0"/>
+      <xs:element name="theme" type="nonblank" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:element name="systemList">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="system" type="system" maxOccurs="unbounded">
+          <xs:unique name="commandLabels">
+            <xs:selector xpath="command"/>
+            <xs:field xpath="@label"/>
+          </xs:unique>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

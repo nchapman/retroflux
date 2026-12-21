@@ -36,8 +36,8 @@ LIBGL_ALWAYS_SOFTWARE=1 mise run handheld:test
 ```
 
 `handheld:run` uses the actual [SDL host](../apps/retroflux-handheld/src/host.rs),
-not a desktop skin. It creates `target/brick/sd/Roms/Pulse.pulse` if absent.
-Add your own uncompressed `.gb` or `.gbc` files under that `Roms` directory.
+not a desktop skin. It creates `target/brick/sd/ROMs/pulse/Pulse.pulse` if absent.
+Add your own uncompressed `.gb` or `.gbc` files in `ROMs/gb` or `ROMs/gbc`.
 Use a **test copy**: the simulated card, saves and preferences are all under
 `target/` and can disappear during cleanup. No touch or mouse input is needed.
 
@@ -45,7 +45,7 @@ Use a **test copy**: the simulated card, saves and preferences are all under
 | --- | --- | --- |
 | Move / page | D-pad | Arrows |
 | Confirm / back | A / B | Z / X |
-| X / Y (favorite in library) | X / Y | A / S |
+| X / Y (Game Actions in library) | X / Y | A / S |
 | Shoulders | L / R | Q / W |
 | Start (library size) / Select | Start / Select | Enter / Backspace |
 | Pause, go back, exit at library root | Tap Menu | Escape or F1 |
@@ -103,12 +103,12 @@ the audio device open can affect timings.
 
 A Linux launcher can start `retroflux-handheld --device` fullscreen without
 LessUI. Set `RETROFLUX_DEVICE` to `brick` or `rg40xxv` and `RETROFLUX_STORAGE`
-to the absolute path of the card or isolated trial root, not `Roms` itself.
+to the absolute path of the card or isolated trial root, not `ROMs` itself.
 Like `--lessui`, this mode requires a controller and an existing library.
 It never adds Pulse.
 Paths relative to the card root are:
 
-- `Roms/` — game library.
+- `ROMs/` — [system directories](library.md#library-layout), with optional sibling `ES-DE/` data.
 - `Saves/Retroflux/` — battery saves, states and session settings.
 - `.userdata/tg5040/Retroflux/` (Brick) or `.userdata/anbernic/Retroflux/`
   (RG40XX V) — history, favorites and UI size.
@@ -122,7 +122,7 @@ stderr without ending the session. Otherwise leave the variable unset.
 ## Trusted Libretro core
 
 The packaged launcher **doesn't load external cores by default**. To opt in,
-specify one trusted shared library outside `Roms` and a comma-separated list
+specify one trusted shared library outside `ROMs` and a comma-separated list
 of content extensions, without dots. For example, with your own compatible
 AArch64 Linux GLES 2 build of Flycast, edit the last line of **your local
 copy** of `launch.sh` (the working directory is the pak):
@@ -231,7 +231,7 @@ opening a real device. It cannot verify speaker routing or volume controls.
    to `Tools/tg5040/Retroflux.pak` on a LessUI card. It contains `launch.sh`
    and `retroflux-handheld`. No firmware, SDK libraries, games or saves are bundled.
 2. For a no-ROM test, copy the one-byte `Pulse.pulse` created by `handheld:run`
-   into `Roms/` on the card. The device build never seeds the library. Open
+   into `ROMs/pulse/` on the card. The device build never seeds the library. Open
    **Tools → Retroflux** on a Brick (`LESSUI_DEVICE=brick`, not Smart Pro).
 3. Confirm that the whole library is visible and upright. Check D-pad, face
    buttons, shoulders, triggers, Menu and Menu + volume. Play Pulse for at
@@ -241,7 +241,7 @@ opening a real device. It cannot verify speaker routing or volume controls.
    Check `$LOGS_PATH/Retroflux.log` for loader or driver errors, controller
    counts, frame rates and audio underruns. Verify sleep/wake separately on
    hardware; don't rely on it to preserve unsaved progress.
-5. Remove the pak to uninstall. The library is `$SDCARD_PATH/Roms`; battery,
+5. Remove the pak to uninstall. The library is `$SDCARD_PATH/ROMs`; battery,
    states and session settings use `$SAVES_PATH/Retroflux`. History, favorites
    and UI size use `$USERDATA_PATH/Retroflux`. Keep those directories if you
    want to retain your data. Existing LessUI save files aren't imported.

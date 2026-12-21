@@ -45,7 +45,9 @@ pub(super) struct History {
 fn location_key(location: &Location) -> Hash {
     match location {
         Location::Root => unreachable!("the library root has no parent"),
-        Location::Folder(folder) => blake3::hash(folder.name.as_bytes()),
+        Location::Folder(folder) => {
+            blake3::hash(folder.path.file_name().unwrap().as_encoded_bytes())
+        }
         Location::Recent => blake3::hash(b"\0recent"),
         Location::Favorites => blake3::hash(b"\0favorites"),
         Location::Collections => blake3::hash(b"\0collections"),
@@ -59,11 +61,11 @@ fn location_key(location: &Location) -> Hash {
 }
 
 impl History {
-    pub fn load(root: &Path, base: &Path) -> io::Result<Self> {
-        let (dir, id) = local_dir(root, base)?;
-        let navigation = dir.join(format!("library-{id}.txt"));
-        let played = dir.join(format!("recent-{id}.txt"));
-        let scale = dir.join(format!("zoom-{id}.txt"));
+    pub fn load(root: &Path, local: &LocalDir) -> io::Result<Self> {
+        let dir = local.dir.clone();
+        let navigation = local.path("library");
+        let played = local.path("recent");
+        let scale = local.path("zoom");
         let (restore, cursor) = read(&navigation).unwrap_or_default();
         let zoom = read_text(&scale, 16)
             .and_then(|s| s.trim().parse::<u16>().ok())
@@ -239,19 +241,28 @@ fn shutdown_does_not_wait_forever_for_history_storage() {
     assert!(result.is_ok());
 }
 
-pub(super) fn local_path(root: &Path, base: &Path, prefix: &str) -> io::Result<PathBuf> {
-    let (dir, id) = local_dir(root, base)?;
-    Ok(dir.join(format!("{prefix}-{id}.txt")))
+pub(super) struct LocalDir {
+    dir: PathBuf,
+    id: Hash,
 }
 
-fn local_dir(root: &Path, base: &Path) -> io::Result<(PathBuf, Hash)> {
-    let library = root.canonicalize()?;
-    let dir = base.canonicalize()?.join(".retroflux");
-    if dir.starts_with(&library) || (dir.try_exists()? && !dir.symlink_metadata()?.is_dir()) {
-        return Err(io::ErrorKind::PermissionDenied.into());
+impl LocalDir {
+    pub fn new(root: &Path, base: &Path, data: &Path) -> io::Result<Self> {
+        let library = root.canonicalize()?;
+        let dir = base.canonicalize()?.join(".retroflux");
+        if dir.starts_with(&library)
+            || (data.try_exists()? && dir.starts_with(data.canonicalize()?))
+            || (dir.try_exists()? && !dir.symlink_metadata()?.is_dir())
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let id = blake3::hash(library.as_os_str().as_encoded_bytes());
+        Ok(Self { dir, id })
     }
-    let id = blake3::hash(library.as_os_str().as_encoded_bytes());
-    Ok((dir, id))
+
+    pub fn path(&self, prefix: &str) -> PathBuf {
+        self.dir.join(format!("{prefix}-{}.txt", self.id))
+    }
 }
 
 fn read_text(path: &Path, limit: u64) -> Option<String> {

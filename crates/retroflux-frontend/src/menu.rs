@@ -12,24 +12,25 @@ use browser_view::BrowserView;
 use retroflux_browser::Browser;
 use retroflux_ui::{Color, Element, ListState, Navigation, column, paragraph, row, spacer, text};
 
-// This is browsing policy, not a claim that a particular core supports a file.
+// Desktop browses all registered system extensions, plus these formats for
+// custom folders. This is not a claim that a core supports a given file.
 const EXTENSIONS: &[&str] = &[
-    "gb", "gbc", "gba", "nes", "fds", "sfc", "smc", "n64", "v64", "z64", "md", "gen", "sms", "gg",
-    "pce", "ws", "wsc", "ngp", "ngc", "neo", "cue", "gdi", "chd", "iso", "pbp", "m3u", "zip",
+    "*", "gb", "gbc", "gba", "nes", "fds", "sfc", "smc", "n64", "v64", "z64", "md", "gen", "sms",
+    "gg", "pce", "ws", "wsc", "ngp", "ngc", "neo", "cue", "gdi", "chd", "iso", "pbp", "m3u", "zip",
     "pulse",
 ];
 
-const SYSTEMS: [&str; 10] = [
-    "Game Boy",
-    "Game Boy Advance",
-    "Game Boy Color",
-    "Genesis",
-    "Neo Geo",
-    "Nintendo",
-    "PlayStation",
-    "Super Nintendo",
-    "TurboGrafx-16",
-    "WonderSwan",
+const SYSTEMS: [(&str, &str); 10] = [
+    ("gb", "Game Boy"),
+    ("gba", "Game Boy Advance"),
+    ("gbc", "Game Boy Color"),
+    ("genesis", "Genesis"),
+    ("neogeo", "Neo Geo"),
+    ("nes", "Nintendo"),
+    ("psx", "PlayStation"),
+    ("snes", "Super Nintendo"),
+    ("tg16", "TurboGrafx-16"),
+    ("wonderswan", "WonderSwan"),
 ];
 
 fn demo_name(index: usize) -> String {
@@ -51,6 +52,9 @@ pub enum Message {
     Open(usize),
     Favorite(usize, usize),
     ToggleFavorite,
+    Actions,
+    Details,
+    StartFresh,
     Sizes,
     Zoom(u16),
     Back,
@@ -94,6 +98,7 @@ pub struct Menu {
     games: ListState,
     system: Option<usize>,
     favorites: HashSet<(usize, usize)>,
+    actions: Option<ListState>,
     sizes: Option<(ListState, u16)>,
     zoom: Option<u16>,
     power: super::power::Monitor,
@@ -154,6 +159,7 @@ impl Menu {
     pub fn can_go_back(&self) -> bool {
         self.error.is_some()
             || self.system.is_some()
+            || self.actions.is_some()
             || self.sizes.is_some()
             || self.browser.as_ref().is_some_and(Browser::can_go_back)
     }
@@ -162,7 +168,14 @@ impl Menu {
         self.play
             && self.sizes.is_none()
             && self.error.is_none()
-            && self.browser.as_ref().is_some_and(Browser::game_selected)
+            && self.actions.is_none()
+            && self.game_selected()
+    }
+
+    fn game_selected(&self) -> bool {
+        self.browser
+            .as_ref()
+            .is_some_and(|b| b.game_selected() && b.details().is_none())
     }
 
     pub fn loading(&self) -> bool {
@@ -221,6 +234,9 @@ impl Menu {
         if self.error.is_some() {
             return false;
         }
+        if let Some(actions) = &mut self.actions {
+            return movement.apply(actions, repeat);
+        }
         if self.sizes.is_none()
             && let Some(theme) = &self.theme
         {
@@ -260,7 +276,33 @@ impl Menu {
             }
             return None;
         }
+        if self.actions.is_some() {
+            match message {
+                Message::Actions | Message::Back => {
+                    self.actions = None;
+                    return None;
+                }
+                Message::Details
+                | Message::ToggleFavorite
+                | Message::StartFresh
+                | Message::Sizes
+                | Message::Zoom(_) => self.actions = None,
+                _ => return None,
+            }
+        }
         match message {
+            Message::Actions => {
+                if self.sizes.is_none() && self.game_selected() {
+                    self.actions = Some(ListState::default());
+                }
+            }
+            Message::Details | Message::StartFresh => {
+                if self.sizes.is_none() && self.game_selected() {
+                    let browser = self.browser.as_mut()?;
+                    return browser
+                        .open(browser.index(), self.play && message == Message::StartFresh);
+                }
+            }
             Message::Browse(index) => return self.browser.as_mut()?.open(index, self.play),
             Message::Retry => self.browser.as_mut().unwrap().reload(),
             Message::Open(system) => {
@@ -335,11 +377,7 @@ impl Menu {
             .bold()
             .background(Color::BLACK);
         }
-        let favorite = if self.sizes.is_none() {
-            self.browser.as_ref().and_then(Browser::favorite_selected)
-        } else {
-            None
-        };
+        let game = self.sizes.is_none() && self.actions.is_none() && self.game_selected();
         let compact = width < 510.0;
         let button = |key, label: &str| hint(key, label, compact);
         if let Some(message) = &self.error {
@@ -365,7 +403,25 @@ impl Menu {
         let show_back = self.can_go_back();
         let mut body = Vec::new();
         let action;
-        if let Some((sizes, _)) = &mut self.sizes {
+        if let Some(actions) = &mut self.actions {
+            let mut rows = vec![("Details", Message::Details)];
+            if let Some(starred) = self.browser.as_ref().and_then(Browser::favorite_selected) {
+                rows.push((
+                    if starred { "Unfavorite" } else { "Favorite" },
+                    Message::ToggleFavorite,
+                ));
+            }
+            if self.play {
+                rows.push(("Start Fresh", Message::StartFresh));
+            }
+            rows.push(("UI Size", Message::Sizes));
+            body.push(title("Game Actions"));
+            body.push(menu_list(actions, rows.len(), 48.0, move |i, selected| {
+                let (label, action) = rows[i];
+                item(label, selected, "").on_click(action)
+            }));
+            action = Some("Select");
+        } else if let Some((sizes, _)) = &mut self.sizes {
             body.push(title("UI Size"));
             body.push(menu_list(sizes, 11, 42.0, move |i, selected| {
                 let value = 75 + i as u16 * 5;
@@ -380,13 +436,13 @@ impl Menu {
             }));
             action = Some("Apply");
         } else if let Some(browser) = &mut self.browser {
-            let play = self.play && browser.game_selected();
+            let play = self.play && game;
             let (view, label) = self.browser_view.view(browser, width, self.power.battery);
             body.push(view);
             action = if play { Some("Play") } else { label };
         } else if let Some(system) = self.system {
             let favorites = &self.favorites;
-            body.push(title(SYSTEMS[system]));
+            body.push(title(SYSTEMS[system].1));
             body.push(menu_list(
                 &mut self.games,
                 10_000,
@@ -407,14 +463,13 @@ impl Menu {
                 &mut self.systems,
                 SYSTEMS.len(),
                 48.0,
-                |index, selected| item(SYSTEMS[index], selected, "").on_click(Message::Open(index)),
+                |index, selected| {
+                    item(SYSTEMS[index].1, selected, "").on_click(Message::Open(index))
+                },
             ));
             action = Some("Open");
         }
-        let secondary = favorite.map(|starred| {
-            button("Y", if starred { "Unfavorite" } else { "Favorite" })
-                .on_click(Message::ToggleFavorite)
-        });
+        let secondary = game.then(|| button("Y", "Actions").on_click(Message::Actions));
         let mut primary = Vec::new();
         if show_back {
             primary.push(button("B", "Back").on_click(Message::Back));

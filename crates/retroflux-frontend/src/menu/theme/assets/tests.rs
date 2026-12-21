@@ -3,9 +3,8 @@ use std::time::{Duration, Instant};
 
 fn request(path: &Path) -> Request {
     Request {
-        path: path.into(),
+        source: Source::Theme(path.into()),
         raster: Raster::new([0, 0], u32::MAX, false),
-        media: false,
     }
 }
 
@@ -96,7 +95,9 @@ fn svg_is_straight_tinted_and_does_not_load_external_images() {
     let mut r = request(&path);
     r.raster.target = [0, 4];
     r.raster.tint = 0x8040ff80;
-    let b = r.load().unwrap();
+    let Asset::Image(b) = r.load().unwrap() else {
+        panic!()
+    };
     assert_eq!((b.width, b.height, b.aspect), (8, 4, 2.0));
     assert_eq!(&b.pixels[..4], &[128, 64, 255, 64]);
     assert_eq!(&b.pixels[24..28], &[0; 4]);
@@ -110,9 +111,9 @@ fn solid_panel_keeps_a_single_texel_and_contain_only_allocates_visible_pixels() 
     let mut assets = Assets::default();
     let mut spec = Raster::new([400, 400], 0x123456ff, false);
     spec.contain = true;
-    assets.request(&file, spec, false);
+    assets.request(&file, spec);
     assert!(finish(&mut assets));
-    let panel = assets.request(&file, spec, false).unwrap();
+    let panel = assets.request(&file, spec).unwrap();
     assert_eq!(panel.aspect, 4.);
     assert_eq!(&*panel.pixels, &[0x12, 0x34, 0x56, 0xff]);
     assert_eq!((panel.width, panel.height), (1, 1));
@@ -126,8 +127,9 @@ fn solid_panel_keeps_a_single_texel_and_contain_only_allocates_visible_pixels() 
 #[test]
 fn rejects_oversized_and_corrupt_input() {
     let root = tempfile::tempdir().unwrap();
-    let r = request(&root.path().join("large"));
-    fs::File::create(&r.path)
+    let path = root.path().join("large");
+    let r = request(&path);
+    fs::File::create(&path)
         .unwrap()
         .set_len(MAX_FILE + 1)
         .unwrap();
@@ -184,15 +186,15 @@ fn cache_evicts_oldest_without_churning_visible_images() {
     let count = CACHE_BYTES / bitmap.pixels.len();
     let key = |n: usize| request(Path::new(&n.to_string()));
     for n in 0..count {
-        assert!(assets.insert(key(n), Some(bitmap.clone())));
+        assert!(assets.insert(key(n), Some(Asset::Image(bitmap.clone()))));
     }
-    assert!(!assets.insert(key(count), Some(bitmap.clone())));
+    assert!(!assets.insert(key(count), Some(Asset::Image(bitmap.clone()))));
     assets.begin_frame();
-    assert!(assets.get(&key(0).path, [0, 0], u32::MAX, false).is_some());
-    assert!(assets.insert(key(count), Some(bitmap)));
+    assert!(assets.lookup(key(0)).is_some());
+    assert!(assets.insert(key(count), Some(Asset::Image(bitmap))));
     assert_eq!(assets.bytes, CACHE_BYTES);
     assert_eq!(assets.cache.len(), count);
-    assert!(!assets.cache.iter().any(|e| e.request.path == key(1).path));
+    assert!(!assets.cache.iter().any(|e| e.request == key(1)));
 }
 
 #[test]

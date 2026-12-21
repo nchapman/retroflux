@@ -1,27 +1,25 @@
 use std::collections::HashSet;
 
-use crate::{metadata, names::Candidate, supported};
+use crate::{Game, supported, text};
 
 // Only match exact names from this physical directory's eligible entries.
 // Never resolve a path supplied by a playlist or open a referenced image.
-pub fn group(siblings: &mut Vec<Candidate>) {
-    let playlists = siblings
-        .iter()
-        .filter(|g| supported(&g.game.path, &["m3u"]));
+pub fn group(siblings: &mut Vec<Game>) {
+    let playlists = siblings.iter().filter(|g| supported(&g.path, &["m3u"]));
     let mut covered = HashSet::new();
     let mut discs = None;
     for playlist in playlists {
         let discs = discs.get_or_insert_with(|| {
             siblings
                 .iter()
-                .filter(|g| supported(&g.game.path, &["chd", "cue", "iso", "pbp", "gdi"]))
-                .filter_map(|g| g.game.path.file_name()?.to_str())
+                .filter(|g| supported(&g.path, &["chd", "cue", "iso", "pbp", "gdi"]))
+                .filter_map(|g| g.path.file_name()?.to_str())
                 .collect::<HashSet<_>>()
         });
         if discs.len() < 2 {
             return;
         }
-        let Ok(text) = metadata::text(&playlist.game.path) else {
+        let Ok(text) = text(&playlist.path) else {
             continue;
         };
         if let Some(members) = members(&text, discs) {
@@ -30,8 +28,7 @@ pub fn group(siblings: &mut Vec<Candidate>) {
     }
     if !covered.is_empty() {
         siblings.retain(|g| {
-            !g.game
-                .path
+            !g.path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| covered.contains(n))

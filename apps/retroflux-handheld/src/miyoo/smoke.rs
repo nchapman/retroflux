@@ -132,7 +132,7 @@ pub fn exercise(
         let _ = wakes.recv_timeout(Duration::from_millis(ms));
         Ok(())
     };
-    while !host.app.playable() {
+    while !retroflux_handheld::fixture_ready(&mut host.app) {
         host.update(screen)?;
         wait(10)?;
     }

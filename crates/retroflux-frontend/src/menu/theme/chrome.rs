@@ -16,7 +16,7 @@ pub(super) struct Status {
     pub battery: Option<Battery>,
     pub can_back: bool,
     pub play: bool,
-    pub favorite: Option<bool>,
+    pub actions: bool,
 }
 
 fn visible(scope: Option<&str>, menu: bool) -> bool {
@@ -415,13 +415,7 @@ fn prompts(status: Status) -> impl Iterator<Item = (&'static str, &'static str, 
             .can_back
             .then_some(("b", "Back", Some(Message::Back))),
         play.then_some(("x", "Start Fresh", Some(Message::Fresh))),
-        status.favorite.filter(|_| !status.menu).map(|saved| {
-            (
-                "y",
-                if saved { "Unfavorite" } else { "Favorite" },
-                Some(Message::ToggleFavorite),
-            )
-        }),
+        (status.actions && !status.menu).then_some(("y", "Actions", Some(Message::Actions))),
         Some((direction, "Select", None)),
     ]
     .into_iter()

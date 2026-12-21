@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use retroflux_core::Geometry;
-use retroflux_frontend::{AppResult, Event, Presentation};
+use retroflux_frontend::{AppResult, Application, Event, Launch, Presentation};
 use retroflux_input::Button;
 use retroflux_native::Game;
 use retroflux_ui::{Frame, Ui};
@@ -29,17 +29,9 @@ fn exercise(surface: &mut impl Presentation, count: u64) -> AppResult<()> {
     let storage = Storage::local(crate::Device::Brick, temp.path())?;
     let mut app = storage.application([])?;
     let end = Instant::now() + Duration::from_secs(30);
-    while !app.playable() {
-        if Instant::now() >= end {
-            return Err("Pulse discovery timed out".into());
-        }
-        app.update();
+    let launch = fixture_launch(&mut app, surface, storage.device.size(), end, || {
         pump.wait_event_timeout(10);
-    }
-    app.draw(surface, storage.device.size(), || {})?;
-    let launch = app
-        .input(Event::Button(Button::A, false))
-        .ok_or("Cannot open Pulse")?;
+    })?;
     app.start(Ok(Game::start(
         launch,
         &storage.saves,
@@ -84,6 +76,29 @@ fn exercise(surface: &mut impl Presentation, count: u64) -> AppResult<()> {
         sdl2::version::version()
     );
     Ok(())
+}
+
+pub(super) fn fixture_launch(
+    app: &mut Application<Game>,
+    surface: &mut impl Presentation,
+    size: (u32, u32),
+    end: Instant,
+    mut wait: impl FnMut(),
+) -> AppResult<Launch> {
+    loop {
+        if Instant::now() >= end {
+            return Err("Fixture discovery timed out".into());
+        }
+        if app.update() {
+            app.draw(surface, size, || {})?;
+        }
+        if retroflux_handheld::fixture_ready(app) {
+            return app
+                .input(Event::Button(Button::A, false))
+                .ok_or_else(|| "Cannot open fixture".into());
+        }
+        wait();
+    }
 }
 
 pub(super) struct Headless;

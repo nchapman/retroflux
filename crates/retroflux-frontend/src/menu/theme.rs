@@ -101,12 +101,13 @@ impl Runtime {
         self.navigation = NavigationMode::List;
         self.deadline = None;
         self.assets.begin_frame();
-        if menu.error.is_some() {
+        if menu.error.is_some() || menu.actions.is_some() {
             return None;
         }
         let overlay = menu.sizes.is_some();
         let can_back = menu.can_go_back();
         let play = menu.playable();
+        let actions = menu.game_selected();
         let (page, cursor, index) = if let Some(browser) = &mut menu.browser {
             if !overlay
                 && matches!(
@@ -132,7 +133,7 @@ impl Runtime {
         self.scenes.begin(width / height);
         let scene = self.scenes.get(&key);
         let Some(scene) = scene else {
-            self.scenes.submit();
+            self.scenes.submit(&page);
             if self.scenes.pending && !overlay {
                 return self.motion.waiting(viewport);
             }
@@ -144,7 +145,7 @@ impl Runtime {
             battery: menu.power.battery,
             can_back,
             play,
-            favorite: page.favorite(index),
+            actions,
         };
         let mut p = Painter {
             canvas: ui.canvas(viewport),
@@ -163,7 +164,7 @@ impl Runtime {
                 }
             }
         }
-        self.scenes.submit();
+        self.scenes.submit(&page);
         let content = p.canvas.finish();
         let mut frame = if overlay {
             let help = scene

@@ -1,0 +1,123 @@
+use super::*;
+use std::sync::Arc;
+use tempfile::{TempDir, tempdir};
+
+fn file(path: PathBuf) -> PathBuf {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"fixture").unwrap();
+    path
+}
+
+fn fixture() -> (TempDir, Game) {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("ROMs/psx");
+    let path = file(root.join("RPG/Japan/Game v1.2 (Disc 1).chd"));
+    let system = System::new(root, tmp.path().join("ES-DE"));
+    let mut game = Game::new(path, Arc::new(system));
+    game.name = "Translated title".into();
+    (tmp, game)
+}
+
+#[test]
+fn trusted_data_root_may_include_parent_components() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("ROMs/gb");
+    std::fs::create_dir_all(&root).unwrap();
+    let system = std::sync::Arc::new(crate::System::new(root.clone(), root.join("../../ES-DE")));
+    let game = crate::Game::new(root.join("A.gb"), system);
+    let cover = home.path().join("ES-DE/downloaded_media/gb/covers/A.png");
+    std::fs::create_dir_all(cover.parent().unwrap()).unwrap();
+    std::fs::write(&cover, []).unwrap();
+    assert_eq!(
+        game.media_path("cover").unwrap().canonicalize().unwrap(),
+        cover.canonicalize().unwrap()
+    );
+}
+
+#[test]
+fn deferred_lookup_mirrors_rom_tree_and_preserves_stem() {
+    let (_tmp, game) = fixture();
+    let cover = game.media("cover").unwrap();
+    assert_eq!(cover.resolve(), None);
+    let root = &game.system.media;
+    file(root.join("covers/Game v1.2 (Disc 1).png"));
+    file(root.join("covers/RPG/Japan/Translated title.png"));
+    file(root.join("covers/RPG/Japan/Game v1.2 (Disc 1).jpeg"));
+    assert_eq!(cover.resolve(), None);
+    for ext in ["webp", "jpg", "png"] {
+        let path = file(root.join(format!("covers/RPG/Japan/Game v1.2 (Disc 1).{ext}")));
+        assert_eq!(cover.resolve(), Some(path));
+    }
+    assert_eq!(game.media_path("cover"), cover.resolve());
+    assert_eq!(game.media_path("backcover"), None);
+}
+
+#[test]
+fn variants_only_include_types_with_supported_files() {
+    let (_tmp, mut game) = fixture();
+    game.path = file(game.system.root.join("Race.cue"));
+    let root = &game.system.media;
+    file(root.join("videos/Race.png"));
+    file(root.join("covers/Race.mp4"));
+    fs::create_dir_all(root.join("3dboxes/Race.jpg")).unwrap();
+    assert!(game.system.available_media().is_empty());
+    for (key, filename) in [
+        ("manual", "manuals/Race.pdf"),
+        ("custom", "custom/Race.png"),
+        ("fanart", "fanart/Race.webp"),
+        ("miximage", "miximages/Race.jpg"),
+        ("video", "videos/Race.webm"),
+        ("video", "videos/Race.mp4"),
+    ] {
+        let path = file(root.join(filename));
+        assert_eq!(game.media_path(key), Some(path));
+    }
+    file(root.join("screenshots/RPG/Japan/Game v1.2 (Disc 1).png"));
+    assert_eq!(
+        game.system.available_media(),
+        ["miximage", "screenshot", "fanart", "video"]
+    );
+}
+
+#[test]
+fn rejects_unknown_keys_and_rom_paths_outside_the_system() {
+    let (_tmp, mut game) = fixture();
+    for key in ["../covers", "covers", "/tmp", "none", ""] {
+        assert_eq!(game.media(key), None);
+    }
+    for relative in [
+        "",
+        "../Game.cue",
+        "RPG/../../Game.cue",
+        r"..\Game.cue",
+        "RPG/C:Game.cue",
+    ] {
+        game.path = game.system.root.join(relative);
+        assert_eq!(game.media("cover"), None);
+    }
+    game.path = game.system.root.with_file_name("psx2").join("Game.cue");
+    assert_eq!(game.media("cover"), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn neither_lookup_nor_variant_detection_follows_links_at_any_level() {
+    use std::os::unix::fs::symlink;
+
+    let (tmp, game) = fixture();
+    let path = file(
+        game.system
+            .media
+            .join("covers/RPG/Japan/Game v1.2 (Disc 1).png"),
+    );
+    let target = tmp.path().join("elsewhere");
+    for component in path.ancestors().take(6) {
+        assert_eq!(game.media_path("cover").as_ref(), Some(&path));
+        fs::rename(component, &target).unwrap();
+        symlink(&target, component).unwrap();
+        assert_eq!(game.media_path("cover"), None, "{component:?}");
+        assert!(game.system.available_media().is_empty(), "{component:?}");
+        fs::remove_file(component).unwrap();
+        fs::rename(&target, component).unwrap();
+    }
+}

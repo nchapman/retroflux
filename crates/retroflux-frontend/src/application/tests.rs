@@ -111,9 +111,9 @@ fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
         };
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("Library");
-        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir_all(root.join("pulse")).unwrap();
         for name in ["First.pulse", "Second.pulse"] {
-            std::fs::write(root.join(name), [0]).unwrap();
+            std::fs::write(root.join("pulse").join(name), [0]).unwrap();
         }
         let menu = Menu::with_storage(
             Library {
@@ -134,8 +134,31 @@ fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
         }
         app.draw(&mut surface, size, || {}).unwrap();
         assert!(!app.can_go_back());
+        app.input(Event::Button(Button::A, false));
+        while app.menu.loading() {
+            assert!(Instant::now() < end);
+            app.update();
+            std::thread::yield_now();
+        }
+        app.draw(&mut surface, size, || {}).unwrap();
         app.input(Event::Button(Button::Down, false));
-        let launch = app.input(Event::Button(Button::X, false)).unwrap();
+        // All game actions can be reached from the visible menu; opening
+        // details and returning must keep the same launch target.
+        app.input(Event::Button(Button::Y, false));
+        assert!(!app.playable());
+        assert!(app.input(Event::Button(Button::A, false)).is_none());
+        assert!(!app.playable());
+        assert!(app.input(Event::Button(Button::X, false)).is_none());
+        app.input(Event::Back);
+        assert!(app.playable());
+        let launch = if matches!(platform, Platform::Android) {
+            app.input(Event::Button(Button::Y, false));
+            app.input(Event::Button(Button::Down, false));
+            app.input(Event::Button(Button::Down, false));
+            app.input(Event::Button(Button::A, false)).unwrap()
+        } else {
+            app.input(Event::Button(Button::X, false)).unwrap()
+        };
         assert_eq!(launch.platform, platform);
         assert!(launch.fresh);
         assert_eq!(launch.game.name, "Second");
@@ -162,7 +185,7 @@ fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
         app.reset_graphics();
         assert!(app.game().unwrap().menu_open());
         app.draw(&mut surface, size, || {}).unwrap();
-        assert_eq!(surface.draws, 2);
+        assert_eq!(surface.draws, 3);
         app.input(Event::Back);
         let screen = app.game().unwrap();
         assert_eq!(screen.control.paused, [true, false]);

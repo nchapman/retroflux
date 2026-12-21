@@ -70,6 +70,37 @@ fn launching_requires_a_rom_root_and_an_explicit_existing_emulator_directory() {
 }
 
 #[test]
+fn library_data_and_emulator_preferences_require_explicit_roots() {
+    let output = run(&["ui", "--es-de", "."]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ROMS"));
+
+    let output = run(&["ui", ".", "--emulator-preferences", "prefs.toml"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--emulators"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let preferences = dir.path().join("preferences.toml");
+    for contents in [None, Some("[systems"), Some("[emulators]\ngb = 'gambatte'")] {
+        if let Some(contents) = contents {
+            fs::write(&preferences, contents).unwrap();
+        }
+        let output = run(&[
+            "ui",
+            ".",
+            "--es-de",
+            ".",
+            "--emulators",
+            dir.path().to_str().unwrap(),
+            "--emulator-preferences",
+            preferences.to_str().unwrap(),
+        ]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("preferences.toml"));
+    }
+}
+
+#[test]
 fn run_requires_a_core_and_headless_requires_a_budget_without_window_flags() {
     for (args, expected) in [
         (&["run", "--headless", "--frames", "1"][..], "--core"),

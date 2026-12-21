@@ -180,6 +180,32 @@ run = "python3 -B tools/package_core.py"
 [tasks.run]
 run = "cargo run --locked --release -p retroflux --"
 
+[tasks."xml:validate"]
+description = "Strictly validate XML: gamelist, es_systems, theme or capabilities followed by file paths"
+run = "python3 -B tools/library-oracle/test_schemas.py"
+
+[tasks."xml:check"]
+description = "Check the Retroflux ES-DE XML profiles (requires xmllint; optional ESDE and THEME checkouts)"
+run = [
+    "python3 -B tools/library-oracle/test_schemas.py",
+    "python3 -B tools/theme-oracle/test_schemas.py",
+]
+
+[tasks."library:check"]
+description = "Test library, browser, frontend and XML validation contracts offline"
+run = [
+    { task = "xml:check" },
+    "cargo test --locked --release -p retroflux-library -p retroflux-browser -p retroflux-frontend",
+]
+
+[tasks."library:oracle"]
+description = "Compare generated fixtures to pinned ES-DE (set ESDE and PUGIXML)"
+run = "bash tools/library-oracle/check.sh"
+
+[tasks."library:bench"]
+description = "Time a temporary 10,000-game catalog without ROMs"
+run = "cargo run --locked --release -p retroflux-library --example library_bench"
+
 [tasks."theme:oracle"]
 description = "Compare resolved themes against the pinned headless ES-DE parser"
 run = "bash tools/theme-oracle/check.sh"

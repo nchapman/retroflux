@@ -16,7 +16,7 @@ impl Core {
     pub fn new(path: &Path, types: &str, roms: &Path, output: GlesOutput) -> AppResult<Self> {
         let path = path.canonicalize()?;
         if !path.is_file() || path.starts_with(roms.canonicalize()?) {
-            return Err("--trusted-core must name a library outside Roms".into());
+            return Err("--trusted-core must name a library outside ROMs".into());
         }
         Ok(Self {
             path,

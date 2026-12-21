@@ -66,9 +66,9 @@ fn exercise() {
         .unwrap()
         .join("libretroflux_test_core.so");
     let temp = tempfile::tempdir().unwrap();
-    let storage = Storage::local(crate::Device::Brick, temp.path()).unwrap();
-    std::fs::remove_file(storage.roms.join("Pulse.pulse")).unwrap();
-    let path = storage.roms.join("Hardware.diag");
+    let storage = Storage::card(crate::Device::Brick, temp.path());
+    std::fs::create_dir_all(storage.roms.join("diagnostics")).unwrap();
+    let path = storage.roms.join("diagnostics/Hardware.diag");
     std::fs::write(&path, b"test").unwrap();
     let mut screen = Screen::new(storage.device, false).unwrap();
     let output = screen.output().unwrap();
@@ -99,13 +99,11 @@ fn exercise() {
     for _ in 0..2 {
         let mut app = storage.application(core.extensions()).unwrap();
         let end = Instant::now() + Duration::from_secs(10);
-        while !app.playable() {
-            assert!(Instant::now() < end, "library discovery timed out");
-            app.update();
-            pump.wait_event_timeout(10);
-        }
-        app.draw(&mut screen, storage.device.size(), || {}).unwrap();
-        let launch = app.input(Event::Button(Button::A, false)).unwrap();
+        let launch =
+            crate::smoke::fixture_launch(&mut app, &mut screen, storage.device.size(), end, || {
+                pump.wait_event_timeout(10);
+            })
+            .unwrap();
         let wakes = host::Wakes::default();
         app.start(Ok(core
             .start(launch, &storage.saves, wakes.sender(&events))

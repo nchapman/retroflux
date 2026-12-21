@@ -83,8 +83,8 @@ fn demo_favorites_follow_the_game_and_back_restores_the_system() {
 #[test]
 fn launch_failure_and_size_picker_block_game_actions_until_dismissed() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("roms");
-    fs::create_dir(&root).unwrap();
+    let root = temp.path().join("roms/gb");
+    fs::create_dir_all(&root).unwrap();
     for name in ["Amber.gb", "Blue.gb"] {
         fs::write(root.join(name), []).unwrap();
     }
@@ -93,6 +93,8 @@ fn launch_failure_and_size_picker_block_game_actions_until_dismissed() {
     assert!(menu.loading());
     assert!(menu.deadline().is_some());
     assert_eq!(focused(&mut ui, &mut menu), None);
+    settle(&mut menu);
+    menu.apply(Message::Browse(0));
     settle(&mut menu);
     assert!(menu.playable());
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(0)));
@@ -122,7 +124,12 @@ fn launch_failure_and_size_picker_block_game_actions_until_dismissed() {
     assert_eq!(menu.layout_percent(), 125);
     assert!(menu.playable());
     assert_eq!(focused(&mut ui, &mut menu), Some(launch));
-    menu.apply(Message::ToggleFavorite);
+    menu.apply(Message::Actions);
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Details));
+    assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    let action = focused(&mut ui, &mut menu).unwrap();
+    assert_eq!(action, Message::ToggleFavorite);
+    menu.apply(action);
     settle(&mut menu);
     assert_eq!(
         menu.browser.as_ref().unwrap().favorite_selected(),
@@ -131,8 +138,10 @@ fn launch_failure_and_size_picker_block_game_actions_until_dismissed() {
     let retry = focused(&mut ui, &mut menu).unwrap();
     assert_eq!(menu.apply(retry).unwrap().path, root.join("Blue.gb"));
     menu.played();
-    // Favorites and Recently Played now precede both games.
-    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(3)));
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(1)));
+    menu.apply(Message::Back);
+    // Recently Played precedes the system; Favorites follows it.
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(1)));
 }
 
 #[test]
@@ -145,9 +154,9 @@ fn retry_recovers_an_invalid_library_and_browse_only_details_restore_the_row() {
     settle(&mut menu);
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Retry));
     fs::remove_file(&root).unwrap();
-    fs::create_dir_all(root.join("Pocket (gb)")).unwrap();
-    fs::write(root.join("Pocket (gb)/Amber.gb"), []).unwrap();
-    fs::write(root.join("Pocket (gb)/Blue.gb"), []).unwrap();
+    fs::create_dir_all(root.join("gb")).unwrap();
+    fs::write(root.join("gb/Amber.gb"), []).unwrap();
+    fs::write(root.join("gb/Blue.gb"), []).unwrap();
     // A blocked local store must not prevent browsing.
     fs::write(temp.path().join(".retroflux"), []).unwrap();
     menu.apply(Message::Retry);

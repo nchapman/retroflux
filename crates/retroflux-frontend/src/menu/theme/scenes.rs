@@ -2,12 +2,12 @@
 //! current viewport, never a job per library entry. At most one batch is in
 //! flight, so scrolling cannot build a backlog of stale filesystem reads.
 use std::collections::VecDeque;
-use std::path::Path;
 use std::sync::{Arc, mpsc};
 
+use retroflux_library::System;
 use retroflux_theme::{Element, Settings, Theme};
 
-use super::data::{Key, MEDIA};
+use super::data::{Key, Page};
 
 fn diagnostic(system: &str, error: &str) -> String {
     format!("Theme for {system:?}: {}", error.escape_debug())
@@ -37,18 +37,6 @@ fn depth(e: &Element) -> f32 {
     })
 }
 
-fn has_png(path: &Path) -> bool {
-    path.symlink_metadata().is_ok_and(|m| m.is_dir())
-        && std::fs::read_dir(path).is_ok_and(|mut files| {
-            files.any(|entry| {
-                entry.is_ok_and(|entry| {
-                    entry.path().extension().is_some_and(|ext| ext == "png")
-                        && entry.file_type().is_ok_and(|ty| ty.is_file())
-                })
-            })
-        })
-}
-
 fn compile(
     theme: &mut Theme,
     key: &Key,
@@ -57,27 +45,8 @@ fn compile(
 ) -> Result<Option<Scene>, retroflux_theme::Error> {
     let mut settings = defaults.clone();
     settings.collection = key.collection;
-    if !key.systems && settings.available_media.is_none() {
-        let media = MEDIA
-            .iter()
-            .filter(|&&kind| {
-                key.sources.iter().any(|dir| {
-                    let path = dir.join(".res");
-                    if !path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-                        return false;
-                    }
-                    if kind == "cover" {
-                        has_png(&path)
-                    } else {
-                        has_png(&path.join(kind))
-                    }
-                })
-            })
-            .map(|kind| (*kind).to_owned())
-            .collect();
-        settings.available_media = Some(media);
-    }
-    let compiled = theme.compile(&key.id, &key.name, &settings, aspect)?;
+    settings.system_name.get_or_insert_with(|| key.id.clone());
+    let compiled = theme.compile(&key.theme, &key.name, &settings, aspect)?;
     let transitions = compiled.transitions.clone();
     let mut layers = compiled.into_browser_view(key.systems);
     let mut found = false;
@@ -98,6 +67,12 @@ fn compile(
         }))
 }
 
+struct Batch {
+    aspect: f32,
+    keys: Vec<Key>,
+    media: Option<Vec<Arc<System>>>,
+}
+
 type Cached = (Key, Option<Arc<Scene>>);
 // Keep enough distinct system cards to cover a 30-item carousel plus its guards.
 const CAPACITY: usize = 40;
@@ -107,7 +82,8 @@ pub(super) struct Scenes {
     wanted: Vec<Key>,
     requested: usize,
     aspect: f32,
-    requests: mpsc::SyncSender<(f32, Vec<Key>)>,
+    probe_media: bool,
+    requests: mpsc::SyncSender<Batch>,
     replies: mpsc::Receiver<(f32, Vec<Cached>)>,
     pub pending: bool,
     failed: bool,
@@ -115,12 +91,35 @@ pub(super) struct Scenes {
 
 impl Scenes {
     pub fn new(mut theme: Theme, settings: Settings) -> std::io::Result<Self> {
-        let (requests, rx) = mpsc::sync_channel::<(f32, Vec<Key>)>(1);
+        let probe_media = settings.available_media.is_none()
+            && theme
+                .capabilities()
+                .variants
+                .iter()
+                .any(|v| v.no_media.is_some() || v.no_videos.is_some());
+        let (requests, rx) = mpsc::sync_channel::<Batch>(1);
         let (tx, replies) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("retroflux-theme".into())
             .spawn(move || {
-                while let Ok((aspect, keys)) = rx.recv() {
+                while let Ok(Batch {
+                    aspect,
+                    keys,
+                    media,
+                }) = rx.recv()
+                {
+                    let mut settings = settings.clone();
+                    if let Some(media) = media {
+                        let mut available = Vec::new();
+                        for system in media {
+                            for kind in system.available_media() {
+                                if !available.contains(&kind) {
+                                    available.push(kind);
+                                }
+                            }
+                        }
+                        settings.available_media = Some(available);
+                    }
                     let batch = keys
                         .into_iter()
                         .map(|key| {
@@ -144,6 +143,7 @@ impl Scenes {
             wanted: Vec::new(),
             requested: 0,
             aspect: 0.,
+            probe_media,
             requests,
             replies,
             pending: false,
@@ -204,11 +204,15 @@ impl Scenes {
         }
     }
 
-    pub fn submit(&mut self) {
+    pub fn submit(&mut self, page: &Page<'_>) {
         if !self.wanted.is_empty() {
             self.pending = self
                 .requests
-                .try_send((self.aspect, std::mem::take(&mut self.wanted)))
+                .try_send(Batch {
+                    aspect: self.aspect,
+                    keys: std::mem::take(&mut self.wanted),
+                    media: (self.probe_media && !page.systems()).then(|| page.media_systems()),
+                })
                 .is_ok();
             self.failed = !self.pending;
         }

@@ -8,7 +8,7 @@ rules about when to save. Start with a smaller host:
 | Example | Run from the checkout | What it owns |
 | --- | --- | --- |
 | [Minimal player](../crates/retroflux-player/examples/minimal.rs) | `mise exec -- cargo run --locked -p retroflux-player --example minimal` | A native Pulse session and a simulated schedule. No devices, GPU or window. |
-| [Library browser](../crates/retroflux-window/examples/library_browser.rs) | `mise exec -- cargo run --locked -p retroflux-window --example library_browser -- /path/to/Roms` | A custom desktop window and read-only folder UI. No emulator is loaded. |
+| [Library browser](../crates/retroflux-window/examples/library_browser.rs) | `mise exec -- cargo run --locked -p retroflux-window --example library_browser -- /path/to/ROMs` | A custom desktop window and read-only folder UI. No emulator is loaded. |
 | [Custom player](../crates/retroflux-window/examples/custom_player.rs) | `mise exec -- cargo run --locked -p retroflux-window --example custom_player` | A single-threaded, silent Pulse viewer with an overlay, key bindings and an in-memory save. No ROM, plugin or launcher. |
 
 The custom player uses **Space** to pause or resume, **Right** to step,

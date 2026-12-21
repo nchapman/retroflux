@@ -21,6 +21,11 @@ fn wait_for_page(browser: &mut Browser) {
     }
 }
 
+fn enter_system(browser: &mut Browser) {
+    browser.open(0, false);
+    wait_for_page(browser);
+}
+
 fn selected_name(browser: &Browser) -> &str {
     let Listing::Ready(entries) = browser.listing() else {
         panic!("expected loaded listing")
@@ -79,10 +84,7 @@ fn grouped_hints_keep_separate_click_targets_at_handheld_sizes() {
             .filter_map(|x| frame.hit_test(x as f32, y).copied())
             .collect::<Vec<_>>();
         actions.dedup();
-        assert_eq!(
-            actions,
-            [Message::ToggleFavorite, Message::Back, Message::Confirm]
-        );
+        assert_eq!(actions, [Message::Actions, Message::Back, Message::Confirm]);
         // The groups must have room to separate, not shrink to ellipses.
         let gap = (0..width)
             .filter(|&x| frame.hit_test(x as f32, y).is_none())
@@ -97,13 +99,14 @@ fn grouped_hints_keep_separate_click_targets_at_handheld_sizes() {
 fn back_restores_selection_and_scroll_from_the_cached_listing() {
     let mut ui = crate::ui::new();
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("roms");
-    std::fs::create_dir(&root).unwrap();
+    let root = temp.path().join("roms/gb");
+    std::fs::create_dir_all(&root).unwrap();
     for i in 0..100 {
-        std::fs::write(root.join(format!("Example {i}.gb")), []).unwrap();
+        std::fs::write(root.join(format!("Example {i:02}.gb")), []).unwrap();
     }
     let mut browser = start(temp.path());
     wait_for_page(&mut browser);
+    enter_system(&mut browser);
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     let mut view = BrowserView::default();
     ui.layout(viewport, view.view(&mut browser, 640.0, None).0);
@@ -135,15 +138,17 @@ fn back_restores_selection_and_scroll_from_the_cached_listing() {
 fn a_shortcut_can_shift_the_last_row_past_the_previous_layout() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("roms");
-    std::fs::create_dir(&root).unwrap();
-    std::fs::write(root.join("A.gb"), []).unwrap();
+    std::fs::create_dir_all(root.join("gb")).unwrap();
+    std::fs::write(root.join("gb/A.gb"), []).unwrap();
     let mut browser = start(temp.path());
     wait_for_page(&mut browser);
     let mut view = BrowserView::default();
     let mut ui = crate::ui::new();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     ui.layout(viewport, view.view(&mut browser, 640.0, None).0);
+    enter_system(&mut browser);
     browser.played();
+    browser.back();
     let frame = ui.layout(viewport, view.view(&mut browser, 640.0, None).0);
     assert_eq!(frame.confirm(), Some(&Message::Browse(1)));
     assert_eq!(browser.index(), 1);
@@ -162,6 +167,11 @@ fn failed_empty_and_populated_pages_offer_retry_refresh_and_open() {
     wait_for_page(&mut browser);
     assert_eq!(view.view(&mut browser, 640.0, None).1, Some("Refresh"));
     std::fs::write(root.join("A.gb"), []).unwrap();
+    browser.reload();
+    wait_for_page(&mut browser);
+    assert_eq!(view.view(&mut browser, 640.0, None).1, Some("Refresh"));
+    std::fs::create_dir(root.join("gb")).unwrap();
+    std::fs::write(root.join("gb/A.gb"), []).unwrap();
     browser.reload();
     wait_for_page(&mut browser);
     assert_eq!(view.view(&mut browser, 640.0, None).1, Some("Open"));
@@ -224,25 +234,28 @@ fn startup_zoom_overrides_saved_size_and_survives_restart() {
 fn only_played_games_enter_recents_and_replaying_moves_the_same_copy_to_the_top() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
-    let root = base.join("roms");
-    std::fs::create_dir(&root).unwrap();
+    let root = base.join("roms/gb");
+    std::fs::create_dir_all(&root).unwrap();
     for name in ["A.gb", "B.gb", "C.gb"] {
         std::fs::write(root.join(name), []).unwrap();
     }
     let mut browser = start(base);
     wait_for_page(&mut browser);
+    enter_system(&mut browser);
     browser.open(2, false);
     browser.back();
     browser.open(2, true); // failed launch: no frame
     let a = browser.open(0, true).unwrap();
     browser.played();
-    assert_eq!(selection(&mut browser), 1);
+    assert_eq!(selection(&mut browser), 0);
     assert_eq!(selected_name(&browser), "A");
-    let b = browser.open(2, true).unwrap();
+    let b = browser.open(1, true).unwrap();
     browser.played();
     browser.toggle_favorite();
     wait_for_page(&mut browser);
-    assert_eq!(selection(&mut browser), 3);
+    assert_eq!(selection(&mut browser), 1);
+    browser.back();
+    assert_eq!(selection(&mut browser), 1);
     browser.open(0, false);
     wait_for_page(&mut browser);
     assert_eq!(location_name(browser.location()), "Recently Played");
@@ -265,22 +278,28 @@ fn only_played_games_enter_recents_and_replaying_moves_the_same_copy_to_the_top(
     browser.back();
     assert_eq!(selection(&mut browser), 0);
     assert_eq!(selected_name(&browser), "Recently Played");
-    assert_eq!(browser.open(1, true).unwrap().name, "A");
+    browser.open(1, false);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.open(0, true).unwrap().name, "A");
 }
 
 #[test]
-fn playlists_keep_file_order_and_restore_the_same_launch_target() {
+fn custom_collections_use_collection_sort_names_and_restore_the_same_launch_target() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
-    let folder = base.join("roms/Pocket (gb)/Series");
+    let folder = base.join("roms/gb/Series");
     std::fs::create_dir_all(&folder).unwrap();
     for file in ["Z.gb", "A.gb"] {
         std::fs::write(folder.join(file), []).unwrap();
     }
-    let lists = base.join("Collections");
-    std::fs::create_dir(&lists).unwrap();
-    let list = lists.join("Series.txt");
-    let contents = "/Roms/Pocket (gb)/Series/Z.gb\n/Roms/Pocket (gb)/Series/A.gb\n";
+    let lists = base.join("ES-DE/collections");
+    std::fs::create_dir_all(&lists).unwrap();
+    let list = lists.join("custom-Series.cfg");
+    let gamelists = base.join("ES-DE/gamelists/gb");
+    std::fs::create_dir_all(&gamelists).unwrap();
+    std::fs::write(gamelists.join("gamelist.xml"),
+        "<gameList><game><path>./Series/Z.gb</path><collectionsortname>1</collectionsortname></game></gameList>").unwrap();
+    let contents = "%ROMPATH%/gb/Series/A.gb\n%ROMPATH%/gb/Series/Z.gb\n";
     std::fs::write(&list, contents).unwrap();
 
     let mut browser = start(base);
@@ -294,7 +313,7 @@ fn playlists_keep_file_order_and_restore_the_same_launch_target() {
     assert_eq!(selected_name(&browser), "Z");
     let game = browser.open(1, true).unwrap();
     assert_eq!(game.path, folder.join("A.gb"));
-    assert_eq!(game.emulator.as_deref(), Some("gb"));
+    assert_eq!(game.system.id, "gb");
     browser.toggle_favorite();
     wait_for_page(&mut browser);
     assert_eq!(browser.favorite_selected(), Some(true));
@@ -308,14 +327,14 @@ fn playlists_keep_file_order_and_restore_the_same_launch_target() {
     assert_eq!(browser.open(1, true), Some(game.clone()));
     browser.back();
     browser.back();
-    assert_eq!(selection(&mut browser), 1);
-    browser.open(0, false);
+    assert_eq!(selection(&mut browser), 0);
+    browser.open(2, false);
     wait_for_page(&mut browser);
     assert_eq!(browser.open(0, true), Some(game.clone()));
     browser.toggle_favorite();
     wait_for_page(&mut browser);
     assert!(!browser.can_go_back());
-    assert_eq!(selected_name(&browser), "Collections");
+    assert_eq!(selected_name(&browser), "Favorites");
     assert_eq!(std::fs::read_to_string(list).unwrap(), contents);
     assert!(game.path.exists());
 }
@@ -324,24 +343,27 @@ fn playlists_keep_file_order_and_restore_the_same_launch_target() {
 fn favorites_preserve_a_missing_game_and_the_current_library_selection() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
-    let root = base.join("roms");
-    std::fs::create_dir(&root).unwrap();
+    let root = base.join("roms/gb");
+    std::fs::create_dir_all(&root).unwrap();
     for file in ["B.gb", "A.gb"] {
         std::fs::write(root.join(file), []).unwrap();
     }
     let mut browser = start(base);
     wait_for_page(&mut browser);
+    enter_system(&mut browser);
     browser.open(1, true);
     browser.toggle_favorite();
     wait_for_page(&mut browser);
-    assert_eq!(selection(&mut browser), 2);
+    assert_eq!(selection(&mut browser), 1);
     assert_eq!(selected_name(&browser), "B");
     std::fs::remove_file(root.join("B.gb")).unwrap();
-    browser.open(1, true);
+    browser.open(0, true);
     browser.toggle_favorite();
     wait_for_page(&mut browser);
-    browser.open(0, false);
+    browser.back();
+    browser.open(1, false);
     wait_for_page(&mut browser);
+    assert_eq!(browser.location(), &Location::Favorites);
     assert_eq!(selected_name(&browser), "A");
     assert!(browser.open(1, true).is_none());
     drop(browser);
@@ -362,26 +384,29 @@ fn restart_walks_only_discovered_folders_and_highlights_the_same_copy_without_op
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
     let root = base.join("roms");
-    for source in ["System (a)", "System (b)"] {
+    for source in ["Arcade A", "Arcade B"] {
         let folder = root.join(source).join("Series");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("Title.gb"), []).unwrap();
     }
     let mut browser = start(base);
     wait_for_page(&mut browser);
-    browser.open(0, true);
+    browser.open(1, true);
     wait_for_page(&mut browser);
     browser.open(0, true);
     wait_for_page(&mut browser);
-    let game = browser.open(1, true).unwrap();
-    assert_eq!(game.emulator.as_deref(), Some("b"));
+    let game = browser.open(0, true).unwrap();
+    assert_eq!(game.system.id, "Arcade B");
     drop(browser);
 
-    // Shift every index, including the selected game in a merged folder.
+    // Shift every index, including the selected game inside the second system.
     std::fs::create_dir(root.join("Another")).unwrap();
-    std::fs::create_dir(root.join("System (a)/Arcade")).unwrap();
-    std::fs::write(root.join("System (a)/Series/Another.gb"), []).unwrap();
-    std::fs::create_dir(root.join("System (a)/Series/Extras")).unwrap();
+    std::fs::write(root.join("Another/Game.gb"), []).unwrap();
+    std::fs::create_dir(root.join("Arcade B/Arcade")).unwrap();
+    std::fs::write(root.join("Arcade B/Arcade/Game.gb"), []).unwrap();
+    std::fs::write(root.join("Arcade B/Series/Another.gb"), []).unwrap();
+    std::fs::create_dir(root.join("Arcade B/Series/Extras")).unwrap();
+    std::fs::write(root.join("Arcade B/Series/Extras/Game.gb"), []).unwrap();
     let mut browser = start(base);
     for depth in 1..=2 {
         wait_for_page(&mut browser);
@@ -391,41 +416,39 @@ fn restart_walks_only_discovered_folders_and_highlights_the_same_copy_without_op
     wait_for_page(&mut browser);
     assert!(browser.details().is_none());
     assert!(browser.game_selected());
-    assert_eq!(selection(&mut browser), 3);
-    assert_eq!(browser.open(3, true), Some(game));
+    assert_eq!(selection(&mut browser), 2);
+    assert_eq!(browser.open(2, true), Some(game));
     browser.back();
     assert_eq!(selection(&mut browser), 1);
     browser.back();
-    assert_eq!(selection(&mut browser), 1);
+    assert_eq!(selection(&mut browser), 2);
     drop(browser);
 
     let mut browser = start(base);
     wait_for_page(&mut browser);
     assert!(!browser.can_go_back());
-    assert_eq!(selection(&mut browser), 1);
+    assert_eq!(selection(&mut browser), 2);
 }
 
 #[test]
 fn group_jumps_follow_sorted_display_names_and_remember_the_selected_group() {
     use Movement::{List, NextGroup, PreviousGroup};
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("roms");
+    let root = temp.path().join("roms/gb");
     std::fs::create_dir_all(root.join("2 systems")).unwrap();
-    for name in [
-        "10",
-        "2",
-        "Alpha",
-        "The arcade",
-        "Beta, A",
-        "Αλφα",
-        "αρκούδα",
-    ] {
+    std::fs::write(root.join("2 systems/Inside.gb"), []).unwrap();
+    for name in ["10", "2", "Alpha", "Arcade", "Beta", "Αλφα", "αρκούδα"] {
         std::fs::write(root.join(format!("{name}.gb")), []).unwrap();
     }
+    let gamelist = temp.path().join("ES-DE/gamelists/gb");
+    std::fs::create_dir_all(&gamelist).unwrap();
+    std::fs::write(gamelist.join("gamelist.xml"),
+        "<gameList><game><path>./Arcade.gb</path><name>The Arcade</name><sortname>Arcade</sortname></game></gameList>").unwrap();
     let mut browser = start(temp.path());
     let mut view = BrowserView::default();
     assert!(!view.navigate(&mut browser, NextGroup, false));
     wait_for_page(&mut browser);
+    enter_system(&mut browser);
     let mut ui = crate::ui::new();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     assert_eq!(
@@ -434,14 +457,14 @@ fn group_jumps_follow_sorted_display_names_and_remember_the_selected_group() {
         Some(&Message::Browse(0))
     );
     assert!(!view.navigate(&mut browser, PreviousGroup, false));
-    for expected in ["2", "Alpha", "A Beta", "Αλφα"] {
+    for expected in ["10", "Alpha", "Beta", "Αλφα"] {
         assert!(view.navigate(&mut browser, NextGroup, false));
         assert_eq!(selected_name(&browser), expected);
     }
     assert!(!view.navigate(&mut browser, NextGroup, false));
     assert!(view.navigate(&mut browser, List(Navigation::Down), false));
     assert!(!view.navigate(&mut browser, List(Navigation::Down), true));
-    for expected in ["Αλφα", "A Beta", "Alpha"] {
+    for expected in ["Αλφα", "Beta", "Alpha"] {
         assert!(view.navigate(&mut browser, PreviousGroup, false));
         assert_eq!(selected_name(&browser), expected);
     }
@@ -452,19 +475,20 @@ fn group_jumps_follow_sorted_display_names_and_remember_the_selected_group() {
     drop(browser);
     let mut browser = start(temp.path());
     wait_for_page(&mut browser);
+    wait_for_page(&mut browser);
     assert_eq!(selection(&mut browser), 5);
 }
 
 #[test]
-fn playlist_with_only_ineligible_paths_can_be_refreshed_and_paged_in_file_order() {
+fn empty_collection_can_be_refreshed_and_paged_in_title_order() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("roms");
-    let lists = temp.path().join("Collections");
+    let lists = temp.path().join("ES-DE/collections");
     std::fs::create_dir(&root).unwrap();
-    std::fs::create_dir(&lists).unwrap();
-    let list = lists.join("Picks.txt");
+    std::fs::create_dir_all(&lists).unwrap();
+    let list = lists.join("custom-Picks.cfg");
     std::fs::write(temp.path().join("Outside.gb"), []).unwrap();
-    std::fs::write(&list, "/Roms/../Outside.gb\n/Roms/Missing.gb\n").unwrap();
+    std::fs::write(&list, "%ROMPATH%/../Outside.gb\n%ROMPATH%/Missing.gb\n").unwrap();
     let mut browser = start(temp.path());
     wait_for_page(&mut browser);
     browser.open(0, false);
@@ -479,10 +503,11 @@ fn playlist_with_only_ineligible_paths_can_be_refreshed_and_paged_in_file_order(
     assert_eq!(ui.layout(viewport, empty).confirm(), Some(&Message::Retry));
     assert!(!view.navigate(&mut browser, Movement::NextGroup, false));
 
+    std::fs::create_dir(root.join("gb")).unwrap();
     let mut contents = String::new();
     for i in (0..20).rev() {
-        std::fs::write(root.join(format!("Demo {i}.gb")), []).unwrap();
-        contents.push_str(&format!("/Roms/Demo {i}.gb\n"));
+        std::fs::write(root.join(format!("gb/Demo {i:02}.gb")), []).unwrap();
+        contents.push_str(&format!("%ROMPATH%/gb/Demo {i:02}.gb\n"));
     }
     std::fs::write(list, contents).unwrap();
     browser.reload();
@@ -490,16 +515,18 @@ fn playlist_with_only_ineligible_paths_can_be_refreshed_and_paged_in_file_order(
     ui.layout(viewport, view.view(&mut browser, 400.0, None).0);
     let page = view.cursor(&browser).visible().len();
     assert!(view.navigate(&mut browser, Movement::NextGroup, false));
-    assert_eq!(selected_name(&browser), format!("Demo {}", 19 - page));
+    assert_eq!(selected_name(&browser), format!("Demo {page:02}"));
     assert!(view.navigate(&mut browser, Movement::PreviousGroup, false));
-    assert_eq!(selected_name(&browser), "Demo 19");
+    assert_eq!(selected_name(&browser), "Demo 00");
 }
 
 #[test]
 fn loaded_cover_reserves_space_outside_the_game_hit_target() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("roms");
-    std::fs::create_dir_all(root.join(".res")).unwrap();
+    let root = temp.path().join("roms/gb");
+    let covers = temp.path().join("ES-DE/downloaded_media/gb/covers");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&covers).unwrap();
     std::fs::write(root.join("Blue.gb"), []).unwrap();
     // A single solid blue pixel, PNG RGB8.
     let png = [
@@ -507,9 +534,10 @@ fn loaded_cover_reserves_space_outside_the_game_hit_target() {
         0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 16, 204, 91, 1, 0,
         1, 187, 1, 40, 183, 121, 92, 43, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
     ];
-    std::fs::write(root.join(".res/Blue.gb.png"), png).unwrap();
+    std::fs::write(covers.join("Blue.png"), png).unwrap();
     let mut browser = start(temp.path());
     wait_for_page(&mut browser);
+    enter_system(&mut browser);
     let mut view = BrowserView::default();
     let mut ui = crate::ui::new();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();

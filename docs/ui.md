@@ -18,7 +18,7 @@ carousel, left and right move between entries rather than paging.
 | Previous / next initial | Q / E | L / R |
 | First / last | Home / End | — |
 | Open, play, toggle demo favorite or apply | Enter or Space | A (east) |
-| [Add or remove a favorite](library.md#favorites) | Y | Y |
+| [Game actions](library.md#favorites) | Y | Y |
 | Launch fresh (skip automatic resume) | X | X |
 | Back | Escape or Backspace | B (south) |
 | UI size | S | Start |
@@ -30,9 +30,9 @@ the previous group. R goes to the start of the next. In
 [Recently Played](library.md#recently-played), [Collections](library.md#collections), the demo and the size picker, those
 buttons page instead. Small arrows above and below a list mark the directions
 with more rows. The launcher keeps navigation
-on the right. Highlighting a game adds a Favorite or Unfavorite hint on the
-left. Each hint is a separate tap target, even when it shares a pill. Start
-and X still work without a hint. Percentages appear only in the size picker.
+on the right. Highlight a game and choose **Actions** on the left to see details,
+add or remove a favorite, start fresh when playback is enabled or change UI size. Each hint is a separate tap target, even when it shares a pill. Start
+and X also work as shortcuts. Percentages appear only in the size picker.
 
 Click or tap a row or footer hint to activate it. Use `-`, `+` or `0` to
 change or reset zoom. With a library, the launcher remembers this setting
@@ -42,7 +42,7 @@ constrain the size. During playback the same window shows the game.
 **F1** on desktop, **Back** on Android, **Menu** on Linux handhelds, **L3 + R3**, or a tap on the
 game opens the [game menu](cli.md#windowed-shortcuts).
 
-For a dedicated device, use `retroflux ui --fullscreen /path/to/Roms`
+For a dedicated device, use `retroflux ui --fullscreen /path/to/ROMs`
 as the startup command in a graphical session. Add `--emulators DIR` only
 for trusted local cores, and set a writable local working directory outside
 the ROM tree. This doesn't install a login service or change power settings.

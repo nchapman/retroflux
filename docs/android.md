@@ -43,11 +43,15 @@ restarting. With `adb` on your path, copy a cartridge you have permission to
 use, such as Tangram Games' [Tobu Tobu Girl](https://tangramgames.itch.io/tobutobugirl):
 
 ```sh
-adb -d push "Tobu Tobu Girl.gb" /sdcard/Android/data/org.retroflux.handheld/files/Library/
+base=/sdcard/Android/data/org.retroflux.handheld/files
+adb -d shell mkdir -p "$base/ROMs/gb"
+adb -d push "Tobu Tobu Girl.gb" "$base/ROMs/gb/"
 adb -d shell am start -S -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
     -n org.retroflux.handheld/android.app.NativeActivity
 ```
 
+Use `ROMs/gbc/` for Game Boy Color. Put optional [ES-DE data](library.md#library-layout)
+in `files/ES-DE/` beside `files/ROMs/`. The demo lives in `ROMs/pulse/`.
 If the external directory is unavailable, the app opens its internal Pulse
 library instead. Restore external storage and restart to see your games.
 
@@ -60,7 +64,7 @@ originals elsewhere.
 
 ## Try it
 
-- Use the D-pad and A to open a game, or tap its row. Y toggles a favorite;
+- Use the D-pad and A to open a system, then a game, or tap its row. Y opens Game Actions;
   Start opens the UI size selector. B goes back in the library.
 - Use the D-pad, A, B, Start and Select in Game Boy games. In Pulse, hold B
   to reverse the moving bar. To pause, tap the screen, press
