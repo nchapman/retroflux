@@ -11,7 +11,8 @@ use retroflux_native::Game;
 
 use super::{Controls, Screen, Session, audio, events, input};
 
-fn fixtures(screen: &mut Screen, size: (u32, u32)) -> AppResult<()> {
+fn fixtures(screen: &mut Screen, device: super::Device) -> AppResult<()> {
+    let size = device.size();
     let mut output = std::env::var_os("RETROFLUX_CAPTURE")
         .map(|path| File::create_new(std::path::PathBuf::from(path)))
         .transpose()?;
@@ -50,6 +51,9 @@ fn fixtures(screen: &mut Screen, size: (u32, u32)) -> AppResult<()> {
     let pixels = screen.capture.as_deref().unwrap();
     if pixels[w / 4] != 0xf800 || pixels[(h - 1) * w + 3 * w / 4] != 0xffff || pixels[0] != 0 {
         return Err("Wrong RGB565 colors, orientation or aspect".into());
+    }
+    if std::env::var("SDL_VIDEODRIVER").as_deref() == Ok("dummy") && device.onion {
+        screen.video.check_scanout()?;
     }
     let mut pause = pause::Menu::new("Pulse", Platform::MiyooMini);
     pause.draw(screen, size, None, &mut frames, || {})?;
@@ -114,10 +118,11 @@ pub fn exercise(
     host: &mut Session<impl Fn(Launch) -> Result<Game, String>>,
     screen: &mut Screen,
     wakes: &Receiver<()>,
-    size: (u32, u32),
+    device: super::Device,
 ) -> AppResult<()> {
+    let size = device.size();
     screen.capture = Some(Vec::with_capacity((size.0 * size.1) as usize));
-    fixtures(screen, size)?;
+    fixtures(screen, device)?;
     let mut controls = Controls::default();
     let end = Instant::now() + Duration::from_secs(30);
     let wait = |ms| -> AppResult<()> {
@@ -132,7 +137,7 @@ pub fn exercise(
         wait(10)?;
     }
     screen.video.tap(input::SPACE)?;
-    if !events(host, &mut controls, &mut screen.video, false) || !host.app.playing() {
+    if !events(host, &mut controls, &mut screen.video, device.plus) || !host.app.playing() {
         return Err("SDL keyboard failed to launch Pulse".into());
     }
     host.app.game().unwrap().set_active(true);
@@ -154,7 +159,7 @@ pub fn exercise(
         }
     }
     screen.video.tap(input::ESCAPE)?;
-    if !events(host, &mut controls, &mut screen.video, false) {
+    if !events(host, &mut controls, &mut screen.video, device.plus) {
         return Err("Unexpected SDL quit".into());
     }
     host.app.draw(screen, size, || {})?;

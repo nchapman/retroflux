@@ -1,4 +1,4 @@
-//! SDL 1.2 host for LessUI's Miyoo Mini family and windowed Linux development.
+//! SDL 1.2 host for Miyoo Mini handhelds and windowed Linux development.
 mod audio;
 mod display;
 mod input;
@@ -17,6 +17,7 @@ use retroflux_native::Game;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Device {
+    onion: bool,
     high_resolution: bool,
     plus: bool,
 }
@@ -31,6 +32,7 @@ impl Device {
             _ => return Err("Expected a Miyoo Mini or Mini Plus running LessUI".into()),
         };
         Ok(Self {
+            onion: false,
             high_resolution,
             plus,
         })
@@ -107,7 +109,7 @@ fn run(storage: Storage<Device>, smoke: bool) -> AppResult<()> {
         )
     });
     if smoke {
-        return smoke::exercise(&mut host, &mut screen, &wakes, size);
+        return smoke::exercise(&mut host, &mut screen, &wakes, device);
     }
     while events(&mut host, &mut controls, &mut screen.video, device.plus) {
         let delay = host.update(&mut screen)?;
@@ -125,16 +127,24 @@ fn run(storage: Storage<Device>, smoke: bool) -> AppResult<()> {
 fn main() -> AppResult<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let flag = args.first().and_then(|s| s.to_str());
+    let onion = matches!(flag, Some("--onion" | "--smoke-onion"));
     let local = Device {
+        onion,
         high_resolution: matches!(flag, Some("--local-560p" | "--smoke-560p")),
-        plus: false,
+        plus: onion,
     };
     match (flag, args.len()) {
-        (Some("--smoke" | "--smoke-560p"), 1) => {
+        (Some("--smoke" | "--smoke-560p" | "--smoke-onion"), 1) => {
             let temp = tempfile::tempdir()?;
             run(Storage::local(local, temp.path())?, true)
         }
         (Some("--local" | "--local-560p"), 2) => {
+            run(Storage::local(local, Path::new(&args[1]))?, false)
+        }
+        (Some("--onion"), 2) => {
+            if std::env::var("DEVICE_ID").as_deref() != Ok("354") {
+                return Err("Expected a Miyoo Mini Plus running Onion".into());
+            }
             run(Storage::local(local, Path::new(&args[1]))?, false)
         }
         (Some("--lessui"), 1) => {
@@ -142,7 +152,7 @@ fn main() -> AppResult<()> {
             run(Storage::lessui(device)?, false)
         }
         _ => Err(
-            "Usage: retroflux-miyoo --local[-560p] SD_DIRECTORY | --lessui | --smoke[-560p]".into(),
+            "Usage: retroflux-miyoo --local[-560p] SD_DIRECTORY | --onion DEV_DIRECTORY | --lessui | --smoke[-560p|-onion]".into(),
         ),
     }
 }

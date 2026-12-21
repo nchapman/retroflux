@@ -107,6 +107,7 @@ run = [
     "cargo test --locked -p retroflux-handheld --features miyoo",
     "cargo run --locked --release -p retroflux-handheld --bin retroflux-miyoo --features miyoo -- --smoke",
     "cargo run --locked --release -p retroflux-handheld --bin retroflux-miyoo --features miyoo -- --smoke-560p",
+    "cargo run --locked --release -p retroflux-handheld --bin retroflux-miyoo --features miyoo -- --smoke-onion",
 ]
 
 [tasks."miyoo:build"]

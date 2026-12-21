@@ -10,13 +10,15 @@ use retroflux_frontend::AppResult;
 use super::Device;
 
 unsafe extern "C" {
-    fn mini_open(width: c_int, height: c_int) -> *mut c_void;
+    fn mini_open(width: c_int, height: c_int, use_32bit: c_int) -> *mut c_void;
     fn mini_lock(screen: *mut c_void, width: c_int, height: c_int, stride: *mut c_int) -> *mut u16;
     fn mini_unlock(screen: *mut c_void);
+    fn mini_check_scanout() -> c_int;
     fn mini_poll(key: *mut c_int) -> c_int;
     fn mini_tap(key: c_int) -> c_int;
     fn SDL_GetError() -> *mut c_char;
-    fn SDL_Flip(screen: *mut c_void) -> c_int;
+    fn mini_flip(screen: *mut c_void) -> c_int;
+    fn mini_close(screen: *mut c_void);
     fn SDL_Quit();
 }
 
@@ -48,7 +50,7 @@ impl Video {
         }
         let size = device.size();
         // SAFETY: Exclusive video initialization, with a known panel mode.
-        let screen = unsafe { mini_open(size.0 as i32, size.1 as i32) };
+        let screen = unsafe { mini_open(size.0 as i32, size.1 as i32, device.onion.into()) };
         let Some(screen) = NonNull::new(screen) else {
             let message = error();
             // SAFETY: No other SDL owner can be active, even on partial init.
@@ -57,6 +59,14 @@ impl Video {
             return Err(message.into());
         };
         Ok(Self { screen, size })
+    }
+
+    pub fn check_scanout(&self) -> AppResult<()> {
+        // SAFETY: Called on the video thread after unlocking the surface.
+        if unsafe { mini_check_scanout() } < 0 {
+            return Err(error().into());
+        }
+        Ok(())
     }
 
     pub fn poll(&mut self) -> Option<Event> {
@@ -110,7 +120,7 @@ impl Video {
         drop(lock);
         before();
         // SAFETY: The surface is unlocked and remains owned by SDL.
-        if unsafe { SDL_Flip(screen) } < 0 {
+        if unsafe { mini_flip(screen) } < 0 {
             return Err(error().into());
         }
         Ok(())
@@ -120,7 +130,7 @@ impl Video {
 impl Drop for Video {
     fn drop(&mut self) {
         // SAFETY: Video is the unique SDL owner. The host joins playback first.
-        unsafe { SDL_Quit() };
+        unsafe { mini_close(self.screen.as_ptr()) };
         ACTIVE.store(false, Ordering::Release);
     }
 }

@@ -65,7 +65,7 @@ if "$compare"; then
 fi
 
 export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy LD_BIND_NOW=1
-for flag in --smoke --smoke-560p; do
+for flag in --smoke --smoke-560p --smoke-onion; do
     if "$compare"; then
         export RETROFLUX_CAPTURE="$captures/arm$flag.raw"
     fi

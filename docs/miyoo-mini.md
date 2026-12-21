@@ -1,10 +1,10 @@
 # Retroflux Handheld on the Miyoo Mini
 
 `retroflux-miyoo` is an experimental ARMv7 hard-float build for LessUI on the
-Miyoo Mini and Mini Plus. It runs the [shared handheld application](handheld.md)
+Miyoo Mini and Mini Plus, with a development mode for Onion on the Mini Plus. It runs the [shared handheld application](handheld.md)
 with Pulse and the built-in Game Boy / Game Boy Color core, without SDL2,
-GLES, CPAL or external Libretro cores. **Tested on Linux and QEMU, not on a
-physical Mini.** No device access is needed for the following checks.
+GLES, CPAL or external Libretro cores. The Onion build has run on a physical Mini Plus;
+the LessUI package has only been tested on Linux and QEMU.
 
 ## Play locally
 
@@ -79,6 +79,18 @@ For a native CPU benchmark, run `mise run video:bench`. It times conversion,
 frame handoff and Fit scaling for 160×144 RGB565 input at both resolutions,
 not emulation or SDL display flips.
 
+## Test on Onion (Mini Plus only)
+
+From an Onion App launcher, run `exec ./retroflux-miyoo --onion "$PWD/card"`
+with the working directory set to the app's own directory. Use a dedicated
+`card` subdirectory: this mode seeds Pulse and uses the local layout above,
+not Onion's shared ROM and save directories. It expects `DEVICE_ID=354`
+from Onion. Leave the system launcher and boot files in place. Don't run a
+second framebuffer owner alongside MainUI.
+
+`--smoke-onion` runs the temporary-library diagnostic with Plus controls.
+With SDL's dummy video driver it also checks the rotated 32-bit output.
+
 ## Try the LessUI package
 
 Run `mise run miyoo:package`. Back up the card and copy **only**
@@ -108,8 +120,10 @@ and the same [presentation contract](../crates/retroflux-frontend/src/ui/graphic
 The Mini [adapter](../apps/retroflux-handheld/src/miyoo/sdl.rs) borrows a
 pitched RGB565 surface only until unlock. [Video](../crates/retroflux-video/src/rgb565.rs)
 scales into it directly; the [software UI](../crates/retroflux-ui/src/render/software.rs)
-reuses the GPU renderers' prepared quads and glyphs. SDL flips the surface;
-the host doesn't rotate it again. The [audio worker](../apps/retroflux-handheld/src/miyoo/audio.rs)
+reuses the GPU renderers' prepared quads and glyphs. LessUI's SDL handles
+rotation. On Onion the host instead rotates 180° while expanding RGB565
+into the 32-bit display before flipping. On the Mini Plus, requesting 16 bpp
+produced diagonal artifacts and a plain 32-bit blit appeared upside down. The [audio worker](../apps/retroflux-handheld/src/miyoo/audio.rs)
 feeds SDL's callback using the shared queue, pacing and converter, and stops
 callbacks before freeing their state.
 
@@ -124,7 +138,9 @@ callbacks before freeing their state.
   `GFX_FLIPWAIT=1` and `GFX_BLOCKING=1`; the shadow allocation can fall back
   to asynchronous access. The SDK dummy driver doesn't exercise this path.
 - [Onion `07505ea5`](https://github.com/OnionUI/Onion/blob/07505ea58c7bba698d6b9220ff43946a43cac76b/src/common/utils/sdl_direct_fb.h)
-  also has a direct framebuffer path with explicit rotation and evdev input.
+  has a direct framebuffer path with explicit rotation and evdev input.
+  Its [SDL setup](https://github.com/OnionUI/Onion/blob/07505ea58c7bba698d6b9220ff43946a43cac76b/src/common/utils/sdl_init.h)
+  requests a 32-bit hardware surface.
   Its [RetroArch patch `f9e959f7`](https://github.com/OnionUI/RetroArch-patch/blob/f9e959f7445d2ba0a4dd6279da41a095163767f2/src/gfx/drivers/miyoomini/gfx.c)
   manages blits and fences itself. Don't assume interchangeable SDL builds.
 - [RetroArch `69a4f0e`](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/sdl_dingux_gfx.c#L797-L868)
