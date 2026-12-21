@@ -45,6 +45,45 @@ sides and each keeps its locked dependencies. Use [frozen verification](suites.m
 and differential tests before accepting a change. Never average away a game
 that regresses, or optimize for a specific title.
 
+## Profile a CPU decoder
+
+Start with a prediction. For example: “Reducing branch dispatch cost
+should help a branch-heavy interval more than one with similar dispatch
+volume but few branches.” Pin a baseline and pick both a likely win and
+a contrasting route **before** changing the hot code.
+
+1. **Count the actual match.** Add
+   `profile(feature = "profile", "cpu.arm.family", ROWS, crate::profile::arm)`
+   to the existing `#[decoder(...)]` options. This emits no callback or
+   metadata when disabled. No second decode, manual list of names, SDK
+   feature or Lab dependency is required. In the profile build the
+   generated `pub(crate) const ROWS` contains names in source order.
+   Store `[0u64; ROWS.len()]` in the guest's frame capture, increment
+   slot `i` in `arm(i: usize)`, then zip names and counts **including
+   zeros** at the frame boundary. Use distinct groups for different maps.
+   Names must fit the [capture limits](#capture-contract-for-ports).
+2. **Check the denominator.** The generated `dist.cpu.arm.family.*`
+   counts one selection per entry to this match, including its explicit
+   fallback (`_`). It does not count instructions that failed a condition
+   before the match or work skipped by an idle fold. Check this against
+   independent dispatch and skip counts per frame. A nested match counts
+   a subset again. Never sum parent and child groups. If a map has one
+   catch-all row or builds a table at compile time, instrument the actual
+   runtime selector instead.
+3. **Connect the timeline.** In the capture's `drilldowns`, associate
+   `cpu.arm.dispatch` with `["cpu.arm.family"]`. Run `profile breakdown`
+   on a bucket to see event counts and shares across cases. Use
+   `profile explain --counter cpu.arm.dispatch` on the exact interval;
+   check the distribution totals and related groups in the timeline.
+   Use `contrast` to hold dispatch volume roughly constant, not to claim
+   the isolated cost of a row. Counted work isn't host time.
+4. **Test the change.** Alternate [paired release runs](bench-compare.md)
+   without counters on the same inputs. Retain digests, code size, per-case
+   changes and slowest windows. Repeat outliers. Recheck the full suite
+   and [frozen parity](port-verification.md) before accepting a win.
+   For shared decoder changes run the [CPU performance gate](cpu-performance.md).
+   See the [CPU results](cpu-toolkit-results.md) for past rounds.
+
 ## Rebuild an offline report
 
 ```sh

@@ -24,12 +24,15 @@ glow = "0.18"
 khronos-egl = { version = "6", features = ["dynamic"] }
 libloading = "=0.9.1"
 png = "0.18"
+proc-macro2 = "1"
+quote = "1"
 pollster = "0.4"
 rtrb = "0.4.1"
 sdl2 = "0.38"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rubato = { version = "5.1.1", default-features = false }
+syn = { version = "2", features = ["full"] }
 taffy = { version = "0.17", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 tempfile = "3"
 thiserror = "2"
@@ -40,6 +43,7 @@ wgpu = "31"
 winit = "0.30"
 zstd = { version = "0.13", default-features = false }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+retroflux-cpu-macros = { path = "crates/retroflux-cpu-macros" }
 retroflux-recording = { path = "crates/retroflux-recording" }
 retroflux-trace = { path = "crates/retroflux-trace" }
 retroflux-profile = { path = "crates/retroflux-profile" }

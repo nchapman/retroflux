@@ -37,6 +37,17 @@ From this checkout, use the release-mode mise tasks:
 Run `mise run check` for code changes. For docs only, stage new Markdown
 files before `mise run docs:check`; the checker uses Git’s file list.
 
+## CPU changes
+
+- For CPU toolkit, decoder, arithmetic, dispatch or execution-loop changes, run
+  `mise run cpu:check` and follow the [performance gate](docs/cpu-performance.md).
+  Compare with `mise run cpu:bench -- --base <known-good>` before repinning.
+  For guest edits, also compare the guest itself with `bench:compare`.
+- Check compiler and release-profile changes on the same workloads. Investigate
+  confirmed slowdowns per CPU and document any accepted tradeoff. Never waive
+  a digest or replay mismatch. After repinning, run `cpu:verify` on a trusted
+  machine with explicit authorization for the local projects.
+
 ## Recording gameplay
 
 - Use the port’s existing tooling and approved AI playtester for new gameplay.

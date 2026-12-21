@@ -10,6 +10,9 @@ See [architecture](docs/architecture.md) for current workspace boundaries,
 [compatibility](docs/compatibility.md) for tested builds and [milestone history](#milestone-history)
 for the original phases. Phase numbers are not the order of remaining work.
 
+**CPU toolkit branches:** The [adoption plan](docs/cpu-toolkit-plan.md) covers
+six rounds of parallel implementation and shared API review across eight CPUs.
+
 **Starting another port?** Follow the [port checklist](docs/port-verification.md)
 and [generate a pilot](docs/suites.md#record-a-new-route) before implementing
 the machine. Each port owns its presets, approved inputs and results.
