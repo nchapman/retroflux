@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import mac_playtest
 import playtest_package as package
 
 
@@ -19,6 +20,33 @@ class PlaytestTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+
+    def test_finder_bundle_requires_pinned_native_inputs(self):
+        desktop = self.root / 'macos-arm64'
+        (desktop / 'notices').mkdir(parents=True)
+        archive = self.root / package.ARCHIVE
+        archive.write_bytes(b'private sources')
+        helper = desktop / 'retroflux'
+        helper.write_bytes(b'player')
+        (desktop / 'notices/LICENSE').write_bytes(b'terms')
+        record = dict(version=package.VERSION, target=desktop.name, source_sha256=package.digest(archive),
+                      native_profile='full', technical_previews=['psx'], commits={'psx': 'a' * 40})
+
+        def seal():
+            (desktop / 'BUILD.json').write_text(json.dumps(record))
+            files = {p.relative_to(self.root).as_posix(): package.digest(p)
+                     for p in self.root.rglob('*') if p.is_file() and p.name != 'SHA256SUMS'}
+            (self.root / 'SHA256SUMS').write_bytes(package.sums(files))
+
+        seal()
+        self.assertEqual(mac_playtest.verify(self.root), ['psx'])
+        helper.write_bytes(b'different player')
+        with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+            mac_playtest.verify(self.root)
+        record.pop('native_profile')
+        seal()
+        with self.assertRaisesRegex(ValueError, 'native macOS'):
+            mac_playtest.verify(self.root)
 
     def test_native_pins_and_private_feature_selection(self):
         native = self.root / 'crates/retroflux-native/Cargo.toml'

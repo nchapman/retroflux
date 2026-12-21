@@ -9,12 +9,19 @@ use retroflux_sdk::{Content, CoreError, Emulator, NativeSession};
 
 use super::Worker;
 
+pub struct Cartridge {
+    kind: Kind,
+    path: PathBuf,
+    saves: PathBuf,
+    bytes: Option<Vec<u8>>,
+}
+
 // Keep discovery and dispatch on the same compile-time list. Never open a
 // library supplied by a content directory. The SDK owns the extensions.
 macro_rules! register {
     ($($(#[$attr:meta])* $variant:ident: $core:ty, $limit:expr, $load:ident;)+) => {
-        pub enum Cartridge {
-            $($(#[$attr])* $variant { path: PathBuf, saves: PathBuf },)+
+        enum Kind {
+            $($(#[$attr])* $variant,)+
         }
 
         const FORMATS: &[&[&str]] = &[
@@ -22,41 +29,54 @@ macro_rules! register {
         ];
 
         impl Cartridge {
-            pub fn new(path: PathBuf, saves: &Path) -> Result<Self, String> {
-                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
-                if ambiguous(ext) {
+            // A zero limit marks path-only disc loaders. In particular, an
+            // archived BIN is a Genesis cartridge even in a combined build.
+            pub fn member_extensions() -> Vec<String> {
+                let mut extensions = Vec::new();
+                $(
+                    $(#[$attr])*
+                    if $limit != 0 {
+                        extensions.extend(<$core as Emulator>::INFO.extensions.iter().map(|s| s.to_string()));
+                    }
+                )+
+                extensions
+            }
+
+            fn kind(source: &Path, archived: bool) -> Result<Kind, String> {
+                let ext = source.extension().and_then(|e| e.to_str()).unwrap_or_default();
+                if !archived && ambiguous(ext) {
                     return Err("Ambiguous BIN: use .md for Genesis or .cue/.chd for PlayStation".into());
                 }
                 $(
                     $(#[$attr])*
-                    if <$core as Emulator>::INFO.extensions.iter().any(|s| s.eq_ignore_ascii_case(ext)) {
-                        return Ok(Self::$variant { path, saves: saves.to_owned() });
+                    if (!archived || $limit != 0)
+                        && <$core as Emulator>::INFO.extensions.iter().any(|s| s.eq_ignore_ascii_case(ext))
+                    {
+                        return Ok(Kind::$variant);
                     }
                 )+
                 Err("Unsupported cartridge for this build".into())
             }
 
             pub fn name(&self) -> &'static str {
-                match self {
-                    $($(#[$attr])* Self::$variant { .. } => <$core as Emulator>::INFO.name,)+
+                Self::core_name(&self.kind)
+            }
+
+            fn core_name(kind: &Kind) -> &'static str {
+                match kind {
+                    $($(#[$attr])* Kind::$variant => <$core as Emulator>::INFO.name,)+
                 }
             }
 
-            pub(super) fn paths(&self) -> (&Path, &Path) {
-                match self {
-                    $($(#[$attr])* Self::$variant { path, saves } => (path, saves),)+
-                }
-            }
-
-            fn limit(&self) -> u64 {
-                match self {
-                    $($(#[$attr])* Self::$variant { .. } => $limit,)+
+            fn limit(kind: &Kind) -> u64 {
+                match kind {
+                    $($(#[$attr])* Kind::$variant => $limit,)+
                 }
             }
 
             pub(super) fn play(self, player: Player, worker: Worker<'_>, open: impl Fn(AvInfo, u8) -> Option<Sound>) -> Result<(), String> {
-                match self {
-                    $($(#[$attr])* Self::$variant { .. } => super::play::<$core>(self, player, worker, open, $load),)+
+                match self.kind {
+                    $($(#[$attr])* Kind::$variant => super::play::<$core>(self, player, worker, open, $load),)+
                 }
             }
         }
@@ -130,19 +150,65 @@ pub const EXTENSIONS: &[&str] = &{
 };
 
 impl Cartridge {
-    pub(super) fn read(&self) -> io::Result<Vec<u8>> {
-        let path = self.paths().0;
-        if !path.metadata()?.is_file() {
-            return Err(io::Error::other("Expected a regular cartridge file"));
-        }
-        let file = std::fs::File::open(path)?;
-        let size = file.metadata()?.len();
-        if size == 0 || size > self.limit() {
+    pub fn new(path: PathBuf, saves: &Path) -> Result<Self, String> {
+        Ok(Self {
+            kind: Self::kind(&path, false)?,
+            path,
+            saves: saves.to_owned(),
+            bytes: None,
+        })
+    }
+
+    pub fn from_member(
+        path: PathBuf,
+        saves: &Path,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Self, String> {
+        let size = bytes.len() as u64;
+        let cart = Self {
+            kind: Self::kind(Path::new(name), true)?,
+            path,
+            saves: saves.to_owned(),
+            bytes: Some(bytes),
+        };
+        Self::check_size(&cart.kind, size).map_err(|e| e.to_string())?;
+        Ok(cart)
+    }
+
+    pub(super) fn paths(&self) -> (&Path, &Path) {
+        (&self.path, &self.saves)
+    }
+
+    pub fn check_member(name: &str, size: u64) -> io::Result<()> {
+        let kind = Self::kind(Path::new(name), true).map_err(io::Error::other)?;
+        Self::check_size(&kind, size)
+    }
+
+    fn check_size(kind: &Kind, size: u64) -> io::Result<()> {
+        if size == 0 || size > Self::limit(kind) {
             return Err(io::Error::other(format!(
                 "Invalid {} cartridge size: {size} bytes",
+                Self::core_name(kind)
+            )));
+        }
+        Ok(())
+    }
+
+    pub(super) fn read(&mut self) -> io::Result<Vec<u8>> {
+        if let Some(bytes) = self.bytes.take() {
+            return Ok(bytes);
+        }
+        let path = self.paths().0;
+        if !path.metadata()?.is_file() {
+            return Err(io::Error::other(format!(
+                "Expected a regular {} cartridge file",
                 self.name()
             )));
         }
+        let file = std::fs::File::open(path)?;
+        let size = file.metadata()?.len();
+        Self::check_size(&self.kind, size)?;
         let mut bytes = Vec::with_capacity(size as usize);
         file.take(size + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 != size {
@@ -153,10 +219,10 @@ impl Cartridge {
 }
 
 pub(super) type Loader<E> =
-    fn(&Cartridge, &[(&str, &str)]) -> Result<(NativeSession<E>, Vec<u8>), CoreError>;
+    fn(&mut Cartridge, &[(&str, &str)]) -> Result<(NativeSession<E>, Vec<u8>), CoreError>;
 
 pub(super) fn cartridge<E: Emulator>(
-    cart: &Cartridge,
+    cart: &mut Cartridge,
     choices: &[(&str, &str)],
 ) -> Result<(NativeSession<E>, Vec<u8>), CoreError> {
     let bytes = cart.read()?;
@@ -166,7 +232,7 @@ pub(super) fn cartridge<E: Emulator>(
 
 #[cfg(feature = "playstation")]
 fn disc(
-    cart: &Cartridge,
+    cart: &mut Cartridge,
     choices: &[(&str, &str)],
 ) -> Result<(NativeSession<native_retroflux_psx::Core>, Vec<u8>), CoreError> {
     use native_retroflux_psx::Core;
@@ -216,7 +282,7 @@ impl Saves {
         host: &mut Host<'_>,
     ) -> Result<Self, retroflux_sdk::CoreError> {
         let mut files = Self::default();
-        if matches!(cartridge, Cartridge::Pulse { .. }) {
+        if matches!(cartridge.kind, Kind::Pulse) {
             return Ok(files);
         }
         let (_, saves) = cartridge.paths();

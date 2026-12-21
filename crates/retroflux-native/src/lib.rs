@@ -32,6 +32,63 @@ pub fn log_launch(stage: &'static str) {
     }
 }
 
+/// Resolve the core and validate any in-memory member before opening a window.
+/// The launch path remains the settings identity, never the member name.
+pub struct PreparedGame {
+    platform: retroflux_frontend::Platform,
+    title: String,
+    cartridge: Cartridge,
+}
+
+impl PreparedGame {
+    /// Validate declared member size before allocating a cartridge buffer.
+    pub fn check_member(name: &str, size: u64) -> std::io::Result<()> {
+        Cartridge::check_member(name, size)
+    }
+
+    pub fn member_extensions() -> Vec<String> {
+        Cartridge::member_extensions()
+    }
+
+    pub fn new(
+        launch: Launch,
+        saves: &Path,
+        member: Option<(String, Vec<u8>)>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            platform: launch.platform,
+            title: launch.game.name,
+            cartridge: match member {
+                Some((name, bytes)) => {
+                    Cartridge::from_member(launch.game.path, saves, &name, bytes)?
+                }
+                None => Cartridge::new(launch.game.path, saves)?,
+            },
+        })
+    }
+
+    #[cfg(feature = "device")]
+    pub fn start(self, wake: impl Fn() + Send + 'static, muted: bool) -> Result<Game, String> {
+        self.start_with_audio(wake, move |mode, volume| {
+            if muted {
+                None
+            } else {
+                playback::open_sound(mode, volume)
+            }
+        })
+    }
+
+    fn start_with_audio(
+        self,
+        wake: impl Fn() + Send + 'static,
+        open: impl Fn(retroflux_core::AvInfo, u8) -> Option<retroflux_audio::Sound> + Send + 'static,
+    ) -> Result<Game, String> {
+        let (player, frames) =
+            Playback::spawn(self.cartridge, wake, open).map_err(|e| e.to_string())?;
+        Ok(Game::new(self.platform, self.title, player, frames))
+    }
+}
+
 pub struct Game {
     screen: GameScreen<NativeControl>,
 }
@@ -55,9 +112,7 @@ impl Game {
         wake: impl Fn() + Send + 'static,
         open: impl Fn(retroflux_core::AvInfo, u8) -> Option<retroflux_audio::Sound> + Send + 'static,
     ) -> Result<Self, String> {
-        let cartridge = Cartridge::new(launch.game.path, saves)?;
-        let (player, frames) = Playback::spawn(cartridge, wake, open).map_err(|e| e.to_string())?;
-        Ok(Self::new(launch.platform, launch.game.name, player, frames))
+        PreparedGame::new(launch, saves, None)?.start_with_audio(wake, open)
     }
 
     /// Open a host-authorized core on its playback thread. As with SDK games,

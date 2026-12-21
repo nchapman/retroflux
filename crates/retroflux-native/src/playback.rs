@@ -255,7 +255,7 @@ impl AudioSink for Discard {
 }
 
 fn play<E: Emulator>(
-    cartridge: Cartridge,
+    mut cartridge: Cartridge,
     mut player: Player,
     worker: Worker<'_>,
     open: impl Fn(AvInfo, u8) -> Option<Sound>,
@@ -264,7 +264,9 @@ fn play<E: Emulator>(
     let (path, directory) = cartridge.paths();
     std::fs::create_dir_all(directory).map_err(|e| format!("Opening saves: {e}"))?;
     let settings = Settings::open::<E>(path, directory).map_err(|e| e.to_string())?;
-    let (mut session, bytes) = load(&cartridge, &settings.choices()).map_err(|e| e.to_string())?;
+    let (mut session, bytes) =
+        load(&mut cartridge, &settings.choices()).map_err(|e| e.to_string())?;
+    let (_, directory) = cartridge.paths();
     log_launch("settings and core loaded");
     let slots = StateSlots::new(
         directory,

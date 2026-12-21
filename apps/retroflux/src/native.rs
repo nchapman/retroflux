@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use retroflux_frontend::{Backend, Command as Action, Control, Launch, Platform, WgpuDisplay};
 use retroflux_input::{Gamepads, Pad};
-use retroflux_native::{EXTENSIONS, Game};
+use retroflux_native::{EXTENSIONS, Game, PreparedGame};
 use retroflux_video::{Presenter, Scale};
 use retroflux_window::{Application, KeyCode, Window};
 
@@ -40,7 +40,8 @@ pub fn arguments(run: Command) -> Command {
             .requires("content")
             .conflicts_with_all(external)
             .help(format!(
-                "Play {} content with a built-in core. Window only; no --headless or --frames. \
+                "Play {} content with a built-in core. ZIPs require one matching cartridge (no discs). \
+                 Window only; no --headless or --frames. \
                  Supports --fullscreen, --save-dir, --mute and --no-gamepads. \
                  F1 or P opens the menu; F2 saves and F4 loads",
                 EXTENSIONS.join(", ")
@@ -48,14 +49,15 @@ pub fn arguments(run: Command) -> Command {
     )
 }
 
-fn launch(path: &Path) -> AppResult<Launch> {
+fn launch(path: &Path, saves: &Path) -> AppResult<PreparedGame> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or_default();
-    if !EXTENSIONS.iter().any(|s| s.eq_ignore_ascii_case(ext)) {
+    let zip = ext.eq_ignore_ascii_case("zip");
+    if !zip && !EXTENSIONS.iter().any(|s| s.eq_ignore_ascii_case(ext)) {
         return Err(format!(
-            "unsupported native content; expected {}",
+            "unsupported native content; expected {} or a single-cartridge ZIP",
             EXTENSIONS.join(", ")
         )
         .into());
@@ -63,7 +65,16 @@ fn launch(path: &Path) -> AppResult<Launch> {
     if !path.metadata()?.is_file() {
         return Err("expected a regular content file".into());
     }
-    Ok(Launch {
+    let member = if zip {
+        Some(retroflux_libretro::read_zip_member_checked(
+            path,
+            &PreparedGame::member_extensions(),
+            PreparedGame::check_member,
+        )?)
+    } else {
+        None
+    };
+    let launch = Launch {
         game: retroflux_library::Game {
             name: retroflux_library::game_title(&path.file_stem().unwrap().to_string_lossy()),
             path: path.to_owned(),
@@ -72,14 +83,15 @@ fn launch(path: &Path) -> AppResult<Launch> {
         },
         platform: Platform::Desktop,
         fresh: false,
-    })
+    };
+    Ok(PreparedGame::new(launch, saves, member)?)
 }
 
 pub fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
-    let launch = launch(path)?;
     let saves = args
         .get_one::<PathBuf>("save-dir")
         .expect("defaulted by clap");
+    let launch = launch(path, saves)?;
     // Keep ownership outside the window so close, worker exit and GPU failure
     // all join the worker and surface any save or load error.
     let mut session = None;
@@ -93,11 +105,7 @@ pub fn run(path: &Path, args: &ArgMatches) -> AppResult<()> {
                 .ok()
         };
         let notify = move || wake.frame_ready();
-        let game = session.insert(if args.get_flag("mute") {
-            Game::start_with_audio(launch, saves, notify, |_, _| None)?
-        } else {
-            Game::start(launch, saves, notify)?
-        });
+        let game = session.insert(launch.start(notify, args.get_flag("mute"))?);
         let focused = window.has_focus();
         game.set_active(focused);
         Ok(Desktop {
@@ -222,21 +230,50 @@ mod tests {
     use std::sync::mpsc;
 
     #[test]
+    fn zipped_cartridge_and_raw_bytes_share_state_slots() {
+        use std::io::Write;
+        use zip::{ZipWriter, write::SimpleFileOptions};
+
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("original.pulse");
+        std::fs::write(&raw, [3]).unwrap();
+        let archive = dir.path().join("renamed.ZiP");
+        let mut zip = ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        zip.start_file("readme.txt", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"unrelated").unwrap();
+        zip.start_file("nested/demo.PULSE", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&[3]).unwrap();
+        zip.finish().unwrap();
+
+        for (path, action, expected) in [
+            (raw, Action::Save, "Saved state"),
+            (archive, Action::Load, "Loaded state"),
+        ] {
+            let (wake, wakes) = mpsc::channel();
+            let mut game = launch(&path, dir.path())
+                .unwrap()
+                .start(move || wake.send(()).unwrap(), true)
+                .unwrap();
+            let control = &mut game.screen().unwrap().control;
+            control.command(action);
+            wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+            let status = control.status().unwrap();
+            assert!(status.message.starts_with(expected), "{}", status.message);
+            game.finish().unwrap();
+        }
+        assert!(!dir.path().join("nested").exists());
+    }
+
+    #[test]
     fn desktop_keyboard_pauses_without_stuck_buttons_and_uses_native_slots() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("Demo.PULSE");
         std::fs::write(&path, [3]).unwrap();
-        let launch = launch(&path).unwrap();
-        assert_eq!(launch.platform, Platform::Desktop);
-        assert_eq!(launch.game.name, "Demo");
+        let launch = launch(&path, directory.path()).unwrap();
         let (wake, wakes) = mpsc::channel();
-        let mut game = Game::start_with_audio(
-            launch,
-            directory.path(),
-            move || wake.send(()).unwrap(),
-            |_, _| panic!("unexpected audio"),
-        )
-        .unwrap();
+        let mut game = launch.start(move || wake.send(()).unwrap(), true).unwrap();
         let mut keyboard = Pad::default();
         key(&mut game, &mut keyboard, KeyCode::KeyZ, true);
         assert!(keyboard.buttons[Button::B as usize]);
