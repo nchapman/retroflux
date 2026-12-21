@@ -75,6 +75,7 @@ impl Trial {
                     if !host.app.playing() {
                         return Err("Benchmark launch failed".into());
                     }
+                    video.profile();
                     *self = Self::Running(Instant::now() + Duration::from_secs(20));
                 }
                 Ok(false)
@@ -85,6 +86,55 @@ impl Trial {
                 }
                 Ok(Instant::now() >= deadline)
             }
+        }
+    }
+}
+
+// Keep per-frame logging and allocations off the rendering path.
+pub struct Timing {
+    samples: Vec<[u32; 5]>,
+    previous: Option<Instant>,
+}
+
+impl Timing {
+    pub fn new() -> Self {
+        Self {
+            samples: Vec::with_capacity(2048),
+            previous: None,
+        }
+    }
+
+    pub fn record(&mut self, start: Instant, drawn: Instant, converted: Instant, end: Instant) {
+        let Some(previous) = self.previous.replace(end) else {
+            return;
+        };
+        if self.samples.len() < self.samples.capacity() {
+            self.samples.push(
+                [
+                    drawn - start,
+                    converted - drawn,
+                    end - converted,
+                    end - start,
+                    end - previous,
+                ]
+                .map(|d| d.as_micros() as u32),
+            );
+        }
+    }
+
+    pub fn report(mut self) {
+        let n = self.samples.len();
+        if n == 0 {
+            return;
+        }
+        eprintln!("Video: {n} intervals, times in us (median/p95/p99)");
+        for (index, label) in ["draw", "convert", "flip", "total", "interval"]
+            .iter()
+            .enumerate()
+        {
+            self.samples.sort_unstable_by_key(|s| s[index]);
+            let [median, p95, p99] = [50, 95, 99].map(|p| self.samples[n * p / 100][index]);
+            eprintln!("Video {label}: {median}/{p95}/{p99}");
         }
     }
 }

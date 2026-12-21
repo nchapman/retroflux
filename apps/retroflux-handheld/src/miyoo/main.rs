@@ -3,6 +3,7 @@ mod audio;
 mod bench;
 mod display;
 mod input;
+mod scanout;
 mod sdl;
 mod smoke;
 
@@ -123,6 +124,7 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
     result?;
     closed?;
     if mode == Mode::Bench {
+        screen.video.report();
         eprintln!("Miyoo benchmark complete");
     }
     Ok(())

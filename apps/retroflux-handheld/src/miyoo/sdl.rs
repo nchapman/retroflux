@@ -4,6 +4,7 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use retroflux_frontend::AppResult;
 
@@ -11,14 +12,18 @@ use super::Device;
 
 unsafe extern "C" {
     fn mini_open(width: c_int, height: c_int, use_32bit: c_int) -> *mut c_void;
-    fn mini_lock(screen: *mut c_void, width: c_int, height: c_int, stride: *mut c_int) -> *mut u16;
+    fn mini_lock(
+        screen: *mut c_void,
+        width: c_int,
+        height: c_int,
+        bytes: c_int,
+        stride: *mut c_int,
+    ) -> *mut c_void;
     fn mini_unlock(screen: *mut c_void);
-    fn mini_check_scanout() -> c_int;
     fn mini_poll(key: *mut c_int) -> c_int;
     fn mini_tap(key: c_int) -> c_int;
     fn SDL_GetError() -> *mut c_char;
-    fn mini_flip(screen: *mut c_void) -> c_int;
-    fn mini_close(screen: *mut c_void);
+    fn SDL_Flip(screen: *mut c_void) -> c_int;
     fn SDL_Quit();
 }
 
@@ -38,9 +43,58 @@ pub enum Event {
     Key(i32, bool),
 }
 
-pub struct Video {
+struct Surface {
     screen: NonNull<c_void>,
     size: (u32, u32),
+}
+
+impl Surface {
+    fn with_pixels<T: bytemuck::Pod>(
+        &mut self,
+        draw: impl FnOnce(&mut [T], usize) -> AppResult<()>,
+    ) -> AppResult<()> {
+        struct Lock(NonNull<c_void>);
+        impl Drop for Lock {
+            fn drop(&mut self) {
+                // SAFETY: Created exactly once per successful mini_lock.
+                unsafe { mini_unlock(self.0.as_ptr()) };
+            }
+        }
+        let (w, h) = self.size;
+        let mut stride = 0;
+        let bytes = size_of::<T>();
+        assert!(matches!(bytes, 2 | 4));
+        // SAFETY: Exclusive access to the live display; the shim checks the
+        // dimensions, pixel format, pitch and alignment for this pixel size.
+        let pixels = unsafe {
+            mini_lock(
+                self.screen.as_ptr(),
+                w as i32,
+                h as i32,
+                bytes as i32,
+                &mut stride,
+            )
+        };
+        if pixels.is_null() {
+            return Err(error().into());
+        }
+        let _lock = Lock(self.screen);
+        let stride = stride as usize;
+        let len = (h as usize - 1) * stride + w as usize;
+        // SAFETY: SDL owns h rows with a u16 byte pitch and h <= 560.
+        // All bit patterns are valid and the borrow cannot outlive the lock.
+        draw(
+            unsafe { std::slice::from_raw_parts_mut(pixels.cast(), len) },
+            stride,
+        )
+    }
+}
+
+pub struct Video {
+    display: Surface,
+    // Only Onion needs a separate logical RGB565 frame.
+    logical: Option<Vec<u16>>,
+    timing: Option<super::bench::Timing>,
 }
 
 impl Video {
@@ -58,15 +112,38 @@ impl Video {
             ACTIVE.store(false, Ordering::Release);
             return Err(message.into());
         };
-        Ok(Self { screen, size })
+        Ok(Self {
+            display: Surface { screen, size },
+            logical: device
+                .onion
+                .then(|| vec![0; size.0 as usize * size.1 as usize]),
+            timing: None,
+        })
     }
 
-    pub fn check_scanout(&self) -> AppResult<()> {
-        // SAFETY: Called on the video thread after unlocking the surface.
-        if unsafe { mini_check_scanout() } < 0 {
-            return Err(error().into());
+    pub fn profile(&mut self) {
+        self.timing = Some(super::bench::Timing::new());
+    }
+
+    pub fn report(&mut self) {
+        if let Some(timing) = self.timing.take() {
+            timing.report();
         }
-        Ok(())
+    }
+
+    pub fn check_scanout(&mut self) -> AppResult<()> {
+        let (w, h) = self.display.size;
+        self.display.with_pixels(|pixels: &mut [u32], stride| {
+            let left = w as usize / 4;
+            let right = 3 * left;
+            let bottom = (h as usize - 1) * stride;
+            let corners =
+                [left, right, bottom + left, bottom + right].map(|i| pixels[i] & 0xffffff);
+            if corners != [0xffffff, 0x0000ff, 0x00ff00, 0xff0000] {
+                return Err("Unexpected colors or rotation on 32-bit display".into());
+            }
+            Ok(())
+        })
     }
 
     pub fn poll(&mut self) -> Option<Event> {
@@ -95,33 +172,30 @@ impl Video {
         draw: impl FnOnce(&mut [u16], usize) -> AppResult<()>,
         before: impl FnOnce(),
     ) -> AppResult<()> {
-        struct Lock(NonNull<c_void>);
-        impl Drop for Lock {
-            fn drop(&mut self) {
-                // SAFETY: Created exactly once per successful mini_lock.
-                unsafe { mini_unlock(self.0.as_ptr()) };
-            }
-        }
-        let (w, h) = self.size;
-        let screen = self.screen.as_ptr();
-        let mut stride = 0;
-        // SAFETY: Unique live SDL screen; the shim verifies size, pitch, format and alignment.
-        let pixels = unsafe { mini_lock(screen, w as i32, h as i32, &mut stride) };
-        if pixels.is_null() {
-            return Err(error().into());
-        }
-        let lock = Lock(self.screen);
-        let stride = stride as usize;
-        let len = (h as usize - 1) * stride + w as usize;
-        // SAFETY: The locked software surface has h rows, pitch at most u16::MAX
-        // bytes and h <= 560. No borrow can escape the closure or span a flip.
-        let buffer = unsafe { std::slice::from_raw_parts_mut(pixels, len) };
-        draw(buffer, stride)?;
-        drop(lock);
+        let start = self.timing.as_ref().map(|_| Instant::now());
+        let drawn = if let Some(logical) = &mut self.logical {
+            let width = self.display.size.0 as usize;
+            draw(logical, width)?;
+            let drawn = start.map(|_| Instant::now());
+            self.display.with_pixels(|display, pitch| {
+                super::scanout::present(logical, width, display, pitch, width);
+                Ok(())
+            })?;
+            drawn
+        } else {
+            self.display.with_pixels(draw)?;
+            start.map(|_| Instant::now())
+        };
         before();
+        let converted = start.map(|_| Instant::now());
         // SAFETY: The surface is unlocked and remains owned by SDL.
-        if unsafe { mini_flip(screen) } < 0 {
+        if unsafe { SDL_Flip(self.display.screen.as_ptr()) } < 0 {
             return Err(error().into());
+        }
+        if let (Some(timing), Some(start), Some(drawn), Some(converted)) =
+            (&mut self.timing, start, drawn, converted)
+        {
+            timing.record(start, drawn, converted, Instant::now());
         }
         Ok(())
     }
@@ -130,7 +204,7 @@ impl Video {
 impl Drop for Video {
     fn drop(&mut self) {
         // SAFETY: Video is the unique SDL owner. The host joins playback first.
-        unsafe { mini_close(self.screen.as_ptr()) };
+        unsafe { SDL_Quit() };
         ACTIVE.store(false, Ordering::Release);
     }
 }

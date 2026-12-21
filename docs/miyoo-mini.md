@@ -100,7 +100,16 @@ runs the normal display and audio loop for 20 seconds without game input,
 then closes the session and removes the card. A key press interrupts the
 trial. Keep the source file and temporary storage separate from user saves.
 
-Capture stderr. Compare the frame rate, stalls, audio underruns, drops and
+Completed trials print `Video` timings to stderr in microseconds (median,
+p95 and p99). `draw` includes rendering into the logical RGB565 frame;
+`convert` includes locking the display, rotating and expanding to XRGB8888;
+`flip` measures the SDL call. `total` covers all three. `interval` is the
+elapsed time between consecutive flip returns, not the panel refresh period.
+The first presentation establishes the baseline. Only benchmark mode takes
+these timestamps. These numbers exclude the core and its source conversion
+from `total`, and do not measure input-to-photon latency.
+
+Compare the frame rate, stalls, audio underruns, drops and
 timeouts only for completed runs with an audio report. A repeated title
 sequence measures startup and idle emulation, not active gameplay. Alternate
 conditions across runs, keep VNC off, and verify the CPU governor before and
@@ -112,6 +121,14 @@ none in two runs each at 48 and 64 ms, with the stock `ondemand` governor.
 Three further trials per setting had one underrun total at 48 ms and none
 at 64 ms. The Onion host requests 64 ms; LessUI and local mode retain 32 ms.
 This is the queue target, not a measurement of end-to-end audio latency.
+
+On the same setup, median `convert` time per frame was 7.69–7.75 ms in
+C and 7.33–7.40 ms for a straightforward Rust loop (two trials each).
+Reusing adjacent rows in Rust brought it to 3.82–3.92 ms across three
+trials, with `total` at 6.00–6.09 ms instead of 9.76–9.87 ms in C.
+These measurements are workload-specific: menu overlays and other cores
+may have fewer repeated rows. SDL reported single buffering; a fast flip
+return doesn't establish synchronization with the LCD.
 
 ## Try the LessUI package
 
@@ -139,12 +156,17 @@ audio underruns aren't measurements of the device.
 
 The two executables share [storage and session lifecycle](../apps/retroflux-handheld/src/lib.rs)
 and the same [presentation contract](../crates/retroflux-frontend/src/ui/graphics.rs).
-The Mini [adapter](../apps/retroflux-handheld/src/miyoo/sdl.rs) borrows a
-pitched RGB565 surface only until unlock. [Video](../crates/retroflux-video/src/rgb565.rs)
-scales into it directly; the [software UI](../crates/retroflux-ui/src/render/software.rs)
-reuses the GPU renderers' prepared quads and glyphs. LessUI's SDL handles
-rotation. On Onion the host instead rotates 180° while expanding RGB565
-into the 32-bit display before flipping. On the Mini Plus, requesting 16 bpp
+The GB core publishes RGB565. The shared [software path](../crates/retroflux-video/src/software.rs)
+normalizes to RGBA before frame handoff. [Video](../crates/retroflux-video/src/rgb565.rs)
+scales into RGB565; the [software UI](../crates/retroflux-ui/src/render/software.rs)
+reuses the GPU renderers' prepared quads and glyphs. On LessUI the renderer
+writes directly into the SDL surface and SDL handles rotation. On Onion the
+[Rust adapter](../apps/retroflux-handheld/src/miyoo/sdl.rs) owns a logical
+frame. [Scanout](../apps/retroflux-handheld/src/miyoo/scanout.rs) rotates it
+180° while expanding to XRGB8888, reusing a converted line when adjacent
+rows match. It never reads back display memory during gameplay. The small
+[C shim](../apps/retroflux-handheld/src/miyoo/sdl.c) keeps SDL 1.2 macros,
+surface layout and event unions on the SDK side of the ABI. On the Mini Plus, requesting 16 bpp
 produced diagonal artifacts and a plain 32-bit blit appeared upside down. The [audio worker](../apps/retroflux-handheld/src/miyoo/audio.rs)
 feeds SDL's callback using the shared queue, pacing and converter, and stops
 callbacks before freeing their state.
