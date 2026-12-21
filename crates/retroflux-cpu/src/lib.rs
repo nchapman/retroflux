@@ -112,4 +112,4 @@ mod word;
 
 pub use check::byte_cases;
 pub use retroflux_cpu_macros::decoder;
-pub use word::Word;
+pub use word::{Difference, Sum, Word};

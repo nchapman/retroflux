@@ -32,6 +32,14 @@ fn carry_and_borrow_include_the_input_even_at_both_boundaries() {
                 };
                 assert_eq!(a.add_with_carry(b, c, 15), expected(1));
                 assert_eq!(a.sub_with_borrow(b, c, 15), expected(-1));
+                let sum = a.add_flags(b, c, 15);
+                let diff = a.sub_flags(b, c, 15);
+                assert_eq!((sum.value, sum.low_carry, sum.carry), expected(1));
+                assert_eq!((diff.value, diff.low_borrow, diff.borrow), expected(-1));
+                let lhs = i16::from(a as i8);
+                let rhs = i16::from(b as i8) + i16::from(c);
+                assert_eq!(sum.overflow, i8::try_from(lhs + rhs).is_err());
+                assert_eq!(diff.overflow, i8::try_from(lhs - rhs).is_err());
             }
         }
     }
@@ -61,6 +69,20 @@ fn shift_counts_wrap_at_the_operand_width() {
 mod recorded {
     use super::*;
     use retroflux_cpu::record::Expr;
+
+    #[test]
+    fn signed_overflow_tracks_the_live_incoming_bit() {
+        let input = Expr::Input(0).high_bit();
+        let sum = Expr::constant(0x7fff_u16).add_flags(Expr::constant(0), input.clone(), 0);
+        let diff = Expr::constant(0x8000_u16).sub_flags(Expr::constant(0), input, 0);
+        for bit in [false, true] {
+            let read = |_| u16::from(bit) << 15;
+            assert_eq!(sum.overflow.eval(read), bit);
+            assert_eq!(diff.overflow.eval(read), bit);
+            assert!(!sum.carry.eval(read));
+            assert!(!diff.borrow.eval(read));
+        }
+    }
 
     #[test]
     fn carry_chain_retains_one_operation_per_digit() {

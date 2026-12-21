@@ -2,6 +2,33 @@
 
 use core::ops::{BitAnd, BitOr, BitXor};
 
+/// Binary addition before the guest packs or preserves status bits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Sum<W, F> {
+    /// Wrapped result.
+    pub value: W,
+    /// Carry out of the selected low bits.
+    pub low_carry: F,
+    /// Carry out of the full word.
+    pub carry: F,
+    /// Signed two's-complement overflow, including the incoming bit.
+    pub overflow: F,
+}
+
+/// Binary subtraction. Architectures whose carry means *no borrow*
+/// invert the input and output at the status-register boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Difference<W, F> {
+    /// Wrapped result.
+    pub value: W,
+    /// Borrow from above the selected low bits.
+    pub low_borrow: F,
+    /// Unsigned underflow of the full word.
+    pub borrow: F,
+    /// Signed two's-complement overflow, including the incoming bit.
+    pub overflow: F,
+}
+
 /// An unsigned guest bit pattern, concrete or symbolic.
 ///
 /// Prefer ordinary primitive integers for direct execution. Abstract only the
@@ -62,6 +89,51 @@ pub trait Word:
         borrow: Self::Flag,
         mask: Self::Bits,
     ) -> (Self, Self::Flag, Self::Flag);
+    /// Like [`Word::add_with_carry`], with signed overflow as well.
+    /// Use zero for the low mask when only full-width flags matter.
+    ///
+    /// ```
+    /// use retroflux_cpu::Word;
+    /// let sum = 127u8.add_flags(0, true, 15);
+    /// assert!(sum.overflow && sum.low_carry && !sum.carry);
+    /// assert_eq!(sum.value, 128);
+    /// ```
+    fn add_flags(self, rhs: Self, carry: Self::Flag, mask: Self::Bits) -> Sum<Self, Self::Flag>
+    where
+        Self: Clone,
+    {
+        let (value, low_carry, carry) = self.clone().add_with_carry(rhs.clone(), carry, mask);
+        // Both inputs must differ in sign from the wrapped result.
+        let overflow = ((self ^ value.clone()) & (rhs ^ value.clone())).high_bit();
+        Sum {
+            value,
+            low_carry,
+            carry,
+            overflow,
+        }
+    }
+
+    /// Like [`Word::sub_with_borrow`], with signed overflow as well.
+    /// Pass a borrow, not a no-borrow flag.
+    fn sub_flags(
+        self,
+        rhs: Self,
+        borrow: Self::Flag,
+        mask: Self::Bits,
+    ) -> Difference<Self, Self::Flag>
+    where
+        Self: Clone,
+    {
+        let (value, low_borrow, borrow) = self.clone().sub_with_borrow(rhs.clone(), borrow, mask);
+        let overflow = ((self.clone() ^ rhs) & (self ^ value.clone())).high_bit();
+        Difference {
+            value,
+            low_borrow,
+            borrow,
+            overflow,
+        }
+    }
+
     /// Return the wrapped sum and **signed** two's-complement overflow.
     fn overflowing_signed_add(self, rhs: Self) -> (Self, Self::Flag);
 }
