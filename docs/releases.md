@@ -1,5 +1,8 @@
 # v0.1 release qualification
 
+For the next candidate's scope and upgrade precautions, see
+[public playtest qualification](public-playtest.md).
+
 **[Download v0.1.0](https://github.com/nchapman/retroflux/releases/tag/v0.1.0).**
 Choose the ZIP for your operating system and CPU. Verify its SHA-256 using
 `SHA256SUMS-linux` for Linux or `SHA256SUMS-binaries` for macOS and Windows.

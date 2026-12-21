@@ -1,0 +1,57 @@
+name: Playtest report
+description: Report a game, core or frontend problem with a reproducible checkpoint.
+title: "[Playtest] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If progress is missing, stop playing and back up the save directory before trying again.
+        Never upload games, firmware, saves, states, recordings, credentials or private paths.
+        Report one problem per issue. For a crash, include only the relevant sanitized log lines.
+  - type: dropdown
+    id: category
+    attributes:
+      label: What went wrong?
+      options:
+        - Save, restore or lost progress
+        - Crash or hang
+        - Game compatibility or loading
+        - Graphics or audio
+        - Controller input or rumble
+        - Performance or pacing
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Core, version and build identifier
+      description: Include the package checksum or commit if available.
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Frontend version, operating system, device and CPU
+    validations:
+      required: true
+  - type: input
+    id: title
+    attributes:
+      label: Game title, region and revision (or no content)
+      description: A checksum is optional. Do not link to the game.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps from a fresh launch
+      description: Include options, controllers, the last working milestone and how often it happens. For performance, include the same scene on the previous build if known.
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: What did you expect, and what happened instead?
+      description: For saves, distinguish an in-game save, clock or card from a state slot or automatic resume. Did this happen after reset, quit and restart, an upgrade or power loss?
+    validations:
+      required: true
