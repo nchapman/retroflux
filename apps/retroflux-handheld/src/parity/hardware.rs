@@ -66,7 +66,7 @@ fn exercise() {
         .unwrap()
         .join("libretroflux_test_core.so");
     let temp = tempfile::tempdir().unwrap();
-    let storage = Storage::local(temp.path()).unwrap();
+    let storage = Storage::local(crate::Device::Brick, temp.path()).unwrap();
     std::fs::remove_file(storage.roms.join("Pulse.pulse")).unwrap();
     let path = storage.roms.join("Hardware.diag");
     std::fs::write(&path, b"test").unwrap();
@@ -97,7 +97,7 @@ fn exercise() {
     };
     let trace = std::env::var_os("RETROFLUX_TRACE").unwrap();
     for _ in 0..2 {
-        let mut app = storage.application(Some(&core)).unwrap();
+        let mut app = storage.application(core.extensions()).unwrap();
         let end = Instant::now() + Duration::from_secs(10);
         while !app.playable() {
             assert!(Instant::now() < end, "library discovery timed out");

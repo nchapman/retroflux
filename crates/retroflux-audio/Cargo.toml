@@ -11,8 +11,9 @@ required-features = ["device"]
 
 [features]
 default = ["device"]
-device = ["dep:cpal", "dep:audioadapter-buffers", "dep:retroflux-runtime", "dep:rtrb", "dep:rubato"]
-simulation = ["dep:audioadapter-buffers", "dep:retroflux-runtime", "dep:rtrb", "dep:rubato"]
+device = ["playback", "dep:cpal"]
+simulation = ["playback"]
+playback = ["dep:audioadapter-buffers", "dep:retroflux-runtime", "dep:rtrb", "dep:rubato"]
 
 [dependencies]
 retroflux-core.workspace = true

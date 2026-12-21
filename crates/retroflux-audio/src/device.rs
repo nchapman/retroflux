@@ -16,6 +16,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub struct Output {
     #[cfg(feature = "device")]
     stream: Option<Stream>,
+    transport: Option<Box<dyn Send>>,
     writer: Writer,
     converter: Converter,
     input_rate: f64,
@@ -73,6 +74,24 @@ impl Output {
         Ok(output)
     }
 
+    /// Start a host's negotiated S16 stereo stream. The returned guard must
+    /// stop callbacks and release the reader on drop, including on pause.
+    pub fn custom<G: Send + 'static>(
+        input_rate: f64,
+        rate: u32,
+        latency_ms: u32,
+        volume: u8,
+        callback_frames: usize,
+        start: impl FnOnce(crate::StereoReader) -> G,
+    ) -> Result<Self> {
+        let (mut output, reader) = Self::pair(input_rate, rate, latency_ms, volume)?;
+        if !(1..=output.stats().capacity / 2).contains(&callback_frames) {
+            return Err("unsupported output callback size".into());
+        }
+        output.transport = Some(Box::new(start(crate::StereoReader(reader))));
+        Ok(output)
+    }
+
     /// Drive the real stereo callback with a synthetic device clock.
     #[cfg(any(test, feature = "simulation"))]
     pub fn simulated(
@@ -94,6 +113,7 @@ impl Output {
             Self {
                 #[cfg(feature = "device")]
                 stream: None,
+                transport: None,
                 writer,
                 converter,
                 input_rate,

@@ -15,7 +15,9 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 use transport::Actions;
 
-use retroflux_audio::{Output, Sound};
+#[cfg(any(feature = "device", test))]
+use retroflux_audio::Output;
+use retroflux_audio::Sound;
 use retroflux_core::{AudioSink, AvInfo, Host, Session, StereoSample};
 use retroflux_frontend::{Command as Action, Status};
 use retroflux_gb::GameBoy;
@@ -41,14 +43,7 @@ pub struct Playback {
 impl Playback {
     /// Starts paused. Resume when the event loop can present frames and has focus.
     /// `wake` runs on the worker after publication and once more on exit.
-    pub fn start(
-        cartridge: Cartridge,
-        wake: impl Fn() + Send + 'static,
-    ) -> std::io::Result<(Self, FrameReceiver)> {
-        Self::spawn(cartridge, wake, open_sound)
-    }
-
-    fn spawn(
+    pub(super) fn spawn(
         cartridge: Cartridge,
         wake: impl Fn() + Send + 'static,
         open: impl Fn(AvInfo, u8) -> Option<Sound> + Send + 'static,
@@ -225,6 +220,7 @@ impl Controls {
     }
 }
 
+#[cfg(any(feature = "device", test))]
 fn initial_audio_rate(mode: AvInfo) -> f64 {
     // A video-only core can enable audio mid-step. Prime only the converter;
     // Sound must still receive the negotiated mode.
@@ -235,7 +231,8 @@ fn initial_audio_rate(mode: AvInfo) -> f64 {
     }
 }
 
-fn open_sound(mode: AvInfo, volume: u8) -> Option<Sound> {
+#[cfg(feature = "device")]
+pub(super) fn open_sound(mode: AvInfo, volume: u8) -> Option<Sound> {
     match Output::open(None, initial_audio_rate(mode), 32, volume) {
         Ok(output) => Some(Sound::new(output, mode)),
         Err(error) => {

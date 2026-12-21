@@ -1,0 +1,168 @@
+//! SDL 1.2 host for LessUI's Miyoo Mini family and windowed Linux development.
+mod audio;
+mod display;
+mod input;
+mod sdl;
+mod smoke;
+
+use std::path::Path;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use display::Screen;
+use input::Controls;
+use retroflux_frontend::{AppResult, Launch, Platform};
+use retroflux_handheld::{Session, Storage};
+use retroflux_native::Game;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Device {
+    high_resolution: bool,
+    plus: bool,
+}
+
+impl Device {
+    fn lessui(model: &str) -> AppResult<Self> {
+        let (high_resolution, plus) = match model {
+            "miyoomini" => (false, false),
+            "miyoomini560p" => (true, false),
+            "miyoominiplus" => (false, true),
+            "miyoominiplus560p" => (true, true),
+            _ => return Err("Expected a Miyoo Mini or Mini Plus running LessUI".into()),
+        };
+        Ok(Self {
+            high_resolution,
+            plus,
+        })
+    }
+
+    fn size(self) -> (u32, u32) {
+        if self.high_resolution {
+            (752, 560)
+        } else {
+            (640, 480)
+        }
+    }
+}
+
+impl retroflux_handheld::Profile for Device {
+    fn data_directory(self) -> &'static str {
+        ".userdata/miyoomini/Retroflux"
+    }
+    fn platform(self) -> Platform {
+        Platform::MiyooMini
+    }
+}
+
+fn events(
+    host: &mut Session<impl Fn(Launch) -> Result<Game, String>>,
+    controls: &mut Controls,
+    video: &mut sdl::Video,
+    plus: bool,
+) -> bool {
+    for _ in 0..128 {
+        match video.poll() {
+            None => break,
+            Some(sdl::Event::Quit) => return false,
+            Some(sdl::Event::Expose) => host.dirty = true,
+            Some(sdl::Event::Focus(focused)) => {
+                host.focused = focused;
+                if !focused {
+                    *controls = Controls::default();
+                    host.reset();
+                }
+                host.dirty = true;
+            }
+            Some(sdl::Event::Key(key, down)) => {
+                if host.focused
+                    && let Some(action) = controls.key(key, down, plus, !host.app.playing())
+                    && !host.handle(action)
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn run(storage: Storage<Device>, smoke: bool) -> AppResult<()> {
+    let device = storage.device;
+    let size = device.size();
+    let mut screen = Screen::new(device)?;
+    let mut controls = Controls::default();
+    // SDL 1.2 has no timed event wait. Coalesce frame wakes without delaying
+    // playback for a polling interval, and pump physical keys at least every 8 ms.
+    let (notify, wakes) = mpsc::sync_channel(1);
+    // Drop the application (and join the audio worker) before SDL on all paths.
+    let mut host = Session::new(storage.application([])?, size, None, |launch| {
+        let sender = notify.clone();
+        Game::start_with_audio(
+            launch,
+            &storage.saves,
+            move || {
+                let _ = sender.try_send(());
+            },
+            audio::open,
+        )
+    });
+    if smoke {
+        return smoke::exercise(&mut host, &mut screen, &wakes, size);
+    }
+    while events(&mut host, &mut controls, &mut screen.video, device.plus) {
+        let delay = host.update(&mut screen)?;
+        if wakes
+            .recv_timeout(Duration::from_millis(delay.min(8).into()))
+            .is_ok()
+        {
+            host.dirty |= host.app.playing();
+        }
+    }
+    host.app.close()?;
+    Ok(())
+}
+
+fn main() -> AppResult<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let flag = args.first().and_then(|s| s.to_str());
+    let local = Device {
+        high_resolution: matches!(flag, Some("--local-560p" | "--smoke-560p")),
+        plus: false,
+    };
+    match (flag, args.len()) {
+        (Some("--smoke" | "--smoke-560p"), 1) => {
+            let temp = tempfile::tempdir()?;
+            run(Storage::local(local, temp.path())?, true)
+        }
+        (Some("--local" | "--local-560p"), 2) => {
+            run(Storage::local(local, Path::new(&args[1]))?, false)
+        }
+        (Some("--lessui"), 1) => {
+            let device = Device::lessui(&std::env::var("LESSUI_DEVICE")?)?;
+            run(Storage::lessui(device)?, false)
+        }
+        _ => Err(
+            "Usage: retroflux-miyoo --local[-560p] SD_DIRECTORY | --lessui | --smoke[-560p]".into(),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_and_button_layout_are_independent() {
+        for (name, size, plus) in [
+            ("miyoomini", (640, 480), false),
+            ("miyoominiplus", (640, 480), true),
+            ("miyoomini560p", (752, 560), false),
+            ("miyoominiplus560p", (752, 560), true),
+        ] {
+            let device = Device::lessui(name).unwrap();
+            assert_eq!((device.size(), device.plus), (size, plus));
+        }
+        assert!(Device::lessui("brick").is_err());
+        assert!(Device::lessui("miyoominiflip").is_err());
+    }
+}

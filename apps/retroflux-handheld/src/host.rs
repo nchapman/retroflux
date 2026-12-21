@@ -1,18 +1,16 @@
+use retroflux_frontend::AppResult;
+use retroflux_native::Game;
+use sdl2::event::{Event as SdlEvent, EventType, WindowEvent};
+use sdl2::joystick::Joystick;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
-
-use retroflux_frontend::{AppResult, Application, Draw, Event};
-use retroflux_input::{Button, Pad};
-use retroflux_native::{Game, log_launch};
-use sdl2::event::{Event as SdlEvent, EventType, WindowEvent};
-use sdl2::joystick::Joystick;
 
 use crate::core::Core;
 use crate::display::Screen;
-use crate::input::{Action, Controls};
+use crate::input::Controls;
 use crate::{Device, Storage};
+use retroflux_handheld::Session;
 
 /// The triple buffer retains the latest image. Queue only one notice so
 /// unlimited fast-forward can't fill SDL's input queue during a swap.
@@ -47,106 +45,6 @@ impl Wakes {
         }
         // Rearm before sampling the latest frame or draining worker status.
         self.0.swap(false, Ordering::AcqRel)
-    }
-}
-
-struct Host {
-    app: Application<Game>,
-    storage: Storage,
-    ready: Option<PathBuf>,
-    core: Option<Core>,
-    controls: Controls,
-    wakes: Wakes,
-    pad: Pad,
-    focused: bool,
-    dirty: bool,
-}
-
-fn draw(
-    ready: &mut Option<PathBuf>,
-    render: impl FnOnce(&mut dyn FnMut()) -> AppResult<Draw>,
-) -> AppResult<()> {
-    // Library draws have no game frame timing. Observe the pre-swap callback,
-    // but don't signal until the swap and the whole draw have returned.
-    let mut presenting = false;
-    let result = render(&mut || presenting = true)?;
-    if presenting
-        && !result.retry
-        && let Some(path) = ready.take()
-        && let Err(error) = std::fs::write(&path, b"ready\n")
-    {
-        eprintln!("Cannot write RETROFLUX_READY {}: {error}", path.display());
-    }
-    Ok(())
-}
-
-impl Host {
-    fn sample(&mut self, events: &sdl2::EventSubsystem) {
-        if let Some(game) = self.app.game() {
-            self.dirty |= game.pad(self.pad);
-        } else if let Some(input) = self.app.poll(Instant::now(), self.pad) {
-            if matches!(input, Event::Button(Button::A | Button::X, false)) && self.app.playable() {
-                log_launch("library confirm");
-            }
-            if let Some(launch) = self.app.input(input) {
-                log_launch("starting game");
-                let wake = self.wakes.sender(events);
-                self.app.start(match &self.core {
-                    Some(core) => core.start(launch, &self.storage.saves, wake),
-                    None => Game::start(launch, &self.storage.saves, wake),
-                });
-                if let Some(game) = self.app.game() {
-                    log_launch("game attached");
-                    game.pad(self.pad);
-                }
-            }
-            self.dirty = true;
-        }
-    }
-
-    fn reset(&mut self, events: &sdl2::EventSubsystem) {
-        self.pad = Pad::default();
-        self.controls = Controls::new(self.storage.device);
-        self.app.reset_input();
-        self.sample(events);
-    }
-
-    fn update(&mut self, screen: &mut Screen, events: &sdl2::EventSubsystem) -> AppResult<u32> {
-        if let Some(game) = self.app.game() {
-            game.set_active(self.focused);
-            if game.finished() {
-                self.app.finished(Some(screen));
-                self.dirty = true;
-            }
-        }
-        let now = Instant::now();
-        if self.focused
-            && self
-                .app
-                .game()
-                .is_none_or(|game| game.repeat_deadline().is_some_and(|due| due <= now))
-        {
-            self.sample(events);
-        }
-        self.dirty |= self.app.update();
-        if self.dirty || self.app.deadline().is_some_and(|due| due <= now) {
-            draw(&mut self.ready, |before| {
-                self.app.draw(screen, self.storage.device.size(), before)
-            })?;
-            self.dirty = false;
-        }
-        let repeat = self.app.game().and_then(|game| game.repeat_deadline());
-        // Bound even an idle wait so a failed SDL push or worker panic cannot
-        // strand the host. Round up to avoid spinning near a repeat deadline.
-        let delay = self
-            .app
-            .deadline()
-            .into_iter()
-            .chain(repeat)
-            .min()
-            .map(|due| due.saturating_duration_since(Instant::now()))
-            .unwrap_or(Duration::MAX);
-        Ok(delay.as_micros().div_ceil(1000).clamp(1, 1000) as u32)
     }
 }
 
@@ -205,19 +103,18 @@ pub fn run(
         Some((path, types)) => Some(Core::new(&path, &types, &storage.roms, screen.output()?)?),
         None => None,
     };
-    let mut host = Host {
-        app: storage.application(core.as_ref())?,
-        core,
-        storage,
-        ready,
-        controls: Controls::new(device),
-        wakes: Wakes::default(),
-        pad: Pad::default(),
-        focused: true,
-        dirty: true,
-    };
+    let wakes = Wakes::default();
+    let mut controls = Controls::new(device);
+    let app = storage.application(core.iter().flat_map(Core::extensions))?;
+    let mut host = Session::new(app, device.size(), ready, |launch| {
+        let wake = wakes.sender(&events);
+        match &core {
+            Some(core) => core.start(launch, &storage.saves, wake),
+            None => Game::start(launch, &storage.saves, wake),
+        }
+    });
     'main: loop {
-        let timeout = host.update(&mut screen, &events)?;
+        let timeout = host.update(&mut screen)?;
         let first = pump.wait_event_timeout(timeout);
         for event in first.into_iter().chain(pump.poll_iter()).take(128) {
             let id = stick.as_ref().map(Joystick::instance_id);
@@ -231,7 +128,8 @@ pub fn run(
                     match win_event {
                         WindowEvent::FocusLost | WindowEvent::Minimized => {
                             host.focused = false;
-                            host.reset(&events);
+                            controls = Controls::new(device);
+                            host.reset();
                         }
                         WindowEvent::FocusGained => host.focused = true,
                         WindowEvent::Exposed | WindowEvent::Restored => (),
@@ -241,24 +139,20 @@ pub fn run(
                 }
                 SdlEvent::JoyDeviceRemoved { which, .. } if Some(which) == id => {
                     stick = None;
-                    host.reset(&events);
+                    controls = Controls::new(device);
+                    host.reset();
                 }
                 SdlEvent::JoyDeviceAdded { which, .. } if stick.is_none() => {
                     stick = open(device, &joysticks, which)
                 }
-                _ if host.wakes.received(&event) => host.dirty |= host.app.playing(),
-                _ if host.focused => match host.controls.handle(&event, id) {
-                    Some(Action::Pad(pad)) => {
-                        host.pad = pad;
-                        host.sample(&events);
+                _ if wakes.received(&event) => host.dirty |= host.app.playing(),
+                _ if host.focused => {
+                    if let Some(action) = controls.handle(&event, id)
+                        && !host.handle(action)
+                    {
+                        break 'main;
                     }
-                    Some(Action::Menu) if host.app.can_go_back() => {
-                        host.app.input(Event::Back);
-                        host.dirty = true;
-                    }
-                    Some(Action::Menu | Action::Quit) => break 'main,
-                    None => (),
-                },
+                }
                 _ => (),
             }
         }
@@ -279,52 +173,6 @@ mod tests {
         assert!(!accepts_pad(device, "ANBERNIC-keys", 8, 1));
         assert!(!accepts_pad(device, "ANBERNIC-keys", 12, 0));
         assert!(accepts_pad(Device::Brick, "USB gamepad", 8, 0));
-    }
-
-    #[test]
-    fn ready_follows_the_first_successful_presentation_only() -> AppResult<()> {
-        let dir = tempfile::tempdir()?;
-        let marker = dir.path().join("ready");
-        let mut ready = Some(marker.clone());
-        draw(&mut ready, |_| Ok(Draw::default()))?;
-        assert!(!marker.exists());
-        draw(&mut ready, |before| {
-            before();
-            Ok(Draw {
-                retry: true,
-                ..Draw::default()
-            })
-        })?;
-        assert!(!marker.exists());
-        let failed = draw(&mut ready, |before| {
-            before();
-            Err("failed presentation".into())
-        });
-        assert!(failed.is_err());
-        assert!(!marker.exists());
-        let present = |before: &mut dyn FnMut()| {
-            before();
-            assert!(!marker.exists());
-            Ok(Draw::default())
-        };
-        draw(&mut ready, present)?;
-        assert_eq!(std::fs::read(&marker)?, b"ready\n");
-        std::fs::remove_file(&marker)?;
-        draw(&mut ready, present)?;
-        assert!(!marker.exists());
-        Ok(())
-    }
-
-    #[test]
-    fn marker_errors_are_nonfatal_and_not_retried() -> AppResult<()> {
-        let dir = tempfile::tempdir()?;
-        let mut ready = Some(dir.path().to_owned());
-        draw(&mut ready, |before| {
-            before();
-            Ok(Draw::default())
-        })?;
-        assert!(ready.is_none());
-        Ok(())
     }
 
     #[test]

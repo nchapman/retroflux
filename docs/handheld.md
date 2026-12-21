@@ -1,24 +1,27 @@
 # Retroflux Handheld
 
-`retroflux-handheld` is the experimental SDL2, OpenGL ES 2 and ALSA frontend
-for Linux handhelds. It runs [the same Rust application](architecture.md#graphical-application)
+The shared handheld application has two Linux hosts. `retroflux-handheld`
+uses SDL2, OpenGL ES 2 and ALSA; [`retroflux-miyoo`](miyoo-mini.md) uses
+SDL 1.2 and software rendering. Both are experimental frontends
+for Linux handhelds. They run [the same Rust application](architecture.md#graphical-application)
 as desktop and Android, with the built-in Pulse and Game Boy / Game Boy Color
-cores and an [optional Libretro mode](#trusted-libretro-core). Retroflux Boot
+cores. Only the SDL2 host offers [optional Libretro mode](#trusted-libretro-core). Retroflux Boot
 is a separate project for launching it, handling updates and recovery.
 
-**Use the build for your device.** Both builds share the same source and
-executable name, but link against different ALSA interfaces.
+**Use the build for your device.** The two SDL2 builds link against different
+ALSA interfaces. The Mini uses a separate ARM32 binary without ALSA or GLES.
 
 | Device | Build task | Output |
 | --- | --- | --- |
 | [TrimUI Brick](#build-for-the-trimui-brick) (1024×768) | `mise run handheld:build -- brick` | `target/brick/retroflux-handheld` |
 | [Anbernic RG40XX V](#build-for-the-anbernic-rg40xx-v) (640×480) | `mise run handheld:build -- rg40xxv` | `target/rg40xxv/retroflux-handheld` |
+| [Miyoo Mini / Plus](miyoo-mini.md) (640×480 or 752×560) | `mise run miyoo:build` | `target/miyoo/retroflux-miyoo` |
 
-Both accept [direct Linux launches](#launch-directly-on-linux). The Brick
-also has a [LessUI](https://github.com/LessUI-hq/LessUI) Tool package.
+The Brick and RG40XX V accept [direct Linux launches](#launch-directly-on-linux).
+The Brick and Mini have [LessUI](https://github.com/LessUI-hq/LessUI) Tool packages.
 Local and QEMU tests don't establish compatibility with physical hardware.
-The [Miyoo Mini feasibility study](miyoo-mini.md) covers a separate ARM32
-software-rendering experiment, not a third device build.
+For Mini controls and testing, follow the [Miyoo Mini guide](miyoo-mini.md).
+The rest of this page describes the SDL2 host.
 
 ## Try the handheld build on Linux
 

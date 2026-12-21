@@ -9,6 +9,7 @@ publish.workspace = true
 default = ["gpu"]
 gpu = ["dep:wgpu", "dep:bytemuck", "cosmic-text/swash"]
 gles = ["dep:glow", "dep:bytemuck", "cosmic-text/swash"]
+software = ["dep:bytemuck", "cosmic-text/swash"]
 
 [dependencies]
 bytemuck = { workspace = true, features = ["derive"], optional = true }

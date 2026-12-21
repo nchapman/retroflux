@@ -29,6 +29,7 @@ pub enum Platform {
     Android,
     TrimuiBrick,
     Rg40xxV,
+    MiyooMini,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

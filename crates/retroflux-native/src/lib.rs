@@ -36,13 +36,25 @@ pub struct Game {
 }
 
 impl Game {
+    #[cfg(feature = "device")]
     pub fn start(
         launch: Launch,
         saves: &Path,
         wake: impl Fn() + Send + 'static,
     ) -> Result<Self, String> {
+        Self::start_with_audio(launch, saves, wake, playback::open_sound)
+    }
+
+    /// Open audio on the playback worker at each resume. Returning `None`
+    /// continues muted; pausing or stopping drops the current stream.
+    pub fn start_with_audio(
+        launch: Launch,
+        saves: &Path,
+        wake: impl Fn() + Send + 'static,
+        open: impl Fn(retroflux_core::AvInfo, u8) -> Option<retroflux_audio::Sound> + Send + 'static,
+    ) -> Result<Self, String> {
         let cartridge = Cartridge::new(launch.game.path, saves)?;
-        let (player, frames) = Playback::start(cartridge, wake).map_err(|e| e.to_string())?;
+        let (player, frames) = Playback::spawn(cartridge, wake, open).map_err(|e| e.to_string())?;
         Ok(Self::new(launch.platform, launch.game.name, player, frames))
     }
 

@@ -1,86 +1,108 @@
-# Miyoo Mini feasibility
+# Retroflux Handheld on the Miyoo Mini
 
-**Feasible for software cores; not a supported build yet.** Start with the
-original Mini running LessUI. Keep the [handheld application](handheld.md),
-replace its SDL2/GLES host, and let the device's SDL 1.2 handle scanout. Don't
-emulate GLES or require the SigmaStar driver to run the application locally.
+`retroflux-miyoo` is an experimental ARMv7 hard-float build for LessUI on the
+Miyoo Mini and Mini Plus. It runs the [shared handheld application](handheld.md)
+with Pulse and the built-in Game Boy / Game Boy Color core, without SDL2,
+GLES, CPAL or external Libretro cores. **Tested on Linux and QEMU, not on a
+physical Mini.** No device access is needed for the following checks.
 
-## What ran locally
+## Play locally
 
-An isolated experiment based on `6ba5eff` adapted the [Pulse smoke
-exercise](../apps/retroflux-handheld/src/smoke.rs). This was a prototype, not
-a new build target. It used the shared browser, menu, native playback worker,
-state handling and UI layout with the existing RG40XX V control hints. A CPU
-renderer sampled the same [prepared quads and glyphs](../crates/retroflux-ui/src/render.rs)
-as the GPU renderers. It approximated rounded edges and didn't implement effects.
-A small SDL 1.2 adapter packed RGB565, checked a synthetic key event and flipped
-the surface. Audio used the existing simulated callback, not an audio device.
+On Linux install mise, a C compiler and SDL **1.2** headers and libraries
+(`libsdl1.2-dev` or a compatible SDL 1.2 development package). Use a graphical
+session for the windowed app.
 
-| SDL dummy surface | Pitch | Native Linux vs QEMU Cortex-A7 |
-| --- | ---: | --- |
-| 640×480 | 1280 bytes | All 33 RGB565 frames identical |
-| 752×560 | 1504 bytes | All 33 RGB565 frames identical |
-
-Each run drew the library, presented 30 Pulse frames, drew pause over the
-last frame, saved, checked the preview and load status, and returned to the
-library. Compare the active bytes of each surface row before flip, not BMPs:
-SDL versions expanded 565 to 888 differently. Disable live battery readings
-in fixtures; QEMU user mode can see the host's sysfs. This comparison checks
-portability of the same renderer, **not** accuracy against GLES or device speed.
-The built-in Game Boy core compiled but wasn't exercised.
-
-The cross-build used Rust 1.99 `armv7-unknown-linux-gnueabihf`, `cortex-a7`,
-and the following LessUI image, extracted without running it:
-
-```text
-ghcr.io/lessui-hq/union-miyoomini-toolchain@sha256:5cb41af18e558c3098153c12e677cb3f23966c037a8414e20923cab6877e8b4b
+```sh
+mise run miyoo:run
+mise run miyoo:run -- --high-resolution
 ```
 
-The SDK's GCC **runs on AArch64**. Instead, host Clang and LLD targeted
-`arm-linux-gnueabihf` with `--gcc-toolchain=/opt/miyoomini-toolchain` and
-`--sysroot=/opt/miyoomini-toolchain/arm-linux-gnueabihf/libc` rebased to the
-extraction directory. `qemu-arm -cpu cortex-a7 -L <sysroot>` used the SDK
-loader with eager binding and `SDL_VIDEODRIVER=dummy`. The stripped executable
-was about 4.8 MiB and imported `fcntl@GLIBC_2.28`. Check the actual firmware
-loader and symbol versions before deployment. File size isn't peak RAM usage.
+These run the Mini host at 640×480 and 752×560 respectively. The local card
+is `target/miyoo/sd`; the host seeds `Roms/Pulse.pulse` if absent. Put test
+copies of uncompressed `.gb` or `.gbc` files in `Roms`. Local saves are in
+`Saves/Retroflux` and preferences in `.userdata/miyoomini/Retroflux` under
+the same root. **Cleaning target removes this card.**
 
-## Proposed boundaries
+| Button | Linux keyboard |
+| --- | --- |
+| D-pad | Arrow keys |
+| A / B | Space / left Ctrl |
+| X / Y | Left Shift / left Alt |
+| L1 / R1 | E / T |
+| L2 / R2 | Tab / Backspace |
+| Start / Select | Enter / right Ctrl |
+| Menu (pause, back, exit at library root) | Tap Escape |
+| Close window | F10 |
 
-- **Keep one application.** Separate storage, launch and lifecycle decisions
-  from [SDL2 events and joystick discovery](../apps/retroflux-handheld/src/host.rs).
-  Keep SDL2/GLES and SDL 1.2 in separate builds. The Mini receives keyboard
-  events (Space = A, left Ctrl = B, Escape = Menu), not a required joystick.
-  Preserve system shortcuts and coalesce worker wakes without polling at full speed.
-- **Render into borrowed rows.** Implement [Presentation](../crates/retroflux-frontend/src/ui/graphics.rs)
-  over a validated surface with dimensions, pitch and pixel format. Keep
-  rasterization in `retroflux-ui` and scaling in `retroflux-video`. Reuse
-  `SoftwareVideo` and `Viewport::fit`; scale directly into the destination
-  during play. Only compose the menu when needed. Bound glyph storage and
-  measure peak memory before optimizing. No full-screen RGBA staging buffer
-  or per-frame allocation should be necessary for ordinary gameplay.
-- **Keep device calls at the edge.** The host owns SDL initialization, event
-  translation, surface locks, flip and teardown. Validate the returned mode;
-  don't hold pixel pointers across flips. Start with SDL's own rotation and
-  buffer management. Don't rotate twice or add direct MI_GFX calls without
-  measurements. Keep hardware Libretro cores out of this target.
-- **Separate audio transport from resampling.** `retroflux-native` currently
-  enables CPAL unconditionally. The Mini SDK doesn't supply ALSA. Reuse the
-  existing queue, pacing and converter with an SDL audio callback, validating
-  the obtained format and stopping callbacks before releasing their state.
-  Leave the launcher's audio server and mixer alone.
+These are the Mini's keyboard events, not the Brick joystick mappings. On
+the original Mini, LessUI uses Start or Select with shoulders to adjust
+brightness or volume. On Plus, Menu + volume controls brightness. Retroflux
+doesn't change the mixer, backlight, CPU governor or power state.
 
-## Verification before a card install
+## Test before deployment
 
-1. Compare the CPU renderer against existing GPU fixtures for text, clipping,
-   alpha, rounded edges, previews and notifications. Account for RGB565
-   quantization. Test padded rows, orientation, repeats, scaling and scanlines.
-2. Run the same host windowed on Linux and under ARM QEMU with dummy SDL
-   drivers. Exercise key transitions, wakeups, pause/resume, save/load and exit.
-   Compare by publication ID, not wall clock; a busy host may skip frames.
-   Test audio with a known signal and a controlled callback clock.
-3. Check ELF imports against a trusted local firmware runtime. Reserve real
-   hardware for driver initialization, buffer reuse and tearing, physical keys,
-   speaker output, SD behavior, memory pressure and sustained Game Boy speed.
+```sh
+mise run miyoo:test
+mise exec -- rustup target add armv7-unknown-linux-gnueabihf
+mise run miyoo:build
+mise run miyoo:smoke
+mise run miyoo:parity
+```
+
+- **test** runs native checks including padded RGB565 surfaces, controls,
+  custom audio and both display modes with SDL dummy drivers. It needs
+  neither an ARM SDK nor a physical sound device.
+- **build** on x86-64 Linux needs Docker for the first SDK extraction, Clang,
+  LLD and llvm-ar. The [build script](../tools/miyoo-build.sh) extracts the
+  digest-pinned LessUI SDK without starting the image or mounting the checkout.
+  Its GCC runs on AArch64, so host Clang uses the SDK's ARM32 headers, startup
+  files and libraries instead. Output: `target/miyoo/retroflux-miyoo`.
+- **smoke** additionally needs `qemu-arm` (e.g. qemu-user). It stages the pak
+  and runs that binary with a Cortex-A7 CPU, the SDK's loader and eager symbol
+  binding. At each resolution the [diagnostic](../apps/retroflux-handheld/src/miyoo/smoke.rs)
+  injects SDL key events into a temporary library, launches Pulse, checks
+  the moving bar and nonzero S16 stereo callback, pauses, saves, verifies
+  a preview, loads and returns to the library. No existing card is used.
+- **parity** requires a wgpu adapter for a separate UI comparison against
+  non-sRGB GPU output, allowing RGB565 rounding. It also runs **smoke** and
+  compares native and ARM **active RGB565 row bytes** exactly for a fixed
+  library, color pattern and pause overlay. For that comparison without
+  wgpu use `sh tools/miyoo-build.sh smoke --compare`. Live game timing and
+  system battery readings aren't deterministic screenshot fixtures.
+
+## Try the LessUI package
+
+Run `mise run miyoo:package`. Back up the card and copy **only**
+`target/miyoo/Tools/miyoomini/Retroflux.pak` to `Tools/miyoomini/Retroflux.pak`
+on a LessUI card. This private test build contains just the executable and
+[launcher](../apps/retroflux-handheld/miyoo.sh). Don't bundle the SDK or
+firmware; the [same GB and font licensing considerations](handheld.md#build-for-the-trimui-brick)
+apply. Move any customized staging pak aside before packaging again.
+
+Launch from **Tools → Retroflux**. The host requires a recognized
+`LESSUI_DEVICE` and an existing library in `$SDCARD_PATH/Roms`. It never
+seeds Pulse on-device. For a no-ROM test copy the one-byte local Pulse file
+into that library. Saves use `$SAVES_PATH/Retroflux`; history and preferences
+use `$USERDATA_PATH/Retroflux`. Removing the pak leaves them in place.
+
+**Hardware checks still required:** verify loader compatibility (the build
+imports `fcntl@GLIBC_2.28`), upright scanout and buffer reuse, physical
+buttons and system shortcuts, speaker output, SD saves after relaunch, peak
+memory and sustained Game Boy performance. The SDK dummy driver does not
+emulate the customized SDL blitter or audio server. QEMU rates and dummy
+audio underruns aren't measurements of the device.
+
+## Architecture
+
+The two executables share [storage and session lifecycle](../apps/retroflux-handheld/src/lib.rs)
+and the same [presentation contract](../crates/retroflux-frontend/src/ui/graphics.rs).
+The Mini [adapter](../apps/retroflux-handheld/src/miyoo/sdl.rs) borrows a
+pitched RGB565 surface only until unlock. [Video](../crates/retroflux-video/src/rgb565.rs)
+scales into it directly; the [software UI](../crates/retroflux-ui/src/render/software.rs)
+reuses the GPU renderers' prepared quads and glyphs. SDL flips the surface;
+the host doesn't rotate it again. The [audio worker](../apps/retroflux-handheld/src/miyoo/audio.rs)
+feeds SDL's callback using the shared queue, pacing and converter, and stops
+callbacks before freeing their state.
 
 ## Source decisions
 

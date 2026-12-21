@@ -10,6 +10,8 @@ const SIDE: u32 = 1024;
 pub(crate) mod gles;
 #[cfg(feature = "gpu")]
 pub(crate) mod gpu;
+#[cfg(feature = "software")]
+pub(crate) mod software;
 
 struct Prepared {
     viewport: [u32; 2],

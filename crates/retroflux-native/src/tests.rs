@@ -33,12 +33,26 @@ fn buttons(held: &[Button]) -> Pad {
 fn launcher_distinguishes_unsupported_extensions_from_worker_load_errors() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    assert!(Game::start(launch(&root.join("bad.so")), root, || {}).is_err());
+    assert!(
+        Game::start_with_audio(
+            launch(&root.join("bad.so")),
+            root,
+            || {},
+            |_, _| panic!("unexpected audio open")
+        )
+        .is_err()
+    );
 
     let invalid = root.join("empty.PULSE");
     std::fs::write(&invalid, []).unwrap();
     let (wake, wakes) = mpsc::channel();
-    let game = Game::start(launch(&invalid), root, move || wake.send(()).unwrap()).unwrap();
+    let game = Game::start_with_audio(
+        launch(&invalid),
+        root,
+        move || wake.send(()).unwrap(),
+        |_, _| panic!("unexpected audio open"),
+    )
+    .unwrap();
     wakes.recv_timeout(TIMEOUT).unwrap();
     assert!(game.finished());
     assert!(
@@ -55,7 +69,13 @@ fn menu_binding_from_worker_survives_focus_changes_and_quit() {
     let rom = dir.path().join("Test.pulse");
     std::fs::write(&rom, [3]).unwrap();
     let (wake, wakes) = mpsc::channel();
-    let mut game = Game::start(launch(&rom), dir.path(), move || wake.send(()).unwrap()).unwrap();
+    let mut game = Game::start_with_audio(
+        launch(&rom),
+        dir.path(),
+        move || wake.send(()).unwrap(),
+        |_, _| panic!("unexpected audio open"),
+    )
+    .unwrap();
     let chord = buttons(&[Start, Select]);
     game.pad(Pad::default());
     assert!(!game.pad(chord));
@@ -86,4 +106,41 @@ fn menu_binding_from_worker_survives_focus_changes_and_quit() {
     game.set_active(true);
     assert!(!game.running());
     game.finish().unwrap();
+}
+
+#[test]
+fn custom_audio_closes_on_pause_and_reopens_until_game_drop() {
+    use retroflux_audio::{Output, Sound};
+
+    let dir = tempfile::tempdir().unwrap();
+    let rom = dir.path().join("Tone.pulse");
+    std::fs::write(&rom, [3]).unwrap();
+    let (opened, devices) = mpsc::channel();
+    let mut game = Game::start_with_audio(
+        launch(&rom),
+        dir.path(),
+        || {},
+        move |mode, volume| {
+            let output = Output::custom(mode.sample_rate_hz, 48_000, 32, volume, 512, |reader| {
+                let (stream, closed) = mpsc::channel::<()>();
+                opened.send(closed).unwrap();
+                (stream, reader)
+            })
+            .unwrap();
+            Some(Sound::new(output, mode))
+        },
+    )
+    .unwrap();
+    assert!(matches!(devices.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    game.set_active(true);
+    let first = devices.recv_timeout(TIMEOUT).unwrap();
+    game.set_active(false);
+    assert_eq!(
+        first.recv_timeout(TIMEOUT),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    game.set_active(true);
+    let second = devices.recv_timeout(TIMEOUT).unwrap();
+    drop(game);
+    assert_eq!(second.try_recv(), Err(mpsc::TryRecvError::Disconnected));
 }

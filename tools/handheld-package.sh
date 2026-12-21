@@ -4,9 +4,14 @@
 set -eu
 
 out=$1
-app=retroflux-handheld
-pak=$out/Tools/tg5040/Retroflux.pak
-for dir in "$out/Tools" "$out/Tools/tg5040" "$pak"; do
+platform=${2-tg5040}
+case $platform in
+    tg5040) app=retroflux-handheld; launcher=launch.sh ;;
+    miyoomini) app=retroflux-miyoo; launcher=miyoo.sh ;;
+    *) echo "Unknown package platform: $platform" >&2; exit 2 ;;
+esac
+pak=$out/Tools/$platform/Retroflux.pak
+for dir in "$out/Tools" "$out/Tools/$platform" "$pak"; do
     if [ -L "$dir" ]; then
         echo "Refusing to package $pak through symlink $dir." >&2
         exit 1
@@ -20,6 +25,6 @@ if [ -n "$unexpected" ]; then
     echo "Refusing to package $pak: move the existing pak aside and retry." >&2
     exit 1
 fi
-install -m 755 apps/retroflux-handheld/launch.sh "$pak/launch.sh"
+install -m 755 "apps/retroflux-handheld/$launcher" "$pak/launch.sh"
 install -m 755 "$out/$app" "$pak/$app"
 echo "$pak"

@@ -1,5 +1,6 @@
 [package]
 name = "retroflux-handheld"
+default-run = "retroflux-handheld"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,16 +10,23 @@ publish.workspace = true
 name = "retroflux-handheld"
 required-features = ["handheld"]
 
+[[bin]]
+name = "retroflux-miyoo"
+path = "src/miyoo/main.rs"
+required-features = ["miyoo"]
+
 [features]
 # Keep ordinary workspace builds independent of the system SDL2 development package.
-handheld = ["dep:sdl2", "retroflux-ui/gles", "retroflux-native/libretro", "dep:retroflux-libretro"]
+miyoo = ["dep:cc", "dep:retroflux-audio", "retroflux-ui/software"]
+handheld = ["dep:sdl2", "dep:glow", "retroflux-native/device", "retroflux-ui/gles", "retroflux-native/libretro", "dep:retroflux-libretro"]
 parity = ["handheld", "retroflux-ui/gpu", "dep:wgpu", "dep:pollster"]
 
 [dependencies]
 wgpu = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 bytemuck.workspace = true
-glow.workspace = true
+glow = { workspace = true, optional = true }
+retroflux-audio = { workspace = true, optional = true }
 sdl2 = { workspace = true, optional = true }
 retroflux-core.workspace = true
 retroflux-frontend.workspace = true
@@ -28,6 +36,9 @@ retroflux-libretro = { workspace = true, optional = true, features = ["gles"] }
 retroflux-ui.workspace = true
 retroflux-video.workspace = true
 tempfile.workspace = true
+
+[build-dependencies]
+cc = { workspace = true, optional = true }
 
 [lints.rust]
 unsafe_code = "deny"

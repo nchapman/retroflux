@@ -2244,8 +2244,10 @@ name = "retroflux-handheld"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "cc",
  "glow",
  "pollster",
+ "retroflux-audio",
  "retroflux-core",
  "retroflux-frontend",
  "retroflux-input",

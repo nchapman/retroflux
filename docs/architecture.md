@@ -53,7 +53,7 @@ The runtime can drive either session without knowing the adapter or devices.
 
 The [desktop](../apps/retroflux/src/launcher/host.rs),
 [Android](../apps/retroflux-android/src/activity.rs) and
-[handheld](../apps/retroflux-handheld/src/host.rs) wrappers host
+[handheld](../apps/retroflux-handheld/src/lib.rs) wrappers host
 [`Application<B>`](../crates/retroflux-frontend/src/application.rs).
 Wrappers translate OS events, supply storage and a playback backend, own the
 window and presenter, and schedule draws. They don't build widgets or choose
@@ -64,8 +64,9 @@ the session snapshot, not from the OS.
 
 Screens pass layouts, video and effects to a host-owned
 [`Presentation`](../crates/retroflux-frontend/src/ui/graphics.rs). Desktop
-and Android use `WgpuDisplay`; Handheld uses [GLES 2](../apps/retroflux-handheld/src/display.rs).
-Both renderers consume the same [prepared quads and glyph atlases](../crates/retroflux-ui/src/render.rs).
+and Android use `WgpuDisplay`; Handheld uses [GLES 2](../apps/retroflux-handheld/src/display.rs)
+or [software RGB565](../apps/retroflux-handheld/src/miyoo/display.rs).
+All three renderers consume the same [prepared quads and glyph atlases](../crates/retroflux-ui/src/render.rs).
 
 A launch hands the selected library entry to the backend. When connected,
 the backend exposes [`GameScreen`](../crates/retroflux-frontend/src/game.rs)
@@ -90,12 +91,15 @@ before returning to the same library selection.
   owns the window and event loop. A worker drives the selected native SDK core (Pulse or Retroflux GB),
   samples the latest pad state and wakes the activity on frame publication.
 - **`retroflux-handheld`** runs on [Linux handhelds](handheld.md), directly or
-  as a LessUI Tool on the Brick. SDL2 supplies the
+  as a LessUI Tool on the Brick or Miyoo Mini. On the Brick and RG40XX V,
+  SDL2 supplies the
   event loop, joystick events and GLES context. It shares Android’s native SDK
   worker. An [opt-in Libretro path](handheld.md#trusted-libretro-core) runs on that
   same playback loop with a separate EGL context. The window owns the shared
   textures; the frame channel leases the newest complete image through redraws.
-  The `handheld` feature keeps SDL2 out of ordinary workspace builds.
+  The [Mini host](miyoo-mini.md) uses SDL 1.2 keyboard events, a software
+  surface and an audio callback with the same native worker. The `handheld`
+  and `miyoo` features keep both SDL versions out of ordinary workspace builds.
 - **`retroflux-lab`** owns [diff](diff.md), [suite](suites.md),
   [playtest](playtest.md), `trace`, `diff-trace`, `inspect-trace`, `investigate`,
   [timeline](timelines.md), [coverage](execution-coverage.md) and [minimize](minimize.md). It

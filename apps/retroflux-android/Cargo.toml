@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 [dependencies]
 retroflux-frontend = { workspace = true, features = ["gpu"] }
 retroflux-input.workspace = true
-retroflux-native.workspace = true
+retroflux-native = { workspace = true, default-features = true }
 retroflux-video = { workspace = true, features = ["gpu"] }
 wgpu.workspace = true
 

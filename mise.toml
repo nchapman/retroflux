@@ -35,6 +35,7 @@ run = [
     "cargo fmt --all --check",
     "cargo check --locked -p retroflux-player -p retroflux-test-host -p retroflux-browser -p retroflux-ui --no-default-features",
     "cargo check --locked -p retroflux-audio --no-default-features --features simulation",
+    "cargo test --locked -p retroflux-ui --no-default-features --features software",
     "cargo clippy --locked --workspace --all-targets -- -D warnings",
     { task = "build" },
     { task = "test" },
@@ -83,6 +84,49 @@ run = "sh tools/handheld-build.sh smoke"
 [tasks."handheld:package"]
 description = "Stage a local LessUI Tools pak for the TrimUI Brick"
 run = "sh tools/handheld-build.sh package"
+
+[tasks."miyoo:run"]
+description = "Run the software handheld host in a local SDL 1.2 window"
+usage = '''
+flag "--high-resolution" help="Use the 752x560 panel instead of 640x480"
+'''
+run = '''
+mode=--local
+if [ "${usage_high_resolution:-false}" = true ]; then mode=--local-560p; fi
+cargo run --locked --release -p retroflux-handheld --bin retroflux-miyoo --features miyoo -- "$mode" target/miyoo/sd
+'''
+
+[tasks."miyoo:test"]
+description = "Test RGB565, custom audio, Mini controls and both SDL dummy surfaces locally"
+env = { SDL_VIDEODRIVER = "dummy", SDL_AUDIODRIVER = "dummy" }
+run = [
+    "cargo clippy --locked -p retroflux-handheld --features miyoo --all-targets -- -D warnings",
+    "cargo test --locked -p retroflux-ui --no-default-features --features software",
+    "cargo test --locked -p retroflux-video -p retroflux-native --no-default-features",
+    "cargo test --locked -p retroflux-audio --no-default-features --features playback",
+    "cargo test --locked -p retroflux-handheld --features miyoo",
+    "cargo run --locked --release -p retroflux-handheld --bin retroflux-miyoo --features miyoo -- --smoke",
+    "cargo run --locked --release -p retroflux-handheld --bin retroflux-miyoo --features miyoo -- --smoke-560p",
+]
+
+[tasks."miyoo:build"]
+description = "Build the ARMv7 SDL 1.2 host for Miyoo Mini"
+run = "sh tools/miyoo-build.sh build"
+
+[tasks."miyoo:smoke"]
+description = "Exercise the packaged Cortex-A7 binary under QEMU at both Mini resolutions"
+run = "sh tools/miyoo-build.sh smoke"
+
+[tasks."miyoo:parity"]
+description = "Compare software UI to wgpu and native RGB565 fixtures to Cortex-A7 QEMU"
+run = [
+    "cargo test --locked --release -p retroflux-ui --features software --test renderer -- --include-ignored",
+    "sh tools/miyoo-build.sh smoke --compare",
+]
+
+[tasks."miyoo:package"]
+description = "Stage a local LessUI Tools pak for the Miyoo Mini"
+run = "sh tools/miyoo-build.sh package"
 
 [tasks."android:build"]
 description = "Build a locally signed ARM64 Android APK"

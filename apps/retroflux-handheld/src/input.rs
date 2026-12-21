@@ -3,12 +3,7 @@ use sdl2::{event::Event, joystick::HatState, keyboard::Keycode};
 
 use crate::Device;
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Action {
-    Pad(Pad),
-    Menu,
-    Quit,
-}
+use retroflux_handheld::Action;
 
 pub(super) struct Controls {
     device: Device,
