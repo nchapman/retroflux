@@ -1,13 +1,22 @@
-# Retroflux on TrimUI Brick
+# Retroflux Handheld
 
-The experimental Brick host runs as a [LessUI](https://github.com/LessUI-hq/LessUI)
-**Tool** or [directly on Linux](#launch-directly-on-the-brick). It shares
-[the same Rust application](architecture.md#graphical-application) with desktop
-and Android. It uses SDL2, a 1024×768 OpenGL ES 2 window, ALSA through CPAL,
-and the same compiled-in Pulse and Game Boy / Game Boy Color cores as
-[Android](android.md). An [optional Libretro mode](#trusted-libretro-core)
-adds GLES 2 hardware rendering. The stock launcher enables only built-in cores.
-**Local and QEMU tests do not establish compatibility with a physical Brick.**
+`retroflux-handheld` is the experimental SDL2, OpenGL ES 2 and ALSA frontend
+for Linux handhelds. It runs [the same Rust application](architecture.md#graphical-application)
+as desktop and Android, with the built-in Pulse and Game Boy / Game Boy Color
+cores and an [optional Libretro mode](#trusted-libretro-core). Retroflux Boot
+is a separate project for launching it, handling updates and recovery.
+
+**Use the build for your device.** Both builds share the same source and
+executable name, but link against different ALSA interfaces.
+
+| Device | Build task | Output |
+| --- | --- | --- |
+| [TrimUI Brick](#build-for-the-trimui-brick) (1024×768) | `mise run handheld:build -- brick` | `target/brick/retroflux-handheld` |
+| [Anbernic RG40XX V](#build-for-the-anbernic-rg40xx-v) (640×480) | `mise run handheld:build -- rg40xxv` | `target/rg40xxv/retroflux-handheld` |
+
+Both accept [direct Linux launches](#launch-directly-on-linux). The Brick
+also has a [LessUI](https://github.com/LessUI-hq/LessUI) Tool package.
+Local and QEMU tests don't establish compatibility with physical hardware.
 
 ## Try the handheld build on Linux
 
@@ -16,12 +25,12 @@ session with room for a 1024×768 window. On Debian or Ubuntu, the development
 packages are `libsdl2-dev`, `libasound2-dev` and `pkg-config`.
 
 ```sh
-mise run brick:run
-mise run brick:test
-LIBGL_ALWAYS_SOFTWARE=1 mise run brick:test
+mise run handheld:run
+mise run handheld:test
+LIBGL_ALWAYS_SOFTWARE=1 mise run handheld:test
 ```
 
-`brick:run` uses the actual [SDL host](../apps/retroflux-brick/src/host.rs),
+`handheld:run` uses the actual [SDL host](../apps/retroflux-handheld/src/host.rs),
 not a desktop skin. It creates `target/brick/sd/Roms/Pulse.pulse` if absent.
 Add your own uncompressed `.gb` or `.gbc` files under that `Roms` directory.
 Use a **test copy**: the simulated card, saves and preferences are all under
@@ -44,20 +53,20 @@ held inputs. It doesn't implement hardware suspend or change CPU, speaker or
 backlight settings. Menu + volume is reserved for LessUI brightness control.
 
 Both tasks set `MESA_GLES_VERSION_OVERRIDE=2.0`. Check the reported GL version
-and renderer; a non-Mesa driver may ignore the override. `brick:test` compares a
+and renderer; a non-Mesa driver may ignore the override. `handheld:test` compares a
 shared menu against a non-sRGB wgpu RGBA8 target (one 8-bit level of blend
 rounding allowed), checks
 video orientation, scanlines and notifications, then runs 180 Pulse publications
 with a temporary library, pause, save preview and load. It opens the default
 audio device and may play a quiet tone. Check the audio counters: muted fallback
 is not proof of audio output. The optional `parity` test needs a wgpu adapter;
-the normal `handheld` build has no wgpu or winit dependency. The Brick blends
+the normal `handheld` build has no wgpu or winit dependency. The GLES renderer blends
 in display-encoded space, so translucent pixels and text edges can differ from
 a desktop surface that uses linear blending with sRGB conversion.
 
 ### Time a game launch
 
-Run `RETROFLUX_LAUNCH_LOG=1 mise run brick:run` or set the same variable in
+Run `RETROFLUX_LAUNCH_LOG=1 mise run handheld:run` or set the same variable in
 the device launcher. Lines starting with `Launch` on stderr share one monotonic
 clock in milliseconds across threads and launches. Subtract **library confirm**
 from **first swap returned** for the time from selection through the first
@@ -67,10 +76,10 @@ on resume. Capture stderr in RAM on the handheld to avoid timing SD writes.
 
 ### Isolate audio startup
 
-`mise run brick:audio` uses the [cross-build prerequisites](#build-the-aarch64-pak)
-to build only the [silent comparison](../crates/retroflux-audio/examples/brick-audio.rs).
-Copy `target/brick/brick-audio` to a temporary directory on the Brick and run
-`./brick-audio` over SSH. It uses the default audio output without starting the
+`mise run handheld:audio` uses the [cross-build prerequisites](#build-for-the-trimui-brick)
+to build only the [silent comparison](../crates/retroflux-audio/examples/handheld-audio.rs).
+Copy `target/brick/handheld-audio` to a temporary directory on the Brick and run
+`./handheld-audio` over SSH. It uses the default audio output without starting the
 frontend, touching game data or changing the mixer. No button presses required.
 
 On Linux, Retroflux tries 48 kHz stereo float on the default ALSA output
@@ -85,17 +94,19 @@ with the separate Retroflux open and capability enumeration timings. Run it
 under the same launcher conditions when comparing results: a menu holding
 the audio device open can affect timings.
 
-## Launch directly on the Brick
+## Launch directly on Linux
 
-A Linux launcher can start `retroflux-brick --device` fullscreen without
-LessUI. Set `RETROFLUX_DEVICE=brick` and `RETROFLUX_STORAGE` to the absolute
-path of the mounted card root, not the `Roms` directory. Like `--lessui`,
-this mode requires a controller and an existing library. It never adds Pulse.
+A Linux launcher can start `retroflux-handheld --device` fullscreen without
+LessUI. Set `RETROFLUX_DEVICE` to `brick` or `rg40xxv` and `RETROFLUX_STORAGE`
+to the absolute path of the card or isolated trial root, not `Roms` itself.
+Like `--lessui`, this mode requires a controller and an existing library.
+It never adds Pulse.
 Paths relative to the card root are:
 
 - `Roms/` — game library.
 - `Saves/Retroflux/` — battery saves, states and session settings.
-- `.userdata/tg5040/Retroflux/` — history, favorites and UI size.
+- `.userdata/tg5040/Retroflux/` (Brick) or `.userdata/anbernic/Retroflux/`
+  (RG40XX V) — history, favorites and UI size.
 
 Only `--device` reads `RETROFLUX_READY`. If the launcher needs a readiness
 signal, it can supply an absolute file path in a private temporary directory.
@@ -112,7 +123,7 @@ AArch64 Linux GLES 2 build of Flycast, edit the last line of **your local
 copy** of `launch.sh` (the working directory is the pak):
 
 ```sh
-exec ./retroflux-brick --lessui --trusted-core ./flycast_libretro.so chd,gdi
+exec ./retroflux-handheld --lessui --trusted-core ./flycast_libretro.so chd,gdi
 ```
 
 For a local build, append the same arguments after `--local target/brick/sd`
@@ -141,32 +152,32 @@ on the Brick. Test first with disposable data.
   copies the active framebuffer rectangle to a shared texture on the GPU.
   Both contexts wait for GPU completion before handing off or recycling the
   texture. There is no CPU readback fallback for GLES hardware frames.
-- `mise run brick:test` builds the repository's diagnostic core. It checks
+- `mise run handheld:test` builds the repository's diagnostic core. It checks
   GLES negotiation, callback resolution, depth/stencil, controller setup,
   orientation, repeated frames, the pause overlay, teardown and relaunch.
   Only tests read back the window to verify pixels. Neither those checks nor
   QEMU measure PowerVR performance or establish Dreamcast compatibility.
 
-## Build the AArch64 pak
+## Build for the TrimUI Brick
 
 On x86-64 Linux use Docker, rustup, `pkg-config` and, for smoke, `qemu-aarch64`
 (e.g. `qemu-user`). From this checkout:
 
 ```sh
 mise exec -- rustup target add aarch64-unknown-linux-gnu
-mise run brick:check
-mise run brick:build
-mise run brick:smoke
-mise run brick:package
+mise run handheld:check
+mise run handheld:build -- brick
+mise run handheld:smoke
+mise run handheld:package
 ```
 
-The [build script](../tools/brick-build.sh) extracts a digest-pinned LessUI
+The [build script](../tools/handheld-build.sh) extracts a digest-pinned LessUI
 `union-tg5040-toolchain` image into `target/brick/` (about 2 GiB for the SDK).
 It doesn't run the container or require a LessUI checkout. Rust's bundled LLD
 handles modern object metadata; the SDK supplies GCC, startup files, sysroot,
-SDL2 and ALSA. The stripped executable is `target/brick/retroflux-brick`.
+SDL2 and ALSA. The stripped executable is `target/brick/retroflux-handheld`.
 
-`brick:smoke` runs that executable on a QEMU Cortex-A53 against the SDK loader
+`handheld:smoke` runs that executable on a QEMU Cortex-A53 against the SDK loader
 and libraries, without graphics or a sound device. An ALSA warning is expected.
 It checks SDL event delivery, library launch, nonblank Pulse frames and a state
 round trip in temporary storage. It does **not** emulate the display, drivers,
@@ -177,16 +188,17 @@ These are private builds. The binary links the pinned
 and embeds [Inter Tight](../crates/retroflux-ui/fonts/OFL.txt). Review licensing,
 notices and corresponding source obligations before distribution.
 
-If the staging pak contains extra files (including a locally added core),
-`brick:package` refuses to update it. Move the existing pak aside and rerun
-`brick:package` to create a clean copy. Keep customized launchers outside the
-staging directory; packaging replaces `launch.sh` and `retroflux-brick`.
+`handheld:package` refuses to update a staging pak with extra files, including
+an older binary under its previous name or a locally added core. Move it aside and rerun
+`handheld:package` to create a clean copy. Keep customized launchers outside the
+staging directory; packaging replaces `launch.sh` and `retroflux-handheld`.
 
 ## Build for the Anbernic RG40XX V
 
 Use the same SDK prerequisites as above, plus Bubblewrap, QEMU, `timeout`
-and `readelf`. From a
-trusted stock RG40XX V image (tested with the Ubuntu 22.04 runtime), copy
+and `readelf`. The RG build and its audio check are opt-in, not part of
+`check` or `handheld:test`, because they require local firmware libraries.
+From a trusted stock RG40XX V image (tested with the Ubuntu 22.04 runtime), copy
 these **AArch64 files**, following symlinks, from `/usr/lib/aarch64-linux-gnu/`
 into `target/rg40xxv/runtime/` under the names shown:
 
@@ -195,10 +207,10 @@ ld-linux-aarch64.so.1  libasound.so.2  libc.so.6  libdl.so.2
 libgcc_s.so.1          libm.so.6       libpthread.so.0
 ```
 
-Run `mise run rg40xxv:build`. Use **only** `target/rg40xxv/retroflux` on
-this device, with `--device`, `RETROFLUX_DEVICE=rg40xxv` and an absolute
-`RETROFLUX_STORAGE` directory. Keep the runtime files local, out of Git and
-off the card. The handheld already provides them.
+Run `mise run handheld:build -- rg40xxv`. Copy **only**
+`target/rg40xxv/retroflux-handheld` to the device and use the
+[direct launch settings](#launch-directly-on-linux) for `rg40xxv`.
+Keep the runtime files local, out of Git and off the card. The handheld already provides them.
 
 The Brick SDK's ALSA library exports unversioned symbols. On the Anbernic,
 those imports can bind to legacy ALSA functions with different calling
@@ -208,12 +220,12 @@ versioned `libasound.so.2` and verifies the channel query ABI. It then runs
 integer-only ALSA null output. This exercises format negotiation without
 opening a real device. It cannot verify speaker routing or volume controls.
 
-## First hardware check
+## Check the Brick LessUI package on hardware
 
 1. Back up the SD card. Copy **only** `target/brick/Tools/tg5040/Retroflux.pak`
    to `Tools/tg5040/Retroflux.pak` on a LessUI card. It contains `launch.sh`
-   and `retroflux-brick`. No firmware, SDK libraries, games or saves are bundled.
-2. For a no-ROM test, copy the one-byte `Pulse.pulse` created by `brick:run`
+   and `retroflux-handheld`. No firmware, SDK libraries, games or saves are bundled.
+2. For a no-ROM test, copy the one-byte `Pulse.pulse` created by `handheld:run`
    into `Roms/` on the card. The device build never seeds the library. Open
    **Tools → Retroflux** on a Brick (`LESSUI_DEVICE=brick`, not Smart Pro).
 3. Confirm that the whole library is visible and upright. Check D-pad, face

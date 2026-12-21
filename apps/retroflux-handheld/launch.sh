@@ -6,4 +6,4 @@ if [ "${LESSUI_DEVICE:-}" != brick ]; then
     exit 1
 fi
 cd "$(dirname "$0")"
-exec ./retroflux-brick --lessui
+exec ./retroflux-handheld --lessui

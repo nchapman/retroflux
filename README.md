@@ -20,8 +20,12 @@ to find the first frame where they disagree.
 
 Retroflux is in development. The [Apple Silicon compatibility report](docs/compatibility.md)
 separates pinned core tests from a [250-core startup survey](docs/compatibility.md#macos-arm64-buildbot-survey).
-Starting a core doesn't establish gameplay accuracy. Hardware-rendered cores
-aren't supported. RetroArch isn't required.
+Starting a core doesn't establish gameplay accuracy. The desktop frontend
+doesn't support hardware-rendered cores. RetroArch isn't required.
+
+[Retroflux Handheld](docs/handheld.md) is the experimental Linux frontend for
+the TrimUI Brick and Anbernic RG40XX V. It uses SDL2 and GLES 2 and has
+separate builds for each device.
 
 ## Quick start
 

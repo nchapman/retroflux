@@ -100,7 +100,7 @@ fn exercise(surface: &mut impl Presentation, count: u64) -> AppResult<()> {
     app.close()?;
     app.draw(surface, storage.device.size(), || {})?;
     println!(
-        "Retroflux Brick: SDL {}, Pulse, pause, save preview and load OK",
+        "Retroflux Handheld: SDL {}, Pulse, pause, save preview and load OK",
         sdl2::version::version()
     );
     Ok(())

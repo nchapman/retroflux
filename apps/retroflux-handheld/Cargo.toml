@@ -1,12 +1,12 @@
 [package]
-name = "retroflux-brick"
+name = "retroflux-handheld"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "retroflux-brick"
+name = "retroflux-handheld"
 required-features = ["handheld"]
 
 [features]

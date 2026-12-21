@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/retroflux", "apps/retroflux-android", "apps/retroflux-brick", "apps/retroflux-lab", "cores/*", "crates/*", "tests/test-core", "tools/oracle"]
+members = ["apps/retroflux", "apps/retroflux-android", "apps/retroflux-handheld", "apps/retroflux-lab", "cores/*", "crates/*", "tests/test-core", "tools/oracle"]
 resolver = "3"
 
 [workspace.package]

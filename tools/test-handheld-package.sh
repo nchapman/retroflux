@@ -4,16 +4,17 @@ set -eu
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 pak=$out/Tools/tg5040/Retroflux.pak
-stage() { sh tools/brick-package.sh "$out" >/dev/null; }
+stage() { sh tools/handheld-package.sh "$out" >/dev/null; }
 
-printf old >"$out/retroflux-brick"
+printf old >"$out/retroflux-handheld"
 stage
-printf new >"$out/retroflux-brick"
+printf new >"$out/retroflux-handheld"
 stage
-cmp apps/retroflux-brick/launch.sh "$pak/launch.sh"
-cmp "$out/retroflux-brick" "$pak/retroflux-brick"
+cmp apps/retroflux-handheld/launch.sh "$pak/launch.sh"
+cmp "$out/retroflux-handheld" "$pak/retroflux-handheld"
 test -x "$pak/launch.sh"
-test -x "$pak/retroflux-brick"
+grep -Fxq 'exec ./retroflux-handheld --lessui' "$pak/launch.sh"
+test -x "$pak/retroflux-handheld"
 
 reject() {
     if stage 2>"$out/error"; then
@@ -23,13 +24,13 @@ reject() {
     grep -q 'Retroflux.pak' "$out/error"
 }
 
-cp "$out/retroflux-brick" "$out/previous"
-printf pending >"$out/retroflux-brick"
+cp "$out/retroflux-handheld" "$out/previous"
+printf pending >"$out/retroflux-handheld"
 for extra in external.so .private; do
     printf keep >"$pak/$extra"
     reject "$extra"
     printf keep | cmp - "$pak/$extra"
-    cmp "$out/previous" "$pak/retroflux-brick"
+    cmp "$out/previous" "$pak/retroflux-handheld"
     rm "$pak/$extra"
 done
 

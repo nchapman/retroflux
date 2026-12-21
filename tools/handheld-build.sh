@@ -1,29 +1,41 @@
 #!/bin/sh
-# From the workspace root on x86_64 Linux: mise exec -- sh tools/brick-build.sh build
+# From the workspace root on x86_64 Linux: mise run handheld:build -- brick
 # Requires rustup target add aarch64-unknown-linux-gnu, pkg-config, Docker for
 # the initial SDK extraction, and qemu-aarch64 for smoke.
 set -eu
 
-case ${1:-} in
-    build|check|smoke|package|audio|rg40xxv) mode=$1 ;;
-    *) echo 'Usage: sh tools/brick-build.sh build|check|smoke|package|audio|rg40xxv' >&2; exit 2 ;;
+usage() {
+    echo 'Usage: sh tools/handheld-build.sh build <brick|rg40xxv> | check | smoke | package | audio' >&2
+    exit 2
+}
+
+mode=${1:-}
+case $mode in
+    build)
+        [ "$#" -eq 2 ] || usage
+        case $2 in brick|rg40xxv) device=$2 ;; *) usage ;; esac
+        ;;
+    check|smoke|package|audio)
+        [ "$#" -eq 1 ] || usage
+        device=brick
+        ;;
+    *) usage ;;
 esac
 
-out=target/brick
+# Keep Cargo outputs separate: the devices require different ALSA imports.
+out=target/$device
 target=aarch64-unknown-linux-gnu
-app=retroflux-brick
+app=retroflux-handheld
 digest=e8ccd1d9356b796125406b7c8ac76e78ee08e5641b52ce8dec498fba89a908b8
 image=ghcr.io/lessui-hq/union-tg5040-toolchain@sha256:$digest
-sdk=$PWD/$out/sdk-$digest
-if [ "$mode" = rg40xxv ]; then
-    # Keep Cargo artifacts separate: both builds produce a retroflux-brick bin.
-    out=target/rg40xxv
+sdk=$PWD/target/brick/sdk-$digest
+if [ "$device" = rg40xxv ]; then
     for tool in bwrap qemu-aarch64 timeout readelf; do
         command -v "$tool" >/dev/null || { echo "Missing $tool for RG40XX V build" >&2; exit 1; }
     done
     for lib in libasound.so.2 libc.so.6 libm.so.6 ld-linux-aarch64.so.1 libpthread.so.0 libdl.so.2 libgcc_s.so.1; do
         if ! LC_ALL=C readelf -h "$out/runtime/$lib" | grep -q 'Machine:.*AArch64'; then
-            echo "Expected AArch64 runtime file $out/runtime/$lib (see docs/brick.md)" >&2
+            echo "Expected AArch64 runtime file $out/runtime/$lib (see docs/handheld.md)" >&2
             exit 1
         fi
     done
@@ -53,7 +65,7 @@ export PKG_CONFIG_PATH_aarch64_unknown_linux_gnu=''
 
 set -- --locked --release --target "$target" --target-dir "$out/cargo"
 if [ "$mode" = audio ]; then
-    app=brick-audio
+    app=handheld-audio
     set -- "$@" -p retroflux-audio --example "$app"
     binary=examples/$app
 else
@@ -70,7 +82,7 @@ fi
 mkdir -p "$out/linker"
 ln -sf "$(rustc --print target-libdir)/../bin/rust-lld" "$out/linker/ld"
 set -- "$@" -- -C "link-arg=-B$PWD/$out/linker" -C strip=symbols
-if [ "$mode" = rg40xxv ]; then
+if [ "$device" = rg40xxv ]; then
     # The Brick SDK's unversioned ALSA imports bind to legacy functions on
     # Ubuntu. Link against the target ABI, with no search path in the app.
     link=$(mktemp -d "$out/link.XXXXXXXX")
@@ -85,16 +97,14 @@ if [ "$mode" = rg40xxv ]; then
         exit 1
     fi
     sh tools/test-rg40xxv-audio.sh "$exe" "$sysroot/usr/lib/libSDL2-2.0.so.0"
-    cp "$exe" "$out/retroflux"
-    echo "$out/retroflux"
-    exit 0
+else
+    cargo rustc "$@"
 fi
-cargo rustc "$@"
 cp "$out/cargo/$target/release/$binary" "$out/$app"
 echo "$out/$app"
 
 if [ "$mode" = package ]; then
-    exec sh tools/brick-package.sh "$out"
+    exec sh tools/handheld-package.sh "$out"
 fi
 
 if [ "$mode" = smoke ]; then

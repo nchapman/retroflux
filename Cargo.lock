@@ -2176,25 +2176,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "retroflux-brick"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "glow",
- "pollster",
- "retroflux-core",
- "retroflux-frontend",
- "retroflux-input",
- "retroflux-libretro",
- "retroflux-native",
- "retroflux-ui",
- "retroflux-video",
- "sdl2",
- "tempfile",
- "wgpu",
-]
-
-[[package]]
 name = "retroflux-browser"
 version = "0.1.0"
 dependencies = [
@@ -2255,6 +2236,25 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "pollster",
+ "wgpu",
+]
+
+[[package]]
+name = "retroflux-handheld"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glow",
+ "pollster",
+ "retroflux-core",
+ "retroflux-frontend",
+ "retroflux-input",
+ "retroflux-libretro",
+ "retroflux-native",
+ "retroflux-ui",
+ "retroflux-video",
+ "sdl2",
+ "tempfile",
  "wgpu",
 ]
 

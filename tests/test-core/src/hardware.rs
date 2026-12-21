@@ -97,7 +97,7 @@ impl Core {
             self.fast_forward(false);
         }
         if self.scenario == "gles2" && matches!(self.frame, 1 | 2) {
-            // Hold each image until Brick acknowledges it with A down, then up.
+            // Hold each image until the handheld host acknowledges it with A down, then up.
             POLL.get().unwrap()();
             let pressed = INPUT.get().unwrap()(0, 1, 0, 8) != 0;
             let gles = self.frame == 1;

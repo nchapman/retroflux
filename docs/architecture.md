@@ -1,6 +1,6 @@
 # Architecture
 
-[Desktop playback](../apps/retroflux/src/main.rs), [Android](android.md) and [TrimUI Brick](brick.md)
+[Desktop playback](../apps/retroflux/src/main.rs), [Android](android.md) and [Retroflux Handheld](handheld.md)
 run one Rust application with different window and playback adapters. [Lab](../apps/retroflux-lab/src/main.rs) runs independently to compare
 runs and analyze traces.
 The native SDK is a library path into the same session contract, not a second
@@ -53,7 +53,7 @@ The runtime can drive either session without knowing the adapter or devices.
 
 The [desktop](../apps/retroflux/src/launcher/host.rs),
 [Android](../apps/retroflux-android/src/activity.rs) and
-[Brick](../apps/retroflux-brick/src/host.rs) wrappers host
+[handheld](../apps/retroflux-handheld/src/host.rs) wrappers host
 [`Application<B>`](../crates/retroflux-frontend/src/application.rs).
 Wrappers translate OS events, supply storage and a playback backend, own the
 window and presenter, and schedule draws. They don't build widgets or choose
@@ -64,7 +64,7 @@ the session snapshot, not from the OS.
 
 Screens pass layouts, video and effects to a host-owned
 [`Presentation`](../crates/retroflux-frontend/src/ui/graphics.rs). Desktop
-and Android use `WgpuDisplay`; Brick uses [GLES 2](../apps/retroflux-brick/src/display.rs).
+and Android use `WgpuDisplay`; Handheld uses [GLES 2](../apps/retroflux-handheld/src/display.rs).
 Both renderers consume the same [prepared quads and glyph atlases](../crates/retroflux-ui/src/render.rs).
 
 A launch hands the selected library entry to the backend. When connected,
@@ -89,9 +89,10 @@ before returning to the same library selection.
 - **`retroflux-android`** hosts the [Android app](android.md). NativeActivity
   owns the window and event loop. A worker drives the selected native SDK core (Pulse or Retroflux GB),
   samples the latest pad state and wakes the activity on frame publication.
-- **`retroflux-brick`** hosts the [LessUI Tool](brick.md). SDL2 supplies the
+- **`retroflux-handheld`** runs on [Linux handhelds](handheld.md), directly or
+  as a LessUI Tool on the Brick. SDL2 supplies the
   event loop, joystick events and GLES context. It shares Android’s native SDK
-  worker. An [opt-in Libretro path](brick.md#trusted-libretro-core) runs on that
+  worker. An [opt-in Libretro path](handheld.md#trusted-libretro-core) runs on that
   same playback loop with a separate EGL context. The window owns the shared
   textures; the frame channel leases the newest complete image through redraws.
   The `handheld` feature keeps SDL2 out of ordinary workspace builds.

@@ -4,7 +4,7 @@
 set -eu
 
 out=$1
-app=retroflux-brick
+app=retroflux-handheld
 pak=$out/Tools/tg5040/Retroflux.pak
 for dir in "$out/Tools" "$out/Tools/tg5040" "$pak"; do
     if [ -L "$dir" ]; then
@@ -20,6 +20,6 @@ if [ -n "$unexpected" ]; then
     echo "Refusing to package $pak: move the existing pak aside and retry." >&2
     exit 1
 fi
-install -m 755 apps/retroflux-brick/launch.sh "$pak/launch.sh"
+install -m 755 apps/retroflux-handheld/launch.sh "$pak/launch.sh"
 install -m 755 "$out/$app" "$pak/$app"
 echo "$pak"

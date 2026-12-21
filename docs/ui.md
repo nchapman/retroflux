@@ -1,6 +1,6 @@
 # Controller-first UI
 
-The desktop, [Android](android.md) and [TrimUI Brick](brick.md) launchers run the same
+The desktop, [Android](android.md) and [Linux handheld](handheld.md) launchers run the same
 [Rust frontend](../crates/retroflux-frontend/src/application.rs).
 Run `mise run ui` to try it on desktop.
 Without arguments it generates 10,000 entries per system, keeps favorites in
@@ -35,7 +35,7 @@ change or reset zoom. With a library, the launcher remembers this setting
 locally in `.retroflux/zoom-*.txt` per library. F1–F8 request physical window sizes from 320×240 to
 3840×2160, including square and widescreen layouts. The window manager may
 constrain the size. During playback the same window shows the game.
-**F1** on desktop, **Back** on Android, **Menu** on Brick, **L3 + R3**, or a tap on the
+**F1** on desktop, **Back** on Android, **Menu** on Linux handhelds, **L3 + R3**, or a tap on the
 game opens the [game menu](cli.md#windowed-shortcuts).
 
 For a dedicated device, use `retroflux ui --fullscreen /path/to/Roms`
