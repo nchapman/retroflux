@@ -205,6 +205,9 @@ pub fn run(app: AndroidApp) -> Result<()> {
             host.dirty = true;
         });
         if destroyed {
+            // Playback would stop and join on drop anyway. Close explicitly
+            // so a normal teardown also commits the active play session.
+            host.frontend.close()?;
             break;
         }
         if input {

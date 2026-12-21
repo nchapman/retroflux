@@ -157,17 +157,7 @@ impl Catalog {
                     if flatten {
                         pending.push(path);
                     } else {
-                        let name = metadata
-                            .get("name")
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| item.file_name().to_string_lossy().into_owned());
-                        folders.push(Folder {
-                            name,
-                            path,
-                            system: system.clone(),
-                            metadata,
-                        });
+                        folders.push(Folder::with_metadata(path, system.clone(), metadata));
                     }
                 }
             }

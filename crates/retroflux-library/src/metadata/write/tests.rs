@@ -1,10 +1,32 @@
 use super::*;
 
-fn run(xml: &str, edits: &[Edit<'_>]) -> io::Result<String> {
+type Spec<'a> = (&'a Path, bool, &'a [(&'static str, &'a str)]);
+
+fn edits<'a>(specs: &[Spec<'a>]) -> Vec<Edit<'a>> {
+    specs
+        .iter()
+        .map(|&(path, folder, fields)| Edit {
+            path,
+            folder,
+            fields: fields
+                .iter()
+                .map(|&(key, value)| (key, value.to_owned()))
+                .collect(),
+            increment: None,
+        })
+        .collect()
+}
+
+fn run(xml: &str, specs: &[Spec<'_>]) -> io::Result<String> {
     let mut source = tempfile::tempfile()?;
     source.write_all(xml.as_bytes())?;
     let mut output = Vec::new();
-    rewrite(Some(source), &mut output, Path::new("/roms"), edits)?;
+    rewrite(
+        Some(source),
+        &mut output,
+        Path::new("/roms"),
+        &mut edits(specs),
+    )?;
     Ok(String::from_utf8(output).unwrap())
 }
 
@@ -42,7 +64,7 @@ fn sparse_new_entries_round_trip_and_disappear_when_reset() {
     let path = Path::new("a.b/É<&>.gb");
     let edit = (path, false, &[("favorite", "true"), ("playtime", "0")][..]);
     let mut output = Vec::new();
-    rewrite(None, &mut output, Path::new("/roms"), &[edit]).unwrap();
+    rewrite(None, &mut output, Path::new("/roms"), &mut edits(&[edit])).unwrap();
     assert_eq!(run("", &[edit]).unwrap().as_bytes(), output);
     let xml = run("<alternativeEmulator/><gameList key='value'/>", &[edit]).unwrap();
     let list = Gamelist::parse(xml.as_bytes(), Path::new("/roms")).unwrap();
@@ -99,7 +121,7 @@ fn malformed_or_ambiguous_edits_fail_closed() {
 fn rejects_oversized_input_and_excess_entries_on_output() {
     let file = tempfile::tempfile().unwrap();
     file.set_len(MAX_BYTES + 1).unwrap();
-    assert!(rewrite(Some(file), &mut io::sink(), Path::new("/roms"), &[]).is_err());
+    assert!(rewrite(Some(file), &mut io::sink(), Path::new("/roms"), &mut []).is_err());
     let xml = format!(
         "<gameList>{}</gameList>",
         "<game/>".repeat(stream::MAX_ENTRIES)
@@ -118,7 +140,15 @@ fn deletion_cannot_join_text_into_invalid_or_oversized_tokens() {
         );
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(xml.as_bytes()).unwrap();
-        assert!(rewrite(Some(file), &mut io::sink(), Path::new("/roms"), &[edit]).is_err());
+        assert!(
+            rewrite(
+                Some(file),
+                &mut io::sink(),
+                Path::new("/roms"),
+                &mut edits(&[edit])
+            )
+            .is_err()
+        );
     }
 }
 

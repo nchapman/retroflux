@@ -3,27 +3,37 @@
 
 use super::*;
 use chrono::{DateTime, Local};
+use metadata::Edit;
 use std::io::{BufWriter, Write};
 use std::time::Duration;
 use tempfile::NamedTempFile;
 
 pub(super) const TIMESTAMP: &str = "%Y%m%dT%H%M%S";
 
-enum Change {
+/// A single operation on the current on-disk game, not a replacement snapshot.
+#[derive(Clone, Copy)]
+pub enum Change {
     Favorite(bool),
     Started(SystemTime),
     Finished(SystemTime, Duration),
 }
 
+/// All snapshots affected by a successful change. Playing a nested game
+/// updates its immediate physical parent as well as the game.
+pub struct Committed {
+    pub game: Game,
+    pub parent: Option<Folder>,
+}
+
 impl Catalog {
     /// Return the committed game snapshot. Existing snapshots remain immutable.
     pub fn set_favorite(&self, game: &Game, favorite: bool) -> io::Result<Game> {
-        self.change(game, Change::Favorite(favorite))
+        Ok(self.commit(game, Change::Favorite(favorite))?.game)
     }
 
     /// Count a successful launch, independent of how long the game runs.
     pub fn record_play(&self, game: &Game, when: SystemTime) -> io::Result<Game> {
-        self.change(game, Change::Started(when))
+        Ok(self.commit(game, Change::Started(when))?.game)
     }
 
     /// Update the end time and accumulate whole seconds without counting another launch.
@@ -33,33 +43,15 @@ impl Catalog {
         when: SystemTime,
         elapsed: Duration,
     ) -> io::Result<Game> {
-        self.change(game, Change::Finished(when, elapsed))
+        Ok(self.commit(game, Change::Finished(when, elapsed))?.game)
     }
 
-    fn change(&self, game: &Game, change: Change) -> io::Result<Game> {
+    /// Commit a change and return both snapshots for consumers caching folder listings.
+    pub fn commit(&self, game: &Game, change: Change) -> io::Result<Committed> {
         let _writer = self.writer.lock().unwrap();
         let system = &game.system;
-        let relative = game
-            .path
-            .strip_prefix(&system.root)
-            .map_err(|_| io::ErrorKind::InvalidInput)?;
-        // Public game values can be constructed by callers. Derive the destination
-        // from the validated physical directory, not an arbitrary system ID.
-        if system.root.parent() != Some(&self.root)
-            || System::new(system.root.clone(), self.data.clone()) != **system
-            || !visible(Path::new(&system.id))
-            || !visible(relative)
-            || !relative.iter().all(|part| {
-                part.to_str().is_some_and(|s| {
-                    !s.contains([':', '\\', '\r', '\n']) && !s.chars().any(char::is_control)
-                })
-            })
-        {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        if !directory(&system.root)? || regular(&system.root, relative)?.is_none() {
-            return Err(io::ErrorKind::NotFound.into());
-        }
+        let relative = self.check_game(game)?;
+        let mut edits = change.edits(relative)?;
         let dir = self.writable_directory(&system.id)?;
         let path = dir.join("gamelist.xml");
         let existing = match path.symlink_metadata() {
@@ -70,23 +62,6 @@ impl Catalog {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        let current = if matches!(change, Change::Favorite(_)) {
-            None
-        } else {
-            Some(self.gamelist(system)?)
-        };
-        let fields = change.fields(current.as_ref().and_then(|list| list.get(relative, false)))?;
-        drop(current);
-        let updates: Vec<_> = fields
-            .iter()
-            .map(|(key, value)| (*key, value.as_str()))
-            .collect();
-        let mut edits = vec![(relative, false, updates.as_slice())];
-        if let Some(parent) = relative.parent().filter(|p| !p.as_os_str().is_empty())
-            && updates[0].0 == "lastplayed"
-        {
-            edits.push((parent, true, &updates[..1]));
-        }
         let source = existing
             .as_ref()
             .filter(|m| m.len() > 0)
@@ -95,17 +70,26 @@ impl Catalog {
         let mut temp = NamedTempFile::new_in(&dir)?;
         {
             let mut out = BufWriter::new(&mut temp);
-            metadata::rewrite(source, &mut out, &system.root, &edits)?;
+            metadata::rewrite(source, &mut out, &system.root, &mut edits)?;
             out.flush()?;
         }
         // Never replace a readable library with a document we cannot reopen.
         let changes = Gamelist::verify(temp.path(), &system.root, &edits)?;
         let updated = changes.get(relative, false).cloned().unwrap_or_default();
+        let parent = edits.iter().find(|edit| edit.folder).map(|edit| {
+            let metadata = changes
+                .get(edit.path, true)
+                .expect("verified folder timestamp");
+            Folder::with_metadata(
+                system.root.join(edit.path),
+                system.clone(),
+                metadata.clone(),
+            )
+        });
         if let Some(meta) = &existing {
             temp.as_file().set_permissions(meta.permissions())?;
         }
         temp.as_file().sync_all()?;
-        let info = temp.as_file().metadata()?;
         let mut cache = self.cache.lock().unwrap();
         if let Some(meta) = &existing {
             let latest = path.symlink_metadata()?;
@@ -122,27 +106,65 @@ impl Catalog {
         } else {
             temp.persist_noclobber(path)?;
         }
-        // Only patch a matching, exclusively owned index. A reader holding an
-        // older snapshot may finish normally; the next read builds a fresh one.
-        if let Some(entry) = cache.as_mut().filter(|entry| entry.root == system.root) {
-            if let Ok(modified) = info.modified()
-                && existing.as_ref().is_some_and(|old| {
-                    old.modified().ok() == Some(entry.modified) && old.len() == entry.len
+        // Rename is the commit point. Even a size/mtime match can't prove
+        // that the other records in a cached index came from this file.
+        if cache
+            .as_ref()
+            .is_some_and(|entry| entry.root == system.root)
+        {
+            *cache = None;
+        }
+        drop(cache);
+        sync_directory(&dir);
+        Ok(Committed {
+            game: Game::with_metadata(game.path.clone(), system.clone(), updated),
+            parent,
+        })
+    }
+
+    fn check_game<'a>(&self, game: &'a Game) -> io::Result<&'a Path> {
+        let system = &game.system;
+        let relative = game
+            .path
+            .strip_prefix(&system.root)
+            .map_err(|_| io::ErrorKind::InvalidInput)?;
+        // Public game values can be constructed by callers. Derive the destination
+        // from the validated physical directory, not an arbitrary system ID.
+        if system.root.parent() != Some(&self.root)
+            || System::new(system.root.clone(), self.data.clone()) != **system
+            || system.root.file_name().and_then(|s| s.to_str()).is_none()
+            || !visible(Path::new(&system.id))
+            || !visible(relative)
+            || !relative.iter().all(|part| {
+                part.to_str().is_some_and(|s| {
+                    !s.contains([':', '\\', '\r', '\n']) && !s.chars().any(char::is_control)
                 })
-                && let Some(index) = Arc::get_mut(&mut entry.list)
-            {
-                index.apply(changes, relative);
-                entry.modified = modified;
-                entry.len = info.len();
-            } else {
-                *cache = None;
+            })
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if !directory(&system.root)? || regular(&system.root, relative)?.is_none() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        // Registered system IDs are case-insensitive, but the ROM filesystem
+        // may contain distinct gb/ and GB/ trees. Neither owns the shared XML.
+        if systems::lookup(&system.id).is_some() {
+            let mut found = false;
+            for entry in fs::read_dir(&self.root)? {
+                let entry = entry?;
+                if entry.file_name().eq_ignore_ascii_case(&system.id) && entry.file_type()?.is_dir()
+                {
+                    if found {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "ambiguous system directory",
+                        ));
+                    }
+                    found = true;
+                }
             }
         }
-        Ok(Game::with_metadata(
-            game.path.clone(),
-            system.clone(),
-            updated,
-        ))
+        Ok(relative)
     }
 
     fn writable_directory(&self, id: &str) -> io::Result<PathBuf> {
@@ -160,11 +182,19 @@ impl Catalog {
         if ancestor.canonicalize()?.starts_with(&library) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        fs::create_dir_all(&dir)?;
+        if ancestor != dir {
+            fs::create_dir_all(&dir)?;
+            for parent in dir.ancestors().skip(1) {
+                sync_directory(parent);
+                if parent == ancestor || parent.as_os_str().is_empty() {
+                    break;
+                }
+            }
+        }
         for component in ["gamelists", id] {
             dir.push(component);
             match fs::create_dir(&dir) {
-                Ok(()) => (),
+                Ok(()) => sync_directory(dir.parent().unwrap()),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && directory(&dir)? => (),
                 Err(e) => return Err(e),
             }
@@ -176,10 +206,40 @@ impl Catalog {
     }
 }
 
+// The rename has already committed by the time we sync its directory. An
+// error here is a durability warning, never a reason to retry an increment.
+fn sync_directory(dir: &Path) {
+    #[cfg(unix)]
+    {
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        if let Err(error) = fs::File::open(dir).and_then(|file| file.sync_all()) {
+            let _ = writeln!(
+                io::stderr(),
+                "Retroflux: library directory sync failed; changes may not survive power loss: {error}"
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
 impl Change {
-    fn fields(&self, current: Option<&Metadata>) -> io::Result<Vec<(&'static str, String)>> {
-        let (when, counter, increment) = match *self {
-            Self::Favorite(value) => return Ok(vec![("favorite", value.to_string())]),
+    fn edits(self, path: &Path) -> io::Result<Vec<Edit<'_>>> {
+        let mut game = Edit {
+            path,
+            folder: false,
+            fields: Vec::new(),
+            increment: None,
+        };
+        let (when, counter, increment) = match self {
+            Self::Favorite(value) => {
+                game.fields.push(("favorite", value.to_string()));
+                return Ok(vec![game]);
+            }
             Self::Started(when) => (when, "playcount", 1),
             Self::Finished(when, elapsed) => (when, "playtime", elapsed.as_secs()),
         };
@@ -195,17 +255,19 @@ impl Change {
         if timestamp.len() != 15 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let mut fields = vec![("lastplayed", timestamp)];
         if increment > 0 {
-            let value = current
-                .and_then(|m| m.get(counter))
-                .unwrap_or("0")
-                .parse::<u64>()
-                .ok()
-                .and_then(|n| n.checked_add(increment))
-                .ok_or(io::ErrorKind::InvalidData)?;
-            fields.push((counter, value.to_string()));
+            game.increment = Some((counter, increment));
         }
-        Ok(fields)
+        game.fields.push(("lastplayed", timestamp.clone()));
+        let mut edits = vec![game];
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            edits.push(Edit {
+                path: parent,
+                folder: true,
+                fields: vec![("lastplayed", timestamp)],
+                increment: None,
+            });
+        }
+        Ok(edits)
     }
 }

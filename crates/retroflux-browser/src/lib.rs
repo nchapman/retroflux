@@ -19,7 +19,8 @@ mod artwork;
 use artwork::Artwork;
 pub use artwork::Image;
 mod saves;
-use saves::{Action, Saves};
+use retroflux_library::Change as Action;
+use saves::Saves;
 use std::time::{Duration, SystemTime};
 mod history;
 use history::History;
@@ -160,6 +161,50 @@ impl Page {
         };
         entries.get(self.index)
     }
+
+    fn refresh_folder(&mut self, saved: &Folder) {
+        let Location::Folder(folder) = &mut self.location else {
+            return;
+        };
+        if folder.path == saved.path {
+            *folder = saved.clone();
+        } else if saved.path.parent() == Some(&folder.path)
+            && let Listing::Ready(entries) = &mut self.listing
+            && let Some(Entry::Folder(Location::Folder(row))) = entries.iter_mut().find(
+                |entry| matches!(entry, Entry::Folder(Location::Folder(f)) if f.path == saved.path),
+            )
+        {
+            *row = saved.clone();
+        }
+    }
+
+    fn refresh_game(&mut self, game: &Game, played: bool) {
+        let Listing::Ready(entries) = &mut self.listing else {
+            return;
+        };
+        let Some(row) = entries
+            .iter()
+            .position(|entry| matches!(entry, Entry::Game(g) if g.path == game.path))
+        else {
+            return;
+        };
+        entries[row] = Entry::Game(game.clone());
+        if played && self.location == Location::Recent {
+            // Same ordering as Catalog::recent_report, including same-second plays.
+            let Entry::Game(selected) = &entries[self.index] else {
+                return;
+            };
+            let selected = selected.path.clone();
+            entries.sort_by(|a, b| match (a, b) {
+                (Entry::Game(a), Entry::Game(b)) => a.recent_key().cmp(&b.recent_key()),
+                _ => unreachable!("recent contains only games"),
+            });
+            self.index = entries
+                .iter()
+                .position(|entry| matches!(entry, Entry::Game(g) if g.path == selected))
+                .unwrap();
+        }
+    }
 }
 
 type ReadResult = io::Result<PageRead>;
@@ -268,10 +313,16 @@ impl Browser {
         if self.artwork.update() {
             return true;
         }
-        if let Some(result) = self.saves.as_mut().and_then(Saves::result) {
-            match result {
-                Ok(game) => self.saved(game),
-                Err(notice) => self.notice = Some(notice),
+        if let Some(done) = self.saves.as_mut().and_then(Saves::result) {
+            let failed = done.result.is_err();
+            if let Ok(saved) = done.result {
+                self.saved(saved.game, done.action, saved.parent);
+            }
+            if self.page.location == Location::Favorites {
+                self.settle_favorite(&done.path);
+            }
+            if failed {
+                self.notice = Some(saves::failure(done.action));
             }
             return true;
         }
@@ -459,7 +510,7 @@ impl Browser {
         let favorite = self
             .saves
             .as_ref()
-            .and_then(|s| s.favorite(game))
+            .and_then(|s| s.favorite(&game.path))
             .unwrap_or_else(|| game.is_favorite());
         self.notice = None;
         self.save(game.clone(), Action::Favorite(!favorite));
@@ -474,7 +525,7 @@ impl Browser {
             .as_mut()
             .is_some_and(|s| s.push(game, action).is_ok())
         {
-            self.notice = Some(action.failure());
+            self.notice = Some(saves::failure(action));
         }
     }
 
@@ -505,15 +556,6 @@ impl Browser {
         };
         self.playing = Some(game.clone());
         self.save(game.clone(), Action::Started(SystemTime::now()));
-        if matches!(self.page.location, Location::Recent)
-            && let Listing::Ready(entries) = &mut self.page.listing
-        {
-            let index = self.page.index;
-            entries[..=index].rotate_right(1);
-            self.page.index = 0;
-        }
-        self.shortcut(Location::Recent);
-        self.remember();
     }
 
     /// Finish the last successful launch, even if the selection changed.
@@ -538,7 +580,11 @@ impl Browser {
         }
     }
 
-    fn saved(&mut self, game: Game) {
+    fn saved(&mut self, game: Game, action: Action, parent: Option<Folder>) {
+        let played = !matches!(action, Action::Favorite(_));
+        if played {
+            self.shortcut(Location::Recent);
+        }
         if game.is_favorite() {
             self.shortcut(Location::Favorites);
         }
@@ -547,19 +593,38 @@ impl Browser {
         {
             *details = game.clone();
         }
+        for page in &mut self.parents {
+            if let Some(folder) = &parent {
+                page.refresh_folder(folder);
+            }
+            // Virtual lists and flattened systems have no children. Only
+            // the physical directory can retain this game behind Back.
+            if let Location::Folder(folder) = &page.location
+                && game.path.parent() == Some(&folder.path)
+            {
+                page.refresh_game(&game, played);
+            }
+        }
+        if let Some(folder) = &parent {
+            self.page.refresh_folder(folder);
+        }
+        self.page.refresh_game(&game, played);
+    }
+
+    // Keep the committed snapshot in its original slot while a later toggle
+    // can still restore it. Even a failed final write must settle membership.
+    fn settle_favorite(&mut self, path: &Path) {
+        if self.saves.as_ref().and_then(|s| s.favorite(path)).is_some() {
+            return;
+        }
         let Listing::Ready(entries) = &mut self.page.listing else {
             return;
         };
-        let Some(row) = entries
-            .iter()
-            .position(|entry| matches!(entry, Entry::Game(g) if g.path == game.path))
-        else {
+        let Some(row) = entries.iter().position(
+            |entry| matches!(entry, Entry::Game(g) if g.path == path && !g.is_favorite()),
+        ) else {
             return;
         };
-        if self.page.location != Location::Favorites || game.is_favorite() {
-            entries[row] = Entry::Game(game);
-            return;
-        }
         entries.remove(row);
         if row == self.page.index {
             self.details = None;

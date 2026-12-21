@@ -154,3 +154,131 @@ fn successful_retry_clears_the_partial_read_warning() {
     assert_eq!(browser.notice(), None);
     assert_eq!(browser.favorite_selected(), Some(true));
 }
+
+#[test]
+fn saved_game_is_current_after_entering_a_sibling_folder_and_returning() {
+    let temp = tempfile::tempdir().unwrap();
+    games(temp.path(), "gb", &["A.gb"]);
+    games(temp.path(), "gb/Sub", &["B.gb"]);
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    enter(&mut browser, 0);
+    assert!(browser.select(1));
+    browser.toggle_favorite();
+    browser.open(0, false);
+    wait_for_page(&mut browser); // save
+    wait_for_page(&mut browser); // subfolder
+    browser.back();
+    assert_eq!(browser.index(), 0);
+    assert!(browser.select(1));
+    assert_eq!(browser.favorite_selected(), Some(true));
+}
+
+#[test]
+fn saved_play_refreshes_details_and_both_copies_of_the_parent_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    games(temp.path(), "gb/Sub", &["A.gb"]);
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    enter(&mut browser, 0);
+    enter(&mut browser, 0);
+    browser.played();
+    browser.open(0, false);
+    wait_for_page(&mut browser);
+    let game = browser.details().unwrap().clone();
+    assert_eq!(game.play_count(), 1);
+    let Location::Folder(folder) = browser.location() else {
+        panic!()
+    };
+    assert_eq!(
+        folder.metadata.get("lastplayed"),
+        game.metadata.get("lastplayed")
+    );
+    let folder = folder.clone();
+    browser.back();
+    browser.back();
+    assert_eq!(
+        browser.page.selected(),
+        Some(&Entry::Folder(Location::Folder(folder)))
+    );
+}
+
+fn favorites(base: &Path, names: &[&str]) -> Browser {
+    games(base, "gb", names);
+    let entries: String = names
+        .iter()
+        .map(|name| format!("<game><path>./{name}</path><favorite>true</favorite></game>"))
+        .collect();
+    gamelist(base, &entries);
+    let mut browser = es_de(base);
+    wait_for_page(&mut browser);
+    enter(&mut browser, 2);
+    browser
+}
+
+#[test]
+fn rapid_refavorite_keeps_the_row_and_selection_even_for_the_last_favorite() {
+    for names in [&["A.gb", "B.gb"][..], &["A.gb"]] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut browser = favorites(temp.path(), names);
+        browser.toggle_favorite();
+        browser.toggle_favorite();
+        browser.open(names.len() - 1, false);
+        wait_for_page(&mut browser);
+        wait_for_page(&mut browser);
+        assert_eq!(browser.location(), &Location::Favorites);
+        assert_eq!(browser.index(), names.len() - 1);
+        assert!(browser.details().unwrap().is_favorite());
+        browser.back();
+        assert_eq!(browser.open(0, true).unwrap().name, "A");
+        assert_eq!(browser.favorite_selected(), Some(true));
+    }
+}
+
+#[test]
+fn failed_refavorite_prunes_only_after_the_last_result_and_reports_failure() {
+    for names in [&["A.gb", "B.gb"][..], &["A.gb"]] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut browser = favorites(temp.path(), names);
+        let mut invalid = browser.open(0, true).unwrap();
+        browser.toggle_favorite();
+        // Same physical key, but the catalog will reject the second write.
+        Arc::make_mut(&mut invalid.system).id = "wrong".into();
+        browser.save(invalid, Action::Favorite(true));
+        wait_for_page(&mut browser);
+        assert_eq!(browser.location(), &Location::Favorites);
+        assert_eq!(browser.favorite_selected(), Some(false));
+        wait_for_page(&mut browser);
+        assert_eq!(browser.notice(), Some(Notice::FavoritesSave));
+        if names.len() == 1 {
+            assert_eq!(browser.location(), &Location::Root);
+        } else {
+            assert_eq!(browser.open(0, true).unwrap().name, "B");
+            assert!(browser.open(1, true).is_none());
+        }
+    }
+}
+
+#[test]
+fn recent_reorders_only_after_commit_and_follows_the_selected_game() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = games(temp.path(), "gb", &["A.gb", "B.gb"]);
+    gamelist(temp.path(), "<game><path>./A.gb</path><playcount>1</playcount><lastplayed>20200101T000000</lastplayed></game>
+        <game><path>./B.gb</path><playcount>1</playcount><lastplayed>20190101T000000</lastplayed></game>");
+    let mut browser = es_de(temp.path());
+    wait_for_page(&mut browser);
+    enter(&mut browser, 0);
+    assert!(browser.select(1));
+    browser.played();
+    assert_eq!(browser.index(), 1);
+    assert!(browser.select(0));
+    wait_for_page(&mut browser);
+    assert_eq!(browser.index(), 1);
+    assert_eq!(browser.open(1, true).unwrap().name, "A");
+    std::fs::remove_file(dir.join("A.gb")).unwrap();
+    browser.played();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.notice(), Some(Notice::RecentSave));
+    assert_eq!(browser.index(), 1);
+    assert_eq!(browser.open(0, true).unwrap().name, "B");
+}

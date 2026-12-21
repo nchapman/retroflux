@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 mod stream;
 mod write;
-pub(crate) use write::rewrite;
+pub(crate) use write::{Edit, rewrite};
 
 const MAX_BYTES: u64 = 96 * 1024 * 1024;
 
@@ -182,13 +182,13 @@ impl Gamelist {
 
     // Validate the entire replacement, but retain only changed records. This
     // keeps verification independent of the size of the active catalog index.
-    pub(crate) fn verify(path: &Path, root: &Path, edits: &[write::Edit<'_>]) -> io::Result<Self> {
+    pub(crate) fn verify(path: &Path, root: &Path, edits: &[Edit<'_>]) -> io::Result<Self> {
         let mut changed = Self::default();
         for item in stream::records(BufReader::new(fs::File::open(path)?), root) {
             let (key, value) = item?;
             if edits
                 .iter()
-                .any(|&(p, folder, _)| p == key && folder == value.folder)
+                .any(|e| e.path == key && e.folder == value.folder)
             {
                 let entries = if value.folder {
                     &mut changed.folders
@@ -198,25 +198,19 @@ impl Gamelist {
                 entries.insert(key, value);
             }
         }
-        for &(key, folder, fields) in edits {
-            let default = Metadata::empty(folder);
-            let record = changed.get(key, folder).unwrap_or(&default);
-            if fields
-                .iter()
-                .any(|&(name, value)| record.get(name) != Some(value))
+        for edit in edits {
+            let default = Metadata::empty(edit.folder);
+            let record = changed.get(edit.path, edit.folder).unwrap_or(&default);
+            if edit.increment.is_some()
+                || edit
+                    .fields
+                    .iter()
+                    .any(|(name, value)| record.get(name) != Some(value.as_str()))
             {
                 return Err(stream::invalid("game update did not round-trip"));
             }
         }
         Ok(changed)
-    }
-
-    pub(crate) fn apply(&mut self, changed: Self, game: &Path) {
-        // A removed last favorite can disappear entirely. The only folder
-        // mutation is a non-default last-played timestamp.
-        self.games.remove(game);
-        self.games.extend(changed.games);
-        self.folders.extend(changed.folders);
     }
 
     pub(crate) fn get(&self, relative: &Path, folder: bool) -> Option<&Metadata> {

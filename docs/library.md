@@ -121,13 +121,25 @@ Navigation and zoom remain private to Retroflux.
 
 Use a trusted writable data root outside the ROM tree. **Use one writer at
 a time**: close ES-DE before making changes here, and vice versa. Retroflux
-preserves unrelated records, extension fields and comments. It verifies a
-temporary file before replacing the original. Ambiguous or malformed edits
-fail rather than overwrite the file. The launcher reports failed saves and
-continues browsing. Affected pages wait for pending changes; unrelated
-systems can still load. The queue is bounded; a full queue reports a save failure rather than
-blocking input. Shutdown waits up to two seconds for pending edits. A forced
-exit or stalled device may lose changes that haven't committed yet.
+preserves unrelated records, extension fields and comments. It refuses
+ambiguous edits, including two registered system directories like `gb/` and
+`GB/` that would write to the same gamelist.
+
+- **Read from disk.** Play counts and elapsed seconds are added to the values
+  in the file being edited, not a cached listing.
+- **Replace once.** Retroflux verifies and syncs a temporary file in the
+  same directory before replacing the original. The rename commits the
+  change. On Unix, Retroflux also tries to sync the directory. A failure
+  there is logged as a power-loss risk, not a reason to repeat a play.
+- **Refresh from the commit.** The browser updates the game and its affected
+  parent folder in retained pages. It waits for pending favorite toggles to
+  settle before removing a row. Failed writes leave the last committed data
+  in place and show a warning while browsing.
+
+Affected pages wait for pending changes; unrelated systems can still load.
+A full queue reports a save failure rather than blocking input. Shutdown
+waits up to two seconds for pending edits. A forced exit or stalled device
+may lose changes that haven't committed yet.
 
 ## Collections
 
@@ -289,10 +301,12 @@ For paged browsing use `read_root` and `read_folder`. For virtual pages use
 
 `catalog.set_favorite(&game, true)?`, `record_play` and `finish_play` return
 the committed game snapshot. They update the physical game even when given
-a collection entry. Catalog clones serialize edits and share one system
-index, invalidated by changes in file size or modification time. Both
-`Game::media` and `Folder::media` create deferred lookups; `Media::resolve`
-does I/O.
+a collection entry. Use `catalog.commit(&game, change)?` when you also
+need the updated parent folder. Catalog clones serialize edits and share
+one system index. A commit discards that system's index; the next read
+rebuilds it. Between commits, reads check file size and modification time.
+Both `Game::media` and `Folder::media` create deferred lookups;
+`Media::resolve` does I/O.
 See the [window example](../crates/retroflux-window/examples/library_browser.rs)
 and [asynchronous browser](../crates/retroflux-browser/src/lib.rs).
 

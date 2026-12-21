@@ -1,30 +1,28 @@
 //! One ordered writer per session. A game can start and finish before the
 //! browser polls even once; neither update may depend on the UI running.
-use std::collections::VecDeque;
-use std::time::{Duration, SystemTime};
-
 use super::*;
+use retroflux_library::Committed;
+use std::collections::VecDeque;
+use std::io::Write;
+use std::time::Duration;
 
-#[derive(Clone, Copy)]
-pub(super) enum Action {
-    Favorite(bool),
-    Started(SystemTime),
-    Finished(SystemTime, Duration),
+pub(super) fn failure(action: Action) -> Notice {
+    match action {
+        Action::Favorite(_) => Notice::FavoritesSave,
+        _ => Notice::RecentSave,
+    }
 }
 
-impl Action {
-    pub fn failure(self) -> Notice {
-        match self {
-            Self::Favorite(_) => Notice::FavoritesSave,
-            _ => Notice::RecentSave,
-        }
-    }
+pub(super) struct Completion {
+    pub path: PathBuf,
+    pub action: Action,
+    pub result: io::Result<Committed>,
 }
 
 pub(super) struct Saves {
     send: Option<mpsc::Sender<(Game, Action)>>,
     pending: VecDeque<(PathBuf, String, Action)>,
-    results: Receiver<io::Result<Game>>,
+    results: Receiver<io::Result<Committed>>,
 }
 
 impl Saves {
@@ -35,13 +33,7 @@ impl Saves {
             .name("retroflux-library".into())
             .spawn(move || {
                 for (game, action) in jobs {
-                    let result = match action {
-                        Action::Favorite(value) => catalog.set_favorite(&game, value),
-                        Action::Started(when) => catalog.record_play(&game, when),
-                        Action::Finished(when, duration) => {
-                            catalog.finish_play(&game, when, duration)
-                        }
-                    };
+                    let result = catalog.commit(&game, action);
                     if done.send(result).is_err() {
                         break; // Host exceeded its shutdown deadline.
                     }
@@ -75,12 +67,12 @@ impl Saves {
         Ok(())
     }
 
-    pub fn favorite(&self, game: &Game) -> Option<bool> {
+    pub fn favorite(&self, game_path: &Path) -> Option<bool> {
         self.pending
             .iter()
             .rev()
             .find_map(|(path, _, action)| match action {
-                Action::Favorite(value) if path == &game.path => Some(*value),
+                Action::Favorite(value) if path == game_path => Some(*value),
                 _ => None,
             })
     }
@@ -100,14 +92,18 @@ impl Saves {
         }
     }
 
-    pub fn result(&mut self) -> Option<Result<Game, Notice>> {
+    pub fn result(&mut self) -> Option<Completion> {
         let result = match self.results.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err(io::ErrorKind::BrokenPipe.into()),
         };
-        let (_, _, action) = self.pending.pop_front()?;
-        Some(result.map_err(|_| action.failure()))
+        let (path, _, action) = self.pending.pop_front()?;
+        Some(Completion {
+            path,
+            action,
+            result,
+        })
     }
 }
 
@@ -137,8 +133,21 @@ impl Drop for Saves {
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         for _ in &self.pending {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if self.results.recv_timeout(remaining).is_err() {
-                break;
+            match self.results.recv_timeout(remaining) {
+                Ok(Ok(_)) => (),
+                Ok(Err(error)) => {
+                    let _ = writeln!(
+                        io::stderr(),
+                        "Retroflux: library save failed at shutdown: {error}"
+                    );
+                }
+                Err(error) => {
+                    let _ = writeln!(
+                        io::stderr(),
+                        "Retroflux: library saves outstanding at shutdown: {error}"
+                    );
+                    break;
+                }
             }
         }
     }

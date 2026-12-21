@@ -349,6 +349,34 @@ fn library_playtime_accumulates_once_on_return_and_shutdown() {
 }
 
 #[test]
+fn android_close_persists_playtime_once_without_another_menu_poll() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = library_app(temp.path());
+    app.platform = Platform::Android;
+    app.input(Event::Button(Button::A, false)).unwrap();
+    let mut video = start_game(&mut app);
+    publish(&mut video);
+    app.draw(&mut Surface::default(), (1024, 768), || {})
+        .unwrap();
+    let LibrarySession::Playing(start) = &mut app.session else {
+        panic!("expected a successful first frame");
+    };
+    *start -= Duration::from_secs(30);
+    app.close().unwrap();
+    app.close().unwrap();
+    drop(app);
+
+    let mut reopened = library_app(temp.path());
+    let game = reopened
+        .input(Event::Button(Button::A, false))
+        .unwrap()
+        .game;
+    assert_eq!(game.play_count(), 1);
+    let elapsed = game.play_time().as_secs();
+    assert!((30..35).contains(&elapsed), "{elapsed}");
+}
+
+#[test]
 fn failed_unpresented_and_direct_starts_do_not_record_the_selected_game() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = library_app(temp.path());

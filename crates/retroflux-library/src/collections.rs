@@ -31,6 +31,17 @@ fn collection_name(path: &Path) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
+impl Game {
+    /// Sort newest first, including imported ES-DE timestamps. Path order
+    /// breaks ties consistently between an open Recent page and a fresh read.
+    pub fn recent_key(&self) -> (Reverse<&str>, &Path) {
+        (
+            Reverse(self.metadata.get("lastplayed").unwrap_or("0")),
+            &self.path,
+        )
+    }
+}
+
 impl Catalog {
     pub fn discover_collections(&self) -> io::Result<Vec<Collection>> {
         let dir = self.data.join("collections");
@@ -141,7 +152,8 @@ impl Catalog {
                     continue;
                 }
                 if let Some(game) = resolve_game(system, list, filter, relative)? {
-                    recent.insert((Reverse(played.to_owned()), game.path.clone()), game);
+                    let (Reverse(time), path) = game.recent_key();
+                    recent.insert((Reverse(time.to_owned()), path.to_owned()), game);
                     if recent.len() > limit {
                         recent.pop_last();
                     }

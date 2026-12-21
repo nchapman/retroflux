@@ -8,7 +8,15 @@ use quick_xml::{escape::escape, events::Event};
 use std::io::{BufRead, Read, Seek, Write};
 use std::ops::Range;
 
-pub(super) type Edit<'a> = (&'a Path, bool, &'a [(&'a str, &'a str)]);
+pub(crate) struct Edit<'a> {
+    pub path: &'a Path,
+    pub folder: bool,
+    pub fields: Vec<(&'static str, String)>,
+    // Resolved from the source record during the splice; verification then
+    // checks the absolute value, just like every other field.
+    pub increment: Option<(&'static str, u64)>,
+}
+
 type Patch = (Range<u64>, String);
 
 fn checked_text(text: &str) -> io::Result<()> {
@@ -36,6 +44,7 @@ struct Field {
     markup: bool,
     duplicate: bool,
     non_default: bool,
+    counter: Option<u64>,
 }
 
 // A path can come last. Keep offsets, not the record's XML or a list of
@@ -65,6 +74,13 @@ impl Entry {
                 self.name = value.to_owned();
             } else {
                 field.non_default = !value.is_empty() && value != FIELDS[index].1;
+                if matches!(key, "playcount" | "playtime") {
+                    field.counter = if value.is_empty() {
+                        Some(0)
+                    } else {
+                        value.parse().ok()
+                    };
+                }
             }
             self.fields[index] = Some(field);
         } else {
@@ -72,13 +88,21 @@ impl Entry {
         }
     }
 
-    fn edit_fields(&mut self, edit: Edit<'_>, patches: &mut Vec<Patch>) -> io::Result<String> {
-        let (_, folder, values) = edit;
+    fn edit_fields(&mut self, edit: &mut Edit<'_>, patches: &mut Vec<Patch>) -> io::Result<String> {
+        if let Some((key, delta)) = edit.increment.take() {
+            let index = field_index(key, edit.folder).ok_or_else(|| invalid("invalid counter"))?;
+            let value = self.fields[index]
+                .as_ref()
+                .map_or(Some(0), |field| field.counter)
+                .and_then(|n| n.checked_add(delta))
+                .ok_or_else(|| invalid(format!("invalid or overflowing {key}")))?;
+            edit.fields.push((key, value.to_string()));
+        }
         let mut append = String::new();
-        for &(key, value) in values {
+        for &(key, ref value) in &edit.fields {
             checked_text(value)?;
             let index =
-                field_index(key, folder).ok_or_else(|| invalid("invalid gamelist field"))?;
+                field_index(key, edit.folder).ok_or_else(|| invalid("invalid gamelist field"))?;
             let remove = value == FIELDS[index].1;
             self.keep |= !remove;
             if let Some(field) = self.fields[index].take() {
@@ -106,16 +130,15 @@ impl Entry {
 
     fn update(
         mut self,
-        edit: Edit<'_>,
+        edit: &mut Edit<'_>,
         end: Range<u64>,
         patches: &mut Vec<Patch>,
     ) -> io::Result<bool> {
-        let (path, folder, _) = edit;
         let before = patches.len();
         let append = self.edit_fields(edit, patches)?;
         if !self.keep
             && !self.fields.iter().flatten().any(|f| f.non_default)
-            && (self.name.is_empty() || self.name == default_name(path, folder)?)
+            && (self.name.is_empty() || self.name == default_name(edit.path, edit.folder)?)
         {
             patches.truncate(before);
             patches.push((self.start..end.end, String::new()));
@@ -133,7 +156,7 @@ pub(crate) fn rewrite(
     source: Option<fs::File>,
     output: &mut impl Write,
     system_root: &Path,
-    edits: &[Edit<'_>],
+    edits: &mut [Edit<'_>],
 ) -> io::Result<()> {
     if let Some(file) = source {
         let meta = file.metadata()?;
@@ -156,13 +179,13 @@ fn splice(
     mut input: impl BufRead + Seek,
     output: &mut impl Write,
     system_root: &Path,
-    edits: &[Edit<'_>],
+    edits: &mut [Edit<'_>],
 ) -> io::Result<()> {
     input.rewind()?;
     let targets: HashMap<_, _> = edits
         .iter()
         .enumerate()
-        .map(|(i, &(path, folder, _))| ((path, folder), i))
+        .map(|(i, edit)| ((edit.path, edit.folder), i))
         .collect();
     let mut seen = vec![false; edits.len()];
     let mut patches = Vec::new();
@@ -220,7 +243,7 @@ fn splice(
                     }
                     seen[index] = true;
                     let retained =
-                        std::mem::take(&mut entry).update(edits[index], span, &mut patches)?;
+                        std::mem::take(&mut entry).update(&mut edits[index], span, &mut patches)?;
                     if !retained {
                         entries -= 1;
                     }
@@ -268,18 +291,18 @@ fn splice(
 }
 
 fn append_new(
-    edits: &[Edit<'_>],
+    edits: &mut [Edit<'_>],
     seen: Vec<bool>,
     mut entries: usize,
     close: Range<u64>,
     patches: &mut Vec<Patch>,
 ) -> io::Result<()> {
     let mut additions = String::new();
-    for (&edit, seen) in edits.iter().zip(seen) {
+    for (edit, seen) in edits.iter_mut().zip(seen) {
         if seen {
             continue;
         }
-        let (path, folder, _) = edit;
+        let (path, folder) = (edit.path, edit.folder);
         let fields = Entry::default().edit_fields(edit, patches)?;
         if !fields.is_empty() {
             entries += 1;

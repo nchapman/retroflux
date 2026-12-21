@@ -96,6 +96,62 @@ fn updating_existing_metadata_preserves_user_edits_and_unmounted_entries() {
 }
 
 #[test]
+fn saves_use_disk_counters_and_do_not_stamp_stale_neighbors_as_current() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb", "gb/B.gb"]);
+    let path = catalog.data.join("gamelists/gb/gamelist.xml");
+    let xml = "<game><playcount>1</playcount><playtime>2</playtime><path>./A.gb</path></game>\
+        <game><path>./B.gb</path><name>Old</name></game>";
+    gamelist(home.path(), xml);
+    let game = first(&catalog);
+    assert_eq!(game.play_count(), 1);
+    // Simulate another edit within a coarse filesystem timestamp tick.
+    let replace = |from: &str, to: &str| {
+        let old = path.metadata().unwrap();
+        let xml = fs::read_to_string(&path).unwrap();
+        fs::write(&path, xml.replace(from, to)).unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        assert_eq!(old.len(), file.metadata().unwrap().len());
+        file.set_modified(old.modified().unwrap()).unwrap();
+    };
+    replace(">1<", ">8<");
+    replace("Old", "New");
+    let now = SystemTime::now();
+    assert_eq!(catalog.record_play(&game, now).unwrap().play_count(), 9);
+    let mut games = catalog.games(&["*"]);
+    assert_eq!(games.next().unwrap().unwrap().play_count(), 9);
+    assert_eq!(games.next().unwrap().unwrap().name, "New");
+    replace(">2<", ">7<");
+    let saved = catalog
+        .finish_play(&game, now, Duration::from_secs(3))
+        .unwrap();
+    assert_eq!(saved.play_time(), Duration::from_secs(10));
+    assert_eq!(first(&catalog), saved);
+}
+
+#[test]
+fn ambiguous_physical_systems_cannot_edit_the_same_gamelist() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["GB/A.gb"]);
+    let game = first(&catalog);
+    catalog.set_favorite(&game, true).unwrap();
+    if catalog.root.join("gb").exists() {
+        return; // Case-insensitive filesystem; only one physical system.
+    }
+    files(&catalog.root, &["gb/A.gb"]);
+    let path = catalog.data.join("gamelists/gb/gamelist.xml");
+    let before = fs::read(&path).unwrap();
+    for game in catalog.games(&["*"]) {
+        assert!(
+            catalog
+                .record_play(&game.unwrap(), SystemTime::now())
+                .is_err()
+        );
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
 fn failed_updates_never_replace_unreadable_or_ambiguous_metadata() {
     let home = tempfile::tempdir().unwrap();
     let catalog = library(home.path(), &["gb/A.gb"]);
@@ -103,6 +159,7 @@ fn failed_updates_never_replace_unreadable_or_ambiguous_metadata() {
     for content in [
         "<broken>",
         "<game><path>./A.gb</path><playcount>oops</playcount></game>",
+        "<game><path>./A.gb</path><playcount>18446744073709551615</playcount></game>",
         "<game><path>./A.gb</path></game><game><path>A.gb</path></game>",
     ] {
         gamelist(home.path(), content);

@@ -15,6 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::{fs, time::SystemTime};
 
+pub use edits::{Change, Committed};
 pub use media::Media;
 use metadata::Gamelist;
 pub use metadata::Metadata;
@@ -118,6 +119,27 @@ pub struct Folder {
     pub path: PathBuf,
     pub system: Arc<System>,
     pub metadata: Metadata,
+}
+
+impl Folder {
+    fn with_metadata(path: PathBuf, system: Arc<System>, metadata: Metadata) -> Self {
+        let name = metadata
+            .get("name")
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            });
+        Self {
+            name,
+            path,
+            system,
+            metadata,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
