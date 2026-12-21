@@ -1,0 +1,307 @@
+//! Stock settings lists, even when the selected theme cannot draw a browser.
+//! ES-DE 0b2897d GuiMenu.cpp:230–523 filters selectable choices, localizes
+//! labels and appends only the built-in transitions the theme hasn't hidden.
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use retroflux_theme::{Capabilities, Choice, Settings};
+use retroflux_ui::ListState;
+
+use super::{Library, Message, View, item, menu_list, title};
+
+pub(super) struct Storage {
+    base: PathBuf,
+    library: PathBuf,
+    data: PathBuf,
+}
+
+impl Storage {
+    pub fn new(library: &Library, base: &Path) -> Self {
+        let root = &library.root;
+        Self {
+            base: base.to_owned(),
+            library: root.clone(),
+            data: library
+                .options
+                .data_dir
+                .clone()
+                .unwrap_or_else(|| root.parent().unwrap_or(root).join("ES-DE")),
+        }
+    }
+
+    // Match the browser's local history boundary; never store paths or raw
+    // manifest strings. The host supplies trusted, stable directories.
+    fn file(&self, path: &Path) -> Option<PathBuf> {
+        let theme = path.canonicalize().ok()?;
+        let dir = self.base.canonicalize().ok()?.join(".retroflux");
+        if dir.starts_with(&theme)
+            || dir.starts_with(self.library.canonicalize().ok()?)
+            || (self.data.try_exists().ok()? && dir.starts_with(self.data.canonicalize().ok()?))
+            || (dir.try_exists().ok()? && !dir.symlink_metadata().ok()?.is_dir())
+        {
+            return None;
+        }
+        let id = blake3::hash(theme.as_os_str().as_encoded_bytes());
+        Some(dir.join(format!("theme-{id}.txt")))
+    }
+}
+
+fn read(file: &Path) -> Option<String> {
+    if !file.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    fs::File::open(file)
+        .ok()?
+        .take(1025)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() <= 1024).then_some(text)
+}
+
+fn save(file: &Path, rows: &[Row]) -> io::Result<()> {
+    let dir = file.parent().unwrap();
+    fs::create_dir_all(dir)?;
+    if !dir.symlink_metadata()?.is_dir() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let temp = file.with_extension(format!("{}.tmp", std::process::id()));
+    let mut out = fs::File::create_new(&temp)?;
+    let result = (|| {
+        for row in rows {
+            if let Some(hash) = row.saved {
+                writeln!(out, "{}={hash}", row.title)?;
+            }
+        }
+        drop(out);
+        fs::rename(&temp, file)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+
+struct Row {
+    title: &'static str,
+    field: fn(&mut Settings) -> &mut String,
+    choices: Vec<Choice>,
+    current: Option<usize>,
+    saved: Option<blake3::Hash>,
+}
+
+fn simple(name: &str) -> Choice {
+    Choice {
+        name: name.into(),
+        selectable: true,
+        ..Choice::default()
+    }
+}
+
+fn label<'a>(choice: &'a Choice, language: &str) -> &'a str {
+    choice
+        .labels
+        .iter()
+        .find(|(locale, _)| locale == language)
+        .or_else(|| choice.labels.first())
+        .map(|(_, label)| label.as_str())
+        .unwrap_or(match choice.name.as_str() {
+            "automatic" => "Automatic",
+            "builtin-instant" => "Instant (built-in)",
+            "builtin-slide" => "Slide (built-in)",
+            "builtin-fade" => "Fade (built-in)",
+            name => name,
+        })
+}
+
+pub(super) struct Options {
+    pub path: PathBuf,
+    file: Option<PathBuf>,
+    settings: Settings,
+    rows: Vec<Row>,
+}
+
+impl Options {
+    pub fn new(
+        path: &Path,
+        caps: &Capabilities,
+        settings: &mut Settings,
+        storage: Option<&Storage>,
+    ) -> Self {
+        let file = storage.and_then(|s| s.file(path));
+        let text = file.as_deref().and_then(read).unwrap_or_default();
+        let mut rows = Vec::new();
+        let mut add = |title: &'static str,
+                       field: fn(&mut Settings) -> &mut String,
+                       mut choices: Vec<Choice>| {
+            // A hidden first variant can still be the compiler's default.
+            let default = choices.first().is_some_and(|c| c.selectable).then_some(0);
+            choices.retain(|c| c.selectable);
+            if choices.is_empty() {
+                return;
+            }
+            let saved = text
+                .lines()
+                .filter_map(|s| s.split_once('='))
+                .find(|(key, _)| *key == title)
+                .and_then(|(_, hash)| blake3::Hash::from_hex(hash).ok());
+            let value = field(settings);
+            // Explicit host settings override local preferences for this run.
+            if value.is_empty()
+                && let Some(hash) = saved
+                && let Some(choice) = choices
+                    .iter()
+                    .find(|c| blake3::hash(c.name.as_bytes()) == hash)
+            {
+                value.clone_from(&choice.name);
+            }
+            let current = choices.iter().position(|c| c.name == *value).or(default);
+            rows.push(Row {
+                title,
+                field,
+                choices,
+                current,
+                saved,
+            });
+        };
+        let names = |list: &[String]| list.iter().map(|s| simple(s)).collect();
+        add(
+            "Variant",
+            |s| &mut s.variant,
+            caps.variants.iter().map(|v| v.choice.clone()).collect(),
+        );
+        add(
+            "Color Scheme",
+            |s| &mut s.color_scheme,
+            caps.color_schemes.clone(),
+        );
+        add("Font Size", |s| &mut s.font_size, names(&caps.font_sizes));
+        add(
+            "Aspect Ratio",
+            |s| &mut s.aspect_ratio,
+            names(&caps.aspect_ratios),
+        );
+        let mut transitions = vec![simple("automatic")];
+        transitions.extend(caps.transitions.iter().map(|p| p.choice.clone()));
+        for name in ["builtin-instant", "builtin-slide", "builtin-fade"] {
+            if !caps
+                .suppressed_transition_profiles
+                .iter()
+                .any(|s| s == name)
+            {
+                transitions.push(simple(name));
+            }
+        }
+        add("Transitions", |s| &mut s.transitions, transitions);
+        add("Language", |s| &mut s.language, names(&caps.languages));
+        Self {
+            path: path.to_owned(),
+            file,
+            settings: settings.clone(),
+            rows,
+        }
+    }
+
+    pub fn selection(&self, index: usize, value: usize) -> Option<Settings> {
+        let row = self.rows.get(index)?;
+        let mut settings = self.settings.clone();
+        (row.field)(&mut settings).clone_from(&row.choices.get(value)?.name);
+        Some(settings)
+    }
+
+    pub fn commit(&mut self, index: usize, value: usize, settings: Settings) {
+        self.settings = settings;
+        let row = &mut self.rows[index];
+        row.current = Some(value);
+        row.saved = Some(blake3::hash(row.choices[value].name.as_bytes()));
+        if let Some(file) = &self.file
+            && let Err(error) = save(file, &self.rows)
+        {
+            eprintln!("Could not save theme settings: {}", error.kind());
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Picker {
+    root: ListState,
+    values: Option<(usize, ListState)>,
+}
+
+impl Picker {
+    pub fn open(&mut self, index: usize, options: &Options) {
+        if let Some(row) = options.rows.get(index) {
+            self.root.select(index + 1);
+            self.values = Some((index, ListState::new(row.current.unwrap_or_default())));
+        }
+    }
+
+    pub fn option(&self) -> Option<usize> {
+        self.values.as_ref().map(|(index, _)| *index)
+    }
+
+    pub fn back(&mut self) -> bool {
+        self.values.take().is_some()
+    }
+
+    pub fn cursor(&mut self) -> &mut ListState {
+        match &mut self.values {
+            Some((_, list)) => list,
+            None => &mut self.root,
+        }
+    }
+
+    pub fn view<'a>(
+        &'a mut self,
+        options: &'a Options,
+        percent: u16,
+        body: &mut Vec<View<'a>>,
+    ) -> &'static str {
+        let language = &options.settings.language;
+        if let Some((index, list)) = &mut self.values {
+            let row = &options.rows[*index];
+            body.push(title(row.title));
+            body.push(menu_list(
+                list,
+                row.choices.len(),
+                48.,
+                move |i, selected| {
+                    let status = if Some(i) == row.current {
+                        "Current"
+                    } else {
+                        ""
+                    };
+                    item(label(&row.choices[i], language), selected, status)
+                        .on_click(Message::ThemeValue(i))
+                },
+            ));
+            "Apply"
+        } else {
+            body.push(title("Appearance"));
+            body.push(menu_list(
+                &mut self.root,
+                options.rows.len() + 1,
+                48.,
+                move |i, selected| {
+                    if i == 0 {
+                        return item("UI Size", selected, format!("{percent}%"))
+                            .on_click(Message::Sizes);
+                    }
+                    let row = &options.rows[i - 1];
+                    item(
+                        row.title,
+                        selected,
+                        row.current
+                            .map_or("Default", |i| label(&row.choices[i], language)),
+                    )
+                    .on_click(Message::ThemeOption(i - 1))
+                },
+            ));
+            "Select"
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

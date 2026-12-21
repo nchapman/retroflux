@@ -167,3 +167,65 @@ fn custom_data_directory_is_used_for_metadata_and_media() {
         Some(data.join("downloaded_media/gb/covers/A.png"))
     );
 }
+
+#[test]
+fn folderlink_matches_only_visible_physical_descendants_with_both_filters() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(
+        home.path(),
+        &[
+            "gb/Outside.gb",
+            "gb/Set/Sub/Game.GB",
+            "gb/Set/Sub/Hidden.gb",
+            "gb/Set/Sub/Game.gbc",
+            "gb/Set/Sub/Game.chd",
+            "gb/Set/.private/Game.gb",
+            "gb/Set/Hidden/Game.gb",
+            "gb/Set/Skip/noload.txt",
+            "gb/Set/Skip/Game.gb",
+            "gb/Set/Folder.gb/Game.gb",
+        ],
+    );
+    let root = catalog.read_root(&["gb"]).unwrap();
+    let resolve = |link: &str| {
+        gamelist(
+            home.path(),
+            &format!(
+                "<folder><path>./Set</path><folderlink>{link}</folderlink></folder>
+                 <folder><path>./Set/Hidden</path><hidden>true</hidden></folder>
+                 <game><path>./Set/Sub/Hidden.gb</path><hidden>true</hidden></game>
+                 <game><path>./Set/Sub/Game.GB</path><name>Title</name></game>"
+            ),
+        );
+        let fresh = Catalog::new(catalog.root.clone(), ListingOptions::default());
+        let entries = fresh.read_folder(folder(&root[0]), &["gb", "chd"]).unwrap();
+        folder(&entries[0]).linked_game.clone()
+    };
+    let game = resolve(r"Sub\Game.GB").unwrap();
+    assert_eq!(game.path, catalog.root.join("gb/Set/Sub/Game.GB"));
+    assert_eq!(game.name, "Title");
+    for invalid in [
+        "../Outside.gb",
+        r"..\Outside.gb",
+        "/Sub/Game.GB",
+        "Sub/Hidden.gb",
+        "Sub/Game.gbc",
+        "Sub/Game.chd",
+        ".private/Game.gb",
+        "Hidden/Game.gb",
+        "Skip/Game.gb",
+        "Folder.gb",
+        "Missing.gb",
+    ] {
+        assert!(resolve(invalid).is_none(), "{invalid}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let set = catalog.root.join("gb/Set");
+        symlink("Sub", set.join("Alias")).unwrap();
+        symlink("../Outside.gb", set.join("Alias.gb")).unwrap();
+        assert!(resolve("Alias/Game.GB").is_none());
+        assert!(resolve("Alias.gb").is_none());
+    }
+}

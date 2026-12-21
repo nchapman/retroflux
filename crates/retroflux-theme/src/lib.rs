@@ -106,6 +106,17 @@ impl Theme {
         &self.capabilities
     }
 
+    /// Whether a custom collection can use a dedicated system theme.
+    /// Use the same confined path resolution as compilation.
+    pub fn has_system_theme(&self, name: &str) -> bool {
+        !matches!(name, "" | "." | "..")
+            && !name.contains(['/', '\\'])
+            && self
+                .files
+                .resolve(&self.files.root, &format!("{name}/theme.xml"))
+                .is_ok_and(|path| path.is_file())
+    }
+
     /// `system` is a single theme folder name (also system.theme). `aspect`
     /// is width / height. A system XML file replaces, not augments, the root.
     pub fn compile(

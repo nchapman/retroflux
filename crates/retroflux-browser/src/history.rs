@@ -39,12 +39,13 @@ pub(super) struct History {
     finished: mpsc::Receiver<()>,
 }
 
-fn location_key(location: &Location) -> Hash {
+pub(super) fn location_key(location: &Location) -> Hash {
     match location {
         Location::Root => unreachable!("the library root has no parent"),
         Location::Folder(folder) => {
             blake3::hash(folder.path.file_name().unwrap().as_encoded_bytes())
         }
+        Location::AllGames => blake3::hash(b"\0all"),
         Location::Recent => blake3::hash(b"\0recent"),
         Location::Favorites => blake3::hash(b"\0favorites"),
         Location::Collections => blake3::hash(b"\0collections"),

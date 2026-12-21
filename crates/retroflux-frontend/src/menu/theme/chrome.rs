@@ -409,7 +409,7 @@ fn prompts(status: Status) -> impl Iterator<Item = (&'static str, &'static str, 
         "up/down"
     };
     [
-        (!status.menu).then_some(("start", "UI Size", Some(Message::Sizes))),
+        (!status.menu).then_some(("start", "Settings", Some(Message::Settings))),
         Some(("a", label, Some(Message::Confirm))),
         status
             .can_back

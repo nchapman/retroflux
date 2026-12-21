@@ -22,6 +22,7 @@ dotenvy = "0.15.7"
 cpal = "0.18.2"
 gilrs = "0.11.2"
 glow = "0.18"
+image-webp = "0.2.5"
 khronos-egl = { version = "6", features = ["dynamic"] }
 libloading = "=0.9.1"
 png = "0.18"

@@ -1,4 +1,6 @@
+mod appearance;
 mod browser_view;
+mod organize;
 mod theme;
 pub use retroflux_theme::Settings as ThemeSettings;
 use retroflux_ui::{Frame, Ui, Viewport};
@@ -53,8 +55,13 @@ pub enum Message {
     Favorite(usize, usize),
     ToggleFavorite,
     Actions,
+    Organize,
+    Arrange(usize),
     Details,
     StartFresh,
+    Settings,
+    ThemeOption(usize),
+    ThemeValue(usize),
     Sizes,
     Zoom(u16),
     Back,
@@ -92,6 +99,8 @@ pub struct Menu {
     browser: Option<Browser>,
     browser_view: BrowserView,
     theme: Option<theme::Runtime>,
+    storage: Option<appearance::Storage>,
+    picker: Option<appearance::Picker>,
     play: bool,
     error: Option<String>,
     systems: ListState,
@@ -99,6 +108,7 @@ pub struct Menu {
     system: Option<usize>,
     favorites: HashSet<(usize, usize)>,
     actions: Option<ListState>,
+    organizer: Option<organize::Organizer>,
     sizes: Option<(ListState, u16)>,
     zoom: Option<u16>,
     power: super::power::Monitor,
@@ -124,6 +134,7 @@ impl Menu {
         extensions: &[&str],
     ) -> Self {
         Self {
+            storage: Some(appearance::Storage::new(&library, &storage)),
             browser: Some(Browser::new(
                 library.root,
                 storage,
@@ -142,7 +153,8 @@ impl Menu {
         path: &std::path::Path,
         settings: ThemeSettings,
     ) -> crate::AppResult<()> {
-        self.theme = Some(theme::Runtime::new(path, settings)?);
+        self.theme = Some(theme::Runtime::new(path, settings, self.storage.as_ref())?);
+        self.picker = None;
         Ok(())
     }
 
@@ -160,12 +172,14 @@ impl Menu {
         self.error.is_some()
             || self.system.is_some()
             || self.actions.is_some()
+            || self.picker.is_some()
             || self.sizes.is_some()
             || self.browser.as_ref().is_some_and(Browser::can_go_back)
     }
 
     pub fn playable(&self) -> bool {
         self.play
+            && self.picker.is_none()
             && self.sizes.is_none()
             && self.error.is_none()
             && self.actions.is_none()
@@ -207,7 +221,9 @@ impl Menu {
     }
 
     fn starting(&self) -> bool {
-        self.sizes.is_none() && self.browser.as_ref().is_some_and(Browser::starting)
+        self.picker.is_none()
+            && self.sizes.is_none()
+            && self.browser.as_ref().is_some_and(Browser::starting)
     }
 
     pub fn layout_percent(&self) -> u16 {
@@ -242,6 +258,11 @@ impl Menu {
         }
         if let Some(actions) = &mut self.actions {
             return movement.apply(actions, repeat);
+        }
+        if self.sizes.is_none()
+            && let Some(picker) = &mut self.picker
+        {
+            return movement.apply(picker.cursor(), repeat);
         }
         if self.sizes.is_none()
             && let Some(theme) = &self.theme
@@ -282,8 +303,30 @@ impl Menu {
             }
             return None;
         }
-        if self.actions.is_some() {
+        if let Some(actions) = &mut self.actions {
+            if let Some(organizer) = &mut self.organizer {
+                match message {
+                    Message::Arrange(index) => {
+                        if let Some(mode) = organizer.choose(index, actions) {
+                            self.browser.as_mut()?.arrange(mode);
+                            self.actions = None;
+                            self.organizer = None;
+                        }
+                    }
+                    Message::Back | Message::Actions => {
+                        self.organizer = None;
+                        self.actions = None;
+                    }
+                    _ => (),
+                }
+                return None;
+            }
             match message {
+                Message::Organize => {
+                    *actions = ListState::default();
+                    self.organizer = Some(organize::Organizer::default());
+                    return None;
+                }
                 Message::Actions | Message::Back => {
                     self.actions = None;
                     return None;
@@ -291,12 +334,43 @@ impl Menu {
                 Message::Details
                 | Message::ToggleFavorite
                 | Message::StartFresh
+                | Message::Settings
                 | Message::Sizes
                 | Message::Zoom(_) => self.actions = None,
                 _ => return None,
             }
         }
+        if let Some(picker) = &mut self.picker {
+            match message {
+                Message::Back | Message::Zoom(_) => (),
+                _ if self.sizes.is_some() => return None,
+                Message::Sizes if picker.option().is_none() => (),
+                Message::ThemeOption(index) if picker.option().is_none() => {
+                    picker.open(index, &self.theme.as_ref()?.options);
+                    return None;
+                }
+                Message::ThemeValue(index) => {
+                    match self.theme.as_mut()?.choose(picker.option()?, index) {
+                        Ok(()) => {
+                            picker.back();
+                        }
+                        Err(error) => eprintln!("Could not apply theme setting: {error}"),
+                    }
+                    return None;
+                }
+                _ => return None,
+            }
+        }
         match message {
+            Message::Settings if self.theme.is_some() => {
+                if self.sizes.is_none() {
+                    self.picker = Some(appearance::Picker::default());
+                }
+            }
+            Message::ThemeOption(_)
+            | Message::ThemeValue(_)
+            | Message::Organize
+            | Message::Arrange(_) => (),
             Message::Actions => {
                 if self.sizes.is_none() && self.game_selected() {
                     self.actions = Some(ListState::default());
@@ -327,7 +401,7 @@ impl Menu {
                     self.browser.as_mut()?.toggle_favorite();
                 }
             }
-            Message::Sizes => {
+            Message::Settings | Message::Sizes => {
                 let percent = self.percent();
                 self.sizes = Some((ListState::new(usize::from((percent - 75) / 5)), percent));
             }
@@ -341,6 +415,12 @@ impl Menu {
             }
             Message::Back => {
                 if self.sizes.take().is_some() {
+                    return None;
+                }
+                if let Some(picker) = &mut self.picker {
+                    if !picker.back() {
+                        self.picker = None;
+                    }
                     return None;
                 }
                 if let Some(browser) = &mut self.browser {
@@ -358,7 +438,9 @@ impl Menu {
 
     /// Lay out a browser frame, including the optional absolute theme layer.
     pub fn layout(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
-        if let Some(mut theme) = self.theme.take() {
+        if self.picker.is_none()
+            && let Some(mut theme) = self.theme.take()
+        {
             let themed = theme.layout(self, ui, viewport);
             self.theme = Some(theme);
             if let Some(frame) = themed {
@@ -383,7 +465,10 @@ impl Menu {
             .bold()
             .background(Color::BLACK);
         }
-        let game = self.sizes.is_none() && self.actions.is_none() && self.game_selected();
+        let game = self.picker.is_none()
+            && self.sizes.is_none()
+            && self.actions.is_none()
+            && self.game_selected();
         let compact = width < 510.0;
         let button = |key, label: &str| hint(key, label, compact);
         if let Some(message) = &self.error {
@@ -409,8 +494,18 @@ impl Menu {
         let show_back = self.can_go_back();
         let mut body = Vec::new();
         let action;
-        if let Some(actions) = &mut self.actions {
-            let mut rows = vec![("Details", Message::Details)];
+        if let Some(organizer) = &self.organizer {
+            let actions = self.actions.as_mut().expect("organizer is a game action");
+            let browser = self.browser.as_ref().expect("organizer requires a library");
+            organizer.view(actions, browser.arrangement(), &mut body);
+            action = Some("Select");
+        } else if let Some(actions) = &mut self.actions {
+            let label = if self.browser.as_ref().is_some_and(Browser::linked_selected) {
+                "Open folder"
+            } else {
+                "Details"
+            };
+            let mut rows = vec![(label, Message::Details)];
             if let Some(starred) = self.browser.as_ref().and_then(Browser::favorite_selected) {
                 rows.push((
                     if starred { "Unfavorite" } else { "Favorite" },
@@ -420,7 +515,12 @@ impl Menu {
             if self.play {
                 rows.push(("Start Fresh", Message::StartFresh));
             }
-            rows.push(("UI Size", Message::Sizes));
+            rows.push(("Sort & filter", Message::Organize));
+            rows.push(if self.theme.is_some() {
+                ("Settings", Message::Settings)
+            } else {
+                ("UI Size", Message::Sizes)
+            });
             body.push(title("Game Actions"));
             body.push(menu_list(actions, rows.len(), 48.0, move |i, selected| {
                 let (label, action) = rows[i];
@@ -441,6 +541,8 @@ impl Menu {
                 item(format!("{value}%"), selected, status).on_click(Message::Zoom(value))
             }));
             action = Some("Apply");
+        } else if let (Some(picker), Some(theme)) = (&mut self.picker, &self.theme) {
+            action = Some(picker.view(&theme.options, percent, &mut body));
         } else if let Some(browser) = &mut self.browser {
             let play = self.play && game;
             let (view, label) = self.browser_view.view(browser, width, self.power.battery);

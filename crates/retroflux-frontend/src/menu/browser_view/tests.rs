@@ -49,6 +49,45 @@ fn save_zoom(base: &std::path::Path, percent: u16) {
 }
 
 #[test]
+fn clearing_title_search_keeps_the_match_focused_on_the_first_frame() {
+    let temp = tempfile::tempdir().unwrap();
+    let system = temp.path().join("roms/gb");
+    std::fs::create_dir_all(&system).unwrap();
+    for file in ["Alpha.gb", "Bravo.gb", "Charlie.gb"] {
+        std::fs::write(system.join(file), []).unwrap();
+    }
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    enter_system(&mut browser);
+    let mut menu = Menu {
+        browser: Some(browser),
+        play: true,
+        ..Default::default()
+    };
+    let viewport = Viewport::new(480, 320, 480., 1.).unwrap();
+    let mut ui = crate::ui::new();
+    menu.apply(Message::Actions);
+    menu.apply(Message::Organize);
+    menu.apply(Message::Arrange(1));
+    assert!(!menu.playable());
+    menu.apply(Message::Arrange(5)); // C
+    menu.apply(Message::Arrange(0));
+    wait_for_page(menu.browser.as_mut().unwrap());
+    assert_eq!(selected_name(menu.browser.as_ref().unwrap()), "Charlie");
+    assert_eq!(
+        menu.layout(&mut ui, viewport).confirm(),
+        Some(&Message::Browse(0))
+    );
+    menu.apply(Message::Back);
+    wait_for_page(menu.browser.as_mut().unwrap());
+    assert_eq!(selected_name(menu.browser.as_ref().unwrap()), "Charlie");
+    assert_eq!(
+        menu.layout(&mut ui, viewport).confirm(),
+        Some(&Message::Browse(2))
+    );
+}
+
+#[test]
 fn root_footer_only_offers_open() {
     let mut menu = Menu::default();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();

@@ -19,18 +19,24 @@ fn viewport() -> Viewport {
 }
 
 fn settle(menu: &mut Menu, ui: &mut Ui) -> Frame<Message> {
-    let mut frame = menu.layout(ui, viewport());
+    settle_at(menu, ui, viewport())
+}
+
+fn settle_at(menu: &mut Menu, ui: &mut Ui, target: Viewport) -> Frame<Message> {
+    let mut frame = menu.layout(ui, target);
     let deadline = Instant::now() + Duration::from_secs(5);
     while menu.loading() {
         assert!(Instant::now() < deadline, "theme or library didn't settle");
         if menu.update() {
-            frame = menu.layout(ui, viewport());
+            frame = menu.layout(ui, target);
         } else {
             std::thread::yield_now();
         }
     }
     frame
 }
+
+mod compatibility;
 
 #[test]
 fn implicit_primary_keeps_themes_with_only_secondary_layers_navigable() {
@@ -147,6 +153,29 @@ fn software_composition_respects_origin_tint_z_order_visibility_and_default_imag
 }
 
 #[test]
+fn video_still_uses_its_own_max_size_before_video_geometry() {
+    let dir = fixture(
+        r#"<view name="system">
+        <textlist name="list"><pos>0 0</pos><size>1 0.25</size></textlist>
+        <video name="preview"><pos>0.5 0.5</pos><origin>0.5 0.5</origin>
+        <imageMaxSize>0.25 0.25</imageMaxSize><size>1 1</size><defaultImage>./box.svg</defaultImage></video>
+        </view>"#,
+    );
+    fs::write(dir.path().join("box.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="red"/></svg>"#).unwrap();
+    let mut menu = Menu::default();
+    menu.set_theme(dir.path(), Settings::default()).unwrap();
+    let mut ui = crate::ui::new();
+    let frame = settle(&mut menu, &mut ui);
+    let mut pixels = vec![0; 640 * 480];
+    SoftwareRenderer::default()
+        .draw(&mut ui, &frame, &mut pixels, 640)
+        .unwrap();
+    assert_eq!(pixels[640 * 240 + 320], 0xf800);
+    assert_eq!(pixels[640 * 199 + 320], 0);
+    assert_eq!(pixels[640 * 240 + 400], 0);
+}
+
+#[test]
 fn slide_preserves_only_incoming_actions_and_stops_scheduling() {
     use retroflux_theme::{Animation, Profile};
     let favorites = Default::default();
@@ -260,7 +289,16 @@ fn collection_bindings_share_source_metadata_and_favorite_changes() {
     let page = Page::library(menu.browser.as_ref().unwrap()).unwrap();
     let key = page.key(0);
     assert_eq!(key.theme, "auto-favorites");
-    assert_eq!(page.media_systems()[0].id, "astrocde");
+    assert_eq!(
+        page.survey()
+            .unwrap()
+            .run(&[], true)
+            .unwrap()
+            .counts
+            .unwrap()
+            .favorites,
+        1
+    );
     for (field, value) in [
         ("name", "Stars"),
         ("physicalName", "Actual"),
@@ -289,6 +327,113 @@ fn collection_bindings_share_source_metadata_and_favorite_changes() {
     let page = Page::library(menu.browser.as_ref().unwrap()).unwrap();
     assert_eq!(page.favorite(0), Some(false));
     assert!(!page.metadata(0).unwrap().flag("favorite"));
+}
+
+#[test]
+fn named_playlist_uses_its_own_view_and_refreshes_counts_after_a_save() {
+    let dir = fixture(r#"<view name="system,gamelist"><textlist name="default"/></view>"#);
+    let root = dir.path().join("roms");
+    let lists = dir.path().join("ES-DE/collections");
+    let custom = dir.path().join("weekend");
+    fs::create_dir_all(root.join("gb")).unwrap();
+    fs::create_dir_all(&custom).unwrap();
+    fs::create_dir_all(&lists).unwrap();
+    fs::write(
+        custom.join("theme.xml"),
+        r#"<theme><view name="gamelist">
+        <textlist name="games"><pos>0.5 0</pos><size>0.5 1</size></textlist>
+        <gamelistinfo name="counts"/></view></theme>"#,
+    )
+    .unwrap();
+    fs::write(lists.join("custom-Weekend.cfg"), "%ROMPATH%/gb/A.gb\n").unwrap();
+    fs::write(root.join("gb/A.gb"), []).unwrap();
+    let mut menu = Menu::with_storage(
+        Library {
+            root,
+            options: Default::default(),
+        },
+        dir.path().into(),
+        true,
+        EXTENSIONS,
+    );
+    menu.set_theme(dir.path(), Settings::default()).unwrap();
+    let mut ui = crate::ui::new();
+    settle(&mut menu, &mut ui);
+    menu.apply(Message::Browse(0));
+    settle(&mut menu, &mut ui);
+    menu.apply(Message::Browse(0));
+    for favorites in 0..=1 {
+        if favorites == 1 {
+            menu.apply(Message::ToggleFavorite);
+        }
+        let frame = settle(&mut menu, &mut ui);
+        assert_eq!(frame.hit_test(10., 15.), None);
+        assert_eq!(frame.hit_test(400., 15.), Some(&Message::Browse(0)));
+        let key = Page::library(menu.browser.as_ref().unwrap())
+            .unwrap()
+            .key(0);
+        let scenes = &mut menu.theme.as_mut().unwrap().scenes;
+        let counts = scenes.get(&key).unwrap().counts.unwrap();
+        assert_eq!((counts.games, counts.favorites), (1, favorites));
+    }
+}
+
+#[test]
+fn media_override_ignores_orphans_and_games_outside_the_collection() {
+    let dir = fixture(
+        r#"<view name="system"><textlist name="systems"/></view>
+        <variant name="art"><view name="gamelist"><textlist name="games">
+        <pos>0.5 0</pos><size>0.5 1</size></textlist></view></variant>
+        <variant name="plain"><view name="gamelist"><textlist name="games"/></view></variant>"#,
+    );
+    fs::write(
+        dir.path().join("capabilities.xml"),
+        r#"<themeCapabilities>
+        <variant name="art"><override><trigger>noMedia</trigger><mediaType>cover</mediaType>
+        <useVariant>plain</useVariant></override></variant><variant name="plain"/>
+        </themeCapabilities>"#,
+    )
+    .unwrap();
+    let root = dir.path().join("roms");
+    let media = dir.path().join("ES-DE/downloaded_media/gb/covers");
+    let lists = dir.path().join("ES-DE/collections");
+    fs::create_dir_all(root.join("gb")).unwrap();
+    fs::create_dir_all(&media).unwrap();
+    fs::create_dir_all(&lists).unwrap();
+    fs::write(lists.join("custom-Small.cfg"), "%ROMPATH%/gb/A.gb\n").unwrap();
+    fs::write(root.join("gb/A.gb"), []).unwrap();
+    fs::write(media.join("B.png"), []).unwrap();
+    let mut menu = Menu::with_storage(
+        Library {
+            root: root.clone(),
+            options: Default::default(),
+        },
+        dir.path().into(),
+        true,
+        EXTENSIONS,
+    );
+    menu.set_theme(dir.path(), Settings::default()).unwrap();
+    let mut ui = crate::ui::new();
+    settle(&mut menu, &mut ui);
+    menu.apply(Message::Browse(1));
+    let frame = settle(&mut menu, &mut ui);
+    assert_eq!(
+        frame.hit_test(10., 60.),
+        Some(&Message::Browse(0)),
+        "orphan"
+    );
+    fs::write(root.join("gb/B.gb"), []).unwrap();
+    menu.apply(Message::Back);
+    settle(&mut menu, &mut ui);
+    menu.apply(Message::Browse(0));
+    settle(&mut menu, &mut ui);
+    menu.apply(Message::Browse(0));
+    let frame = settle(&mut menu, &mut ui);
+    assert_eq!(
+        frame.hit_test(10., 60.),
+        Some(&Message::Browse(0)),
+        "not in list"
+    );
 }
 
 #[test]

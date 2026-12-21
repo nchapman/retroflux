@@ -21,17 +21,18 @@ carousel, left and right move between entries rather than paging.
 | [Game actions](library.md#favorites) | Y | Y |
 | Launch fresh (skip automatic resume) | X | X |
 | Back | Escape or Backspace | B (south) |
-| UI size | S | Start |
+| Appearance (UI size without a theme) | S | Start |
 | Toggle fullscreen | F | — |
 
 Tap past either end to wrap. Hold to scroll faster and stop at the boundary.
 In a real folder, L goes to the start of the current initial group, then
 the previous group. R goes to the start of the next. In
-[Recently Played](library.md#recently-played), [Collections](library.md#collections), the demo and the size picker, those
+[Recently Played](library.md#recently-played), [Collections](library.md#collections), manually sorted lists, the demo and settings, those
 buttons page instead. Small arrows above and below a list mark the directions
 with more rows. The launcher keeps navigation
 on the right. Highlight a game and choose **Actions** on the left to see details,
-add or remove a favorite, start fresh when playback is enabled or change UI size. Each hint is a separate tap target, even when it shares a pill. Start
+add or remove a favorite, [sort or search](library.md#all-games-and-browsing),
+start fresh when playback is enabled or change settings. Each hint is a separate tap target, even when it shares a pill. Start
 and X also work as shortcuts. Percentages appear only in the size picker.
 
 Click or tap a row or footer hint to activate it. Use `-`, `+` or `0` to

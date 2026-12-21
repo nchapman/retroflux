@@ -1,6 +1,4 @@
-use std::fs;
-use std::io::{Cursor, Read};
-use std::path::Path;
+pub mod raster;
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -8,7 +6,6 @@ use std::time::{Duration, Instant};
 use super::Game;
 
 const DEBOUNCE: Duration = Duration::from_millis(100);
-const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SIDE: u32 = 2048;
 
 /// Cover width, height (at most 512 each), and tightly packed RGBA8 pixels.
@@ -101,63 +98,13 @@ impl Worker {
 }
 
 fn load(game: &Game) -> Option<Image> {
-    // ES-DE 0b2897d, FileData::getImagePath. Try the next kind if the
-    // available file isn't a PNG the stock renderer can safely decode.
-    ["miximage", "screenshot", "titlescreen", "cover"]
-        .into_iter()
-        .find_map(|kind| load_image(&game.media_path(kind)?))
-}
-
-fn load_image(path: &Path) -> Option<Image> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_BYTES {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return None;
-    }
-    decode(&bytes)
+    game.media("image")?
+        .find_map(|path| decode(&raster::read(path)?))
 }
 
 fn decode(bytes: &[u8]) -> Option<Image> {
-    let mut decoder = png::Decoder::new(Cursor::new(bytes));
-    decoder.set_limits(png::Limits {
-        bytes: 16 * 1024 * 1024,
-    });
-    decoder.ignore_checksums(false);
-    decoder.set_ignore_text_chunk(true);
-    decoder.set_ignore_iccp_chunk(true);
-    decoder.set_transformations(
-        png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
-    );
-    let (width, height) = decoder.read_header_info().ok()?.size();
-    if width > MAX_SIDE || height > MAX_SIDE {
-        return None;
-    }
-    let mut reader = decoder.read_info().ok()?;
-    if reader.info().animation_control.is_some() {
-        return None;
-    }
-    let mut pixels = vec![0; reader.output_buffer_size()?];
-    let frame = reader.next_frame(&mut pixels).ok()?;
-    reader.finish().ok()?;
-    let rgba = match frame.color_type {
-        png::ColorType::Rgba => pixels,
-        png::ColorType::GrayscaleAlpha => pixels
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|&[gray, alpha]| [gray, gray, gray, alpha])
-            .collect(),
-        _ => return None,
-    };
-    Some(thumbnail(width, height, rgba))
+    let image = raster::decode(bytes, MAX_SIDE, |_, _| None)?;
+    Some(thumbnail(image.width, image.height, image.pixels))
 }
 
 // Fit the renderer’s 512-pixel texture limit off the window thread.
@@ -182,6 +129,8 @@ fn thumbnail(width: u32, height: u32, pixels: Vec<u8>) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::path::Path;
 
     fn png(color: png::ColorType, width: u32, pixels: &[u8]) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -249,6 +198,25 @@ mod tests {
         assert_eq!(load(&game).unwrap().2[0], 4);
         fs::write(game.system.media.join("miximages/Series/A.png"), b"bad").unwrap();
         assert_eq!(load(&game).unwrap().2[0], 3);
+    }
+
+    #[test]
+    fn stock_art_tries_other_extensions_before_the_next_kind() {
+        let root = tempfile::tempdir().unwrap();
+        let game = game(root.path(), "Series/A.gb");
+        let dir = game.system.media.join("miximages/Series");
+        fs::create_dir_all(&dir).unwrap();
+        let cover = game.system.media.join("covers/Series");
+        fs::create_dir_all(&cover).unwrap();
+        fs::write(cover.join("A.png"), png(png::ColorType::Grayscale, 1, &[1])).unwrap();
+        fs::write(dir.join("A.png"), b"broken").unwrap();
+        fs::write(dir.join("A.jpg"), b"broken").unwrap();
+        let mut bytes = Vec::new();
+        image_webp::WebPEncoder::new(&mut bytes)
+            .encode(&[10, 20, 30, 40], 1, 1, image_webp::ColorType::Rgba8)
+            .unwrap();
+        fs::write(dir.join("A.webp"), bytes).unwrap();
+        assert_eq!(load(&game), Some((1, 1, Arc::from([10, 20, 30, 40]))));
     }
 
     #[test]
@@ -322,7 +290,7 @@ mod tests {
             .write(true)
             .open(path)
             .unwrap()
-            .set_len(MAX_BYTES + 1)
+            .set_len(raster::MAX_FILE + 1)
             .unwrap();
         assert!(load(&game).is_none());
     }

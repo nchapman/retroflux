@@ -8,6 +8,7 @@ mod layers;
 mod motion;
 mod primary;
 mod scenes;
+mod scroll;
 
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
@@ -15,16 +16,18 @@ use std::time::{Duration, Instant, SystemTime};
 use retroflux_theme::{Element, Settings, Theme};
 use retroflux_ui::{Canvas, Color, Frame, ListState, Navigation, Rect, Ui, Viewport};
 
-use super::{Menu, Message, Movement};
+use super::{Menu, Message, Movement, appearance};
 use assets::Assets;
 use data::Page;
 use scenes::Scenes;
 
 pub(super) struct Runtime {
+    pub options: appearance::Options,
     scenes: Scenes,
     assets: Assets,
     navigation: NavigationMode,
     motion: motion::Motion,
+    scroll: Option<scroll::Scroll>,
     pub deadline: Option<Instant>,
 }
 
@@ -37,15 +40,36 @@ enum NavigationMode {
 }
 
 impl Runtime {
-    pub fn new(path: &Path, settings: Settings) -> crate::AppResult<Self> {
+    pub fn new(
+        path: &Path,
+        mut settings: Settings,
+        storage: Option<&appearance::Storage>,
+    ) -> crate::AppResult<Self> {
         let theme = Theme::open(path)?;
+        let options = appearance::Options::new(path, theme.capabilities(), &mut settings, storage);
         Ok(Self {
+            options,
             scenes: Scenes::new(theme, settings)?,
             assets: Assets::default(),
             navigation: NavigationMode::List,
             motion: motion::Motion::default(),
+            scroll: None,
             deadline: None,
         })
+    }
+
+    pub fn choose(&mut self, option: usize, value: usize) -> crate::AppResult<()> {
+        let Some(settings) = self.options.selection(option, value) else {
+            return Ok(());
+        };
+        // Keep the current scenes and preferences if reopening the theme fails.
+        self.scenes = Scenes::new(Theme::open(&self.options.path)?, settings.clone())?;
+        self.motion = motion::Motion::default();
+        self.scroll = None;
+        self.navigation = NavigationMode::List;
+        self.deadline = None;
+        self.options.commit(option, value, settings);
+        Ok(())
     }
 
     pub fn pending(&self) -> bool {
@@ -100,6 +124,7 @@ impl Runtime {
     ) -> Option<Frame<Message>> {
         self.navigation = NavigationMode::List;
         self.deadline = None;
+        let previous = self.scroll.take();
         self.assets.begin_frame();
         if menu.error.is_some() || menu.actions.is_some() {
             return None;
@@ -130,10 +155,10 @@ impl Runtime {
         };
         let key = page.key(index);
         let (width, height) = viewport.logical_size();
-        self.scenes.begin(width / height);
+        self.scenes.begin(width / height, page.revision());
         let scene = self.scenes.get(&key);
         let Some(scene) = scene else {
-            self.scenes.submit(&page);
+            self.scenes.submit(&page, &key, None);
             if self.scenes.pending && !overlay {
                 return self.motion.waiting(viewport);
             }
@@ -154,17 +179,19 @@ impl Runtime {
             height,
             scale: viewport.scale(),
         };
+        let now = Instant::now();
+        let mut scroll = scroll::Scroll::begin(previous, &page, index, &key, viewport, now);
         if !overlay {
             p.canvas.fill(p.screen(), Color::BLACK, 0.);
             for (i, e) in scene.layers.iter().enumerate() {
                 if i == scene.primary {
                     self.navigation = p.primary(e, &page, index, cursor, &mut self.scenes);
                 } else {
-                    p.layer(e, &page, index, &key);
+                    p.layer(e, &page, index, &key, scene.counts, &mut scroll);
                 }
             }
         }
-        self.scenes.submit(&page);
+        self.scenes.submit(&page, &key, Some(&scene));
         let content = p.canvas.finish();
         let mut frame = if overlay {
             let help = scene
@@ -181,7 +208,8 @@ impl Runtime {
             let (frame, tick) =
                 self.motion
                     .compose(ui, key, &scene.transitions, content, Instant::now());
-            self.deadline = tick;
+            self.deadline = tick.into_iter().chain(scroll.deadline).min();
+            self.scroll = Some(scroll);
             frame
         };
         let mut p = Painter {

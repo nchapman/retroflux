@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
 
-use retroflux_library::System;
+use retroflux_browser::{Counts, Survey};
 use retroflux_theme::{Element, Settings, Theme};
 
 use super::data::{Key, Page};
@@ -24,6 +24,8 @@ pub(super) struct Scene {
     pub layers: Vec<Element>,
     pub primary: usize,
     pub transitions: retroflux_theme::Profile,
+    pub counts: Option<Counts>,
+    needs_counts: bool,
 }
 
 fn depth(e: &Element) -> f32 {
@@ -46,7 +48,14 @@ fn compile(
     let mut settings = defaults.clone();
     settings.collection = key.collection;
     settings.system_name.get_or_insert_with(|| key.id.clone());
-    let compiled = theme.compile(&key.theme, &key.name, &settings, aspect)?;
+    let folder = if key.collection == retroflux_theme::Collection::Custom
+        && !theme.has_system_theme(&key.theme)
+    {
+        "custom-collections"
+    } else {
+        &key.theme
+    };
+    let compiled = theme.compile(folder, &key.name, &settings, aspect)?;
     let transitions = compiled.transitions.clone();
     let mut layers = compiled.into_browser_view(key.systems);
     let mut found = false;
@@ -61,6 +70,12 @@ fn compile(
         .iter()
         .position(Element::is_primary)
         .map(|primary| Scene {
+            counts: None,
+            needs_counts: layers.iter().any(|e| {
+                e.kind == "gamelistinfo"
+                    || e.string("systemdata")
+                        .is_some_and(|field| field.starts_with("gamecount"))
+            }),
             layers,
             primary,
             transitions,
@@ -70,7 +85,8 @@ fn compile(
 struct Batch {
     aspect: f32,
     keys: Vec<Key>,
-    media: Option<Vec<Arc<System>>>,
+    revision: u64,
+    survey: Option<(Key, Survey, bool)>,
 }
 
 type Cached = (Key, Option<Arc<Scene>>);
@@ -82,21 +98,34 @@ pub(super) struct Scenes {
     wanted: Vec<Key>,
     requested: usize,
     aspect: f32,
+    revision: u64,
     probe_media: bool,
     requests: mpsc::SyncSender<Batch>,
-    replies: mpsc::Receiver<(f32, Vec<Cached>)>,
+    replies: mpsc::Receiver<(f32, u64, Vec<Cached>)>,
     pub pending: bool,
     failed: bool,
 }
 
 impl Scenes {
     pub fn new(mut theme: Theme, settings: Settings) -> std::io::Result<Self> {
-        let probe_media = settings.available_media.is_none()
-            && theme
-                .capabilities()
-                .variants
+        // Only the selected variant can trigger a scan. An explicit host
+        // override bypasses filesystem detection.
+        let variants = &theme.capabilities().variants;
+        let mut kinds = Vec::new();
+        if settings.available_media.is_none()
+            && let Some(variant) = variants
                 .iter()
-                .any(|v| v.no_media.is_some() || v.no_videos.is_some());
+                .find(|v| v.choice.name == settings.variant)
+                .or(variants.first())
+        {
+            if let Some((_, media)) = &variant.no_media {
+                kinds.clone_from(media);
+            }
+            if variant.no_videos.is_some() && !kinds.iter().any(|kind| kind == "video") {
+                kinds.push("video".into());
+            }
+        }
+        let probe_media = !kinds.is_empty();
         let (requests, rx) = mpsc::sync_channel::<Batch>(1);
         let (tx, replies) = mpsc::sync_channel(1);
         std::thread::Builder::new()
@@ -105,26 +134,45 @@ impl Scenes {
                 while let Ok(Batch {
                     aspect,
                     keys,
-                    media,
+                    revision,
+                    mut survey,
                 }) = rx.recv()
                 {
-                    let mut settings = settings.clone();
-                    if let Some(media) = media {
-                        let mut available = Vec::new();
-                        for system in media {
-                            for kind in system.available_media() {
-                                if !available.contains(&kind) {
-                                    available.push(kind);
-                                }
-                            }
-                        }
-                        settings.available_media = Some(available);
-                    }
                     let batch = keys
                         .into_iter()
                         .map(|key| {
+                            let mut settings = settings.clone();
+                            let mut counts = None;
+                            let mut counted = false;
+                            if survey.as_ref().is_some_and(|(active, ..)| *active == key)
+                                && let Some((_, request, needs_counts)) = survey.take()
+                            {
+                                counted = needs_counts;
+                                let media = if key.systems { &[][..] } else { &kinds };
+                                // Cache failures until refresh too: retrying each frame
+                                // would busy-loop on a broken gamelist.
+                                match request.run(media, needs_counts) {
+                                    Ok(summary) => {
+                                        counts = summary.counts;
+                                        if !media.is_empty() {
+                                            settings.available_media = Some(summary.media);
+                                        }
+                                    }
+                                    Err(error) => eprintln!(
+                                        "{}",
+                                        diagnostic(
+                                            &key.name,
+                                            &format!("library survey failed: {}", error.kind())
+                                        )
+                                    ),
+                                }
+                            }
                             let scene = match compile(&mut theme, &key, &settings, aspect) {
-                                Ok(scene) => scene.map(Arc::new),
+                                Ok(scene) => scene.map(|mut scene| {
+                                    scene.counts = counts;
+                                    scene.needs_counts &= !counted;
+                                    Arc::new(scene)
+                                }),
                                 Err(error) => {
                                     eprintln!("{}", diagnostic(&key.name, &error.to_string()));
                                     None
@@ -133,7 +181,7 @@ impl Scenes {
                             (key, scene)
                         })
                         .collect();
-                    if tx.send((aspect, batch)).is_err() {
+                    if tx.send((aspect, revision, batch)).is_err() {
                         break;
                     }
                 }
@@ -143,6 +191,7 @@ impl Scenes {
             wanted: Vec::new(),
             requested: 0,
             aspect: 0.,
+            revision: 0,
             probe_media,
             requests,
             replies,
@@ -156,9 +205,10 @@ impl Scenes {
             return false;
         }
         match self.replies.try_recv() {
-            Ok((aspect, scenes)) => {
-                if aspect == self.aspect {
+            Ok((aspect, revision, scenes)) => {
+                if aspect == self.aspect && revision == self.revision {
                     for entry in scenes {
+                        self.cache.retain(|(key, _)| *key != entry.0);
                         self.cache.push_front(entry);
                     }
                     self.cache.truncate(CAPACITY);
@@ -171,8 +221,9 @@ impl Scenes {
         true
     }
 
-    pub fn begin(&mut self, aspect: f32) {
-        if self.aspect != aspect {
+    pub fn begin(&mut self, aspect: f32, revision: u64) {
+        if self.aspect != aspect || self.revision != revision {
+            self.revision = revision;
             self.aspect = aspect;
             self.cache.clear();
         }
@@ -204,14 +255,29 @@ impl Scenes {
         }
     }
 
-    pub fn submit(&mut self, page: &Page<'_>) {
+    pub fn submit(&mut self, page: &Page<'_>, active: &Key, scene: Option<&Scene>) {
+        if self.failed || self.pending {
+            return;
+        }
+        // Never crawl neighbouring systems just to draw their carousel tiles.
+        let needs_counts = scene.is_some_and(|s| s.needs_counts);
+        let survey = if needs_counts || (!page.systems() && scene.is_none() && self.probe_media) {
+            page.survey()
+                .map(|request| (active.clone(), request, needs_counts))
+        } else {
+            None
+        };
+        if needs_counts && survey.is_some() && self.wanted.len() < CAPACITY {
+            self.wanted.push(active.clone());
+        }
         if !self.wanted.is_empty() {
             self.pending = self
                 .requests
                 .try_send(Batch {
                     aspect: self.aspect,
                     keys: std::mem::take(&mut self.wanted),
-                    media: (self.probe_media && !page.systems()).then(|| page.media_systems()),
+                    survey,
+                    revision: self.revision,
                 })
                 .is_ok();
             self.failed = !self.pending;

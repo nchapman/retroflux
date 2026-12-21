@@ -53,12 +53,20 @@ Use names, not translated labels, from the manifest. Also available:
 `--color-scheme` and `--language`. Without a selection, the first declared
 options, automatic aspect and English locale apply. On Android place the
 directory named `Theme` next to the ROM library directory. On Linux handhelds
-use `Theme` inside Retroflux's data directory. These hosts use the defaults.
+use `Theme` inside Retroflux's data directory.
 Restart after changing files. Remove the directory to restore the stock browser.
 
-The [compiler](../crates/retroflux-theme/src/lib.rs) reads the manifest once.
+Press **Start** (keyboard **S**) to open **Appearance**. The installed
+manifest supplies selectable variants, color schemes, font sizes, aspect
+ratios, transitions and languages. Choose a value, then Back to see the
+updated view. With a library, Retroflux saves choices locally in
+`.retroflux/theme-*.txt` per theme directory. Explicit launch options take
+precedence. Demo mode and unavailable storage use session-only changes.
+
+The [compiler](../crates/retroflux-theme/src/lib.rs) reads the manifest on
+load and when applying settings.
 A worker resolves the active system, conditionals, includes and typed
-properties. A second worker decodes static PNG, JPEG and SVG images to bounded
+properties. A second worker decodes static PNG, JPEG, WebP and SVG images to bounded
 sizes. The [browser](../crates/retroflux-frontend/src/menu/theme.rs) binds
 visible entries and draws the result with the shared UI canvas. Grids and
 carousels use left/right for individual entries. Settings, errors and empty
@@ -68,18 +76,37 @@ pages keep the stock UI. An invalid manifest is an error with explicit
 - The [catalog](library.md#library-layout) distinguishes a system ID from
   its theme key, reads game and folder metadata and resolves artwork by
   physical stem, e.g. `ES-DE/downloaded_media/gb/covers/Game.png`.
-  Ratings, badges and dates use gamelist fields. Some counters and
-  system-level game selection are incomplete. For offline authoring checks
-  see the [XML profiles](xml-contracts.md).
+  Ratings, badges and dates use gamelist fields. A custom collection can
+  supply its own lowercase theme directory before the `custom-collections`
+  fallback. Overflowing labels and descriptions support timed scrolling.
+- Only the selected view requests counts and media checks. A worker walks
+  eligible entries for game and favorite totals and checks actual artwork
+  paths for media overrides. An unrelated cover cannot select a layout.
+  Large systems can take time to survey. Totals describe the whole system
+  or collection, not the current search. See the [XML profiles](xml-contracts.md)
+  for offline authoring checks.
 - This is **not yet pixel or playback parity**. Video uses still artwork;
-  GIF/Lottie, navigation sounds, rotating wheels, reflections, scrolling
-  containers and some alignment, transition and icon options are not reproduced.
+  GIF/Lottie, navigation sounds, rotating wheels, reflections, system game
+  selectors and some alignment, transition and icon options are not reproduced.
+  Scrolling text has bounded layout work and may wrap differently from ES-DE.
   Text shaping and rasterization use Retroflux fonts and renderers. Image
   rasters are limited to a 512-pixel long edge (1024 on 64-bit GPU builds);
   the decoded cache is 4 MiB on 32-bit hosts and 16 MiB on 64-bit hosts.
 - Use immutable local themes. Unlike ES-DE, Retroflux confines paths to the
   theme directory, limits expansion, rejects include cycles and does not
   provide ES-DE's built-in `:/` resources. These checks are not a sandbox.
+
+To check software rendering with trusted ES-DE and Art Book Next checkouts
+at the revisions above, run:
+
+```sh
+ESDE="$ESDE" THEME="$ARTBOOK" cargo test --locked --release -p retroflux-frontend --lib render_upstream_themes -- --ignored
+```
+
+This exercises Linear, Modern, Slate and two Art Book Next layouts at seven
+sizes, including 320×240, portrait and 1080p. It checks synthetic games,
+missing and corrupt artwork, nonblank output and focus. It does not compare
+screenshots with the C++ renderer.
 
 For headless timing on the **current host**, run:
 

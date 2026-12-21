@@ -1,4 +1,6 @@
 use super::*;
+use raster::{MAX_FILE, MAX_SIDE};
+use std::fs;
 use std::time::{Duration, Instant};
 
 fn request(path: &Path) -> Request {
@@ -50,11 +52,11 @@ fn target_infers_missing_axes_and_limits_large_images_proportionally() {
 fn png_interpolation_does_not_bleed_transparent_rgb() {
     let mut r = request(Path::new("test"));
     r.raster.target = [3, 1];
-    let (_, smooth) = r.png(&png()).unwrap();
+    let (_, smooth) = r.decode(&png()).unwrap();
     assert_eq!(&smooth[4..7], &[255, 0, 0]);
     assert!((126..=129).contains(&smooth[7]));
     r.raster.nearest = true;
-    let (_, sharp) = r.png(&png()).unwrap();
+    let (_, sharp) = r.decode(&png()).unwrap();
     assert_eq!(&sharp[4..8], &[0, 0, 255, 0]);
 }
 
@@ -71,7 +73,8 @@ fn jpeg_thumbnail_preserves_original_aspect_and_opaque_alpha() {
     bytes.extend([0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 15, 0xff, 0xd9]);
     let mut r = request(Path::new("test"));
     r.raster.target = [2, 1];
-    let (size, pixels) = r.jpeg(&bytes).unwrap();
+    assert!(r.decode(&bytes[..bytes.len() - 2]).is_none());
+    let (size, pixels) = r.decode(&bytes).unwrap();
     assert_eq!(size.aspect, 2.0);
     assert_eq!(pixels, [128, 128, 128, 255].repeat(2));
 }
@@ -120,7 +123,7 @@ fn solid_panel_keeps_a_single_texel_and_contain_only_allocates_visible_pixels() 
     let mut r = request(&file);
     r.raster.target = [400, 400];
     r.raster.contain = true;
-    let size = r.raster_size(4, 1).unwrap();
+    let size = r.size(4., 1.);
     assert_eq!((size.width, size.height), (400, 100));
 }
 
@@ -138,9 +141,9 @@ fn rejects_oversized_and_corrupt_input() {
     png::Encoder::new(&mut header, MAX_SIDE, MAX_SIDE)
         .write_header()
         .unwrap();
-    assert!(r.png(&header).is_none());
-    assert!(r.png(&png()[..40]).is_none());
-    assert!(r.jpeg(&[0xff, 0xd8, 0]).is_none());
+    assert!(r.decode(&header).is_none());
+    assert!(r.decode(&png()[..40]).is_none());
+    assert!(r.decode(&[0xff, 0xd8, 0]).is_none());
     assert!(r.svg(b"<svg>").is_none());
 }
 
@@ -214,4 +217,45 @@ fn svg_allows_local_shapes_but_rejects_recursive_expansion_and_filters() {
     let filter = r#"<filter id="f"><feGaussianBlur stdDeviation="2"/></filter>"#;
     let filtered = r#"<rect width="4" height="4" filter="url(#f)"/>"#;
     assert!(r.svg(svg(filter, filtered).as_bytes()).is_none());
+}
+
+#[test]
+fn media_tries_next_kind_after_corrupt_image_but_never_renders_svg() {
+    use retroflux_library::{Game, System};
+    let dir = tempfile::tempdir().unwrap();
+    let system = System::new(dir.path().join("roms/gb"), dir.path().join("ES-DE"));
+    let game = Game::new(system.root.join("A.gb"), Arc::new(system));
+    let mix = game.system.media.join("miximages/A.png");
+    let cover = game.system.media.join("covers/A.png");
+    fs::create_dir_all(mix.parent().unwrap()).unwrap();
+    fs::create_dir_all(cover.parent().unwrap()).unwrap();
+    fs::write(
+        &mix,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#,
+    )
+    .unwrap();
+    fs::write(&cover, png()).unwrap();
+    let mut r = request(&mix);
+    r.source = Source::Media(game.media("image").unwrap());
+    let Some(Asset::Image(bitmap)) = r.load() else {
+        panic!()
+    };
+    assert_eq!((bitmap.width, bitmap.height), (2, 1));
+}
+
+#[test]
+fn theme_webp_expands_opaque_pixels_and_resizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("art.webp");
+    image_webp::WebPEncoder::new(fs::File::create(&path).unwrap())
+        .encode(&[1, 2, 3, 4, 5, 6], 2, 1, image_webp::ColorType::Rgb8)
+        .unwrap();
+    let mut r = request(&path);
+    r.raster.target = [4, 0];
+    r.raster.nearest = true;
+    let Some(Asset::Image(bitmap)) = r.load() else {
+        panic!()
+    };
+    assert_eq!((bitmap.width, bitmap.height), (4, 2));
+    assert_eq!(&bitmap.pixels[..8], &[1, 2, 3, 255, 1, 2, 3, 255]);
 }

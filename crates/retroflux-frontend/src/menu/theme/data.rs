@@ -3,7 +3,6 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Arc;
 
 use retroflux_browser::{Browser, Entry, Listing, Location};
 use retroflux_library::{Media, Metadata, System};
@@ -64,9 +63,11 @@ impl<'a> Page<'a> {
                             Collection::None,
                         )
                     }
+                    Location::AllGames => ("all", "auto-allgames", label, Collection::Auto),
                     Location::Recent => ("recent", "auto-lastplayed", label, Collection::Auto),
                     Location::Favorites => ("favorites", "auto-favorites", label, Collection::Auto),
-                    Location::Collections | Location::Playlist(_) => (
+                    Location::Playlist(list) => (&*list.name, label, label, Collection::Custom),
+                    Location::Collections => (
                         "custom-collections",
                         "custom-collections",
                         label,
@@ -82,30 +83,29 @@ impl<'a> Page<'a> {
         };
         Key {
             id: id.into(),
-            theme: theme.into(),
+            theme: if collection == Collection::Custom {
+                theme.to_lowercase()
+            } else {
+                theme.into()
+            },
             name: name.into(),
             collection,
             systems,
         }
     }
 
-    // Only on a scene cache miss. A collection can span several media roots;
-    // ordinary folder navigation needs just one, regardless of library size.
-    pub fn media_systems(&self) -> Vec<Arc<System>> {
-        let Self::Library(browser, entries) = self else {
-            return Vec::new();
-        };
-        if let Location::Folder(folder) = browser.location() {
-            return vec![folder.system.clone()];
+    pub fn revision(&self) -> u64 {
+        match self {
+            Self::Library(browser, _) => browser.revision(),
+            Self::Demo(..) => 0,
         }
-        let mut seen = HashSet::new();
-        entries
-            .iter()
-            .filter_map(|entry| match entry {
-                Entry::Game(game) if seen.insert(&game.system.media) => Some(game.system.clone()),
-                _ => None,
-            })
-            .collect()
+    }
+
+    pub fn survey(&self) -> Option<retroflux_browser::Survey> {
+        match self {
+            Self::Library(browser, _) => browser.survey(),
+            Self::Demo(..) => None,
+        }
     }
 
     pub fn name(&self, index: usize) -> Cow<'_, str> {

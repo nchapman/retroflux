@@ -119,6 +119,8 @@ pub struct Folder {
     pub path: PathBuf,
     pub system: Arc<System>,
     pub metadata: Metadata,
+    /// A physical descendant validated against the listing’s visibility and format filters.
+    pub linked_game: Option<Box<Game>>,
 }
 
 impl Folder {
@@ -138,6 +140,7 @@ impl Folder {
             path,
             system,
             metadata,
+            linked_game: None,
         }
     }
 }

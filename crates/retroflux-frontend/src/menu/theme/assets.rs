@@ -2,27 +2,21 @@
 mod effects;
 pub(super) use effects::Raster;
 use std::collections::{HashSet, VecDeque};
-use std::fs;
-use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
 
 use resvg::{tiny_skia, usvg};
+use retroflux_browser::raster;
 use retroflux_library::Media;
-use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
-use zune_jpeg::{JpegDecoder, JpegScale};
 
 const MAX_PATH_BYTES: usize = 4096;
-const MAX_FILE: u64 = 8 * 1024 * 1024;
-const MAX_SIDE: u32 = 4096;
 // Native GPU textures don't compete for space in the handheld glyph atlas.
 const RASTER_LIMIT: u32 = if cfg!(all(feature = "gpu", target_pointer_width = "64")) {
     1024
 } else {
     512
 };
-const MAX_PIXELS: u32 = 2048 * 2048;
 const MAX_ENTRIES: usize = 128;
 const MAX_WAITING: usize = 64;
 const CACHE_BYTES: usize = if cfg!(target_pointer_width = "32") {
@@ -263,33 +257,19 @@ impl Worker {
 
 impl Request {
     fn load(&self) -> Option<Asset> {
-        let path = match &self.source {
-            Source::Theme(path) => path.as_path(),
-            Source::Media(media) => &media.resolve()?,
-            Source::Manual(media) => return Some(Asset::Manual(media.resolve().is_some())),
-        };
-        let meta = path.symlink_metadata().ok()?;
-        if !meta.is_file() || meta.len() > MAX_FILE {
-            return None;
+        match &self.source {
+            Source::Theme(path) => self.load_image(path),
+            Source::Media(media) => media.find_map(|path| self.load_image(path)),
+            Source::Manual(media) => Some(Asset::Manual(media.resolve().is_some())),
         }
-        let mut bytes = Vec::with_capacity(meta.len() as usize + 1);
-        fs::File::open(path)
-            .ok()?
-            .take(MAX_FILE + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        if bytes.len() as u64 > MAX_FILE {
-            return None;
-        }
-        let (mut size, mut pixels) = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            self.png(&bytes)?
-        } else if bytes.starts_with(&[0xff, 0xd8]) {
-            self.jpeg(&bytes)?
-        } else if matches!(self.source, Source::Theme(_)) {
-            self.svg(&bytes)?
-        } else {
-            return None;
-        };
+    }
+
+    fn load_image(&self, path: &Path) -> Option<Asset> {
+        let bytes = raster::read(path)?;
+        let (mut size, mut pixels) = self.decode(&bytes).or_else(|| match self.source {
+            Source::Theme(_) => self.svg(&bytes),
+            _ => None,
+        })?;
         self.raster.apply(&mut size, &mut pixels);
         // A tiny white spacer tinted by a theme often represents a full
         // screen panel. Keep the single color instead of uploading a texture.
@@ -306,76 +286,17 @@ impl Request {
         }))
     }
 
-    fn png(&self, bytes: &[u8]) -> Option<(Size, Vec<u8>)> {
-        let mut decoder = png::Decoder::new(Cursor::new(bytes));
-        decoder.set_limits(png::Limits {
-            bytes: 16 * 1024 * 1024,
-        });
-        decoder.set_ignore_text_chunk(true);
-        decoder.set_ignore_iccp_chunk(true);
-        decoder.ignore_checksums(false);
-        decoder.set_transformations(
-            png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
-        );
-        let (w, h) = decoder.read_header_info().ok()?.size();
-        let size = self.raster_size(w, h)?;
-        let mut reader = decoder.read_info().ok()?;
-        if reader.info().animation_control.is_some() {
-            return None;
-        }
-        let mut pixels = vec![0; reader.output_buffer_size()?];
-        let frame = reader.next_frame(&mut pixels).ok()?;
-        reader.finish().ok()?;
-        let rgba = match frame.color_type {
-            png::ColorType::Rgba => pixels,
-            png::ColorType::GrayscaleAlpha => pixels
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .flat_map(|&[g, a]| [g, g, g, a])
-                .collect(),
-            _ => return None,
-        };
-        Some((size, size.resize(w, h, rgba, self.raster.nearest)?))
-    }
-
-    fn jpeg(&self, bytes: &[u8]) -> Option<(Size, Vec<u8>)> {
-        let options = DecoderOptions::default()
-            .set_max_width(MAX_SIDE as usize)
-            .set_max_height(MAX_SIDE as usize)
-            .jpeg_set_out_colorspace(ColorSpace::RGBA);
-        let mut decoder = JpegDecoder::new_with_options(Cursor::new(bytes), options);
-        decoder.decode_headers().ok()?;
-        let (w, h) = decoder.dimensions()?;
-        let size = self.raster_size(w as u32, h as u32)?;
-        // Use reduced IDCT for thumbnails, but don't blur pixel art.
-        if !self.raster.nearest {
-            for scale in [JpegScale::Eighth, JpegScale::Quarter, JpegScale::Half] {
-                let Some((sw, sh)) = decoder.scaled_dimensions(scale) else {
-                    break;
-                };
-                if sw >= size.width as usize && sh >= size.height as usize {
-                    decoder.set_options(options.jpeg_set_scale(scale));
-                    break;
-                }
-            }
-        }
-        let (w, h) = decoder.output_dimensions()?;
-        let pixels = decoder.decode().ok()?;
-        if pixels.len() != w * h * 4 {
-            return None;
-        }
+    fn decode(&self, bytes: &[u8]) -> Option<(Size, Vec<u8>)> {
+        let image = raster::decode(bytes, raster::MAX_SIDE, |w, h| {
+            let size = self.size(w as f32, h as f32);
+            (!self.raster.nearest).then_some([size.width, size.height])
+        })?;
+        let [w, h] = image.original;
+        let size = self.size(w as f32, h as f32);
         Some((
             size,
-            size.resize(w as u32, h as u32, pixels, self.raster.nearest)?,
+            size.resize(image.width, image.height, image.pixels, self.raster.nearest)?,
         ))
-    }
-
-    fn raster_size(&self, w: u32, h: u32) -> Option<Size> {
-        if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS {
-            return None;
-        }
-        Some(self.size(w as f32, h as f32))
     }
 
     fn size(&self, w: f32, h: f32) -> Size {

@@ -315,7 +315,7 @@ impl<B: Backend> Application<B> {
                 B => Message::Back,
                 X if self.menu.playable() => Message::Fresh,
                 Y => Message::Actions,
-                Start => Message::Sizes,
+                Start => Message::Settings,
                 _ => return None,
             },
         };

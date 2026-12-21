@@ -239,6 +239,12 @@ fn benchmark(config: Config) -> io::Result<()> {
             .try_fold(0, |count, game| game.map(|_| count + 1))
     })?;
     assert_eq!(games, config.games * config.systems);
+    let all = measure("All Games (global sort)", 1, || {
+        catalog.all_games_report(extensions)
+    })?;
+    assert_eq!(all.skipped_systems, 0);
+    assert_eq!(all.games.len(), games);
+    drop(all);
     let game = &favorites[0];
     let updated = measure("Unfavorite + commit", 1, || {
         catalog.set_favorite(game, false)
@@ -250,7 +256,7 @@ fn benchmark(config: Config) -> io::Result<()> {
     assert_eq!(played.play_count(), game.play_count() + 1);
     assert!(!played.is_favorite());
     let recent = measure("Recent (all systems)", 1, || {
-        catalog.recent_report(extensions, 24)
+        catalog.recent_report(extensions, 50)
     })?;
     assert_eq!(recent.games.first(), Some(&played));
     Ok(())

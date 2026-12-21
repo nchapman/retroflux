@@ -154,6 +154,7 @@ fn folder_art_mirrors_parents_and_uses_the_full_physical_name() {
         path: game.system.root.join("RPG/Vol. 2"),
         system: game.system.clone(),
         metadata: Default::default(),
+        linked_game: None,
     };
     fs::create_dir_all(&folder.path).unwrap();
     let image = folder.media("image").unwrap();

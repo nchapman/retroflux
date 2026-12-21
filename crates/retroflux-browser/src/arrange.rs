@@ -1,0 +1,155 @@
+//! One temporary view of a listing. Re-read the underlying page when the
+//! view changes rather than retaining a second copy of a large collection.
+use super::*;
+use std::cmp::{Ordering, Reverse};
+
+/// Local presentation choices, never written into the shared ES-DE library.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Arrange {
+    #[default]
+    Default,
+    FavoritesFirst,
+    RecentlyPlayed,
+    MostPlayed,
+    PlayTime,
+    Rating,
+    Completed,
+    Unplayed,
+    Search(String),
+}
+
+impl Arrange {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Default => "Default order",
+            Self::FavoritesFirst => "Favorites first",
+            Self::RecentlyPlayed => "Last played",
+            Self::MostPlayed => "Most played",
+            Self::PlayTime => "Play time",
+            Self::Rating => "Highest rated",
+            Self::Completed => "Completed only",
+            Self::Unplayed => "Unplayed only",
+            Self::Search(_) => "Search titles",
+        }
+    }
+
+    pub fn is_sorted(&self) -> bool {
+        matches!(
+            self,
+            Self::FavoritesFirst
+                | Self::RecentlyPlayed
+                | Self::MostPlayed
+                | Self::PlayTime
+                | Self::Rating
+        )
+    }
+
+    fn apply(&self, entries: &mut Vec<Entry>) {
+        match self {
+            Self::Default => (),
+            Self::Completed => {
+                entries.retain(|e| matches!(e, Entry::Game(g) if g.metadata.flag("completed")))
+            }
+            Self::Unplayed => {
+                entries.retain(|e| matches!(e, Entry::Game(g) if g.play_count() == 0))
+            }
+            Self::Search(term) => {
+                let query = term.to_uppercase();
+                entries.retain(
+                    |e| matches!(e, Entry::Game(g) if g.name.to_uppercase().contains(&query)),
+                );
+            }
+            _ => self.sort(entries),
+        }
+    }
+
+    // Folder rows always precede games. Stable sorting preserves the catalog's
+    // title/collection order for equal values on the initial read.
+    pub(super) fn sort(&self, entries: &mut [Entry]) {
+        let games = entries.partition_point(|e| matches!(e, Entry::Folder(_)));
+        let games = &mut entries[games..];
+        let key = |entry: &Entry| {
+            let Entry::Game(game) = entry else {
+                unreachable!()
+            };
+            Reverse(match self {
+                Self::FavoritesFirst => u64::from(game.is_favorite()),
+                Self::MostPlayed => game.play_count(),
+                Self::PlayTime => game.play_time().as_secs(),
+                Self::Rating => u64::from(game.metadata.rating().abs().to_bits()),
+                _ => 0,
+            })
+        };
+        match self {
+            Self::RecentlyPlayed => games.sort_by(|a, b| match (a, b) {
+                (Entry::Game(a), Entry::Game(b)) => a.recent_key().cmp(&b.recent_key()),
+                _ => Ordering::Equal,
+            }),
+            Self::FavoritesFirst | Self::MostPlayed | Self::PlayTime | Self::Rating => {
+                games.sort_by_cached_key(key)
+            }
+            _ => (),
+        }
+    }
+}
+
+impl Browser {
+    pub fn arrangement(&self) -> &Arrange {
+        &self.page.arrange
+    }
+
+    /// Apply a local game filter or ordering to this page. Back restores the
+    /// normal listing. The All Games page gives a library-wide title search.
+    pub fn arrange(&mut self, mode: Arrange) {
+        if self.details.is_some()
+            || matches!(self.location(), Location::Root | Location::Collections)
+        {
+            return;
+        }
+        self.remember_cursor();
+        self.page = Page::new(self.page.location.clone());
+        self.page.arrange = mode;
+    }
+
+    pub(super) fn remember_cursor(&mut self) {
+        let Some(entry) = self.page.selected() else {
+            return;
+        };
+        let Some(path) = entry.path() else { return };
+        // Remember identities, not offsets or snapshots, across folder re-entry.
+        let Some(key) = self.page.location.cursor_key() else {
+            return;
+        };
+        self.cursors.retain(|(k, _)| *k != key);
+        self.cursors.push_front((key, path.to_owned()));
+        self.cursors.truncate(32);
+    }
+}
+
+impl Location {
+    pub(super) fn cursor_key(&self) -> Option<blake3::Hash> {
+        match self {
+            Self::Root => None,
+            Self::Folder(folder) => Some(blake3::hash(folder.path.as_os_str().as_encoded_bytes())),
+            _ => Some(history::location_key(self)),
+        }
+    }
+}
+
+impl Entry {
+    pub(super) fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Game(game) => Some(&game.path),
+            Self::Folder(Location::Folder(folder)) => Some(&folder.path),
+            Self::Folder(Location::Playlist(list)) => Some(&list.path),
+            _ => None,
+        }
+    }
+}
+
+impl PageRead {
+    pub(super) fn arranged(mut self, mode: &Arrange) -> Self {
+        mode.apply(&mut self.entries);
+        self
+    }
+}

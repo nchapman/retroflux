@@ -7,6 +7,7 @@ use retroflux_ui::{Rect, TextAlign, TextStyle};
 use super::super::browser_view::rating;
 use super::assets::{Bitmap, Raster};
 use super::data::{Key, Page};
+use super::scroll::Scroll;
 use super::{Painter, alpha, color};
 
 pub(super) fn letter_case<'a>(s: Cow<'a, str>, e: &Element) -> Cow<'a, str> {
@@ -73,7 +74,15 @@ impl Painter<'_> {
             .max(3. / self.scale)
     }
 
-    pub(super) fn layer(&mut self, e: &Element, page: &Page<'_>, index: usize, key: &Key) {
+    pub(super) fn layer(
+        &mut self,
+        e: &Element,
+        page: &Page<'_>,
+        index: usize,
+        key: &Key,
+        counts: Option<retroflux_browser::Counts>,
+        scroll: &mut Scroll,
+    ) {
         let metadata = page.metadata(index);
         if !key.systems
             && metadata.is_some_and(retroflux_library::Metadata::is_suppressed)
@@ -97,12 +106,23 @@ impl Painter<'_> {
             "image" | "video" => self.image_layer(e, page, index),
             "datetime" | "text" | "gamelistinfo" => {
                 let text = if e.kind == "gamelistinfo" {
-                    Some(format!("{} / {}", index + 1, page.len()).into())
+                    counts.map(|counts| {
+                        let mut label = quantity(counts.games, "game");
+                        if key.id != "favorites" {
+                            label.push_str(&format!("  ★ {}", counts.favorites));
+                        }
+                        if matches!(page, Page::Library(browser, _) if browser.depth() > 1) {
+                            label.insert_str(0, "▸  ");
+                        }
+                        Cow::Owned(label)
+                    })
                 } else if let Some(field) = e.string("systemdata") {
                     match field {
                         "name" => Some(key.id.as_str().into()),
                         "fullname" => Some(key.name.as_str().into()),
-                        _ => None,
+                        _ => counts
+                            .and_then(|c| game_count(key, c, field))
+                            .map(Cow::Owned),
                     }
                 } else if let Some(field) = e.string("metadata") {
                     if key.systems {
@@ -125,13 +145,16 @@ impl Painter<'_> {
                     .string("defaultValue")
                     .map(|s| if s == ":space:" { " " } else { s });
                 let text = match e.string("metadata") {
-                    Some("developer" | "publisher" | "genre" | "players") if default.is_some() => {
+                    Some("developer" | "publisher" | "genre" | "players" | "playtime")
+                        if default.is_some() =>
+                    {
                         text.filter(|v| v != "unknown")
                     }
                     _ => text,
                 };
                 if let Some(value) = text.or_else(|| default.map(Cow::Borrowed)) {
-                    self.label(e, &letter_case(value, e));
+                    let value = letter_case(Cow::Borrowed(scroll.bounded(&value)), e);
+                    self.label(e, &value, scroll);
                 }
             }
             "rating" if !key.systems => self.stars(e, metadata.map_or(0., rating)),
@@ -140,7 +163,7 @@ impl Painter<'_> {
         }
     }
 
-    fn label(&mut self, e: &Element, value: &str) {
+    fn label(&mut self, e: &Element, value: &str, scroll: &mut Scroll) {
         let size = self.font_size(e, 0.045);
         let line_spacing = e.float("lineSpacing").unwrap_or(1.5).clamp(0.5, 3.);
         let line = size * line_spacing;
@@ -154,18 +177,31 @@ impl Painter<'_> {
             color: color(alpha(e.color("color").unwrap_or(u32::MAX), opacity)),
             ..Default::default()
         };
+        let container = w * self.scale >= 1.
+            && e.boolean("container")
+                .unwrap_or(e.string("metadata") == Some("description"));
+        let horizontal = e.string("containerType") == Some("horizontal");
         if w == 0. {
             w = self.canvas.text_width(value, style).ceil();
         }
         if h == 0. {
             h = line;
         }
-        if e.string("containerType") != Some("horizontal") {
+        if !horizontal {
             style.lines = ((h / line).floor() as usize).clamp(1, 64);
         }
         let mut bounds = self.place(e, [w, h], [0.; 2]);
         if let Some(bg) = e.color("backgroundColor") {
             self.canvas.fill(bounds, color(alpha(bg, opacity)), 0.);
+        }
+        if style.color.0[3] == 0
+            || self.screen().intersect(bounds).is_none()
+            || value.trim().is_empty()
+        {
+            return;
+        }
+        if container && !horizontal && scroll.vertical(self, e, bounds, value, style) {
+            return;
         }
         if style.lines == 1 || self.canvas.text_width(value, style) <= w {
             let dy = (h - line).max(0.);
@@ -178,7 +214,9 @@ impl Painter<'_> {
                 _ => (),
             }
         }
-        self.canvas.text(bounds, value, style);
+        if !container || !horizontal || !scroll.horizontal(self, e, bounds, value, style) {
+            self.canvas.text(bounds, value, style);
+        }
     }
 
     pub(super) fn media(
@@ -199,25 +237,20 @@ impl Painter<'_> {
     }
 
     fn image_layer(&mut self, e: &Element, page: &Page<'_>, index: usize) {
-        let (size, fit) = if let Some(s) = e.pair("imageSize").or_else(|| e.pair("size")) {
-            (s, Fit::Exact)
-        } else if let Some(s) = e.pair("imageCropSize").or_else(|| e.pair("cropSize")) {
-            (
-                s,
-                Fit::Cover(
-                    e.pair("imageCropPos")
-                        .or_else(|| e.pair("cropPos"))
-                        .unwrap_or([0.5; 2]),
-                ),
-            )
-        } else {
-            (
-                e.pair("imageMaxSize")
-                    .or_else(|| e.pair("maxSize"))
-                    .unwrap_or_default(),
-                Fit::Contain,
-            )
+        // VideoComponent::applyTheme sizes the still independently of the
+        // movie. Don't let a movie's exact size override a contained cover.
+        let geometry = |size, max, crop, pos| {
+            e.pair(size)
+                .map(|s| (s, Fit::Exact))
+                .or_else(|| e.pair(max).map(|s| (s, Fit::Contain)))
+                .or_else(|| {
+                    e.pair(crop)
+                        .map(|s| (s, Fit::Cover(e.pair(pos).unwrap_or([0.5; 2]))))
+                })
         };
+        let (size, fit) = geometry("imageSize", "imageMaxSize", "imageCropSize", "imageCropPos")
+            .or_else(|| geometry("size", "maxSize", "cropSize", "cropPos"))
+            .unwrap_or(([0.; 2], Fit::Contain));
         let size = self.dimensions(size);
         let target = self.pixels(size);
         let nearest = e.string("interpolation") == Some("nearest");
@@ -386,9 +419,8 @@ impl Painter<'_> {
             let show = match slot {
                 "folder" => page.folder(index),
                 "favorite" => page.favorite(index) == Some(true),
-                "collection" => {
-                    matches!(page,Page::Library(b,_) if matches!(b.location(), retroflux_browser::Location::Playlist(_)))
-                }
+                // GamelistView::updateView shows membership only while editing a list.
+                "collection" => false,
                 "controller" | "altemulator" => value(slot).is_some(),
                 "manual" => self.manual(page, index) == Some(true),
                 _ => metadata.is_some_and(|m| m.flag(slot)),
@@ -431,6 +463,27 @@ impl Painter<'_> {
             }
         }
     }
+}
+
+// SystemView::updateGameCount, ES-DE 0b2897d. Recent and Favorites
+// don't repeat the favorite count beside their game count.
+fn game_count(key: &Key, counts: retroflux_browser::Counts, field: &str) -> Option<String> {
+    let single = key.collection == retroflux_theme::Collection::Auto
+        && matches!(key.id.as_str(), "favorites" | "recent");
+    let games = quantity(counts.games, "game");
+    let favorites = quantity(counts.favorites, "favorite");
+    Some(match field {
+        "gamecount" if !single => format!("{games} ({favorites})"),
+        "gamecount" | "gamecountGames" => games,
+        "gamecountGamesNoText" => counts.games.to_string(),
+        "gamecountFavorites" if !single => favorites,
+        "gamecountFavoritesNoText" if !single => counts.favorites.to_string(),
+        _ => return None,
+    })
+}
+
+fn quantity(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
 fn datetime(e: &Element, field: &str, raw: Option<&str>) -> String {

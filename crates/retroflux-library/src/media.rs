@@ -101,13 +101,20 @@ impl Media {
 
     /// Blocking lookup in ES-DE extension order, mirroring ROM subfolders.
     pub fn resolve(&self) -> Option<PathBuf> {
+        self.find_map(|path| Some(path.to_owned()))
+    }
+
+    /// Try regular files in ES-DE order until a candidate can be used.
+    pub fn find_map<T>(&self, mut load: impl FnMut(&Path) -> Option<T>) -> Option<T> {
         if !valid_root(&self.root) {
             return None;
         }
-        self.directories.iter().find_map(|dir| self.resolve_in(dir))
+        self.directories
+            .iter()
+            .find_map(|dir| self.resolve_in(dir, &mut load))
     }
 
-    fn resolve_in(&self, dir: &str) -> Option<PathBuf> {
+    fn resolve_in<T>(&self, dir: &str, load: &mut impl FnMut(&Path) -> Option<T>) -> Option<T> {
         let mut path = self.root.join(dir);
         if !directory(&path) {
             return None;
@@ -125,8 +132,10 @@ impl Media {
         }
         for extension in extensions(dir) {
             path.set_extension(extension);
-            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
-                return Some(path);
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+                && let Some(value) = load(&path)
+            {
+                return Some(value);
             }
         }
         None
@@ -134,6 +143,13 @@ impl Media {
 }
 
 impl System {
+    /// Cheap negative check before walking a system for an artwork trigger.
+    pub fn has_media_directory(&self, kind: &str) -> bool {
+        VARIANTS.iter().any(|(key, dir)| {
+            *key == kind && valid_root(&self.media) && directory(&self.media.join(dir))
+        })
+    }
+
     /// Blocking hint for theme overrides. Inspect at most 512 entries per
     /// type, so a large or unrelated tree can cause a false negative.
     pub fn available_media(&self) -> Vec<String> {

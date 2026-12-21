@@ -64,7 +64,7 @@ parent; reopening a folder rescans it. An empty folder offers Refresh and a
 failed read offers Retry. Keep the roots stable during use. Symlinks below
 them are skipped, not a sandbox against concurrent replacement.
 
-Recently Played, Favorites and custom collections skip systems whose
+All Games, Recently Played, Favorites and custom collections skip systems whose
 gamelists couldn't be read and show a warning. They never expose games from
 those systems without their visibility metadata. Repair the gamelist and
 reopen the page to include that system again.
@@ -76,6 +76,28 @@ stops restoration at its parent. Delete the file to forget this position.
 If local storage is unavailable or a write fails, the launcher warns in the
 header. You can still browse and adjust UI size for the current session.
 
+## All Games and browsing
+
+**All Games** follows the other root entries. Opening it walks the visible
+systems, merges games (including those without XML records) and sorts by title.
+It respects playlist grouping, hidden folders and `nogamecount`. This can
+take longer and use more memory than opening a single folder. No persistent
+index is created.
+
+Highlight a game and choose **Actions → Sort & filter**. Sort favorites first,
+by last played, play count, play time or rating. Show only completed or
+unplayed games, or use **Search titles** to enter letters, digits and spaces
+with the controller. Choose **Show results** to match part of a display name.
+Filters apply to games on the current page, not its subfolders; use All Games
+for a library-wide search. Back clears the temporary view. The launcher also
+remembers the selected path for up to 32 pages during the session.
+
+With playback enabled, a folder's `folderlink` can launch a game beneath it.
+The link must name an actual visible descendant with a supported extension,
+not a command, absolute path or symlink. Play history belongs to that game.
+Choose **Actions → Open folder** to browse instead. Invalid links and
+browse-only launches open the folder normally.
+
 ## Recently Played
 
 The first presented game frame counts as a launch. Opening details or failing
@@ -86,7 +108,7 @@ updates the timestamp again, including on the immediate parent folder.
 
 **Recently Played** appears first after a launch. When a gamelists directory
 already exists, Recently Played and Favorites are both available at startup,
-even if empty. Opening Recently Played resolves up to 24 visible games with
+even if empty. Opening Recently Played resolves up to 50 visible games with
 a play count, newest first. Timestamps have second precision; ties use path
 order. Missing files are skipped without erasing their metadata.
 
@@ -98,16 +120,17 @@ The stock browser and the theme property `imageType=image` try miximages,
 screenshots, title screens and covers in that order. Themed folder art uses
 the complete physical folder name: `Series.v2` looks up `Series.v2.png`.
 As in ES-DE, use lowercase media extensions on case-sensitive filesystems:
-`.png`, `.jpg` or `.webp` for images. Use PNG for the stock preview. The
-[theme engine](emulationstation-themes.md#using-a-theme) also handles JPEG;
-not every format discovered by the library can be rendered yet.
+`.png`, `.jpg` or `.webp` for images. Both the stock preview and the
+[theme engine](emulationstation-themes.md#using-a-theme) decode all three
+still formats and skip corrupt or oversized candidates. Use files no larger
+than 8 MiB and images no larger than 4,194,304 pixels.
 
 ## Favorites
 
 Highlight a game and open **Actions** (Y) → **Favorite** or **Unfavorite**.
 Favorites follows the systems. Stars reflect each game's own favorite flag.
-As in ES-DE, games with `nogamecount=true` don't appear in either automatic
-collection. Opening a shortcut reads the relevant games on demand; startup
+As in ES-DE, games with `nogamecount=true` don't appear in automatic
+collections. Opening a shortcut reads the relevant games on demand; startup
 doesn't parse every system to count them.
 
 ## Saving library changes

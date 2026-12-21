@@ -17,6 +17,7 @@ pub(super) fn location_name(location: &Location) -> &str {
     match location {
         Location::Root => "Library",
         Location::Folder(folder) => &folder.name,
+        Location::AllGames => "All Games",
         Location::Recent => "Recently Played",
         Location::Favorites => "Favorites",
         Location::Collections => "Collections",
@@ -35,6 +36,7 @@ fn empty_message(location: &Location) -> &'static str {
         Location::Folder(_) => "Empty folder",
         Location::Collections => "No collections",
         Location::Playlist(_) => "No games in this collection",
+        Location::AllGames => "No games available",
         Location::Favorites => "No favorites available",
         Location::Recent => "No recent games available",
     }
@@ -70,7 +72,6 @@ fn group(entry: &Entry) -> (bool, Option<char>) {
 pub(super) struct BrowserView {
     // Retain the parent viewport on Back, without putting layout state in history.
     cursors: Vec<ListState>,
-    root_count: usize,
 }
 
 impl BrowserView {
@@ -79,20 +80,12 @@ impl BrowserView {
             .resize_with(browser.depth() + 1, ListState::default);
         let cursor = self.cursors.last_mut().unwrap();
         let index = browser.index();
-        // Inserting or removing a root shortcut may shift the selection beyond
-        // the old layout's range. Let the next layout position it from scratch.
-        let shifted = if browser.depth() == 0
-            && let Listing::Ready(entries) = browser.listing()
-        {
-            std::mem::replace(&mut self.root_count, entries.len()) != entries.len()
-        } else {
-            false
-        };
+        // New shortcuts and cleared filters can put the selection beyond
+        // the old layout's range. Never confirm a clamped, unrelated row.
         if cursor.selected() != Some(index) {
-            if shifted || cursor.selected().is_none() {
+            cursor.select(index);
+            if cursor.selected() != Some(index) {
                 *cursor = ListState::new(index);
-            } else {
-                cursor.select(index);
             }
         }
         cursor
@@ -110,10 +103,11 @@ impl BrowserView {
             return false;
         }
         match movement {
-            _ if matches!(
-                browser.location(),
-                Location::Recent | Location::Collections | Location::Playlist(_)
-            ) =>
+            _ if browser.arrangement().is_sorted()
+                || matches!(
+                    browser.location(),
+                    Location::Recent | Location::Collections | Location::Playlist(_)
+                ) =>
             {
                 // Collections and history use page jumps rather than title initials.
                 movement.apply(cursor, repeat);
@@ -180,10 +174,13 @@ impl BrowserView {
             let details = column(fields).gap(8.0).padding_x(16.0).grow();
             return (details, None);
         }
-        let heading = browser
-            .notice()
-            .map(notice_label)
-            .unwrap_or_else(|| location_name(browser.location()));
+        let heading = browser.notice().map(notice_label).unwrap_or_else(|| {
+            if *browser.arrangement() == retroflux_browser::Arrange::Default {
+                location_name(browser.location())
+            } else {
+                browser.arrangement().label()
+            }
+        });
         let message = |label| column([spacer(), text(label, 26.0).center_text(), spacer()]).grow();
         let (content, action) = match browser.listing() {
             Listing::Queued | Listing::Reading => (message("Loading…"), None),
@@ -200,6 +197,15 @@ impl BrowserView {
                 .focused(true),
                 Some("Retry"),
             ),
+            Listing::Ready(entries)
+                if entries.is_empty()
+                    && *browser.arrangement() != retroflux_browser::Arrange::Default =>
+            {
+                (
+                    message("No matches").on_click(Message::Back).focused(true),
+                    Some("Clear"),
+                )
+            }
             Listing::Ready(entries) if entries.is_empty() => (
                 message(empty_message(browser.location()))
                     .on_click(Message::Retry)
@@ -213,7 +219,10 @@ impl BrowserView {
                             let mut status = String::new();
                             if matches!(
                                 browser.location(),
-                                Location::Recent | Location::Favorites | Location::Playlist(_)
+                                Location::AllGames
+                                    | Location::Recent
+                                    | Location::Favorites
+                                    | Location::Playlist(_)
                             ) {
                                 status = browser.system_label(game);
                             }
@@ -226,6 +235,9 @@ impl BrowserView {
                                 status.push('★');
                             }
                             status
+                        }
+                        Entry::Folder(Location::Folder(folder)) if folder.linked_game.is_some() => {
+                            "Play link".into()
                         }
                         Entry::Folder(Location::Folder(folder))
                             if folder.metadata.is_favorite() =>

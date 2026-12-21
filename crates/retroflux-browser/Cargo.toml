@@ -8,8 +8,10 @@ publish.workspace = true
 [dependencies]
 retroflux-library.workspace = true
 blake3.workspace = true
+image-webp.workspace = true
 png.workspace = true
 tempfile.workspace = true
+zune-jpeg.workspace = true
 
 [lints]
 workspace = true

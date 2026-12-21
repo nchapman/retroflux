@@ -424,10 +424,27 @@ impl Painter<'_> {
                 _ => Fit::Contain,
             };
             let [width, height] = fit.size(size, &b, self.scale);
-            let [cx, cy] = if let Fit::Cover(pos) = fit {
-                pos
-            } else {
-                [0.5; 2]
+            let [cx, cy] = match fit {
+                Fit::Cover(pos) => pos.map(|v| v.clamp(0., 1.)),
+                Fit::Contain if carousel => match e.string("type") {
+                    Some("vertical" | "verticalWheel") => [
+                        match e.string("itemHorizontalAlignment") {
+                            Some("left") => 0.,
+                            Some("right") => 1.,
+                            _ => 0.5,
+                        },
+                        0.5,
+                    ],
+                    _ => [
+                        0.5,
+                        match e.string("itemVerticalAlignment") {
+                            Some("top") => 0.,
+                            Some("bottom") => 1.,
+                            _ => 0.5,
+                        },
+                    ],
+                },
+                _ => [0.5; 2],
             };
             let rect = Rect {
                 x: area.x + (area.width - width) * cx,

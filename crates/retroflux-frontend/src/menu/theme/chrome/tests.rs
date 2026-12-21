@@ -33,7 +33,7 @@ fn size_menu_never_advertises_game_actions() {
     assert_eq!(
         actions(status),
         [
-            ("UI Size", Message::Sizes),
+            ("Settings", Message::Settings),
             ("Play", Message::Confirm),
             ("Back", Message::Back),
             ("Start Fresh", Message::Fresh),
@@ -137,7 +137,7 @@ fn filtered_hints_are_clickable_without_stealing_focus() {
         if menu {
             assert_eq!(hits, [Message::Back]);
         } else {
-            assert_eq!(hits, [Message::Sizes, Message::Confirm]);
+            assert_eq!(hits, [Message::Settings, Message::Confirm]);
         }
     }
 }

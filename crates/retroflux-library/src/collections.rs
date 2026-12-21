@@ -43,6 +43,54 @@ impl Game {
 }
 
 impl Catalog {
+    /// Visit a physical system in folder-sized batches. Return false from
+    /// the visitor to stop early (for example, after locating artwork).
+    pub fn visit_tree(
+        &self,
+        root: &Folder,
+        extensions: &[&str],
+        mut visit: impl FnMut(Entry) -> bool,
+    ) -> io::Result<()> {
+        let mut pending = vec![root.clone()];
+        while let Some(folder) = pending.pop() {
+            for entry in self.read_folder(&folder, extensions)? {
+                if let Entry::Folder(child) = &entry {
+                    pending.push(child.clone());
+                }
+                if !visit(entry) {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// ES-DE AUTO_ALL_GAMES, including games with no stored metadata. Read
+    /// only when opened, using the same visibility and playlist rules as browsing.
+    pub fn all_games_report(&self, extensions: &[&str]) -> io::Result<CollectionRead> {
+        let mut result = CollectionRead::default();
+        for root in self.read_root(extensions)? {
+            let Entry::Folder(folder) = root else {
+                continue;
+            };
+            let start = result.games.len();
+            let read = self.visit_tree(&folder, extensions, |entry| {
+                if let Entry::Game(game) = entry
+                    && !game.metadata.flag("nogamecount")
+                {
+                    result.games.push(game);
+                }
+                true
+            });
+            if read.is_err() {
+                result.games.truncate(start);
+                result.skipped_systems += 1;
+            }
+        }
+        sort_games(&mut result.games, false);
+        Ok(result)
+    }
+
     pub fn discover_collections(&self) -> io::Result<Vec<Collection>> {
         let dir = self.data.join("collections");
         let mut lists = Vec::new();

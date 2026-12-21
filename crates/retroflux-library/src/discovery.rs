@@ -99,6 +99,7 @@ impl Catalog {
                     path,
                     system,
                     metadata: Metadata::empty(true),
+                    linked_game: None,
                 });
             }
         }
@@ -157,7 +158,9 @@ impl Catalog {
                     if flatten {
                         pending.push(path);
                     } else {
-                        folders.push(Folder::with_metadata(path, system.clone(), metadata));
+                        let mut child = Folder::with_metadata(path, system.clone(), metadata);
+                        child.linked_game = folder_link(&child, &list, &filter).map(Box::new);
+                        folders.push(child);
                     }
                 }
             }
@@ -174,6 +177,48 @@ impl Catalog {
             .chain(games.into_iter().map(Entry::Game))
             .collect())
     }
+}
+
+// GamelistBase::input at ES-DE 0b2897d matches a child path exactly after
+// normalizing backslashes. Walk only that branch, matching real entry names
+// so case aliases cannot bypass hidden metadata on case-insensitive volumes.
+fn folder_link(folder: &Folder, list: &Gamelist, filter: &Filter<'_>) -> Option<Game> {
+    let link = folder.metadata.get("folderlink")?;
+    if link.is_empty() || link.contains(':') {
+        return None;
+    }
+    let link = link.replace('\\', "/");
+    if !visible(Path::new(&link)) || !filter.accepts(Path::new(&link)) {
+        return None;
+    }
+    let mut path = folder.path.clone();
+    let mut parts = link.split('/').peekable();
+    while let Some(name) = parts.next() {
+        let entry = fs::read_dir(&path)
+            .ok()?
+            .filter_map(Result::ok)
+            .find(|item| item.file_name() == name)?;
+        let kind = entry.file_type().ok()?;
+        path = entry.path();
+        let relative = path.strip_prefix(&folder.system.root).ok()?;
+        let metadata = list.get(relative, kind.is_dir());
+        if metadata.is_some_and(|m| m.flag("hidden")) {
+            return None;
+        }
+        if parts.peek().is_none() {
+            return kind.is_file().then(|| {
+                Game::with_metadata(
+                    path,
+                    folder.system.clone(),
+                    metadata.cloned().unwrap_or_default(),
+                )
+            });
+        }
+        if !kind.is_dir() || disabled(&path) {
+            return None;
+        }
+    }
+    None
 }
 
 pub(super) fn accessible(system: &System, relative: &Path, list: &Gamelist) -> io::Result<bool> {

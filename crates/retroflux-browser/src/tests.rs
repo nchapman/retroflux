@@ -2,6 +2,7 @@ use super::*;
 
 fn page(listing: Listing) -> Page {
     Page {
+        arrange: Default::default(),
         location: Location::Root,
         index: 0,
         listing,
@@ -114,7 +115,7 @@ fn only_games_matching_both_system_and_host_can_launch() {
     std::fs::write(temp.path().join("roms/loose.gb"), []).unwrap();
     let mut browser = start(temp.path());
     wait_for_page(&mut browser);
-    assert!(matches!(browser.listing(), Listing::Ready(entries) if entries.len() == 1));
+    assert!(matches!(browser.listing(), Listing::Ready(entries) if entries.len() == 2));
     enter(&mut browser, 0);
     let game = browser.open(0, true).unwrap();
     assert_eq!(game.path, system.join("A.GB"));
@@ -218,25 +219,25 @@ fn recents_are_bounded_and_missing_games_do_not_block_the_list() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
     let system = games(base, "gb", &[]);
-    for i in 0..26 {
+    for i in 0..52 {
         std::fs::write(system.join(format!("{i:02}.gb")), []).unwrap();
     }
     let data = base.join("ES-DE/gamelists/gb");
     std::fs::create_dir_all(&data).unwrap();
-    let entries: String = (0..26).map(|i| format!("<game><path>./{i:02}.gb</path><playcount>1</playcount><lastplayed>20251101T1200{i:02}</lastplayed></game>")).collect();
+    let entries: String = (0..52).map(|i| format!("<game><path>./{i:02}.gb</path><playcount>1</playcount><lastplayed>20251101T1200{i:02}</lastplayed></game>")).collect();
     std::fs::write(
         data.join("gamelist.xml"),
         format!("<gameList>{entries}</gameList>"),
     )
     .unwrap();
-    std::fs::remove_file(system.join("23.gb")).unwrap();
+    std::fs::remove_file(system.join("49.gb")).unwrap();
     let mut browser = start(base);
     wait_for_page(&mut browser);
     enter(&mut browser, 0);
-    assert_eq!(browser.open(0, true).unwrap().name, "25");
-    assert_eq!(browser.open(1, true).unwrap().name, "24");
-    assert_eq!(browser.open(23, true).unwrap().name, "01");
-    assert!(browser.open(24, true).is_none());
+    assert_eq!(browser.open(0, true).unwrap().name, "51");
+    assert_eq!(browser.open(1, true).unwrap().name, "50");
+    assert_eq!(browser.open(49, true).unwrap().name, "01");
+    assert!(browser.open(50, true).is_none());
 }
 
 #[test]
@@ -395,7 +396,7 @@ fn navigation_survives_restart_but_corrupt_state_and_other_roots_are_ignored() {
     let mut browser = start(base);
     wait_for_page(&mut browser);
     assert_eq!(browser.index(), 0);
-    assert!(!browser.select(2));
+    assert!(!browser.select(3));
     assert!(browser.select(1));
     assert_eq!(browser.index(), 1);
     drop(browser);
@@ -501,7 +502,7 @@ fn imported_favorites_are_updated_in_place_and_follow_later_external_edits() {
     browser.toggle_favorite();
     wait_for_page(&mut browser);
     assert_eq!(browser.location(), &Location::Root);
-    assert!(matches!(browser.listing(), Listing::Ready(entries) if entries.len() == 3));
+    assert!(matches!(browser.listing(), Listing::Ready(entries) if entries.len() == 4));
 }
 
 #[test]
@@ -591,3 +592,182 @@ fn custom_collection_opens_details_and_launches_the_discovered_game() {
 }
 
 mod virtual_pages;
+
+#[test]
+fn all_games_discovers_nested_games_and_surveys_only_visible_counted_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    games(base, "gb", &["A.gb", "Hidden.gb", "Extra.gb"]);
+    games(base, "gb/Set", &["Z.gb"]);
+    gamelist(
+        base,
+        "<game><path>./A.gb</path><favorite>true</favorite></game>
+        <game><path>./Hidden.gb</path><hidden>true</hidden></game>
+        <game><path>./Extra.gb</path><nogamecount>true</nogamecount></game>",
+    );
+    let mut browser = es_de(base);
+    wait_for_page(&mut browser);
+    games(base, "gb", &["New.gb"]);
+    assert!(browser.select(3));
+    let counts = |b: &Browser| b.survey().unwrap().run(&[], true).unwrap().counts.unwrap();
+    assert_eq!(
+        counts(&browser),
+        Counts {
+            games: 3,
+            favorites: 1
+        }
+    );
+    enter(&mut browser, 3);
+    assert_eq!(*browser.location(), Location::AllGames);
+    assert_eq!(browser.open(1, true).unwrap().name, "New");
+    assert_eq!(browser.open(2, true).unwrap().name, "Z");
+    assert!(browser.open(3, true).is_none());
+    let before = browser.revision();
+    browser.toggle_favorite();
+    wait_for_page(&mut browser);
+    assert_ne!(browser.revision(), before);
+    assert_eq!(counts(&browser).favorites, 2);
+    browser.back();
+    assert!(browser.select(1));
+    assert_eq!(
+        counts(&browser),
+        Counts {
+            games: 3,
+            favorites: 2
+        }
+    );
+}
+
+#[test]
+fn all_games_survey_skips_failed_systems_and_art_outside_the_collection() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    games(base, "gb", &["Extra.gb"]);
+    games(base, "gb/Set", &["A.gb"]);
+    gamelist(
+        base,
+        "<game><path>./Extra.gb</path><nogamecount>true</nogamecount></game>",
+    );
+    let covers = base.join("custom-data/downloaded_media/gb/covers");
+    std::fs::create_dir_all(&covers).unwrap();
+    for name in ["Extra.png", "Set.png"] {
+        std::fs::write(covers.join(name), []).unwrap();
+    }
+    games(base, "psx", &["Unreadable.chd"]);
+    let bad = base.join("custom-data/gamelists/psx");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("gamelist.xml"), "<gameList>").unwrap();
+    let mut browser = es_de(base);
+    wait_for_page(&mut browser);
+    let cover = ["cover".to_owned()];
+    assert!(browser.select(1));
+    assert_eq!(
+        browser.survey().unwrap().run(&cover, false).unwrap().media,
+        cover
+    );
+    assert!(browser.select(4));
+    let summary = browser.survey().unwrap().run(&cover, true).unwrap();
+    assert_eq!(summary.counts.unwrap().games, 1);
+    assert!(summary.media.is_empty());
+    enter(&mut browser, 4);
+    assert_eq!(browser.notice(), Some(Notice::PartialRead));
+    assert_eq!(browser.open(0, true).unwrap().name, "A");
+    assert!(browser.open(1, true).is_none());
+}
+
+#[test]
+fn reentry_and_temporary_views_follow_game_identity_after_insertions_and_launch() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    games(base, "gb", &["B.gb", "C.gb"]);
+    gamelist(
+        base,
+        "<game><path>./C.gb</path><rating>0.9</rating><completed>true</completed></game>",
+    );
+    let mut browser = es_de(base);
+    wait_for_page(&mut browser);
+    enter(&mut browser, 1);
+    assert!(browser.select(1));
+    browser.back();
+    games(base, "gb", &["A.gb"]);
+    enter(&mut browser, 1);
+    assert_eq!(browser.index(), 2);
+    browser.arrange(Arrange::Rating);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.index(), 0);
+    assert_eq!(browser.open(0, true).unwrap().name, "C");
+    browser.arrange(Arrange::Completed);
+    wait_for_page(&mut browser);
+    assert!(browser.open(1, true).is_none());
+    browser.arrange(Arrange::Unplayed);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.open(browser.index(), true).unwrap().name, "C");
+    browser.played();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.open(browser.index(), true).unwrap().name, "B");
+    browser.finished_playing(Duration::from_secs(7));
+    wait_for_page(&mut browser);
+    browser.back();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.open(2, true).unwrap().play_time().as_secs(), 7);
+}
+
+#[test]
+fn folderlink_only_plays_on_request_and_keeps_the_folder_selected() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let set = games(base, "gb/Set", &["A.GB"]);
+    games(base, "gb/Broken", &["B.gb"]);
+    gamelist(
+        base,
+        "<folder><path>./Set</path><folderlink>A.GB</folderlink></folder>
+         <folder><path>./Broken</path><folderlink>../Set/A.GB</folderlink></folder>
+         <game><path>./Set/A.GB</path><name>Alpha</name></game>",
+    );
+    let mut browser = es_de(base);
+    wait_for_page(&mut browser);
+    enter(&mut browser, 1);
+    assert!(browser.open(0, true).is_none());
+    wait_for_page(&mut browser);
+    assert_eq!(browser.open(0, true).unwrap().name, "B");
+    browser.back();
+    enter(&mut browser, 1);
+    browser.back();
+    let game = browser.open(1, true).unwrap();
+    assert_eq!(game.path, set.join("A.GB"));
+    assert_eq!(game.name, "Alpha");
+    assert_eq!(game.play_count(), 0);
+    browser.played();
+    browser.finished_playing(Duration::from_secs(12));
+    wait_for_page(&mut browser);
+    wait_for_page(&mut browser);
+    assert_eq!((browser.depth(), browser.index()), (1, 1));
+    let replay = browser.open(1, true).unwrap();
+    assert_eq!(replay.play_count(), 1);
+    assert_eq!(replay.play_time(), Duration::from_secs(12));
+    browser.back();
+    enter(&mut browser, 0);
+    assert_eq!(browser.open(0, true), Some(replay));
+}
+
+#[test]
+fn folderlink_in_a_cached_ancestor_tracks_the_committed_descendant() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    games(base, "gb/Set/Sub", &["A.gb"]);
+    gamelist(
+        base,
+        r"<folder><path>./Set</path><folderlink>Sub\A.gb</folderlink></folder>",
+    );
+    let mut browser = es_de(base);
+    wait_for_page(&mut browser);
+    enter(&mut browser, 1);
+    enter(&mut browser, 0);
+    enter(&mut browser, 0);
+    browser.open(0, true).unwrap();
+    browser.played();
+    wait_for_page(&mut browser);
+    browser.back();
+    browser.back();
+    assert_eq!(browser.open(0, true).unwrap().play_count(), 1);
+}
