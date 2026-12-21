@@ -140,7 +140,7 @@ integration are smoke tests only. No new holdouts or network play.
 
 ## 6. Consolidation
 
-The SDK and Lab pin is `7acdbb24bb406b2a426a9c1ad5082a7c3d2a9a0d`.
+Slice 6 used SDK and Lab pin `7acdbb24bb406b2a426a9c1ad5082a7c3d2a9a0d`.
 SM83 carry, Z80 carry and 68000 extend now use
 `Expr::wrapping_bit` rather than width-dependent shifts or rotations.
 This lowers to existing nodes. No new backend, instruction representation
@@ -253,3 +253,35 @@ The busy loops, GBA, and individual SNES and NES outliers remain targets
 for profiling. Neither a fast synthetic probe nor an aggregate gain
 establishes parity on every route. Keep tuning the checked path, not
 a second interpreter.
+
+## 7. Authoring polish
+
+All six guests now pin SDK and Lab `ae7e1ff292605f7fd6fc2f95829c336efa14db13`.
+See [authoring patterns](authoring-patterns.md#choose-a-dispatch-shape)
+for dispatch choices, carry conventions and migration from the pilot API.
+
+Incomplete maps report the lowest uncovered word. The macro checks field
+names against parameters and earlier `let` bindings, including destructuring.
+In Thumb, only `1100` selects a block transfer; the sequential map rejects
+`1101` because issue handles that prefix before pipeline advance. ARM SBC
+now takes a carry predicate, and R3000A SUB mirrors ADD without requesting
+borrow flags. Both keep writeback and traps in the guest.
+
+The following lock SHA-256 prefixes identify the same frozen inputs as
+Slice 6. See each guest's tracked suite pins for full digests.
+
+| Guest | Revision | Matched | Locks |
+| --- | --- | ---: | --- |
+| GB | 6e0c3f0 | 59 | DMG `5c936cdba00a`, CGB `47dc62b93258`; compatibility DMG `7043bc9a9f54`, CGB `f68101d9419a` |
+| Genesis | c1ae616 | 100 | SMS `d2bf091a52f1`, GG `f180bc72ee51`, Genesis `aa7d069672b1` |
+| NES | bd54e62 | 57 | NTSC `99bab0057e6b`, TAS `b4b04dc19cd2` |
+| SNES | 4a19639 | 50 | NTSC `6716a552f653` |
+| GBA | 33fcbc5 | 50 | GBA `30632fa98101` |
+| PSX | d846c1c | 20 | NTSC `41d455d3cb67`, Wipeout `ccd1e6efdabb` |
+
+Repeated the Slice 6 checks: 336 routes matched, none failed or blocked,
+288 passed reset and restore, and 60 exercised save ownership. All four
+additional PSX firmware and disc tests passed. Compared with Slice 6,
+all 261 workload digests, 14 synthetic probes and the separate 120-frame
+PSX boot digest matched. Benchmarks overlapped replay, so these are
+output checks, not new timing measurements.
