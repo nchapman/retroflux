@@ -1,6 +1,20 @@
 use retroflux_cpu::Word;
 
 #[test]
+fn boundary_cases_keep_guest_order_and_allow_empty_sets() {
+    use retroflux_cpu::operand_cases;
+    let values = [0x8000_u16, 7];
+    let cases: Vec<_> = operand_cases(values, [1, 0]).collect();
+    assert_eq!(cases.len(), 8);
+    assert_eq!(cases[0], (0x8000, 0x8000, 1));
+    assert_eq!(cases[3], (0x8000, 7, 0));
+    assert_eq!(cases[4], (7, 0x8000, 1));
+    assert_eq!(cases[7], (7, 7, 0));
+    assert_eq!(operand_cases(0..0, [true]).next(), None);
+    assert_eq!(operand_cases(values, [false; 0]).next(), None);
+}
+
+#[test]
 fn byte_sums_distinguish_carry_from_signed_overflow() {
     for a in 0..=u8::MAX {
         for b in 0..=u8::MAX {

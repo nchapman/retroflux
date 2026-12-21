@@ -51,7 +51,28 @@ macro_rules! assert_byte_map {
 /// }
 /// ```
 pub fn byte_cases<F: Copy, const N: usize>(flags: [F; N]) -> impl Iterator<Item = (u8, u8, F)> {
-    (0..=u8::MAX).flat_map(move |a| {
-        (0..=u8::MAX).flat_map(move |b| flags.into_iter().map(move |f| (a, b, f)))
+    operand_cases(0..=u8::MAX, flags)
+}
+
+/// Pair every supplied operand with every other one, including itself,
+/// once per initial flag state. Use guest-specific boundary sets instead
+/// of enumerating a whole 16- or 32-bit Cartesian product.
+///
+/// ```
+/// let values = [0u16, 1, 0x7fff, 0x8000, 0xffff];
+/// for (lhs, rhs, borrow) in retroflux_cpu::operand_cases(values, [false, true]) {
+///     let wide = i32::from(lhs) - i32::from(rhs) - i32::from(borrow);
+///     assert_eq!(lhs.borrowing_sub(rhs, borrow), (wide as u16, wide < 0));
+/// }
+/// ```
+pub fn operand_cases<T: Copy, F: Copy, const N: usize>(
+    values: impl IntoIterator<Item = T> + Clone,
+    flags: [F; N],
+) -> impl Iterator<Item = (T, T, F)> {
+    values.clone().into_iter().flat_map(move |a| {
+        values
+            .clone()
+            .into_iter()
+            .flat_map(move |b| flags.into_iter().map(move |f| (a, b, f)))
     })
 }

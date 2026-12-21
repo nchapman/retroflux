@@ -127,7 +127,7 @@ mod check;
 pub mod record;
 mod word;
 
-pub use check::byte_cases;
+pub use check::{byte_cases, operand_cases};
 pub use retroflux_cpu_macros::decoder;
 pub use word::{Difference, Sum, Word};
 
