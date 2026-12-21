@@ -143,13 +143,13 @@ fn complete_maps_mix_literal_opcodes_and_noncontiguous_fields() {
 #[test]
 fn generated_locals_are_hygienic() {
     #[decoder(8)]
-    fn nibbles(byte: u8) -> (u32, u32) {
+    const fn nibbles(byte: u8) -> (u32, u32) {
         match byte {
             Split("__retroflux_word:u4 low:u4") => (__retroflux_word, low),
-            _ => unreachable!(),
         }
     }
-    assert_eq!(nibbles(0xa5), (10, 5));
+    const PARTS: (u32, u32) = nibbles(0xa5);
+    assert_eq!(PARTS, (10, 5));
 }
 
 #[decoder(16)]

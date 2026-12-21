@@ -174,7 +174,7 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
     });
     let fallback = match fallback {
         Some(body) => quote!(#body),
-        None => quote!(::core::unreachable!("complete instruction map")),
+        None => quote!(::core::unreachable!()),
     };
     function.block.stmts.push(Stmt::Expr(
         Expr::Verbatim(quote!({
