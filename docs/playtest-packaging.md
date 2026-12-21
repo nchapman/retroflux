@@ -1,7 +1,7 @@
-# Private desktop playtest: 0.2.0-rc.1
+# Private desktop playtest: 0.2.0
 
 Use [playtest_package.py](../tools/playtest_package.py) for local candidates,
-not the [v0.1.0 archive builder](releases.md). The root workspace must be `0.2.0-rc.1`.
+not the [v0.1.0 archive builder](releases.md). The root workspace must be `0.2.0`.
 Core versions remain independent. No snapshot formats or versions are rewritten.
 Keep the entire output private. No installer, upload, tag or distribution
 approval is produced.
@@ -70,11 +70,11 @@ and compression environment; no bit-identical binary claim is made.
 ## Verify and rebuild
 
 ```sh
-stage=target/private-rc1/retroflux-0.2.0-rc.1
+stage=target/private-rc1/retroflux-0.2.0
 (cd "$stage" && shasum -a 256 -c SHA256SUMS)
 # Linux: sha256sum -c SHA256SUMS. Use an independently trusted source hash.
 python3 -B tools/playtest_package.py \
-  --source "$stage/retroflux-0.2.0-rc.1-source-vendored.tar.gz" \
+  --source "$stage/retroflux-0.2.0-source-vendored.tar.gz" \
   --sha256 "$SOURCE_SHA256" --output target/private-rebuild
 ```
 

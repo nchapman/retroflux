@@ -16,7 +16,7 @@ import build_binaries as desktop
 from package_core import digest, metadata, sums
 
 
-VERSION = "0.2.0-rc.1"
+VERSION = "0.2.0"
 PRODUCT = f"retroflux-{VERSION}"
 ARCHIVE = f"{PRODUCT}-source-vendored.tar.gz"
 BASE = ("retroflux", "gb", "gba", "nes", "snes")
