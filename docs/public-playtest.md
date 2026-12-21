@@ -71,6 +71,41 @@ bundle without reviewing the specific terms and shipped dependencies. SNES
 uses GPL-2.0-only with a separate MIT starter notice; do not ship the external
 Snes9x reference. Keep all notices and verify the actual source bundle.
 
+## RC1 verification on macOS ARM64
+
+`mise run cpu:verify -- --base 4f1fbee --trusted-local --jobs 6 --json`
+passed using SDK/Lab `5f0edbb`, frontend tree `4997753` and the prerelease
+CPU dependency override in the [gate](cpu-performance.md). Lab rebuilt the
+locked release libraries in the guest checkouts. These are **not** the
+separately packaged libraries. Recordings were replayed offline, not newly
+played. No additional titles were recorded. Routes can overlap and must not
+be counted as distinct titles toward the 600-title target.
+
+| Guest revision | Matched routes | Frames | Acceptance reset + full restore | Save ownership exercised |
+| --- | ---: | ---: | ---: | ---: |
+| GB `8d0c8e9` | 59 | 289,663 | 11 | 6 |
+| GBA `157a58a` | 50 | 148,680 | 50 | 29 |
+| Sega `ec13b53` | 100 | 214,720 | 100 | 6 (SMS/GG only) |
+| NES `be09d7a` | 57 | 307,776 | 57 | 0 |
+| SNES `d5be8d5` | 50 | 106,560 | 50 | 1 |
+| PSX `8f711b9` | 20 | 114,720 | 20 | 18 |
+| **Total** | **336** | **1,182,119** | **288** | **60** |
+
+Zero route differences or blocks. Skipped probes are not passes. Save
+ownership checks use the save-discovery pass, not the sum of repeated probes.
+No NES acceptance cartridge declares a battery. Do not infer in-game saving
+from cold byte restoration alone. For PSX, leave port 2 and card 2 disabled
+for this baseline. Use a separate directory and migrate a copy before enabling
+the second card (256 KiB instead of 128 KiB); v6 states reject v5.
+
+The serial CPU comparison kept guest code fixed and varied the toolkit.
+Of 34 measurements, 28 passed and six were watch items, with no confirmed
+regression. Watch: irregular-byte +2.50%, GB LCD-on halt +1.68%, GBA mode 3
++2.74% and ARM IWRAM +2.85%, Sega 68000 effective addresses +1.73% and the
+Genesis sample route +1.98%. This does not benchmark all changes relative
+to the previous guest releases. The release audio pipeline ran at 294–601×
+real time; no amplifier or listening measurement was made.
+
 ## Shared issues
 
 - [#21](https://github.com/nchapman/retroflux/issues/21): empty-save recovery,

@@ -43,14 +43,35 @@ def _check_production(tree: str, crates: Path) -> None:
 
 
 def _build(root: Path, toolkit: Path, target: Path) -> Path:
-    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    path = root / "Cargo.toml"
+    text = path.read_text(encoding="utf-8")
+    manifest = tomllib.loads(text)
     try:
-        source = manifest["workspace"]["dependencies"][CPU]["git"]
+        dependency = manifest["workspace"]["dependencies"][CPU]
+        if not isinstance(dependency, dict) or not dependency.get("git"):
+            raise ValueError("expected a workspace retroflux-cpu Git dependency")
     except (KeyError, TypeError) as error:
         raise ValueError("expected a workspace retroflux-cpu Git dependency") from error
     crates = toolkit.resolve() / "crates"
-    patch = f'patch.{json.dumps(source)}.{CPU}.path={json.dumps(str(crates / CPU), ensure_ascii=False)}'
-    cargo = ["cargo", "--offline", "--quiet", "--config", patch]
+    # A Cargo patch can lose to the locked stable version when the candidate
+    # is a prerelease. Require a path in the disposable guest archive instead.
+    local = {key: value for key, value in dependency.items()
+             if key not in ('git', 'rev', 'branch', 'tag')}
+    local['path'] = str(crates / CPU)
+    fields = ', '.join(f'{k} = {json.dumps(v, ensure_ascii=False)}' for k, v in local.items())
+    lines = text.splitlines(keepends=True)
+    manifest['workspace']['dependencies'][CPU] = local
+    for i, line in enumerate(lines):
+        if line.partition('=')[0].strip().strip('\"\'') != CPU:
+            continue
+        # Accept only an edit whose parsed result changes the intended entry alone.
+        candidate = ''.join([*lines[:i], f'{CPU} = {{ {fields} }}\n', *lines[i + 1:]])
+        if tomllib.loads(candidate) == manifest:
+            path.write_text(candidate, encoding='utf-8')
+            break
+    else:
+        raise ValueError('expected an inline CPU workspace dependency')
+    cargo = ["cargo", "--offline", "--quiet"]
     env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target))
 
     # Only this first resolution can change the archived lock. Examples use dev

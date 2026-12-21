@@ -46,8 +46,12 @@ run offline. Use the same target and flags as the normal release build.
 The runner extracts the same guest revision twice. It stages fresh copies at
 identical source paths with separate target directories. Different Cargo
 paths alone changed code layout and produced a spurious 6% slowdown in a
-same-source 68000 comparison. The runner patches only `retroflux-cpu` to use
-the archived baseline or this checkout, verifies both CPU crate paths,
+same-source 68000 comparison. The six matrix guests declare `retroflux-cpu`
+as a single-line inline table under `[workspace.dependencies]`. Keep that
+form when adding a pin. The runner changes only this dependency in each
+scratch manifest to a path: Cargo can otherwise ignore a prerelease patch
+in favor of the locked stable version. It checks the parsed manifest against
+the intended edit, verifies both CPU crate paths,
 checks the remaining lock entries, and rejects `record`
 in production dependency graphs. Nothing repins the real guests. The same
 microbenchmark source runs on both sides. Incompatible baselines fail rather
