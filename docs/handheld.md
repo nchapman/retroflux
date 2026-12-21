@@ -17,6 +17,8 @@ executable name, but link against different ALSA interfaces.
 Both accept [direct Linux launches](#launch-directly-on-linux). The Brick
 also has a [LessUI](https://github.com/LessUI-hq/LessUI) Tool package.
 Local and QEMU tests don't establish compatibility with physical hardware.
+The [Miyoo Mini feasibility study](miyoo-mini.md) covers a separate ARM32
+software-rendering experiment, not a third device build.
 
 ## Try the handheld build on Linux
 
