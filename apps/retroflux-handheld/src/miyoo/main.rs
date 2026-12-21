@@ -20,6 +20,7 @@ use retroflux_native::Game;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Device {
+    lessui: bool,
     onion: bool,
     high_resolution: bool,
     plus: bool,
@@ -35,6 +36,7 @@ impl Device {
             _ => return Err("Expected a Miyoo Mini or Mini Plus running LessUI".into()),
         };
         Ok(Self {
+            lessui: true,
             onion: false,
             high_resolution,
             plus,
@@ -182,6 +184,7 @@ fn main() -> AppResult<()> {
     let flag = args.first().and_then(|s| s.to_str());
     let onion = matches!(flag, Some("--onion" | "--smoke-onion" | "--bench-onion"));
     let local = Device {
+        lessui: false,
         onion,
         high_resolution: matches!(flag, Some("--local-560p" | "--smoke-560p")),
         plus: onion,

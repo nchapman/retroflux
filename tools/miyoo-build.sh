@@ -65,6 +65,12 @@ if "$compare"; then
 fi
 
 export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy LD_BIND_NOW=1
+clang --target=arm-linux-gnueabihf --sysroot="$sysroot" --gcc-toolchain="$sdk" \
+    -mcpu=cortex-a7 -fuse-ld=lld -rdynamic -Wall -Werror \
+    apps/retroflux-handheld/src/miyoo/video_test.c -o "$out/video-test" -lSDL -ldl
+for scenario in focus close flip; do
+    qemu-arm -cpu cortex-a7 -L "$sysroot" -E LD_LIBRARY_PATH=/lib:/usr/lib "$out/video-test" "$scenario"
+done
 for flag in --smoke --smoke-560p --smoke-onion; do
     if "$compare"; then
         export RETROFLUX_CAPTURE="$captures/arm$flag.raw"

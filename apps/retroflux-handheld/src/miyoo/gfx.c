@@ -30,9 +30,16 @@ struct panel {
     MI_GFX_Surface_t src, dst;
 };
 
+void mini_video_poison(void);
+
 int mini_panel_close(struct panel *p) {
     int failed = 0;
-    if (p->opened) failed |= p->MI_GFX_WaitAllDone(TRUE, 0);
+    if (p->opened && p->MI_GFX_WaitAllDone(TRUE, 0)) {
+        // Neither source nor destination is safe to release. Keep the panel,
+        // libraries and display mode alive until process exit.
+        mini_video_poison();
+        return -1;
+    }
     if (p->changed) {
         failed |= ioctl(p->fd, FBIOPUT_VSCREENINFO, &p->original);
         failed |= ioctl(p->fd, FBIOPAN_DISPLAY, &p->original);

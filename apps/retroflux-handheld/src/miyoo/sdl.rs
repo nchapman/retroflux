@@ -11,7 +11,7 @@ use retroflux_frontend::AppResult;
 use super::Device;
 
 unsafe extern "C" {
-    fn mini_open(width: c_int, height: c_int, use_32bit: c_int) -> *mut c_void;
+    fn mini_open(width: c_int, height: c_int, use_32bit: c_int, lessui: c_int) -> *mut c_void;
     fn mini_lock(
         screen: *mut c_void,
         width: c_int,
@@ -23,8 +23,8 @@ unsafe extern "C" {
     fn mini_poll(key: *mut c_int) -> c_int;
     fn mini_tap(key: c_int) -> c_int;
     fn SDL_GetError() -> *mut c_char;
-    fn SDL_Flip(screen: *mut c_void) -> c_int;
-    fn SDL_Quit();
+    fn mini_flip(screen: *mut c_void) -> c_int;
+    fn mini_quit();
 }
 
 pub(super) fn error() -> String {
@@ -105,11 +105,18 @@ impl Video {
         }
         let size = device.size();
         // SAFETY: Exclusive video initialization, with a known panel mode.
-        let screen = unsafe { mini_open(size.0 as i32, size.1 as i32, device.onion.into()) };
+        let screen = unsafe {
+            mini_open(
+                size.0 as i32,
+                size.1 as i32,
+                device.onion.into(),
+                device.lessui.into(),
+            )
+        };
         let Some(screen) = NonNull::new(screen) else {
             let message = error();
             // SAFETY: No other SDL owner can be active, even on partial init.
-            unsafe { SDL_Quit() };
+            unsafe { mini_quit() };
             ACTIVE.store(false, Ordering::Release);
             return Err(message.into());
         };
@@ -213,7 +220,7 @@ impl Video {
         before();
         let converted = start.map(|_| Instant::now());
         // SAFETY: The surface is unlocked and remains owned by SDL.
-        if unsafe { SDL_Flip(self.display.screen.as_ptr()) } < 0 {
+        if unsafe { mini_flip(self.display.screen.as_ptr()) } < 0 {
             return Err(error().into());
         }
         if let (Some(timing), Some(start), Some(drawn), Some(converted)) =
@@ -230,7 +237,7 @@ impl Drop for Video {
         // Stop direct framebuffer access before SDL restores the video mode.
         drop(self.native.take());
         // SAFETY: Video is the unique SDL owner. The host joins playback first.
-        unsafe { SDL_Quit() };
+        unsafe { mini_quit() };
         ACTIVE.store(false, Ordering::Release);
     }
 }

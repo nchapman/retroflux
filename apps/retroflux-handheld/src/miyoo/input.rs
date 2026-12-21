@@ -38,6 +38,7 @@ impl Tap {
 
 #[derive(Default)]
 pub struct Controls {
+    physical: [bool; 16],
     pad: Pad,
     volume: [bool; 2],
     menu: Tap,
@@ -79,16 +80,29 @@ impl Controls {
             ENTER => Button::Start,
             _ => return None,
         };
+        // Keep physical edges separate from the reported pad so a masked key
+        // can't reappear on repeat or when its chord partner is released.
+        let held = &mut self.physical[button as usize];
+        if *held == down {
+            return None;
+        }
+        *held = down;
+
+        // Original Mini: LessUI keymon owns Start/Select + shoulders.
+        const MODIFIERS: [Button; 2] = [Button::Start, Button::Select];
+        const SHOULDERS: [Button; 4] = [Button::L, Button::R, Button::L2, Button::R2];
         if !plus
             && down
-            && matches!(button, Button::L | Button::R | Button::L2 | Button::R2)
-            && (!matches!(self.start, Tap::Up)
-                || self.pad.buttons[Button::Start as usize]
-                || self.pad.buttons[Button::Select as usize])
+            && (MODIFIERS.contains(&button) || SHOULDERS.contains(&button))
+            && MODIFIERS.iter().any(|&b| self.physical[b as usize])
+            && SHOULDERS.iter().any(|&b| self.physical[b as usize])
         {
-            // Original Mini: LessUI keymon owns Start/Select + shoulders.
             self.start.cancel();
-            return None;
+            let previous = self.pad;
+            for b in MODIFIERS.into_iter().chain(SHOULDERS) {
+                self.pad.buttons[b as usize] = false;
+            }
+            return (self.pad != previous).then_some(Action::Pad(self.pad));
         }
         if !plus && button == Button::Start {
             if down && in_library {
@@ -143,6 +157,53 @@ mod tests {
         assert_eq!(
             controls.key(ENTER, false, false, true),
             Some(Action::LibrarySize)
+        );
+    }
+
+    #[test]
+    fn mini_shoulder_before_start_cancels_library_size() {
+        let mut controls = Controls::default();
+        controls.key(101, true, false, true);
+        controls.key(ENTER, true, false, true);
+        controls.key(101, false, false, true);
+        assert_eq!(controls.key(ENTER, false, false, true), None);
+    }
+
+    #[test]
+    fn mini_system_chords_release_both_buttons_until_each_is_lifted() {
+        for shoulder in [101, 116, 9, 8] {
+            for modifier in [ENTER, RIGHT_CTRL] {
+                for [first, second] in [[shoulder, modifier], [modifier, shoulder]] {
+                    for [up, last] in [[first, second], [second, first]] {
+                        let mut controls = Controls::default();
+                        let mut pad = Pad::default();
+                        pad.buttons[Button::A as usize] = true;
+                        controls.key(SPACE, true, false, false);
+                        controls.key(first, true, false, false);
+                        assert_eq!(
+                            controls.key(second, true, false, false),
+                            Some(Action::Pad(pad))
+                        );
+                        assert_eq!(controls.key(up, false, false, false), None);
+                        assert_eq!(controls.key(last, true, false, false), None);
+                        assert_eq!(controls.key(last, false, false, false), None);
+                        assert!(controls.key(last, true, false, false).is_some());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plus_keeps_shoulder_shortcuts() {
+        let mut controls = Controls::default();
+        controls.key(101, true, true, false);
+        let mut pad = Pad::default();
+        pad.buttons[Button::L as usize] = true;
+        pad.buttons[Button::Select as usize] = true;
+        assert_eq!(
+            controls.key(RIGHT_CTRL, true, true, false),
+            Some(Action::Pad(pad))
         );
     }
 

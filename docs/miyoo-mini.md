@@ -100,7 +100,9 @@ Onion launcher, not at boot. Before the first pan, the native backend
 checks the mode and compares a hidden page containing all RGB565 values
 against the software rotation and expansion. Errors stop the run rather
 than silently benchmarking SDL. Check that the original virtual geometry
-and offset return after exit; forced termination bypasses cleanup.
+and offset return after exit; forced termination bypasses cleanup. If the
+final DMA drain fails, the host deliberately skips mode restoration and
+keeps display resources until process exit rather than freeing live buffers.
 
 The renderer draws directly into a cached RGB565 DMA buffer, flushes it
 and waits for MI_GFX to rotate and expand into a hidden page. Only the
@@ -278,7 +280,9 @@ callbacks before freeing their state.
 - [LessUI's SDL fork `0e09195`](https://github.com/shauninman/SDL-1.2/blob/0e0919585f2f809471ba45bdc16624ef4e887bc0/src/video/SDL_video.c#L296-L411)
   can perform 180° rotation and format conversion on flip. LessUI sets
   `GFX_FLIPWAIT=1` and `GFX_BLOCKING=1`; the shadow allocation can fall back
-  to asynchronous access. The SDK dummy driver doesn't exercise this path.
+  to asynchronous access. `--lessui` requires the vendor `MI_GFX_WaitAllDone`
+  symbol and drains after every flip before reusing the surface. ARM/QEMU
+  tests inject synchronization failures; the dummy driver doesn't perform DMA.
 - [Onion `07505ea5`](https://github.com/OnionUI/Onion/blob/07505ea58c7bba698d6b9220ff43946a43cac76b/src/common/utils/sdl_direct_fb.h)
   has a direct framebuffer path with explicit rotation and evdev input.
   Its [SDL setup](https://github.com/OnionUI/Onion/blob/07505ea58c7bba698d6b9220ff43946a43cac76b/src/common/utils/sdl_init.h)
