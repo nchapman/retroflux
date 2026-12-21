@@ -56,6 +56,8 @@
 //! Use ordinary Rust inside an arm for exceptions within a family. The optional
 //! `identify = name` emits a function of the same visibility taking just the
 //! word and returning `Option<&'static str>` without executing guest code.
+//! Row names in identification and profile labels omit Rust's raw identifier
+//! prefix: for example, `r#move` identifies as `"move"`.
 //! Check every byte against an independent list of defined or reserved
 //! opcodes with [`assert_byte_map!`]. For exhaustive ALU tests [`byte_cases`]
 //! pairs every possible byte operand with each initial flag state.

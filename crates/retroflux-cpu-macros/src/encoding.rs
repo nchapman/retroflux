@@ -79,13 +79,13 @@ impl Encoding {
             let value = quote!(((#word >> #remaining) & #field_mask));
             let binding = match kind {
                 "bool" => quote!(#value != 0),
-                "b" if size <= 8 => quote!(#value as u8),
+                "b" if size <= 8 => quote!(#value as ::core::primitive::u8),
                 "b" => return Err(error("a byte field must use at most 8 bits")),
-                "r" => quote!(#value as usize),
+                "r" => quote!(#value as ::core::primitive::usize),
                 "u" => value,
                 "s" => {
                     let shift = 32 - size;
-                    quote!((((#value << #shift) as i32) >> #shift) as u32)
+                    quote!((((#value << #shift) as ::core::primitive::i32) >> #shift) as ::core::primitive::u32)
                 }
                 _ => {
                     return Err(error(

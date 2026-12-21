@@ -2,7 +2,6 @@
 use super::Row;
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{Error, Ident, LitStr, Meta, Path, Result, Token, parenthesized};
 
@@ -67,7 +66,7 @@ impl Profile {
             quote!(#[cfg(#gate)] #hit(#index);)
         };
         for row in rows {
-            let label = row.name.unraw().to_string();
+            let label = row.label();
             if !label.is_ascii() {
                 return Err(Error::new(
                     row.name.span(),
@@ -91,7 +90,7 @@ impl Profile {
         }
         Ok(quote! {
             #[cfg(#gate)]
-            pub(crate) const #names: [&str; #len] = [#(#labels),*];
+            pub(crate) const #names: [&::core::primitive::str; #len] = [#(#labels),*];
         })
     }
 }

@@ -59,6 +59,22 @@ fn grouping_preserves_source_order_even_when_groups_are_sorted() {
     assert_eq!(EVENTS.take(), [1, 0]);
 }
 
+#[test]
+fn identification_and_profiling_share_raw_identifier_names() {
+    #[decoder(8, identify = label, profile(test, "cpu.raw", RAW, hit))]
+    fn run(op: u8) {
+        match op {
+            r#move(0x42) => (),
+            _ => (),
+        }
+    }
+
+    run(0x42);
+    assert_eq!(EVENTS.take(), [0]);
+    assert_eq!(RAW[0], "dist.cpu.raw.move");
+    assert_eq!(label(0x42), Some("move"));
+}
+
 #[decoder(16, profile(any(), "cpu.off", UNUSED, missing::hit))]
 const fn disabled(op: u16) -> u32 {
     match op {

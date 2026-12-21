@@ -169,6 +169,37 @@ fn generated_locals_are_hygienic() {
     assert_eq!(PARTS, (10, 5));
 }
 
+#[test]
+fn guest_type_aliases_cannot_change_sign_extension() {
+    use core::primitive::i64 as i32;
+
+    #[decoder(8)]
+    const fn offset(op: u8) -> i32 {
+        match op {
+            Branch("delta:s8") => delta as i32,
+        }
+    }
+
+    for byte in 0..=u8::MAX {
+        assert_eq!(offset(byte), i64::from(byte as i8 as u32));
+    }
+}
+
+#[test]
+fn byte_map_check_uses_the_decoder_width_not_a_guest_alias() {
+    use core::primitive::u16 as u8;
+
+    #[decoder(8, identify = row)]
+    const fn widen(op: core::primitive::u8) -> u8 {
+        match op {
+            Widen("value:b8") => value as u8,
+        }
+    }
+
+    retroflux_cpu::assert_byte_map!(row);
+    assert_eq!(widen(255), 255);
+}
+
 #[decoder(16)]
 fn split(word: u16) -> (usize, u32, u32) {
     match word {

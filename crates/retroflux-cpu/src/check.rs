@@ -27,8 +27,11 @@ macro_rules! assert_byte_map {
             let mut byte = 0u8;
             loop {
                 let expected = $crate::assert_byte_map!(@defined byte $(, $kind $pattern)?);
-                assert!($identify(byte).is_some() == expected, concat!("unexpected coverage for ", stringify!($identify)));
-                if byte == u8::MAX {
+                ::core::assert!(
+                    $identify(byte).is_some() == expected,
+                    ::core::concat!("unexpected coverage for ", ::core::stringify!($identify))
+                );
+                if byte == ::core::primitive::u8::MAX {
                     break;
                 }
                 byte += 1;
@@ -36,8 +39,8 @@ macro_rules! assert_byte_map {
         };
     };
     (@defined $byte:ident) => { true };
-    (@defined $byte:ident, only $pattern:pat) => { matches!($byte, $pattern) };
-    (@defined $byte:ident, except $pattern:pat) => { !matches!($byte, $pattern) };
+    (@defined $byte:ident, only $pattern:pat) => { ::core::matches!($byte, $pattern) };
+    (@defined $byte:ident, except $pattern:pat) => { !::core::matches!($byte, $pattern) };
 }
 
 /// Exercise all byte pairs with each guest-supplied initial flag value.

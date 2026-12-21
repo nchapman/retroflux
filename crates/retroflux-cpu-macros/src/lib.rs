@@ -168,13 +168,15 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
         let visibility = &function.vis;
         let arms = rows.iter().map(|row| {
             let pattern = row.pattern(&word, options.width, 0);
-            let label = row.name.to_string();
+            let label = row.label();
             quote!(#pattern => ::core::option::Option::Some(#label),)
         });
         quote! {
             #[doc = "Identify a fetched word without executing the instruction."]
-            #visibility const fn #name(#opcode: #ty) -> ::core::option::Option<&'static str> {
-                let #word = #opcode as u32;
+            #visibility const fn #name(#opcode: ::core::primitive::#ty)
+                -> ::core::option::Option<&'static ::core::primitive::str>
+            {
+                let #word = #opcode as ::core::primitive::u32;
                 match #word { #(#arms)* _ => ::core::option::Option::None }
             }
         }
@@ -185,8 +187,8 @@ fn expand(options: Options, mut function: ItemFn) -> Result<Tokens> {
     };
     function.block.stmts.push(Stmt::Expr(
         Expr::Verbatim(quote!({
-            let #word: #ty = #opcode;
-            let #word = #word as u32;
+            let #word: ::core::primitive::#ty = #opcode;
+            let #word = #word as ::core::primitive::u32;
             match #selector { #execute _ => #fallback }
         })),
         semi,
@@ -253,6 +255,10 @@ struct Row<'a> {
 }
 
 impl Row<'_> {
+    fn label(&self) -> String {
+        self.name.unraw().to_string()
+    }
+
     fn pattern(&self, word: &Ident, width: u32, shift: u32) -> Tokens {
         let Encoding { mask, bits, .. } = self.encoding;
         let variable = (!mask & (u32::MAX >> (32 - width))) >> shift;
