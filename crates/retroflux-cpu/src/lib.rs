@@ -45,6 +45,8 @@
 //! | Field | Binding |
 //! | --- | --- |
 //! | `dst:r3` | Three-bit index as `usize` |
+//! | `src:b3` | Three-bit selector as `u8` (1–8 bits) |
+//! | `load:bool` | One bit as `bool` (set means `true`) |
 //! | `amount:u5` | Five-bit unsigned value as `u32` |
 //! | `offset:s12` | Twelve-bit value sign-extended to the `u32` bit pattern |
 //!
@@ -52,6 +54,9 @@
 //! Use ordinary Rust inside an arm for exceptions within a family. The optional
 //! `identify = name` emits a function of the same visibility taking just the
 //! word and returning `Option<&'static str>` without executing guest code.
+//! Check every byte against an independent list of defined or reserved
+//! opcodes with [`assert_byte_map!`]. For exhaustive ALU tests [`byte_cases`]
+//! pairs every possible byte operand with each initial flag state.
 //!
 //! For a hot direct byte decoder, `#[decoder(8, specialize)]` emits one
 //! literal match arm per covered byte, with constant field inputs. This can
@@ -73,7 +78,7 @@
 //! #[retroflux_cpu::decoder(8, plan = Plan)]
 //! fn execute(plan: Plan, reg: u8) -> u8 {
 //!     match plan {
-//!         Add("0000 n:u4") => reg.wrapping_add(n as u8),
+//!         Add("0000 n:b4") => reg.wrapping_add(n),
 //!         _ => reg,
 //!     }
 //! }
@@ -98,9 +103,11 @@
 #[cfg(feature = "record")]
 extern crate alloc;
 
+mod check;
 #[cfg(feature = "record")]
 pub mod record;
 mod word;
 
+pub use check::byte_cases;
 pub use retroflux_cpu_macros::decoder;
 pub use word::Word;

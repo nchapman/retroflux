@@ -56,6 +56,54 @@ fn specialized_bytes_keep_fields_effects_and_holes() {
 }
 
 #[test]
+fn byte_selectors_and_boolean_fields_agree_in_every_dispatch_mode() {
+    #[decoder(8, specialize, identify = family)]
+    fn specialized(op: u8) -> (bool, u8, bool) {
+        match op {
+            Both("high:bool mid:b6 low:bool") => (high, mid, low),
+            _ => unreachable!(),
+        }
+    }
+    retroflux_cpu::assert_byte_map!(family);
+
+    #[decoder(8, plan = Plan)]
+    fn planned(plan: Plan) -> (bool, u8, bool) {
+        match plan {
+            Both("high:bool mid:b6 low:bool") => (high, mid, low),
+            _ => unreachable!(),
+        }
+    }
+
+    #[decoder(16)]
+    fn direct(op: u16) -> (u8, bool) {
+        match op {
+            Upper("v:b8 ....... flag:bool") => (v, flag),
+            _ => unreachable!(),
+        }
+    }
+
+    for byte in 0..=255 {
+        let expected = (byte >= 128, byte >> 1 & 63, byte & 1 != 0);
+        assert_eq!(specialized(byte), expected);
+        assert_eq!(planned(Plan::decode(byte)), expected);
+        assert_eq!(direct(u16::from_be_bytes([byte, byte])), (byte, expected.2));
+    }
+}
+
+#[test]
+fn byte_cases_cover_each_flag_for_every_pair_in_order() {
+    let mut cases = retroflux_cpu::byte_cases([0x00, 0xf0]);
+    for lhs in 0..=255 {
+        for rhs in 0..=255 {
+            assert_eq!(cases.next(), Some((lhs, rhs, 0)));
+            assert_eq!(cases.next(), Some((lhs, rhs, 0xf0)));
+        }
+    }
+    assert_eq!(cases.next(), None);
+    assert_eq!(retroflux_cpu::byte_cases::<u8, 0>([]).next(), None);
+}
+
+#[test]
 fn generated_locals_are_hygienic() {
     #[decoder(8)]
     fn nibbles(byte: u8) -> (u32, u32) {

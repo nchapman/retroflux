@@ -56,11 +56,25 @@ fn requires_distinct_names_and_a_fallback() {
 }
 
 #[test]
+fn byte_fields_cannot_silently_truncate_wider_words() {
+    let function = parse_quote! {
+        fn decode(word: u16) {
+            match word { Bad("selector:b9 .......") => (), _ => () }
+        }
+    };
+    let error = expand(parse_quote!(16), function).unwrap_err();
+    assert!(error.to_string().contains("at most 8 bits"));
+}
+
+#[test]
 fn rejects_malformed_fields_before_generating_rust() {
     for (pattern, expected) in [
         ("0 x:u3", "missing 4"),
         (".........", "too many"),
         ("x:u9", "1 to 8"),
+        ("x:b0", "1 to 8"),
+        ("x:bool2", "1 to 8"),
+        ("00000000 x:bool", "bits"),
         ("x:s0", "1 to 8"),
         ("x:t8", "unsigned"),
         ("self:r8", "invalid field"),

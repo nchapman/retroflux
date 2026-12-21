@@ -44,10 +44,13 @@ impl Encoding {
                     "field `{id}` shadows the opcode or another field"
                 )));
             }
-            let mut chars = spec.chars();
-            let kind = chars.next();
-            let size = chars
-                .as_str()
+            let (kind, digits) = if spec == "bool" {
+                ("bool", "1")
+            } else {
+                spec.split_at_checked(1)
+                    .ok_or_else(|| error("invalid field type"))?
+            };
+            let size = digits
                 .parse::<u32>()
                 .ok()
                 .filter(|n| (1..=remaining).contains(n))
@@ -56,15 +59,18 @@ impl Encoding {
             let field_mask = u32::MAX >> (32 - size);
             let value = quote!(((#word >> #remaining) & #field_mask));
             let binding = match kind {
-                Some('r') => quote!(#value as usize),
-                Some('u') => value,
-                Some('s') => {
+                "bool" => quote!(#value != 0),
+                "b" if size <= 8 => quote!(#value as u8),
+                "b" => return Err(error("a byte field must use at most 8 bits")),
+                "r" => quote!(#value as usize),
+                "u" => value,
+                "s" => {
                     let shift = 32 - size;
                     quote!((((#value << #shift) as i32) >> #shift) as u32)
                 }
                 _ => {
                     return Err(error(
-                        "expected r (index), u (unsigned) or s (sign extended)",
+                        "expected r (index), u (unsigned), s (sign extended), b (byte) or bool",
                     ));
                 }
             };
