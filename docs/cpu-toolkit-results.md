@@ -256,7 +256,7 @@ a second interpreter.
 
 ## 7. Authoring polish
 
-All six guests now pin SDK and Lab `ae7e1ff292605f7fd6fc2f95829c336efa14db13`.
+All six guests used SDK and Lab pin `ae7e1ff292605f7fd6fc2f95829c336efa14db13`.
 See [authoring patterns](authoring-patterns.md#choose-a-dispatch-shape)
 for dispatch choices, carry conventions and migration from the pilot API.
 
@@ -285,3 +285,84 @@ additional PSX firmware and disc tests passed. Compared with Slice 6,
 all 261 workload digests, 14 synthetic probes and the separate 120-frame
 PSX boot digest matched. Benchmarks overlapped replay, so these are
 output checks, not new timing measurements.
+
+## 8. Decoder profiles and ARM fetch
+
+Use the [decoder profiling workflow](profiling.md#profile-a-cpu-decoder)
+for new CPU work. SDK `393598ad52662743dee2818cb228a7b747fc26f3` adds
+a guest-gated counter at the selected row, not a second classification
+pass. GBA is the first consumer. Other guests keep the Slice 7 pin.
+
+### Measure work first
+
+At GBA `33fcbc5` plus the profiling changes, captured frames 1201–1680
+of all 50 frozen routes with one timing trial and a separate instrumented
+pass. Reproduce from the configured guest with a fresh output path:
+
+```sh
+mise run profile -- --first 1201 --frames 480 --trials 1 --output target/profiles/arm/capture.json
+mise run lab -- profile breakdown --input target/profiles/arm/capture.json --counter dist.cpu.arm.family.Data
+mise run lab -- profile contrast --input target/profiles/arm/capture.json \
+  --counter cpu.arm.dispatch --counter cpu.thumb.dispatch --frames 120 --tolerance-pct 5
+```
+
+Across 24,000 frames, 93% of ARM dispatches used IWRAM and 72% selected
+the Data row. These are separate counts, not a joint distribution.
+On every frame ARM family counts plus failed predicates equalled ARM
+dispatches; Thumb issue counts equalled Thumb dispatches and the issue
+fallback equalled the sum of sequential family counts. Folded iterations
+are separate. Use the dispatch counters' drill-downs in Lab to see these
+groups. The capture timings were not used to claim a speedup.
+
+### Test a prediction
+
+The ARM64 release loop tested the fetch region again after ordinary
+arithmetic. Only an instruction that publishes the queue can change
+region or execution mode. Keep the event deadline check every iteration,
+but check those transitions after publication. Use the same IWRAM fetch
+helper for sequential and published reads, preserving the latched mask,
+offset and read order. See mGBA `26b7884bc25a5933960f3cdcd98bac1ae14d42e2`,
+`src/arm/arm.c` (`ARMStep`, `ARMRunLoop`) for fetch and predicate order.
+
+Prediction: more benefit at positions 28 and 36 than 40, selected by
+workload order before tuning. Below, work counts are window means per
+frame; times compare **whole recordings** in release builds without
+probes. Negative means faster. Each delta is the median of six paired
+elapsed time changes, alternating order, against `33fcbc5`.
+
+| Position | IWRAM ARM | ARM Data | Thumb | Elapsed change |
+| ---: | ---: | ---: | ---: | ---: |
+| 28 | 43,140 | 33,008 | 14,017 | −2.55% |
+| 36 | 23,957 | 18,561 | 10,695 | −3.58% |
+| 40 | 2,387 | 2,978 | 84,306 | −0.65% |
+
+Compared GBA `f75a9c1` with `33fcbc5` on the Slice 6 host, Rust 1.99.0.
+Both release bench binaries had 832 KiB text segments. One pair across
+50 routes (148,680 frames) gave −2.31% elapsed overall and −2.49% at
+the median route. 47 were faster. Changes ranged from −6.19% to +0.81%.
+The slowest 60-frame window fell 2.17% at the median route. One suite
+pass is a screen, not a confidence interval.
+
+Repeated the three slower positions, the biggest gain and the largest
+slow-window increase with four alternating pairs. Median elapsed changes:
+30 +0.91%, 32 −0.73%, 42 +0.41%, 3 −4.31%, 31 −0.72%. Position 31's
+worst-window delta shrank from +3.11% to +0.81%. Eight further pairs
+on 30 and 42 gave +0.11% and −0.41%, respectively, both spanning zero.
+No consistent large regression emerged; keep those controls in future
+rounds.
+
+A version that moved the general fetch's offset calculation inside the
+region branches measured +1.41% on the ROM-only ARM Mode 3 probe. Kept
+the common offset calculation in front of region selection. Twelve new
+alternating pairs gave +0.86% on Mode 3 and −0.35% on Thumb keypad.
+Both ranges crossed zero. Neither synthetic program executes the IWRAM
+loop; treat these as controls, not evidence of a win there.
+
+All workload and synthetic digests matched. Repeating the instrumented
+pass preserved all 49 series on all 24,000 frames. Guest checks, locked
+workspace tests, release all-features tests and all 50 frozen routes
+passed, including 50 resets and restores and 29 exercised save ownership
+checks (lock SHA-256 `30632fa98101dd4b0efe891cc5ffff34620cb5453cf3b7fa245c69764d663cf9`).
+No new holdouts. These comparisons are against the polished toolkit, not
+the pre-adoption interpreter. Next, separate shift and operand forms
+within Data before choosing another ARM optimization.
