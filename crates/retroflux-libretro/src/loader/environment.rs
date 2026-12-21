@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::ffi::{CString, c_void};
+use std::ffi::{CStr, CString, c_void};
 use std::path::PathBuf;
 
 use retroflux_core::{AvInfo, AvSink, Geometry, Host, PixelFormat};
@@ -9,6 +9,7 @@ use super::disc::DiscControl;
 use super::options::Options;
 use super::{CompatibilityReport, Directories, diagnostics, input::InputInfo};
 use crate::CoreError;
+use crate::content::ContentOverrides;
 use std::time::Instant;
 
 /// Latest core request, matching `struct retro_fastforwarding_override` in libretro.h.
@@ -51,6 +52,8 @@ pub(super) struct Environment {
     pub(super) fast_forwarding: bool,
     pub(super) fast_forward_override: Option<FastForwardOverride>,
     pub(super) no_game: bool,
+    pub(super) content_overrides: Option<ContentOverrides>,
+    pub(super) game_info_ext: Box<retro_game_info_ext>,
     pub(super) shutdown: bool,
     pub(super) can_dupe: bool,
     pub(super) has_video: bool,
@@ -109,6 +112,9 @@ impl Environment {
             fast_forwarding: false,
             fast_forward_override: None,
             no_game: false,
+            content_overrides: None,
+            // SAFETY: The no-game descriptor contains only null pointers, zero size and false flags.
+            game_info_ext: Box::new(unsafe { std::mem::zeroed() }),
             shutdown: false,
             can_dupe: false,
             has_video: false,
@@ -221,6 +227,39 @@ impl Environment {
                     }
                     return accepted;
                 }
+                RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE => {
+                    if data.is_null() {
+                        return true;
+                    }
+                    let Some(current) = &mut self.content_overrides else {
+                        return false;
+                    };
+                    // Copy the terminated list during retro_set_environment. Replace
+                    // previous registrations only after reading the entire list.
+                    let mut overrides = ContentOverrides::default();
+                    let entries = data.cast::<retro_system_content_info_override>();
+                    for i in 0..4096 {
+                        let entry = &*entries.add(i);
+                        if entry.extensions.is_null() {
+                            *current = overrides;
+                            return true;
+                        }
+                        let Ok(exts) = CStr::from_ptr(entry.extensions).to_str() else {
+                            return false;
+                        };
+                        overrides.register(exts, entry.need_fullpath, entry.persistent_data);
+                    }
+                    return false;
+                }
+                RETRO_ENVIRONMENT_GET_GAME_INFO_EXT if !data.is_null() => {
+                    let info = if self.loading {
+                        std::ptr::from_ref(self.game_info_ext.as_ref())
+                    } else {
+                        std::ptr::null()
+                    };
+                    data.cast::<*const retro_game_info_ext>().write(info);
+                    return self.loading;
+                }
                 RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE
                 | RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE => {
                     self.discs = DiscControl::read(cmd, data);
@@ -258,6 +297,14 @@ impl Environment {
                         .cast::<retro_audio_buffer_status_callback>()
                         .as_ref()
                         .and_then(|cb| cb.callback);
+                    return true;
+                }
+                RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT => {
+                    // States must remain usable across sessions, including for seek.
+                    if !data.is_null() {
+                        data.cast::<retro_savestate_context>()
+                            .write(RETRO_SAVESTATE_CONTEXT_NORMAL);
+                    }
                     return true;
                 }
                 RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE => {
@@ -407,6 +454,95 @@ mod tests {
     }
 
     #[test]
+    fn content_probes_and_no_game_load() {
+        let mut env = environment();
+        let set = RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE;
+        let get = RETRO_ENVIRONMENT_GET_GAME_INFO_EXT;
+        let mut info = std::ptr::dangling::<retro_game_info_ext>();
+        // SAFETY: Null probes or a writable pointer to the returned descriptor.
+        unsafe {
+            assert!(env.command(None, false, set, std::ptr::null_mut()));
+            assert!(!env.command(None, false, get, (&raw mut info).cast()));
+            assert!(info.is_null());
+            env.loading = true;
+            assert!(!env.command(None, false, get, std::ptr::null_mut()));
+            assert!(env.command(None, false, get, (&raw mut info).cast()));
+            let empty = info.as_ref().unwrap();
+            assert!(empty.full_path.is_null() && empty.data.is_null());
+            assert_eq!(empty.size, 0);
+        }
+    }
+
+    #[test]
+    fn content_overrides_are_copied_and_first_extension_wins() {
+        let mut env = environment();
+        let set = RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE;
+        let mut entries = [
+            retro_system_content_info_override {
+                extensions: c"bin||TOML".as_ptr(),
+                need_fullpath: false,
+                persistent_data: true,
+            },
+            retro_system_content_info_override {
+                extensions: c"toml".as_ptr(),
+                need_fullpath: true,
+                persistent_data: false,
+            },
+            retro_system_content_info_override {
+                extensions: std::ptr::null(),
+                need_fullpath: false,
+                persistent_data: false,
+            },
+        ];
+        env.content_overrides = Some(Default::default());
+        // SAFETY: A terminated array with static strings, then a null probe.
+        unsafe {
+            assert!(env.command(None, false, set, entries.as_mut_ptr().cast()));
+            assert!(env.command(None, false, set, std::ptr::null_mut()));
+        }
+        let overrides = env.content_overrides.take().unwrap();
+        entries[0] = entries[2];
+        // SAFETY: The empty registration is terminated, but too late to apply.
+        assert!(!unsafe { env.command(None, false, set, entries.as_mut_ptr().cast()) });
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let system = crate::SystemInfo {
+            name: "fixture".into(),
+            version: "1".into(),
+            api_version: 1,
+            extensions: vec!["toml".into()],
+            need_fullpath: true,
+            block_extract: false,
+        };
+        let content = crate::content::Content::prepare(&path, &system, &overrides).unwrap();
+        let game = content.game_info();
+        *env.game_info_ext = content.extended();
+        env.loading = true;
+        let mut info = std::ptr::null::<retro_game_info_ext>();
+        // SAFETY: Writable output, with descriptor and backing content still alive.
+        unsafe {
+            assert!(env.command(
+                None,
+                false,
+                RETRO_ENVIRONMENT_GET_GAME_INFO_EXT,
+                (&raw mut info).cast()
+            ));
+            let ext = info.as_ref().unwrap();
+            assert!(ext.persistent_data && !ext.data.is_null());
+            assert_eq!((ext.data, ext.size), (game.data, game.size));
+            assert_eq!(ext.full_path, game.path);
+            assert!(
+                !ext.file_in_archive && ext.archive_path.is_null() && ext.archive_file.is_null()
+            );
+            assert_eq!(CStr::from_ptr(ext.name), c"Cargo");
+            assert_eq!(CStr::from_ptr(ext.ext), c"toml");
+            assert_eq!(
+                CStr::from_ptr(ext.dir).to_str().unwrap(),
+                path.parent().unwrap().to_str().unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn fast_forwarding_reports_applied_state_without_changing_overscan() {
         let mut env = environment();
         assert!(!env.fast_forwarding);
@@ -465,6 +601,19 @@ mod tests {
             assert!(env.fast_forward_override.unwrap().active(true));
             assert!(!env.fast_forward_override.unwrap().active(false));
         }
+    }
+
+    #[test]
+    fn ordinary_savestates_support_a_null_probe_and_report_normal_context() {
+        let mut env = environment();
+        let cmd = RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT;
+        let mut context = RETRO_SAVESTATE_CONTEXT_UNKNOWN;
+        // SAFETY: The command accepts a null probe or a writable context enum.
+        unsafe {
+            assert!(env.command(None, false, cmd, std::ptr::null_mut()));
+            assert!(env.command(None, false, cmd, (&raw mut context).cast()));
+        }
+        assert_eq!(context, RETRO_SAVESTATE_CONTEXT_NORMAL);
     }
 
     #[test]

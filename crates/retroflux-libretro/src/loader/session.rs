@@ -158,7 +158,13 @@ impl LibretroSession {
         let info = invoke(&mut self.env, Some(host), false, || self.core.system_info())??;
         self.check_shutdown()?;
 
+        self.env.content_overrides = Some(Default::default());
         register!(retro_set_environment, environment);
+        let overrides = self
+            .env
+            .content_overrides
+            .take()
+            .expect("registration active");
         invoke(&mut self.env, Some(host), false, || {
             // SAFETY: The environment is registered and this is the first init.
             unsafe { (self.core.exports.retro_init)() };
@@ -176,13 +182,16 @@ impl LibretroSession {
         register!(retro_set_input_state, input);
 
         self.content = match path {
-            Some(path) => Some(Content::prepare(path, &info)?),
+            Some(path) => Some(Content::prepare(path, &info, &overrides)?),
             None if self.env.no_game => None,
             None => return Err(CoreError::ContentRequired),
         };
         self.core_name = info.name;
         self.core_version = info.version;
-        let game = self.content.as_ref().map(Content::game_info);
+        let game = self.content.as_ref().map(|content| {
+            *self.env.game_info_ext = content.extended();
+            content.game_info()
+        });
         self.env.loading = true;
         let load = invoke(&mut self.env, Some(host), false, || {
             let pointer = game.as_ref().map_or(ptr::null(), ptr::from_ref);
@@ -262,11 +271,16 @@ impl LibretroSession {
         callbacks::check_thread()
     }
 
+    /// Discard elapsed wall time so the next frame-time callback uses its reference.
+    pub fn reset_frame_time(&mut self) {
+        self.env.last_frame = None;
+    }
+
     /// Report the mode actually applied by the frontend before running the next frame.
     pub fn set_fast_forwarding(&mut self, active: bool) {
         self.env.fast_forwarding = active;
         if active {
-            self.env.last_frame = None;
+            self.reset_frame_time();
         }
     }
 
@@ -671,7 +685,7 @@ impl Session for LibretroSession {
             self.state = State::Shutdown;
             return Ok(Step::Shutdown);
         }
-        invoke(&mut self.env, Some(host), true, || {
+        callbacks::run(&mut self.env, Some(host), || {
             // SAFETY: Only successfully loaded, active sessions reach this point.
             unsafe { (self.core.exports.retro_run)() }
         })?;

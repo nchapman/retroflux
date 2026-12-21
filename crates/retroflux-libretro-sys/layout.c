@@ -118,6 +118,7 @@ int main(void) {
     FIELD(retro_hw_render_callback, debug_context);
     ENUM(retro_language);
     ENUM(retro_av_enable_flags);
+    ENUM(retro_savestate_context);
     ENUM(retro_log_level);
     ENUM(retro_message_target);
     ENUM(retro_message_type);

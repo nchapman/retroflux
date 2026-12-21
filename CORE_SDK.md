@@ -286,7 +286,9 @@ Check the [compiled export](docs/export-conformance.md) with
 against a reference or loading the release artifact in both frontends.
 
 The frontend must make stateful calls synchronously on one thread, without
-reentry, and keep callbacks valid through `retro_deinit`. The exporter polls
+reentry, and keep callbacks valid through `retro_deinit`. During a full AV
+change, the exporter also answers RetroArch's nested no-content probe
+without replacing the live environment callback. The exporter polls
 once per frame, forwards device queries, and prefers interleaved stereo batches
 with a single-sample fallback when no batch callback is installed.
 

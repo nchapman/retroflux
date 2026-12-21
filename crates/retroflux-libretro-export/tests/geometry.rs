@@ -89,7 +89,17 @@ thread_local! {
     static UPDATES: RefCell<Vec<sys::retro_system_av_info>> = RefCell::default();
     static VIEWPORTS: RefCell<Vec<sys::retro_game_geometry>> = RefCell::default();
     static VIDEO: RefCell<Vec<(bool, u32, u32, usize)>> = RefCell::default();
+    static PROBED_NO_GAME: Cell<bool> = const { Cell::new(false) };
     static SHUTDOWN: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe extern "C" fn probe(cmd: u32, data: *mut c_void) -> bool {
+    if cmd != sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME {
+        return false;
+    }
+    // SAFETY: the export supplies one readable bool for this command.
+    PROBED_NO_GAME.set(unsafe { data.cast::<bool>().read() });
+    true
 }
 
 unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
@@ -107,6 +117,13 @@ unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
             // SAFETY: the exporter supplies a live AV structure for this command.
             let info = unsafe { *data.cast::<sys::retro_system_av_info>() };
             UPDATES.with_borrow_mut(|updates| updates.push(info));
+            // RetroArch probes static metadata and restores the live route
+            // while restarting drivers. Neither setter should mutate the game.
+            // SAFETY: both callbacks are static and run on the owner thread.
+            unsafe {
+                retro_set_environment(Some(probe));
+                retro_set_environment(Some(environment));
+            }
             ACCEPT.get()
         }
         sys::RETRO_ENVIRONMENT_GET_CAN_DUPE => {
@@ -238,6 +255,7 @@ fn timing_and_aspect_changes_are_atomic_with_the_exact_raster() {
     let mut next = mode(512, 224);
     next.frames_per_second = 50.;
     run(&[next], &[false]); // Refusing timing must refuse the new width too.
+    assert!(PROBED_NO_GAME.take());
     check_av(current(), mode(256, 224));
     assert_eq!(VIDEO.take(), [(false, 256, 224, 520)]);
     ACCEPT.set(true);

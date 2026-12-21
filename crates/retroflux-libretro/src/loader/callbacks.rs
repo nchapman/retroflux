@@ -43,6 +43,20 @@ pub(super) fn check_thread() -> Result<(), CoreError> {
     }
 }
 
+/// Defer core-requested display updates until retro_run returns. The visibility
+/// callback gets a fresh route, not a reentrant borrow of the running core.
+pub(super) fn run<T>(
+    env: &mut Environment,
+    mut host: Option<&mut Host<'_>>,
+    call: impl FnOnce() -> T,
+) -> Result<T, CoreError> {
+    let result = invoke(env, host.as_deref_mut(), true, call)?;
+    if env.options.display_pending && !env.shutdown {
+        super::options::refresh_visibility(env, host)?;
+    }
+    Ok(result)
+}
+
 /// Run exactly one export with no live access to the routed fields by its caller.
 pub(super) fn invoke<T>(
     env: &mut Environment,

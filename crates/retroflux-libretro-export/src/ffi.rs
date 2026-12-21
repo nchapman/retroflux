@@ -108,6 +108,7 @@ pub struct State<E> {
     no_content: bool,
     disconnected: HashSet<u32>,
     subclasses: BTreeMap<u32, u8>,
+    controllers: Option<metadata::ControllerChoices>,
     machine: Option<Machine<E>>,
 }
 
@@ -119,6 +120,7 @@ impl<E> Default for State<E> {
             no_content: false,
             disconnected: HashSet::new(),
             subclasses: BTreeMap::new(),
+            controllers: None,
             machine: None,
         }
     }
@@ -280,6 +282,19 @@ impl<E: Emulator> Export<E> {
     /// # Safety
     /// Registered callbacks must uphold the crate's frontend contract through deinit.
     pub unsafe fn register(&self, callback: Callback) {
+        // RetroArch may probe and restore the environment synchronously
+        // during SET_SYSTEM_AV_INFO. Answer only its static no-content query;
+        // never borrow the live state or retain the temporary callback.
+        if let Callback::Environment(Some(env)) = callback
+            && std::ptr::eq(callbacks::AV_UPDATE.get(), &self.failed)
+        {
+            let owner = callbacks::AV_UPDATE.take();
+            if E::INFO.supports_no_content {
+                Callbacks::support_no_game(Some(env));
+            }
+            callbacks::AV_UPDATE.set(owner);
+            return;
+        }
         self.call(Operation::Register, |state| {
             let cb = &mut state.callbacks;
             match callback {
@@ -288,9 +303,15 @@ impl<E: Emulator> Export<E> {
                     cb.release_rumble();
                     cb.environment = env;
                     cb.bitmasks.take();
-                    state.no_content = E::INFO.supports_no_content && cb.support_no_game();
-                    let modern = metadata::register::<E>(env);
-                    cb.register_options(E::OPTIONS, modern);
+                    state.no_content =
+                        E::INFO.supports_no_content && Callbacks::support_no_game(env);
+                    let registration = metadata::register::<E>(env);
+                    if registration != metadata::Registration::Skip {
+                        cb.register_options(
+                            E::OPTIONS,
+                            registration == metadata::Registration::Modern,
+                        );
+                    }
                 }
                 Callback::Video(video) => {
                     trace!("register callback=video");
@@ -373,7 +394,11 @@ impl<E: Emulator> Export<E> {
                 return false;
             }
             let choices = machine.session.joypad_subclasses();
-            metadata::register_controllers::<E>(state.callbacks.environment, choices);
+            if let Some(controllers) =
+                metadata::register_controllers::<E>(state.callbacks.environment, choices)
+            {
+                state.controllers = Some(controllers);
+            }
             for (&port, &id) in &state.subclasses {
                 if usize::from(id) < choices.len() {
                     let _ = machine.session.set_joypad_subclass(port, Some(id));
@@ -480,18 +505,15 @@ impl<E: Emulator> Export<E> {
             let Some(machine) = &state.machine else {
                 return false;
             };
-            if data.is_null()
-                || len == 0
-                || len != machine.session.state_bytes()
-                || len > isize::MAX as usize
-            {
+            let size = machine.session.state_bytes();
+            if data.is_null() || size == 0 || len < size || len > isize::MAX as usize {
                 return false;
             }
             // SAFETY: the checked output range is exclusive per contract. C may
             // supply uninitialized memory, so initialize it before borrowing.
             let bytes = unsafe {
-                data.cast::<u8>().write_bytes(0, len);
-                std::slice::from_raw_parts_mut(data.cast(), len)
+                data.cast::<u8>().write_bytes(0, size);
+                std::slice::from_raw_parts_mut(data.cast(), size)
             };
             machine.session.serialize(bytes).is_ok()
         })

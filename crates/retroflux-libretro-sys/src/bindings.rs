@@ -335,6 +335,13 @@ pub const RETRO_PIXEL_FORMAT_HDR10_2101010: retro_pixel_format = 4;
 pub const RETRO_PIXEL_FORMAT_SCRGB_RGBA16F: retro_pixel_format = 5;
 pub const RETRO_PIXEL_FORMAT_UNKNOWN: retro_pixel_format = 2147483647;
 pub type retro_pixel_format = ::std::os::raw::c_uint;
+pub const RETRO_SAVESTATE_CONTEXT_NORMAL: retro_savestate_context = 0;
+pub const RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE: retro_savestate_context = 1;
+pub const RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_BINARY: retro_savestate_context = 2;
+pub const RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY: retro_savestate_context = 3;
+pub const RETRO_SAVESTATE_CONTEXT_SAME_INSTANCE_MANAGED: retro_savestate_context = 4;
+pub const RETRO_SAVESTATE_CONTEXT_UNKNOWN: retro_savestate_context = 2147483647;
+pub type retro_savestate_context = ::std::os::raw::c_uint;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct retro_message {

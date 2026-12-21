@@ -49,7 +49,12 @@ fn paused_session_recovery() {
         "build test core",
         Duration::from_secs(180),
     );
-    for scenario in ["options-v2", "save-resize", "state-reject-restore"] {
+    for scenario in [
+        "options-v2",
+        "save-resize",
+        "state-reject-restore",
+        "descriptor-pads",
+    ] {
         let root = tempfile::tempdir().unwrap();
         std::fs::copy(
             build
@@ -91,6 +96,31 @@ fn exercise(scenario: &str) -> AppResult<()> {
     }
     let (mut playback, _, _) = Playback::new(&args);
     let (mut session, prefs) = crate::options::start(&mut playback.host(), &args)?;
+    if scenario == "descriptor-pads" {
+        // This fixture keeps its frame-time callback registered across resets.
+        let (control, pacing) = command_loop();
+        let mut first = true;
+        playback.play(&mut session, &args, Some(5), pacing, || {
+            if first {
+                first = false;
+                control.set_paused(true);
+                control.set_paused(false);
+                // Restart the three-frame fixture before it requests shutdown.
+                control.command(Command::Reset);
+                control.advance();
+                control.advance();
+                control.set_paused(false);
+            }
+        })?;
+        session.close(&mut playback.host())?;
+        let events = std::fs::read_to_string("events")?;
+        let deltas: Vec<_> = events
+            .lines()
+            .filter_map(|event| event.strip_prefix("frame-time usec="))
+            .collect();
+        assert_eq!(deltas, ["16666"; 5]);
+        return Ok(());
+    }
     let mut transport = Transport::default();
     let directory = &args.directories.save;
     let mut send = |action, paused| {

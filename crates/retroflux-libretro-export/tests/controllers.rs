@@ -88,6 +88,7 @@ unsafe extern "C" {
 #[derive(Default)]
 struct Log {
     descriptors: usize,
+    choices: *const sys::retro_controller_description,
     tables: Vec<Vec<(u32, Vec<u8>)>>,
     buttons: Vec<u16>,
     pads: Vec<[Option<u8>; 2]>,
@@ -117,6 +118,8 @@ unsafe extern "C" fn environment<const ACCEPT: bool>(cmd: u32, data: *mut c_void
                 if port.types.is_null() || port.num_types != 3 {
                     return false;
                 }
+                // RetroArch 1.22.2 copies the port, not the nested array.
+                LOG.with_borrow_mut(|log| log.choices = port.types);
                 // SAFETY: each advertised choice has a C string label.
                 for choice in unsafe { std::slice::from_raw_parts(port.types, 3) } {
                     if choice.desc.is_null() {
@@ -158,7 +161,12 @@ fn controllers_are_optional_and_advertised_once_per_load_not_per_button() {
         retro_set_controller_port_device(1, sys::RETRO_DEVICE_NONE);
         assert!(retro_load_game(ptr::null()));
         retro_run();
-        retro_set_controller_port_device(1, 513);
+        // SAFETY: The export retains the choices and labels after load, so
+        // the frontend can still look them up when selecting a controller.
+        let choice = LOG.with_borrow(|log| *log.choices.add(2));
+        assert_eq!(choice.id, 513);
+        assert_eq!(CStr::from_ptr(choice.desc), c"Joypad subclass 1");
+        retro_set_controller_port_device(1, choice.id);
         retro_run();
         retro_set_controller_port_device(1, sys::RETRO_DEVICE_JOYPAD);
         retro_run();

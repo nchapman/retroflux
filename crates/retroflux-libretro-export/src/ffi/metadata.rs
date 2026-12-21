@@ -72,14 +72,19 @@ fn joypad_ports(inputs: &[InputDescriptor]) -> Option<usize> {
     (count > 0 && ports.iter().all(|&port| (port as usize) < count)).then_some(count)
 }
 
+// RetroArch 1.22.2 shallow-copies each port. Keep its nested array and
+// strings alive until the next registration or deinit, even on load failure.
+pub(super) struct ControllerChoices {
+    _names: Vec<CString>,
+    _choices: Vec<sys::retro_controller_description>,
+}
+
 pub(super) fn register_controllers<E: Emulator>(
     env: sys::retro_environment_t,
     subclasses: &[&str],
-) {
-    let Some(env) = env else { return };
-    let Some(count) = joypad_ports(E::INPUT_DESCRIPTORS) else {
-        return;
-    };
+) -> Option<ControllerChoices> {
+    let env = env?;
+    let count = joypad_ports(E::INPUT_DESCRIPTORS)?;
     // Keep subclass IDs stable even if a label cannot be exported.
     let names: Vec<_> = subclasses
         .iter()
@@ -111,14 +116,18 @@ pub(super) fn register_controllers<E: Emulator>(
         types: ptr::null(),
         num_types: 0,
     });
-    // SAFETY: libretro.h requires the frontend to copy the terminated table
-    // and all subobjects during this call. Ports share the same choices.
+    // SAFETY: the terminated table is readable through the callback.
+    // Moving the returned vectors does not move their backing allocations.
     unsafe {
         env(
             sys::RETRO_ENVIRONMENT_SET_CONTROLLER_INFO,
             table.as_mut_ptr().cast(),
         )
     };
+    Some(ControllerChoices {
+        _names: names,
+        _choices: choices,
+    })
 }
 
 #[derive(Default)]
@@ -212,8 +221,17 @@ impl Options {
     }
 }
 
-pub(super) fn register<E: Emulator>(env: sys::retro_environment_t) -> bool {
-    let Some(env) = env else { return false };
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Registration {
+    Skip,
+    Legacy,
+    Modern,
+}
+
+pub(super) fn register<E: Emulator>(env: sys::retro_environment_t) -> Registration {
+    let Some(env) = env else {
+        return Registration::Skip;
+    };
     if !E::INPUT_DESCRIPTORS.is_empty()
         && let Some(mut table) = descriptors(E::INPUT_DESCRIPTORS)
     {
@@ -227,8 +245,14 @@ pub(super) fn register<E: Emulator>(env: sys::retro_environment_t) -> bool {
         };
     }
     if E::OPTIONS.is_empty() {
-        return false;
+        return Registration::Skip;
     }
+    // Validate once before choosing either encoding. In particular, never
+    // fall back to a delimiter-based table after rejecting malformed options.
+    let Some(mut options) = Options::build(E::OPTIONS, E::OPTION_CATEGORIES, E::OPTION_METADATA)
+    else {
+        return Registration::Skip;
+    };
     let mut version = 0u32;
     // SAFETY: the registered callback writes one unsigned version synchronously.
     let supported = unsafe {
@@ -238,12 +262,8 @@ pub(super) fn register<E: Emulator>(env: sys::retro_environment_t) -> bool {
         )
     };
     if !supported || version == 0 {
-        return false;
+        return Registration::Legacy;
     }
-    let Some(mut options) = Options::build(E::OPTIONS, E::OPTION_CATEGORIES, E::OPTION_METADATA)
-    else {
-        return false;
-    };
     if version >= 2 {
         let mut table = sys::retro_core_options_v2 {
             categories: options.categories.as_mut_ptr(),
@@ -257,7 +277,7 @@ pub(super) fn register<E: Emulator>(env: sys::retro_environment_t) -> bool {
                 ptr::from_mut(&mut table).cast(),
             )
         };
-        true
+        Registration::Modern
     } else {
         let mut table: Vec<_> = options
             .definitions
@@ -272,11 +292,15 @@ pub(super) fn register<E: Emulator>(env: sys::retro_environment_t) -> bool {
             .collect();
         // SAFETY: conversion includes the sentinel, and options owns all strings
         // until the frontend has copied the v1 definitions.
-        unsafe {
+        if unsafe {
             env(
                 sys::RETRO_ENVIRONMENT_SET_CORE_OPTIONS,
                 table.as_mut_ptr().cast(),
             )
+        } {
+            Registration::Modern
+        } else {
+            Registration::Legacy
         }
     }
 }
@@ -321,8 +345,8 @@ mod tests {
         description: "Aim",
     };
 
-    struct Core<const OPTIONS: bool>;
-    impl<const OPTIONS: bool> Emulator for Core<OPTIONS> {
+    struct Core<const OPTIONS: bool, const INVALID: bool = false>;
+    impl<const OPTIONS: bool, const INVALID: bool> Emulator for Core<OPTIONS, INVALID> {
         const INFO: CoreInfo = CoreInfo {
             name: "Test",
             version: "1",
@@ -330,7 +354,16 @@ mod tests {
             supports_no_content: true,
         };
         const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &[INPUT_DESC];
-        const OPTIONS: &'static [CoreOption] = if OPTIONS { &[SPEED] } else { &[] };
+        const OPTIONS: &'static [CoreOption] = if INVALID {
+            &[CoreOption {
+                description: "bad; spec",
+                ..SPEED
+            }]
+        } else if OPTIONS {
+            &[SPEED]
+        } else {
+            &[]
+        };
         const OPTION_METADATA: &'static [OptionMetadata] = if OPTIONS { &[META] } else { &[] };
         const OPTION_CATEGORIES: &'static [OptionCategory] = if OPTIONS { &[GROUP] } else { &[] };
         fn load(_: Content<'_>) -> Result<Self, CoreError> {
@@ -458,11 +491,17 @@ mod tests {
 
     #[test]
     fn descriptors_outlive_registration_without_probing_empty_options() {
-        assert!(!register::<Core<false>>(Some(environment::<2, true>)));
+        assert_eq!(
+            register::<Core<false>>(Some(environment::<2, true>)),
+            Registration::Skip
+        );
         let f = calls();
         assert_eq!(f.calls, [INPUT]);
         assert!(!f.description.is_null());
-        assert!(!register::<Core<false>>(Some(environment::<2, true>)));
+        assert_eq!(
+            register::<Core<false>>(Some(environment::<2, true>)),
+            Registration::Skip
+        );
         assert_eq!(calls().description, f.description);
         // SAFETY: the core has not unloaded on the owner thread.
         assert_eq!(unsafe { CStr::from_ptr(f.description) }, c"Aim");
@@ -470,11 +509,17 @@ mod tests {
 
     #[test]
     fn v2_category_rejection_does_not_request_legacy_fallback() {
-        assert!(register::<Core<true>>(Some(environment::<2, false>)));
+        assert_eq!(
+            register::<Core<true>>(Some(environment::<2, false>)),
+            Registration::Modern
+        );
         let f = calls();
         assert_eq!(f.calls, [INPUT, PROBE, V2]);
         assert!(f.valid);
-        assert!(register::<Core<true>>(Some(environment::<3, true>)));
+        assert_eq!(
+            register::<Core<true>>(Some(environment::<3, true>)),
+            Registration::Modern
+        );
         let f = calls();
         assert_eq!(f.calls, [INPUT, PROBE, V2]);
         assert!(f.valid);
@@ -482,18 +527,50 @@ mod tests {
 
     #[test]
     fn v1_preserves_labels_and_default_and_allows_fallback() {
-        assert!(register::<Core<true>>(Some(environment::<1, true>)));
+        assert_eq!(
+            register::<Core<true>>(Some(environment::<1, true>)),
+            Registration::Modern
+        );
         let f = calls();
         assert_eq!(f.calls, [INPUT, PROBE, V1]);
         assert!(f.valid);
-        assert!(!register::<Core<true>>(Some(environment::<1, false>)));
+        assert_eq!(
+            register::<Core<true>>(Some(environment::<1, false>)),
+            Registration::Legacy
+        );
         assert_eq!(calls().calls, [INPUT, PROBE, V1]);
-        assert!(!register::<Core<true>>(Some(environment::<0, true>)));
+        assert_eq!(
+            register::<Core<true>>(Some(environment::<0, true>)),
+            Registration::Legacy
+        );
         assert_eq!(calls().calls, [INPUT, PROBE]);
-        assert!(!register::<Core<true>>(Some(
-            environment::<{ u32::MAX }, true>
-        )));
+        assert_eq!(
+            register::<Core<true>>(Some(environment::<{ u32::MAX }, true>)),
+            Registration::Legacy
+        );
         assert_eq!(calls().calls, [INPUT, PROBE]);
+    }
+
+    #[test]
+    fn malformed_options_do_not_leak_through_legacy_fallback() {
+        thread_local! {
+            static STATE: RefCell<crate::State<Core<true, true>>> = RefCell::default();
+        }
+        // SAFETY: This export has exclusive access to its own TLS slot.
+        let export = unsafe { crate::Export::new(&STATE, crate::PixelFormat::Xrgb1555) };
+        for env in [
+            environment::<0, false> as unsafe extern "C" fn(_, _) -> _,
+            environment::<2, true>,
+        ] {
+            // SAFETY: Static owner-thread callback, no content loaded.
+            unsafe { export.register(crate::Callback::Environment(Some(env))) };
+            export.deinit();
+            assert!(
+                !calls()
+                    .calls
+                    .contains(&sys::RETRO_ENVIRONMENT_SET_VARIABLES)
+            );
+        }
     }
 
     #[test]

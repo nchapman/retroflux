@@ -138,7 +138,7 @@ as an ABI specification or a source of frontend behavior.
   [script](../tools/bindings.sh) verifies the hash, runs bindgen-cli 0.72.1 on
   `retro_.*` functions, their referenced types, legacy and modern core option types
   (including `retro_core_options_update_display_callback` and its callback typedef),
-  pixel formats, save/system/video RAM and RTC, serialization quirks, region, language, messages, log,
+  pixel formats, save/system/video RAM and RTC, serialization quirks, savestate context, region, language, messages, log,
   timing, input, the rumble interface and its effect enum, content-info types,
   `retro_hw_render_callback` and its callback typedefs and `retro_hw_context_type` constants,
   `retro_disk_control_callback`, `retro_disk_control_ext_callback` and their callback typedefs,
@@ -150,6 +150,45 @@ as an ABI specification or a source of frontend behavior.
   directory, checks for drift and uses a [C11 probe](../crates/retroflux-libretro-sys/layout.c)
   to compare sizes, alignments and field offsets with Rust. Review any ABI update
   alongside the header, hash, probe, loader and independent C fixture.
+
+### Libretro host and SDK export cross-check
+
+Source comparison with RetroArch 1.22.2 (`69a4f0e`), not a claim of binary
+parity. The linked tests use local fixtures without external games.
+The separate macOS ARM64 `oracle:capture` and `oracle:compare` run passed
+all six [existing scenarios](../tests/compatibility/README.md). Those
+assertions do not cover every callback below.
+
+- **Controller lifetime.** The [header](../crates/retroflux-libretro-sys/libretro.h#L1512-L1515)
+  requires a deep copy. RetroArch [copies only ports](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L2801-L2842)
+  and [looks up choices later](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/command.c#L1252-L1268).
+  The [export test](../crates/retroflux-libretro-export/tests/controllers.rs)
+  reproduced a use-after-free under AddressSanitizer. Keep choices and strings
+  until replacement or deinit. For input polling, retain the [base-ID rule](../crates/retroflux-libretro-sys/libretro.h#L126-L130)
+  rather than [masking subclass bits](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/input/input_driver.c#L1864-L1866).
+- **AV updates.** The [environment probe and restore](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L533-L554)
+  can occur inside a driver restart (see release observations below). The
+  [export](../crates/retroflux-libretro-export/tests/geometry.rs) answers
+  no-content probes without replacing the live environment or borrowing
+  emulator state. The [windowed timing test](../apps/retroflux/src/windowed/transport/tests/recovery.rs)
+  checks manual steps and resume against the [reference interval reset](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L7217-L7243).
+- **Content.** [Override registration and queries](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3391-L3431)
+  are paired by the [ABI](../crates/retroflux-libretro-sys/libretro.h#L2227-L2246).
+  Follow the [selected member's extension](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_content.c#L832-L904)
+  and [archive identity](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_content.c#L530-L630).
+  [Our tests](../crates/retroflux-libretro/src/content.rs) keep ambiguous
+  archives rejected rather than picking the alphabetically first member.
+- **Core options.** RetroArch [replaces the option manager](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L1483-L1684)
+  and [preserves pending edits during visibility reads](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/retroarch.c#L8274-L8290).
+  [Retroflux](../crates/retroflux-libretro/src/loader/options/tests.rs)
+  defers [core-triggered display refreshes](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/core_option_manager.c#L1710-L1737)
+  until the frame returns. It honors the [invalid-default rule](../crates/retroflux-libretro-sys/libretro.h#L8917-L8922)
+  rather than substituting the first choice.
+- **States.** Report [normal context](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3149-L3182),
+  not runahead or rollback. RetroArch [passes the exact size](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_save.c#L424-L434),
+  but the [ABI permits reusing a larger buffer](../crates/retroflux-libretro-sys/libretro.h#L10015-L10039).
+  The [export](../crates/retroflux-libretro-export/tests/persistence.rs)
+  writes just the state prefix and requires an exact SDK payload on restore.
 
 ### Linux hardware playback
 

@@ -19,10 +19,13 @@
 //!
 //! # Safety contract for the frontend
 //! Follow the pinned libretro ABI. Make stateful calls serially on one thread
-//! from callback registration through deinit, without reentry. Callbacks must
-//! remain callable through deinit, not unwind, and consume borrowed data before
-//! returning. Supply writable aligned output structs and readable game info
-//! with immutable bytes valid for the load call. For `need_fullpath` instead
+//! from callback registration through deinit, without reentry. During
+//! `SET_SYSTEM_AV_INFO` only, a nested `retro_set_environment` with a non-null
+//! callback may probe no-content support without replacing the live callback.
+//! Registered callbacks must remain callable through deinit, not unwind, and
+//! consume borrowed data before returning. Supply writable aligned output structs
+//! and readable game info with immutable bytes valid for the load call.
+//! For `need_fullpath` instead
 //! supply a live NUL-terminated absolute UTF-8 path to a stable regular file;
 //! data and size are ignored. GET_VARIABLE and
 //! GET_SYSTEM_DIRECTORY must return null

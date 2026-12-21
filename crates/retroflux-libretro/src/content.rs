@@ -1,5 +1,6 @@
 //! Trusted local files only. The frontend never extracts a directory tree.
 
+use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
@@ -7,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use retroflux_libretro_sys::retro_game_info;
+use retroflux_libretro_sys::{retro_game_info, retro_game_info_ext};
 use zip::ZipArchive;
 
 use crate::{CoreError, SystemInfo};
@@ -18,84 +19,188 @@ const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
 const MAX_DIRECTORY_BYTES: u32 = 8 * 1024 * 1024;
 
+#[derive(Clone, Copy)]
+struct Handling {
+    need_fullpath: bool,
+    persistent_data: bool,
+}
+
+#[derive(Default)]
+pub(super) struct ContentOverrides(BTreeMap<String, Handling>);
+
+impl ContentOverrides {
+    pub(super) fn register(
+        &mut self,
+        extensions: &str,
+        need_fullpath: bool,
+        persistent_data: bool,
+    ) {
+        for ext in extensions.split('|').filter(|ext| !ext.is_empty()) {
+            self.0.entry(ext.to_ascii_lowercase()).or_insert(Handling {
+                need_fullpath,
+                persistent_data,
+            });
+        }
+    }
+
+    fn handling(&self, path: &Path, info: &SystemInfo) -> Handling {
+        let ext = extension(path);
+        if supports(info, ext)
+            && let Some(&handling) = self.0.get(&ext.to_ascii_lowercase())
+        {
+            return handling;
+        }
+        Handling {
+            need_fullpath: info.need_fullpath,
+            persistent_data: false,
+        }
+    }
+}
+
+fn extension(path: &Path) -> &str {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+}
+
 pub(super) struct Content {
     path: CString,
     data: Option<Vec<u8>>,
+    dir: CString,
+    name: CString,
+    ext: CString,
+    archive: Option<(CString, CString)>,
+    persistent_data: bool,
     _extraction: Option<TempDir>,
 }
 
 impl Content {
-    pub(super) fn prepare(path: &Path, info: &SystemInfo) -> Result<Self, CoreError> {
-        Self::load(path, info)
+    pub(super) fn prepare(
+        path: &Path,
+        info: &SystemInfo,
+        overrides: &ContentOverrides,
+    ) -> Result<Self, CoreError> {
+        Self::load(path, info, overrides)
             .map_err(|error| CoreError::Content(format!("{}: {error}", path.display())))
     }
 
-    fn load(path: &Path, info: &SystemInfo) -> io::Result<Self> {
+    fn load(path: &Path, info: &SystemInfo, overrides: &ContentOverrides) -> io::Result<Self> {
         let path = std::path::absolute(path)?;
         let metadata = path.metadata()?;
+        let handling = overrides.handling(&path, info);
         // Some engines use an empty .game marker to locate adjacent assets.
         // Keep ordinary ROMs and all in-memory content subject to size checks.
-        let marker = info.need_fullpath
-            && path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("game"))
+        let marker = handling.need_fullpath
+            && extension(&path).eq_ignore_ascii_case("game")
             && supports(info, "game");
         if !metadata.is_file() || (metadata.len() == 0 && !marker) {
             return Err(io::Error::other("expected a nonempty regular file"));
         }
-        let extract = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        let extract = extension(&path).eq_ignore_ascii_case("zip")
             && !info.block_extract
             && !supports(info, "zip");
         if extract {
             let mut archive = open_archive(File::open(&path)?)?;
-            let (index, member) = select_member(&archive, |path| {
-                path.extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| supports(info, ext))
-            })?;
+            let (index, member) = select_member(&archive, |path| supports(info, extension(path)))?;
+            let handling = overrides.handling(&member, info);
             let file = archive.by_index(index)?;
             let size = file.size();
-            if info.need_fullpath {
+            if handling.need_fullpath {
                 // Never use an archive-supplied path for a filesystem write.
-                let extension = member
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default();
+                let extension = extension(&member);
                 if extension.is_empty() || !extension.bytes().all(|b| b.is_ascii_alphanumeric()) {
                     return Err(io::Error::other("unsafe ZIP member extension"));
                 }
                 let dir = TempDir::new()?;
                 let output = dir.0.join(format!("content.{extension}"));
                 copy_checked(file, size, File::create_new(&output)?)?;
-                return Self::new(&output, None, Some(dir));
+                return Self::full_path(&output, Some(dir));
             }
-            // A descriptive, synthetic path preserves the member's extension.
-            return Self::in_memory(&path.join(member), file, size);
+            let name = file.name()?.into_owned();
+            return Self::in_memory(&path, Some(&name), file, size, handling.persistent_data);
         }
-        if info.need_fullpath {
-            Self::new(&path, None, None)
+        if handling.need_fullpath {
+            Self::full_path(&path, None)
         } else {
-            Self::in_memory(&path, File::open(&path)?, metadata.len())
+            Self::in_memory(
+                &path,
+                None,
+                File::open(&path)?,
+                metadata.len(),
+                handling.persistent_data,
+            )
         }
     }
 
-    fn in_memory(path: &Path, reader: impl Read, size: u64) -> io::Result<Self> {
+    fn full_path(path: &Path, extraction: Option<TempDir>) -> io::Result<Self> {
+        let mut content = Self::new(path, None)?;
+        content._extraction = extraction;
+        Ok(content)
+    }
+
+    fn in_memory(
+        path: &Path,
+        member: Option<&str>,
+        reader: impl Read,
+        size: u64,
+        persistent_data: bool,
+    ) -> io::Result<Self> {
         let mut data = Vec::new();
         copy_checked(reader, size, &mut data)?;
-        Self::new(path, Some(data), None)
+        let mut content = Self::new(path, member)?;
+        content.data = Some(data);
+        content.persistent_data = persistent_data;
+        Ok(content)
     }
 
-    fn new(path: &Path, data: Option<Vec<u8>>, extraction: Option<TempDir>) -> io::Result<Self> {
-        let path = path
-            .to_str()
-            .ok_or_else(|| io::Error::other("path is not UTF-8"))?;
+    fn new(path: &Path, member: Option<&str>) -> io::Result<Self> {
+        fn text(path: &Path) -> io::Result<CString> {
+            Ok(CString::new(
+                path.to_str()
+                    .ok_or_else(|| io::Error::other("path is not UTF-8"))?,
+            )?)
+        }
+        // Like RetroArch, identify memory-backed members by the archive stem.
+        // Both descriptors expose archive#member; never open that as a path.
+        let full_path = text(path)?;
+        let (legacy, archive) = match member {
+            Some(name) => (
+                CString::new(format!("{}#{name}", path.display()))?,
+                Some((full_path, CString::new(name)?)),
+            ),
+            None => (full_path, None),
+        };
         Ok(Self {
-            path: CString::new(path)?,
-            data,
-            _extraction: extraction,
+            path: legacy,
+            dir: text(path.parent().expect("absolute file path"))?,
+            name: text(Path::new(path.file_stem().expect("file name")))?,
+            ext: CString::new(extension(member.map_or(path, Path::new)).to_ascii_lowercase())?,
+            archive,
+            data: None,
+            persistent_data: false,
+            _extraction: None,
         })
+    }
+
+    pub(super) fn extended(&self) -> retro_game_info_ext {
+        let game = self.game_info();
+        let (archive_path, archive_file) = match &self.archive {
+            Some((archive, member)) => (archive.as_ptr(), member.as_ptr()),
+            None => (ptr::null(), ptr::null()),
+        };
+        retro_game_info_ext {
+            full_path: game.path,
+            archive_path,
+            archive_file,
+            dir: self.dir.as_ptr(),
+            name: self.name.as_ptr(),
+            ext: self.ext.as_ptr(),
+            meta: game.meta,
+            data: game.data,
+            size: game.size,
+            file_in_archive: self.archive.is_some(),
+            persistent_data: self.persistent_data,
+        }
     }
 
     /// Read the actual selected bytes, not ZIP metadata or an extraction path.
@@ -317,6 +422,10 @@ mod tests {
     use super::*;
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
+    fn prepare(path: &Path, info: &SystemInfo) -> Result<Content, CoreError> {
+        Content::prepare(path, info, &ContentOverrides::default())
+    }
+
     fn core() -> SystemInfo {
         SystemInfo {
             name: "fixture".into(),
@@ -341,7 +450,7 @@ mod tests {
     }
 
     fn fails(path: &Path, expected: &str) {
-        let Err(CoreError::Content(message)) = Content::prepare(path, &core()) else {
+        let Err(CoreError::Content(message)) = prepare(path, &core()) else {
             panic!("expected content error for {path:?}");
         };
         assert!(message.contains(expected), "{message}");
@@ -352,8 +461,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.0.join("sample.rom");
         fs::write(&path, b"sample").unwrap();
-        let content = Content::prepare(&path, &core()).unwrap();
+        let content = prepare(&path, &core()).unwrap();
         let raw = content.game_info();
+        assert!(!content.extended().persistent_data);
         let moved = Box::new(content);
         assert_eq!(raw.path, moved.path.as_ptr());
         assert_eq!(moved.path.to_str().unwrap(), path.to_str().unwrap());
@@ -367,10 +477,13 @@ mod tests {
             need_fullpath: true,
             ..core()
         };
-        let content = Content::prepare(&path, &info).unwrap();
+        let content = prepare(&path, &info).unwrap();
         assert_eq!(content.path, moved.path);
         assert!(content.game_info().data.is_null());
         assert_eq!(content.game_info().size, 0);
+        let ext = content.extended();
+        assert_eq!(ext.full_path, content.game_info().path);
+        assert!(ext.data.is_null() && !ext.file_in_archive);
     }
 
     #[test]
@@ -378,7 +491,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.0.join("opaque.ZIP");
         fs::write(&path, b"opaque").unwrap();
-        assert!(Content::prepare(&path, &core()).is_err());
+        assert!(prepare(&path, &core()).is_err());
         for mut info in [
             SystemInfo {
                 block_extract: true,
@@ -389,10 +502,10 @@ mod tests {
                 ..core()
             },
         ] {
-            let memory = Content::prepare(&path, &info).unwrap();
+            let memory = prepare(&path, &info).unwrap();
             assert_eq!(memory.data.unwrap(), b"opaque");
             info.need_fullpath = true;
-            let direct = Content::prepare(&path, &info).unwrap();
+            let direct = prepare(&path, &info).unwrap();
             assert_eq!(direct.path.to_str().unwrap(), path.to_str().unwrap());
             assert!(direct.game_info().data.is_null());
         }
@@ -402,15 +515,18 @@ mod tests {
     fn selects_one_nested_member_and_keeps_extraction_until_drop() {
         let dir = TempDir::new().unwrap();
         let path = archive(&dir, &["note.txt", "nested/game.RoM"]);
-        let memory = Content::prepare(&path, &core()).unwrap();
+        let memory = prepare(&path, &core()).unwrap();
         assert_eq!(memory.data.unwrap(), b"nested/game.RoM");
-        assert!(Path::new(memory.path.to_str().unwrap()).ends_with("nested/game.RoM"));
+        assert_eq!(
+            memory.path.to_str().unwrap(),
+            format!("{}#nested/game.RoM", path.display())
+        );
 
         let info = SystemInfo {
             need_fullpath: true,
             ..core()
         };
-        let direct = Content::prepare(&path, &info).unwrap();
+        let direct = prepare(&path, &info).unwrap();
         let output = PathBuf::from(direct.path.to_str().unwrap());
         assert!(direct.game_info().data.is_null());
         assert_eq!(fs::read(&output).unwrap(), b"nested/game.RoM");
@@ -418,6 +534,47 @@ mod tests {
         drop(direct);
         assert!(!output.parent().unwrap().exists());
         assert!(path.exists());
+    }
+
+    #[test]
+    fn overrides_follow_the_selected_member_not_the_container() {
+        let dir = TempDir::new().unwrap();
+        let path = archive(&dir, &["other.txt", "nested/game.RoM"]);
+        let mut info = SystemInfo {
+            need_fullpath: true,
+            ..core()
+        };
+        let mut overrides = ContentOverrides::default();
+        overrides.register("zip|txt", true, false);
+        overrides.register("ROM", false, true);
+        let memory = Content::prepare(&path, &info, &overrides).unwrap();
+        let ext = memory.extended();
+        let moved = Box::new(memory);
+        let (archive, member) = moved.archive.as_ref().unwrap();
+        assert!(ext.file_in_archive && ext.persistent_data);
+        assert_eq!(ext.full_path, moved.game_info().path);
+        assert_eq!(ext.archive_path, archive.as_ptr());
+        assert_eq!(archive.to_str().unwrap(), path.to_str().unwrap());
+        assert_eq!(ext.archive_file, member.as_ptr());
+        assert_eq!(member.as_c_str(), c"nested/game.RoM");
+        assert_eq!(moved.dir.to_str().unwrap(), dir.0.to_str().unwrap());
+        assert_eq!(moved.name.as_c_str(), c"fixture");
+        assert_eq!(moved.ext.as_c_str(), c"rom");
+        assert_eq!(ext.data, moved.game_info().data);
+        assert_eq!(ext.size, b"nested/game.RoM".len());
+
+        info.need_fullpath = false;
+        let mut overrides = ContentOverrides::default();
+        overrides.register("rom", true, true);
+        let disk = Content::prepare(&path, &info, &overrides).unwrap();
+        let ext = disk.extended();
+        assert_eq!(ext.full_path, disk.game_info().path);
+        assert!(ext.data.is_null() && !ext.persistent_data && !ext.file_in_archive);
+        assert!(ext.archive_path.is_null() && ext.archive_file.is_null());
+        assert_eq!(disk.name.as_c_str(), c"content");
+        assert_eq!(disk.ext.as_c_str(), c"rom");
+        let output = Path::new(disk.dir.to_str().unwrap()).join("content.RoM");
+        assert_eq!(fs::read(output).unwrap(), b"nested/game.RoM");
     }
 
     #[test]
@@ -484,10 +641,7 @@ mod tests {
             .unwrap();
         writer.write_all(b"game").unwrap();
         fs::write(&path, writer.finish().unwrap().into_inner()).unwrap();
-        assert_eq!(
-            Content::prepare(&path, &core()).unwrap().data.unwrap(),
-            b"game"
-        );
+        assert_eq!(prepare(&path, &core()).unwrap().data.unwrap(), b"game");
     }
 
     #[test]
@@ -573,7 +727,7 @@ mod tests {
                 need_fullpath,
                 ..core()
             };
-            let Err(CoreError::Content(message)) = Content::prepare(&path, &info) else {
+            let Err(CoreError::Content(message)) = prepare(&path, &info) else {
                 panic!("expected CRC failure");
             };
             assert!(message.contains("checksum"), "{message}");
@@ -589,25 +743,38 @@ mod tests {
             need_fullpath: true,
             ..core()
         };
-        assert!(Content::prepare(&path, &info).is_err());
+        assert!(prepare(&path, &info).is_err());
         info.extensions = vec!["game".into()];
-        let content = Content::prepare(&path, &info).unwrap();
+        let content = prepare(&path, &info).unwrap();
         assert_eq!(content.path.to_str().unwrap(), path.to_str().unwrap());
         assert!(content.game_info().data.is_null());
         info.need_fullpath = false;
-        assert!(Content::prepare(&path, &info).is_err());
+        assert!(prepare(&path, &info).is_err());
+
+        let mut overrides = ContentOverrides::default();
+        overrides.register("GAME", true, false);
+        assert!(Content::prepare(&path, &info, &overrides).is_ok());
+        info.extensions.clear();
+        assert!(Content::prepare(&path, &info, &overrides).is_err());
     }
 
     #[test]
     fn rejects_missing_non_file_empty_and_oversized_inputs() {
         let dir = TempDir::new().unwrap();
         let path = dir.0.join("sample.rom");
-        assert!(Content::prepare(&path, &core()).is_err());
+        assert!(prepare(&path, &core()).is_err());
         fails(&dir.0, "regular file");
         let file = File::create(&path).unwrap();
         fails(&path, "nonempty");
         file.set_len(MAX_BYTES + 1).unwrap();
         fails(&path, "bytes");
+        let info = SystemInfo {
+            need_fullpath: true,
+            ..core()
+        };
+        let mut overrides = ContentOverrides::default();
+        overrides.register("rom", false, true);
+        assert!(Content::prepare(&path, &info, &overrides).is_err());
         let zip = dir.0.join("large.zip");
         fs::rename(path, &zip).unwrap();
         fails(&zip, "bytes");

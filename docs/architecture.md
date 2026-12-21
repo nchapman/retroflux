@@ -300,7 +300,8 @@ creation (e.g. a missing library) have no callback report.
 
 When registered, buffer status and frame time run on the owner thread before
 each step. Headless runs use the supplied reference interval; realtime runs
-use it once, then elapsed microseconds. Buffer occupancy is the percentage
+use it on the first frame, on manual steps and after resuming or leaving
+fast-forward. Otherwise they report elapsed microseconds. Buffer occupancy is the percentage
 of the device queue's capacity, not the latency target. Below one emulation
 period while draining, flag a likely underrun. Muted and headless runs signal
 an inactive device but still count submitted source samples. A zero sample
@@ -353,10 +354,13 @@ v1 and v2 definitions and returns API version 2. International sets use the
 US definitions. The session exposes choices, labels, descriptions, categories
 and visibility to other frontends. `set_option` and core `SET_VARIABLE`
 requests validate choices. After a change, `GET_VARIABLE_UPDATE` remains true
-until `GET_VARIABLE`, not merely until the next poll. Previously returned
-strings remain valid even across registration changes. After a menu edit,
-the owner thread can ask the core to refresh option visibility without
-stepping it. Reads inside that callback do not consume the game's update.
+until `GET_VARIABLE`, not merely until the next poll. Replacing or clearing
+definitions (including a null registration) resets pending notifications,
+not stored preferences or previously returned strings. Changes queue a
+visibility refresh after the next successful `retro_run` returns. Menu edits
+can request it immediately without stepping. If the visibility callback
+changes another option, the next frame handles it instead of recursing.
+Reads inside that callback do not consume the game's update.
 Only owned snapshots of the settings cross to the display.
 
 The [CLI](../apps/retroflux/src/options.rs) loads preferences before callback
@@ -384,13 +388,19 @@ restoring a slot.
 ## Content
 
 [Content preparation](../crates/retroflux-libretro/src/content.rs) supplies
-owned bytes or a path according to `need_fullpath`. A full-path core that
+owned bytes or a path according to `need_fullpath`. During `retro_set_environment`,
+`SET_CONTENT_INFO_OVERRIDE` can override this choice and request persistent
+bytes per advertised extension. The first match wins, ignoring ASCII case.
+During `retro_load_game`, `GET_GAME_INFO_EXT` exposes the selected file's
+directory, stem, lowercase extension and buffer lifetime. A full-path core that
 advertises `game` may use an empty `.game` file to locate adjacent assets.
 This exception does not apply to in-memory loads or ZIP members.
 A ZIP is passed unchanged if
 the core advertises ZIP support or sets `block_extract`. Otherwise exactly one
 file must match a listed extension, ignoring case. Memory cores get the decoded
-bytes and a descriptive path. Path-only cores get a temporary file removed
+bytes and an `archive#member` path. The extended descriptor also identifies
+the archive and member separately and uses the archive stem as the name.
+Path-only cores get a temporary file removed
 after teardown. The temporary name preserves the extension, not the basename.
 This is single-file loading: no companion files, disc sets or persistent files
 beside the extracted content. Unsafe paths, symlinks and ambiguous matches are

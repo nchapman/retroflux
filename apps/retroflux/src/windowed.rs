@@ -364,6 +364,13 @@ impl Playback {
                 }
             }
             let manual = event == PlaybackEvent::Advance;
+            // Like RetroArch 1.22.2 (69a4f0e), exclude paused time from both
+            // manual frames and the first frame back on the realtime clock.
+            if (manual || (event == PlaybackEvent::Resume && self.player.state() == State::Paused))
+                && let Some(core) = session.core()
+            {
+                core.reset_frame_time();
+            }
             let mut message = String::new();
             let mut flush = false;
             let refresh = matches!(

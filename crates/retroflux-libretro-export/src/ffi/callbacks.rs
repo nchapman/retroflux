@@ -12,6 +12,12 @@ use retroflux_sdk::{CoreError, CoreOption, Emulator};
 
 use crate::{VideoGeometry, sys};
 
+thread_local! {
+    // Identity only, never dereferenced. Only the owner making a full AV
+    // change may service a nested metadata probe for this export.
+    pub(super) static AV_UPDATE: Cell<*const AtomicBool> = const { Cell::new(ptr::null()) };
+}
+
 // Populated during registration and load. All calls below are synchronous on
 // the registering thread and use callbacks that remain live through deinit.
 #[derive(Default)]
@@ -31,8 +37,8 @@ pub(super) struct Callbacks {
 }
 
 impl Callbacks {
-    pub fn support_no_game(&self) -> bool {
-        self.environment.is_some_and(|env| {
+    pub fn support_no_game(environment: sys::retro_environment_t) -> bool {
+        environment.is_some_and(|env| {
             let mut supported = true;
             // SAFETY: SET_SUPPORT_NO_GAME reads a bool during registration.
             let accepted = unsafe {
@@ -279,8 +285,14 @@ impl AvSink for &Bridge<'_> {
                     ptr::from_mut(&mut mode).cast(),
                 )
             };
+            let previous = AV_UPDATE.replace(if viewport_only {
+                ptr::null()
+            } else {
+                self.failed
+            });
             // SAFETY: each command reads its corresponding live struct synchronously.
             let accepted = unsafe { env(command, payload) };
+            AV_UPDATE.set(previous);
             if !accepted || self.failed.load(Relaxed) {
                 return false;
             }
