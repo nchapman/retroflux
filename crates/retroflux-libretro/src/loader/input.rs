@@ -168,6 +168,11 @@ unsafe fn controllers(raw: *const retro_controller_info) -> Option<Vec<Controlle
             }
             for i in 0..info.num_types as usize {
                 let choice = info.types.add(i).read();
+                // Beetle PSX 0e58788 (input.c) counts its trailing {NULL, 0}.
+                // Ignore only that terminator, not malformed or unnamed devices.
+                if choice.desc.is_null() && choice.id == 0 && i + 1 == info.num_types as usize {
+                    break;
+                }
                 entries.push(ControllerType {
                     port: port as u32,
                     id: choice.id,
@@ -541,6 +546,45 @@ mod tests {
         assert!(!info.advertises_controller(1, 0x201));
         assert!(!info.advertises_controller(2, RETRO_DEVICE_NONE));
         assert!(!info.advertises_controller(u32::MAX, 0x101));
+    }
+
+    #[test]
+    fn counted_trailing_sentinel_preserves_advertised_devices_only() {
+        let pad = retro_controller_description {
+            desc: c"DualShock".as_ptr(),
+            id: 517,
+        };
+        let end = retro_controller_description {
+            desc: ptr::null(),
+            id: 0,
+        };
+        let read = |types: &[retro_controller_description]| {
+            let port = retro_controller_info {
+                types: types.as_ptr(),
+                num_types: types.len() as u32,
+            };
+            let table = [
+                port,
+                port,
+                retro_controller_info {
+                    types: ptr::null(),
+                    num_types: 0,
+                },
+            ];
+            // SAFETY: Both ports share the counted slice and the table is terminated.
+            unsafe { controllers(table.as_ptr()) }
+        };
+        let devices = read(&[pad, end]).unwrap();
+        assert_eq!(
+            devices,
+            [0, 1].map(|port| ControllerType {
+                port,
+                id: 517,
+                description: "DualShock".into()
+            })
+        );
+        assert!(read(&[end, pad]).is_none());
+        assert!(read(&[pad, retro_controller_description { id: 517, ..end }]).is_none());
     }
 
     #[test]
