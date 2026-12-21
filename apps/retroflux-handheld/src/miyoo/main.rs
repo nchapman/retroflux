@@ -112,7 +112,7 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
             move || {
                 let _ = sender.try_send(());
             },
-            audio::open,
+            move |mode, volume| audio::open(mode, volume, device),
         )
     });
     if mode == Mode::Smoke {

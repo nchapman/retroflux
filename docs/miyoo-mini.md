@@ -106,6 +106,13 @@ sequence measures startup and idle emulation, not active gameplay. Alternate
 conditions across runs, keep VNC off, and verify the CPU governor before and
 after testing. The benchmark itself never changes clocks or startup files.
 
+On the Mini Plus with Onion `07505ea5`, two 20-second GB cold starts at a
+32 ms queue target produced 102 and 80 underruns. The same sequence had
+none in two runs each at 48 and 64 ms, with the stock `ondemand` governor.
+Three further trials per setting had one underrun total at 48 ms and none
+at 64 ms. The Onion host requests 64 ms; LessUI and local mode retain 32 ms.
+This is the queue target, not a measurement of end-to-end audio latency.
+
 ## Try the LessUI package
 
 Run `mise run miyoo:package`. Back up the card and copy **only**
