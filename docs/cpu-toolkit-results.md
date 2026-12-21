@@ -366,3 +366,48 @@ checks (lock SHA-256 `30632fa98101dd4b0efe891cc5ffff34620cb5453cf3b7fa245c69764d
 No new holdouts. These comparisons are against the polished toolkit, not
 the pre-adoption interpreter. Next, separate shift and operand forms
 within Data before choosing another ARM optimization.
+
+## 9. ARM data processing: keep the existing release path
+
+GBA `d889810` adds `--arm-detail` to the profile task from §8. Select
+`dist.cpu.arm.family.Data` in Lab to see the recipe. Normal captures
+advertise the three groups as unmeasured. The detail capture records
+zeroes for measured but unused rows. See the guest's
+`docs/quality.md` for commands and encoding rules, and mGBA
+`26b7884bc25a5933960f3cdcd98bac1ae14d42e2`, `src/arm/isa-arm.c`
+for shift counts, PC reads and shifter carry.
+
+In the same 24,000-frame window, **230,321,388 of 313,952,427** Data
+selections reached the arithmetic/logic decoder. The rest include
+multiplies, status accesses and BX. The following distributions have
+the same denominator, not independent event counts:
+
+| Distribution | Share of ALU entries |
+| --- | --- |
+| Operation | ADD 39.82%, SUB 16.04%, BIC 13.77%, MOV 12.93%, other 17.44% |
+| Operand | Fixed shift 28.69%, plain register 27.95%, rotated immediate 21.69%, unrotated immediate 21.45%, register-specified shift 0.22% |
+| Flag path | Keep 66.74%, set 33.26% |
+
+These counts cannot tell us how often ADD took a particular operand.
+A register shift by zero still costs a cycle and changes PC operand
+reads. Treating those rules as cold seemed promising. Moving the
+variable shift out of line shrank the IWRAM loop but didn't reliably
+reduce elapsed time. An early return for plain registers was slower
+on all four pilot routes (positions 3, 39, 36 and 40; two alternating
+pairs). Grouping the high-aligned ALU selector by its first two bits
+also lost on positions 3, 36 and 40 with the shift split in place.
+These are short rejection screens, not precise estimates. No runtime
+variant was retained.
+
+The ARM64 release benchmark's `__TEXT,__text` section matched `f75a9c1`
+byte for byte. Treat timing variation between those builds as noise,
+not as an optimization (even the suite pair showed −2.25% elapsed). Both synthetic probes (12 alternating pairs)
+and the 50-route benchmark (148,680 frames) matched baseline digests.
+All 49 pre-existing series matched §8 frame by frame. A second detail
+pass reproduced all 72 series and all 50 digests. On each frame, the
+three new totals agreed and did not exceed Data.
+
+Guest checks, locked workspace and release all-features tests passed.
+The acceptance lock was unchanged from §8: 50 route matches, 50 resets,
+50 restores and 29 exercised save-ownership checks, no failures or
+blockers. No new holdouts.
