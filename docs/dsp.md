@@ -64,6 +64,57 @@ clock speeds and synthetic data limit this result to choosing the PSX staging
 experiment. It is **not** an end-to-end speedup. Private per-port timing
 and allocation counts are not measured here. Frozen results follow below.
 
+## DSP performance gate
+
+```sh
+mise run dsp:check
+mise run dsp:bench -- --base 5f9709a --pairs 12
+```
+
+`dsp:check` runs the gate tests, release contracts and benchmark. It's part
+of `mise run check`. Run it first to populate the Cargo cache. `dsp:bench`
+executes trusted code only: supply a reviewed Git revision. In a disposable
+copy of HEAD it overlays the current root manifest and lock, DSP manifest
+and example, changing **only** `crates/retroflux-dsp/src` between clean,
+locked offline builds at the same path. This tests source changes against
+the same harness, not a version change to the benchmark itself. It does not
+load native cores or use private recordings.
+
+The release example emits JSON lines. Each workload repeats one deterministic
+step 32,000 times after 100 warmups. Hash the complete ordered step output
+(BLAKE3, little endian) before warmup and after timing; keep hashing and
+reporting out of the timed loop. The allocator counter wraps the system
+allocator **in the example only**. Any allocation, reallocation or free in
+the measured region fails the probe. This covers the Rust DSP hot loops
+and preallocated staging, not startup, clones, core code or device drivers.
+The DSP library still has no runtime dependencies.
+
+Arithmetic, sequential two-stage feedback and contiguous queue workloads
+process 800 stereo pairs per step. The pressure workloads fill 1,024 slots
+then offer 800 more pairs, counting **all 1,824 offered pairs**. They either
+drop a prefix before refill to force a wrapped drain, reject excess pairs,
+or discard the oldest. The wrap probes verify the split during digest runs.
+Compare like workloads: dropping excess input isn't an optimization for a
+caller that must retain it. The original fully drained workload produced no
+wrapped batches in 10,100 iterations per path on this host.
+
+The comparator checks workload names, counts, full digests and allocator
+counts on every invocation, including warmups, before reporting timings.
+It rotates the workload order together within a pair and alternates which
+binary runs first. For each workload compare the median paired percent
+change with both the A/A and A/B median absolute deviations (MAD). A
+slowdown above `max(1%, 2 × A/A MAD, 2 × A/B MAD)` with at least 75% of
+pairs slower gets `REVIEW slowdown`. Timing is advisory, not a CI failure.
+Use at least six pairs on an idle machine and repeat flagged cases. Treat
+changes inside the noise floor as **no detected change**, not a speedup.
+
+On M4 Max / rustc 1.99.0, comparing unchanged library source to `5f9709a`
+with 12 pairs each, all 11 workloads matched, with zero measured allocator
+activity and no timing flags. Median worktree ns/pair: frame iterator 1.229,
+copy 0.561, borrow 0.529; forced-wrap batch 0.569, split slices 0.527.
+The revised harness uses output buffers and black-box submission instead of
+the old in-loop checksum, so don't compare absolute timings across harnesses.
+
 ## Release comparison after tuning
 
 All 21 synthetic outputs matched the revisions in the survey on every run.
@@ -222,9 +273,8 @@ Do not unify these by changing the ordering. Reuse `retroflux-time` for exact
 rational clocks and [retroflux-signal](signal.md) for box integration where
 appropriate; neither is a substitute for an existing band-limited kernel.
 
-Run `cargo run --locked --release -p retroflux-dsp --example dsp_bench` for
-ROM-free arithmetic and stereo staging probes. Compare checksums first. These
-800-pair blocks measure primitives, not the cost of running a sound chip.
+Use the [DSP performance gate](#dsp-performance-gate) for ROM-free arithmetic
+and stereo staging probes. These measure primitives, not a whole sound chip.
 
 1. Freeze port and SDK revisions, compiler, target, release flags, effective
    options, lock digest and host. Compare the original port, a pin-only build

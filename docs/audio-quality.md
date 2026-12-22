@@ -128,6 +128,21 @@ release exports, reversing alternate rounds. Median paired time change
 Don't infer a default speedup or slowdown smaller than the observed spread.
 The NES cost is measurable, so opt in rather than changing everyone's mix.
 
+### Follow-up: NES widening multiplies
+
+At `0c68987`, the sum of two bounded input bins fits in i32, allowing LLVM
+to use widening multiplies on ARM64. Products and the accumulator stay i64.
+Compared with `6004535` on the same M4 Max, the first fast NTSC route took
+51.22 → 50.03 µs/step with the filter enabled. All 12 alternating pairs
+were faster: median paired change −2.63%, MAD 0.84 percentage points; six
+A/A pairs had MAD 1.06 points. Default +0.03% was inside noise. Compare
+within this run, not against the earlier table's absolute times.
+
+Full PCM hashes, rates and counts matched before and after in **both** modes
+on all six fast cases. `verify:full` passed the same 57 frozen routes plus
+transition checks. The improvement is compiler- and workload-dependent;
+the filter remains opt-in.
+
 ## Compatibility checks
 
 With the [same frozen locks](dsp.md#frozen-verification-of-the-experimental-branches),
