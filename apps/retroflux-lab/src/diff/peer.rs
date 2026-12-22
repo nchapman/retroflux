@@ -94,6 +94,7 @@ pub(super) struct Summary {
 pub(super) struct WorkerSettings<'a> {
     pub devices: &'a [(u32, u32)],
     pub recording: bool,
+    pub audio_probe: bool,
     pub single_pad: bool,
     // None leaves the loader default intact for non-suite commands.
     pub verbose_core_logs: Option<bool>,
@@ -198,6 +199,9 @@ impl Peer {
         }
         if settings.single_pad {
             command.arg("--single-pad");
+        }
+        if settings.audio_probe {
+            command.arg("--audio-probe");
         }
         if settings.recording {
             command.arg("--recording");
@@ -436,7 +440,11 @@ pub(crate) fn worker(path: &Path, args: &ArgMatches) -> AppResult<()> {
             .flatten()
             .map(String::as_str),
     )?;
-    let mut capture = Capture::new(args.get_flag("recording"), channels);
+    let mut capture = Capture::new(
+        args.get_flag("recording"),
+        channels,
+        args.get_flag("audio-probe"),
+    );
     let mut core = open(path)?;
     if let Some(&verbose) = args.get_one::<bool>("verbose-core-logs") {
         core.set_log_level(super::suite::replay_log_level(verbose));

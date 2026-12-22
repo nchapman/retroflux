@@ -151,6 +151,7 @@ pub(super) fn evaluate(
             content.as_ref(),
             &channels,
             WorkerSettings {
+                audio_probe: false,
                 recording: true,
                 single_pad: recording.single_pad,
                 devices,

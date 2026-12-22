@@ -186,6 +186,9 @@ split pins. Before merging, align pins and reverify, instrument steady-state
 allocation counts and check device playback. No hardware or listening test
 was performed.
 
+For follow-up measurements of alternate **core** settings and the opt-in NES
+and Genesis paths, see [Audio quality on frozen routes](audio-quality.md).
+
 ## Playback is a separate experiment
 
 At SDK `81c14da`, capture little-endian signed i16 pairs and per-step counts at
