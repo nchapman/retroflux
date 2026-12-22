@@ -91,6 +91,10 @@ canvas { width:100%; display:block }
 #times { margin-top:10px }
 #times th,#times td { padding:6px 9px }
 #samples { margin-top:26px }
+#subsystems .hint { margin:6px 0 12px }
+#subsystems .bar { display:inline-block; height:6px; background:var(--mint); border-radius:4px; margin-right:10px }
+#subsystemRoutes td:last-child { text-align:left; white-space:normal; min-width:240px }
+#subsystemRoutes td:last-child button { display:block; text-align:left; overflow-wrap:anywhere }
 #flame { position:relative; overflow:hidden; margin:0 18px; font:12px var(--mono) }
 #flame button { position:absolute; height:23px; padding:0 5px; border:1px solid var(--panel); border-radius:3px; text-overflow:ellipsis; overflow:hidden; text-align:left; white-space:nowrap; font:inherit; color:#0b171d }
 #flame button:hover,#flame button:focus-visible { border-color:white; outline-offset:-2px; filter:brightness(1.15) }
@@ -124,6 +128,14 @@ canvas { width:100%; display:block }
   </div>
   <div class="scroll"><table id="games" aria-label="Full interval timings by game"></table></div>
 </section>
+<section class="panel pad" id="subsystems" hidden>
+  <div class="row"><h3>Subsystem hotspots</h3><small id="subsystemScope"></small></div>
+  <p class="hint">Current build · Full routes, regardless of filters. Each sample counts once by leaf module. Other includes unknown symbols. Compare time-weighted share with the equal-game mean to spot concentrated work.</p>
+  <div class="scroll"><table id="subsystemShares" aria-label="Sampled subsystems ranked by time-weighted share"></table></div>
+  <h3 id="subsystemTitle" aria-live="polite"></h3>
+  <p class="hint">Only games with hits. Estimated time per frame = game sample share × mean frame time. These are sampling estimates, not measured cycles or potential savings. Select a function to inspect its stacks.</p>
+  <div class="scroll"><table id="subsystemRoutes" aria-label="Subsystem hotspots by game"></table></div>
+</section>
 <section class="panel pad" id="shared" hidden>
   <div class="row"><h3>Shared leads</h3><small id="coverage"></small></div>
   <p class="hint">Current build · All games, regardless of filters. Select an example to inspect it. These patterns are descriptive, not evidence of cause.</p>
@@ -148,7 +160,7 @@ canvas { width:100%; display:block }
     <summary>Time-weighted exposure</summary>
     <p class="hint" id="exposureScope"></p>
     <div class="scroll"><table id="affected" aria-label="Time in routes with repeated associations"></table></div>
-    <p class="hint" id="sampleScope"></p>
+    <p class="hint" id="suiteSampleScope"></p>
     <div class="split">
       <div class="scroll"><table id="weightedSelf" aria-label="Time-weighted self shares"></table></div>
       <div class="scroll"><table id="weightedInclusive" aria-label="Time-weighted inclusive shares"></table></div>
@@ -407,12 +419,60 @@ function exposure(data) {
     row(table,[s.counter,s.direction,`${s.games} / ${s.observed_games}`,integer(s.frames),time(Number(s.time_ns)),s.time_pct.toFixed(2)+'%']);
   }
   if (!data.signals.length) empty(table,6,'No repeated associations.');
-  $('sampleScope').textContent = `Sample shares weighted by route time · ${data.sampled_games} sampled games · ${time(Number(data.sampled_time_ns))}. Inclusive shares overlap. Samples are not assigned to counters.`;
+  $('suiteSampleScope').textContent = `Sample shares weighted by route time · ${data.sampled_games} sampled games · ${time(Number(data.sampled_time_ns))}. Inclusive shares overlap. Samples are not assigned to counters.`;
   if (!data.sampled_games) return;
   for (const [id,kind,shares] of [['weightedSelf','Self',data.self_shares],['weightedInclusive','Inclusive',data.inclusive_shares]]) {
     row($(id),['Function','Games seen',kind+' %'],'th');
     for (const s of shares) row($(id),[s.symbol,integer(s.games),s.share_pct.toFixed(2)]);
   }
+}
+function inspectLead(c, item) {
+  $('filter').value = $('verdict').value = '';
+  choose(c);
+  filter();
+  if (item.counter !== undefined) overlay(item.counter);
+  else {
+    $('search').value = item.symbol;
+    search();
+    jump('samples');
+  }
+}
+function subsystemHotspots(data) {
+  if (!data?.subsystems?.length) return;
+  $('subsystems').hidden = false;
+  $('subsystemScope').textContent = `${data.sampled_games} / ${data.games} games sampled`;
+  const table = $('subsystemShares');
+  row(table,['Subsystem','Time-weighted','Equal-game mean','Games with hits','Peak share','Peak game'],'th');
+  const pct = n => n.toFixed(2)+'%';
+  const fraction = r => 100*r.samples/r.total_samples;
+  const draw = sortable('subsystemRoutes', [
+    ['Game',r=>r.game],['Est. / frame',r=>r.estimated_ns_per_frame],['Share',fraction],
+    ['Hits / samples',r=>r.samples],['Top leaves · % of game',r=>r.leaves[0].symbol]
+  ],1,(body,r) => {
+    const leads = element('div','');
+    const c = report.cases.find(c => c.name === r.game);
+    for (const leaf of r.leaves) {
+      leads.append(link(pct(100*leaf.samples/r.total_samples)+'  '+leaf.symbol, () => inspectLead(c,leaf)));
+    }
+    row(body,[r.game,time(r.estimated_ns_per_frame),pct(fraction(r)),integer(r.samples)+' / '+integer(r.total_samples),leads]);
+  });
+  for (const group of data.subsystems) {
+    const peak = group.routes.reduce((a,b) => fraction(a) >= fraction(b) ? a : b);
+    const weighted = element('span',pct(group.share_pct));
+    const bar = element('span','','bar');
+    bar.style.width = group.share_pct+'px';
+    weighted.prepend(bar);
+    const button = link(group.name, () => {
+      for (const tr of Array.from(table.rows).slice(1)) {
+        tr.classList.toggle('active', tr === current);
+        tr.cells[0].firstChild.setAttribute('aria-pressed', tr === current);
+      }
+      $('subsystemTitle').textContent = group.name+' by game';
+      draw(group.routes);
+    });
+    const current = row(table,[button,weighted,pct(group.mean_pct),integer(group.routes.length),pct(fraction(peak)),peak.game]);
+  }
+  table.rows[1].cells[0].firstChild.click();
 }
 function sharedLeads(data) {
   if (!data || data.games < 2) return;
@@ -424,17 +484,7 @@ function sharedLeads(data) {
     const button = element('button', '', 'lead');
     button.append(element('strong', item.counter ?? item.symbol), element('small', summary), `↳ ${item.example} · ${example}`);
     button.disabled = !c;
-    button.onclick = () => {
-      $('filter').value = $('verdict').value = '';
-      choose(c);
-      filter();
-      if (item.counter !== undefined) overlay(item.counter);
-      else {
-        $('search').value = item.symbol;
-        search();
-        jump('samples');
-      }
-    };
+    button.onclick = () => inspectLead(c,item);
     $(id).append(button);
   }
   for (const s of data.signals) {
@@ -845,6 +895,7 @@ function search() {
 $('search').oninput = search;
 $('root').onclick = () => { focusNode = root; flame(); };
 $('up').onclick = () => { focusNode = focusNode.parent; flame(); };
+subsystemHotspots(report.opportunities?.exposure);
 sharedLeads(report.opportunities);
 if (report.cases.length) choose(report.cases[0]);
 filter();

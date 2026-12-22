@@ -91,7 +91,22 @@ retroflux-lab profile report --input capture.json --output report.json --html in
 retroflux-lab profile compare --base base.json --input capture.json --output pair.json --html pair.html
 ```
 
-Both outputs must be new. Treat captures, profiles and HTML as private: even
+Start with `report.md` (or `pair.md`) for a short text summary. Lab writes it
+next to `--output`, replacing the extension with `.md`; use `--markdown PATH`
+to choose another file. The brief shows up to six sampled functions and ten
+routes by mean frame time, or by descending paired change for comparisons.
+The brief includes optional `jq` commands to inspect the **report JSON** from
+its directory without dumping frame arrays. Substitute another game or
+subsystem as needed. For unusual filenames, set `report` to the actual path.
+Use the absolute frame ranges with `profile explain` on the **capture JSON**
+below, or open the HTML to explore the stacks.
+
+All three outputs must be new. Lab prepares all files before publishing
+them in JSON, HTML, Markdown order. Publication is not a single transaction:
+a concurrent writer or late filesystem error can leave earlier outputs.
+Check the reported count and use fresh destinations when retrying.
+
+Treat captures and reports as private: even
 without content paths they identify routes and can include symbols. Do not
 publish raw samples or commit capture files. The report embeds its own data,
 CSS and scripts. As with other active documents, open only trusted HTML.
@@ -150,6 +165,27 @@ plot that counter. Missing cases are listed separately in JSON; reported zeros
 stay in the table. Group percentages use the recorded event total, not an
 average of frame percentages. They are undefined for standalone counters and
 empty groups. A bucket-set warning means denominators may differ across games.
+
+### Find a subsystem without an oracle
+
+For one or more sampled routes, start in **Subsystem hotspots** or read
+`opportunities.exposure.subsystems`. Select a subsystem, then a function in
+a game to inspect its stacks. Each sample counts once, using the leaf's Rust
+module. For example, Audio includes `apu` (including the SNES sound CPU),
+`audio`, `sound`, `spu` and `ym2612`. Video groups `ppu`, `gpu`, `video`,
+`mode4` and `mode5`. CPU covers the main processor modules including `z80`;
+System covers bus, memory, scheduling and DMA modules. Other keeps unknown
+and unmatched leaves. These are heuristics: inlining, shared helpers and
+symbol formats can change attribution. Inspect Other before comparing ports.
+
+`share_pct` weights each game's sample share by the sum of its frame medians;
+`mean_pct` gives each sampled game one vote, including zeros. Games without
+stacks contribute to neither. Only games with hits appear in `routes`, with
+counts and up to three leading leaves. `estimated_ns_per_frame` multiplies
+the game's sample share by its mean frame time. This is not a separate timer
+or hardware cycle measurement. Check both share and absolute cost: a small
+share of a slow game may cost more than a large share of a fast one. A large
+share alone does not show that a subsystem is inefficient.
 
 ### Prioritize by breadth or time
 

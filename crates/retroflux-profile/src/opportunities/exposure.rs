@@ -39,6 +39,7 @@ pub(super) struct Exposure {
     all: Coverage,
     sampled: Coverage,
     symbols: BTreeMap<String, Weighted>,
+    subsystems: super::subsystems::Subsystems,
 }
 
 impl Exposure {
@@ -67,6 +68,13 @@ impl Exposure {
         }
         if total != 0 {
             self.sampled.add(self.current);
+            self.subsystems.route(
+                &case.name,
+                self.current.twice_ns,
+                times.len(),
+                total,
+                &leaves,
+            );
             let weight = |count| self.current.twice_ns as f64 * (count as f64 / total as f64);
             for (symbol, (_, count)) in inclusive {
                 let shares = self.symbols.entry(symbol.clone()).or_default();
@@ -130,11 +138,12 @@ impl Exposure {
         json!({
             "games":self.all.games, "frames":self.all.frames, "time_ns":self.all.ns(),
             "signals":signals,
+            "subsystems":self.subsystems.summary(self.sampled.twice_ns, self.sampled.games),
             "sampled_games":self.sampled.games, "sampled_frames":self.sampled.frames,
             "sampled_time_ns":self.sampled.ns(),
             "self_shares":self.shares(|s| (s.self_games, s.self_weight)),
             "inclusive_shares":self.shares(|s| (s.inclusive_games, s.inclusive_weight)),
-            "interpretation":"Time is the sum of frame medians across whole routes. Signals overlap; do not add them or attribute route time to counters. Sample shares weight each sampled route by its time, independently of counters. Inclusive shares overlap. Neither view estimates savings."
+            "interpretation":"Time is the sum of frame medians across whole routes. Signals overlap; do not add them or attribute route time to counters. Sample shares weight each sampled route by its time, independently of counters. Inclusive shares overlap. Subsystems group leaf modules heuristically; estimated ns/frame scales sample share by mean frame time, not measured cycles or savings."
         })
     }
 }

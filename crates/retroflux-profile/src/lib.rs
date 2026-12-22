@@ -11,6 +11,7 @@ mod contrast;
 pub use contrast::contrast;
 mod drilldown;
 mod insights;
+mod markdown;
 mod opportunities;
 mod stats;
 #[cfg(test)]
@@ -180,13 +181,36 @@ pub fn render(input: &[u8], base: Option<&[u8]>) -> Result<(String, String), Str
 /// Combine independently sampled cases for one offline investigation.
 /// Paired comparisons must still use exactly one capture per side.
 pub fn render_inputs(inputs: &[&[u8]], base: Option<&[u8]>) -> Result<(String, String), String> {
+    let files = render_bundle(inputs, base, "report.json")?;
+    Ok((files.json, files.html))
+}
+
+/// Three views of one validated analysis.
+pub struct ReportFiles {
+    pub json: String,
+    pub html: String,
+    pub markdown: String,
+}
+
+/// Produce the CLI artifacts in one pass over the captures.
+/// Pass just the JSON basename for the Markdown query examples.
+pub fn render_bundle(
+    inputs: &[&[u8]],
+    base: Option<&[u8]>,
+    json_name: &str,
+) -> Result<ReportFiles, String> {
     if base.is_some() && inputs.len() != 1 {
         return Err("comparison needs one capture per side".into());
     }
-    let json =
-        serde_json::to_string(&build(parse_set(inputs)?, base)?).map_err(|err| err.to_string())?;
-    let page = embed(&json);
-    Ok((json, page))
+    let report = build(parse_set(inputs)?, base)?;
+    let markdown = markdown::brief(&report, json_name);
+    let json = serde_json::to_string(&report).map_err(|err| err.to_string())?;
+    let html = embed(&json);
+    Ok(ReportFiles {
+        json,
+        html,
+        markdown,
+    })
 }
 
 fn parse_set(inputs: &[&[u8]]) -> Result<Profile, String> {

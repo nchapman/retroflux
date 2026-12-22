@@ -38,6 +38,13 @@ fn report_is_self_contained_and_never_overwrites() {
     assert!(!root.join("report.json").exists());
     let result = run("index.html");
     assert!(result.status.success(), "{result:?}");
+    let brief = fs::read_to_string(root.join("report.md")).unwrap();
+    assert!(brief.contains("report=./report.json"));
+    assert!(brief.contains("--arg group 'Other'"));
+    assert!(brief.contains("--arg game 'demo/test'"));
+    assert!(brief.contains("Other | 100.00%"));
+    assert!(brief.contains("`paint<T>`"));
+    assert!(brief.contains("`demo/test` | 10–11"));
     let page = fs::read_to_string(root.join("index.html")).unwrap();
     assert!(!page.contains("__PROFILE_DATA__"));
     assert!(page.contains(r"paint\u003cT\u003e"));
@@ -47,6 +54,53 @@ fn report_is_self_contained_and_never_overwrites() {
     let report: Value =
         serde_json::from_slice(&fs::read(root.join("report.json")).unwrap()).unwrap();
     assert_eq!(report["cases"][0]["stats"]["slowest_start"], 10);
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_markdown_link_blocks_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("capture.json"), capture().to_string()).unwrap();
+    std::os::unix::fs::symlink("missing", root.join("report.md")).unwrap();
+    let result = lab(root, "report").arg("index.html").output().unwrap();
+    assert!(!result.status.success());
+    assert!(root.join("report.md").is_symlink());
+    assert!(!root.join("index.html").exists());
+    assert!(!root.join("report.json").exists());
+}
+
+#[test]
+fn markdown_preflights_all_destinations_and_accepts_an_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut input = capture();
+    input["cases"][0]["stacks"] = json!([]);
+    fs::write(root.join("capture.json"), input.to_string()).unwrap();
+    fs::write(root.join("report.md"), "keep").unwrap();
+    let run = |args: &[&str]| {
+        lab(root, "report")
+            .arg("index.html")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &[][..],
+        &["--markdown", "./index.html"],
+        &["--markdown", "report.json"],
+    ] {
+        assert!(!run(args).status.success());
+        assert!(!root.join("index.html").exists());
+        assert!(!root.join("report.json").exists());
+    }
+    assert!(run(&["--markdown", "brief.md"]).status.success());
+    assert_eq!(fs::read_to_string(root.join("report.md")).unwrap(), "keep");
+    assert!(
+        fs::read_to_string(root.join("brief.md"))
+            .unwrap()
+            .contains("No sampled stacks")
+    );
 }
 
 #[test]
@@ -174,9 +228,14 @@ fn compare_blocks_digest_drift_before_publishing() {
     bad["cases"][0]["digest"] = json!("b".repeat(64));
     assert!(!run(&bad).status.success());
     assert!(!root.join("page.html").exists());
+    assert!(!root.join("report.md").exists());
     let result = run(&base);
     assert!(result.status.success(), "{result:?}");
     let report: Value =
         serde_json::from_slice(&fs::read(root.join("report.json")).unwrap()).unwrap();
     assert_eq!(report["cases"][0]["comparison"]["change_pct"], -50.0);
+    let brief = fs::read_to_string(root.join("report.md")).unwrap();
+    assert!(brief.contains("Paired against `previous`"));
+    assert!(brief.contains("-50.00% inconclusive"));
+    assert!(brief.contains("sort_by(-.comparison.change_pct)"));
 }

@@ -156,6 +156,7 @@ fn no_variation_or_missing_instrumentation_is_not_negative_evidence() {
     assert_eq!(i["warnings"].as_array().unwrap().len(), 4);
     assert_eq!(report["opportunities"]["instrumented_games"], 0);
     assert_eq!(report["opportunities"]["sampled_games"], 0);
+    assert_eq!(report["opportunities"]["exposure"]["subsystems"], json!([]));
     let mut p = capture("second");
     p["cases"][0]["counters"] = json!({"calls":vec![3;20]});
     let report = single(&p).unwrap();
@@ -164,6 +165,55 @@ fn no_variation_or_missing_instrumentation_is_not_negative_evidence() {
             .to_string()
             .contains("constant")
     );
+}
+
+#[test]
+fn sampled_subsystems_charge_only_leaves_and_show_where_to_investigate() {
+    let route = |name, ns, stacks| {
+        let mut p = capture(name);
+        p["cases"][0]["trials"] = json!([vec![ns; 20]]);
+        p["cases"][0]["stacks"] = stacks;
+        p.to_string()
+    };
+    let mix = "<native_retroflux_snes::apu::dsp::Dsp>::mix";
+    let a = route(
+        "a",
+        30,
+        json!([
+            {"frames":["cpu::run",mix,mix],"count":3},
+            {"frames":[mix,"[unknown]"],"count":1},
+            {"frames":["native_retroflux_snes::apu::step"],"count":2},
+            {"frames":["native_retroflux_snes::cpu::run::<native_retroflux_snes::apu::Bus>"],"count":2}
+        ]),
+    );
+    let b = route("b", 10, json!([{"frames":["ppu::draw"],"count":1000}]));
+    let missing = route("missing", 1000, json!([]));
+    let inputs = [a.as_bytes(), b.as_bytes(), missing.as_bytes()];
+    let result = opportunities(&inputs).unwrap();
+    let rows = &result["opportunities"]["exposure"]["subsystems"];
+    assert_eq!(rows[0]["name"], "Audio");
+    assert_eq!(rows[0]["share_pct"], 46.875);
+    assert_eq!(rows[0]["mean_pct"], 31.25);
+    assert_eq!(rows[0]["routes"].as_array().unwrap().len(), 1);
+    let lead = &rows[0]["routes"][0];
+    assert_eq!(lead["game"], "a");
+    assert_eq!(lead["samples"], 5);
+    assert_eq!(lead["total_samples"], 8);
+    assert_eq!(lead["estimated_ns_per_frame"], 18.75);
+    assert_eq!(lead["leaves"][0], json!({"symbol":mix,"samples":3}));
+    assert_eq!(rows[1]["name"], "Video");
+    assert_eq!(rows[1]["share_pct"], 25.);
+    assert_eq!(rows[2]["name"], "CPU");
+    assert_eq!(rows[2]["share_pct"], 18.75);
+    assert_eq!(rows[3]["name"], "Other");
+    assert_eq!(rows[3]["share_pct"], 9.375);
+}
+
+#[test]
+fn report_separates_suite_and_selected_game_sample_scopes() {
+    let (_, page) = render(capture("a").to_string().as_bytes(), None).unwrap();
+    assert_eq!(page.matches(r#"id="sampleScope""#).count(), 1);
+    assert!(page.contains(r#"id="suiteSampleScope""#));
 }
 
 #[test]

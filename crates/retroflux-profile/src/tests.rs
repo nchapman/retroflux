@@ -16,6 +16,29 @@ fn direct_render_matches_public_analysis_and_escapes_inline_data() {
     assert!(page.contains(r"λ\u003cscript\u003e\u0026"));
 }
 
+#[test]
+fn markdown_protects_code_spans_and_limits_the_route_list() {
+    let mut input = profile();
+    let mut case = input["cases"][0].clone();
+    case["stacks"][0]["frames"][1] = json!("apu::mix`|<test>");
+    input["cases"] = (0..11)
+        .map(|i| {
+            case["name"] = json!(format!("route-{i}"));
+            case["trials"] = json!([[i + 1, i + 2]]);
+            case.clone()
+        })
+        .collect();
+    let brief = render_bundle(&[input.to_string().as_bytes()], None, "bad$(whoami).json")
+        .unwrap()
+        .markdown;
+    assert!(brief.contains(r"`` apu::mix`\|<test> ``"));
+    assert!(!brief.contains("whoami"));
+    assert!(brief.contains("--arg game 'route-10'"));
+    assert!(brief.contains("Showing 10 of 11"));
+    assert!(brief.contains("`route-10`"));
+    assert!(!brief.contains("| `route-0` |"));
+}
+
 fn profile() -> Value {
     json!({
         "schema":"retroflux.profile.v1", "project":"retroflux-snes", "revision":"abcd123-dirty",
