@@ -1,8 +1,8 @@
 # Public playtest qualification — 0.2.0 candidates
 
-**Qualification record, not a compatibility promise.** All seven repositories
-have public v0.2.0 source tags. [v0.1.0](releases.md) remains the latest
-binary release. Each host, core and platform needs a separate decision.
+**Qualification record, not a compatibility promise.** For v0.2.0 binaries
+and corresponding source, see [downloads](releases.md). Each host, core
+and platform needs a separate decision.
 A successful build, a matching route and a finished game are different results.
 The [native integration report](native-playback.md) covers a subsequent
 application build, including a failing SNES diagnostic outside acceptance.
