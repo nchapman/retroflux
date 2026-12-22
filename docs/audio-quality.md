@@ -1,10 +1,21 @@
 # Audio quality on frozen routes
 
-Keep the existing compatibility defaults. For less aliasing on NES, try
-`retroflux_nes_audio=bandlimited`. For a softer, Model 1-style Genesis mix,
-try `retroflux_genesis_audio_filter=low-pass`. Both are **startup choices**:
-reload to switch and restore states with the same choice. The two effects
-solve different problems. A post-mix tone control cannot remove frequencies
+The NES and Genesis DSP branches now default to the enhanced mix for play.
+Frozen verification selects the old mix explicitly; the reference locks
+and expected output have not changed.
+
+| Port option | Playback default | Compatibility / old snapshots |
+|---|---|---|
+| `retroflux_nes_audio` | `bandlimited` | `reference` |
+| `retroflux_genesis_audio_filter` | `low-pass` | `disabled` |
+
+These are **startup choices**. Reload after changing them and restore
+snapshots with the setting used to create them. Explicit frontend choices
+override defaults. Use a build containing the new port revisions; older
+pinned builds do not inherit this change. Master System and Game Gear ignore
+the Genesis filter. GB, GBA, SNES and PSX retain their existing settings.
+
+NES reduces aliasing. Genesis softens the final stereo mix. A post-mix tone control cannot remove frequencies
 already folded into the audible band during sampling.
 
 ## What was measured
@@ -116,17 +127,16 @@ count. All six fast NES routes retained their rates and pair counts
 (10,962,898 pairs total), with no filtered rail hits. The synthetic test
 measures the decimator, not how often games generate those tones.
 
-A separate 12-trial comparison rotated old, new default and new optional
+A separate 12-trial comparison rotated old, compatibility and enhanced
 release exports, reversing alternate rounds. Median paired time change
 (MAD in percentage points) on the same routes:
 
-| Core | Old → new default µs/step | Paired change | Optional µs/step | Optional vs new default |
+| Core | Old → compatibility µs/step | Paired change | Enhanced µs/step | Enhanced vs compatibility |
 |---|---:|---:|---:|---:|
 | NES | 39.47 → 39.61 | +0.22% (0.62) | 48.12 | +21.68% (0.83) |
 | Genesis | 453.28 → 450.63 | -0.43% (0.48) | 453.12 | +0.70% (0.53) |
 
-Don't infer a default speedup or slowdown smaller than the observed spread.
-The NES cost is measurable, so opt in rather than changing everyone's mix.
+Don't infer a speedup or slowdown smaller than the observed spread.
 
 ### Follow-up: NES widening multiplies
 
@@ -135,19 +145,32 @@ to use widening multiplies on ARM64. Products and the accumulator stay i64.
 Compared with `6004535` on the same M4 Max, the first fast NTSC route took
 51.22 → 50.03 µs/step with the filter enabled. All 12 alternating pairs
 were faster: median paired change −2.63%, MAD 0.84 percentage points; six
-A/A pairs had MAD 1.06 points. Default +0.03% was inside noise. Compare
+A/A pairs had MAD 1.06 points. Reference +0.03% was inside noise. Compare
 within this run, not against the earlier table's absolute times.
 
 Full PCM hashes, rates and counts matched before and after in **both** modes
 on all six fast cases. `verify:full` passed the same 57 frozen routes plus
-transition checks. The improvement is compiler- and workload-dependent;
-the filter remains opt-in.
+transition checks. The improvement is compiler- and workload-dependent.
+
+A whole-core run over all six fast routes (13,727 frames per sweep, ten
+balanced sweeps per setting) took 56.93 µs/frame in reference mode and
+64.98 µs/frame band-limited (+14.2%). FCEUmm Low, High and Very High took
+104.35, 156.86 and 191.65 µs/frame respectively. Band-limited NES was
+faster than Low in all 60 route comparisons. These are headless times
+with other verification running, not device or frontend frame rates.
 
 ## Compatibility checks
 
+After the default switch, NES `f22311c` and Genesis `4e94e3f` passed all
+157 compatibility routes and transition checks, plus SMS/GG save checks.
+On six fast NES routes and one Genesis route, no-option playback matched
+the previous explicit enhanced setting by full PCM hash, rate and pair count.
+Explicit compatibility playback reproduced the old defaults. One SMS and
+one GG route were unchanged in either mode.
+
 With the [same frozen locks](dsp.md#frozen-verification-of-the-experimental-branches),
 NES `6004535` passed 57 routes (307,776 frames) and Genesis `d2f7e72` passed
-100 routes (214,720 frames) at default settings, with zero differing or
+100 routes (214,720 frames) at their then-default compatibility settings, with zero differing or
 blocked routes. NES `verify:full` and Genesis `verify`, acceptance transitions
 and SMS/GG save checks passed. The other four ports were unchanged; their
 full-suite results in the linked table predate this measurement pass.

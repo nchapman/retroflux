@@ -120,7 +120,7 @@ the old in-loop checksum, so don't compare absolute timings across harnesses.
 All 21 synthetic outputs matched the revisions in the survey on every run.
 DSP pin `5f9709a`, SDK pin `5f0edbb`, rustc 1.99.0, aarch64-apple-darwin.
 In each port build `cargo build --locked --release --example bench` at both
-revisions and keep both binaries. PSX instead uses `--example spu_bench`;
+revisions and keep both binaries. the historical PSX comparison instead uses `--example spu_bench` at `a78c7c2`;
 copy it into the baseline checkout and replace `spu.drain_frame(&mut frame);`
 with `frame.clear(); frame.extend(spu.drain_samples());` for the old API.
 Run without arguments, one port at a time. Warm each binary once, then alternate AB/BA for 12 pairs.
@@ -211,6 +211,21 @@ difference is about 2 µs per 735 pairs, and a split-slice copy trial was
 worse (+3.96%). This is a cost, not a speedup. Measure whole-machine
 playback before deciding on any further tradeoff.
 
+### PSX direct submission follow-up
+
+At `2b223af` (baseline `a78c7c2`), the SDK borrows the SPU batch before
+clearing the queue. Standalone `System::run_frame` still retains a copy for
+`audio()`. This removes one staging buffer from SDK playback, not a change
+to the mix. Compare the same `spu_bench` harness on both builds, using the
+old `drain_frame` on the baseline and the borrowed batch on the candidate.
+The 600-window digest matched. Median paired change was −0.34% (24 pairs,
+MAD 0.86 percentage points; ten A/A pairs had MAD 0.92).
+
+On the first fast NTSC route (4,920 frames), the complete PCM digest and
+3,625,935 stereo pairs matched. Whole-core time changed by −0.40% (12 pairs,
+MAD 0.95 points; six A/A pairs had MAD 0.38). Neither result establishes a
+speedup. The reason to keep this path is the eliminated copy.
+
 ## Frozen verification of the experimental branches
 
 | Port | Local commit | Matched | Frames | Lock SHA-256 prefixes in suite order |
@@ -237,7 +252,7 @@ split pins. Before merging, align pins and reverify, instrument steady-state
 allocation counts and check device playback. No hardware or listening test
 was performed.
 
-For follow-up measurements of alternate **core** settings and the opt-in NES
+For follow-up measurements of alternate **core** settings and the enhanced NES
 and Genesis paths, see [Audio quality on frozen routes](audio-quality.md).
 
 ## Playback is a separate experiment
