@@ -64,6 +64,57 @@ clock speeds and synthetic data limit this result to choosing the PSX staging
 experiment. It is **not** an end-to-end speedup. Private per-port timing,
 allocation counts and frozen replay are not measured here.
 
+## Release comparison after tuning
+
+All 21 synthetic outputs matched the revisions in the survey on every run.
+DSP pin `5f9709a`, SDK pin `5f0edbb`, rustc 1.99.0, aarch64-apple-darwin.
+In each port build `cargo build --locked --release --example bench` at both
+revisions and keep both binaries. PSX instead uses `--example spu_bench`;
+copy that example alone into the baseline checkout. Run without arguments,
+one port at a time. Warm each binary once, then alternate AB/BA for 12 pairs.
+Compare every JSON record's name, frames and complete digest to the first
+baseline before dividing elapsed_ns by frames. Digest prefixes below identify
+the cases. GB uses 120 frames, others 600. PSX measures 600 windows of 735
+pairs through the SPU's public drain, **not** a game, CPU or system frame.
+Genesis bar is a fixture. Synthetic frames need not contain audible music.
+
+Times are median ns per frame or window. Change is the median of paired
+percentage differences, not the ratio of medians; positive means slower.
+The final count shows how often the candidate took longer. These local runs
+are exploratory: clock speed varied, and no noise budget is certified.
+
+| Workload | Base | DSP | Change | Slower | Digest prefix |
+| --- | ---: | ---: | ---: | ---: | --- |
+| gb / DMG HALT LCD off | 5502 | 5519 | 0.56% | 7/12 | `976dce117b35` |
+| gb / DMG HALT LCD on | 10139 | 10328 | 2.25% | 8/12 | `194cc9c99d48` |
+| gb / DMG busy | 36941 | 37364 | 1.34% | 9/12 | `ba9d780f6ca0` |
+| gb / CGB busy 2x | 61622 | 61168 | -0.49% | 5/12 | `0f2f0c796ab4` |
+| gb / DMG CPU CB arithmetic | 42058 | 42261 | 0.39% | 7/12 | `fd3fcfb99f07` |
+| nes / nrom/render | 51461 | 51219 | -0.65% | 3/12 | `c842c1a9d4d0` |
+| nes / nrom/blank | 49455 | 49427 | 0.07% | 7/12 | `17ad80e3f7c4` |
+| nes / nrom/cpu-indexed | 42996 | 44187 | 0.23% | 6/12 | `38796ad54574` |
+| genesis / bar | 100 | 98 | 0.06% | 6/12 | `37dedc2664a7` |
+| genesis / sms | 99540 | 99172 | -0.24% | 5/12 | `e2d86807d8ed` |
+| genesis / gg | 93075 | 93617 | 0.1% | 6/12 | `39de92214a06` |
+| genesis / genesis | 350548 | 352566 | 0.24% | 6/12 | `9d97ebac25c4` |
+| genesis / z80-prefix | 63085 | 63240 | 0.35% | 7/12 | `99fdec0628e8` |
+| genesis / m68k-ea | 333691 | 332417 | -0.31% | 5/12 | `3c2fee25a7d4` |
+| gba / arm-mode3 | 372748 | 365404 | -2.25% | 2/12 | `1ea0c6bb63be` |
+| gba / thumb-keypad | 179956 | 179986 | 0.33% | 7/12 | `c1bd793c319f` |
+| gba / arm-iwram | 544633 | 528210 | -2.77% | 1/12 | `2ad4fa6976fe` |
+| snes / lorom-bg1 | 127416 | 126391 | -1.67% | 3/12 | `c269051efa13` |
+| snes / lorom-wide | 155976 | 155824 | 0.32% | 8/12 | `64dd9487b5c6` |
+| snes / lorom-65c816-spc700 | 197433 | 197991 | -0.34% | 4/12 | `99a8691d37c4` |
+| psx / spu/cd | 139702 | 136025 | -2.51% | 0/12 | `4e0dc350e25f` |
+
+The initial GB idle slowdown (+8.57% LCD off) motivated the bounded bias
+path. On a further 30 pairs, LCD off was −1.30%, LCD on +0.74%, busy +0.30%,
+CGB busy 0.00% and CB arithmetic −0.23%. NES was initially 4.27–4.75% slower;
+keeping the reusable vector local to the feedback loop removed that pattern.
+GBA keypad was +4.30% and +6.23% on repeat with a resizable vector. A fixed
+scratch slice avoided length management and reduced that difference to +0.33%.
+These comparisons do not establish an audible improvement or gameplay parity.
+
 ## Playback is a separate experiment
 
 At SDK `81c14da`, capture little-endian signed i16 pairs and per-step counts at
