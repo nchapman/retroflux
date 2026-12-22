@@ -216,7 +216,9 @@ at the end. Labels are single lines with end ellipses. The launcher bundles
 [Geist Variable](https://github.com/google/fonts/tree/0b58fb370093f9a9f4ff785d94405710b79de67c/ofl/geist)
 under the [SIL Open Font License](../crates/retroflux-ui/fonts/Geist-OFL.txt).
 [Lucide outlines](../crates/retroflux-ui/src/clean/icons/LUCIDE-LICENSE.txt)
-and the Studio cartridge are bundled as tintable masks.
+and the Studio cartridge are bundled as SVGs. Clean rasterizes them at the
+display size and caches each size and tint. This keeps thin strokes balanced
+without changing nearest-neighbor sampling for game art.
 Fallback coverage depends on installed system fonts.
 
 The default `gpu` feature adds a [wgpu renderer](../crates/retroflux-ui/src/render/gpu.rs).

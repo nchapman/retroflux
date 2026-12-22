@@ -592,10 +592,19 @@ fn pause_shares_the_library_battery_and_wakes_for_power_reads_only_while_open() 
         app.draw(surface, (640, 480), || {}).unwrap();
         // The battery sits at the far right, after the clock.
         let row = &surface.capture.as_ref().unwrap()[37 * 640 + 583..37 * 640 + 604];
-        row.iter().map(|p| p >> 11 > 15).collect::<Vec<_>>()
+        // Compare bright stroke centers, not partially covered edge pixels
+        // whose brightness depends on the library or pause backdrop.
+        row.iter().map(|p| p >> 11 > 22).collect::<Vec<_>>()
     };
     let expected = header(&mut app, &mut surface);
-    assert!(expected.iter().any(|&ink| ink));
+    // Two sides of the case, three lit bars and the terminal.
+    assert_eq!(
+        expected
+            .chunk_by(|a, b| a == b)
+            .filter(|run| run[0])
+            .count(),
+        6
+    );
     let _video = start_game(&mut app);
     assert!(app.deadline().is_none());
     app.input(Event::Back);

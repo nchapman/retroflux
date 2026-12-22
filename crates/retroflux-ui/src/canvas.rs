@@ -107,6 +107,10 @@ impl Ui {
 }
 
 impl<M> Canvas<'_, M> {
+    pub(crate) fn scale(&self) -> f32 {
+        self.frame.viewport.scale()
+    }
+
     pub fn finish(self) -> Frame<M> {
         self.frame
     }

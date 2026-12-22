@@ -2696,6 +2696,7 @@ dependencies = [
  "cosmic-text",
  "glow",
  "pollster",
+ "resvg",
  "taffy",
  "wgpu",
 ]

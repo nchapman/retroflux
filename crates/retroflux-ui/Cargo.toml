@@ -15,6 +15,7 @@ software = ["dep:bytemuck", "cosmic-text/swash"]
 bytemuck = { workspace = true, features = ["derive"], optional = true }
 cosmic-text = { workspace = true, default-features = false, features = ["std", "fontconfig"] }
 glow = { workspace = true, optional = true }
+resvg.workspace = true
 taffy.workspace = true
 wgpu = { workspace = true, optional = true }
 

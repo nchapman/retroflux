@@ -65,10 +65,14 @@ impl<M> Screen<'_, M> {
             .icon
             .draw(&mut self.canvas, rect(area.x, area.y, line, line), MUTED);
         let mut end = area.x + area.width;
+        let status_height = if header.battery.is_some() {
+            size * 1.65
+        } else {
+            line
+        };
         if let Some(level) = header.battery {
-            let width = size * 1.65;
-            end -= width;
-            let bounds = rect(end, area.y + (line - width) * 0.5, width, width);
+            end -= status_height;
+            let bounds = rect(end, area.y, status_height, status_height);
             self.battery(bounds, level, header.charging);
             if header.charging {
                 end -= size * 0.8;
@@ -79,8 +83,11 @@ impl<M> Screen<'_, M> {
             let font = label(size, 600, WHITE);
             let width =
                 (self.canvas.text_width(header.status, font) + self.pixel).min(area.width * 0.3);
-            self.canvas
-                .text(rect(end - width, area.y, width, line), header.status, font);
+            self.canvas.text(
+                rect(end - width, area.y, width, status_height),
+                header.status,
+                font,
+            );
             end -= width + size * 0.55;
         }
         let start = area.x + line + size * 0.55;

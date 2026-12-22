@@ -1,6 +1,5 @@
-// Run `node generate.cjs` after `npm ci` in tools/menu-studio. Requires
-// rsvg-convert and ImageMagick. Lucide React 1.95.0: see LUCIDE-LICENSE.txt.
-const { execFileSync } = require('node:child_process');
+// Run `node generate.cjs` after `npm ci` in tools/menu-studio.
+// Lucide React 1.95.0: see LUCIDE-LICENSE.txt.
 const { readFileSync, writeFileSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const studio = createRequire(`${__dirname}/../../../../../tools/menu-studio/package.json`);
@@ -24,8 +23,5 @@ for (const name of variants) {
   const input = name === 'Cartridge' ? cartridge : renderToStaticMarkup(
     createElement(lucide[names[name] ?? name], { strokeWidth: name === 'Check' ? 2.5 : 1.9 }),
   );
-  const png = execFileSync('rsvg-convert', ['-w', '64', '-h', '64'], { input });
-  const alpha = execFileSync('magick', ['png:-', '-alpha', 'extract', '-depth', '8', 'gray:-'], { input: png });
-  if (alpha.length !== 4096 || !alpha.includes(255) || !alpha.includes(0)) throw Error(name);
-  writeFileSync(`${__dirname}/${name}.a8`, alpha);
+  writeFileSync(`${__dirname}/${name}.svg`, input + '\n');
 }
