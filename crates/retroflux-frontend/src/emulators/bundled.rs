@@ -32,10 +32,12 @@ pub fn fixture_system(folder: &str, extension: &str) -> Option<&'static str> {
         .or_else(|| systems.first().copied())
 }
 
-// v0.2.0 exports. Genesis is recognized for separate installs, not part
+// Genesis is recognized for separate installs, not part
 // of the GPL bundle.
 const CORES: &[(&str, &[&str], &[&str])] = &[
     ("retroflux_pulse", &["pulse"], &["pulse", "zip"]),
+    // Pico v0.1.0 advertises PNG cartridges, not plain .p8 source.
+    ("retroflux_pico", &["pico8"], &["png"]),
     ("retroflux_gb", &["gb", "gbc"], &["gb", "gbc", "zip"]),
     ("retroflux_gba", &["gba"], &["gba", "zip"]),
     ("retroflux_nes", &["nes", "famicom"], &["nes", "zip"]),
@@ -108,6 +110,13 @@ mod tests {
         assert_eq!(fixture_system("PSX", "bin"), Some("psx"));
         assert_eq!(fixture_system("games", "gbc"), Some("gbc"));
         assert_eq!(fixture_system("games", "smc"), Some("snes"));
+    }
+
+    #[test]
+    fn pico_uses_png_cartridges_only_in_the_pico8_system() {
+        assert_eq!(bundled_core("pico8", "PNG"), Some("retroflux_pico"));
+        assert_eq!(bundled_core("pico8", "p8"), None);
+        assert_eq!(bundled_core("nes", "png"), None);
     }
 
     #[test]
