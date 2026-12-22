@@ -36,8 +36,9 @@ and read the pinned emulator's source directly.
 - **Behavior:** record the public contract, the scenario, the pinned frontend and
   core builds, the configuration and observable results. Separate required API
   behavior from optional capabilities and quirks.
-- **Differences:** link a regression test and explain why a compatibility
-  exception is needed. A reference trace alone is not a specification.
+- **Differences:** record [known differences from RetroArch](retroarch-differences.md),
+  why the behavior differs, a regression test and what would justify revisiting
+  it. A reference trace alone is not a specification.
 
 ## Frontend interaction references
 

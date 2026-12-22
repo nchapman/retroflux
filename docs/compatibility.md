@@ -10,7 +10,9 @@ For the **host**, the question is how confidently we can choose behavior,
 not how small the patch would be. Protect user data and memory safety first,
 then follow the pinned ABI, observed RetroArch behavior, upstream source and
 finally local preferences. A successful query need not mean a device, path
-or service exists. See [source evidence and differences](clean-room.md#optional-host-queries).
+or service exists. See [known differences from RetroArch](retroarch-differences.md)
+for reasons and when to revisit them, and [source evidence](clean-room.md#optional-host-queries)
+for the pinned comparisons.
 
 ### 1. Answerable from the ABI and existing state — implemented
 
