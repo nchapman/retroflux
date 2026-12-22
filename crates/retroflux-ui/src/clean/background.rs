@@ -57,12 +57,29 @@ fn shade(x: f32, y: f32) -> [u8; 4] {
         mix(68., 0., (x - 0.56) / 0.23)
     };
     let vertical = mix(119., 0., y / 0.26) + mix(0., 190., (y - 0.69) / 0.31);
-    [
-        14,
-        16,
-        39,
-        (horizontal + vertical * (1. - horizontal / 255.)).round() as u8,
-    ]
+    // Only vary opacity so the shade never tints the paused game.
+    let alpha = horizontal + vertical * (1. - horizontal / 255.);
+    [0, 0, 0, alpha.round() as u8]
+}
+
+#[cfg(test)]
+#[test]
+fn pause_dims_gameplay_with_black_and_leaves_the_right_side_clear() {
+    let mut ui = crate::clean::ui();
+    let view = crate::Viewport::new(640, 480, 480., 1.).unwrap();
+    let frame = crate::clean::Screen::<()>::new(&mut ui, view, Style::Pause).finish();
+    let [crate::Primitive::Image { image, .. }] = frame.paint.as_slice() else {
+        panic!("expected a pause gradient over gameplay");
+    };
+    let (w, h) = (image.width, image.height);
+    for &[r, g, b, _] in image.pixels.as_chunks::<4>().0 {
+        assert_eq!([r, g, b], [0; 3]);
+    }
+    let alpha = |x, y| image.pixels[((y * w + x) * 4 + 3) as usize];
+    assert!(alpha(0, h / 2) > alpha(w / 2, h / 2));
+    assert_eq!(alpha(w - 1, h / 2), 0);
+    assert!(alpha(w - 1, 0) > 0);
+    assert!(alpha(w - 1, h - 1) > 0);
 }
 
 #[cfg(all(test, feature = "software"))]

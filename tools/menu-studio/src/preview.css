@@ -63,12 +63,12 @@
   background:
     linear-gradient(
       90deg,
-      #0e1027f7 0%,
-      #0e1027d1 28%,
-      #100f2644 56%,
+      #000000f7 0%,
+      #000000d1 28%,
+      #00000044 56%,
       transparent 79%
     ),
-    linear-gradient(#11163077, transparent 26% 69%, #0c0d23be);
+    linear-gradient(#00000077, transparent 26% 69%, #000000be);
 }
 .console {
   height: 100%;
