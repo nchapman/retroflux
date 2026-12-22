@@ -373,11 +373,21 @@ impl Painter<'_> {
                 },
                 _ => [0.5; 2],
             };
+            // Snap local image geometry before translating the carousel, like
+            // ES-DE ImageComponent::updateVertices. Rounding the two screen
+            // edges separately can resize a moving card by one pixel.
+            let local = |v: f32| {
+                if carousel && matches!(fit, Fit::Contain) {
+                    (v * self.scale).round() / self.scale
+                } else {
+                    v
+                }
+            };
             let rect = Rect {
-                x: area.x + (area.width - width) * cx,
-                y: area.y + (area.height - height) * cy,
-                width,
-                height,
+                x: area.x + local((area.width - width) * cx),
+                y: area.y + local((area.height - height) * cy),
+                width: local(width),
+                height: local(height),
             };
             if let Fit::Cover(_) = fit {
                 self.canvas

@@ -47,6 +47,11 @@ impl Painter<'_> {
         } else {
             bounds.width
         } / count;
+        // A translating strip has one physical pitch. Snapping each card's
+        // position separately makes gaps alternate as fractional steps drift.
+        let pitch = (step * self.scale).round().max(1.);
+        let travel = (offset * pitch).round();
+        let step = pitch / self.scale;
         let [w, h] = self.dimensions(
             e.pair("itemSize")
                 .unwrap_or([0.25, 0.155])
@@ -129,8 +134,7 @@ impl Painter<'_> {
                     rotation
                 }
             } else {
-                let shift = d
-                    * step
+                let shift = (delta as f32 * pitch + travel) / self.scale
                     * (1. + spacing[side].clamp(-0.5, 1.) * (d.abs() - 1.).max(0.) * 0.5).max(0.1);
                 rect.x += if vertical {
                     -diagonal * self.width * d

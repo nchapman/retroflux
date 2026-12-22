@@ -122,7 +122,13 @@ pages keep the stock UI. An invalid manifest is an error with explicit
   text or all effects. Complex files may be skipped. Both formats are limited
   to 8 MiB input and ten minutes per cycle.
 - **Carousels:** horizontal and vertical lists and wheels use a shared eased
-  camera that can reverse mid-move. `itemTransitions=instant` skips the tween.
+  camera that can reverse mid-move. The camera follows ES-DE's 400 ms
+  quadratic ease-out, preserving the chosen direction even with only two
+  entries. Retroflux rounds the card spacing and camera travel once in
+  physical pixels so narrow gaps don't pulse as the strip moves. Large
+  raster images are filtered on the image worker before bilinear resizing
+  unless the theme requests nearest-neighbor sampling.
+  `itemTransitions=instant` skips the tween.
   Artwork supports rotation, off-center pivots, diagonal offsets, scale,
   opacity, stacking and horizontal reflections. Wheel geometry, rotated hit
   boxes and crop/rotation combinations are approximate; text fallback stays

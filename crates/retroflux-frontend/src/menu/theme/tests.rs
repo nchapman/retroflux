@@ -36,6 +36,7 @@ fn settle_at(menu: &mut Menu, ui: &mut Ui, target: Viewport) -> Frame<Message> {
     frame
 }
 
+mod carousel;
 mod compatibility;
 mod motion_and_media;
 

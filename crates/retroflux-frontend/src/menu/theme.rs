@@ -127,7 +127,7 @@ impl Runtime {
     }
 
     pub fn navigate(
-        &self,
+        &mut self,
         cursor: &mut ListState,
         movement: Movement,
         repeat: bool,
@@ -137,6 +137,7 @@ impl Runtime {
             (NavigationMode::List, _) => return None,
             (_, Left) => Navigation::Up,
             (_, Right) => Navigation::Down,
+            (NavigationMode::Carousel, List(nav @ (Navigation::Up | Navigation::Down))) => nav,
             (
                 NavigationMode::Grid(columns),
                 List(direction @ (Navigation::Up | Navigation::Down)),
@@ -153,7 +154,11 @@ impl Runtime {
             }
             _ => return None,
         };
-        Some(List(direction).apply(cursor, repeat))
+        let moved = List(direction).apply(cursor, repeat);
+        if moved && matches!(self.navigation, NavigationMode::Carousel) {
+            self.camera.step(direction == Navigation::Down);
+        }
+        Some(moved)
     }
 
     pub fn layout(
@@ -165,7 +170,7 @@ impl Runtime {
         self.playback.begin();
         self.playback.videos = !self.suspended && self.options.enabled("Video Previews");
         self.playback.animated = !self.suspended && self.options.enabled("Animations");
-        let frame = self.paint(menu, ui, viewport);
+        let frame = self.paint(menu, ui, viewport, Instant::now());
         self.playback.finish();
         if self.suspended || frame.is_none() {
             self.hide();
@@ -178,6 +183,7 @@ impl Runtime {
         menu: &mut Menu,
         ui: &mut Ui,
         viewport: Viewport,
+        now: Instant,
     ) -> Option<Frame<Message>> {
         self.navigation = NavigationMode::List;
         self.deadline = None;
@@ -222,7 +228,6 @@ impl Runtime {
             return None;
         };
         self.sounds.bind(&scene.sounds);
-        let now = Instant::now();
         let status = chrome::Status {
             menu: overlay,
             system: key.systems,

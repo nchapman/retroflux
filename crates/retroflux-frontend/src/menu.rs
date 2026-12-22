@@ -297,7 +297,7 @@ impl Menu {
             return movement.apply(picker.cursor(), repeat);
         }
         if self.sizes.is_none()
-            && let Some(theme) = &self.theme
+            && let Some(theme) = &mut self.theme
         {
             let cursor = if let Some(browser) = &self.browser {
                 self.browser_view.cursor(browser)

@@ -61,6 +61,41 @@ fn png_interpolation_does_not_bleed_transparent_rgb() {
 }
 
 #[test]
+fn shrinking_a_diagonal_preserves_partial_coverage_without_transparent_color() {
+    // Each 4x4 footprint contains one opaque diagonal and twelve transparent pixels.
+    let source = (0..8)
+        .flat_map(|y| {
+            (0..8).flat_map(move |x| {
+                if (x + y) % 4 == 1 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 0]
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    let size = Size::new([2, 2], 8., 8.);
+    let smooth = size.resize(8, 8, source.clone(), false).unwrap();
+    assert_eq!(smooth, [255, 0, 0, 64].repeat(4));
+    assert_eq!(
+        size.resize(8, 8, source, true).unwrap(),
+        [0, 0, 255, 0].repeat(4)
+    );
+}
+
+#[test]
+fn reduced_odd_artwork_keeps_the_outer_edges() {
+    let mut source = [0, 0, 0, 255].repeat(9 * 9);
+    source[4 * 80] = 255;
+    let result = Size::new([4, 4], 9., 9.)
+        .resize(9, 9, source, false)
+        .unwrap();
+    assert_eq!(result.len(), 4 * 4 * 4);
+    assert!(result[4 * 15] > 0);
+    assert_eq!(result[..4 * 15], [0, 0, 0, 255].repeat(15));
+}
+
+#[test]
 fn jpeg_thumbnail_preserves_original_aspect_and_opaque_alpha() {
     // Two constant grayscale blocks: unit quantization, one-bit DC and EOB codes.
     let mut bytes = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0];

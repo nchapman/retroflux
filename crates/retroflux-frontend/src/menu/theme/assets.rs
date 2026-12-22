@@ -457,6 +457,16 @@ impl Size {
                 }
             }
         }
+        // Bilinear filtering alone skips entire rows and columns when
+        // reducing large artwork. Pre-filter in place on the image worker;
+        // no extra full-size buffer, mip chain or per-frame sampling.
+        let (mut w, mut h) = (w, h);
+        while w >= 2 * self.width
+            && h >= 2 * self.height
+            && (w > 2 * self.width || h > 2 * self.height)
+        {
+            (w, h) = halve(&mut pixels, w, h);
+        }
         let source = tiny_skia::PixmapRef::from_bytes(&pixels, w, h)?;
         let paint = tiny_skia::PixmapPaint {
             quality: tiny_skia::FilterQuality::Bilinear,
@@ -466,6 +476,30 @@ impl Size {
         out.draw_pixmap(0, 0, source, &paint, self.scale(w as f32, h as f32), None);
         Some(out.take_demultiplied())
     }
+}
+
+// Average premultiplied 2x2 blocks, extending odd edges by one pixel.
+// Each destination precedes the next unread block, so rows can alias.
+fn halve(pixels: &mut Vec<u8>, w: u32, h: u32) -> (u32, u32) {
+    let (width, height) = (w.div_ceil(2), h.div_ceil(2));
+    let data = pixels.as_chunks_mut::<4>().0;
+    for y in 0..height {
+        let top = y * 2 * w;
+        let bottom = top + if 2 * y + 1 < h { w } else { 0 };
+        for x in 0..width {
+            let left = x * 2;
+            let right = (left + 1).min(w - 1);
+            let a = data[(top + left) as usize];
+            let b = data[(top + right) as usize];
+            let c = data[(bottom + left) as usize];
+            let d = data[(bottom + right) as usize];
+            data[(y * width + x) as usize] = std::array::from_fn(|i| {
+                ((a[i] as u16 + b[i] as u16 + c[i] as u16 + d[i] as u16 + 2) / 4) as u8
+            });
+        }
+    }
+    pixels.truncate((width * height * 4) as usize);
+    (width, height)
 }
 
 #[cfg(test)]
