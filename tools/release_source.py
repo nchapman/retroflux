@@ -17,7 +17,7 @@ import release_notices
 
 
 PRODUCTS = ("retroflux", "retroflux-nes", "retroflux-snes", "retroflux-gb",
-            "retroflux-gba", "retroflux-psx", "retroflux-genesis")
+            "retroflux-gba", "retroflux-psx", "retroflux-genesis", "retroflux-pico")
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 GIT = re.compile(r"git\+https://github\.com/nchapman/(retroflux(?:-[a-z]+)?)\.git\?rev=([a-f0-9]{40})#\2")
 PRIVATE_SUFFIXES = {".sav", ".srm", ".state", ".rfr", ".rfm", ".rft", ".gb", ".gbc", ".gba", ".nes", ".sfc",
@@ -241,6 +241,7 @@ def build(source, output, product, version):
         root.mkdir()
         revision = export(source, root, version)
         required = {"retroflux-genesis": ("LICENSE-Genesis-Plus-GX.txt", "NOTICE-Genesis-Plus-GX.md"),
+                    "retroflux-pico": ("NOTICE-FAKE-08", "NOTICE-Retroflux"),
                     "retroflux-psx": ("COPYING", "NOTICE-Beetle")}.get(product, ("LICENSE",))
         if not all((root / file).read_bytes().strip() for file in required):
             raise ValueError("missing product notice")

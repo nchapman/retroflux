@@ -19,10 +19,12 @@ from package_core import NUMBER, regular
 
 FRONTEND = "retroflux"
 GENESIS = "retroflux-genesis"
+PICO = "retroflux-pico"
 PSX = "retroflux-psx"
 LICENSES = {
     **{f"retroflux-{port}": "GPL-2.0-only" for port in ("gb", "gba", "nes", "snes")},
     GENESIS: "Genesis Plus GX (non-commercial; see LICENSE-Genesis-Plus-GX.txt)",
+    PICO: "Unspecified (see notices)",
     PSX: "GPL-2.0-or-later",
 }
 
@@ -103,7 +105,7 @@ def probe(core, product, src, work, env):
     rom = ""
     if product not in (FRONTEND, GENESIS, PSX):
         port = product.removeprefix("retroflux-")
-        rom = work / desktop.probe_name(port)
+        rom = work / ("conformance.p8.png" if product == PICO else desktop.probe_name(port))
         if port == "gba":
             desktop.run(sys.executable, "tools/mkrom.py", "tests/probes/conformance.s", rom, cwd=src)
         else:
@@ -125,6 +127,8 @@ def render_info(meta, product, version, target, abi):
             or fullpath != (product == PSX) or meta["savestate"] is not True
             or meta["supports_no_game"] is not (product in (GENESIS, "retroflux-gba"))):
         raise ValueError("unexpected core capabilities")
+    if product == PICO and extensions != "png":
+        raise ValueError("unexpected PICO-8 extensions")
     firmware = meta.get("firmware", [])
     if product == PSX:
         if (len(firmware) != 1 or firmware[0]["name"] != "scph5501.bin"
@@ -169,6 +173,7 @@ NOTICE = re.compile(r"(?:^|[-_.])(?:UNLICENSE|LICENSE|COPYING|NOTICE|COPYRIGHT|O
 
 def notices(src, product):
     required = {GENESIS: ("LICENSE-Genesis-Plus-GX.txt", "NOTICE-Genesis-Plus-GX.md"),
+                PICO: ("NOTICE-FAKE-08", "NOTICE-Retroflux"),
                 PSX: ("COPYING", "NOTICE-Beetle")}.get(product, ("LICENSE",))
     for name in (*required, "notices/retroflux/LICENSE", "notices/DEPENDENCIES.txt"):
         regular(src / name)
@@ -265,6 +270,9 @@ def build(src, output, product, version, ndk, work):
 
     common = notices(src, product)
     env = desktop.build_env(src)
+    if product == PICO:
+        # Never embed a locally supplied reference font in public builds.
+        env.pop("PICO_FONT", None)
     env.update(CARGO_HOME=str(work / "cargo"), CARGO_NET_OFFLINE="true",
                CARGO_TARGET_DIR=str(work / "target"))
     env["CARGO_ENCODED_RUSTFLAGS"] += f"\x1f--remap-path-prefix={work}=/build"

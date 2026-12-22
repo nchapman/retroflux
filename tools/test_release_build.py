@@ -86,6 +86,25 @@ class ReleaseTests(unittest.TestCase):
         with patch("subprocess.run", side_effect=command):
             release.build(self.src, self.out, release.PSX, VERSION, self.work / "ndk", self.work)
 
+    def test_pico_requires_png_and_both_port_notices(self):
+        meta = dict(id="retroflux_pico", expected_name="retroflux-pico",
+                    display_name="PICO-8 (retroflux-pico)", systemname="PICO-8",
+                    license="Unspecified (see notices)", supports_no_game=False, savestate=True)
+        args = meta, "retroflux-pico", "0.1.0", "linux-x86_64"
+        abi = ["retroflux-pico", "0.1.0", "png", False]
+        info = release.render_info(*args, abi)
+        self.assertIn(b'supported_extensions = "png"', info)
+        abi[2] = "p8"
+        with self.assertRaisesRegex(ValueError, "extensions"):
+            release.render_info(*args, abi)
+        self.write("NOTICE-FAKE-08", "port")
+        with self.assertRaises((ValueError, FileNotFoundError)):
+            release.notices(self.src, "retroflux-pico")
+        self.write("NOTICE-Retroflux", "sdk")
+        files = release.notices(self.src, "retroflux-pico")
+        for name in ("NOTICE-FAKE-08", "NOTICE-Retroflux"):
+            self.assertIn(name, files)
+
     def test_psx_pair_includes_required_bios_metadata_but_no_bios(self):
         self.build_psx("".join(f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS))
         for target, suffix, extensions in (("linux-x86_64", ".so", "chd|cue|bin"),

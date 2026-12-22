@@ -19,6 +19,13 @@ class ReleaseTests(unittest.TestCase):
             with zipfile.ZipFile(self.folder / f'retroflux-nes-0.2.0-{target}.zip', 'w') as out:
                 out.writestr('REVISION', self.sha + '\n')
 
+    def test_pico_standalone_asset_set(self):
+        for path in self.folder.iterdir():
+            path.rename(path.with_name(path.name.replace('nes-0.2.0', 'pico-0.1.0')))
+        source, hashes = verify(self.folder, 'retroflux-pico', 'v0.1.0', self.sha)
+        self.assertEqual(source, 'retroflux-pico-0.1.0-source-vendored.tar.gz')
+        self.assertEqual(len(hashes), 6)
+
     def test_complete_set_binds_each_build_to_one_commit(self):
         with self.assertRaisesRegex(ValueError, 'wrong commit'):
             verify(*self.args[:-1], 'b' * 40)
