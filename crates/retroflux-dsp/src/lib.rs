@@ -20,6 +20,15 @@ pub fn round_shift<const F: u32>(value: i64) -> i64 {
     (value >> F) + ((value >> (F - 1)) & 1)
 }
 
+/// Like [`round_shift`], but add the rounding bias in a wrapping i64 register.
+/// Use when the chip wraps here or the accumulator has headroom for the bias.
+/// For example, a sum of three signed i32 terms has ample room for Q15.
+#[inline]
+pub fn wrapping_round_shift<const F: u32>(value: i64) -> i64 {
+    const { assert!(F > 0 && F < 64) };
+    value.wrapping_add(1 << (F - 1)) >> F
+}
+
 /// Bounded PCM staging in chronological order. Allocates at construction or
 /// clone, never on push or drain. The guest owns overflow and snapshot policy.
 #[derive(Debug, PartialEq, Eq)]

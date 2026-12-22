@@ -46,8 +46,10 @@ source observations, **not** allocation counts or measured timings.
 
 * Genesis and GBA use `floor_pcm::<15>` only at the output tap. GBA drains
   into reusable pairs before its optional low-pass; no filter history moves.
-* GB and NES use `round_shift` for signed nearest rounding, including ties
-  toward positive infinity. GB keeps anti-windup local. NES keeps two wide
+* GB and NES round to nearest, including ties toward positive infinity.
+  GB's sinc sum of three i32 terms has room for a Q15 bias, so use
+  `wrapping_round_shift` there. Keep anti-windup local. NES uses the full
+  `round_shift` range and keeps two wide
   recursive stages and reuses its contiguous output vector, not a ring.
 * GB uses `StereoQueue::push_latest` and two borrowed slices. SNES and PSX
   use `try_push`. SNES adoption exposed a fragile assumption that a deque

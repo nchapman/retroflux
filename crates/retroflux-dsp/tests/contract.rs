@@ -1,4 +1,4 @@
-use retroflux_dsp::{StereoQueue, floor_pcm, round_shift};
+use retroflux_dsp::{StereoQueue, floor_pcm, round_shift, wrapping_round_shift};
 
 #[test]
 fn floor_before_saturating_at_every_q15_boundary() {
@@ -21,6 +21,11 @@ fn rounding_matches_wide_biased_division() {
                 let value = (i128::from(base) + offset) as i64;
                 let expected = (i128::from(value) + width / 2).div_euclid(width);
                 assert_eq!(i128::from(round_shift::<F>(value)), expected);
+                let biased = (i128::from(value) + width / 2) as i64;
+                assert_eq!(
+                    i128::from(wrapping_round_shift::<F>(value)),
+                    i128::from(biased).div_euclid(width)
+                );
             }
         }
     }
