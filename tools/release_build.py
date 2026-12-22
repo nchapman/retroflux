@@ -14,6 +14,7 @@ import tomllib
 import zipfile
 
 import build_binaries as desktop
+import release_notices
 from package_core import NUMBER, regular
 
 
@@ -25,7 +26,7 @@ PSX = "retroflux-psx"
 LICENSES = {
     **{f"retroflux-{port}": "GPL-2.0-only" for port in ("gb", "gba", "nes", "snes")},
     GENESIS: "Genesis Plus GX (non-commercial; see LICENSE-Genesis-Plus-GX.txt)",
-    PICO: "Unspecified (see notices)",
+    PICO: "MIT",
     PSX: "GPL-2.0-or-later",
 }
 
@@ -120,9 +121,10 @@ def probe(core, product, src, work, env):
 
 def render_info(meta, product, version, target, abi):
     name, actual, extensions, fullpath = abi
+    legacy = product == PICO and release_notices.legacy_pico(version, meta["license"])
     if (meta["id"] != product.replace("-", "_") or name != meta["expected_name"]
             or name.lower().replace(" ", "-") != product or actual != version
-            or meta["license"] != LICENSES[product]):
+            or (not legacy and meta["license"] != LICENSES[product])):
         raise ValueError("unexpected core identity, version or license")
     if (not re.fullmatch(r"[a-z0-9]+(?:\|[a-z0-9]+)*", extensions)
             or fullpath != (product == PSX) or meta["savestate"] is not True
@@ -135,11 +137,14 @@ def render_info(meta, product, version, target, abi):
         if (len(firmware) != 1 or firmware[0]["name"] != "scph5501.bin"
                 or firmware[0]["required"] is not True):
             raise ValueError("expected required PSX firmware scph5501.bin")
-        # PSX's CUE reader is compiled only for macOS and Linux, not Android.
-        if target == "android-arm64":
-            extensions = "|".join(ext for ext in extensions.split("|") if ext != "cue")
-        expected = "chd|cue|bin" if target in ("linux-x86_64", "linux-armv7", "macos-arm64") else "chd|bin"
-        if extensions != expected:
+        # Linux supplies the ABI for both cross builds. Validate it before
+        # removing the directory-based formats unavailable on Android.
+        if target in ("linux-x86_64", "linux-armv7", "macos-arm64", "android-arm64"):
+            if extensions not in ("chd|cue|bin", "chd|cue|bin|m3u"):
+                raise ValueError("unexpected PSX extensions")
+            if target == "android-arm64":
+                extensions = "chd|bin"
+        elif extensions != "chd|bin":
             raise ValueError("unexpected PSX extensions")
     elif firmware:
         raise ValueError("unexpected firmware")
@@ -173,9 +178,7 @@ NOTICE = re.compile(r"(?:^|[-_.])(?:UNLICENSE|LICENSE|COPYING|NOTICE|COPYRIGHT|O
 
 
 def notices(src, product):
-    required = {GENESIS: ("LICENSE-Genesis-Plus-GX.txt", "NOTICE-Genesis-Plus-GX.md"),
-                PICO: ("NOTICE-FAKE-08", "NOTICE-Retroflux"),
-                PSX: ("COPYING", "NOTICE-Beetle")}.get(product, ("LICENSE",))
+    required = release_notices.required(src, product)
     for name in (*required, "notices/retroflux/LICENSE", "notices/DEPENDENCIES.txt"):
         regular(src / name)
     files = {"REVISION": src / "REVISION"}

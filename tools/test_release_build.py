@@ -118,6 +118,8 @@ class ReleaseTests(unittest.TestCase):
         abi[2] = "p8"
         with self.assertRaisesRegex(ValueError, "extensions"):
             release.render_info(*args, abi)
+        self.write("Cargo.toml", '[workspace.package]\nversion="0.1.0"')
+        self.write("libretro/core-info.toml", 'license = "Unspecified (see notices)"')
         self.write("NOTICE-FAKE-08", "port")
         with self.assertRaises((ValueError, FileNotFoundError)):
             release.notices(self.src, "retroflux-pico")
@@ -125,6 +127,57 @@ class ReleaseTests(unittest.TestCase):
         files = release.notices(self.src, "retroflux-pico")
         for name in ("NOTICE-FAKE-08", "NOTICE-Retroflux"):
             self.assertIn(name, files)
+
+    def test_pico_mit_release_includes_license_and_upstream_notices(self):
+        meta = dict(id="retroflux_pico", expected_name="retroflux-pico",
+                    display_name="PICO-8 (retroflux-pico)", systemname="PICO-8",
+                    license="MIT", supports_no_game=False, savestate=True)
+        abi = [release.PICO, "0.1.2", "png", False]
+        info = release.render_info(meta, release.PICO, "0.1.2", "linux-x86_64", abi)
+        self.assertIn(b'license = "MIT"', info)
+        with self.assertRaisesRegex(ValueError, "license"):
+            release.render_info(dict(meta, license="Unspecified (see notices)"),
+                                release.PICO, "0.1.2", "linux-x86_64", abi)
+        self.write("Cargo.toml", '[workspace.package]\nversion="0.1.2"\nlicense="MIT"')
+        self.write("libretro/core-info.toml", 'license = "MIT"')
+        self.write("NOTICE-FAKE-08", "port")
+        self.write("NOTICE-Retroflux", "sdk")
+        with self.assertRaises((ValueError, FileNotFoundError)):
+            release.notices(self.src, release.PICO)
+        self.write("LICENSE", "MIT")
+        files = release.notices(self.src, release.PICO)
+        for name in ("LICENSE", "NOTICE-FAKE-08", "NOTICE-Retroflux"):
+            self.assertIn(name, files)
+
+    def test_pico_rejects_incomplete_or_inconsistent_license_metadata(self):
+        self.write("NOTICE-FAKE-08", "port")
+        self.write("NOTICE-Retroflux", "sdk")
+        self.write("LICENSE", "MIT")
+        for manifest, info in (
+                ('[workspace.package]\nlicense="MIT"', 'license="MIT"'),
+                ('[workspace]\npackage=false', 'license="MIT"'),
+                ('[workspace.package]\nversion="0.1.2"\nlicense="MIT"', ''),
+                ('[workspace.package]\nversion="0.1.2"\nlicense="ISC"', 'license="MIT"'),
+                ('[workspace.package]\nversion="0.1.1"\nlicense="MIT"', 'license="Unspecified (see notices)"')):
+            with self.subTest(manifest=manifest, info=info):
+                self.write("Cargo.toml", manifest)
+                self.write("libretro/core-info.toml", info)
+                with self.assertRaisesRegex(ValueError, "Pico"):
+                    release.notices(self.src, release.PICO)
+
+    def test_psx_playlists_follow_target_support_not_cross_build_host(self):
+        meta = tomllib.loads(PSX)
+        abi = [release.PSX, VERSION, "chd|cue|bin|m3u", True]
+        for target in ("macos-arm64", "linux-x86_64", "linux-armv7", "android-arm64"):
+            with self.subTest(target=target):
+                info = release.render_info(meta, release.PSX, VERSION, target, abi)
+                expected = "chd|bin" if target == "android-arm64" else abi[2]
+                self.assertEqual(tomllib.loads(info.decode())["supported_extensions"], expected)
+        with self.assertRaisesRegex(ValueError, "extensions"):
+            release.render_info(meta, release.PSX, VERSION, "windows-x86_64", abi)
+        abi[2] = "chd|cue|bin|m3u|zip"
+        with self.assertRaisesRegex(ValueError, "extensions"):
+            release.render_info(meta, release.PSX, VERSION, "android-arm64", abi)
 
     def test_psx_builds_include_required_bios_metadata_but_no_bios(self):
         self.build_psx("".join(f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS))

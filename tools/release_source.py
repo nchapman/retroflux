@@ -250,9 +250,7 @@ def build(source, output, product, version):
         root = Path(tmp).resolve() / name
         root.mkdir()
         revision = export(source, root, version)
-        required = {"retroflux-genesis": ("LICENSE-Genesis-Plus-GX.txt", "NOTICE-Genesis-Plus-GX.md"),
-                    "retroflux-pico": ("NOTICE-FAKE-08", "NOTICE-Retroflux"),
-                    "retroflux-psx": ("COPYING", "NOTICE-Beetle")}.get(product, ("LICENSE",))
+        required = release_notices.required(root, product)
         if not all((root / file).read_bytes().strip() for file in required):
             raise ValueError("missing product notice")
         vendor(source, root, product, version, revision)
