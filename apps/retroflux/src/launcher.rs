@@ -3,13 +3,11 @@
 use std::path::PathBuf;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
+use retroflux_frontend::environment::Root;
 use retroflux_frontend::menu::{EXTENSIONS, Menu, ThemeSettings};
-
-use root::{Root, directory_exists};
 
 mod host;
 mod player;
-mod root;
 
 const THEME_OPTIONS: [&str; 6] = [
     "variant",
@@ -68,7 +66,12 @@ fn setup(args: &ArgMatches) -> crate::AppResult<(Menu, Option<player::Player>)> 
         } else {
             Some(player::Player::new(&root)?)
         };
-        let mut menu = Menu::with_storage(library, root.path.clone(), player.is_some(), EXTENSIONS);
+        let mut menu = Menu::with_storage(
+            library,
+            root.path().to_owned(),
+            player.is_some(),
+            EXTENSIONS,
+        );
         match root.theme_dirs() {
             Ok((default, collection)) => {
                 menu.load_themes(&default, &collection, theme, settings)?

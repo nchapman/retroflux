@@ -2,7 +2,7 @@
 #[path = "../../../tests/support/mod.rs"]
 mod support;
 
-use retroflux_device::Game;
+use retroflux_frontend::playback::Game;
 use retroflux_frontend::{Backend, Control, Launch, Status};
 use retroflux_input::Pad;
 use retroflux_libretro::LibretroCore;

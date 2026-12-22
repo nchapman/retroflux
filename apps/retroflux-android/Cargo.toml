@@ -9,8 +9,7 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-retroflux-device = { workspace = true, features = ["device"] }
-retroflux-frontend = { workspace = true, features = ["gpu"] }
+retroflux-frontend = { workspace = true, features = ["gpu", "device-audio"] }
 retroflux-input.workspace = true
 retroflux-libretro.workspace = true
 retroflux-video = { workspace = true, features = ["gpu"] }
@@ -20,9 +19,6 @@ wgpu.workspace = true
 android-activity = { version = "0.6.1", features = ["native-activity"] }
 libc = "0.2"
 ndk = { version = "0.9", features = ["rwh_06"] }
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints.rust]
 unsafe_code = "deny"

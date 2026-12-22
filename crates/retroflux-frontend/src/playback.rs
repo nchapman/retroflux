@@ -1,18 +1,17 @@
-//! Libretro playback for Android and Linux handhelds. No window or OS
+//! Libretro playback for event-driven hosts. No window or OS
 //! handles cross this boundary; the host provides storage and a wake callback.
-#![forbid(unsafe_code)]
-mod playback;
+mod worker;
 
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-use playback::{Command, Playback};
-use retroflux_frontend::pad::{self, Input, MenuPad};
-use retroflux_frontend::{Backend, Control, GameScreen, Launch, Status};
+use crate::pad::{self, Input, MenuPad};
+use crate::{Backend, Control, GameScreen, Launch, Status};
 use retroflux_input::{PLAYERS, Pad};
 use retroflux_libretro::LibretroCore;
 use retroflux_video::FrameReceiver;
+use worker::{Command, Playback};
 
 /// Share a monotonic timeline between the window and playback threads.
 /// Use fixed stage names so timing logs never need game titles or paths.
@@ -30,20 +29,20 @@ pub fn log_launch(stage: &'static str) {
 }
 
 pub struct Game {
-    screen: GameScreen<DeviceControl>,
+    screen: GameScreen<PlaybackControl>,
 }
 
 impl Game {
     /// Open a host-authorized core on its playback thread. Loading and
     /// playback errors are returned by `Backend::finish`.
-    #[cfg(feature = "device")]
+    #[cfg(feature = "device-audio")]
     pub fn start_libretro(
         launch: Launch,
         saves: &Path,
         open: impl FnOnce() -> Result<LibretroCore, String> + Send + 'static,
         wake: impl Fn() + Send + 'static,
     ) -> Result<Self, String> {
-        Self::start_libretro_with_audio(launch, saves, open, wake, playback::open_sound)
+        Self::start_libretro_with_audio(launch, saves, open, wake, worker::open_sound)
     }
 
     /// Open audio on the worker. Menu pauses retain healthy streams; loss
@@ -62,16 +61,16 @@ impl Game {
     }
 
     fn new(
-        platform: retroflux_frontend::Platform,
+        platform: crate::Platform,
         title: String,
         player: Playback,
         frames: FrameReceiver,
     ) -> Self {
-        if platform == retroflux_frontend::Platform::MiyooMini {
+        if platform == crate::Platform::MiyooMini {
             frames.prefer_rgb565();
         }
         let (pad, inputs) = pad::channel();
-        let control = DeviceControl {
+        let control = PlaybackControl {
             player,
             pad,
             inputs,
@@ -125,8 +124,8 @@ impl Game {
 }
 
 impl Backend for Game {
-    type Control = DeviceControl;
-    fn screen(&mut self) -> Option<&mut GameScreen<DeviceControl>> {
+    type Control = PlaybackControl;
+    fn screen(&mut self) -> Option<&mut GameScreen<PlaybackControl>> {
         Some(&mut self.screen)
     }
     fn finish(self) -> Result<(), String> {
@@ -134,7 +133,7 @@ impl Backend for Game {
     }
 }
 
-pub struct DeviceControl {
+pub struct PlaybackControl {
     player: Playback,
     pad: MenuPad,
     inputs: Receiver<Input>,
@@ -178,7 +177,7 @@ impl Activity {
     }
 }
 
-impl DeviceControl {
+impl PlaybackControl {
     fn sync(&mut self) {
         if let Some(change) = self.state.transition() {
             self.player.send(change);
@@ -186,9 +185,9 @@ impl DeviceControl {
     }
 }
 
-impl Control for DeviceControl {
-    fn command(&mut self, command: retroflux_frontend::Command) {
-        if command == retroflux_frontend::Command::Quit {
+impl Control for PlaybackControl {
+    fn command(&mut self, command: crate::Command) {
+        if command == crate::Command::Quit {
             self.state.stopping = true;
             self.sync();
         }

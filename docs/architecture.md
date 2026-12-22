@@ -9,6 +9,38 @@ plugin ABI. See the [roadmap](../PLAN.md) for planned work and the
 
 For public API examples and host responsibilities, see [Build your own frontend](frontends.md).
 
+## Where application behavior belongs
+
+**Platform → frontend → composable packages.** The interactive application is
+`retroflux-frontend`. Each platform hosts it; each supporting package provides
+one capability. Lab, SDK consumers and explicit CLI tools can use the packages
+independently. They don't define a second set of interactive launch rules.
+
+- **Platform hosts** translate OS events, present frames and supply facilities
+  such as windows, audio devices, trusted installation locations, permissions
+  and storage handles. An adapter can use a platform binding directly. It
+  shouldn't select an emulator or interpret a system folder.
+- **The frontend composes the parts.** It owns navigation, application layout,
+  launch and emulator selection policy, preferences, playback coordination,
+  save timing and user-visible error handling. Put shared behavior in a
+  frontend module, not a new crate for the hosts that happen to use it.
+- **Packages provide mechanisms.** The library interprets ROM paths, systems,
+  formats, gamelists and media. Libretro loads an authorized library and reports
+  its capabilities. Runtime supplies storage operations. None decides which
+  installed emulator should play a library entry. An extension recognized by
+  the library need not work with every emulator for that system.
+
+For example, when choosing a library, the frontend decides **when and why**
+to request a folder. Android may open a system document picker and retain a
+URI permission; macOS may show a native panel and manage access to its result.
+The host returns a selection, cancellation or error. The frontend decides
+whether to open the selection, keep the current library or show an error.
+Neither the library nor the frontend needs Android or macOS picker APIs.
+
+Before extracting a crate, name the independent capability another application
+could use without adopting Retroflux policy. A second platform needing the same
+behavior is a reason to share frontend code, not to push policy down a layer.
+
 ## Workspace boundaries
 
 The [Cargo workspace](../Cargo.toml) uses Rust 2024, shared dependencies and
@@ -34,8 +66,7 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-library](library.md) | ES-DE system registry, on-demand discovery, shared metadata edits, collections and media; no UI or player dependency |
 | [retroflux-browser](../crates/retroflux-browser/src/lib.rs) | Asynchronous library navigation, shared play history, favorites and artwork without a UI or player |
 | [retroflux-ui](ui.md) | Scalable controller-first elements, virtual lists, activation and optional GPU drawing; no window or core dependency |
-| [retroflux-frontend](../crates/retroflux-frontend/src/lib.rs) | Application, library, in-game UI, input policy, settings and GPU drawing |
-| [retroflux-device](../crates/retroflux-device/src/lib.rs) | Libretro playback worker shared by Android and handheld hosts |
+| [retroflux-frontend](../crates/retroflux-frontend/src/lib.rs) | Application composition, library browsing, emulator selection, playback, input policy, settings and presentation |
 | [retroflux-window](../crates/retroflux-window/src/lib.rs) | `winit` event loop, native window, redraw notifications and controls; no core dependency |
 | [retroflux-recording](../crates/retroflux-recording/src/lib.rs) | Shared [`.rfr` format](recordings.md), controller `Frame`, recording and replay |
 | [retroflux-trace](../crates/retroflux-trace/src/lib.rs) | [Ordered hardware, mapping and coverage events](timelines.md) and [SM83 instruction and CPU bus traces](traces.md) |
@@ -55,12 +86,20 @@ The [desktop](../apps/retroflux/src/launcher/host.rs),
 [Android](../apps/retroflux-android/src/activity.rs) and
 [handheld](../apps/retroflux-handheld/src/lib.rs) wrappers host
 [`Application<B>`](../crates/retroflux-frontend/src/application.rs).
-Wrappers translate OS events, supply storage and a playback backend, own the
-window and presenter, and schedule draws. They don't build widgets or choose
+Wrappers translate OS events, supply storage locations and authorized core
+loaders, own the window and presenter, and schedule draws. They don't build widgets or choose
 which screens to draw. Put new screens, menu actions and settings in
 `retroflux-frontend`. Pass `Platform` at startup for intentional differences
 such as shortcut help. Derive available core options and disc controls from
 the session snapshot, not from the OS.
+
+Within the frontend, [environment](../crates/retroflux-frontend/src/environment.rs)
+interprets the supplied locations, [emulators](../crates/retroflux-frontend/src/emulators.rs)
+resolves a game to a trusted candidate, and [playback](../crates/retroflux-frontend/src/playback.rs)
+drives the event-based worker used by Android and both handheld hosts. The
+`playback` feature accepts a host audio callback; `device-audio` adds the
+standard audio output. The desktop still adapts the resolved selection to
+its windowed CLI worker. That adapter isn't a place to add selection rules.
 
 Screens pass layouts, video and effects to a host-owned
 [`Presentation`](../crates/retroflux-frontend/src/ui/graphics.rs). Desktop
@@ -86,7 +125,7 @@ before returning to the same library selection.
   GPU surface and controller backend. Each game gets a new
   [windowed worker](#windowed-playback) thread in the same process.
   The launcher and CLI use the same libretro loader. The launcher resolves
-  [known core IDs](../crates/retroflux-libretro/src/bundled.rs) without
+  [known core IDs](../crates/retroflux-frontend/src/emulators/bundled.rs) without
   loading candidate libraries to inspect them. The SDK remains available for
   writing, exporting and testing emulators, not as an alternate app backend.
 - **`retroflux-android`** hosts the [Android app](android.md). NativeActivity

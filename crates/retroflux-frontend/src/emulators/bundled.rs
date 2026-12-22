@@ -2,29 +2,35 @@
 //! RetroArch 69a4f0e core_info.c uses supported_extensions from core info
 //! files. Here the system also matters (e.g. Sega and PSX both use .bin).
 
-/// Formats to offer in hosts restricted to the known core families.
-pub const BUNDLED_EXTENSIONS: &[&str] = &[
-    "pulse",
-    "gb",
-    "gbc",
-    "gba",
-    "nes",
-    "sfc",
-    "smc",
-    "swc",
-    "fig",
-    "bs",
-    "st",
-    "md",
-    "gen",
-    "sms",
-    "gg",
-    "bin",
-    "chd",
-    "zip",
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    "cue",
-];
+/// The library applies its own per-system rules to this capability filter.
+#[cfg(feature = "playback")]
+pub(crate) fn bundled_extensions() -> Vec<&'static str> {
+    let mut formats: Vec<_> = CORES
+        .iter()
+        .flat_map(|(_, _, formats)| formats.iter().copied())
+        .collect();
+    formats.sort_unstable();
+    formats.dedup();
+    formats
+}
+
+/// Choose the system folder for a standalone diagnostic fixture. Never
+/// guess between unrelated systems sharing an extension (ZIP, BIN).
+pub fn fixture_system(folder: &str, extension: &str) -> Option<&'static str> {
+    let mut matches = CORES
+        .iter()
+        .filter(|(_, _, formats)| formats.contains(&extension));
+    let (_, systems, _) = matches.next()?;
+    if matches.next().is_some() {
+        let id = retroflux_library::systems::lookup(folder)?.id;
+        return bundled_core(id, extension).map(|_| id);
+    }
+    systems
+        .iter()
+        .copied()
+        .find(|id| *id == extension)
+        .or_else(|| systems.first().copied())
+}
 
 // v0.2.0 exports. Genesis is recognized for separate installs, not part
 // of the GPL bundle.
@@ -83,16 +89,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn discovery_and_release_formats_agree() {
-        let mut advertised = CORES
-            .iter()
-            .flat_map(|(_, _, formats)| formats.iter().copied())
-            .collect::<Vec<_>>();
-        advertised.sort_unstable();
-        advertised.dedup();
-        let mut listed = BUNDLED_EXTENSIONS.to_vec();
-        listed.sort_unstable();
-        assert_eq!(listed, advertised);
+    fn emulator_mappings_use_library_system_ids() {
+        for &(id, systems, _) in CORES {
+            if id != "retroflux_pulse" {
+                for system in systems {
+                    assert_eq!(
+                        retroflux_library::systems::lookup(system).map(|def| def.id),
+                        Some(*system)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn standalone_fixtures_do_not_guess_ambiguous_formats() {
+        assert_eq!(fixture_system("games", "zip"), None);
+        assert_eq!(fixture_system("PSX", "bin"), Some("psx"));
+        assert_eq!(fixture_system("games", "gbc"), Some("gbc"));
+        assert_eq!(fixture_system("games", "smc"), Some("snes"));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use retroflux_core::Geometry;
-use retroflux_device::Game;
+use retroflux_frontend::playback::Game;
 use retroflux_frontend::{AppResult, Application, Event, Launch, Presentation};
 use retroflux_input::Button;
 use retroflux_ui::{Frame, Ui};

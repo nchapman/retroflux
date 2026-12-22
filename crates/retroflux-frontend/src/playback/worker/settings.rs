@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use retroflux_core::Host;
-use retroflux_frontend::settings::{
+use crate::settings::{
     CoreOption, CoreOptionCategory, DiscStatus, Edit, Field, Frontend, InputDescriptor,
     MenuPreferences, Snapshot,
 };
+use retroflux_core::Host;
 use retroflux_input::PLAYERS;
 use retroflux_libretro::{CoreError, LibretroSession};
 use retroflux_runtime::OptionFile;

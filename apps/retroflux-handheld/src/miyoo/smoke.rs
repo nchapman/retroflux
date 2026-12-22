@@ -6,7 +6,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use retroflux_core::{Geometry, PixelFormat, VideoFrame, VideoSink};
-use retroflux_device::Game;
+use retroflux_frontend::playback::Game;
 use retroflux_frontend::{AppResult, Application, Launch, Platform, Presentation, menu, pause};
 
 use super::{Controls, Screen, Session, audio, events, input};

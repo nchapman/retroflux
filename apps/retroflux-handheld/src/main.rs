@@ -76,7 +76,7 @@ fn main() -> AppResult<()> {
             if std::env::var("LESSUI_DEVICE").as_deref() != Ok("brick") {
                 return Err("This build requires a TrimUI Brick".into());
             }
-            (Storage::lessui(Device::Brick)?, true, None)
+            (retroflux_handheld::lessui(Device::Brick)?, true, None)
         }
         Some("--device") => (
             Device::storage(

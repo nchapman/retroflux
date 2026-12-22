@@ -1,5 +1,5 @@
-use retroflux_device::Game;
 use retroflux_frontend::AppResult;
+use retroflux_frontend::playback::Game;
 use sdl2::event::{Event as SdlEvent, EventType, WindowEvent};
 use sdl2::joystick::Joystick;
 use std::path::PathBuf;
@@ -88,12 +88,18 @@ pub fn start(
     output: Option<GlesOutput>,
     wake: impl Fn() + Send + 'static,
 ) -> Result<Game, String> {
-    let core = storage.core(&launch, mapping)?;
+    let core = retroflux_handheld::select_core(storage, &launch, mapping)?;
     Game::start_libretro(
         launch,
         &storage.saves,
         move || {
-            let mut core = core.open()?;
+            let mut core = core.open_with(|path| {
+                #[allow(unsafe_code)]
+                // SAFETY: Only the trusted installation or an explicit --trusted-core
+                // can supply the path. The host joins each worker before reloading.
+                unsafe { retroflux_libretro::LibretroCore::open_reusable(path) }
+                    .map_err(|e| e.to_string())
+            })?;
             if let Some(output) = output {
                 core.set_hardware_api(HardwareApi::Gles2(output));
             }

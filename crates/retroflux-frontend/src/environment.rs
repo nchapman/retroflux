@@ -1,18 +1,23 @@
+//! Application layout under storage locations supplied by the host.
+#[cfg(feature = "playback")]
+pub mod card;
+#[cfg(feature = "playback")]
+pub mod managed;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use retroflux_frontend::Library;
 use retroflux_library::ListingOptions;
 
-use crate::AppResult;
+use crate::{AppResult, Library};
 
 /// Resolve the explicitly trusted root once, independently of the working
 /// directory. Inspect only its immediate names, never the contents of Cores.
-pub(super) struct Root {
-    pub path: PathBuf,
+pub struct Root {
+    path: PathBuf,
     // None records a duplicate. Only reject it when this child is used.
     names: BTreeMap<&'static str, Option<OsString>>,
 }
@@ -48,7 +53,11 @@ impl Root {
         Ok(Self { path, names })
     }
 
-    pub fn child(&self, name: &str) -> AppResult<PathBuf> {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn child(&self, name: &str) -> AppResult<PathBuf> {
         match self.names.get(name) {
             Some(Some(found)) => Ok(self.path.join(found)),
             Some(None) => {
@@ -84,7 +93,7 @@ impl Root {
 }
 
 /// Optional directories may be absent, but must not redirect outside ROOT.
-pub(super) fn directory_exists(path: &Path) -> Result<bool, String> {
+pub(crate) fn directory_exists(path: &Path) -> Result<bool, String> {
     match path.symlink_metadata() {
         Ok(meta) if meta.is_dir() => {
             if path

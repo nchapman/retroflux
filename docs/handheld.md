@@ -132,7 +132,7 @@ stderr without ending the session. Otherwise leave the variable unset.
 
 ## Trusted Libretro core
 
-Both hosts use the [system and extension registry](../crates/retroflux-libretro/src/bundled.rs)
+Both hosts use the [system and extension registry](../crates/retroflux-frontend/src/emulators/bundled.rs)
 to choose a fixed filename in `Cores/` beside the running executable, **not**
 in the working directory or library. Install regular files, not symlinks. A
 recognized game may appear before its core is installed; launching it reports

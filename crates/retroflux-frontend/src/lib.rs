@@ -1,11 +1,17 @@
-//! Retroflux application screens. Hosts translate OS events and own surfaces;
+//! Retroflux application composition. Hosts translate OS events and own surfaces;
 //! playback backends exchange commands and owned snapshots, never UI objects.
+
+#![forbid(unsafe_code)]
 
 use std::path::PathBuf;
 
 use retroflux_library::ListingOptions;
 
 mod application;
+pub mod emulators;
+pub mod environment;
+#[cfg(feature = "playback")]
+pub mod playback;
 pub use application::{Application, Backend, Event, Launch};
 mod game;
 pub use game::{Control, Draw, GameScreen};

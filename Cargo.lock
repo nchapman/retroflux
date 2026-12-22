@@ -2326,9 +2326,7 @@ dependencies = [
  "retroflux-sdk",
  "retroflux-video",
  "retroflux-window",
- "serde",
  "tempfile",
- "toml",
  "triple_buffer",
  "wgpu",
  "winit",
@@ -2342,12 +2340,10 @@ dependencies = [
  "android-activity",
  "libc",
  "ndk",
- "retroflux-device",
  "retroflux-frontend",
  "retroflux-input",
  "retroflux-libretro",
  "retroflux-video",
- "tempfile",
  "wgpu",
 ]
 
@@ -2411,23 +2407,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "retroflux-device"
-version = "0.2.0"
-dependencies = [
- "blake3",
- "retroflux-audio",
- "retroflux-core",
- "retroflux-frontend",
- "retroflux-input",
- "retroflux-library",
- "retroflux-libretro",
- "retroflux-player",
- "retroflux-runtime",
- "retroflux-video",
- "tempfile",
-]
-
-[[package]]
 name = "retroflux-frontend"
 version = "0.2.0"
 dependencies = [
@@ -2439,18 +2418,23 @@ dependencies = [
  "peniko",
  "png",
  "resvg",
+ "retroflux-audio",
  "retroflux-browser",
  "retroflux-core",
  "retroflux-input",
  "retroflux-library",
+ "retroflux-libretro",
+ "retroflux-player",
  "retroflux-runtime",
  "retroflux-theme",
  "retroflux-ui",
  "retroflux-video",
  "rusty_h264-common",
  "rusty_h264-decoder",
+ "serde",
  "serde_json",
  "tempfile",
+ "toml",
  "velato",
  "wgpu",
 ]
@@ -2474,7 +2458,6 @@ dependencies = [
  "pollster",
  "retroflux-audio",
  "retroflux-core",
- "retroflux-device",
  "retroflux-frontend",
  "retroflux-input",
  "retroflux-library",

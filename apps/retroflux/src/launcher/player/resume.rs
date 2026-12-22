@@ -3,7 +3,9 @@ use super::*;
 use crate::{AppResult, options, prepare_playback};
 use retroflux_core::{Host, Session};
 use retroflux_runtime::StateSlots;
-use std::{env, process};
+use std::env::consts::DLL_SUFFIX;
+use std::path::{Path, PathBuf};
+use std::{env, fs, process};
 
 use crate::battery;
 
@@ -107,7 +109,7 @@ fn playlists_with_identical_text_never_share_battery_or_resume() {
 
 fn worker(phase: &str) -> AppResult<()> {
     let root = Root::open(Path::new("."))?;
-    let system = retroflux_library::System::new(root.path.join("ROMs/diag"), PathBuf::new());
+    let system = retroflux_library::System::new(root.path().join("ROMs/diag"), PathBuf::new());
     let game = Game::new(
         system
             .root

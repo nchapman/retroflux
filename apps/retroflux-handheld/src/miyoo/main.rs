@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use display::Screen;
 use input::Controls;
-use retroflux_device::Game;
+use retroflux_frontend::playback::Game;
 use retroflux_frontend::{AppResult, Launch, Platform};
 use retroflux_handheld::{Session, Storage};
 
@@ -128,11 +128,19 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
     // Drop the application (and join the audio worker) before SDL on all paths.
     let mut host = Session::new(storage.application([])?, size, None, |launch| {
         let sender = notify.clone();
-        let core = storage.core(&launch, None)?;
+        let core = retroflux_handheld::select_core(&storage, &launch, None)?;
         Game::start_libretro_with_audio(
             launch,
             &storage.saves,
-            move || core.open(),
+            move || {
+                core.open_with(|path| {
+                    #[allow(unsafe_code)]
+                    // SAFETY: The trusted installation supplies only reusable cores.
+                    // This host joins each worker before reloading.
+                    unsafe { retroflux_libretro::LibretroCore::open_reusable(path) }
+                        .map_err(|e| e.to_string())
+                })
+            },
             move || {
                 let _ = sender.try_send(());
             },
@@ -210,7 +218,7 @@ fn main() -> AppResult<()> {
         }
         (Some("--lessui"), 1) => {
             let device = Device::lessui(&std::env::var("LESSUI_DEVICE")?)?;
-            run(Storage::lessui(device)?, Mode::Interactive)
+            run(retroflux_handheld::lessui(device)?, Mode::Interactive)
         }
         _ => Err(
             "Usage: retroflux-miyoo --local[-560p] SD_DIRECTORY | --onion DEV_DIRECTORY | --bench-onion ROM | --lessui | --smoke[-560p|-onion]".into(),

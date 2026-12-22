@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::preview::{Preview, SLOT_COUNT, Slot, capture};
+use crate::settings::Snapshot;
+use crate::{Command, Status};
 use retroflux_core::{Host, SaveState};
-use retroflux_frontend::preview::{Preview, SLOT_COUNT, Slot, capture};
-use retroflux_frontend::settings::Snapshot;
-use retroflux_frontend::{Command, Status};
 use retroflux_input::LiveInput;
 use retroflux_libretro::{CoreError, FastForwardOverride, LibretroSession};
 use retroflux_player::{Player, State};

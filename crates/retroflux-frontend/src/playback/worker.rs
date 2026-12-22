@@ -3,7 +3,7 @@ mod saves;
 mod settings;
 mod transport;
 
-use crate::log_launch;
+use super::log_launch;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -11,11 +11,11 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 use transport::Actions;
 
-#[cfg(feature = "device")]
+use crate::{Command as Action, Status};
+#[cfg(feature = "device-audio")]
 use retroflux_audio::Output;
 use retroflux_audio::{Sound, SoundStats};
 use retroflux_core::{AudioSink, AvInfo, Session, StereoSample};
-use retroflux_frontend::{Command as Action, Status};
 use retroflux_input::{LiveInput, PLAYERS, Pad};
 use retroflux_libretro::LibretroSession;
 use retroflux_player::{Command as Transport, Player, State, Stats};
@@ -203,7 +203,7 @@ impl Controls {
     }
 }
 
-#[cfg(any(feature = "device", test))]
+#[cfg(any(feature = "device-audio", test))]
 fn initial_audio_rate(mode: AvInfo) -> f64 {
     // A video-only core can enable audio mid-step. Prime only the converter;
     // Sound must still receive the negotiated mode.
@@ -214,7 +214,7 @@ fn initial_audio_rate(mode: AvInfo) -> f64 {
     }
 }
 
-#[cfg(feature = "device")]
+#[cfg(feature = "device-audio")]
 pub(super) fn open_sound(mode: AvInfo, volume: u8) -> Option<Sound> {
     match Output::open(None, initial_audio_rate(mode), 32, volume) {
         Ok(output) => Some(Sound::new(output, mode)),

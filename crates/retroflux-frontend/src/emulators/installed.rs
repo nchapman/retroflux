@@ -1,25 +1,34 @@
 //! The application installation is trusted, not the card's content tree.
 use std::path::{Path, PathBuf};
 
-use retroflux_frontend::Launch;
-use retroflux_libretro::{LibretroCore, bundled_core};
+use super::bundled_core;
+use crate::Launch;
+use retroflux_libretro::LibretroCore;
 
-use crate::{Profile, Storage};
+/// Installation supplied by the host, never by game metadata.
+pub enum Installation<'a> {
+    /// The OS extracts signed libraries here with a mandatory lib prefix.
+    Package(&'a Path),
+    BesideExecutable {
+        executable: &'a Path,
+        roms: &'a Path,
+        extra: Option<&'a Mapping>,
+    },
+}
 
-pub struct Core {
+pub struct SelectedCore {
     path: PathBuf,
     extension: String,
 }
 
-impl Core {
-    /// Called on the worker thread, never on the SDL event thread.
-    pub fn open(self) -> Result<LibretroCore, String> {
-        #[allow(unsafe_code)]
-        // SAFETY: Only fixed names in the trusted installation or an explicit
-        // --trusted-core authorize libraries and their dependencies. They must
-        // support coexistence and reinitialization on successive worker threads.
-        // The host joins each worker before starting another session.
-        let core = unsafe { LibretroCore::open_reusable(self.path) }.map_err(|e| e.to_string())?;
+impl SelectedCore {
+    /// The host authorizes the load on the worker. Check the actual core
+    /// before passing it any content.
+    pub fn open_with(
+        self,
+        load: impl FnOnce(&Path) -> Result<LibretroCore, String>,
+    ) -> Result<LibretroCore, String> {
+        let core = load(&self.path)?;
         let info = core.system_info().map_err(|e| e.to_string())?;
         // The loader can select an advertised cartridge member from a ZIP.
         let extract = self.extension == "zip" && !info.block_extract;
@@ -38,24 +47,42 @@ impl Core {
     }
 }
 
-impl<D: Profile> Storage<D> {
-    pub fn core(&self, launch: &Launch, extra: Option<&Mapping>) -> Result<Core, String> {
-        let extension = launch
-            .game
-            .path
+impl Installation<'_> {
+    pub fn resolve(&self, launch: &Launch) -> Result<SelectedCore, String> {
+        self.select(&launch.game.system.id, &launch.game.path)
+    }
+
+    fn select(&self, system: &str, game: &Path) -> Result<SelectedCore, String> {
+        let extension = game
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        let path = if let Some(id) = bundled_core(&launch.game.system.id, &extension) {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            installed(&exe, &self.roms, id)?
-        } else if let Some(mapping) = extra.filter(|m| m.extensions.contains(&extension)) {
-            mapping.path.clone()
-        } else {
-            return Err(format!("No core configured for .{extension}"));
+        let path = match (self, bundled_core(system, &extension)) {
+            (Self::Package(dir), Some(id)) => {
+                let name = format!("lib{id}_libretro.so");
+                let path = dir.join(&name);
+                if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+                    return Err(format!("{name} is not packaged in this installation"));
+                }
+                path
+            }
+            (
+                Self::BesideExecutable {
+                    executable, roms, ..
+                },
+                Some(id),
+            ) => installed(executable, roms, id)?,
+            (
+                Self::BesideExecutable {
+                    extra: Some(mapping),
+                    ..
+                },
+                None,
+            ) if mapping.extensions.contains(&extension) => mapping.path.clone(),
+            _ => return Err(format!("No core configured for {system} .{extension}")),
         };
-        Ok(Core { path, extension })
+        Ok(SelectedCore { path, extension })
     }
 }
 
@@ -85,7 +112,7 @@ pub struct Mapping {
 }
 
 impl Mapping {
-    pub fn new(path: &Path, types: &str, roms: &Path) -> retroflux_frontend::AppResult<Self> {
+    pub fn new(path: &Path, types: &str, roms: &Path) -> crate::AppResult<Self> {
         let path = path.canonicalize()?;
         if !path.is_file() || path.starts_with(roms.canonicalize()?) {
             return Err("--trusted-core must name a library outside ROMs".into());
@@ -117,6 +144,24 @@ fn extensions(types: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_uses_only_known_ids_and_installed_libraries() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = Installation::Package(dir.path());
+        for (system, game, id) in [
+            ("pulse", "demo.pulse", "pulse"),
+            ("gb", "../../other.GB", "gb"),
+            ("psx", "disc.bin", "psx"),
+        ] {
+            assert!(package.select(system, Path::new(game)).is_err());
+            let path = dir.path().join(format!("libretroflux_{id}_libretro.so"));
+            std::fs::write(&path, []).unwrap();
+            assert_eq!(package.select(system, Path::new(game)).unwrap().path, path);
+        }
+        assert!(package.select("../../gb", Path::new("other.gb")).is_err());
+        assert!(package.select("gb", Path::new("libother.so")).is_err());
+    }
 
     #[test]
     fn installed_cores_are_regular_files_beside_the_executable() {

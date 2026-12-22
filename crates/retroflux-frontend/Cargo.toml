@@ -7,16 +7,23 @@ publish.workspace = true
 
 [features]
 default = ["gpu"]
+playback = ["dep:retroflux-audio", "dep:retroflux-libretro", "dep:retroflux-player"]
+device-audio = ["playback", "retroflux-audio/device", "theme-sounds"]
 theme-sounds = ["dep:cpal"]
 gpu = ["dep:wgpu", "retroflux-ui/gpu", "retroflux-video/gpu"]
 
 [dependencies]
 blake3.workspace = true
+retroflux-audio = { workspace = true, features = ["playback"], optional = true }
+retroflux-libretro = { workspace = true, optional = true }
+retroflux-player = { workspace = true, optional = true }
 chrono.workspace = true
 cpal = { workspace = true, optional = true }
 gif = { version = "=0.14.2", default-features = false, features = ["std", "raii_no_panic"] }
 peniko = "0.6"
+serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 velato = { version = "=0.13.0", default-features = false }
 retroflux-theme.workspace = true
 resvg.workspace = true
@@ -37,5 +44,13 @@ png.workspace = true
 tempfile.workspace = true
 retroflux-ui = { workspace = true, features = ["software"] }
 
-[lints]
-workspace = true
+[[test]]
+name = "playback"
+required-features = ["playback"]
+
+# The library forbids unsafe code; only the Pulse integration test loads a core.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

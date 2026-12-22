@@ -1,96 +1,44 @@
 //! Launch, storage and application lifecycle shared by the SDL2 and SDL 1.2 hosts.
-mod core;
-pub use core::{Core, Mapping};
+pub use retroflux_frontend::emulators::Mapping;
+use retroflux_frontend::emulators::{Installation, SelectedCore};
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use retroflux_device::{Game, log_launch};
-use retroflux_frontend::{
-    AppResult, Application, Draw, Event, Launch, Library, Presentation, menu::Menu,
-};
+pub use retroflux_frontend::environment::card::{Profile, Storage};
+use retroflux_frontend::playback::{Game, log_launch};
+use retroflux_frontend::{AppResult, Application, Draw, Event, Launch, Presentation};
 use retroflux_input::{Button, Pad};
-use retroflux_libretro::BUNDLED_EXTENSIONS;
 
-pub trait Profile: Copy {
-    fn data_directory(self) -> &'static str;
-    fn platform(self) -> retroflux_frontend::Platform;
+pub fn lessui<D: Profile>(device: D) -> AppResult<Storage<D>> {
+    fn directory(key: &str) -> AppResult<PathBuf> {
+        let path = PathBuf::from(std::env::var_os(key).ok_or_else(|| format!("Missing {key}"))?);
+        if !path.is_absolute() {
+            return Err(format!("Invalid LessUI directory: {key}").into());
+        }
+        Ok(path)
+    }
+
+    Ok(Storage::split(
+        device,
+        &directory("SDCARD_PATH")?,
+        &directory("USERDATA_PATH")?,
+        &directory("SAVES_PATH")?,
+    ))
 }
 
-pub struct Storage<D> {
-    pub device: D,
-    pub roms: PathBuf,
-    pub data: PathBuf,
-    pub saves: PathBuf,
-}
-
-impl<D: Profile> Storage<D> {
-    pub fn card(device: D, root: &Path) -> Self {
-        let data = device.data_directory();
-        Self {
-            device,
-            roms: root.join("ROMs"),
-            data: root.join(data),
-            saves: root.join("Saves/Retroflux"),
-        }
+pub fn select_core<D>(
+    storage: &Storage<D>,
+    launch: &Launch,
+    extra: Option<&Mapping>,
+) -> Result<SelectedCore, String> {
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    Installation::BesideExecutable {
+        executable: &executable,
+        roms: &storage.roms,
+        extra,
     }
-
-    pub fn local(device: D, root: &Path) -> AppResult<Self> {
-        let storage = Self::card(device, root);
-        std::fs::create_dir_all(storage.roms.join("pulse"))?;
-        let pulse = storage.roms.join("pulse/Pulse.pulse");
-        if !pulse.try_exists()? {
-            std::fs::write(pulse, [0])?;
-        }
-        Ok(storage)
-    }
-
-    pub fn lessui(device: D) -> AppResult<Self> {
-        fn directory(key: &str) -> AppResult<PathBuf> {
-            let path =
-                PathBuf::from(std::env::var_os(key).ok_or_else(|| format!("Missing {key}"))?);
-            if !path.is_absolute() {
-                return Err(format!("Invalid LessUI directory: {key}").into());
-            }
-            Ok(path)
-        }
-        Ok(Self {
-            device,
-            roms: directory("SDCARD_PATH")?.join("ROMs"),
-            data: directory("USERDATA_PATH")?.join("Retroflux"),
-            saves: directory("SAVES_PATH")?.join("Retroflux"),
-        })
-    }
-
-    pub fn library(&self) -> Library {
-        let mut library = Library {
-            root: self.roms.clone(),
-            options: Default::default(),
-        };
-        // Handhelds cannot switch discs during playback, so keep each one launchable.
-        library.options.show_discs = true;
-        library
-    }
-
-    pub fn application<'a>(
-        &self,
-        extra: impl IntoIterator<Item = &'a str>,
-    ) -> AppResult<Application<Game>> {
-        Ok(Application::new(self.device.platform(), self.menu(extra)?))
-    }
-
-    fn menu<'a>(&self, extra: impl IntoIterator<Item = &'a str>) -> AppResult<Menu> {
-        if !self.roms.is_dir() {
-            return Err("No ROMs directory on SD card".into());
-        }
-        std::fs::create_dir_all(&self.data)?;
-        std::fs::create_dir_all(&self.saves)?;
-        let mut extensions = BUNDLED_EXTENSIONS.to_vec();
-        extensions.extend(extra);
-        let mut menu = Menu::with_storage(self.library(), self.data.clone(), true, &extensions);
-        menu.load_optional_theme(&self.data.join("Theme"));
-        Ok(menu)
-    }
+    .resolve(launch)
 }
 
 fn draw(
@@ -271,60 +219,6 @@ pub fn verify_state(game: &mut Game, end: Instant, mut wait: impl FnMut()) -> Ap
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn handheld_library_accepts_profile_and_explicit_external_formats() -> AppResult<()> {
-        use retroflux_frontend::menu::Message;
-
-        #[derive(Clone, Copy)]
-        struct TestDevice;
-        impl Profile for TestDevice {
-            fn data_directory(self) -> &'static str {
-                "data"
-            }
-            fn platform(self) -> retroflux_frontend::Platform {
-                retroflux_frontend::Platform::TrimuiBrick
-            }
-        }
-
-        let root = tempfile::tempdir()?;
-        let storage = Storage::card(TestDevice, root.path());
-        let system = storage.roms.join("fixtures");
-        std::fs::create_dir_all(&system)?;
-        let candidates = [
-            "gb", "gbc", "pulse", "gba", "nes", "sfc", "smc", "gdi", "zip",
-        ];
-        for ext in candidates {
-            std::fs::write(system.join(format!("{ext}.{ext}")), [])?;
-        }
-        let mut menu = storage.menu(["gdi"])?;
-        let end = Instant::now() + Duration::from_secs(5);
-        let wait = |menu: &mut Menu| {
-            while menu.loading() {
-                assert!(Instant::now() < end);
-                menu.update();
-                std::thread::yield_now();
-            }
-        };
-        wait(&mut menu);
-        assert!(menu.apply(Message::Browse(0)).is_none());
-        wait(&mut menu);
-        let names: Vec<_> = (0..)
-            .map_while(|i| menu.apply(Message::Browse(i)).map(|game| game.name))
-            .collect();
-        for ext in candidates {
-            assert_eq!(
-                names.iter().any(|name| name == ext),
-                ext == "gdi" || BUNDLED_EXTENSIONS.contains(&ext),
-                "{ext}"
-            );
-        }
-        for ext in ["gb", "gbc", "pulse", "nes", "gba", "sfc", "smc"] {
-            assert!(BUNDLED_EXTENSIONS.contains(&ext), "{ext}");
-        }
-        Ok(())
-    }
-
     #[test]
     fn ready_follows_the_first_successful_presentation_only() -> AppResult<()> {
         let dir = tempfile::tempdir()?;

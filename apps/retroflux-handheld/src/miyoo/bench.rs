@@ -2,11 +2,11 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use retroflux_device::Game;
+use retroflux_frontend::emulators::fixture_system;
+use retroflux_frontend::playback::Game;
 use retroflux_frontend::{AppResult, Launch};
 use retroflux_handheld::{Action, Session, Storage};
 use retroflux_input::{Button, Pad};
-use retroflux_libretro::bundled_core;
 
 use super::{Device, Mode, sdl};
 
@@ -24,21 +24,12 @@ fn prepare(device: Device, root: &Path, source: &Path) -> AppResult<Storage<Devi
         .and_then(|name| name.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let system = match ext.as_str() {
-        "cue" => return Err("Use a single-file benchmark image".into()),
-        "sfc" | "smc" | "swc" | "fig" | "bs" | "st" => "snes",
-        "gen" | "md" => "genesis",
-        "sms" => "mastersystem",
-        "gg" => "gamegear",
-        "chd" => "psx",
-        "bin" | "zip" => &folder,
-        _ => &ext,
-    };
-    if bundled_core(system, &ext).is_none() || !source.is_file() {
-        return Err(
-            "Expected a supported game file (put ZIP or BIN under its system folder)".into(),
-        );
+    if ext == "cue" {
+        return Err("Use a single-file benchmark image".into());
     }
+    let system = fixture_system(&folder, &ext)
+        .filter(|_| source.is_file())
+        .ok_or("Expected a supported game file (put ZIP or BIN under its system folder)")?;
     // No Pulse seeding, user settings, prior history or adjacent saves.
     let storage = Storage::card(device, root);
     std::fs::create_dir(&storage.roms)?;

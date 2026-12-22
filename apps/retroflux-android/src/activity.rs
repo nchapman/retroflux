@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use android_activity::{AndroidApp, MainEvent, PollEvent, WindowManagerFlags};
-use retroflux_device::Game;
 use retroflux_frontend::WgpuDisplay;
-use retroflux_frontend::{Application, Event, Platform};
+use retroflux_frontend::playback::Game;
+use retroflux_frontend::{Application, Event, emulators::Installation, environment::managed};
 use retroflux_libretro::LibretroCore;
 use retroflux_video::{Presenter, Scale};
 
@@ -82,11 +82,11 @@ struct Host {
 
 impl Host {
     fn new(storage: PathBuf, external: Option<PathBuf>) -> Result<Self> {
-        let root = crate::library_root(&storage, external.as_deref())?;
+        let (frontend, saves) = managed::android(storage, external.as_deref())?;
         Ok(Self {
-            saves: storage.join("Saves"),
+            saves,
             libraries: packaged_libraries()?,
-            frontend: Application::new(Platform::Android, crate::library_menu(root, storage)),
+            frontend,
             controls: Controls::default(),
             surface: None,
             resumed: false,
@@ -99,20 +99,20 @@ impl Host {
     fn dispatch(&mut self, app: &AndroidApp, event: Event) {
         if let Some(launch) = self.frontend.input(event) {
             let waker = app.create_waker();
-            let game =
-                crate::core_name(&launch.game.system.id, &launch.game.path).and_then(|name| {
-                    let path = self.libraries.join(&name);
-                    if !path.is_file() {
-                        return Err(format!("{name} is not packaged in this APK"));
-                    }
+            let game = Installation::Package(&self.libraries)
+                .resolve(&launch)
+                .and_then(|core| {
                     Game::start_libretro(
                         launch,
                         &self.saves,
                         move || {
-                            #[allow(unsafe_code)]
-                            // SAFETY: Only trusted, reusable cores shipped beside the host in
-                            // the signed APK are eligible. The frontend joins successive sessions.
-                            unsafe { LibretroCore::open_reusable(path) }.map_err(|e| e.to_string())
+                            core.open_with(|path| {
+                                #[allow(unsafe_code)]
+                                // SAFETY: The installation is the signed APK's extracted library
+                                // directory. It contains trusted, reusable cores only.
+                                unsafe { LibretroCore::open_reusable(path) }
+                                    .map_err(|e| e.to_string())
+                            })
                         },
                         move || waker.wake(),
                     )
