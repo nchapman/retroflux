@@ -49,7 +49,7 @@ const designs = [
 const ratios = { "4:3": 4 / 3, "16:9": 16 / 9, "1:1": 1 };
 const defaults = {
   design: 0,
-  transition: "Iris" as Transition,
+  transition: "Reveal" as Transition,
   ratio: ratios["4:3"],
 };
 const controls = [

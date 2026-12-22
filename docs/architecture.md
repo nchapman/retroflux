@@ -116,6 +116,9 @@ surface has no cached image. No emulator step is needed to redraw the menu.
 On completion, the application joins the backend and clears the old image
 before returning to the same library selection.
 
+For the proposed default menus, see the [Clean menu Rust handoff](../tools/menu-studio/port.md).
+It describes the interactive prototype and planned changes, not current playback behavior.
+
 ## Applications and workers
 
 - **`retroflux`** hosts the desktop [library](library.md#launch-games) in a

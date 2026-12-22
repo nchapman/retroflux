@@ -1,10 +1,46 @@
-# Clean menu port notes
+# Clean menu Rust handoff
+
+**Target:** Clean for the default menus and unthemed library, with Geist
+Variable, mint (`#69eed1`) and Reveal. Retro and Friendly are visual comparisons,
+not prerequisites for the first Rust implementation. Keep installed library
+themes working. Use a controller for a system and a cartridge for a game.
+The stock background follows the accent; themed surfaces use the theme's
+primary color or a precomputed system tint, never screenshot sampling.
 
 Use the Studio as a visual and interaction reference, not as a second settings
 schema. Keep navigation, settings and actions in the [shared frontend](../../docs/architecture.md).
 Use native setting IDs and core option keys, not the prototype's English labels
 or array positions. The Studio toolbar and browser input adapter aren't part of
 the runtime UI.
+
+## Start here
+
+From the checkout root, run `cd tools/menu-studio`, `npm ci`, then `npm run dev`
+(Node 26 tested). Open the local URL printed by Vite. Use **Library** to launch,
+return to the pause menu and confirm **Quit Game**. **Controls** lists keyboard
+and controller bindings. **Expand** removes the Studio frame. Run `npm test`
+and `npm run build` in the same directory to check the reference.
+
+Suggested Rust implementation order:
+
+1. Start with one end-to-end slice: the unthemed library, launch, pause,
+   resume and confirmed quit with Instant. Preserve selection on return.
+   Trace [Application](../../crates/retroflux-frontend/src/application.rs),
+   [GameScreen](../../crates/retroflux-frontend/src/game.rs) and the existing
+   [pause flow](../../crates/retroflux-frontend/src/pause.rs). Use
+   [Preview.tsx](src/Preview.tsx) and [preview.css](src/preview.css) for visual
+   comparisons, including the shaded frozen gameplay behind Pause.
+2. Share the row behaviors below across [menus](../../crates/retroflux-frontend/src/menu.rs)
+   and [settings](../../crates/retroflux-frontend/src/settings.rs). Compare
+   [menu.ts](src/menu.ts), [library actions](src/LibraryActions.tsx),
+   [controls](src/Controls.tsx) and [toast samples](src/toasts.tsx). Exercise
+   controller, keyboard and pointer paths, including cancellation and focus
+   restoration. Don't port mock games, saves or settings values.
+3. Add the transition policy below in the frontend. Pass composition work to
+   [Presentation](../../crates/retroflux-frontend/src/ui/graphics.rs), not
+   menu navigation or session ownership. Compare [scene.ts](src/scene.ts) and
+   [Portal.tsx](src/Portal.tsx) for timing and input behavior only. The Studio
+   uses a still image; it cannot validate live playback or renderer budgets.
 
 ## Four row behaviors
 
@@ -45,12 +81,45 @@ Reveal instead opens the game frame directly over the library in one 480 ms
 pass. On quit the same circle contracts to uncover the library. No black
 midpoint or zoom: the game keeps its final scale throughout.
 
-For the port, wait for the first game frame before opening. Iris needs only
-one scene at a time: software can cover the outside of the circle with two
-opaque spans per row. Reveal needs both sources briefly. Reuse the first or
-last game frame over a static menu, copying only the span inside the circle
-on each row. Neither effect needs a per-pixel distance test. Measure memory
-and frame time on each renderer before choosing a default.
+### Rust target: live game, stationary library
+
+Keep all five choices. Prefer **Reveal**. If a renderer can't hold both sources
+or meet the measured playback budget, use **Fade** for that handoff without
+changing the saved preference. Decide before starting, not midway or by device
+name. Reduced motion always uses **Instant**. Keep game transitions separate
+from themed library navigation and its simulated Transitions setting.
+
+- **Launch:** cache the library once. Wait for the first presentable game frame
+  before starting the clock. Present fresh frames from the worker inside the
+  expanding circle; don't scale or freeze the first frame. Release the cache
+  at full coverage. On startup failure restore the selected row and show the
+  error rather than leaving input locked.
+- **Quit:** prepare the destination library once with the return selection.
+  Contract the live game over it, not the pause dialog. Release game resources
+  through the normal stop and join path. Never wait on animation completion
+  to handle host shutdown, worker failure or surface loss.
+- **Lifecycle constraint:** [PlaybackControl](../../crates/retroflux-frontend/src/playback.rs)
+  currently pauses in the menu and Quit goes straight to stop. A live exit
+  would require an explicit pre-stop phase with neutral input. Advancing a
+  paused core can change saves. Resolve and test the save boundary before
+  enabling live exit; use Fade over the paused frame if that boundary can't
+  be preserved. Don't synthesize Suspend or resume a stopped worker.
+- **Input:** discard menu and game actions during the handoff, including
+  repeats. Require release of the initiating button before accepting it again.
+  Keep host lifecycle events responsive.
+
+Use half the viewport diagonal as the full radius and the Studio easing
+`cubic-bezier(.42, 0, .58, 1)`. On wgpu and GLES 2, try clipping the current
+video over a cached menu texture. In RGB565, copy the game span inside the
+circle on each row, restoring newly exposed library pixels on exit. Iris only
+needs two opaque spans outside the circle. Avoid readback and per-pixel
+software distance tests.
+
+Verify with visibly changing frames: check that video advances while library
+pixels stay unchanged outside the circle, including on quit. Test a delayed
+first frame, failed launch, held Select, interrupted exit, reduced motion and
+forced fallback. Check save contents, audio continuity and exactly one teardown.
+Run `mise run check` from the checkout root alongside the renderer checks below.
 
 ## One responsive layout
 
