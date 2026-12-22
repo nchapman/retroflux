@@ -71,6 +71,12 @@ class ReleaseTests(unittest.TestCase):
                 elf = bytearray(64)
                 elf[:7] = b"\x7fELF\x02\x01\x01"
                 elf[16:20] = bytes([3, 0, 183 if android else 62, 0])
+                if triple == "armv7-unknown-linux-gnueabihf":
+                    self.assertIn("-Ctarget-cpu=cortex-a7", env["CARGO_ENCODED_RUSTFLAGS"])
+                    self.assertIn("--sysroot=", env["CFLAGS_armv7_unknown_linux_gnueabihf"])
+                    elf[4], elf[18], elf[37], elf[39] = 1, 40, 4, 5
+                else:
+                    self.assertNotIn("cortex-a7", env["CARGO_ENCODED_RUSTFLAGS"])
                 (output / "libretroflux_psx_libretro.so").write_bytes(elf)
                 stdout = None
             elif args[0] == sys.executable:
@@ -78,13 +84,28 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(args[-1], "")
                 stdout = b'["retroflux-psx", "0.2.0", "chd|cue|bin", true]'
             else:
-                self.assertEqual(args[0].name, "llvm-nm")
+                self.assertEqual(Path(args[0]).name, "llvm-nm")
                 self.assertIn("--defined-only", args)
-                stdout = symbols
+                stdout = symbols if "android" in str(args[-1]) else "".join(
+                    f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS)
             return subprocess.CompletedProcess(args, 0, stdout=stdout)
 
         with patch("subprocess.run", side_effect=command):
-            release.build(self.src, self.out, release.PSX, VERSION, self.work / "ndk", self.work)
+            sdk = self.work / "sdk"
+            (sdk / "arm-linux-gnueabihf/libc/usr/include").mkdir(parents=True)
+            release.build(self.src, self.out, release.PSX, VERSION, self.work / "ndk", self.work, sdk)
+
+    def test_linux_armv7_requires_elf32_arm_hard_float(self):
+        elf = bytearray(52)
+        elf[:7] = bytes.fromhex("7f454c46 010101")
+        elf[16:20] = bytes.fromhex("0300 2800")
+        elf[36:40] = bytes.fromhex("00040005")
+        release.desktop.check_library(elf, "linux-armv7")
+        for offset, value in [(4, 2), (5, 2), (16, 2), (18, 3), (37, 2), (37, 6), (39, 4)]:
+            bad = elf.copy()
+            bad[offset] = value
+            with self.assertRaises(ValueError):
+                release.desktop.check_library(bad, "linux-armv7")
 
     def test_pico_requires_png_and_both_port_notices(self):
         meta = dict(id="retroflux_pico", expected_name="retroflux-pico",
@@ -105,9 +126,10 @@ class ReleaseTests(unittest.TestCase):
         for name in ("NOTICE-FAKE-08", "NOTICE-Retroflux"):
             self.assertIn(name, files)
 
-    def test_psx_pair_includes_required_bios_metadata_but_no_bios(self):
+    def test_psx_builds_include_required_bios_metadata_but_no_bios(self):
         self.build_psx("".join(f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS))
         for target, suffix, extensions in (("linux-x86_64", ".so", "chd|cue|bin"),
+                                            ("linux-armv7", ".so", "chd|cue|bin"),
                                             ("android-arm64", "_android.so", "chd|bin")):
             with zipfile.ZipFile(self.out / f"retroflux-psx-0.2.0-{target}.zip") as archive:
                 info = tomllib.loads(archive.read("retroflux_psx_libretro.info").decode())

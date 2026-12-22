@@ -195,6 +195,16 @@ cargo build --frozen --release -p retroflux -p retroflux-lab -p retroflux-pulse-
     return intro + f"""Desktop:
 {build}
 
+Linux ARM 32-bit ARMv7 hard-float (Rust armv7-unknown-linux-gnueabihf, Clang, LLD, llvm-ar):
+Set MIYOO_SDK to the absolute path of the extracted LessUI Miyoo Mini SDK
+(see tools/miyoo-build.sh sdk in the Retroflux packaging revision).
+sysroot="$MIYOO_SDK/arm-linux-gnueabihf/libc"
+export CC_armv7_unknown_linux_gnueabihf=clang AR_armv7_unknown_linux_gnueabihf=llvm-ar
+export CFLAGS_armv7_unknown_linux_gnueabihf="--sysroot=$sysroot -mcpu=cortex-a7"
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=clang
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-Ctarget-cpu=cortex-a7 -Cstrip=symbols -Clink-arg=--target=arm-linux-gnueabihf -Clink-arg=--sysroot=$sysroot -Clink-arg=--gcc-toolchain=$MIYOO_SDK -Clink-arg=-fuse-ld=lld"
+{build} --target armv7-unknown-linux-gnueabihf
+
 Android ARM64 (Linux x86-64, Android NDK, Rust aarch64-linux-android target preinstalled):
 tools="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 export CC_aarch64_linux_android="$tools/aarch64-linux-android24-clang"

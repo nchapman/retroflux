@@ -149,7 +149,7 @@ def check_exports(exports):
                  if len(fields := line.split()) >= 2 and fields[-2] == "T"}
     missing = {"retro_" + name for name in EXPORTS} - functions
     if missing:
-        raise ValueError(f"missing Android exports: {sorted(missing)}")
+        raise ValueError(f"missing libretro exports: {sorted(missing)}")
 
 
 def manifest(folder, target, revisions):

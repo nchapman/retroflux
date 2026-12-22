@@ -21,7 +21,7 @@ def verify(folder, product, tag, revision):
     source = f"{stem}-source-vendored.tar.gz"
     targets = set(TARGETS)
     if product == "retroflux":
-        targets.remove("android-arm64")
+        targets.difference_update(("android-arm64", "linux-armv7"))
     expected = {source} | {f"{stem}-{target}.zip" for target in targets}
     actual = {p.name for p in folder.iterdir()} - {"SHA256SUMS"}
     if actual != expected:
@@ -67,7 +67,8 @@ def release_notes(product, body):
     instructions = ("Download the desktop ZIP for your platform. It includes Retroflux, Lab and Pulse. "
                     "Download emulator cores separately." if product == "retroflux" else
                     "Download the ZIP for your platform. It includes a libretro core and its `.info` file. "
-                    "Android ARM64 packages are libraries, not APKs; Android checks are static only.")
+                    "Linux ARM 32-bit (linux-armv7) targets ARMv7 hard-float devices such as the Miyoo Mini, not x86. "
+                    "Android ARM64 packages are libraries, not APKs. Both ARM builds receive static checks only.")
     if product == "retroflux-genesis":
         instructions += ("\n\n**Non-commercial use only.** No sale or commercial use. Redistribute with "
                          "complete corresponding source and notices. See `LICENSE-Genesis-Plus-GX.txt`.")
@@ -99,8 +100,15 @@ def publish(folder, product, tag, revision, source, hashes):
     check_tag()
     existing = gh("api", "--paginate", f"repos/{repo}/releases", "--jq", ".[].tag_name")
     if tag not in existing.splitlines():
+        # gh rejects --notes-from-tag with -R. The local checkout is the
+        # packaging recipe, not necessarily the repository being released.
+        ref = json.loads(gh("api", f"repos/{repo}/git/ref/tags/{tag}"))["object"]
+        if ref["type"] == "tag":
+            notes = json.loads(gh("api", f"repos/{repo}/git/tags/{ref['sha']}"))["message"]
+        else:
+            notes = json.loads(gh("api", f"repos/{repo}/git/commits/{revision}"))["message"]
         gh("release", "create", tag, "-R", repo, "--verify-tag", "--title", tag,
-           "--notes-from-tag", "--draft")
+           "--notes-file", "-", "--draft", input=notes)
     current = release()
     missing = missing_assets(hashes, current["assets"])
     if source in missing:

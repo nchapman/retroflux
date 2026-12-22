@@ -19,6 +19,7 @@ from package_core import NUMBER, regular
 
 FRONTEND = "retroflux"
 GENESIS = "retroflux-genesis"
+ARMV7 = "armv7-unknown-linux-gnueabihf"
 PICO = "retroflux-pico"
 PSX = "retroflux-psx"
 LICENSES = {
@@ -137,7 +138,7 @@ def render_info(meta, product, version, target, abi):
         # PSX's CUE reader is compiled only for macOS and Linux, not Android.
         if target == "android-arm64":
             extensions = "|".join(ext for ext in extensions.split("|") if ext != "cue")
-        expected = "chd|cue|bin" if target in ("linux-x86_64", "macos-arm64") else "chd|bin"
+        expected = "chd|cue|bin" if target in ("linux-x86_64", "linux-armv7", "macos-arm64") else "chd|bin"
         if extensions != expected:
             raise ValueError("unexpected PSX extensions")
     elif firmware:
@@ -208,6 +209,9 @@ def install(product, version, target, core):
         text += (f"Load {core} with a matching libretro frontend. "
                  "For RetroArch, install the library in Cores and the .info file in Core Info. "
                  "Supply your own game files.\n")
+        if target == "linux-armv7":
+            text += ("Linux ARM 32-bit: use an ARMv7 hard-float libretro host (Miyoo Mini / Cortex-A7). "
+                     "Not x86 or Android. Static checks only.\n")
         if target == "android-arm64":
             text += "Use an arm64-v8a host (API 24+). Static checks only; not an APK.\n"
         if product == PSX:
@@ -253,7 +257,22 @@ def validate_source(src, output, product, version):
         raise ValueError("wrong source product or version")
 
 
-def build(src, output, product, version, ndk, work):
+def armv7_env(env, sdk):
+    # Use the handheld's headers and libraries, not the runner's newer glibc.
+    root = sdk.resolve()
+    sysroot = root / "arm-linux-gnueabihf/libc"
+    if not (sysroot / "usr/include").is_dir():
+        raise ValueError("missing Miyoo ARMv7 sysroot")
+    flags = ["-Ctarget-cpu=cortex-a7", "-Cstrip=symbols", "-Clink-arg=--target=arm-linux-gnueabihf",
+             f"-Clink-arg=--sysroot={sysroot}", f"-Clink-arg=--gcc-toolchain={root}",
+             "-Clink-arg=-fuse-ld=lld"]
+    return dict(env, CC_armv7_unknown_linux_gnueabihf="clang", AR_armv7_unknown_linux_gnueabihf="llvm-ar",
+                CFLAGS_armv7_unknown_linux_gnueabihf=f"--sysroot={sysroot} -mcpu=cortex-a7",
+                CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="clang",
+                CARGO_ENCODED_RUSTFLAGS="\x1f".join([env["CARGO_ENCODED_RUSTFLAGS"], *flags]))
+
+
+def build(src, output, product, version, ndk, work, miyoo_sdk=None):
     validate_source(src, output, product, version)
     src = src.resolve()
     rust = subprocess.check_output(["rustc", "-vV"], cwd=src, text=True, timeout=30).splitlines()
@@ -261,6 +280,10 @@ def build(src, output, product, version, ndk, work):
     if host not in desktop.HOSTS or "release: 1.99.0" not in rust:
         raise ValueError("expected Rust 1.99.0 on a supported desktop host")
     targets = {host: desktop.HOSTS[host]}
+    if miyoo_sdk:
+        if product == FRONTEND or targets[host] != "linux-x86_64":
+            raise ValueError("--miyoo-sdk requires a Linux core build")
+        targets[ARMV7] = "linux-armv7"
     if ndk:
         if product == FRONTEND or targets[host] != "linux-x86_64":
             raise ValueError("--android-ndk requires a Linux core build")
@@ -292,17 +315,21 @@ def build(src, output, product, version, ndk, work):
             folder = work / target
             folder.mkdir()
             files = common.copy()
-            if triple == desktop.ANDROID:
-                env.update(CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=cc, CC_aarch64_linux_android=cc,
-                           AR_aarch64_linux_android=str(tools / "llvm-ar"))
+            build_env = env
+            if triple == ARMV7:
+                build_env = armv7_env(env, miyoo_sdk)
+            elif triple == desktop.ANDROID:
+                build_env = dict(env, CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=cc,
+                                 CC_aarch64_linux_android=cc, AR_aarch64_linux_android=str(tools / "llvm-ar"))
             desktop.run("cargo", "build", "--frozen", "--release", "--target", triple,
-                        *packages, env=env, cwd=src)
+                        *packages, env=build_env, cwd=src)
             release = work / "target" / triple / "release"
             core = desktop.library(release, stem, folder, target)
             files[core.name] = core
-            if triple == desktop.ANDROID:
+            if triple in (desktop.ANDROID, ARMV7):
+                nm = tools / "llvm-nm" if triple == desktop.ANDROID else "llvm-nm"
                 symbols = subprocess.check_output(
-                    [tools / "llvm-nm", "-D", "--defined-only", "--extern-only", core],
+                    [nm, "-D", "--defined-only", "--extern-only", core],
                     text=True, timeout=30)
                 desktop.check_exports(symbols)
             else:
@@ -334,9 +361,11 @@ def main():
     parser.add_argument("--product", required=True, choices=(FRONTEND, *LICENSES))
     parser.add_argument("--version", required=True)
     parser.add_argument("--android-ndk", type=Path)
+    parser.add_argument("--miyoo-sdk", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        build(args.source, args.output, args.product, args.version, args.android_ndk, Path(tmp).resolve())
+        build(args.source, args.output, args.product, args.version, args.android_ndk, Path(tmp).resolve(),
+              args.miyoo_sdk)
 
 
 if __name__ == "__main__":

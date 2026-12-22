@@ -5,12 +5,12 @@
 set -eu
 
 usage() {
-    echo 'Usage: sh tools/miyoo-build.sh build | smoke [--compare] | package' >&2
+    echo 'Usage: sh tools/miyoo-build.sh sdk | build | smoke [--compare] | package' >&2
     exit 2
 }
 
 mode=${1:-}
-case $mode in build|package|smoke) ;; *) usage ;; esac
+case $mode in sdk|build|package|smoke) ;; *) usage ;; esac
 compare=false
 if [ "$mode" = smoke ] && [ "$#" -eq 2 ] && [ "$2" = --compare ]; then
     compare=true
@@ -38,6 +38,11 @@ if [ ! -d "$sdk" ]; then
         docker cp "$container:/opt/miyoomini-toolchain/." "$tmp"
         mv -T "$tmp" "$sdk"
     )
+fi
+
+if [ "$mode" = sdk ]; then
+    printf '%s\n' "$sdk"
+    exit 0
 fi
 
 export CC_armv7_unknown_linux_gnueabihf=clang

@@ -162,7 +162,10 @@ Retroflux commit. Update both references together when changing the recipe.
    with vendored dependencies. No private ROMs, firmware or local profiles.
 2. Build offline from that archive on all three desktops. Check metadata and
    exports, run ROM-free smoke tests where possible (PSX requires firmware)
-   and inspect Android core binaries on Linux. These checks do not establish
+   and inspect both cross-built libraries on Linux. **Linux ARM 32-bit**
+   (`linux-armv7`) means ARMv7 hard-float for the Miyoo Mini's Cortex-A7,
+   not x86 or Android. The Linux runner uses the [handheld SDK](miyoo-mini.md)
+   for this target and the NDK for Android ARM64. These checks do not establish
    hardware compatibility or substitute for real-device qualification.
 3. Verify the complete set, create `SHA256SUMS`, check the tag again and
    upload source before binaries. Check GitHub's asset digests before
