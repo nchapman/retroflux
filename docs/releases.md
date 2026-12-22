@@ -147,6 +147,17 @@ and the release gates below before shipping any binaries.
    and archives. Prepare versioned archives, checksums and release notes;
    require explicit approval before pushing, tagging or publishing.
 
+### Publishing a source release
+
+Pushing a stable `vMAJOR.MINOR.PATCH` tag now **publishes a GitHub Release**
+in Retroflux and each of the six core repositories (NES, SNES, GB, GBA,
+Genesis and PSX). Finish qualification before pushing: the [release workflow](../.github/workflows/release.yml)
+runs independently of CI. Use an annotated tag with the public release notes.
+The workflow checks the workspace version and remote commit, leaves existing
+releases alone and publishes source only. It does not build or upload binaries.
+Verify the tag's commit, the tagged manifest and the GitHub release page in
+**each** repository. A successful CI run alone isn't proof of publication.
+
 ## After the SDK commit is public
 
 Update the starter and each port's manifest, lockfile, Lab launcher and pin
