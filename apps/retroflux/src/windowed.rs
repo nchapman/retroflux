@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use retroflux_core::{AvInfo, AvSink, Host, RumbleMotor, Session};
 use retroflux_frontend::WgpuDisplay;
 use retroflux_input::{Gamepads, Keyboard, LiveInput};
+use retroflux_libretro::Pacing;
 use retroflux_player::{Command as Control, Player, State, Stats, Tick};
 use retroflux_runtime::{PlaybackEvent, PlaybackLoop, StopPlayback, command_loop};
 use retroflux_video::{FrameReceiver, Presenter};
@@ -315,6 +316,13 @@ impl Playback {
             Some(prepared) => prepared.receive().map(|output| Sound::new(output, mode)),
             None => crate::sound::open(&args.audio, mode)?,
         };
+        // Input recordings don't pin the output device. Do not let a live
+        // device influence rate selection when recording or replaying.
+        if matches!(self.recording, RecordingMode::Off)
+            && let (Some(core), Some(output)) = (session.core(), &sound)
+        {
+            core.set_target_sample_rate(output.output_rate());
+        }
         let directory = self
             .saves
             .as_ref()
@@ -382,6 +390,9 @@ impl Playback {
             );
             match &event {
                 PlaybackEvent::Pause | PlaybackEvent::Advance => {
+                    if let Some(core) = session.core() {
+                        core.set_pacing(Pacing::FrameStepping);
+                    }
                     self.player.command(
                         if manual {
                             Control::Advance
@@ -393,6 +404,9 @@ impl Playback {
                     flush = true;
                 }
                 PlaybackEvent::Resume => {
+                    if let Some(core) = session.core() {
+                        core.set_pacing(Pacing::Normal);
+                    }
                     if let Some(menu) = &mut self.menu_pad {
                         menu.resume();
                     }
@@ -465,7 +479,9 @@ impl Playback {
             if speed != next_speed {
                 speed = next_speed;
                 self.player.set_speed(speed, Instant::now());
-                session.apply_speed(speed.is_some());
+                if let Some(core) = session.core() {
+                    core.set_fast_forward_ratio(speed);
+                }
                 flush = true;
             }
             if flush {

@@ -30,7 +30,7 @@ pub use loader::GlesOutput;
 pub use loader::{
     CompatibilityReport, ControllerType, CoreLogLevel, CoreOption, CoreOptionCategory, Directories,
     DiscStatus, FastForwardOverride, HardwareApi, InputDescriptor, LibretroCore, LibretroSession,
-    MemoryRegion,
+    MemoryRegion, Pacing,
 };
 
 /// An owned snapshot; no strings or slices borrow memory from the core.

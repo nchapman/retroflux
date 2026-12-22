@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use clap::{Arg, ArgAction, Command};
 use retroflux_core::Host;
 use retroflux_frontend::settings::MenuPreferences;
-use retroflux_libretro::LibretroSession;
+use retroflux_libretro::{LibretroSession, Pacing};
 use retroflux_runtime::OptionFile;
 
 use super::config::{CorePath, LaunchConfig, Mode};
@@ -65,6 +65,15 @@ pub(super) struct Preferences {
     cli: Option<Choices>,
 }
 
+// Windowed recording and replay still use the playback clock, but supply
+// deterministic frame-time callbacks and reject speed overrides.
+fn timing(args: &LaunchConfig) -> (Pacing, bool) {
+    match args.mode {
+        Mode::Windowed => (Pacing::Normal, args.recording.is_none()),
+        _ => (Pacing::Unblocked, false),
+    }
+}
+
 pub(super) fn start(
     host: &mut Host<'_>,
     args: &LaunchConfig,
@@ -81,7 +90,9 @@ pub(super) fn start(
         }
     };
     core.set_hardware_api(args.hardware_api);
-    core.set_realtime(args.mode == Mode::Windowed && args.recording.is_none());
+    let (pacing, realtime) = timing(args);
+    core.set_pacing(pacing);
+    core.set_realtime(realtime);
     if args.compatibility_report {
         core.on_compatibility_report(|report| eprint!("{report}"));
     }
@@ -191,6 +202,16 @@ mod tests {
 
     fn choice(value: &str) -> Choices {
         Choices::from([("mode.音".into(), value.into())])
+    }
+
+    #[test]
+    fn recording_and_replay_change_frame_time_not_windowed_pacing() {
+        for flags in [&[][..], &["--record-input", "x"], &["--replay-input", "x"]] {
+            let mut args = crate::config::test_config(flags);
+            assert_eq!(timing(&args), (Pacing::Normal, flags.is_empty()));
+            args.mode = Mode::Headless;
+            assert_eq!(timing(&args), (Pacing::Unblocked, false));
+        }
     }
 
     #[test]

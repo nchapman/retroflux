@@ -71,6 +71,9 @@ fn report_counts_negotiation_and_output_through_shutdown() {
         "GET_INPUT_MAX_USERS (0x3d): true=1 false=0",
         "GET_AUDIO_VIDEO_ENABLE (0x1002f): true=1 false=0",
         "GET_INPUT_BITMASKS (0x10033): true=1 false=0",
+        "GET_THROTTLE_STATE (0x10047): true=3 false=0",
+        "GET_EXECUTION_PHASE (0x1006a): true=3 false=0",
+        "GET_TARGET_SAMPLE_RATE (0x10051): true=0 false=3",
         "SET_FRAME_TIME_CALLBACK (0x15): true=2 false=0",
         "SET_AUDIO_BUFFER_STATUS_CALLBACK (0x3e): true=2 false=0",
         "UNKNOWN (0x7fff): true=0 false=1",
@@ -87,6 +90,16 @@ fn report_counts_negotiation_and_output_through_shutdown() {
     for payload in ["Test Pad", "Test Button", "diagnostic_mode", ".retroflux"] {
         assert!(!report.contains(payload), "{report}");
     }
+
+    // Headless steps are unblocked and retained even after the core changes AV.
+    // Neither the initial nor updated source rate is an output device.
+    assert_eq!(
+        trace
+            .lines()
+            .filter(|line| line.starts_with("throttle "))
+            .collect::<Vec<_>>(),
+        ["throttle mode=6 rate=0 phase=0 output=false target=0"; 3],
+    );
 
     // Each notification precedes its run, independently of their relative order.
     // Both are unregistered during the second run.

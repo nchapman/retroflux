@@ -1,4 +1,4 @@
-use std::ffi::c_void;
+use std::ffi::{CStr, c_void};
 use std::rc::Rc;
 
 use retroflux_libretro_sys::*;
@@ -6,27 +6,29 @@ use retroflux_libretro_sys::*;
 use super::{callbacks::invoke, environment::Environment};
 use crate::CoreError;
 
-/// Only the operations needed to select an existing image. Neither the core's
-/// table nor its optional path, label or playlist editing hooks are retained.
+/// Copy only hooks for querying and selecting existing images.
 pub(super) struct DiscControl {
     set_ejected: unsafe extern "C" fn(bool) -> bool,
     ejected: unsafe extern "C" fn() -> bool,
     index: unsafe extern "C" fn() -> u32,
     set_index: unsafe extern "C" fn(u32) -> bool,
     count: unsafe extern "C" fn() -> u32,
+    label: retro_get_image_label_t,
+    path: retro_get_image_path_t,
 }
 
 impl DiscControl {
     pub(super) unsafe fn read(cmd: u32, data: *mut c_void) -> Option<Rc<Self>> {
         macro_rules! copy_hooks {
-            ($table:ty) => {{
-                let table = data.cast::<$table>().as_ref()?;
+            ($table:ident, $label:expr, $path:expr) => {{
                 Some(Rc::new(Self {
-                    set_ejected: table.set_eject_state?,
-                    ejected: table.get_eject_state?,
-                    index: table.get_image_index?,
-                    set_index: table.set_image_index?,
-                    count: table.get_num_images?,
+                    set_ejected: $table.set_eject_state?,
+                    ejected: $table.get_eject_state?,
+                    index: $table.get_image_index?,
+                    set_index: $table.set_image_index?,
+                    count: $table.get_num_images?,
+                    label: $label,
+                    path: $path,
                 }))
             }};
         }
@@ -35,10 +37,12 @@ impl DiscControl {
         unsafe {
             match cmd {
                 RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE => {
-                    copy_hooks!(retro_disk_control_callback)
+                    let table = data.cast::<retro_disk_control_callback>().as_ref()?;
+                    copy_hooks!(table, None, None)
                 }
                 RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE => {
-                    copy_hooks!(retro_disk_control_ext_callback)
+                    let table = data.cast::<retro_disk_control_ext_callback>().as_ref()?;
+                    copy_hooks!(table, table.get_image_label, table.get_image_path)
                 }
                 _ => None,
             }
@@ -78,8 +82,14 @@ pub struct DiscStatus {
 }
 
 pub(super) fn status(env: &mut Environment) -> Result<Option<DiscStatus>, CoreError> {
-    match read_status(env) {
-        Ok(status) => Ok(Some(status)),
+    optional(read_status(env))
+}
+
+// A missing or withdrawn interface makes a read unavailable, but routing
+// failures and shutdown must still reach the session.
+fn optional<T>(result: Result<T, CoreError>) -> Result<Option<T>, CoreError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
         Err(CoreError::Disc(_)) => Ok(None),
         Err(error) => Err(error),
     }
@@ -104,6 +114,50 @@ fn read_status(env: &mut Environment) -> Result<DiscStatus, CoreError> {
         };
         Ok(DiscStatus { current, count })
     }
+}
+
+pub(super) enum ImageText {
+    Label,
+    Path,
+}
+
+pub(super) fn image_text(
+    env: &mut Environment,
+    index: u32,
+    field: ImageText,
+) -> Result<Option<String>, CoreError> {
+    optional(read_image_text(env, index, field))
+}
+
+fn read_image_text(
+    env: &mut Environment,
+    index: u32,
+    field: ImageText,
+) -> Result<String, CoreError> {
+    let disc = DiscControl::registered(env)?;
+    let get = match field {
+        ImageText::Label => disc.label,
+        ImageText::Path => disc.path,
+    }
+    .ok_or(CoreError::Disc("image metadata unavailable"))?;
+    // Nonzero fill requires the core itself to terminate the string.
+    let mut bytes = [0xff; 4096];
+    // SAFETY: Routed calls check the registration after each hook. The output
+    // buffer is writable for exactly the byte count passed to the core.
+    unsafe {
+        if index >= disc.call(env, || (disc.count)())? {
+            return Err(CoreError::Disc("image index out of range"));
+        }
+        if !disc.call(env, || get(index, bytes.as_mut_ptr().cast(), bytes.len()))? {
+            return Err(CoreError::Disc("image metadata unavailable"));
+        }
+    }
+    CStr::from_bytes_until_nul(&bytes)
+        .ok()
+        .and_then(|s| s.to_str().ok())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or(CoreError::Disc("invalid image metadata"))
 }
 
 pub(super) fn change(env: &mut Environment, index: u32) -> Result<(), CoreError> {

@@ -12,6 +12,14 @@ use crate::CoreError;
 use crate::content::ContentOverrides;
 use std::time::Instant;
 
+/// Host pacing outside fast-forward. Pausing takes priority over fast-forward.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pacing {
+    Unblocked,
+    Normal,
+    FrameStepping,
+}
+
 /// Latest core request, matching `struct retro_fastforwarding_override` in libretro.h.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -49,9 +57,13 @@ pub(super) struct Environment {
     pub(super) quirks: SerializationQuirks,
     pub(super) allow_override: bool,
     pub(super) log_level: super::CoreLogLevel,
-    pub(super) fast_forwarding: bool,
+    pub(super) pacing: Pacing,
+    pub(super) target_sample_rate: u32,
+    pub(super) fast_forward_ratio: Option<f32>,
     pub(super) fast_forward_override: Option<FastForwardOverride>,
     pub(super) no_game: bool,
+    pub(super) supports_achievements: Option<bool>,
+    pub(super) performance_level: Option<u32>,
     pub(super) content_overrides: Option<ContentOverrides>,
     pub(super) game_info_ext: Box<retro_game_info_ext>,
     pub(super) shutdown: bool,
@@ -109,9 +121,13 @@ impl Environment {
             quirks: SerializationQuirks::default(),
             allow_override: false,
             log_level: super::CoreLogLevel::Info,
-            fast_forwarding: false,
+            pacing: Pacing::Unblocked,
+            target_sample_rate: 0,
+            fast_forward_ratio: None,
             fast_forward_override: None,
             no_game: false,
+            supports_achievements: None,
+            performance_level: None,
             content_overrides: None,
             // SAFETY: The no-game descriptor contains only null pointers, zero size and false flags.
             game_info_ext: Box::new(unsafe { std::mem::zeroed() }),
@@ -122,6 +138,23 @@ impl Environment {
             av: None,
             video_scratch: Vec::new(),
         })
+    }
+
+    fn throttle_state(&self) -> retro_throttle_state {
+        // RetroArch 69a4f0e runloop.c:3223 uses the current AV timing, not
+        // measured throughput or the core's pending fast-forward request.
+        let fps = self.av.map_or(0.0, |av| av.timing.fps as f32);
+        let (mode, rate) = match (self.pacing, self.fast_forward_ratio) {
+            (Pacing::FrameStepping, _) => (RETRO_THROTTLE_FRAME_STEPPING, 0.0),
+            (_, Some(ratio)) => {
+                // PlaybackClock treats ratios below one as unlimited.
+                let rate = if ratio >= 1.0 { fps * ratio } else { 0.0 };
+                (RETRO_THROTTLE_FAST_FORWARD, rate)
+            }
+            (Pacing::Normal, None) => (RETRO_THROTTLE_NONE, fps),
+            (Pacing::Unblocked, None) => (RETRO_THROTTLE_UNBLOCKED, 0.0),
+        };
+        retro_throttle_state { mode, rate }
     }
 
     pub(super) fn configure(&mut self, sink: &mut dyn AvSink, av: retro_system_av_info) -> bool {
@@ -299,6 +332,14 @@ impl Environment {
                         .and_then(|cb| cb.callback);
                     return true;
                 }
+                RETRO_ENVIRONMENT_GET_EXECUTION_PHASE => {
+                    // Playback of a recording is not a rollback with corrected inputs.
+                    if !data.is_null() {
+                        data.cast::<retro_execution_phase>()
+                            .write(RETRO_EXECUTION_PHASE_RETAINED);
+                    }
+                    return true;
+                }
                 RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT => {
                     // States must remain usable across sessions, including for seek.
                     if !data.is_null() {
@@ -337,7 +378,12 @@ impl Environment {
                 RETRO_ENVIRONMENT_GET_LIBRETRO_PATH => data
                     .cast::<*const std::ffi::c_char>()
                     .write(self.path.as_ref().map_or(std::ptr::null(), |p| p.as_ptr())),
-                RETRO_ENVIRONMENT_GET_USERNAME => data
+                // No configured paths for these purposes. Let the core decide
+                // its fallback instead of repurposing system or save storage.
+                RETRO_ENVIRONMENT_GET_CORE_ASSETS_DIRECTORY
+                | RETRO_ENVIRONMENT_GET_PLAYLIST_DIRECTORY
+                | RETRO_ENVIRONMENT_GET_FILE_BROWSER_START_DIRECTORY
+                | RETRO_ENVIRONMENT_GET_USERNAME => data
                     .cast::<*const std::ffi::c_char>()
                     .write(std::ptr::null()),
                 RETRO_ENVIRONMENT_GET_LANGUAGE => {
@@ -345,8 +391,11 @@ impl Environment {
                 }
                 RETRO_ENVIRONMENT_GET_OVERSCAN => data.cast::<bool>().write(false),
                 RETRO_ENVIRONMENT_GET_FASTFORWARDING => {
-                    data.cast::<bool>().write(self.fast_forwarding)
+                    data.cast::<bool>().write(self.fast_forward_ratio.is_some())
                 }
+                RETRO_ENVIRONMENT_GET_THROTTLE_STATE => data
+                    .cast::<retro_throttle_state>()
+                    .write(self.throttle_state()),
                 RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY => data
                     .cast::<*const std::ffi::c_char>()
                     .write(self.system.as_ptr()),
@@ -359,7 +408,24 @@ impl Environment {
                     let flags = data.cast::<u64>();
                     flags.write(self.quirks.negotiate(flags.read()));
                 }
-                RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL => {} // Advisory only.
+                RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL => {
+                    self.performance_level = Some(data.cast::<u32>().read());
+                }
+                RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS => {
+                    self.supports_achievements = Some(data.cast::<bool>().read());
+                }
+                RETRO_ENVIRONMENT_GET_PERF_INTERFACE => {
+                    data.cast::<retro_perf_callback>()
+                        .write(super::perf::INTERFACE);
+                }
+                RETRO_ENVIRONMENT_GET_TARGET_SAMPLE_RATE => {
+                    // Neither the core source rate nor this step's queue activity
+                    // determines the configured output target.
+                    if self.target_sample_rate == 0 {
+                        return false;
+                    }
+                    data.cast::<u32>().write(self.target_sample_rate);
+                }
                 RETRO_ENVIRONMENT_GET_CAN_DUPE => {
                     self.can_dupe = host.is_some_and(|h| h.video.supports_repeat());
                     data.cast::<bool>().write(self.can_dupe);
@@ -454,6 +520,137 @@ mod tests {
     }
 
     #[test]
+    fn optional_directories_are_supported_but_unset() {
+        let mut env = environment();
+        for cmd in [
+            RETRO_ENVIRONMENT_GET_CORE_ASSETS_DIRECTORY,
+            RETRO_ENVIRONMENT_GET_PLAYLIST_DIRECTORY,
+            RETRO_ENVIRONMENT_GET_FILE_BROWSER_START_DIRECTORY,
+        ] {
+            let mut path = c"sentinel".as_ptr();
+            // SAFETY: Writable pointer slot, then a missing slot.
+            unsafe {
+                assert!(env.command(None, false, cmd, (&raw mut path).cast()));
+                assert!(path.is_null());
+                assert!(!env.command(None, false, cmd, std::ptr::null_mut()));
+            }
+        }
+    }
+
+    #[test]
+    fn execution_phase_is_retained_even_when_probed_before_run() {
+        let mut env = environment();
+        let cmd = RETRO_ENVIRONMENT_GET_EXECUTION_PHASE;
+        let mut phase = RETRO_EXECUTION_PHASE_UNKNOWN;
+        // SAFETY: Null probe, then writable enum storage.
+        unsafe {
+            assert!(env.command(None, false, cmd, std::ptr::null_mut()));
+            assert!(env.command(None, true, cmd, (&raw mut phase).cast()));
+        }
+        assert_eq!(phase, RETRO_EXECUTION_PHASE_RETAINED);
+    }
+
+    #[test]
+    fn accepts_core_achievement_declarations_without_a_service() {
+        let mut env = environment();
+        let cmd = RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS;
+        // SAFETY: Null is rejected; each valid call reads one bool.
+        unsafe {
+            assert!(!env.command(None, false, cmd, std::ptr::null_mut()));
+            for mut declared in [true, false] {
+                assert!(env.command(None, false, cmd, (&raw mut declared).cast()));
+                assert_eq!(env.supports_achievements, Some(declared));
+            }
+        }
+    }
+
+    #[test]
+    fn performance_hint_can_change_with_content() {
+        let mut env = environment();
+        assert_eq!(env.performance_level, None);
+        for mut level in [2u32, 0] {
+            // SAFETY: One readable unsigned value.
+            assert!(unsafe {
+                env.command(
+                    None,
+                    false,
+                    RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL,
+                    (&raw mut level).cast(),
+                )
+            });
+            assert_eq!(env.performance_level, Some(level));
+        }
+    }
+
+    #[test]
+    fn sample_rate_follows_the_configured_target_without_a_live_buffer() {
+        let mut env = environment();
+        let cmd = RETRO_ENVIRONMENT_GET_TARGET_SAMPLE_RATE;
+        for hz in [0, 44100, 48000, 0] {
+            env.target_sample_rate = hz;
+            let mut rate = 123u32;
+            // SAFETY: The command receives a writable unsigned integer.
+            let ok = unsafe { env.command(None, false, cmd, (&raw mut rate).cast()) };
+            assert_eq!(ok, hz != 0);
+            assert_eq!(rate, if hz == 0 { 123 } else { hz });
+        }
+    }
+
+    #[test]
+    fn performance_interface_supplies_timers_features_and_core_owned_counters() {
+        let mut env = environment();
+        let cmd = RETRO_ENVIRONMENT_GET_PERF_INTERFACE;
+        let mut table = std::mem::MaybeUninit::<retro_perf_callback>::uninit();
+        // SAFETY: Success initializes the whole table. Counter storage is exclusive
+        // for each callback and the identifier is a static C string.
+        unsafe {
+            assert!(!env.command(None, false, cmd, std::ptr::null_mut()));
+            assert!(env.command(None, false, cmd, table.as_mut_ptr().cast()));
+            let api = table.assume_init();
+            let ticks = api.get_perf_counter.unwrap();
+            let micros = api.get_time_usec.unwrap();
+            let before = micros();
+            let now = ticks() / 1000;
+            assert!(before <= now as i64 && now as i64 <= micros());
+            let mask = api.get_cpu_features.unwrap()();
+            assert_eq!(mask, api.get_cpu_features.unwrap()());
+            #[cfg(target_arch = "aarch64")]
+            assert_eq!(
+                mask & u64::from(RETRO_SIMD_NEON) != 0,
+                std::arch::is_aarch64_feature_detected!("neon")
+            );
+            #[cfg(target_arch = "x86_64")]
+            assert_eq!(
+                mask & u64::from(RETRO_SIMD_AVX2) != 0,
+                std::is_x86_feature_detected!("avx2")
+            );
+            let mut counter = retro_perf_counter {
+                ident: c"frame".as_ptr(),
+                start: 0,
+                total: 0,
+                call_cnt: 0,
+                registered: false,
+            };
+            for n in 1..=2 {
+                api.perf_register.unwrap()(&mut counter);
+                assert!(counter.registered);
+                let previous = counter.total;
+                let start = ticks();
+                api.perf_start.unwrap()(&mut counter);
+                assert_eq!(counter.call_cnt, n);
+                assert!(counter.start >= start);
+                let end = ticks();
+                api.perf_stop.unwrap()(&mut counter);
+                assert!(
+                    (end - counter.start..=ticks() - counter.start)
+                        .contains(&(counter.total - previous))
+                );
+            }
+            api.perf_log.unwrap()();
+        }
+    }
+
+    #[test]
     fn content_probes_and_no_game_load() {
         let mut env = environment();
         let set = RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE;
@@ -542,12 +739,88 @@ mod tests {
         }
     }
 
+    fn throttle(env: &mut Environment) -> (u32, f32) {
+        let mut state = retro_throttle_state {
+            mode: u32::MAX,
+            rate: -1.0,
+        };
+        // SAFETY: GET_THROTTLE_STATE receives writable output storage.
+        assert!(unsafe {
+            env.command(
+                None,
+                false,
+                RETRO_ENVIRONMENT_GET_THROTTLE_STATE,
+                (&raw mut state).cast(),
+            )
+        });
+        (state.mode, state.rate)
+    }
+
+    #[test]
+    fn throttle_defaults_to_unblocked_and_requires_output_storage() {
+        let mut env = environment();
+        assert_eq!(throttle(&mut env), (RETRO_THROTTLE_UNBLOCKED, 0.0));
+        // SAFETY: Null is rejected before writing the output.
+        assert!(!unsafe {
+            env.command(
+                None,
+                false,
+                RETRO_ENVIRONMENT_GET_THROTTLE_STATE,
+                std::ptr::null_mut(),
+            )
+        });
+    }
+
+    #[test]
+    fn throttle_uses_current_av_and_pausing_takes_priority_over_applied_speed() {
+        struct Sink;
+        impl AvSink for Sink {
+            fn configure(&mut self, _: AvInfo) -> bool {
+                true
+            }
+        }
+        let mut env = environment();
+        env.pacing = Pacing::Normal;
+        assert_eq!(throttle(&mut env), (RETRO_THROTTLE_NONE, 0.0));
+        let mut av = retro_system_av_info {
+            geometry: retro_game_geometry {
+                base_width: 320,
+                base_height: 240,
+                max_width: 320,
+                max_height: 240,
+                aspect_ratio: 0.0,
+            },
+            timing: retro_system_timing {
+                fps: 59.94,
+                sample_rate: 48000.0,
+            },
+        };
+        assert!(env.configure(&mut Sink, av));
+        assert_eq!(throttle(&mut env), (RETRO_THROTTLE_NONE, 59.94));
+        for ratio in [0.0, 0.5, 1.0, 2.5] {
+            env.fast_forward_ratio = Some(ratio);
+            let rate = if ratio >= 1.0 { 59.94 * ratio } else { 0.0 };
+            assert_eq!(throttle(&mut env), (RETRO_THROTTLE_FAST_FORWARD, rate));
+        }
+        av.timing.fps = 50.0;
+        assert!(env.configure(&mut Sink, av));
+        assert_eq!(throttle(&mut env), (RETRO_THROTTLE_FAST_FORWARD, 125.0));
+        env.pacing = Pacing::FrameStepping;
+        assert_eq!(throttle(&mut env), (RETRO_THROTTLE_FRAME_STEPPING, 0.0));
+        env.fast_forward_ratio = None;
+        assert_eq!(throttle(&mut env), (RETRO_THROTTLE_FRAME_STEPPING, 0.0));
+        env.pacing = Pacing::Normal;
+        assert_eq!(throttle(&mut env), (RETRO_THROTTLE_NONE, 50.0));
+        env.pacing = Pacing::Unblocked;
+        assert_eq!(throttle(&mut env), (RETRO_THROTTLE_UNBLOCKED, 0.0));
+    }
+
     #[test]
     fn fast_forwarding_reports_applied_state_without_changing_overscan() {
         let mut env = environment();
-        assert!(!env.fast_forwarding);
+        assert!(env.fast_forward_ratio.is_none());
         for active in [false, true, false] {
-            env.fast_forwarding = active;
+            env.fast_forward_ratio = active.then_some(0.0);
             for (cmd, expected) in [
                 (RETRO_ENVIRONMENT_GET_FASTFORWARDING, active),
                 (RETRO_ENVIRONMENT_GET_OVERSCAN, false),
@@ -589,7 +862,8 @@ mod tests {
             assert!(!env.command(None, true, cmd, (&raw mut request).cast()));
             assert!(env.command(None, true, cmd, std::ptr::null_mut()));
             assert_eq!(env.fast_forward_override, Some(saved));
-            assert!(!env.fast_forwarding); // The frontend has not applied it yet.
+            assert!(env.fast_forward_ratio.is_none()); // Not applied yet.
+            assert_eq!(throttle(&mut env), (RETRO_THROTTLE_UNBLOCKED, 0.0));
             assert!(saved.active(false));
 
             request.fast_forward = false;

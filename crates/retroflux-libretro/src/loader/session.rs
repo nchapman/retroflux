@@ -89,6 +89,7 @@ impl LibretroCore {
             env.api = self.api;
         }
         env.allow_override = self.realtime;
+        env.pacing = self.pacing;
         env.log_level = self.log_level;
         env.report = self.observer.map(|_| Default::default());
         let mut session = LibretroSession {
@@ -276,10 +277,27 @@ impl LibretroSession {
         self.env.last_frame = None;
     }
 
-    /// Report the mode actually applied by the frontend before running the next frame.
+    /// Report the negotiated device rate in Hz (zero clears the target).
+    /// Keep it across mute and manual steps; it is independent of the core's
+    /// source rate and whether a particular step writes to a live device.
+    pub fn set_target_sample_rate(&mut self, rate_hz: u32) {
+        self.env.target_sample_rate = rate_hz;
+    }
+
+    /// Report pause, single-step or resume without changing the frame-time clock.
+    pub fn set_pacing(&mut self, pacing: super::Pacing) {
+        self.env.pacing = pacing;
+    }
+
+    /// Report fast-forward without a known speed limit.
     pub fn set_fast_forwarding(&mut self, active: bool) {
-        self.env.fast_forwarding = active;
-        if active {
+        self.set_fast_forward_ratio(active.then_some(0.0));
+    }
+
+    /// Report the applied multiplier (below one means unlimited), or None to stop.
+    pub fn set_fast_forward_ratio(&mut self, ratio: Option<f32>) {
+        self.env.fast_forward_ratio = ratio;
+        if ratio.is_some() {
             self.reset_frame_time();
         }
     }
@@ -287,6 +305,17 @@ impl LibretroSession {
     /// Latest core request, if any. Poll before choosing the next frame's pacing.
     pub fn fast_forward_override(&self) -> Option<super::FastForwardOverride> {
         self.env.fast_forward_override
+    }
+
+    /// The core's latest advisory performance level, if declared.
+    pub fn performance_level(&self) -> Option<u32> {
+        self.env.performance_level
+    }
+
+    /// Whether the core explicitly declares achievements support. This does
+    /// not indicate that an achievements service is running.
+    pub fn supports_achievements(&self) -> Option<bool> {
+        self.env.supports_achievements
     }
 
     /// Current button and axis labels, updated when the core re-registers.
@@ -396,6 +425,18 @@ impl LibretroSession {
     /// are available. The index is `None` for an open tray or no selection.
     pub fn disc_status(&mut self) -> Result<Option<disc::DiscStatus>, CoreError> {
         self.disc_operation(disc::status)
+    }
+
+    /// Core-provided label for a zero-based image, or `None` for an invalid
+    /// index or unavailable, empty, unterminated or non-UTF-8 text.
+    pub fn disc_label(&mut self, index: u32) -> Result<Option<String>, CoreError> {
+        self.disc_operation(|env| disc::image_text(env, index, disc::ImageText::Label))
+    }
+
+    /// Core-reported path as metadata only, with the same availability rules
+    /// as [`Self::disc_label`]. The path is neither resolved nor opened.
+    pub fn disc_path(&mut self, index: u32) -> Result<Option<String>, CoreError> {
+        self.disc_operation(|env| disc::image_text(env, index, disc::ImageText::Path))
     }
 
     /// Select a zero-based image between steps and close the tray. Rejections
@@ -649,7 +690,7 @@ impl LibretroSession {
             && let Some(cb) = time.callback
         {
             let mut delta = time.reference;
-            if self.core.realtime && !self.env.fast_forwarding {
+            if self.core.realtime && self.env.fast_forward_ratio.is_none() {
                 let now = std::time::Instant::now();
                 if let Some(previous) = self.env.last_frame.replace(now) {
                     delta = i64::try_from((now - previous).as_micros()).unwrap_or(i64::MAX);

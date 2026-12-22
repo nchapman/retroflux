@@ -331,11 +331,12 @@ trait Menu<S: Session> {
         input: &mut LiveInput<()>,
     ) -> Result<Status, S::Error>;
     fn published(&mut self) {}
+    fn output_opened(&mut self, _session: &mut S, _rate_hz: u32) {}
     fn pause(&mut self, _session: &mut S, _host: &mut Host<'_>) -> Result<(), String> {
         Ok(())
     }
     /// Refresh the core override and report any change to the fast-forward indicator.
-    fn refresh_speed(&mut self, _session: &mut S) -> bool {
+    fn refresh_speed(&mut self, _session: &mut S, _paused: bool) -> bool {
         false
     }
 }
@@ -363,7 +364,7 @@ where
     let mut started = None;
     while player.state() != State::Finished {
         let speed = menu.speed();
-        announce |= menu.refresh_speed(session);
+        announce |= menu.refresh_speed(session, player.state() == State::Paused);
         if speed != menu.speed() {
             if let Some(active) = &mut sound {
                 active.pause();
@@ -427,6 +428,9 @@ where
                 if sound.is_none() {
                     log_launch("opening audio");
                     sound = open(player.mode().ok_or("Missing AV settings on resume")?);
+                    if let Some(active) = &sound {
+                        menu.output_opened(session, active.stats().output.rate);
+                    }
                     log_launch(if sound.is_some() {
                         "audio ready"
                     } else {

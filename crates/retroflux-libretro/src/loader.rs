@@ -19,6 +19,7 @@ mod environment;
 mod hardware;
 mod input;
 mod options;
+mod perf;
 mod report;
 mod rumble;
 mod session;
@@ -26,7 +27,7 @@ mod session;
 mod vulkan;
 
 pub use disc::DiscStatus;
-pub use environment::FastForwardOverride;
+pub use environment::{FastForwardOverride, Pacing};
 #[cfg(all(target_os = "linux", feature = "gles"))]
 pub use hardware::gles::GlesOutput;
 pub use input::{ControllerType, InputDescriptor};
@@ -88,6 +89,7 @@ pub struct LibretroCore {
     exports: Exports,
     path: Option<CString>,
     realtime: bool,
+    pacing: Pacing,
     log_level: CoreLogLevel,
     api: HardwareApi,
     observer: Option<fn(&CompatibilityReport)>,
@@ -124,6 +126,8 @@ impl LibretroCore {
     /// initialized, readable bytes in one allocation until the next core call.
     /// They must not alias frontend storage or be accessed asynchronously.
     /// Save RAM and RTC storage must additionally be exclusively writable for restores.
+    /// Performance counters must be initialized and exclusively writable during
+    /// each register, start or stop callback, including on worker threads.
     /// No callbacks may outlive deinitialization. Symbol names and API version
     /// checks cannot establish these guarantees.
     pub unsafe fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
@@ -188,6 +192,7 @@ impl LibretroCore {
             exports,
             path: path.to_str().and_then(|s| CString::new(s).ok()),
             realtime: false,
+            pacing: Pacing::Unblocked,
             log_level: CoreLogLevel::default(),
             api: HardwareApi::Auto,
             observer: None,
@@ -199,6 +204,11 @@ impl LibretroCore {
     /// Select which hardware API to offer during content loading.
     pub fn set_hardware_api(&mut self, api: HardwareApi) {
         self.api = api;
+    }
+
+    /// Report the host's initial run-loop pacing, independent of frame-time callbacks.
+    pub fn set_pacing(&mut self, pacing: Pacing) {
+        self.pacing = pacing;
     }
 
     /// Use elapsed wall time for frame-time callbacks. By default, unpaced

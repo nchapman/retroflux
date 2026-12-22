@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use retroflux_frontend::preview::Preview;
 use retroflux_libretro::{
-    CoreError, Directories, FastForwardOverride, LibretroCore, LibretroSession,
+    CoreError, Directories, FastForwardOverride, LibretroCore, LibretroSession, Pacing,
 };
 use retroflux_video::FrameReceiver;
 
@@ -26,6 +26,7 @@ impl Playback {
             let mut input = LiveInput::new(Default::default());
             let mut core = open()?;
             core.set_realtime(true);
+            core.set_pacing(Pacing::FrameStepping); // Worker starts paused.
             // Let the loader handle full-path media without reading it for SDK save keys.
             let mut session = core
                 .start(
@@ -69,10 +70,19 @@ struct LibretroMenu {
 }
 
 impl Menu<LibretroSession> for LibretroMenu {
-    fn refresh_speed(&mut self, session: &mut LibretroSession) -> bool {
+    fn output_opened(&mut self, session: &mut LibretroSession, rate_hz: u32) {
+        session.set_target_sample_rate(rate_hz);
+    }
+
+    fn refresh_speed(&mut self, session: &mut LibretroSession, paused: bool) -> bool {
         let visible = self.show_fast_forward();
         self.fast = session.fast_forward_override().filter(|r| r.fast_forward);
-        session.set_fast_forwarding(self.fast.is_some());
+        session.set_pacing(if paused {
+            Pacing::FrameStepping
+        } else {
+            Pacing::Normal
+        });
+        session.set_fast_forward_ratio(self.speed());
         visible != self.show_fast_forward()
     }
 

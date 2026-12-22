@@ -15,6 +15,32 @@
 
 int main(void) {
     puts("#![allow(non_camel_case_types)]\ninclude!(\"bindings.rs\");\nuse std::mem::offset_of;");
+    LAYOUT(retro_throttle_state);
+    FIELD(retro_throttle_state, mode);
+    FIELD(retro_throttle_state, rate);
+    CHECK_LAYOUT(, retro_perf_tick_t);
+    CHECK_LAYOUT(, retro_time_t);
+    LAYOUT(retro_perf_counter);
+    FIELD(retro_perf_counter, ident);
+    FIELD(retro_perf_counter, start);
+    FIELD(retro_perf_counter, total);
+    FIELD(retro_perf_counter, call_cnt);
+    FIELD(retro_perf_counter, registered);
+    CHECK_LAYOUT(, retro_perf_get_time_usec_t);
+    CHECK_LAYOUT(, retro_get_cpu_features_t);
+    CHECK_LAYOUT(, retro_perf_get_counter_t);
+    CHECK_LAYOUT(, retro_perf_register_t);
+    CHECK_LAYOUT(, retro_perf_start_t);
+    CHECK_LAYOUT(, retro_perf_stop_t);
+    CHECK_LAYOUT(, retro_perf_log_t);
+    LAYOUT(retro_perf_callback);
+    FIELD(retro_perf_callback, get_time_usec);
+    FIELD(retro_perf_callback, get_cpu_features);
+    FIELD(retro_perf_callback, get_perf_counter);
+    FIELD(retro_perf_callback, perf_register);
+    FIELD(retro_perf_callback, perf_start);
+    FIELD(retro_perf_callback, perf_stop);
+    FIELD(retro_perf_callback, perf_log);
     LAYOUT(retro_core_option_display);
     FIELD(retro_core_option_display, key);
     FIELD(retro_core_option_display, visible);
@@ -119,6 +145,7 @@ int main(void) {
     ENUM(retro_language);
     ENUM(retro_av_enable_flags);
     ENUM(retro_savestate_context);
+    ENUM(retro_execution_phase);
     ENUM(retro_log_level);
     ENUM(retro_message_target);
     ENUM(retro_message_type);

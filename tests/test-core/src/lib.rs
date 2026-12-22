@@ -525,6 +525,9 @@ extern "C" fn retro_run() {
             axis
         };
         let button = INPUT.get().unwrap()(0, 1, 0, 8); // joypad A
+        if matches!(core.scenario.as_str(), "capabilities" | "descriptor-pads") {
+            core.trace_playback_targets();
+        }
         if core.scenario == "capabilities" {
             core.check_capabilities(button);
         }

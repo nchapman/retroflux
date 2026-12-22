@@ -19,6 +19,7 @@ bindgen libretro.h --allowlist-function 'retro_.*' --allowlist-var RETRO_API_VER
     --allowlist-type 'retro_(frame_time_callback|input_descriptor|controller_description|controller_info|rumble_interface)' \
     --allowlist-type 'retro_(audio_buffer_status_callback|game_info_ext|system_content_info_override)' \
     --allowlist-type 'retro_disk_control(_ext)?_callback' \
+    --allowlist-type 'retro_(perf_callback|throttle_state|execution_phase)' --allowlist-var 'RETRO_(SIMD|THROTTLE)_.*' \
     --allowlist-type 'retro_hw_render_callback' \
     --no-prepend-enum-name --no-layout-tests --no-doc-comments --rust-target 1.85 --rust-edition 2024 \
     --dynamic-loading Exports --dynamic-link-require-all --output "$tmp/raw.rs"

@@ -341,7 +341,9 @@ sharing configurations use native XRGB8888 readback, flipping bottom-left
 images. Worker rumble uses [atomic per-motor slots](../crates/retroflux-libretro/src/loader/rumble.rs),
 not the owner thread's borrowed callback route. Workers return false because
 delivery cannot be confirmed synchronously. The owner drains the latest values;
-ordinary off-thread callbacks remain errors.
+[Performance callbacks](../crates/retroflux-libretro/src/loader/perf.rs)
+use only process-wide clocks, CPU features and caller-owned counters.
+They need no host route. Ordinary off-thread callbacks remain errors.
 
 Geometry and timing changes are applied synchronously to the current host.
 `SET_GEOMETRY` cannot increase the existing maximum dimensions. Retroflux

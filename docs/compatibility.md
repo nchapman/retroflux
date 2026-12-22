@@ -4,6 +4,52 @@
 diagnostic core and pinned binaries of Gambatte, Nestopia, Mesen2 and Snes9x. The [candidate matrix](../PLAN.md#candidate-real-core-matrix)
 is a list of targets, not a support claim.
 
+## Optional libretro features by decision difficulty
+
+For the **host**, the question is how confidently we can choose behavior,
+not how small the patch would be. Protect user data and memory safety first,
+then follow the pinned ABI, observed RetroArch behavior, upstream source and
+finally local preferences. A successful query need not mean a device, path
+or service exists. See [source evidence and differences](clean-room.md#optional-host-queries).
+
+### 1. Answerable from the ABI and existing state — implemented
+
+| Capability | What a core or host can rely on |
+|---|---|
+| Core assets, playlist and file browser start directories | Queries with a valid output slot succeed with a null path. No new directories are created; the core chooses a fallback. |
+| Performance | Monotonic timers, detected CPU features on x86 and AArch64, core-owned counters and a quiet log hook. The session exposes the core's advisory performance level. |
+| Throttle and execution phase | Report applied pacing: normal, paused/stepping, capped or unlimited fast-forward, or unblocked. Runs are retained, not speculative or rollback corrections. |
+| Target sample rate | Live playback reports the last negotiated device rate across mute, fast-forward and manual steps. No target before setup, in headless runs or during desktop input recording/replay. Never substitute the core's source rate. |
+| Extended disc metadata | Hosts can request an existing image's optional label or path without switching discs or opening the path. |
+| Achievement declaration | Record the core's explicit yes/no separately from no declaration. This does not enable an achievements service. |
+
+### 2. Clear intent, missing integration or policy
+
+- **Rotation, keyboard events and on-screen messages:** coordinate display
+  orientation with pointer mapping, key transitions with shortcuts and focus,
+  and message priority and duration with the existing menu. Keyboard polling
+  and console messages are already separate capabilities.
+- **Refresh rate, audio latency and device power:** obtain the actual display
+  target, negotiate queue changes and read device status. A game's FPS is
+  not a monitor measurement. Unknown values should stay unavailable.
+- **Disc editing and initial selection, subsystem loading, localization and
+  more archive formats:** decide how to persist selections, identify multi-file
+  saves, select language fallbacks and handle ambiguous content.
+- **Software framebuffer and memory maps:** specify buffer ownership, access
+  flags, invalidation and address translation before exposing borrowed memory.
+
+### 3. Requires a trust, lifecycle or product decision
+
+- **VFS and writable paths:** decide which locations, writes, renames and
+  deletes are permitted. A path returned by a core is not authorization.
+- **JIT, shared hardware contexts and asynchronous audio:** verify platform
+  privileges, thread ownership and teardown before advertising support.
+- **Sensors, microphone, camera, MIDI, location and LEDs:** choose device
+  backends, permissions and recording behavior.
+- **Achievements, networking, rollback and runahead:** decide service and
+  identity boundaries, replay guarantees and how to isolate speculative
+  state and side effects.
+
 ## Linux x86-64 playback
 
 On CachyOS (Linux 7.3.9, GNOME Wayland, Intel Lunar Lake graphics, Mesa
@@ -601,7 +647,8 @@ of state, 160×144 RGB565 at ~59.7275 fps, 32,768 Hz, 40 polls and 40 joypad
 masks. The core registered 32 options and 12 control labels, but no alternate
 controller types.
 
-Requests returning false included rumble, VFS, memory maps, achievements,
+In that 0.1.0 run, requests returning false included rumble, VFS, memory maps,
+achievements (the [declaration](#optional-libretro-features-by-decision-difficulty) is now accepted),
 fast-forward override and an unknown experimental command (`0x1006d` in this
 build). These didn't prevent the test from completing. Don't infer the
 unknown command's meaning from its number. The [roadmap](../PLAN.md#console-first-roadmap)

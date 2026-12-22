@@ -152,6 +152,10 @@ impl Sound {
         Self(retroflux_audio::Sound::new(output, mode))
     }
 
+    pub(super) fn output_rate(&self) -> u32 {
+        self.0.stats().output.rate
+    }
+
     pub(super) fn failed(&self) -> bool {
         self.0.failed()
     }

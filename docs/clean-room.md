@@ -139,7 +139,8 @@ as an ABI specification or a source of frontend behavior.
   `retro_.*` functions, their referenced types, legacy and modern core option types
   (including `retro_core_options_update_display_callback` and its callback typedef),
   pixel formats, save/system/video RAM and RTC, serialization quirks, savestate context, region, language, messages, log,
-  timing, input, the rumble interface and its effect enum, content-info types,
+  timing, throttle state and modes, execution phase, performance callbacks and
+  SIMD flags, input, the rumble interface and its effect enum, content-info types,
   `retro_hw_render_callback` and its callback typedefs and `retro_hw_context_type` constants,
   `retro_disk_control_callback`, `retro_disk_control_ext_callback` and their callback typedefs,
   selected device IDs, all environment constants and `RETRO_API_VERSION`.
@@ -150,6 +151,47 @@ as an ABI specification or a source of frontend behavior.
   directory, checks for drift and uses a [C11 probe](../crates/retroflux-libretro-sys/layout.c)
   to compare sizes, alignments and field offsets with Rust. Review any ABI update
   alongside the header, hash, probe, loader and independent C fixture.
+
+### Optional host queries
+
+[Decision tiers](compatibility.md#optional-libretro-features-by-decision-difficulty)
+use RetroArch 1.22.2 (`69a4f0e`) as a **source** reference. The
+[environment tests](../crates/retroflux-libretro/src/loader/environment.rs)
+and [headless diagnostic](../apps/retroflux/tests/report.rs) test Retroflux,
+not binary parity for these commands.
+
+- [Directory queries](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L2604-L2636) return null for unset
+  paths. Store [performance hints](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L1926-L1933) and
+  [achievement declarations](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3007-L3016) as session metadata.
+  The latter declares **core** support, not service availability.
+- [Throttle state](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3223-L3320) reflects pause, current AV
+  and applied speed. Our display-independent clock does not add a vsync cap.
+  Below 1×, we report zero Hz to match [unlimited pacing](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L4452-L4471)
+  rather than multiplying FPS by a fractional override.
+  [Target rates](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3333-L3358) describe output, not input.
+  RetroArch starts with a configured audio rate and [updates it after device negotiation](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/audio/audio_driver.c#L737-L746).
+  Retroflux has no configured fallback. Live playback keeps the last negotiated
+  rate [even when stepping without audio](../apps/retroflux/src/windowed/transport/tests/recovery.rs).
+  Desktop input recordings don't pin a device, so neither recording nor replay
+  advertises a device rate. We have no configured display target.
+  Do not infer [JIT permission](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3518-L3528) from the OS:
+  the [header](../crates/retroflux-libretro-sys/libretro.h#L2537-L2544)
+  calls for verification.
+- [Performance interface](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L2588-L2602):
+  compare [timers](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/libretro-common/features/features_cpu.c#L159-L263),
+  [CPU flags](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/libretro-common/features/features_cpu.c#L598-L777),
+  [registration and logging](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L365-L401) and
+  [conditional counting](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L1327-L1349).
+  [Retroflux](../crates/retroflux-libretro/src/loader/perf.rs) uses monotonic
+  nanosecond ticks and a conservative feature subset. It updates counters
+  even with logging off and retains no core pointers for printing.
+- [Disc labels](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/disk_control_interface.c#L242-L268) and
+  [paths](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/disk_control_interface.c#L465-L480) are optional.
+  [Tests](../crates/retroflux-libretro/src/loader/disc/tests.rs) cover
+  unavailable metadata and interface changes during a query.
+- [Execution phase](../crates/retroflux-libretro-sys/libretro.h#L2494-L2504)
+  is newer than this RetroArch pin. Follow the header: a recorded input
+  stream does not turn ordinary runs into corrected-input replays.
 
 ### Libretro host and SDK export cross-check
 

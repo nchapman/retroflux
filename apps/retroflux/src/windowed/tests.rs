@@ -24,7 +24,6 @@ impl Interactive for NativeSession<Pulse> {
     fn speed_request(&self) -> Option<retroflux_libretro::FastForwardOverride> {
         None
     }
-    fn apply_speed(&mut self, _: bool) {}
 }
 use crate::recording::{Recording, Replay};
 

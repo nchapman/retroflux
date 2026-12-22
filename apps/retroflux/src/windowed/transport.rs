@@ -15,7 +15,6 @@ pub(super) trait Interactive: SaveState + SaveRam + Rtc {
     fn slots(&self, directory: &Path) -> AppResult<StateSlots>;
     fn supports_slots(&mut self, host: &mut Host<'_>) -> AppResult<bool>;
     fn speed_request(&self) -> Option<FastForwardOverride>;
-    fn apply_speed(&mut self, active: bool);
 }
 
 impl Interactive for LibretroSession {
@@ -41,9 +40,6 @@ impl Interactive for LibretroSession {
     }
     fn speed_request(&self) -> Option<FastForwardOverride> {
         self.fast_forward_override()
-    }
-    fn apply_speed(&mut self, active: bool) {
-        self.set_fast_forwarding(active);
     }
 }
 

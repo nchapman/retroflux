@@ -97,6 +97,11 @@ fn exercise(scenario: &str) -> AppResult<()> {
     let (mut playback, _, _) = Playback::new(&args);
     let (mut session, prefs) = crate::options::start(&mut playback.host(), &args)?;
     if scenario == "descriptor-pads" {
+        assert_eq!(session.performance_level(), Some(2));
+        assert_eq!(session.supports_achievements(), Some(false));
+        // Manual steps bypass the device without changing the negotiated output rate.
+        let (output, _callback) = retroflux_audio::Output::simulated(48000.0, 32000, 32)?;
+        playback.prepared = Some(crate::sound::Prepared::ready(output));
         // This fixture keeps its frame-time callback registered across resets.
         let (control, pacing) = command_loop();
         let mut first = true;
@@ -119,6 +124,13 @@ fn exercise(scenario: &str) -> AppResult<()> {
             .filter_map(|event| event.strip_prefix("frame-time usec="))
             .collect();
         assert_eq!(deltas, ["16666"; 5]);
+        let targets: Vec<_> = events
+            .lines()
+            .filter(|line| line.starts_with("throttle "))
+            .collect();
+        let normal = "throttle mode=0 rate=60 phase=0 output=true target=32000";
+        let manual = "throttle mode=1 rate=0 phase=0 output=true target=32000";
+        assert_eq!(targets, [normal, normal, manual, manual, normal]);
         return Ok(());
     }
     let mut transport = Transport::default();
