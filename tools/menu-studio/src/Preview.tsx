@@ -1,8 +1,17 @@
-import { useEffect, useRef, type CSSProperties, type Dispatch } from "react";
+import { LibraryActions, defaultView, titles } from "./LibraryActions";
+import { Toast, type ToastSample } from "./toasts";
+import { Cartridge, RowControl, Picker, Slots } from "./Controls";
+import {
+  useEffect,
+  useState,
+  useCallback,
+  useRef,
+  type CSSProperties,
+  type Dispatch,
+} from "react";
 import {
   BatteryFull,
-  ChevronLeft,
-  ChevronRight,
+  Layers,
   Gamepad2,
   LogOut,
   Play,
@@ -16,7 +25,7 @@ import {
 import {
   pages,
   surfaceSeed,
-  value,
+  menuRows,
   type State,
   type Action,
   type Input,
@@ -35,6 +44,9 @@ const keys: Record<string, Input> = {
   ArrowDown: "down",
   ArrowLeft: "left",
   ArrowRight: "right",
+  x: "clear",
+  y: "actions",
+  s: "start",
   q: "prev",
   e: "next",
   Enter: "select",
@@ -44,6 +56,9 @@ const keys: Record<string, Input> = {
 const pads: Record<number, Input> = {
   0: "select",
   1: "back",
+  2: "clear",
+  3: "actions",
+  9: "start",
   4: "prev",
   5: "next",
   12: "up",
@@ -51,7 +66,7 @@ const pads: Record<number, Input> = {
   14: "left",
   15: "right",
 };
-function useInput(send: Dispatch<Action>, disabled: boolean) {
+function useInput(send: Dispatch<Input>, disabled: boolean) {
   useEffect(() => {
     if (disabled) return;
     // Tab opts into browser focus. Pointer clicks must not steal the next
@@ -130,16 +145,36 @@ export function Preview({
   state: s,
   send,
   disabled,
+  sample,
+  dismissSample,
 }: {
   state: State;
   send: Dispatch<Action>;
   disabled: boolean;
+  sample: ToastSample | null;
+  dismissSample: () => void;
 }) {
-  useInput(send, disabled);
+  const [view, setView] = useState(defaultView);
+  const panel = useRef<{ input: (key: Input) => void }>(null);
+  const input = useCallback(
+    (key: Input) => {
+      if (panel.current) panel.current.input(key);
+      else send(key);
+    },
+    [send],
+  );
+  useInput(input, disabled);
   const tabs = pages[s.screen];
   const pause = s.screen === "Pause menu";
   const library = s.screen === "Library";
-  const rows = tabs[s.tab].rows;
+  const rows = menuRows(s);
+  const current = rows[s.row];
+  const slots = pause && [1, 2].includes(s.row);
+  const group = s.group === undefined ? undefined : tabs[s.tab].rows[s.group];
+  const gameSettings = s.screen === "Game settings";
+  const Identity = pause ? Gamepad2 : gameSettings ? Cartridge : Layers;
+  const overlay = !!s.dialog || s.picker !== undefined || s.actions;
+  const filtered = s.games !== undefined;
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const box = list.current;
@@ -161,7 +196,7 @@ export function Preview({
     observer.observe(box);
     observer.observe(active);
     return () => observer.disconnect();
-  }, [s.row, s.tab, s.screen, s.playing]);
+  }, [s.row, s.tab, s.screen, s.playing, s.group, s.games]);
   useEffect(() => {
     if (!s.notice) return;
     const timer = setTimeout(() => send("dismiss"), 1900);
@@ -172,13 +207,15 @@ export function Preview({
     : s.screen === "Game settings"
       ? s.game
       : "Retroflux";
-  const confirm = pause
-    ? "Select"
+  const confirm = !current
+    ? "Clear"
     : library
       ? "Play"
-      : rows[s.row].choices
-        ? "Change"
-        : "Select";
+      : current.kind === "binding"
+        ? "Assign"
+        : current.choices
+          ? "Change"
+          : "Select";
   return (
     <div
       className={"picture " + (pause ? "pause" : "detail")}
@@ -194,21 +231,24 @@ export function Preview({
         </button>
       ) : (
         <>
-          <div className="console" inert={!!s.dialog}>
+          <div className="console" inert={overlay}>
             <div className="titlebar">
               <div>
                 <div className="eyebrow">
-                  <Gamepad2 />
+                  <Identity />
                   {subtitle}
                 </div>
-                <h1>{pause ? s.game : s.screen}</h1>
+                <h1>{pause ? s.game : (group?.label ?? s.screen)}</h1>
               </div>
               <div className="status">
                 10:24 <BatteryFull />
               </div>
             </div>
             {!pause && (
-              <nav className="categories" aria-label="Categories">
+              <nav
+                className={"categories" + (library ? " systems" : "")}
+                aria-label="Categories"
+              >
                 <button
                   aria-label="Previous category"
                   onClick={() => send("prev")}
@@ -221,7 +261,9 @@ export function Preview({
                     aria-pressed={i === s.tab}
                     onClick={() => send({ tab: i })}
                   >
-                    {tab.name}
+                    {library
+                      ? ["SNES", "GB", "GBA", "PS1", "PICO-8"][i]
+                      : tab.name}
                   </button>
                 ))}
                 <button aria-label="Next category" onClick={() => send("next")}>
@@ -230,9 +272,8 @@ export function Preview({
               </nav>
             )}
             <div className="choices" ref={list}>
-              {rows.map(({ label, choices }, i) => {
-                const Icon = pause ? icons[i] : Gamepad2;
-                const step = (delta: number) => send({ row: i, delta });
+              {rows.map(({ label }, i) => {
+                const Icon = pause ? icons[i] : Cartridge;
                 return (
                   <div
                     className="choice"
@@ -240,50 +281,98 @@ export function Preview({
                     key={label}
                   >
                     <button
-                      onClick={() => send({ row: i })}
+                      onClick={() =>
+                        send(
+                          pause && (i === 1 || i === 2) && s.row !== i
+                            ? { focus: i }
+                            : { row: i },
+                        )
+                      }
                       aria-current={s.row === i}
                     >
                       {(pause || library) && <Icon />}
                       {label}
                     </button>
-                    {choices ? (
-                      <div className="value">
-                        <button
-                          aria-label={"Previous " + label}
-                          onClick={() => step(-1)}
-                        >
-                          <ChevronLeft />
-                        </button>
-                        {choices[value(s, i)]}
-                        <button
-                          aria-label={"Next " + label}
-                          onClick={() => step(1)}
-                        >
-                          <ChevronRight />
-                        </button>
-                      </div>
-                    ) : (
-                      <ChevronRight className="pointer-events-none end" />
-                    )}
+                    <RowControl
+                      state={s}
+                      send={send}
+                      row={rows[i]}
+                      index={i}
+                      favorite={library && view.favorites.includes(label)}
+                    />
                   </div>
                 );
               })}
             </div>
+            {!current && <div className="empty">No matches</div>}
+            {slots && <Slots state={s} send={send} />}
+            {current?.help && <p className="help-line">{current.help}</p>}
             <div className="legend">
               {library ? (
-                <button onClick={() => send({ screen: "App settings" })}>
-                  <b>+</b> Settings
-                </button>
+                <>
+                  <button onClick={() => send("start")}>
+                    <b>+</b> Settings
+                  </button>
+                  {filtered && (
+                    <button onClick={() => send("back")}>
+                      <b>B</b> Clear
+                    </button>
+                  )}
+                  {current && (
+                    <button onClick={() => send("actions")}>
+                      <b>Y</b> Actions
+                    </button>
+                  )}
+                </>
               ) : (
-                <button onClick={() => send("back")}>
-                  <b>B</b> Back
+                <>
+                  {current?.choices && current.kind !== "disc" && (
+                    <button onClick={() => send("clear")}>
+                      <b>X</b>
+                      {current.kind === "binding" ? "Clear" : "Default"}
+                    </button>
+                  )}
+                  <button onClick={() => send("back")}>
+                    <b>B</b> Back
+                  </button>
+                </>
+              )}
+              {(!library || current) && (
+                <button onClick={() => send("select")}>
+                  <b>A</b> {confirm}
                 </button>
               )}
-              <button onClick={() => send("select")}>
-                <b>A</b> {confirm}
-              </button>
             </div>
           </div>
+          {s.picker !== undefined && (
+            <Picker row={current} state={s} send={send} />
+          )}
+          {s.actions && (
+            <LibraryActions
+              ref={panel}
+              game={current.label}
+              system={tabs[s.tab].name}
+              view={
+                filtered ? view : { ...defaultView, favorites: view.favorites }
+              }
+              onClose={() => send("back")}
+              onPlay={() => {
+                send("back");
+                send("select");
+              }}
+              onSettings={() => send({ screen: "App settings" })}
+              onChange={(next) => {
+                setView(next);
+                const all = tabs[s.tab].rows.map((row) => row.label);
+                send({
+                  games:
+                    next.sort === defaultView.sort
+                      ? undefined
+                      : titles(all, next),
+                });
+              }}
+            />
+          )}
           {s.dialog && (
             <div className="confirm">
               <section role="alertdialog" aria-label={s.dialog}>
@@ -301,11 +390,7 @@ export function Preview({
           )}
         </>
       )}
-      {s.notice && (
-        <div role="status" className="notice">
-          {s.notice}
-        </div>
-      )}
+      <Toast sample={sample} notice={s.notice} onDismiss={dismissSample} />
     </div>
   );
 }

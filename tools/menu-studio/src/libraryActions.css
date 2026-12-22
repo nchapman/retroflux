@@ -1,0 +1,140 @@
+.la-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  background: #080915b8;
+  backdrop-filter: blur(0.45em);
+  font:
+    530 min(3.9cqh, calc(var(--unit) * 2.55 * var(--scale)))/1.15
+      "Geist Variable",
+    sans-serif;
+  letter-spacing: -0.025em;
+  text-transform: none;
+}
+.la-panel {
+  width: min(23em, 92cqw);
+  max-height: 94cqh;
+  overflow: auto;
+  padding: 1.2em;
+  border-radius: 1.12em;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--accent-color) 7%, #22232f),
+    #191a24 75%
+  );
+  box-shadow:
+    inset 0 0 0 1px #ffffff1c,
+    0 1em 3em #04051266;
+  outline: none;
+}
+.la-panel h2,
+.la-panel .eyebrow {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.la-panel h2 {
+  font-size: 1.55em;
+  font-weight: 640;
+  letter-spacing: -0.04em;
+  margin: 0.14em 0 0.48em;
+}
+.la-list,
+.la-keys {
+  display: grid;
+  gap: 0.24em;
+}
+.la-list button,
+.la-keys button {
+  display: flex;
+  align-items: center;
+  gap: 0.8em;
+  padding: 0 0.9em;
+  height: min(2.5em, 9.3cqh);
+  border-radius: 0.55em;
+  letter-spacing: inherit;
+  font-weight: 560;
+}
+.la-sort {
+  gap: 0.1em;
+}
+.la-sort button {
+  height: min(2.18em, 5.7cqh);
+  font-size: 0.92em;
+}
+.la-list button svg:last-child:not(:first-child) {
+  margin-left: auto;
+  width: 1em;
+}
+.la-list button:hover,
+.la-keys button:hover {
+  background: #ffffff1a;
+}
+.la-panel button[data-current="true"] {
+  background: var(--accent-color);
+  color: var(--ink);
+  font-weight: 680;
+}
+.la-panel .legend {
+  margin-top: 1.12em;
+  padding-top: 1em;
+  border-color: #ffffff28;
+}
+.la-details p,
+.la-query {
+  display: flex;
+  align-items: center;
+  gap: 0.55em;
+}
+.la-details p {
+  color: var(--accent-color);
+  font-size: 0.93em;
+}
+.la-details dl {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 1.1em;
+  padding: 0.6em 0.25em;
+  margin-top: 1.2em;
+  font-variant-numeric: tabular-nums;
+}
+.la-details dt {
+  color: #c4c5d5;
+}
+.la-details dd {
+  text-align: right;
+}
+.la-query {
+  background: #0a0a1455;
+  padding: 0.7em;
+  margin-bottom: 0.75em;
+  border-radius: 0.55em;
+}
+.la-query svg {
+  flex: none;
+  opacity: 0.7;
+}
+.la-query span {
+  display: flex;
+  justify-content: end;
+  white-space: pre;
+  overflow: hidden;
+  border-right: 0.1em solid var(--accent-color);
+  padding-right: 0.12em;
+  min-height: 1.15em;
+}
+.la-keys {
+  grid-template-columns: repeat(9, minmax(0, 1fr));
+}
+.la-keys button {
+  justify-content: center;
+  height: 1.94em;
+  padding: 0;
+  background: #ffffff0d;
+  border-radius: 0.38em;
+}
+.la-keys button:nth-last-child(-n + 3) {
+  grid-column: span 3;
+}

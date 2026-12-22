@@ -1,6 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { initial, move, value, surfaceSeed, type Action } from "./menu.ts";
+import {
+  menuRows,
+  accent,
+  initial,
+  move,
+  value,
+  surfaceSeed,
+  type Action,
+} from "./menu.ts";
 
 function run(...actions: Action[]) {
   return actions.reduce(move, initial);
@@ -15,6 +23,45 @@ test("Stock follows the accent while Modern uses its scheme's primary color", ()
     surfaceSeed(move(light, { screen: "Game settings" })),
     "#334ff0",
   );
+});
+test("Stock exposes the same accent as the studio without theme-specific rows", () => {
+  const app = run({ screen: "App settings" }, { accent: 2 });
+  assert.deepEqual(
+    menuRows(app).map((row) => row.label),
+    ["Theme", "UI Size", "Accent Color"],
+  );
+  assert.equal(accent(app), "Lilac");
+  assert.equal(accent(move(app, { row: 2, delta: 1 })), "Pink");
+});
+test("A core toggle changes immediately; backing out of a picker keeps the original value", () => {
+  const video = run({ screen: "Game settings" }, "next", "select", "select");
+  assert.equal(value(video, 0), 1);
+  const filter = move(move(move(video, { row: 2 }), "down"), "back");
+  assert.equal(value(filter, 2), 0);
+  assert.equal(move(filter, "back").group, undefined);
+});
+test("Reassigning a button swaps conflicts only for that player", () => {
+  const controls = run(
+    { screen: "Game settings" },
+    { tab: 2 },
+    { row: 1 },
+    "down",
+    "select",
+  );
+  assert.equal(value(controls, 1), 2);
+  assert.equal(value(controls, 2), 1);
+  assert.equal(value(move(controls, { row: 0, delta: 1 }), 1), 1);
+  assert.equal(value(move(controls, "clear"), 1), 0);
+});
+test("An empty search can be cleared without launching a game", () => {
+  const empty = run({ screen: "Library" }, { games: [] });
+  assert.equal(menuRows(empty).length, 0);
+  assert.deepEqual(move(empty, { choose: 0 }), empty);
+  assert.equal(value(empty, 0), 0);
+  assert.equal(menuRows(move(empty, "back"))[0].label, "Summit Trail");
+});
+test("Ignore invalid studio slider and swatch values", () => {
+  assert.deepEqual(run({ scale: 99 }, { accent: -1 }), initial);
 });
 test("Art Book uses the browsing system, not the highlighted game", () => {
   const library = run(
@@ -79,7 +126,7 @@ test("simulated save slots belong to individual games", () => {
   assert.equal(
     run({ row: 1 }, { screen: "Library" }, { row: 1 }, "back", { row: 2 })
       .notice,
-    "Slot 1 is empty",
+    "Slot 0 is empty",
   );
 });
 test("restoring game defaults leaves app choices alone", () => {

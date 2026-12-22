@@ -18,8 +18,9 @@ import {
 import { Dialog } from "radix-ui";
 import { Button } from "./ui/button";
 import { Slider } from "./ui/slider";
-import { initial, move, screens } from "./menu.ts";
+import { menuScale, accent, colors, initial, move, screens } from "./menu.ts";
 import { Preview } from "./Preview";
+import { ToastMenu, type ToastSample } from "./toasts";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/outfit";
@@ -27,6 +28,7 @@ import "@fontsource-variable/nunito";
 import "@fontsource/jersey-10";
 import "./studio.css";
 import "./preview.css";
+import "./toasts.css";
 
 const tabs = [Pause, Gamepad2, Settings, LibraryBig];
 const designs = [
@@ -34,20 +36,10 @@ const designs = [
   ["Retro", "Pixel type, hard edges"],
   ["Friendly", "Soft shapes, bold type"],
 ];
-const colors = {
-  Mint: "#69eed1",
-  Sky: "#7dc9ff",
-  Lilac: "#c0a3ff",
-  Pink: "#ff98c5",
-  Coral: "#ff967e",
-  Gold: "#ffd568",
-};
 const ratios = ["4:3", "16:9", "1:1"];
 const defaults = {
   design: 0,
-  color: "Mint" as keyof typeof colors,
   ratio: "4:3",
-  scale: 100,
 };
 const controls = [
   ["Navigate", "↑ ↓", "D-pad"],
@@ -55,6 +47,9 @@ const controls = [
   ["Switch category", "Q / E", "L / R"],
   ["Select", "Enter", "A"],
   ["Back", "Esc", "B"],
+  ["Reset / clear / start fresh", "X", "X"],
+  ["Game actions", "Y", "Y"],
+  ["Library settings", "S", "Start"],
 ];
 function Help({ onChange }: { onChange: (open: boolean) => void }) {
   return (
@@ -96,8 +91,8 @@ function Help({ onChange }: { onChange: (open: boolean) => void }) {
               {controls.map(([action, ...rest]) => (
                 <tr key={action}>
                   <td>{action}</td>
-                  {rest.map((v) => (
-                    <td key={v}>{v}</td>
+                  {rest.map((v, i) => (
+                    <td key={i}>{v}</td>
                   ))}
                 </tr>
               ))}
@@ -116,8 +111,12 @@ function App() {
   const [state, send] = useReducer(move, initial);
   const [prefs, set] = useState(defaults);
   const [help, setHelp] = useState(false);
+  const [toastOpen, setToastOpen] = useState(false);
+  const [sample, setSample] = useState<ToastSample | null>(null);
   const [expanded, expand] = useState(false);
-  const { design, color, ratio, scale } = prefs;
+  const { design, ratio } = prefs;
+  const scale = menuScale(state);
+  const color = accent(state);
   const update = (changes: Partial<typeof prefs>) =>
     set((old) => ({ ...old, ...changes }));
   useEffect(() => {
@@ -153,6 +152,13 @@ function App() {
             <span className="studio">Menu Studio</span>
           </div>
           <div className="flex gap-2 items-center">
+            <ToastMenu
+              onChange={setToastOpen}
+              onSelect={(next) => {
+                send("dismiss");
+                setSample(next);
+              }}
+            />
             <Help onChange={setHelp} />
             <Button
               variant="outline"
@@ -199,7 +205,13 @@ function App() {
               className={"display " + designs[design][0].toLowerCase()}
               data-ratio={ratio}
             >
-              <Preview state={state} send={send} disabled={help} />
+              <Preview
+                state={state}
+                send={send}
+                disabled={help || toastOpen}
+                sample={sample}
+                dismissSample={() => setSample(null)}
+              />
             </div>
           </div>
           <div className="hints">
@@ -234,7 +246,11 @@ function App() {
               variant="ghost"
               size="sm"
               title="Reset design"
-              onClick={() => set(defaults)}
+              onClick={() => {
+                set(defaults);
+                send({ accent: 0 });
+                send({ scale: 100 });
+              }}
             >
               <RotateCcw />
               Reset
@@ -275,7 +291,9 @@ function App() {
                   aria-label={c}
                   aria-pressed={color === c}
                   key={c}
-                  onClick={() => update({ color: c })}
+                  onClick={() =>
+                    send({ accent: Object.keys(colors).indexOf(c) })
+                  }
                 >
                   {color === c && <Check />}
                 </button>
@@ -306,7 +324,7 @@ function App() {
               max={120}
               step={5}
               value={[scale]}
-              onValueChange={([scale]) => update({ scale })}
+              onValueChange={([scale]) => send({ scale })}
             />
           </div>
         </aside>

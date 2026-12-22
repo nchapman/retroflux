@@ -252,8 +252,7 @@
 .value button:hover {
   opacity: 0.6;
 }
-.playback,
-.notice {
+.playback {
   position: absolute;
   bottom: 5%;
   left: 50%;
@@ -264,11 +263,6 @@
   padding: 0.65em 1em;
   gap: 0.5em;
   white-space: nowrap;
-}
-.notice {
-  bottom: auto;
-  top: 6%;
-  color: var(--accent-color);
 }
 .confirm {
   display: grid;
