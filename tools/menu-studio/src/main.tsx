@@ -36,10 +36,10 @@ const designs = [
   ["Retro", "Pixel type, hard edges"],
   ["Friendly", "Soft shapes, bold type"],
 ];
-const ratios = ["4:3", "16:9", "1:1"];
+const ratios = { "4:3": 4 / 3, "16:9": 16 / 9, "1:1": 1 };
 const defaults = {
   design: 0,
-  ratio: "4:3",
+  ratio: ratios["4:3"],
 };
 const controls = [
   ["Navigate", "↑ ↓", "D-pad"],
@@ -130,10 +130,9 @@ function App() {
     window.addEventListener("keydown", exit, true);
     return () => window.removeEventListener("keydown", exit, true);
   }, [expanded]);
-  const factor = ratio === "16:9" ? 16 / 9 : ratio === "1:1" ? 1 : 4 / 3;
   const style = {
     "--accent-color": colors[color],
-    "--ratio": factor,
+    "--ratio": ratio,
     "--scale": scale / 100,
   } as CSSProperties;
   return (
@@ -201,10 +200,7 @@ function App() {
                 <Minimize />
               </Button>
             )}
-            <div
-              className={"display " + designs[design][0].toLowerCase()}
-              data-ratio={ratio}
-            >
+            <div className={"display " + designs[design][0].toLowerCase()}>
               <Preview
                 state={state}
                 send={send}
@@ -301,25 +297,36 @@ function App() {
             </div>
           </fieldset>
           <fieldset>
-            <legend>Aspect ratio</legend>
+            <legend>
+              Aspect ratio <output>{ratio.toFixed(2)}:1</output>
+            </legend>
             <div className="ratios">
-              {ratios.map((r) => (
+              {Object.entries(ratios).map(([label, r]) => (
                 <button
                   key={r}
                   aria-pressed={ratio === r}
                   onClick={() => update({ ratio: r })}
                 >
-                  <i style={{ aspectRatio: r.replace(":", "/") }} />
-                  {r}
+                  <i style={{ aspectRatio: r }} />
+                  {label}
                 </button>
               ))}
             </div>
+            <Slider
+              label="Preview aspect ratio"
+              min={0.5}
+              max={3}
+              step={0.01}
+              value={[ratio]}
+              onValueChange={([ratio]) => update({ ratio })}
+            />
           </fieldset>
           <div className="scale-control">
             <div className="flex justify-between mb-4">
               Menu scale <output>{scale}%</output>
             </div>
             <Slider
+              label="Menu scale"
               min={85}
               max={120}
               step={5}

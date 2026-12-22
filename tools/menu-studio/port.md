@@ -4,7 +4,7 @@ Use the Studio as a visual and interaction reference, not as a second settings
 schema. Keep navigation, settings and actions in the [shared frontend](../../docs/architecture.md).
 Use native setting IDs and core option keys, not the prototype's English labels
 or array positions. The Studio toolbar and browser input adapter aren't part of
-the handheld UI.
+the runtime UI.
 
 ## Four row behaviors
 
@@ -28,10 +28,34 @@ panel handles input. A toast is a separate, non-modal message, not another
 menu. The Studio shows one example at a time; it doesn't define runtime core
 message priority, targeting or lifetime.
 
-## Software rendering budget
+## One responsive layout
 
-Target the [Mini software path](../../docs/miyoo-mini.md) first. These are port
-constraints to verify, not measurements of a Rust implementation.
+The Studio's 4:3, 16:9 and 1:1 presets are test fixtures, not layout modes.
+Use one Flexbox-style layout driven by the available width, height and measured
+content. In Menu Studio, drag the aspect ratio slider to explore shapes between
+and beyond the presets. Expand fills the browser viewport; resize the window
+to test arbitrary dimensions. Keep the shape controls outside the menu itself.
+
+- Size the header, category navigation, help and button legend to their content.
+  Give the list the remaining height. Show complete rows and scroll to keep the
+  selection visible.
+- Scale type and spacing continuously within readable bounds, respecting UI Size.
+  Let labels and values share the available width. Reflow when content no longer
+  fits, not when the viewport crosses a named aspect ratio.
+- Size dialogs to their contents within the viewport. Cap content width on
+  wide screens so labels and values stay easy to scan together.
+
+Verify by resizing continuously through and beyond the presets, including
+narrow and ultrawide windows. Try long labels and both UI Size extremes. Check
+that focus stays visible and that help, controls and toasts don't overlap.
+
+## Performance across rendering pipelines
+
+Use the same layout, interactions and drawing primitives on wgpu, GLES 2 and
+software RGB565. Keep rendering costs predictable and memory bounded without
+separate platform menus or a low-end visual mode. The [Miyoo Mini](../../docs/miyoo-mini.md)
+is a useful constrained test case, not the target that defines the design.
+These are port constraints to verify, not measurements of a Rust implementation.
 
 - Submit existing quads, images and atlas glyphs. Rasterize icons and rounded
   masks at the active scale. Cache the static background by viewport and tint;
@@ -51,6 +75,7 @@ constraints to verify, not measurements of a Rust implementation.
   toast fade/offset. Change progress by clipping a strip; use 12 spinner phases
   per second only while indeterminate. Skip the 155 ms full-screen pause fade
   first if blending is expensive. Reduced motion should settle immediately.
-- On device, compare idle, rapid scrolling, picker open/close and notifications
-  over gameplay. Check peak memory, frame-time tails and audio underruns at
-  both resolutions. Browser timings cannot establish a handheld frame budget.
+- On representative hardware for each pipeline, compare idle, rapid scrolling,
+  picker open/close and notifications over gameplay. Check peak memory, input
+  latency, frame-time tails and audio underruns at multiple viewport sizes.
+  Browser timings can't establish a runtime frame budget.

@@ -39,7 +39,7 @@
   --tone: var(--accent-color);
   position: absolute;
   z-index: 1;
-  right: 5.6%;
+  right: var(--edge);
   top: 5.6%;
   max-width: 48%;
   display: flex;

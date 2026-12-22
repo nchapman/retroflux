@@ -141,14 +141,14 @@
 .slots {
   position: absolute;
   top: 50%;
-  right: 6%;
+  right: var(--edge);
   transform: translateY(-44%);
   background: #121321e8;
   padding: 0.58em;
   border-radius: 0.9em;
-  font-size: 0.88em;
+  font-size: min(0.88em, 2.32cqw);
   box-shadow: 0 0.3em 1.5em #0004;
-  width: 34%;
+  width: min(34%, 48cqh);
   border: 1px solid #ffffff28;
 }
 .slots > div {
@@ -196,22 +196,4 @@
 .retro .slots {
   border-radius: 0;
   border: 0.11em solid white;
-}
-@container (max-aspect-ratio:1/1) {
-  .slots {
-    width: 29%;
-    font-size: 0.78em;
-    right: 4%;
-  }
-  .picture .systems {
-    font-size: 0.74em;
-  }
-  .picture .legend {
-    gap: 0.9em;
-  }
-}
-@container (min-aspect-ratio:16/9) {
-  .slots {
-    width: 27%;
-  }
 }

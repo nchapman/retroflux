@@ -1,6 +1,8 @@
 .picture {
   --ink: #171628;
-  --unit: min(1cqw, 1.48cqh);
+  /* Fit the available height without letting labels outgrow narrow viewports. */
+  --unit: min(1.11cqw, 0.65cqw + 0.47cqh, 1.4cqh);
+  --edge: max(5.6cqw, 50cqw - 85cqh);
   position: relative;
   height: 100%;
   isolation: isolate;
@@ -70,7 +72,7 @@
 }
 .console {
   height: 100%;
-  padding: 5.6cqh 5.6cqw 4.6cqh;
+  padding: 5.6cqh var(--edge) 4.6cqh;
   display: flex;
   flex-direction: column;
 }
@@ -138,7 +140,7 @@
   padding: 0.25em 0;
 }
 .pause .choices {
-  width: 42%;
+  width: min(42%, 52cqh);
   min-width: min(12.6em, 100%);
 }
 .choice {
@@ -184,7 +186,7 @@
 .legend {
   flex: none;
   justify-content: end;
-  gap: 1.35em;
+  gap: min(1.35em, 2.5cqw);
   border-top: 1px solid #ffffff4a;
   padding-top: 2.9cqh;
   font-size: 0.84em;
@@ -213,7 +215,7 @@
   justify-content: space-between;
   gap: 0.2em;
   margin: 2.1cqh 0;
-  font-size: 0.85em;
+  font-size: min(0.85em, 2.35cqw);
   border-bottom: 1px solid #ffffff38;
   flex: none;
 }
@@ -359,14 +361,14 @@
   font-weight: 400;
   background: transparent;
 }
-.retro .choice button {
+.retro .choice button:not(.toggle) {
   padding-inline: 0.55em;
   text-transform: uppercase;
 }
 .retro .choice > button svg {
   display: none;
 }
-.retro .choice > button:before {
+.retro .choice > button:first-child:before {
   content: "▶";
   font: 400 0.6em monospace;
   visibility: hidden;
@@ -388,7 +390,7 @@
   border-radius: 0;
 }
 .retro .categories {
-  font-size: 0.78em;
+  font-size: min(0.78em, 2.75cqw);
 }
 .retro .picture :is(button, .eyebrow, .status) {
   font-weight: 400;
@@ -449,15 +451,6 @@
 .friendly .categories button:last-child {
   border-radius: 1em;
 }
-[data-ratio="1:1"] .picture {
-  --unit: 1.11cqw;
-}
-[data-ratio="16:9"] .picture {
-  --unit: 1.4cqh;
-}
-[data-ratio="16:9"] .pause .choices {
-  width: 35%;
-}
 /* Keep all pause actions in reach as text grows. Longer settings lists scroll. */
 .pause .choices {
   flex-shrink: 1;
@@ -477,12 +470,4 @@
 }
 .retro .pause .choices {
   gap: 0;
-}
-@container (max-aspect-ratio: 1/1) {
-  .categories {
-    font-size: 0.72em;
-  }
-  .retro .categories {
-    font-size: 0.68em;
-  }
 }
