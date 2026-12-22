@@ -2,9 +2,9 @@
 
 `retroflux-miyoo` is an experimental ARMv7 hard-float build for LessUI on the
 Miyoo Mini and Mini Plus, with a development mode for Onion on the Mini Plus. It runs the [shared handheld application](handheld.md)
-with Pulse and the built-in Game Boy / Game Boy Color core, without SDL2,
-GLES, CPAL or external Libretro cores. The Onion build has run on a physical Mini Plus;
-the LessUI package has only been tested on Linux and QEMU.
+with separate software libretro cores, without SDL2, GLES or CPAL. Previous
+Onion builds ran on a physical Mini Plus; the new core loading path needs
+device testing.
 
 ## Play locally
 
@@ -19,7 +19,9 @@ mise run miyoo:run -- --high-resolution
 
 These run the Mini host at 640×480 and 752×560 respectively. The local card
 is `target/miyoo/sd`; the host seeds `ROMs/pulse/Pulse.pulse` if absent. Put test
-copies of uncompressed `.gb` or `.gbc` files in `ROMs/gb` or `ROMs/gbc`. Put optional
+copies of uncompressed `.gb` or `.gbc` files in `ROMs/gb` or `ROMs/gbc` and a
+trusted host build of `retroflux_gb_libretro.so` in `target/release/Cores/`.
+The local task builds and stages Pulse for you. Put optional
 [ES-DE data](library.md#library-layout) beside `ROMs`. Local saves are in
 `Saves/Retroflux` and preferences in `.userdata/miyoomini/Retroflux` under
 the same root. **Cleaning target removes this card.**
@@ -233,10 +235,10 @@ benefit was CPU headroom, not a demonstrated latency reduction.
 
 Run `mise run miyoo:package`. Back up the card and copy **only**
 `target/miyoo/Tools/miyoomini/Retroflux.pak` to `Tools/miyoomini/Retroflux.pak`
-on a LessUI card. This private test build contains just the executable and
-[launcher](../apps/retroflux-handheld/miyoo.sh). Don't bundle the SDK or
-firmware; the [same GB and font licensing considerations](handheld.md#build-for-the-trimui-brick)
-apply. Move any customized staging pak aside before packaging again.
+on a LessUI card. This private test build includes the executable,
+[launcher](../apps/retroflux-handheld/miyoo.sh) and a separate Pulse library.
+Only install trusted ARMv7 hard-float cores in the pak's `Cores/` directory.
+Don't bundle the SDK or firmware; review each core's license before sharing. Move any customized staging pak aside before packaging again.
 
 Launch from **Tools → Retroflux**. The host requires a recognized
 `LESSUI_DEVICE` and an existing library in `$SDCARD_PATH/ROMs`. It never

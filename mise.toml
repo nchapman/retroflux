@@ -51,8 +51,7 @@ run = [
     "python3 -B tools/test_build_binaries.py",
     "python3 -B -m unittest discover -s tools -p 'test_release_*.py'",
     "python3 -B tools/playtest_tests.py",
-    "python3 -B tools/native_parity_tests.py",
-    "cargo test --locked -p retroflux-native --features nintendo --lib --example native_parity",
+    "cargo test --locked -p retroflux-device --features device",
     "sh tools/test-fetch-core.sh",
     "sh tools/test-handheld-package.sh",
     "python3 -B -m unittest discover -s tools/gb-investigate",
@@ -68,18 +67,20 @@ run = [
 ]
 
 [tasks."handheld:run"]
+depends = ["pulse:stage"]
 description = "Run Retroflux Handheld with the windowed Brick profile against target/brick/sd"
 env = { MESA_GLES_VERSION_OVERRIDE = "2.0" }
 run = "cargo run --locked --release -p retroflux-handheld --features handheld -- --local target/brick/sd"
 
 [tasks."handheld:test"]
+depends = ["pulse:stage"]
 description = "Test handheld controls, Mesa GLES 2 rendering and a three-second Pulse session"
 env = { MESA_GLES_VERSION_OVERRIDE = "2.0" }
 run = [
     "cargo clippy --locked -p retroflux-handheld --features parity --all-targets -- -D warnings",
     "cargo test --locked -p retroflux-ui --no-default-features --features gles",
     "cargo build --locked -p retroflux-test-core",
-    "cargo test --locked -p retroflux-native --features libretro",
+    "cargo test --locked -p retroflux-device --features device",
     "cargo test --locked -p retroflux-video --no-default-features --features gles",
     "cargo test --locked -p retroflux-handheld --features parity -- --include-ignored --test-threads=1",
     "cargo run --locked --release -p retroflux-handheld --features handheld -- --probe",
@@ -111,6 +112,7 @@ description = "Stage a local LessUI Tools pak for the TrimUI Brick"
 run = "sh tools/handheld-build.sh package"
 
 [tasks."miyoo:run"]
+depends = ["pulse:stage"]
 description = "Run the software handheld host in a local SDL 1.2 window"
 usage = '''
 flag "--high-resolution" help="Use the 752x560 panel instead of 640x480"
@@ -122,12 +124,13 @@ cargo run --locked --release -p retroflux-handheld --bin retroflux-miyoo --featu
 '''
 
 [tasks."miyoo:test"]
+depends = ["pulse:stage"]
 description = "Test RGB565, custom audio, Mini controls and both SDL dummy surfaces locally"
 env = { SDL_VIDEODRIVER = "dummy", SDL_AUDIODRIVER = "dummy" }
 run = [
     "cargo clippy --locked -p retroflux-handheld --features miyoo --all-targets -- -D warnings",
     "cargo test --locked -p retroflux-ui --no-default-features --features software",
-    "cargo test --locked -p retroflux-video -p retroflux-native --no-default-features",
+    "cargo test --locked -p retroflux-video -p retroflux-device --no-default-features",
     "cargo test --locked -p retroflux-audio --no-default-features --features playback",
     "cargo test --locked -p retroflux-handheld --features miyoo",
     "cargo run --locked --release -p retroflux-handheld --bin retroflux-miyoo --features miyoo -- --smoke",
@@ -216,6 +219,7 @@ description = "Compare resolved themes against the pinned headless ES-DE parser"
 run = "bash tools/theme-oracle/check.sh"
 
 [tasks.ui]
+depends = ["pulse:stage"]
 description = "Open the launcher (optional trusted root containing ROMs, BIOS and Cores)"
 run = "cargo run --locked --release -p retroflux -- ui"
 
@@ -302,6 +306,10 @@ run = [
     "cargo test --locked -p retroflux --test saves",
     "cargo test --locked -p retroflux --bin retroflux save_workflow",
 ]
+
+[tasks."pulse:stage"]
+description = "Build Pulse as a separate core for local release-mode launchers"
+run = "python3 -B tools/stage_pulse.py"
 
 [tasks."pulse:check"]
 description = "Compare native Pulse with its exported libretro cdylib frame by frame"

@@ -17,20 +17,6 @@ pub const SAVE_DIR: &str = ".retroflux/saves";
 pub enum CorePath {
     Single(PathBuf),
     Library(PathBuf),
-    Native(Builtin),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Builtin {
-    Pulse,
-    #[cfg(feature = "gb")]
-    GameBoy,
-    #[cfg(feature = "gba")]
-    GameBoyAdvance,
-    #[cfg(feature = "nes")]
-    Nes,
-    #[cfg(feature = "snes")]
-    Snes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -10,7 +10,8 @@ mise run ui -- "$HOME/Retroflux"
 ```
 
 **Only play from a trusted local root you control.** This command authorizes
-in-process code from its `Cores/` directory and emulator choices from its
+in-process code from its `Cores/` directory and known core IDs beside the
+executable, plus emulator choices from the library’s
 `retroflux.toml`. To disable playback and ignore both, use
 `mise run ui -- "$HOME/Retroflux" --browse-only`. Browsing alone does not
 write gamelists, but **favoriting or playing a game updates the shared
@@ -210,10 +211,11 @@ are distinct: an M3U is one launch target.
 
 ## Launch games
 
-The standard desktop build includes Pulse (`pulse/*.pulse`), not the
-emulator ports. Download the matching desktop ZIP from a trusted release,
+The launcher looks for separate libretro libraries, including Pulse, in
+`Cores/` under your trusted library root and beside the desktop executable.
+To add a core, download the matching desktop ZIP from a trusted release,
 verify it against its published `SHA256SUMS`, and unpack the library directly
-into `Cores/`. Keep the original filename: `<id>_libretro.so` on Linux,
+into your library's `Cores/`. Keep the original filename: `<id>_libretro.so` on Linux,
 `.dylib` on macOS or `.dll` on Windows. No configuration or `.info` file
 is required for the following v0.2.0 cores:
 
@@ -223,14 +225,15 @@ is required for the following v0.2.0 cores:
 | Game Boy Advance | [retroflux_gba](https://github.com/nchapman/retroflux-gba/releases/tag/v0.2.0) |
 | NES / Famicom | [retroflux_nes](https://github.com/nchapman/retroflux-nes/releases/tag/v0.2.0) |
 | SNES / Super Famicom | [retroflux_snes](https://github.com/nchapman/retroflux-snes/releases/tag/v0.2.0) |
+| PlayStation | [retroflux_psx](https://github.com/nchapman/retroflux-psx/releases/tag/v0.2.0) (requires a compatible US `scph5501.bin` in `BIOS/`) |
 | Genesis / Master System / Game Gear | [retroflux_genesis](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.2.0) (noncommercial preview; not Sega CD) |
 
 Explicit mappings below take precedence. Otherwise, for matching cartridges
-and ZIPs, these installed IDs precede the [other defaults](../apps/retroflux/src/launcher/player.rs).
-The launcher does not try another core after a load failure. Builds explicitly
-compiled with `gb`, `gba`, `nes`, `snes` or `nintendo` prefer those built-ins
-for matching **raw** cartridges. For example, to retain built-in GB playback
-without installing a library, run `cargo run --locked --release -p retroflux --features gb -- ui "$HOME/Retroflux"`.
+and ZIPs, the launcher checks these IDs and then the [other defaults](../apps/retroflux/src/launcher/player.rs)
+in your library first. Only known Retroflux IDs are tried beside the executable.
+The launcher does not try another core after a load failure. Back up any
+saves from earlier built-in cores before switching. State formats and save
+identities can differ, and the launcher does not convert them automatically.
 Review licenses, notices and corresponding source obligations before
 redistributing any build or core.
 
@@ -333,7 +336,7 @@ To recover a **trusted** set for the same game, core and unchanged playlist:
 
 ### Try the Pulse test core
 
-Try the built-in diagnostic core with a one-byte cartridge:
+Try the separate Pulse library with a one-byte cartridge:
 
 ```sh
 demo=$(mktemp -d)

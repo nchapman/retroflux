@@ -1,12 +1,16 @@
 //! Launch, storage and application lifecycle shared by the SDL2 and SDL 1.2 hosts.
+mod core;
+pub use core::{Core, Mapping};
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use retroflux_device::{Game, log_launch};
 use retroflux_frontend::{
     AppResult, Application, Draw, Event, Launch, Library, Presentation, menu::Menu,
 };
 use retroflux_input::{Button, Pad};
-use retroflux_native::{EXTENSIONS, Game, log_launch};
+use retroflux_libretro::BUNDLED_EXTENSIONS;
 
 pub trait Profile: Copy {
     fn data_directory(self) -> &'static str;
@@ -81,7 +85,7 @@ impl<D: Profile> Storage<D> {
         }
         std::fs::create_dir_all(&self.data)?;
         std::fs::create_dir_all(&self.saves)?;
-        let mut extensions = EXTENSIONS.to_vec();
+        let mut extensions = BUNDLED_EXTENSIONS.to_vec();
         extensions.extend(extra);
         let mut menu = Menu::with_storage(self.library(), self.data.clone(), true, &extensions);
         menu.load_optional_theme(&self.data.join("Theme"));
@@ -311,18 +315,12 @@ mod tests {
         for ext in candidates {
             assert_eq!(
                 names.iter().any(|name| name == ext),
-                ext == "gdi" || EXTENSIONS.contains(&ext),
+                ext == "gdi" || BUNDLED_EXTENSIONS.contains(&ext),
                 "{ext}"
             );
         }
-        for ext in ["gb", "gbc", "pulse"] {
-            assert!(EXTENSIONS.contains(&ext), "{ext}");
-        }
-        #[cfg(any(feature = "nes", feature = "nintendo"))]
-        assert!(EXTENSIONS.contains(&"nes"));
-        #[cfg(feature = "nintendo")]
-        for ext in ["gba", "sfc", "smc"] {
-            assert!(EXTENSIONS.contains(&ext), "{ext}");
+        for ext in ["gb", "gbc", "pulse", "nes", "gba", "sfc", "smc"] {
+            assert!(BUNDLED_EXTENSIONS.contains(&ext), "{ext}");
         }
         Ok(())
     }

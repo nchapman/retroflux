@@ -1,31 +1,18 @@
-//! Native playback sessions for the Retroflux application. No window or OS
+//! Libretro playback for Android and Linux handhelds. No window or OS
 //! handles cross this boundary; the host provides storage and a wake callback.
 #![forbid(unsafe_code)]
 mod playback;
-#[cfg(test)]
-mod tests;
 
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-#[cfg(feature = "gba")]
-pub use native_retroflux_gba::Core as GameBoyAdvance;
-#[cfg(feature = "nes")]
-pub use native_retroflux_nes::Core as Nes;
-#[cfg(feature = "snes")]
-pub use native_retroflux_snes::Core as Snes;
-use playback::{Cartridge, Command, Playback};
-pub use playback::{Settings, read_cartridge, restore_battery};
+use playback::{Command, Playback};
 use retroflux_frontend::pad::{self, Input, MenuPad};
 use retroflux_frontend::{Backend, Control, GameScreen, Launch, Status};
-#[cfg(feature = "gb")]
-pub use retroflux_gb::GameBoy;
 use retroflux_input::{PLAYERS, Pad};
-pub use retroflux_pulse::Pulse;
+use retroflux_libretro::LibretroCore;
 use retroflux_video::FrameReceiver;
-
-pub use playback::EXTENSIONS;
 
 /// Share a monotonic timeline between the window and playback threads.
 /// Use fixed stage names so timing logs never need game titles or paths.
@@ -42,99 +29,34 @@ pub fn log_launch(stage: &'static str) {
     }
 }
 
-/// Resolve the core and validate any in-memory member before opening a window.
-/// The launch path remains the settings identity, never the member name.
-pub struct PreparedGame {
-    platform: retroflux_frontend::Platform,
-    title: String,
-    cartridge: Cartridge,
-}
-
-impl PreparedGame {
-    /// Validate declared member size before allocating a cartridge buffer.
-    pub fn check_member(name: &str, size: u64) -> std::io::Result<()> {
-        Cartridge::check_member(name, size)
-    }
-
-    pub fn member_extensions() -> Vec<String> {
-        Cartridge::member_extensions()
-    }
-
-    pub fn new(
-        launch: Launch,
-        saves: &Path,
-        member: Option<(String, Vec<u8>)>,
-    ) -> Result<Self, String> {
-        Ok(Self {
-            platform: launch.platform,
-            title: launch.game.name,
-            cartridge: match member {
-                Some((name, bytes)) => {
-                    Cartridge::from_member(launch.game.path, saves, &name, bytes)?
-                }
-                None => Cartridge::new(launch.game.path, saves)?,
-            },
-        })
-    }
-
-    #[cfg(feature = "device")]
-    pub fn start(self, wake: impl Fn() + Send + 'static, muted: bool) -> Result<Game, String> {
-        self.start_with_audio(wake, move |mode, volume| {
-            if muted {
-                None
-            } else {
-                playback::open_sound(mode, volume)
-            }
-        })
-    }
-
-    fn start_with_audio(
-        self,
-        wake: impl Fn() + Send + 'static,
-        open: impl Fn(retroflux_core::AvInfo, u8) -> Option<retroflux_audio::Sound> + Send + 'static,
-    ) -> Result<Game, String> {
-        let (player, frames) =
-            Playback::spawn(self.cartridge, wake, open).map_err(|e| e.to_string())?;
-        Ok(Game::new(self.platform, self.title, player, frames))
-    }
-}
-
 pub struct Game {
-    screen: GameScreen<NativeControl>,
+    screen: GameScreen<DeviceControl>,
 }
 
 impl Game {
+    /// Open a host-authorized core on its playback thread. Loading and
+    /// playback errors are returned by `Backend::finish`.
     #[cfg(feature = "device")]
-    pub fn start(
-        launch: Launch,
-        saves: &Path,
-        wake: impl Fn() + Send + 'static,
-    ) -> Result<Self, String> {
-        Self::start_with_audio(launch, saves, wake, playback::open_sound)
-    }
-
-    /// Open audio on the playback worker. Menu pauses retain healthy streams;
-    /// loss of focus and shutdown release them. Returning `None` continues
-    /// muted until the next resume.
-    pub fn start_with_audio(
-        launch: Launch,
-        saves: &Path,
-        wake: impl Fn() + Send + 'static,
-        open: impl Fn(retroflux_core::AvInfo, u8) -> Option<retroflux_audio::Sound> + Send + 'static,
-    ) -> Result<Self, String> {
-        PreparedGame::new(launch, saves, None)?.start_with_audio(wake, open)
-    }
-
-    /// Open a host-authorized core on its playback thread. As with SDK games,
-    /// load and playback errors are returned by `Backend::finish`.
-    #[cfg(all(feature = "libretro", target_os = "linux"))]
     pub fn start_libretro(
         launch: Launch,
         saves: &Path,
-        open: impl FnOnce() -> Result<retroflux_libretro::LibretroCore, String> + Send + 'static,
+        open: impl FnOnce() -> Result<LibretroCore, String> + Send + 'static,
         wake: impl Fn() + Send + 'static,
     ) -> Result<Self, String> {
-        let (player, frames) = Playback::start_libretro(launch.game.path, saves, open, wake)
+        Self::start_libretro_with_audio(launch, saves, open, wake, playback::open_sound)
+    }
+
+    /// Open audio on the worker. Menu pauses retain healthy streams; loss
+    /// of focus and shutdown release them. Returning `None` continues muted
+    /// until the next resume.
+    pub fn start_libretro_with_audio(
+        launch: Launch,
+        saves: &Path,
+        open: impl FnOnce() -> Result<LibretroCore, String> + Send + 'static,
+        wake: impl Fn() + Send + 'static,
+        audio: impl Fn(retroflux_core::AvInfo, u8) -> Option<retroflux_audio::Sound> + Send + 'static,
+    ) -> Result<Self, String> {
+        let (player, frames) = Playback::start_libretro(launch.game.path, saves, open, wake, audio)
             .map_err(|e| e.to_string())?;
         Ok(Self::new(launch.platform, launch.game.name, player, frames))
     }
@@ -149,7 +71,7 @@ impl Game {
             frames.prefer_rgb565();
         }
         let (pad, inputs) = pad::channel();
-        let control = NativeControl {
+        let control = DeviceControl {
             player,
             pad,
             inputs,
@@ -203,8 +125,8 @@ impl Game {
 }
 
 impl Backend for Game {
-    type Control = NativeControl;
-    fn screen(&mut self) -> Option<&mut GameScreen<NativeControl>> {
+    type Control = DeviceControl;
+    fn screen(&mut self) -> Option<&mut GameScreen<DeviceControl>> {
         Some(&mut self.screen)
     }
     fn finish(self) -> Result<(), String> {
@@ -212,7 +134,7 @@ impl Backend for Game {
     }
 }
 
-pub struct NativeControl {
+pub struct DeviceControl {
     player: Playback,
     pad: MenuPad,
     inputs: Receiver<Input>,
@@ -256,7 +178,7 @@ impl Activity {
     }
 }
 
-impl NativeControl {
+impl DeviceControl {
     fn sync(&mut self) {
         if let Some(change) = self.state.transition() {
             self.player.send(change);
@@ -264,7 +186,7 @@ impl NativeControl {
     }
 }
 
-impl Control for NativeControl {
+impl Control for DeviceControl {
     fn command(&mut self, command: retroflux_frontend::Command) {
         if command == retroflux_frontend::Command::Quit {
             self.state.stopping = true;

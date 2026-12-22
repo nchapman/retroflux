@@ -1,5 +1,4 @@
 //! One SDL host for Linux handhelds and the windowed Brick development profile.
-mod core;
 mod display;
 mod host;
 mod input;

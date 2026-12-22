@@ -4,7 +4,6 @@ mod battery;
 mod config;
 mod controls;
 mod launcher;
-mod native;
 mod options;
 mod persistence;
 mod profiles;
@@ -42,9 +41,8 @@ fn cli() -> Command {
         )
         .subcommand(
             Command::new("run")
-                .about("Play in a window (P pauses, F toggles fullscreen, Esc exits); --core also supports K to step and --headless")
-                .arg(core)
-                .group(ArgGroup::new("backend").args(["core", "native"]).required(true))
+                .about("Play in a window (P pauses, K steps, F toggles fullscreen, Esc exits) or use --headless")
+                .arg(core.required(true))
                 .arg(Arg::new("game-menu").long("game-menu").action(ArgAction::SetTrue)
                     .conflicts_with("headless").help("Enable the pause menu (F1 or both stick clicks)"))
                 .group(
@@ -125,7 +123,6 @@ fn cli() -> Command {
         .mut_subcommand("run", controls::arguments)
         .mut_subcommand("run", recording::arguments)
         .mut_subcommand("run", profiles::arguments)
-        .mut_subcommand("run", native::arguments)
 }
 
 fn main() -> ExitCode {
@@ -163,13 +160,9 @@ fn main() -> ExitCode {
             }
         };
     }
-    let native = command == "run" && args.get_flag("native");
-    let path = args
-        .get_one::<PathBuf>(if native { "content" } else { "core" })
-        .expect("required by clap");
+    let path = args.get_one::<PathBuf>("core").expect("required by clap");
     let result = match command {
         "info" => open(path).and_then(inspect).map_err(Into::into),
-        "run" if native => native::run(path, args),
         "run" => profiles::run(args),
         _ => unreachable!("unknown subcommand rejected by clap"),
     };

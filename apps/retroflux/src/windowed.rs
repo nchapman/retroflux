@@ -1,4 +1,4 @@
-//! The owner thread creates, steps and closes the native session. The main
+//! The owner thread creates, steps and closes the libretro session. The main
 //! thread owns the window and GPU; neither ever borrows the other's services.
 
 use std::collections::BTreeMap;
@@ -27,12 +27,11 @@ use super::{AppResult, AudioCount, describe, finish, options, summary};
 mod embedded;
 pub(super) use embedded::{Game, Notice};
 use retroflux_frontend::{Command, GameScreen, Platform, Status, pad as menu, preview};
-mod native;
 mod settings;
-use settings::SessionMenu;
+use retroflux_libretro::LibretroSession;
 mod timing;
 mod transport;
-use transport::{Interactive, Transport};
+use transport::Transport;
 
 #[cfg(test)]
 mod tests;
@@ -216,12 +215,7 @@ impl Playback {
             pacing,
             ready,
         };
-        match args.core {
-            crate::config::CorePath::Native(builtin) => {
-                playback.run_native(args, builtin, window)?;
-            }
-            _ => playback.run_libretro(args, window)?,
-        }
+        playback.run_libretro(args, window)?;
         playback.report.stats = playback.player.stats();
         playback.recording.finish(playback.report.stats.steps)?;
         playback.report.presentations = playback.player.video().presentations();
@@ -244,13 +238,7 @@ impl Playback {
                 super::prepare_playback(&mut session, &mut self.host(), args)?;
             self.recording = recording;
             self.saves = Some(saves);
-            self.run_session(
-                args,
-                &mut session,
-                settings.as_mut().map(|s| s as &mut dyn SessionMenu<_>),
-                budget,
-                window,
-            )?;
+            self.run_session(args, &mut session, settings.as_mut(), budget, window)?;
             if matches!(self.recording, RecordingMode::Off) {
                 self.report.pending.options = Some(prefs.capture(&session));
             }
@@ -259,11 +247,11 @@ impl Playback {
         finish(result, session.close(&mut self.host()))
     }
 
-    fn run_session<S: Interactive<Error: std::fmt::Display>>(
+    fn run_session(
         &mut self,
         args: &LaunchConfig,
-        session: &mut S,
-        mut settings: Option<&mut dyn SessionMenu<S>>,
+        session: &mut LibretroSession,
+        settings: Option<&mut settings::Settings>,
         budget: Option<usize>,
         start_window: StartWindow<impl FnOnce(DisplayPort) -> bool>,
     ) -> AppResult<()> {
@@ -282,14 +270,9 @@ impl Playback {
                     .as_deref()
                     .and_then(Path::file_stem)
                     .map(|stem| stem.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| {
-                        session
-                            .core()
-                            .map_or("Retroflux", |core| core.core_name())
-                            .to_owned()
-                    }),
+                    .unwrap_or_else(|| session.core_name().to_owned()),
                 menu_keys,
-                video_settings: settings.as_deref_mut().map(|s| s.front().video),
+                video_settings: settings.as_ref().map(|s| s.front.video),
                 status,
                 hotkeys: hotkeys(&self.input),
                 frames: start_window.frames,
@@ -306,10 +289,8 @@ impl Playback {
             } = connection;
             let transfer = args.transfer;
             #[cfg(target_os = "linux")]
-            if transfer != VideoTransfer::Cpu
-                && let Some(core) = session.core()
-            {
-                core.connect_gpu(gpu, transfer == VideoTransfer::Gpu)?;
+            if transfer != VideoTransfer::Cpu {
+                session.connect_gpu(gpu, transfer == VideoTransfer::Gpu)?;
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -352,10 +333,10 @@ impl Playback {
         Ok(())
     }
 
-    fn play<S: Interactive<Error: std::fmt::Display>>(
+    fn play(
         &mut self,
-        session: &mut S,
-        mut settings: Option<&mut dyn SessionMenu<S>>,
+        session: &mut LibretroSession,
+        mut settings: Option<&mut settings::Settings>,
         args: &LaunchConfig,
         budget: Option<usize>,
         pacing: PlaybackLoop<Command>,
@@ -375,11 +356,11 @@ impl Playback {
         let mut transport = Transport::default();
         if let Some(settings) = settings.as_deref_mut() {
             if sound.is_none() {
-                settings.front().sound = None;
+                settings.front.sound = None;
             }
             settings.apply(&mut self.input, &mut transport);
             if let Some(menu) = &mut self.menu_pad {
-                menu.shortcuts = settings.front().shortcuts;
+                menu.shortcuts = settings.front.shortcuts;
             }
         }
         let mut snapshot = None;
@@ -411,7 +392,7 @@ impl Playback {
                 sound = None;
                 transport.muted = false;
                 if let Some(settings) = settings.as_deref_mut() {
-                    settings.front().sound = None;
+                    settings.front.sound = None;
                 }
             }
             let manual = event == PlaybackEvent::Advance;
@@ -467,7 +448,7 @@ impl Playback {
                         };
                         settings.apply(&mut self.input, &mut transport);
                         if let Some(menu) = &mut self.menu_pad {
-                            menu.shortcuts = settings.front().shortcuts;
+                            menu.shortcuts = settings.front.shortcuts;
                         }
                     }
                 }
@@ -502,11 +483,11 @@ impl Playback {
                 }
             }
             let previous = transport.indicator;
-            let next_speed = transport.speed(session.speed_request(), paused);
+            let next_speed = transport.speed(session.fast_forward_override(), paused);
             if speed != next_speed {
                 speed = next_speed;
                 self.player.set_speed(speed, Instant::now());
-                session.apply_speed(speed.is_some());
+                session.set_fast_forwarding(speed.is_some());
                 flush = true;
             }
             if flush {
@@ -523,7 +504,7 @@ impl Playback {
                 self.player.restart(Instant::now());
             }
             if refresh && let Some(settings) = settings.as_deref_mut() {
-                settings.front().sound = sound.as_ref().map(|_| !transport.muted);
+                settings.front.sound = sound.as_ref().map(|_| !transport.muted);
                 match settings.snapshot(session) {
                     Ok(updated) => snapshot = Some(updated),
                     Err(error) => {

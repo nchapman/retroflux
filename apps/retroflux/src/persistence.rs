@@ -64,16 +64,6 @@ fn resume_target(
             reader,
         )
     });
-    restore_resume(session, host, slots, resume, battery)
-}
-
-fn restore_resume<S: SaveState<Error: std::fmt::Display>>(
-    session: &mut S,
-    host: &mut Host<'_>,
-    slots: io::Result<StateSlots>,
-    resume: bool,
-    battery: [Option<&SaveFile>; 2],
-) -> AppResult<Option<(StateSlots, u8)>> {
     let prepare = || -> io::Result<_> {
         let slots = slots?;
         let bytes = if resume {
@@ -238,49 +228,6 @@ impl Persistence {
         Ok(Self {
             directory: storage,
             ram,
-            rtc,
-            target,
-            autosave_interval: args.autosave_interval,
-        })
-    }
-
-    pub(super) fn native<E: retroflux_sdk::Emulator>(
-        session: &mut retroflux_sdk::NativeSession<E>,
-        host: &mut Host<'_>,
-        args: &crate::config::LaunchConfig,
-        bytes: &[u8],
-        slots: &StateSlots,
-    ) -> AppResult<Self> {
-        let directory = args.directories.save.clone();
-        let battery = args.save_ram && args.frames != Some(0);
-        let (ram, rtc) = if battery {
-            retroflux_native::restore_battery(&directory, bytes, session, host)
-                .map_err(|err| format!("Opening saves: {err}"))?
-        } else {
-            (None, None)
-        };
-        for (label, file) in [("Save RAM", &ram), ("RTC", &rtc)] {
-            if let Some(warning) = file.as_ref().and_then(SaveFile::warning) {
-                eprintln!("warning: {label}: {warning}");
-            }
-        }
-        let target = if !battery
-            || args.resume == crate::config::ResumePolicy::Disabled
-            || session.state_bytes() == 0
-        {
-            None
-        } else {
-            restore_resume(
-                session,
-                host,
-                Ok(slots.clone()),
-                args.resume == crate::config::ResumePolicy::Resume,
-                [ram.as_ref(), rtc.as_ref()],
-            )?
-        };
-        Ok(Self {
-            directory,
-            ram: ram.map(BatteryRam::from),
             rtc,
             target,
             autosave_interval: args.autosave_interval,

@@ -19,22 +19,21 @@ from package_core import digest, metadata, sums
 VERSION = "0.2.0"
 PRODUCT = f"retroflux-{VERSION}"
 ARCHIVE = f"{PRODUCT}-source-vendored.tar.gz"
-BASE = ("retroflux", "gb", "gba", "nes", "snes")
-PREVIEWS = ("genesis", "psx")
+PROJECTS = ("retroflux", "gb", "gba", "nes", "snes", "psx")
 RUST = "1.99.0"
 PIN = re.compile(r"[0-9a-f]{40}")
 USER_PATH = re.compile(rb"/(?:Users|home)/(?!build/)[^/\s]+/|[A-Za-z]:[\\/]Users[\\/]", re.I)
 DEPENDENCY = re.compile(
-    r'^(retroflux-[a-z-]+) = \{ git = "https://github\.com/nchapman/(retroflux(?:-gb|-gba|-nes|-snes)?)\.git", '
+    r'^(retroflux-[a-z-]+) = \{ git = "https://github\.com/nchapman/retroflux\.git", '
     r'rev = "[a-f0-9]{40}"', re.MULTILINE)
 
 
 def projects(commits):
-    if not set(BASE) <= commits.keys() <= set(BASE + PREVIEWS):
-        raise ValueError("need retroflux, gb, gba, nes, snes; optional technical previews: genesis, psx")
+    if commits.keys() != set(PROJECTS):
+        raise ValueError("need exactly retroflux, gb, gba, nes, snes, psx")
     if not all(PIN.fullmatch(value) for value in commits.values()):
         raise ValueError("expected full lowercase Git commit IDs")
-    return [key for key in BASE + PREVIEWS if key in commits]
+    return list(PROJECTS)
 
 
 def git(repo, *args):
@@ -71,52 +70,13 @@ def unpack(archive, dest, *, checkout=False):
 def redirect(manifest, name):
     # Retain features and optional/default-features flags on each dependency.
     def local(match):
-        crate, repo = match.groups()
-        if name == "retroflux" and crate == repo and repo.removeprefix("retroflux-") in BASE[1:]:
-            path = "../../../" + repo.removeprefix("retroflux-")
-        elif name != "retroflux" and repo == "retroflux":
-            path = f"../retroflux/crates/{crate}"
-        else:
-            raise ValueError(f"unexpected dependency: {crate}")
-        return f'{crate} = {{ path = "{path}"'
+        crate = match[1]
+        return f'{crate} = {{ path = "../retroflux/crates/{crate}"'
 
     text, count = DEPENDENCY.subn(local, manifest.read_text(encoding="utf-8"))
     if not count or re.search(r'\bgit\s*=', text):
         raise ValueError(f"unsupported Git dependency in {name}")
     manifest.write_bytes(text.encode())
-
-
-def native_previews(src, names):
-    """Only archived private workspaces can resolve the preview crates.
-
-    Cargo resolves even disabled optional dependencies into Cargo.lock. Do not
-    make public builds depend on nonexistent private Git remotes or siblings.
-    """
-    selected = {name: feature for name, feature in (("genesis", "sega"), ("psx", "playstation"))
-                if name in names}
-    if not selected:
-        return
-    for manifest, native in ((src / 'crates/retroflux-native/Cargo.toml', True),
-                             (src / 'apps/retroflux/Cargo.toml', False),
-                             (src / 'apps/retroflux-android/Cargo.toml', False),
-                             (src / 'apps/retroflux-handheld/Cargo.toml', False)):
-        text = manifest.read_text(encoding='utf-8')
-        features = []
-        dependencies = []
-        for name, feature in selected.items():
-            enable = f'dep:retroflux-{name}' if native else f'retroflux-native/{feature}'
-            features.append(f'{feature} = ["{enable}"]')
-            if native:
-                dependencies.append(f'retroflux-{name} = {{ path = "../../../{name}", optional = true }}')
-        features.append('full = ' + json.dumps(['nintendo', *selected.values()]))
-        for section, lines in [('features', features), ('dependencies', dependencies)]:
-            header = f'[{section}]\n'
-            if text.count(header) != 1:
-                raise ValueError(f'expected one {header.strip()} in {manifest.name}')
-            if lines:
-                text = text.replace(header, header + '\n'.join(lines) + '\n')
-        tomllib.loads(text)
-        manifest.write_bytes(text.encode())
 
 
 def locked(src):
@@ -128,14 +88,9 @@ def locked(src):
 def vendor(root, names):
     approved = set().union(*(locked(root / name) for name in names))
     sync = []
-    for name in names:
-        src = root / name
-        manifest = src / "Cargo.toml"
-        if name == "retroflux":
-            manifest = src / "crates/retroflux-native/Cargo.toml"
-        else:
-            sync.extend(["--sync", f"{name}/Cargo.toml"])
-        redirect(manifest, name)
+    for name in names[1:]:
+        sync.extend(["--sync", f"{name}/Cargo.toml"])
+        redirect(root / name / "Cargo.toml", name)
     # Only path/source identities may change; don't regenerate locks from the local index.
     for name in names:
         src = root / name
@@ -209,17 +164,15 @@ def prepare(pins, archive, work):
         unpack(snapshot, src, checkout=True)
         snapshot.unlink()
     versions = workspace_versions(root, names)
-    native_previews(root / 'retroflux', names)
     vendor(root, names)
-    profile = 'full' if any(n in PREVIEWS for n in names) else 'nintendo'
-    record = {"native_profile": profile, "version": VERSION, "rust": RUST, "commits": commits, "workspace_versions": versions,
-              "technical_previews": [name for name in names if name in PREVIEWS]}
+    record = {"version": VERSION, "rust": RUST, "commits": commits, "workspace_versions": versions,
+              "layout": "libretro"}
     (root / "SOURCE.json").write_bytes((json.dumps(record, sort_keys=True, indent=2) + "\n").encode())
     (root / "REBUILD.txt").write_bytes((
         f"Private {VERSION}. Rust {RUST}, desktop prerequisites in retroflux/docs/releases.md.\n"
-        "Git dependencies on the cores and SDK use the sibling sources in SOURCE.json.\n"
+        "Core SDK dependencies use the sibling Retroflux source in SOURCE.json.\n"
         "Extract into a fresh directory. Set CARGO_HOME and CARGO_TARGET_DIR to new empty directories.\n"
-        f"From retroflux/: cargo build --release --frozen -p retroflux -p retroflux-lab -p retroflux-pulse-libretro --features retroflux/{profile}\n"
+        "From retroflux/: cargo build --release --frozen -p retroflux -p retroflux-lab -p retroflux-pulse-libretro\n"
         + "".join(f"From {n}/: cargo build --release --frozen -p retroflux-{n}-libretro\n" for n in names[1:])
     ).encode())
     pack(root, archive, private_paths(work, *repos.values()))
@@ -258,8 +211,8 @@ def rebuild(archive, stage, work, host):
     versions = workspace_versions(root, names)
     if versions != record["workspace_versions"]:
         raise ValueError("workspace versions do not match source metadata")
-    if record["technical_previews"] != [n for n in names if n in PREVIEWS]:
-        raise ValueError("wrong technical preview list")
+    if record.get("layout") != "libretro":
+        raise ValueError("expected a libretro playtest archive")
     out = stage / target
     out.mkdir()
     notices(root, names, out / "notices")
@@ -272,17 +225,14 @@ def rebuild(archive, stage, work, host):
         env["CARGO_ENCODED_RUSTFLAGS"] += "\x1f-Clink-arg=/PDBALTPATH:%_PDB%"
     probes = work / "probes"
     probes.mkdir()
-    profile = record.get('native_profile')  # Earlier RC1 archives had no native desktop mode.
-    if profile is not None and profile != ('full' if record['technical_previews'] else 'nintendo'):
-        raise ValueError('unexpected native build profile')
-    lab = desktop.frontend(src, out, host, env, probes, native_profile=profile)
+    folder = out / "Cores"
+    folder.mkdir()
+    lab = desktop.frontend(src, out, host, env, probes, cores=folder)
     for name in names[1:]:
         project = root / name
         stem = f"retroflux_{name}_libretro"
         desktop.run("cargo", "build", "--frozen", "--release", "--target", host,
                     "--lib", "-p", f"retroflux-{name}-libretro", cwd=project, env=env)
-        folder = out / "technical-previews" if name in PREVIEWS else out
-        folder.mkdir(exist_ok=True)
         core = desktop.library(src / "target" / host / "release", stem, folder, target)
         desktop.run(lab, "core-info", "--core", core, "--metadata", "libretro/core-info.toml",
                     "--output-dir", folder, cwd=project)
@@ -294,15 +244,16 @@ def rebuild(archive, stage, work, host):
                     or fields["firmware0_path"] != "scph5501.bin" or fields["firmware0_opt"] != "false"):
                 raise ValueError("unexpected PSX version or firmware metadata")
         else:
-            metadata(path, f"retroflux_{name}", versions[name])
-        if name not in PREVIEWS:
+            data = metadata(path, f"retroflux_{name}", versions[name])
+            if tomllib.loads(data.decode())["license"] != "GPL-2.0-only":
+                raise ValueError(f"unexpected {name} license")
             rom = desktop.cartridge(project, name, probes, env)
             desktop.probe(out, core, probes, rom)
     if target == "macos-arm64":
         for path in [lab, out / "retroflux", *out.rglob("*.dylib")]:
             desktop.run("codesign", "--verify", "--strict", path, cwd=out)
     record.update(target=target, source_sha256=digest(archive),
-                  checks="Pulse, GB, GBA, NES, SNES: Lab conformance + 60 headless frames; previews: header and metadata only")
+                  checks="Pulse, GB, GBA, NES, SNES: Lab conformance + 60 headless frames; PSX: header and metadata only")
     (out / "BUILD.json").write_bytes((json.dumps(record, indent=2) + "\n").encode())
 
 

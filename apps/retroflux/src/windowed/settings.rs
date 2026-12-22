@@ -14,20 +14,6 @@ use retroflux_video::Scale;
 use super::{AppResult, Host, KeyCode, Transport};
 
 /// Only the worker touches the session. The UI receives owned snapshots.
-pub(super) trait SessionMenu<S> {
-    fn front(&mut self) -> &mut Frontend;
-    fn disable_effect(&mut self);
-    fn snapshot(&self, session: &mut S) -> AppResult<Arc<Snapshot>>;
-    fn edit(&mut self, edit: Edit, session: &mut S, host: &mut Host<'_>) -> AppResult<String>;
-
-    fn apply(&mut self, input: &mut LiveInput<KeyCode>, transport: &mut Transport) {
-        let front = self.front();
-        front.apply_pads(input);
-        transport.muted = front.sound == Some(false);
-        transport.fast_ratio = f32::from(front.fast);
-    }
-}
-
 pub(super) struct Settings {
     files: MenuPreferences,
     defaults: Frontend,
@@ -78,19 +64,18 @@ impl Settings {
         self.files.save(game, &front, &self.core)?;
         Ok(())
     }
-}
-
-impl SessionMenu<LibretroSession> for Settings {
-    fn front(&mut self) -> &mut Frontend {
-        &mut self.front
+    pub(super) fn apply(&self, input: &mut LiveInput<KeyCode>, transport: &mut Transport) {
+        self.front.apply_pads(input);
+        transport.muted = self.front.sound == Some(false);
+        transport.fast_ratio = f32::from(self.front.fast);
     }
 
-    fn disable_effect(&mut self) {
+    pub(super) fn disable_effect(&mut self) {
         self.front.video.scanlines = None;
         self.defaults.video.scanlines = None;
     }
 
-    fn snapshot(&self, session: &mut LibretroSession) -> AppResult<Arc<Snapshot>> {
+    pub(super) fn snapshot(&self, session: &mut LibretroSession) -> AppResult<Arc<Snapshot>> {
         Ok(Arc::new(Snapshot {
             disc: session.disc_status()?.map(|disc| DiscStatus {
                 current: disc.current,
@@ -138,7 +123,7 @@ impl SessionMenu<LibretroSession> for Settings {
         }))
     }
 
-    fn edit(
+    pub(super) fn edit(
         &mut self,
         edit: Edit,
         session: &mut LibretroSession,
@@ -211,7 +196,7 @@ mod tests {
         let mut system = open("second");
         system.front.set(Field::Fast, "4");
         system.save(false).unwrap();
-        let mut first = open("first");
+        let first = open("first");
         let mut transport = Transport::default();
         first.apply(&mut input, &mut transport);
         assert_eq!(input.pad_bindings(0)[Button::B as usize], Some(Button::A));

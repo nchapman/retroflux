@@ -1,21 +1,10 @@
 # Retroflux on Android
 
-The ARM64 app runs Game Boy and Game Boy Color cartridges with the native
-[Retroflux GB](https://github.com/nchapman/retroflux-gb/tree/8d0c8e9b8e84694e9f8a1eed7d7105d99bd8b691)
-core. It also includes the SDK's [Pulse](../cores/pulse/src/lib.rs) diagnostic
-machine. Both use the same [Rust application and menus](architecture.md#graphical-application) as desktop. The app needs no boot
-ROM, network access or shared storage permissions. It does not load native
-code from the library or use the separate [Libretro packages](releases.md).
-
-These instructions are for local builds. The APK links the pinned
-[GPL-2.0-only core](https://github.com/nchapman/retroflux-gb/blob/8d0c8e9b8e84694e9f8a1eed7d7105d99bd8b691/LICENSE)
-against this checkout's SDK. Do not distribute the combined APK as MIT-only;
-review licensing, notices and corresponding source requirements first.
-
-GB/GBC and Pulse are the default. To add GBA, NES and SNES, use
-`mise run android:check -- nintendo` and `mise run android:build -- nintendo`
-with the same SDK setup. Use uncompressed cartridges. See the
-[native profiles](native-playback.md) for storage and validation limits.
+The ARM64 app runs software-rendered libretro cores packaged in the APK.
+The default build includes [Pulse](../cores/pulse/src/lib.rs), a diagnostic
+machine that needs no game or firmware. The app uses the same
+[Rust application and menus](architecture.md#graphical-application) as desktop.
+It needs no network access or shared storage permissions.
 
 ## Build and install
 
@@ -33,8 +22,8 @@ mise run android:build
 ```
 
 The [build script](../apps/retroflux-android/build.sh) packages the optimized
-Rust library in `target/android/retroflux.apk`. It signs with a **local test
-key**, not a distribution key. Keep the generated `retroflux/android-debug.p12`
+host and Pulse libraries in `target/android/retroflux.apk`. It signs with a
+**local test key**, not a distribution key. Keep the generated `retroflux/android-debug.p12`
 in your XDG data directory (default `~/.local/share`) to install updates
 without removing the app and its preferences. The debug password is public;
 protect the file itself and never use this key to sign releases.
@@ -42,6 +31,31 @@ protect the file itself and never use this key to sign releases.
 Enable USB debugging and authorize this computer on **one** USB device.
 `mise run android:run` builds, installs with `adb -d install -r` and launches
 `org.retroflux.handheld`. You can also open **Retroflux** from the app drawer.
+
+## Package additional cores
+
+Pass each trusted **Android ARM64** shared object explicitly to the build.
+For example, to play Game Boy and Game Boy Color games, use an extracted
+[Android core package](core-packaging.md) or its Cargo build output:
+
+```sh
+mise run android:build -- /path/to/retroflux_gb_libretro_android.so
+adb -d install -r target/android/retroflux.apk
+```
+
+The script also accepts `libretroflux_gb_libretro.so`. Both names install as
+`lib/arm64-v8a/libretroflux_gb_libretro.so` in the APK. Supply all desired
+cores on **every** build. `mise run android:run` rebuilds with Pulse only;
+after a custom build, install as above and launch from the app drawer.
+
+Only cores in the frontend's bundled system/extension mapping can run. The
+browser can list a game even if the corresponding core wasn't packaged;
+opening it reports the missing library. Copying a library into `ROMs/` won't
+install it. The app loads cores only alongside the installer-extracted host.
+Cores run native code with the app's privileges. Trust their dependencies
+and verify they support repeated initialization on successive playback
+threads and coexistence with other loaded cores. Review each core's license,
+notices and corresponding source requirements before distributing an APK.
 
 ## Add a game
 
@@ -57,8 +71,8 @@ adb -d shell am start -S -W -a android.intent.action.MAIN -c android.intent.cate
     -n org.retroflux.handheld/android.app.NativeActivity
 ```
 
-Use `ROMs/gbc/` for Game Boy Color. The `nintendo` build also accepts
-`ROMs/gba/`, `ROMs/nes/` and `ROMs/snes/` (`.sfc` or `.smc`). The demo lives
+Use `ROMs/gbc/` for Game Boy Color. With the corresponding cores packaged,
+use `ROMs/gba/`, `ROMs/nes/` and `ROMs/snes/` (`.sfc` or `.smc`). The demo lives
 in `ROMs/pulse/`. Loose files directly under `ROMs/` are ignored.
 Put optional [ES-DE data](library.md#library-layout) in `files/ES-DE/` and
 trusted [themes](emulationstation-themes.md#using-a-theme) in `files/Theme/`
@@ -66,10 +80,9 @@ trusted [themes](emulationstation-themes.md#using-a-theme) in `files/Theme/`
 If the external directory is unavailable, the app opens its internal Pulse
 library instead. Restore external storage and restart to see your games.
 
-For Game Boy, use uncompressed `.gb` or `.gbc` files up to 8 MiB. No Game Boy game is
-included in the APK. The app saves battery RAM and cartridge clocks in
-internal storage on pause and clean exit, keyed by cartridge contents.
-These in-game saves are separate from the ten manual save-state slots.
+Use uncompressed `.gb` or `.gbc` files for Game Boy. No Game Boy game is
+included. The app gives cores internal system and save directories. Don't
+rely on manual save states or automatic battery saves in this player.
 Uninstalling deletes the app's library, saves and settings; keep your
 originals elsewhere.
 
@@ -82,14 +95,12 @@ originals elsewhere.
 - Use the D-pad, A, B, Start and Select in Game Boy games. In Pulse, hold B
   to reverse the moving bar. To pause, tap the screen, press
   Android Back or click both sticks together. The [game menu](ui.md#in-game-options)
-  overlays the frozen frame. Use **Save State**, **Load State**, **Options**,
-  **Reset**, **Resume** or **Quit Game**. Android Back goes up one level.
-  Touch controls are for menus, not a virtual gamepad.
+  overlays the frozen frame. Use **Reset**, **Resume** or **Quit Game**. Android Back
+  goes up one level. Touch controls are for menus, not a virtual gamepad.
 - Press Home and reopen the app. The player pauses on focus loss, closes
   audio and releases the GPU surface when Android removes the window. It
   resumes the same session if the activity survived. Process death starts a
-  fresh session; history, favorites, UI size, explicitly saved settings and
-  manual states persist. Use **Load State** to resume a manual snapshot.
+  fresh session; history, favorites and UI size persist.
 
 ## Check launcher re-entry
 

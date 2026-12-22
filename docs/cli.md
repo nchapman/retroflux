@@ -7,8 +7,9 @@ repository root. They use macOS library names; on Linux use `.so` instead of
 ## Launch from a library
 
 Run `mise run ui -- "$HOME/Retroflux"` or `retroflux ui ROOT`. Pass the
-[parent of ROMs](library.md#library-layout). Game Boy, Game Boy Color and
-Pulse cartridges use built-in emulators. The launcher finds firmware in
+[parent of ROMs](library.md#library-layout). All games, including Pulse, use
+libretro libraries from `ROOT/Cores/` or the trusted `Cores/` beside the
+executable, in that order. The launcher finds firmware in
 `BIOS/`, saves in `Saves/` and library metadata and media in `ES-DE/`.
 **Use a trusted root:** `Cores/` can contain executable libraries and
 `retroflux.toml` can [override emulator choices](library.md#launch-games).

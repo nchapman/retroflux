@@ -2,49 +2,17 @@
 
 use super::*;
 use preview::SLOT_COUNT;
-use retroflux_core::{Rtc, SaveRam, SaveState};
-use retroflux_libretro::{CoreError, FastForwardOverride, LibretroSession};
+use retroflux_core::SaveState;
+use retroflux_libretro::{CoreError, FastForwardOverride};
 use retroflux_runtime::StateSlots;
 
-pub(super) trait Interactive: SaveState + SaveRam + Rtc {
-    fn core(&mut self) -> Option<&mut LibretroSession> {
-        None
-    }
-    fn command_error(error: Self::Error) -> Box<dyn std::error::Error>;
-    fn soft_reset(&mut self, host: &mut Host<'_>) -> AppResult<()>;
-    fn slots(&self, directory: &Path) -> AppResult<StateSlots>;
-    fn supports_slots(&mut self, host: &mut Host<'_>) -> AppResult<bool>;
-    fn speed_request(&self) -> Option<FastForwardOverride>;
-    fn apply_speed(&mut self, active: bool);
-}
-
-impl Interactive for LibretroSession {
-    fn core(&mut self) -> Option<&mut LibretroSession> {
-        Some(self)
-    }
-    fn command_error(error: Self::Error) -> Box<dyn std::error::Error> {
-        Box::new(error)
-    }
-    fn soft_reset(&mut self, host: &mut Host<'_>) -> AppResult<()> {
-        Ok(self.reset(host)?)
-    }
-    fn slots(&self, directory: &Path) -> AppResult<StateSlots> {
-        Ok(StateSlots::new(
-            directory,
-            self.core_name(),
-            self.core_version(),
-            self.content_reader()?,
-        )?)
-    }
-    fn supports_slots(&mut self, host: &mut Host<'_>) -> AppResult<bool> {
-        Ok(self.supports_states(host)?)
-    }
-    fn speed_request(&self) -> Option<FastForwardOverride> {
-        self.fast_forward_override()
-    }
-    fn apply_speed(&mut self, active: bool) {
-        self.set_fast_forwarding(active);
-    }
+fn state_slots(session: &LibretroSession, directory: &Path) -> std::io::Result<StateSlots> {
+    StateSlots::new(
+        directory,
+        session.core_name(),
+        session.core_version(),
+        session.content_reader()?,
+    )
 }
 
 #[derive(Default)]
@@ -90,7 +58,7 @@ impl Transport {
         &mut self,
         action: Command,
         playback: &mut Playback,
-        session: &mut impl Interactive,
+        session: &mut LibretroSession,
         directory: &Path,
         audio: bool,
         paused: bool,
@@ -108,13 +76,10 @@ impl Transport {
                 if !paused {
                     return Ok("Pause to change discs".into());
                 }
-                let Some(core) = session.core() else {
-                    return Ok("Disc switching unavailable".into());
-                };
-                disc_notice(index, core.change_disc(index))
+                disc_notice(index, session.change_disc(index))
             }
             Command::Reset => {
-                session.soft_reset(&mut playback.host())?;
+                session.reset(&mut playback.host())?;
                 Ok("Reset".into())
             }
             Command::Slot(next) => {
@@ -140,7 +105,11 @@ impl Transport {
                 if active && paused {
                     return Ok("Paused".into());
                 }
-                if active && session.speed_request().is_some_and(|r| r.inhibit_toggle) {
+                if active
+                    && session
+                        .fast_forward_override()
+                        .is_some_and(|r| r.inhibit_toggle)
+                {
                     return Ok("Speed controlled by core".into());
                 }
                 Ok(String::new())
@@ -149,7 +118,10 @@ impl Transport {
                 if paused {
                     return Ok("Paused".into());
                 }
-                if session.speed_request().is_some_and(|r| r.inhibit_toggle) {
+                if session
+                    .fast_forward_override()
+                    .is_some_and(|r| r.inhibit_toggle)
+                {
                     return Ok("Speed controlled by core".into());
                 }
                 self.toggled = !self.toggled;
@@ -158,10 +130,10 @@ impl Transport {
         }
     }
 
-    fn state<S: Interactive>(
+    fn state(
         &mut self,
         action: Command,
-        session: &mut S,
+        session: &mut LibretroSession,
         playback: &mut Playback,
         directory: &Path,
     ) -> AppResult<String> {
@@ -169,7 +141,7 @@ impl Transport {
         if action == Command::Preview {
             self.slot.preview = preview::Preview::Unavailable;
         }
-        if !session.supports_slots(&mut playback.host())? {
+        if !session.supports_states(&mut playback.host())? {
             return Ok("States unavailable".into());
         }
         if self.slots.is_none()
@@ -179,7 +151,7 @@ impl Transport {
         }
         let slots = match &self.slots {
             Some(slots) => slots,
-            None => match session.slots(directory) {
+            None => match state_slots(session, directory) {
                 Ok(slots) => self.slots.insert(slots),
                 Err(err) => {
                     eprintln!("opening state slots: {err}");
@@ -193,9 +165,7 @@ impl Transport {
             self.slot.preview = preview::Preview::read(slots, slot);
             Ok(String::new())
         } else if action == Command::Save {
-            let bytes = session
-                .capture_state(&mut playback.host())
-                .map_err(S::command_error)?;
+            let bytes = session.capture_state(&mut playback.host())?;
             let thumbnail = playback
                 .menu_pad
                 .as_ref()
@@ -220,9 +190,7 @@ impl Transport {
                     return Ok(format!("Load failed slot {slot}"));
                 }
             };
-            session
-                .restore_state(&mut playback.host(), &bytes)
-                .map_err(S::command_error)?;
+            session.restore_state(&mut playback.host(), &bytes)?;
             self.loaded = true;
             Ok(format!("Loaded state {slot}"))
         }

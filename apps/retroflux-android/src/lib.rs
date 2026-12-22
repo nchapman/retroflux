@@ -39,15 +39,20 @@ fn library_menu(
         root,
         options: Default::default(),
     };
-    let mut menu = Menu::with_storage(library, storage, true, retroflux_native::EXTENSIONS);
+    let mut menu = Menu::with_storage(
+        library,
+        storage,
+        true,
+        retroflux_libretro::BUNDLED_EXTENSIONS,
+    );
     menu.load_optional_theme(&theme);
     menu
 }
 
 #[test]
-fn discovery_uses_the_compiled_native_extensions() {
+fn discovery_uses_the_bundled_extensions() {
     use retroflux_frontend::menu::{Menu, Message};
-    use retroflux_native::EXTENSIONS;
+    use retroflux_libretro::BUNDLED_EXTENSIONS;
     use std::time::{Duration, Instant};
 
     let storage = tempfile::tempdir().unwrap();
@@ -76,16 +81,42 @@ fn discovery_uses_the_compiled_native_extensions() {
     for ext in candidates {
         assert_eq!(
             names.iter().any(|name| name == ext),
-            EXTENSIONS.contains(&ext),
+            BUNDLED_EXTENSIONS.contains(&ext),
             "{ext}"
         );
     }
-    #[cfg(feature = "gb")]
-    assert!(EXTENSIONS.contains(&"gb") && EXTENSIONS.contains(&"gbc"));
-    #[cfg(feature = "nintendo")]
-    for ext in ["gba", "nes", "sfc", "smc"] {
-        assert!(EXTENSIONS.contains(&ext), "{ext}");
-    }
+    assert!(BUNDLED_EXTENSIONS.contains(&"pulse"));
+}
+
+#[cfg(any(target_os = "android", test))]
+fn core_name(system: &str, game: &std::path::Path) -> Result<String, String> {
+    let extension = game
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    // Only a static registry ID can become part of a library filename.
+    let id = retroflux_libretro::bundled_core(system, extension)
+        .ok_or_else(|| format!("No bundled core for {system} .{extension}"))?;
+    Ok(format!("lib{id}_libretro.so"))
+}
+
+#[test]
+fn only_registry_names_can_select_an_apk_library() {
+    use std::path::Path;
+    assert_eq!(
+        core_name("pulse", Path::new("demo.pulse")).unwrap(),
+        "libretroflux_pulse_libretro.so"
+    );
+    assert_eq!(
+        core_name("gb", Path::new("../../other.GB")).unwrap(),
+        "libretroflux_gb_libretro.so"
+    );
+    assert_eq!(
+        core_name("psx", Path::new("disc.bin")).unwrap(),
+        "libretroflux_psx_libretro.so"
+    );
+    assert!(core_name("../../gb", Path::new("game.gb")).is_err());
+    assert!(core_name("gb", Path::new("libother.so")).is_err());
 }
 
 #[test]
@@ -99,7 +130,7 @@ fn theme_follows_the_external_library_not_internal_preferences() {
     std::fs::create_dir(&theme).unwrap();
     std::fs::write(theme.join("capabilities.xml"), "<themeCapabilities/>").unwrap();
     let menu = library_menu(root, storage.path().into());
-    let mut app = Application::<retroflux_native::Game>::new(Platform::Android, menu);
+    let mut app = Application::<retroflux_device::Game>::new(Platform::Android, menu);
     app.set_menu_active(false);
     assert!(app.set_menu_active(true));
 }

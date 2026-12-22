@@ -1,16 +1,16 @@
+use retroflux_device::Game;
 use retroflux_frontend::AppResult;
-use retroflux_native::Game;
 use sdl2::event::{Event as SdlEvent, EventType, WindowEvent};
 use sdl2::joystick::Joystick;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::core::Core;
 use crate::display::Screen;
 use crate::input::Controls;
 use crate::{Device, Storage};
-use retroflux_handheld::Session;
+use retroflux_handheld::{Mapping, Session};
+use retroflux_libretro::{GlesOutput, HardwareApi};
 
 /// The triple buffer retains the latest image. Queue only one notice so
 /// unlimited fast-forward can't fill SDL's input queue during a swap.
@@ -81,6 +81,28 @@ fn open(device: Device, joysticks: &sdl2::JoystickSubsystem, index: u32) -> Opti
     }
 }
 
+pub fn start(
+    storage: &Storage,
+    launch: retroflux_frontend::Launch,
+    mapping: Option<&Mapping>,
+    output: Option<GlesOutput>,
+    wake: impl Fn() + Send + 'static,
+) -> Result<Game, String> {
+    let core = storage.core(&launch, mapping)?;
+    Game::start_libretro(
+        launch,
+        &storage.saves,
+        move || {
+            let mut core = core.open()?;
+            if let Some(output) = output {
+                core.set_hardware_api(HardwareApi::Gles2(output));
+            }
+            Ok(core)
+        },
+        wake,
+    )
+}
+
 pub fn run(
     storage: Storage,
     fullscreen: bool,
@@ -99,19 +121,24 @@ pub fn run(
         return Err(format!("Missing {device:?} controller").into());
     }
     // Host drops before Screen on every exit, including failed draws.
-    let core = match trusted {
-        Some((path, types)) => Some(Core::new(&path, &types, &storage.roms, screen.output()?)?),
-        None => None,
+    let (mapping, output) = match trusted {
+        Some((path, types)) => (
+            Some(Mapping::new(&path, &types, &storage.roms)?),
+            Some(screen.output()?),
+        ),
+        None => (None, None),
     };
     let wakes = Wakes::default();
     let mut controls = Controls::new(device);
-    let app = storage.application(core.iter().flat_map(Core::extensions))?;
+    let app = storage.application(mapping.iter().flat_map(Mapping::extensions))?;
     let mut host = Session::new(app, device.size(), ready, |launch| {
-        let wake = wakes.sender(&events);
-        match &core {
-            Some(core) => core.start(launch, &storage.saves, wake),
-            None => Game::start(launch, &storage.saves, wake),
-        }
+        start(
+            &storage,
+            launch,
+            mapping.as_ref(),
+            output,
+            wakes.sender(&events),
+        )
     });
     'main: loop {
         let timeout = host.update(&mut screen)?;

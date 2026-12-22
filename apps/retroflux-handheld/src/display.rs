@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use glow::HasContext;
 use retroflux_core::Geometry;
+use retroflux_device::log_launch;
 use retroflux_frontend::{AppResult, Presentation};
 use retroflux_libretro::GlesOutput;
-use retroflux_native::log_launch;
 use retroflux_ui::{Frame, GlesRenderer, Ui};
 use retroflux_video::{FrameReceiver, Scale, SoftwareVideo, Viewport, notification};
 use sdl2::video::{GLContext, GLProfile, SwapInterval, Window};

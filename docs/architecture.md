@@ -35,7 +35,7 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-browser](../crates/retroflux-browser/src/lib.rs) | Asynchronous library navigation, shared play history, favorites and artwork without a UI or player |
 | [retroflux-ui](ui.md) | Scalable controller-first elements, virtual lists, activation and optional GPU drawing; no window or core dependency |
 | [retroflux-frontend](../crates/retroflux-frontend/src/lib.rs) | Application, library, in-game UI, input policy, settings and GPU drawing |
-| [retroflux-native](../crates/retroflux-native/src/lib.rs) | Playback backend for compiled-in SDK cores, including native option metadata, audio and save handling |
+| [retroflux-device](../crates/retroflux-device/src/lib.rs) | Libretro playback worker shared by Android and handheld hosts |
 | [retroflux-window](../crates/retroflux-window/src/lib.rs) | `winit` event loop, native window, redraw notifications and controls; no core dependency |
 | [retroflux-recording](../crates/retroflux-recording/src/lib.rs) | Shared [`.rfr` format](recordings.md), controller `Frame`, recording and replay |
 | [retroflux-trace](../crates/retroflux-trace/src/lib.rs) | [Ordered hardware, mapping and coverage events](timelines.md) and [SM83 instruction and CPU bus traces](traces.md) |
@@ -85,24 +85,21 @@ before returning to the same library selection.
   The [launcher](library.md#launch-games) keeps its navigation state, window,
   GPU surface and controller backend. Each game gets a new
   [windowed worker](#windowed-playback) thread in the same process.
-  The [native adapter](../apps/retroflux/src/windowed/native.rs) uses the
-  same SDK options and battery storage as the other hosts for Pulse and
-  opt-in native cartridges. The standard desktop package uses separately
-  installed libretro cores for emulators. Native and libretro sessions share desktop
-  input, presentation, pause controls and automatic resume.
+  The launcher and CLI use the same libretro loader. The launcher resolves
+  [known core IDs](../crates/retroflux-libretro/src/bundled.rs) without
+  loading candidate libraries to inspect them. The SDK remains available for
+  writing, exporting and testing emulators, not as an alternate app backend.
 - **`retroflux-android`** hosts the [Android app](android.md). NativeActivity
-  owns the window and event loop. A worker drives the selected native SDK core (Pulse, Retroflux GB or optional Nintendo ports),
+  owns the window and event loop. A worker drives a packaged libretro core,
   samples the latest pad state and wakes the activity on frame publication.
 - **`retroflux-handheld`** runs on [Linux handhelds](handheld.md), directly or
-  as a LessUI Tool on the Brick or Miyoo Mini. On the Brick and RG40XX V,
-  SDL2 supplies the
-  event loop, joystick events and GLES context. It shares Android’s native SDK
-  worker. An [opt-in Libretro path](handheld.md#trusted-libretro-core) runs on that
-  same playback loop with a separate EGL context. The window owns the shared
-  textures; the frame channel leases the newest complete image through redraws.
-  The [Mini host](miyoo-mini.md) uses SDL 1.2 keyboard events, a software
-  surface and an audio callback with the same native worker. The `handheld`
-  and `miyoo` features keep both SDL versions out of ordinary workspace builds.
+  as a LessUI Tool. The Brick and RG40XX V use SDL2 for the event loop,
+  joystick events and GLES context. Hardware cores use a separate EGL context.
+  The window owns shared textures; the frame channel leases the newest
+  complete image through redraws. The [Mini host](miyoo-mini.md) uses SDL 1.2
+  keyboard events, a software surface and an audio callback with the same
+  libretro worker. The `handheld` and `miyoo` features keep both SDL versions
+  out of ordinary workspace builds.
 - **`retroflux-lab`** owns [diff](diff.md), [suite](suites.md),
   [playtest](playtest.md), `trace`, `diff-trace`, `inspect-trace`, `investigate`,
   [timeline](timelines.md), [coverage](execution-coverage.md) and [minimize](minimize.md). It

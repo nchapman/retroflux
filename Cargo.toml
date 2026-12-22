@@ -75,7 +75,7 @@ retroflux-browser = { path = "crates/retroflux-browser" }
 retroflux-theme = { path = "crates/retroflux-theme" }
 retroflux-ui = { path = "crates/retroflux-ui", default-features = false }
 retroflux-frontend = { path = "crates/retroflux-frontend", default-features = false }
-retroflux-native = { path = "crates/retroflux-native", default-features = false }
+retroflux-device = { path = "crates/retroflux-device", default-features = false }
 retroflux-window = { path = "crates/retroflux-window" }
 
 # Share SDK types and a single CPU toolkit with the embedded cores.

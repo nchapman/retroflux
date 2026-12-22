@@ -1,5 +1,5 @@
 #!/bin/sh
-# Only stage a shell entry point and the stripped binary. Never package
+# Stage the launcher, executable and trusted cores only. Never package
 # the simulated card, game data, SDK libraries or machine-specific paths.
 set -eu
 
@@ -20,11 +20,12 @@ done
 mkdir -p "$pak"
 # Refuse to overwrite or redistribute local additions, including hidden files.
 unexpected=$(find "$pak" -mindepth 1 -maxdepth 1 \
-    ! \( -type f \( -name launch.sh -o -name "$app" \) \) -print)
+    ! \( -type f \( -name launch.sh -o -name "$app" \) \) ! \( -type d -name Cores \) -print)
 if [ -n "$unexpected" ]; then
     echo "Refusing to package $pak: move the existing pak aside and retry." >&2
     exit 1
 fi
+sh tools/handheld-cores.sh "$pak" "$out/Cores/retroflux_pulse_libretro.so" package
 install -m 755 "apps/retroflux-handheld/$launcher" "$pak/launch.sh"
 install -m 755 "$out/$app" "$pak/$app"
 echo "$pak"

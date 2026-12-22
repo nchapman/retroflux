@@ -71,12 +71,11 @@ pub(super) fn start(
 ) -> AppResult<(LibretroSession, Preferences)> {
     let mut controllers = args.controllers.clone();
     let (path, mut core) = match &args.core {
-        CorePath::Native(_) => return Err("built-in core requires native playback".into()),
         CorePath::Single(path) => (path, open(path)?),
         CorePath::Library(path) => {
             #[allow(unsafe_code)]
-            // SAFETY: the UI root explicitly trusts direct, regular libraries in
-            // Cores to conform to the ABI and reinitialize across session threads.
+            // SAFETY: the launcher trusts direct libraries in the root and
+            // executable-adjacent Cores directories to conform to the ABI and reinitialize across session threads.
             let core = unsafe { retroflux_libretro::LibretroCore::open_reusable(path) }?;
             (path, core)
         }

@@ -195,6 +195,7 @@ def install(product, version, target, core):
     text = f"# {product} {version} ({target})\n\nExtract into a new directory. "
     if product == FRONTEND:
         prefix, exe = (".\\", ".exe") if target.startswith("windows") else ("./", "")
+        core = "Cores/" + core
         text += (f"Keep Retroflux, Lab and Pulse together. Test without a game:\n\n"
                  f"    {prefix}retroflux{exe} run --core {prefix}{core} --headless --frames 60\n\n"
                  f"Omit --headless --frames 60 for a window. Run {prefix}retroflux-lab{exe} --help for Lab. "
@@ -248,7 +249,7 @@ def validate_source(src, output, product, version):
         raise ValueError("wrong source product or version")
 
 
-def build(src, output, product, version, ndk, work):
+def build_files(src, output, product, version, ndk, work):
     validate_source(src, output, product, version)
     src = src.resolve()
     rust = subprocess.check_output(["rustc", "-vV"], cwd=src, text=True, timeout=30).splitlines()
@@ -279,40 +280,47 @@ def build(src, output, product, version, ndk, work):
         meta = tomllib.loads((src / "libretro/core-info.toml").read_text(encoding="utf-8"))
 
     # Build native first. Android borrows desktop metadata; never load the cross build.
+    for triple, target in targets.items():
+        folder = work / target
+        folder.mkdir()
+        files = common.copy()
+        if triple == desktop.ANDROID:
+            env.update(CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=cc, CC_aarch64_linux_android=cc,
+                       AR_aarch64_linux_android=str(tools / "llvm-ar"))
+        desktop.run("cargo", "build", "--frozen", "--release", "--target", triple,
+                    *packages, env=env, cwd=src)
+        release = work / "target" / triple / "release"
+        core = desktop.library(release, stem, folder, target)
+        files[core.name] = core
+        if triple == desktop.ANDROID:
+            symbols = subprocess.check_output(
+                [tools / "llvm-nm", "-D", "--defined-only", "--extern-only", core],
+                text=True, timeout=30)
+            desktop.check_exports(symbols)
+        else:
+            abi = probe(core, product, src, work, env)
+        if product == FRONTEND:
+            if abi[:2] != ["Pulse", version]:
+                raise ValueError("wrong Pulse name or version")
+            for app in ("retroflux", "retroflux-lab"):
+                name = app + (".exe" if host.endswith("msvc") else "")
+                files[name] = release / name
+            desktop.probe(release, core, work)
+        else:
+            files[stem + ".info"] = render_info(meta, product, version, target, abi)
+        if target == "macos-arm64":
+            for name in (core.name, "retroflux", "retroflux-lab"):
+                if name in files:
+                    desktop.run("codesign", "--verify", "--strict", files[name], cwd=folder)
+        if product == FRONTEND:
+            files["Cores/" + core.name] = files.pop(core.name)
+        files["INSTALL.md"] = install(product, version, target, core.name)
+        yield target, files
+
+
+def build(src, output, product, version, ndk, work):
     with ExitStack() as rollback:
-        for triple, target in targets.items():
-            folder = work / target
-            folder.mkdir()
-            files = common.copy()
-            if triple == desktop.ANDROID:
-                env.update(CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=cc, CC_aarch64_linux_android=cc,
-                           AR_aarch64_linux_android=str(tools / "llvm-ar"))
-            desktop.run("cargo", "build", "--frozen", "--release", "--target", triple,
-                        *packages, env=env, cwd=src)
-            release = work / "target" / triple / "release"
-            core = desktop.library(release, stem, folder, target)
-            files[core.name] = core
-            if triple == desktop.ANDROID:
-                symbols = subprocess.check_output(
-                    [tools / "llvm-nm", "-D", "--defined-only", "--extern-only", core],
-                    text=True, timeout=30)
-                desktop.check_exports(symbols)
-            else:
-                abi = probe(core, product, src, work, env)
-            if product == FRONTEND:
-                if abi[:2] != ["Pulse", version]:
-                    raise ValueError("wrong Pulse name or version")
-                for app in ("retroflux", "retroflux-lab"):
-                    name = app + (".exe" if host.endswith("msvc") else "")
-                    files[name] = release / name
-                desktop.probe(release, core, work)
-            else:
-                files[stem + ".info"] = render_info(meta, product, version, target, abi)
-            if target == "macos-arm64":
-                for name in (core.name, "retroflux", "retroflux-lab"):
-                    if name in files:
-                        desktop.run("codesign", "--verify", "--strict", files[name], cwd=folder)
-            files["INSTALL.md"] = install(product, version, target, core.name)
+        for target, files in build_files(src, output, product, version, ndk, work):
             archive = output / f"{product}-{version}-{target}.zip"
             write_zip(archive, files, rollback)
             print(archive.name)

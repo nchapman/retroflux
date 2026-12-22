@@ -82,6 +82,11 @@ fi
 mkdir -p "$out/linker"
 ln -sf "$(rustc --print target-libdir)/../bin/rust-lld" "$out/linker/ld"
 set -- "$@" -- -C "link-arg=-B$PWD/$out/linker" -C strip=symbols
+if [ "$mode" != audio ]; then
+    cargo rustc --locked --release --target "$target" --target-dir "$out/cargo" \
+        -p retroflux-pulse-libretro --lib -- -C "link-arg=-B$PWD/$out/linker" -C strip=symbols
+    sh tools/handheld-cores.sh "$out" "$out/cargo/$target/release/libretroflux_pulse_libretro.so"
+fi
 if [ "$device" = rg40xxv ]; then
     # The Brick SDK's unversioned ALSA imports bind to legacy functions on
     # Ubuntu. Link against the target ABI, with no search path in the app.
@@ -96,7 +101,7 @@ if [ "$device" = rg40xxv ]; then
         echo 'Expected versioned ALSA channel queries in the RG40XX V build' >&2
         exit 1
     fi
-    sh tools/test-rg40xxv-audio.sh "$exe" "$sysroot/usr/lib/libSDL2-2.0.so.0"
+    sh tools/test-rg40xxv-audio.sh "$exe" "$sysroot/usr/lib/libSDL2-2.0.so.0" "$out/Cores/retroflux_pulse_libretro.so"
 else
     cargo rustc "$@"
 fi

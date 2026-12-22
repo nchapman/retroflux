@@ -19,6 +19,9 @@ pub fn parse_option_overrides<'a>(
     Ok(values)
 }
 
+mod bundled;
+pub use bundled::{BUNDLED_EXTENSIONS, bundled_core, is_bundled_id};
+
 mod content;
 pub use content::{read_zip_member, read_zip_member_checked};
 

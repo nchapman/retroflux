@@ -4,9 +4,9 @@ use glow::HasContext;
 use retroflux_frontend::{Backend, Control, Event};
 use retroflux_input::{Button, Pad};
 
-use crate::core::Core;
 use crate::display::Screen;
 use crate::{Storage, host};
+use retroflux_handheld::Mapping;
 
 #[test]
 #[ignore = "requires an EGL GLES 2 display and the workspace diagnostic cdylib"]
@@ -72,8 +72,8 @@ fn exercise() {
     std::fs::write(&path, b"test").unwrap();
     let mut screen = Screen::new(storage.device, false).unwrap();
     let output = screen.output().unwrap();
-    assert!(Core::new(&path, "diag", &storage.roms, output).is_err());
-    let core = Core::new(&library, "diag", &storage.roms, output).unwrap();
+    assert!(Mapping::new(&path, "diag", &storage.roms).is_err());
+    let core = Mapping::new(&library, "diag", &storage.roms).unwrap();
     let sdl = sdl2::init().unwrap();
     let events = sdl.event().unwrap();
     let mut pump = sdl.event_pump().unwrap();
@@ -105,9 +105,14 @@ fn exercise() {
             })
             .unwrap();
         let wakes = host::Wakes::default();
-        app.start(Ok(core
-            .start(launch, &storage.saves, wakes.sender(&events))
-            .unwrap()));
+        app.start(Ok(host::start(
+            &storage,
+            launch,
+            Some(&core),
+            Some(output),
+            wakes.sender(&events),
+        )
+        .unwrap()));
         app.game().unwrap().pad(Pad::default()); // Release the launch button.
         app.game().unwrap().set_active(true);
         let mut acknowledged = 0;
@@ -133,7 +138,8 @@ fn exercise() {
             if !checked_indicator {
                 // The second repeat guarantees the first completed. Read both
                 // status updates before draw drains them, without another action.
-                let log = std::fs::read_to_string(&trace).unwrap();
+                // The first wake can precede core initialization and trace creation.
+                let log = std::fs::read_to_string(&trace).unwrap_or_default();
                 let session = log.rsplit("context_reset").next().unwrap();
                 if session.matches("repeat GLES").count() < 2 {
                     continue;

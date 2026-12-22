@@ -1,0 +1,245 @@
+//! Exercise the event-driven host boundary, not just the worker's command queue.
+#[path = "../../../tests/support/mod.rs"]
+mod support;
+
+use retroflux_device::Game;
+use retroflux_frontend::{Backend, Control, Launch, Status};
+use retroflux_input::Pad;
+use retroflux_libretro::LibretroCore;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
+// The reusable loader holds one process-wide lease until worker teardown.
+static LOADER: Mutex<()> = Mutex::new(());
+static PULSE: LazyLock<PathBuf> = LazyLock::new(|| support::build_core("retroflux-pulse-libretro"));
+
+fn open() -> Result<LibretroCore, String> {
+    #[allow(unsafe_code)]
+    // SAFETY: Only the synchronous workspace Pulse fixture is opened. Tests
+    // serialize sessions, including teardown, before switching worker threads.
+    unsafe { LibretroCore::open_reusable(&*PULSE) }.map_err(|e| e.to_string())
+}
+
+fn fixture() -> (std::sync::MutexGuard<'static, ()>, support::TestDir) {
+    let guard = LOADER.lock().unwrap();
+    LazyLock::force(&PULSE);
+    (guard, support::TestDir::new("device"))
+}
+use retroflux_frontend::settings::{Edit, Field};
+use retroflux_frontend::{Command, Platform};
+use retroflux_input::Button;
+use std::sync::mpsc;
+use std::time::Duration;
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+fn launch(path: &Path) -> Launch {
+    Launch {
+        game: retroflux_library::Game::new(
+            path.into(),
+            retroflux_library::System::new(
+                path.parent().unwrap().into(),
+                path.with_file_name("ES-DE"),
+            )
+            .into(),
+        ),
+        platform: Platform::TrimuiBrick,
+        fresh: false,
+    }
+}
+
+fn buttons(held: &[Button]) -> Pad {
+    let mut pad = Pad::default();
+    for &button in held {
+        pad.buttons[button as usize] = true;
+    }
+    pad
+}
+
+#[test]
+fn rejected_content_wakes_for_join_without_opening_audio() {
+    let (_guard, dir) = fixture();
+    let invalid = dir.0.join("invalid.pulse");
+    std::fs::write(&invalid, [255]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let game = Game::start_libretro_with_audio(
+        launch(&invalid),
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        |_, _| panic!("unexpected audio open"),
+    )
+    .unwrap();
+    wakes.recv_timeout(TIMEOUT).unwrap();
+    assert!(game.finished());
+    assert!(game.finish().unwrap_err().contains("rejected"));
+}
+
+#[test]
+fn menu_binding_from_worker_survives_focus_changes_and_quit() {
+    use Button::*;
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("Test.pulse");
+    std::fs::write(&rom, [3]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        |_, _| panic!("unexpected audio open"),
+    )
+    .unwrap();
+    let chord = buttons(&[Start, Select]);
+    game.pad(Pad::default());
+    assert!(!game.pad(chord));
+    game.pad(Pad::default());
+    let control = &mut game.screen().unwrap().control;
+    control.command(Command::Edit(Edit::Set(Field::Menu, "true".into())));
+    wakes.recv_timeout(TIMEOUT).unwrap();
+    let settings = control.status().unwrap().settings.unwrap();
+    assert!(settings.front.shortcuts.start_select);
+
+    // Pausing before the first resume must not open the audio device on focus.
+    assert!(game.pad(chord));
+    assert!(game.screen().unwrap().menu_open());
+    assert!(!game.pad(chord));
+    game.set_active(true);
+    assert!(!game.running());
+    game.pad(Pad::default());
+    assert!(game.pad(buttons(&[Down])));
+    assert!(game.repeat_deadline().is_some());
+    game.set_active(false);
+    game.pad(Pad::default());
+    assert!(game.pad(buttons(&[B])));
+    assert!(!game.screen().unwrap().menu_open());
+    assert!(game.repeat_deadline().is_none());
+    assert!(!game.running());
+
+    game.screen().unwrap().control.command(Command::Quit);
+    game.set_active(true);
+    assert!(!game.running());
+    game.finish().unwrap();
+}
+
+#[test]
+fn custom_audio_survives_the_menu_but_closes_on_focus_loss_and_game_drop() {
+    use retroflux_audio::{Output, Sound};
+
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("Tone.pulse");
+    std::fs::write(&rom, [3]).unwrap();
+    let (opened, devices) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        || {},
+        move |mode, volume| {
+            let output = Output::custom(mode.sample_rate_hz, 48_000, 32, volume, 512, |reader| {
+                let (stream, closed) = mpsc::channel::<()>();
+                opened.send(closed).unwrap();
+                (stream, reader)
+            })
+            .unwrap();
+            Some(Sound::new(output, mode))
+        },
+    )
+    .unwrap();
+    assert!(matches!(devices.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    game.set_active(true);
+    let first = devices.recv_timeout(TIMEOUT).unwrap();
+    game.screen().unwrap().control.set_paused(true);
+    game.set_active(false);
+    assert_eq!(
+        first.recv_timeout(TIMEOUT),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    game.set_active(true);
+    assert!(!game.running());
+    game.screen().unwrap().control.set_paused(false);
+    let second = devices.recv_timeout(TIMEOUT).unwrap();
+    drop(game);
+    assert_eq!(second.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+}
+
+fn next(game: &mut Game, wakes: &mpsc::Receiver<()>) -> Status {
+    let end = std::time::Instant::now() + TIMEOUT;
+    loop {
+        if let Some(status) = game.screen().unwrap().control.status() {
+            return status;
+        }
+        assert!(!game.finished(), "worker exited before update");
+        wakes
+            .recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
+            .unwrap();
+    }
+}
+
+#[test]
+fn options_and_slots_survive_relaunch_and_battery_is_checkpointed_on_pause() {
+    let (_guard, dir) = fixture();
+    let start = |name: &str| {
+        let path = dir.0.join(name);
+        std::fs::write(&path, [3]).unwrap();
+        let (wake, wakes) = mpsc::channel();
+        let game = Game::start_libretro_with_audio(
+            launch(&path),
+            &dir.0,
+            open,
+            move || wake.send(()).unwrap(),
+            |_, _| None,
+        )
+        .unwrap();
+        (game, wakes)
+    };
+    let (mut game, wakes) = start("first.pulse");
+    let mut send = |command| {
+        game.screen().unwrap().control.command(command);
+        next(&mut game, &wakes)
+    };
+    assert!(!send(Command::Load).loaded);
+    assert_eq!(send(Command::Slot(false)).slot.number, 9);
+    assert_eq!(send(Command::Save).message, "Saved state 9");
+    send(Command::Edit(Edit::Set(Field::Fast, "4".into())));
+    assert_eq!(
+        send(Command::Edit(Edit::Save { game: false })).message,
+        "Saved for system"
+    );
+    let stride = Field::Core("pulse_stride".into());
+    let invalid = send(Command::Edit(Edit::Set(stride.clone(), "99".into())));
+    assert_eq!(invalid.settings.unwrap().options[0].value, "1");
+    send(Command::Edit(Edit::Set(stride, "2".into())));
+    assert_eq!(
+        send(Command::Edit(Edit::Save { game: true })).message,
+        "Saved for game"
+    );
+    assert_eq!(
+        send(Command::Edit(Edit::Restore)).settings.unwrap().options[0].value,
+        "1"
+    );
+    send(Command::Mute);
+    game.set_active(true);
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Muted"));
+    game.screen().unwrap().control.command(Command::ToggleFast);
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Fast forward"));
+    game.set_active(false);
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+    assert!(dir.0.read_dir().unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        path.extension().is_some_and(|s| s == "srm") && std::fs::read(path).unwrap().len() == 1
+    }));
+    game.finish().unwrap();
+
+    for (name, expected) in [("first.pulse", "2"), ("other.pulse", "1")] {
+        let (mut game, wakes) = start(name);
+        game.screen().unwrap().control.command(Command::Slot(false));
+        let settings = next(&mut game, &wakes).settings.unwrap();
+        assert_eq!(settings.front.fast, 4);
+        assert_eq!(settings.options[0].value, expected);
+        // Settings follow the path, while state slots follow the content.
+        game.screen().unwrap().control.command(Command::Load);
+        assert!(next(&mut game, &wakes).loaded);
+        game.finish().unwrap();
+    }
+}

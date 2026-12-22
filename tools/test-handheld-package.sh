@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+unset RETROFLUX_HANDHELD_CORES
+pulse=retroflux_pulse_libretro.so
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 stage() {
@@ -43,6 +45,10 @@ check_package() {
     launcher=$3
     pak=$out/Tools/$platform/Retroflux.pak
     printf old >"$out/$app"
+    rm -f "$out/Cores/$pulse"
+    reject 'missing Pulse'
+    printf pulse >"$out/lib$pulse"
+    sh tools/handheld-cores.sh "$out"
     stage
     printf new >"$out/$app"
     stage
@@ -51,14 +57,45 @@ check_package() {
     test -x "$pak/launch.sh"
     grep -Fxq "exec ./$app --lessui" "$pak/launch.sh"
     test -x "$pak/$app"
-    test "$(find "$pak" -mindepth 1 | wc -l)" -eq 2
+    test "$(find "$pak" -mindepth 1 | wc -l)" -eq 4
+    cmp "$out/lib$pulse" "$pak/Cores/$pulse"
     if [ "$platform" = miyoomini ]; then
         check_miyoo_launcher
     fi
 
+    # Only a named input directory authorizes additional fixed core IDs.
+    gb=retroflux_gb_libretro.so
+    printf stale >"$out/Cores/$gb"
+    stage
+    test ! -e "$pak/Cores/$gb"
+    export RETROFLUX_HANDHELD_CORES="$out/custom cores"
+    mkdir -p "$RETROFLUX_HANDHELD_CORES"
+    printf gb >"$RETROFLUX_HANDHELD_CORES/$gb"
+    printf other >"$RETROFLUX_HANDHELD_CORES/other_libretro.so"
+    printf other >"$RETROFLUX_HANDHELD_CORES/$pulse"
+    sh tools/handheld-cores.sh "$out"
+    cmp "$RETROFLUX_HANDHELD_CORES/$gb" "$out/Cores/$gb"
+    stage
+    stage
+    cmp "$RETROFLUX_HANDHELD_CORES/$gb" "$pak/Cores/$gb"
+    cmp "$out/lib$pulse" "$pak/Cores/$pulse"
+    test ! -e "$pak/Cores/other_libretro.so"
+    unset RETROFLUX_HANDHELD_CORES
+    reject 'no longer requested core'
+    rm "$pak/Cores/$gb" "$out/Cores/$gb"
+    rm "$pak/Cores/$pulse"
+    ln -s "$out/lib$pulse" "$pak/Cores/$pulse"
+    reject 'symlinked core file'
+    rm "$pak/Cores/$pulse"
+    stage
+    mv "$pak/Cores" "$out/real-cores"
+    ln -s "$out/real-cores" "$pak/Cores"
+    reject 'symlinked cores directory'
+    rm "$pak/Cores"
+    mv "$out/real-cores" "$pak/Cores"
     cp "$out/$app" "$out/previous"
     printf pending >"$out/$app"
-    for extra in external.so .private; do
+    for extra in external.so .private Cores/unknown.so Cores/.hidden; do
         printf keep >"$pak/$extra"
         reject "$extra"
         printf keep | cmp - "$pak/$extra"

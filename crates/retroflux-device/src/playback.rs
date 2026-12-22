@@ -1,13 +1,9 @@
-mod cartridge;
-#[cfg(all(feature = "libretro", target_os = "linux"))]
 mod libretro;
+mod saves;
 mod settings;
 mod transport;
 
 use crate::log_launch;
-use cartridge::Saves;
-pub use cartridge::{Cartridge, EXTENSIONS, read_cartridge, restore_battery};
-pub use settings::Settings;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -15,19 +11,14 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 use transport::Actions;
 
-#[cfg(any(feature = "device", test))]
+#[cfg(feature = "device")]
 use retroflux_audio::Output;
 use retroflux_audio::{Sound, SoundStats};
-use retroflux_core::{AudioSink, AvInfo, Host, Session, StereoSample};
+use retroflux_core::{AudioSink, AvInfo, Session, StereoSample};
 use retroflux_frontend::{Command as Action, Status};
-#[cfg(all(test, feature = "gb"))]
-use retroflux_gb::GameBoy;
 use retroflux_input::{LiveInput, PLAYERS, Pad};
+use retroflux_libretro::LibretroSession;
 use retroflux_player::{Command as Transport, Player, State, Stats};
-#[cfg(test)]
-use retroflux_pulse::Pulse;
-use retroflux_runtime::StateSlots;
-use retroflux_sdk::Emulator;
 use retroflux_video::FrameReceiver;
 
 pub enum Command {
@@ -46,16 +37,6 @@ pub struct Playback {
 impl Playback {
     /// Starts paused. Resume when the event loop can present frames and has focus.
     /// `wake` runs on the worker after publication and once more on exit.
-    pub(super) fn spawn(
-        cartridge: Cartridge,
-        wake: impl Fn() + Send + 'static,
-        open: impl Fn(AvInfo, u8) -> Option<Sound> + Send + 'static,
-    ) -> std::io::Result<(Self, FrameReceiver)> {
-        Self::worker(wake, move |player, worker| {
-            cartridge.play(player, worker, open)
-        })
-    }
-
     fn worker(
         wake: impl Fn() + Send + 'static,
         run: impl FnOnce(Player, Worker<'_>) -> Result<(), String> + Send + 'static,
@@ -254,64 +235,6 @@ impl AudioSink for Discard {
     }
 }
 
-fn play<E: Emulator>(
-    mut cartridge: Cartridge,
-    mut player: Player,
-    worker: Worker<'_>,
-    open: impl Fn(AvInfo, u8) -> Option<Sound>,
-    load: cartridge::Loader<E>,
-) -> Result<(), String> {
-    let (path, directory) = cartridge.paths();
-    std::fs::create_dir_all(directory).map_err(|e| format!("Opening saves: {e}"))?;
-    let settings = Settings::open::<E>(path, directory).map_err(|e| e.to_string())?;
-    let (mut session, bytes) =
-        load(&mut cartridge, &settings.choices()).map_err(|e| e.to_string())?;
-    let (_, directory) = cartridge.paths();
-    log_launch("settings and core loaded");
-    let slots = StateSlots::new(
-        directory,
-        E::INFO.name,
-        E::INFO.version,
-        Some(bytes.as_slice()),
-    )
-    .map_err(|e| format!("Opening state slots: {e}"))?;
-    let name = E::INFO.name;
-    // The host controls media volume. Only attenuate Pulse's continuous test tone.
-    let volume = if E::INFO.name == retroflux_pulse::Pulse::INFO.name {
-        10
-    } else {
-        100
-    };
-    let mode = session.av_info();
-    if !player.configure(mode) {
-        return Err(format!("Invalid {name} mode"));
-    }
-    let mut input = LiveInput::<()>::new(Default::default());
-    let mut menu = Actions::new::<E>(settings, slots, &mut input);
-    menu.saves = Saves::restore(
-        &cartridge,
-        &bytes,
-        &mut session,
-        &mut player.host(&mut Discard, &mut input),
-    )
-    .map_err(|e| format!("Opening saves: {e}"))?;
-    drop(bytes);
-    log_launch("state slots and saves ready");
-    log_mode(name, E::INFO.version, mode);
-    run(
-        worker,
-        name,
-        &mut session,
-        &mut player,
-        &mut input,
-        &mut menu,
-        |mode| open(mode, volume),
-    )?;
-    menu.saves
-        .checkpoint(&mut session, &mut player.host(&mut Discard, &mut input))
-        .map_err(|e| format!("Saving {name}: {e:?}"))
-}
-
 fn log_mode(name: &str, version: &str, mode: AvInfo) {
     eprintln!(
         "{name} {version}: {}x{} at {:.3} Hz, {} Hz audio",
@@ -319,44 +242,20 @@ fn log_mode(name: &str, version: &str, mode: AvInfo) {
     );
 }
 
-trait Menu<S: Session> {
-    fn speed(&self) -> Option<f32>;
-    fn audible(&self) -> bool;
-    fn status(&mut self, paused: bool) -> Status;
-    fn execute(
-        &mut self,
-        action: Action,
-        session: &mut S,
-        player: &mut Player,
-        input: &mut LiveInput<()>,
-    ) -> Result<Status, S::Error>;
-    fn published(&mut self) {}
-    fn pause(&mut self, _session: &mut S, _host: &mut Host<'_>) -> Result<(), String> {
-        Ok(())
-    }
-    /// Refresh the core override and report any change to the fast-forward indicator.
-    fn refresh_speed(&mut self, _session: &mut S) -> bool {
-        false
-    }
-}
-
 struct Worker<'a> {
     controls: &'a Controls,
     wake: &'a dyn Fn(),
 }
 
-fn run<S: Session>(
+fn run(
     Worker { controls, wake }: Worker<'_>,
     name: &str,
-    session: &mut S,
+    session: &mut LibretroSession,
     player: &mut Player,
     input: &mut LiveInput<()>,
-    menu: &mut impl Menu<S>,
+    menu: &mut Actions,
     open: impl Fn(AvInfo) -> Option<Sound>,
-) -> Result<(), String>
-where
-    S::Error: std::fmt::Display,
-{
+) -> Result<(), String> {
     let mut sound: Option<Sound> = None;
     let mut announce = false;
     let mut first_frame = true;
@@ -469,7 +368,7 @@ where
                         log_launch("first frame published");
                         first_frame = false;
                     }
-                    menu.published();
+                    menu.fresh_frame = true;
                 }
                 let announce_now = announce && tick.stepped;
                 if announce_now {

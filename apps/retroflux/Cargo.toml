@@ -5,18 +5,8 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[features]
-# Keep the standalone interop binary free of bundled guest licenses.
-gb = ["retroflux-native/gb"]
-gba = ["retroflux-native/gba"]
-nes = ["retroflux-native/nes"]
-snes = ["retroflux-native/snes"]
-nintendo = ["gb", "gba", "nes", "snes", "retroflux-native/nintendo"]
-
 [dependencies]
-retroflux-native = { workspace = true, features = ["device"] }
 retroflux-library.workspace = true
-retroflux-sdk.workspace = true
 retroflux-frontend = { workspace = true, features = ["gpu", "theme-sounds"] }
 wgpu.workspace = true
 winit.workspace = true
@@ -37,14 +27,16 @@ retroflux-video = { workspace = true, features = ["gpu"] }
 retroflux-window.workspace = true
 
 [dev-dependencies]
+# Compare the Pulse export against the SDK without linking either into the app.
+retroflux-pulse = { path = "../../cores/pulse" }
+retroflux-compare.workspace = true
+retroflux-sdk.workspace = true
 wgpu = { workspace = true, features = ["noop"] }
 retroflux-runtime = { workspace = true, features = ["storage-simulation"] }
 retroflux-audio = { workspace = true, features = ["simulation"] }
-retroflux-pulse = { path = "../../cores/pulse" }
-retroflux-compare.workspace = true
 zip.workspace = true
 
-# Only explicit --core and launcher root trust decisions may invoke the unsafe loader.
+# Only explicit --core and trusted launcher core directories may invoke the unsafe loader.
 [lints.rust]
 unsafe_code = "deny"
 

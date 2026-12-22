@@ -5,9 +5,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use android_activity::{AndroidApp, MainEvent, PollEvent, WindowManagerFlags};
+use retroflux_device::Game;
 use retroflux_frontend::WgpuDisplay;
 use retroflux_frontend::{Application, Event, Platform};
-use retroflux_native::Game;
+use retroflux_libretro::LibretroCore;
 use retroflux_video::{Presenter, Scale};
 
 use crate::controls::Controls;
@@ -34,9 +35,43 @@ impl wgpu::rwh::HasDisplayHandle for Window {
     }
 }
 
+// extractNativeLibs puts the host and its cores together in an installer-owned
+// directory. Never search the process working directory or writable storage.
+#[allow(unsafe_code)]
+fn packaged_libraries() -> Result<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    let mut info = std::mem::MaybeUninit::<libc::Dl_info>::uninit();
+    // SAFETY: android_main belongs to this loaded cdylib and info is writable.
+    if unsafe {
+        libc::dladdr(
+            crate::android_main as *const () as *const _,
+            info.as_mut_ptr(),
+        )
+    } == 0
+    {
+        return Err("Cannot locate Android host library".into());
+    }
+    // SAFETY: dladdr succeeded; the host remains mapped for this activity.
+    let name = unsafe { info.assume_init() }.dli_fname;
+    if name.is_null() {
+        return Err("Missing Android host library path".into());
+    }
+    // SAFETY: dladdr returns a NUL-terminated filename for the loaded library.
+    let name = unsafe { CStr::from_ptr(name) };
+    let path = Path::new(OsStr::from_bytes(name.to_bytes()));
+    if !path.is_absolute() || !path.ends_with("libretroflux_android.so") {
+        return Err("Unexpected Android host library path".into());
+    }
+    Ok(path.parent().unwrap().to_owned())
+}
+
 struct Host {
     frontend: Application<Game>,
     saves: PathBuf,
+    libraries: PathBuf,
     controls: Controls,
     surface: Option<WgpuDisplay>,
     resumed: bool,
@@ -50,6 +85,7 @@ impl Host {
         let root = crate::library_root(&storage, external.as_deref())?;
         Ok(Self {
             saves: storage.join("Saves"),
+            libraries: packaged_libraries()?,
             frontend: Application::new(Platform::Android, crate::library_menu(root, storage)),
             controls: Controls::default(),
             surface: None,
@@ -63,8 +99,25 @@ impl Host {
     fn dispatch(&mut self, app: &AndroidApp, event: Event) {
         if let Some(launch) = self.frontend.input(event) {
             let waker = app.create_waker();
-            self.frontend
-                .start(Game::start(launch, &self.saves, move || waker.wake()));
+            let game =
+                crate::core_name(&launch.game.system.id, &launch.game.path).and_then(|name| {
+                    let path = self.libraries.join(&name);
+                    if !path.is_file() {
+                        return Err(format!("{name} is not packaged in this APK"));
+                    }
+                    Game::start_libretro(
+                        launch,
+                        &self.saves,
+                        move || {
+                            #[allow(unsafe_code)]
+                            // SAFETY: Only trusted, reusable cores shipped beside the host in
+                            // the signed APK are eligible. The frontend joins successive sessions.
+                            unsafe { LibretroCore::open_reusable(path) }.map_err(|e| e.to_string())
+                        },
+                        move || waker.wake(),
+                    )
+                });
+            self.frontend.start(game);
             if let Some(game) = self.frontend.game() {
                 game.pad(self.controls.pad);
             }

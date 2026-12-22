@@ -3,9 +3,9 @@
 use std::time::{Duration, Instant};
 
 use retroflux_core::Geometry;
+use retroflux_device::Game;
 use retroflux_frontend::{AppResult, Application, Event, Launch, Presentation};
 use retroflux_input::Button;
-use retroflux_native::Game;
 use retroflux_ui::{Frame, Ui};
 use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
 
@@ -32,9 +32,11 @@ fn exercise(surface: &mut impl Presentation, count: u64) -> AppResult<()> {
     let launch = fixture_launch(&mut app, surface, storage.device.size(), end, || {
         pump.wait_event_timeout(10);
     })?;
-    app.start(Ok(Game::start(
+    app.start(Ok(host::start(
+        &storage,
         launch,
-        &storage.saves,
+        None,
+        None,
         wakes.sender(&events),
     )?));
     app.game().unwrap().set_active(true);

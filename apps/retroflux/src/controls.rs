@@ -84,12 +84,6 @@ const DEFAULTS: [(&str, Option<KeyCode>); 16] = [
     ("r3", None),
 ];
 
-pub(super) fn default_button(code: KeyCode) -> Option<Button> {
-    Button::ALL
-        .into_iter()
-        .find(|&button| DEFAULTS[button as usize].1 == Some(code))
-}
-
 pub(super) fn menu_key(code: KeyCode) -> Option<retroflux_frontend::pause::Key> {
     use retroflux_frontend::pause::Key;
     Some(match code {

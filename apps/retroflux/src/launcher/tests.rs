@@ -1,6 +1,4 @@
 use super::*;
-#[cfg(feature = "gb")]
-use crate::config::Builtin;
 use crate::config::CorePath;
 use retroflux_library::Catalog;
 use std::env::consts::DLL_SUFFIX;
@@ -30,7 +28,7 @@ pub(crate) fn first_game(path: &std::path::Path) -> crate::config::LaunchConfig 
 }
 
 #[test]
-fn discovered_games_use_compiled_or_installed_defaults_and_only_trusted_overrides() {
+fn discovered_games_use_installed_defaults_and_only_trusted_overrides() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     for path in ["roms/gb", "bios", "ES-DE/gamelists/gb"] {
@@ -56,9 +54,6 @@ fn discovered_games_use_compiled_or_installed_defaults_and_only_trusted_override
         let root = Root::open(&base).unwrap();
         player::Player::new(&root).unwrap().settings(&game).unwrap()
     };
-    #[cfg(feature = "gb")]
-    let expected = CorePath::Native(Builtin::GameBoy);
-    #[cfg(not(feature = "gb"))]
     let expected = {
         fs::create_dir(base.join("cores")).unwrap();
         let gb = base.join(format!("cores/retroflux_gb_libretro{DLL_SUFFIX}"));

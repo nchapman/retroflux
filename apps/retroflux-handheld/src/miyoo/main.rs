@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use display::Screen;
 use input::Controls;
+use retroflux_device::Game;
 use retroflux_frontend::{AppResult, Launch, Platform};
 use retroflux_handheld::{Session, Storage};
-use retroflux_native::Game;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Device {
@@ -128,9 +128,11 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
     // Drop the application (and join the audio worker) before SDL on all paths.
     let mut host = Session::new(storage.application([])?, size, None, |launch| {
         let sender = notify.clone();
-        Game::start_with_audio(
+        let core = storage.core(&launch, None)?;
+        Game::start_libretro_with_audio(
             launch,
             &storage.saves,
+            move || core.open(),
             move || {
                 let _ = sender.try_send(());
             },

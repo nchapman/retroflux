@@ -145,7 +145,8 @@ class ReleaseTests(unittest.TestCase):
         with zipfile.ZipFile(self.out / "retroflux-0.2.0-windows-x86_64.zip") as archive:
             self.assertIn("retroflux.exe", archive.namelist())
             self.assertIn("retroflux-lab.exe", archive.namelist())
-            self.assertIn("retroflux_pulse_libretro.dll", archive.namelist())
+            self.assertIn("Cores/retroflux_pulse_libretro.dll", archive.namelist())
+            self.assertIn(b"Cores/retroflux_pulse_libretro.dll", archive.read("INSTALL.md"))
             self.assertNotIn("retroflux.pdb", archive.namelist())
 
     def test_bad_android_exports_roll_back_native_zip(self):

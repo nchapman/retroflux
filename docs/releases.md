@@ -4,8 +4,11 @@
 Choose the desktop ZIP for your CPU and operating system. Compare its SHA-256
 with `SHA256SUMS` (`shasum -a 256 FILE`, `sha256sum FILE` or PowerShell
 `Get-FileHash FILE`). Extract to a new directory and follow `INSTALL.md`.
-Keep the frontend, Lab and Pulse together. The desktop ZIP uses the default
-feature set. Download emulator cores separately or [build with native cores](native-playback.md#choose-a-build).
+Keep the frontend, Lab and Pulse together. The published v0.2.0 ZIP needs
+separate emulator downloads. For new builds, put trusted libretro libraries
+and their `.info` files in `Cores/` beside the executable. New frontend ZIPs
+place Pulse there too. The [combined layout](#offline-desktop-bundle) is not
+a published download.
 
 | Libretro download | Port license and notices |
 |---|---|
@@ -44,6 +47,50 @@ These are build targets, **not** compatibility claims. The manual
 binaries, checks Pulse with Lab and runs it in the headless frontend. It
 doesn't upload binaries, sign anything or publish a release. The independent
 ports' manual export workflows check architecture and ABI symbols only.
+
+## Offline desktop bundle
+
+**Distribution is on hold pending license review.** Separate product releases
+remain the default. For private testing use [playtest packaging](playtest-packaging.md).
+The bundle recipe is local only: no downloads, publication or Actions upload.
+Do not give approval until the exact products, dependencies, corresponding
+source, notices and combined distribution have been reviewed. A separate
+library boundary alone does not settle license compatibility.
+
+Use trusted, independently verified `PRODUCT-VERSION-source-vendored.tar.gz`
+files from the individual release recipes. Supply exactly `retroflux` (including
+Pulse), `retroflux-gb`, `retroflux-gba`, `retroflux-nes`, `retroflux-snes` and
+`retroflux-psx`. Genesis is a separate product only. In a trusted `pins.toml`,
+repeat this table for each product, substituting the approved stable version,
+full lowercase commit ID and SHA-256 of that exact archive:
+
+```toml
+[retroflux]
+version = "0.2.0"
+revision = "<40 lowercase hex digits>"
+sha256 = "<64 lowercase hex digits>"
+```
+
+Use Python 3.12+, Rust 1.99.0 and the [desktop build prerequisites](playtest-packaging.md#prepare-the-inputs)
+on each target host. Use a clean environment with the toolchain installed
+beforehand. Builds execute trusted code; offline Cargo isn't a sandbox. After
+approval only, with archives in `sources/` and an existing output directory:
+
+```sh
+python3 -B tools/release_bundle.py --pins pins.toml --sources sources \
+  --output dist --license-review-approved
+```
+
+The tool verifies all pins before compilation, builds each product separately
+with frozen dependencies and runs the individual release checks. It writes
+`retroflux-VERSION-bundle-TARGET.zip` and a `.zip.sha256` checksum, without
+overwriting either. Verify the ZIP, extract to a fresh directory and check
+`SHA256SUMS` there. `BUILD.json` records the target and pins; `Sources/`
+contains all six original vendored archives with rebuild instructions and
+`notices/` separates product terms. Keep these with the binaries. `Cores/`
+contains six separate libretro libraries and five emulator `.info` files. No
+BIOS or games are supplied. PSX requires `scph5501.bin`; packaging checks its
+ABI and metadata, not gameplay. Qualify the extracted bundle separately.
 
 ## Build v0.1.0 binary candidates
 
@@ -152,7 +199,8 @@ and the release gates below before shipping any binaries.
 
 ### Publishing binaries
 
-A stable `vMAJOR.MINOR.PATCH` tag starts the [release workflow](../.github/workflows/release.yml).
+A stable `vMAJOR.MINOR.PATCH` tag starts the [release workflow](../.github/workflows/release.yml)
+for **separate products only**. Tag pushes also publish those separate releases.
 Use an annotated tag with public notes. Run qualification **before** pushing:
 the [packaging jobs](../.github/workflows/package-release.yml) are independent of CI.
 Each core pins both the reusable workflow and the packaging scripts to the same
@@ -164,8 +212,9 @@ Retroflux commit. Update both references together when changing the recipe.
    exports, run ROM-free smoke tests where possible (PSX requires firmware)
    and inspect Android core binaries on Linux. These checks do not establish
    hardware compatibility or substitute for real-device qualification.
-3. Verify the complete set, create `SHA256SUMS`, check the tag again and
-   upload source before binaries. Check GitHub's asset digests before
+3. Verify the complete set and create `SHA256SUMS`. For publication,
+   check the tag again and upload source before
+   binaries. Check GitHub's asset digests before
    publishing a new draft. Existing public releases can receive missing
    assets, but a different file with the same name stops publication.
 
