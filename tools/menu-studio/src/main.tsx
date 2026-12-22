@@ -20,6 +20,7 @@ import { Button } from "./ui/button";
 import { Slider } from "./ui/slider";
 import { initial, move, screens } from "./menu.ts";
 import { Preview } from "./Preview";
+import "@fontsource-variable/geist";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/outfit";
 import "@fontsource-variable/nunito";

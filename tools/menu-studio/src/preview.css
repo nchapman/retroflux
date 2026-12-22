@@ -7,7 +7,7 @@
   background: #181430;
   color: white;
   font:
-    530 calc(var(--unit) * 2.55 * var(--scale))/1.15 "Inter Variable",
+    530 calc(var(--unit) * 2.55 * var(--scale))/1.15 "Geist Variable",
     sans-serif;
   letter-spacing: -0.025em;
 }
@@ -90,7 +90,7 @@
   height: 1.65em;
 }
 .picture h1 {
-  font: 620 2.08em/1.15 var(--display);
+  font: 620 2.08em/1.15 "Geist Variable", sans-serif;
   letter-spacing: -0.04em;
   margin-top: 0.1em;
 }
