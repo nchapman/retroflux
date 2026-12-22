@@ -1,5 +1,6 @@
 mod compact;
 mod investigation;
+mod worklist;
 
 use super::*;
 use serde_json::json;

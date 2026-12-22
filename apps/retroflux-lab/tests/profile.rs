@@ -42,7 +42,8 @@ fn report_is_self_contained_and_never_overwrites() {
     assert!(brief.contains("report=./report.json"));
     assert!(brief.contains("--arg group 'Other'"));
     assert!(brief.contains("--arg game 'demo/test'"));
-    assert!(brief.contains("Other | 100.00%"));
+    assert!(brief.contains("Other | `####################` 100.00%"));
+    assert!(brief.contains("Collect more evidence"));
     assert!(brief.contains("`paint<T>`"));
     assert!(brief.contains("`demo/test` | 10–11"));
     let page = fs::read_to_string(root.join("index.html")).unwrap();

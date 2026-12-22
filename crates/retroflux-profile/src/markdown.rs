@@ -48,10 +48,71 @@ pub(super) fn brief(report: &Report, json_name: &str) -> String {
             "\nAt least one game has only one timing trial. Repeat before drawing conclusions.\n",
         );
     }
+    worklist(&mut out, report);
     hotspots(&mut out, &suite["exposure"]);
+    moving_counters(&mut out, suite);
     let first = routes(&mut out, report);
-    queries(&mut out, json_name, first, suite);
+    queries(&mut out, json_name, first, report);
     out
+}
+
+fn worklist(out: &mut String, report: &Report) {
+    out.push_str("\n## Investigate first\n\nLargest confirmed regression first, then the leading counter and sampled subsystems by time share. These are tests to run, not predicted savings.\n");
+    for (i, lead) in report.worklist.iter().enumerate() {
+        writeln!(
+            out,
+            "\n### {}. {} · `{}`\n\n{}",
+            i + 1,
+            lead.title,
+            lead.game,
+            lead.evidence
+        )
+        .unwrap();
+        if let Some(symbol) = &lead.symbol {
+            write!(out, "\n- Leaf: {}", code(symbol)).unwrap();
+            if let Some(caller) = &lead.caller {
+                write!(out, " ← {}", code(caller)).unwrap();
+            }
+            out.push('\n');
+        }
+        for w in &lead.windows {
+            write!(
+                out,
+                "- Frames {}–{}: {:.2} µs/frame",
+                w.first,
+                w.last,
+                w.mean_ns / 1000.
+            )
+            .unwrap();
+            if let Some(n) = &w.events {
+                write!(out, " · {n} events").unwrap();
+            }
+            out.push('\n');
+        }
+        writeln!(out, "\n**Next:** {}", lead.action).unwrap();
+    }
+}
+
+fn moving_counters(out: &mut String, suite: &Value) {
+    let signals = suite["moving_counters"].as_array().unwrap();
+    if signals.is_empty() {
+        return;
+    }
+    out.push_str("\n## Counters that move with frame time\n\nRanked by qualifying games, then average correlation. Δr compares adjacent changes. Hits require r ≥ 0.50, Δr ≥ 0.30, more work on slow frames and ≥5 active frames. Not proof of cost.\n\n");
+    out.push_str("| Counter | Hits / recorded | Example | r | Δr |\n|---|---:|---|---:|---:|\n");
+    for s in signals {
+        writeln!(
+            out,
+            "| `{}` | {} / {} | `{}` | {:+.2} | {:+.2} |",
+            text(&s["counter"]),
+            s["games"],
+            s["observed_games"],
+            text(&s["example"]),
+            number(&s["r"]),
+            number(&s["delta_r"])
+        )
+        .unwrap();
+    }
 }
 
 fn hotspots(out: &mut String, exposure: &Value) {
@@ -63,9 +124,10 @@ fn hotspots(out: &mut String, exposure: &Value) {
         );
         return;
     }
-    out.push_str("Sampled games only. Each leaf is grouped once by module (Other includes unknowns). Weighted shares use route time, not sample count. Estimates are not measured cycles or savings.\n\n");
+    out.push_str("Sampled games only. Each leaf is grouped once by module (Other includes unknowns). Weighted shares use route time, not sample count. Bars span 0–100%. Estimates are not measured cycles or savings. Module boundaries differ across cores.\n\n");
     out.push_str("| Subsystem | Weighted | Game mean | Games hit | Highest estimated cost/frame | Hits / samples there | Top leaf there |\n|---|---:|---:|---:|---|---:|---|\n");
     for group in groups {
+        let filled = (number(&group["share_pct"]) / 5.).round() as usize;
         let routes = group["routes"].as_array().unwrap();
         let cost = |r: &Value| number(&r["estimated_ns_per_frame"]);
         let peak = routes
@@ -74,8 +136,10 @@ fn hotspots(out: &mut String, exposure: &Value) {
             .unwrap();
         writeln!(
             out,
-            "| {} | {:.2}% | {:.2}% | {} | `{}` · {:.2} µs | {} / {} | {} |",
+            "| {} | `{}{}` {:.2}% | {:.2}% | {} | `{}` · {:.2} µs | {} / {} | {} |",
             text(&group["name"]),
+            "#".repeat(filled),
+            ".".repeat(20 - filled),
             number(&group["share_pct"]),
             number(&group["mean_pct"]),
             routes.len(),
@@ -100,6 +164,26 @@ fn hotspots(out: &mut String, exposure: &Value) {
     }
 }
 
+fn timeline(case: &CaseReport) -> String {
+    let times = case.ns.as_array().unwrap();
+    let means: Vec<_> = times
+        .chunks(times.len().div_ceil(24))
+        .map(|chunk| chunk.iter().map(number).sum::<f64>() / chunk.len() as f64)
+        .collect();
+    let low = means.iter().copied().reduce(f64::min).unwrap();
+    let high = means.iter().copied().reduce(f64::max).unwrap();
+    if low == high {
+        return "flat".to_owned();
+    }
+    means
+        .into_iter()
+        .map(|n| {
+            let level = ((n - low) / (high - low) * 7.).round() as usize;
+            ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][level]
+        })
+        .collect()
+}
+
 fn routes<'a>(out: &mut String, report: &'a Report) -> &'a CaseReport {
     let mut cases: Vec<_> = report.cases.iter().collect();
     let paired = report.base.is_some();
@@ -113,7 +197,7 @@ fn routes<'a>(out: &mut String, report: &'a Report) -> &'a CaseReport {
     } else {
         "mean frame time"
     };
-    writeln!(out, "\n## Windows to investigate\n\nShowing {} of {} routes by descending {order}. Mean and P99 summarize per-frame median times. The slowest window spans up to 60 frames (absolute, inclusive).", cases.len().min(10), cases.len()).unwrap();
+    writeln!(out, "\n## Windows to investigate\n\nShowing {} of {} routes by descending {order}. Mean and P99 summarize per-frame median times. The slowest window spans up to 60 frames (absolute, inclusive). Trends show consecutive block means scaled within each route, not across games.", cases.len().min(10), cases.len()).unwrap();
     if paired {
         out.push_str("\nVerdicts:");
         for verdict in ["regressed", "inconclusive", "improved"] {
@@ -125,7 +209,7 @@ fn routes<'a>(out: &mut String, report: &'a Report) -> &'a CaseReport {
         }
         out.push('\n');
     }
-    out.push_str("\n| Game | Captured frames | Trials | Mean µs | P99 µs | Slowest frames | Strongest full-route counter (r) |\n|---|---|---:|---:|---:|---|---|\n");
+    out.push_str("\n| Game | Captured frames | Trials | Mean µs | P99 µs | Slowest frames | Trend | Strongest by absolute r (r / Δr) |\n|---|---|---:|---:|---:|---|---|---|\n");
     for &c in cases.iter().take(10) {
         let frames = c.ns.as_array().unwrap().len() as u64;
         let slow = c.stats["slowest_start"].as_u64().unwrap();
@@ -134,9 +218,12 @@ fn routes<'a>(out: &mut String, report: &'a Report) -> &'a CaseReport {
             "—".to_owned()
         } else {
             format!(
-                "`{}` ({:+.2})",
+                "`{}` ({:+.2} / {})",
                 text(&association["counter"]),
-                number(&association["r"])
+                number(&association["r"]),
+                association["delta_r"]
+                    .as_f64()
+                    .map_or_else(|| "—".to_owned(), |d| format!("{d:+.2}"))
             )
         };
         let mut title = format!("`{}`", c.name);
@@ -145,27 +232,56 @@ fn routes<'a>(out: &mut String, report: &'a Report) -> &'a CaseReport {
         }
         writeln!(
             out,
-            "| {title} | {}–{} | {} | {:.3} | {:.3} | {slow}–{} | {lead} |",
+            "| {title} | {}–{} | {} | {:.3} | {:.3} | {slow}–{} | `{}` | {lead} |",
             c.first,
             c.first + frames - 1,
             c.trial_count,
             number(&c.stats["mean_ns"]) / 1000.,
             number(&c.stats["p99_ns"]) / 1000.,
-            slow + frames.min(60) - 1
+            slow + frames.min(60) - 1,
+            timeline(c)
         )
         .unwrap();
     }
-    out.push_str("\nCounter correlations and stack samples cover whole captured routes, not individual slow windows. Re-sample a window and a contrasting route before optimizing; confirm changes with paired release timings.\n");
+    out.push_str("\nCounter correlations and stack samples cover whole captured routes, not individual slow windows. Weak Δr can indicate a scene trend; negative r can indicate displaced work. Re-sample a window and a contrasting route before optimizing; confirm changes with paired release timings.\n");
     cases[0]
 }
 
 // Only interpolate restricted identifiers, never paths, stack labels or free text.
-fn queries(out: &mut String, json_name: &str, first: &CaseReport, suite: &Value) {
+fn queries(out: &mut String, json_name: &str, first: &CaseReport, report: &Report) {
+    let suite = &report.opportunities;
     out.push_str("\n## Inspect the report JSON\n\nRun from the JSON directory. Use the exact names from the tables above.\n\n```sh\n");
     if super::identifier(json_name) {
         writeln!(out, "report=./{json_name}").unwrap();
     } else {
         out.push_str("report=./report.json  # replace with the JSON output path\n");
+    }
+    out.push_str(
+        r#"
+# Ranked leads and windows (use [1] for the second lead, etc.)
+jq '.worklist[0]' "$report"
+"#,
+    );
+    if suite["moving_counters"][0].is_object() {
+        out.push_str(
+            r#"
+# See which games support each counter
+jq -c '.opportunities.moving_counters[] | {counter,hits}' "$report"
+"#,
+        );
+    }
+    if report.worklist.iter().any(|lead| lead.symbol.is_some()) {
+        out.push_str(
+            r#"
+# Top callers of the first sampled lead; change [0] to pick another
+jq '([.worklist[] | select(.symbol)][0]) as $lead
+  | .cases[] | select(.name == $lead.game)
+  | [.stacks[] | select(.frames[-1] == $lead.symbol)
+    | {caller: ([.frames[] | select(. != $lead.symbol)] | last), count}]
+  | group_by(.caller) | map({caller: .[0].caller, hits: (map(.count) | add)})
+  | sort_by(-.hits)[:5]' "$report"
+"#,
+        );
     }
     if let Some(group) = suite["exposure"]["subsystems"][0]["name"].as_str() {
         writeln!(

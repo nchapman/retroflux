@@ -90,6 +90,23 @@ canvas { width:100%; display:block }
 #hist { height:108px; margin-top:10px }
 #times { margin-top:10px }
 #times th,#times td { padding:6px 9px }
+#worklist { margin:12px 0 22px }
+#worklist h2 { margin-bottom:3px }
+#leads { list-style:none; padding:0; margin:0 }
+#leads li { display:grid; grid-template-columns:30px minmax(0,1fr) minmax(0,1fr); gap:8px 14px; padding:16px 18px; border-top:1px solid var(--line) }
+#leads li:first-child { background:linear-gradient(105deg,#123030,transparent 70%) }
+#leads .rank { font:600 16px var(--mono); color:var(--mint); margin-top:2px }
+#leads h3 { margin-bottom:4px; overflow-wrap:anywhere }
+#leads p { margin-bottom:8px; font-size:13px; overflow-wrap:anywhere }
+#leads .steps { border-left:1px solid var(--line); padding-left:16px }
+#leads .meta { line-height:1.5 }
+#leads button { font-size:12px; overflow-wrap:anywhere }
+#leads .range { display:block; width:100%; text-align:left; margin-top:5px; padding:6px 10px; font:12px/1.4 var(--mono) }
+#leads .range span { display:block; height:3px; margin:5px 0 1px; background:var(--blue) }
+#leads .range:first-child span { background:var(--mint) }
+#moving .hint { margin:4px 0 10px }
+#moving td:last-child { white-space:normal; min-width:230px; text-align:left }
+#moving button { margin:0 10px 3px 0 }
 #samples { margin-top:26px }
 #subsystems .hint { margin:6px 0 12px }
 #subsystems .bar { display:inline-block; height:6px; background:var(--mint); border-radius:4px; margin-right:10px }
@@ -103,6 +120,8 @@ canvas { width:100%; display:block }
 [hidden] { display:none !important }
 @media(max-width:840px) {
   .split { grid-template-columns:minmax(0,1fr); gap:0 }
+  #leads li { grid-template-columns:22px minmax(0,1fr); padding:14px 12px; gap:6px }
+  #leads .steps { grid-column:2; border:0; padding:0 }
   .pad { padding:14px 12px }
   #plot,#flame { margin-inline:10px }
   .summary { gap:12px 20px }
@@ -118,6 +137,14 @@ canvas { width:100%; display:block }
 </header>
 <noscript>This interactive report requires JavaScript.</noscript>
 <div class="summary" id="overview"></div>
+<section id="worklist" class="panel" tabindex="-1" hidden>
+  <div class="pad">
+    <h2>Investigate first</h2>
+    <p class="hint">Largest confirmed regression first, then the leading counter and sampled subsystems by time share. These are tests to run, not predicted savings.</p>
+    <p class="hint" id="leadScope"></p>
+  </div>
+  <ol id="leads"></ol>
+</section>
 <section class="panel" aria-label="Game results">
   <div class="row pad">
     <div class="group"><h3>Games</h3><small id="matches" aria-live="polite"></small></div>
@@ -128,9 +155,14 @@ canvas { width:100%; display:block }
   </div>
   <div class="scroll"><table id="games" aria-label="Full interval timings by game"></table></div>
 </section>
+<section class="panel pad" id="moving" hidden>
+  <h3>Counters that move with frame time</h3>
+  <p class="hint">Ranked by qualifying games, then average correlation. Δr compares adjacent changes. Hits require r ≥ 0.50, Δr ≥ 0.30, more work on slow frames and ≥5 active frames. Not proof of cost. Select a game to plot its counter.</p>
+  <div class="scroll"><table id="movingTable" aria-label="Counter checks across games"></table></div>
+</section>
 <section class="panel pad" id="subsystems" hidden>
   <div class="row"><h3>Subsystem hotspots</h3><small id="subsystemScope"></small></div>
-  <p class="hint">Current build · Full routes, regardless of filters. Each sample counts once by leaf module. Other includes unknown symbols. Compare time-weighted share with the equal-game mean to spot concentrated work.</p>
+  <p class="hint">Current build · Full routes, regardless of filters. Each sample counts once by leaf module. Other includes unknown symbols. Module boundaries differ across cores. Compare time-weighted share with the equal-game mean to spot concentrated work.</p>
   <div class="scroll"><table id="subsystemShares" aria-label="Sampled subsystems ranked by time-weighted share"></table></div>
   <h3 id="subsystemTitle" aria-live="polite"></h3>
   <p class="hint">Only games with hits. Estimated time per frame = game sample share × mean frame time. These are sampling estimates, not measured cycles or potential savings. Select a function to inspect its stacks.</p>
@@ -178,7 +210,7 @@ canvas { width:100%; display:block }
 </section>
 <section id="detail" hidden>
   <div class="row">
-    <div><div class="eyebrow">Frame inspector</div><h2 id="name" tabindex="-1"></h2></div>
+    <div><div class="eyebrow">Frame inspector · <a class="link" href="#worklist">Back to worklist</a></div><h2 id="name" tabindex="-1"></h2></div>
     <div id="result"></div>
   </div>
   <p class="hint" id="method" hidden>Change is the median of paired trial-total changes, not the difference of frame means. Bounds show the 95% confidence interval (observed range below six pairs). A verdict requires at least six pairs and bounds entirely beyond ±2%.</p>
@@ -225,7 +257,7 @@ canvas { width:100%; display:block }
   </section>
   <section id="samples" tabindex="-1">
     <div class="row">
-      <div><h2>Stack samples</h2><p class="hint" id="sampleScope"></p></div>
+      <div><h2>Stack samples</h2><a class="link" href="#worklist">Back to worklist</a><p class="hint" id="sampleScope"></p></div>
       <div class="group" id="stackControls"><input id="search" type="search" placeholder="Find a function…" aria-label="Search flame graph and hotspots"><button id="up">Up one level</button><button id="root">Show all</button></div>
     </div>
     <div id="stackBody">
@@ -426,15 +458,85 @@ function exposure(data) {
     for (const s of shares) row($(id),[s.symbol,integer(s.games),s.share_pct.toFixed(2)]);
   }
 }
-function inspectLead(c, item) {
+function showRoute(c) {
   $('filter').value = $('verdict').value = '';
   choose(c);
   filter();
+}
+function inspectLead(c, item) {
+  showRoute(c);
   if (item.counter !== undefined) overlay(item.counter);
   else {
     $('search').value = item.symbol;
     search();
     jump('samples');
+  }
+}
+function worklist(leads, signals) {
+  if (!leads?.length) return;
+  $('worklist').hidden = false;
+  const route = name => report.cases.find(c => c.name === name);
+  $('leadScope').textContent = 'Evidence covers full routes; select frames to zoom or a leaf to inspect stacks.' +
+    (report.cases.some(c => c.trial_count === 1) ? ' Single-trial timings present. Repeat before drawing conclusions.' : '');
+  leads.forEach((lead, i) => {
+    const c = route(lead.game);
+    const item = element('li','');
+    const why = element('div','');
+    why.append(element('h3',lead.title),element('p',lead.game,'meta'),element('p',lead.evidence));
+    if (lead.symbol) {
+      why.append(element('div',lead.symbol,'meta'));
+      if (lead.caller) why.append(element('div','← '+lead.caller,'meta'));
+    }
+    const steps = element('div','','steps');
+    steps.append(element('div','Next test','eyebrow'),element('p',lead.action));
+    const actions = element('div','','group');
+    if (lead.symbol) {
+      const inspect = element('button','Inspect leaf','primary');
+      inspect.onclick = () => inspectLead(c,lead);
+      actions.append(inspect);
+      if (lead.other_game) {
+        const other = element('button','Compare '+lead.other_game);
+        other.onclick = () => inspectLead(route(lead.other_game),lead);
+        actions.append(other);
+      }
+    }
+    if (lead.counter) {
+      const plot = element('button','Plot full route','primary');
+      plot.onclick = () => inspectLead(c,lead);
+      actions.append(plot);
+    }
+    steps.append(actions);
+    const windows = element('div','');
+    const max = Math.max(...lead.windows.map(w => w.mean_ns));
+    for (const w of lead.windows) {
+      const events = w.events == null ? '' : ' · '+integer(BigInt(w.events))+' events';
+      const button = element('button',`Frames ${w.first}–${w.last} · ${time(w.mean_ns)}/frame`+events,'range');
+      const bar = element('span','');
+      bar.style.width = 100*w.mean_ns/max+'%';
+      button.append(bar);
+      button.onclick = () => {
+        showRoute(c);
+        if (lead.counter) $('counter').value = lead.counter;
+        select(w.first-c.first,w.last-c.first);
+        jump('name');
+      };
+      windows.append(button);
+    }
+    steps.append(windows);
+    item.append(element('span',String(i+1).padStart(2,'0'),'rank'),why,steps);
+    $('leads').append(item);
+  });
+  if (!signals?.length) return;
+  $('moving').hidden = false;
+  const table = $('movingTable');
+  row(table,['Counter','Hits / recorded','Game · r / Δr'],'th');
+  for (const s of signals) {
+    const games = element('div','');
+    for (const hit of s.hits) {
+      const label = `${hit.game} · ${correlation(hit.r)} / ${correlation(hit.delta_r)}`;
+      games.append(link(label, () => inspectLead(route(hit.game),s)));
+    }
+    row(table,[s.counter,s.games+' / '+s.observed_games,games]);
   }
 }
 function subsystemHotspots(data) {
@@ -895,6 +997,7 @@ function search() {
 $('search').oninput = search;
 $('root').onclick = () => { focusNode = root; flame(); };
 $('up').onclick = () => { focusNode = focusNode.parent; flame(); };
+worklist(report.worklist,report.opportunities?.moving_counters);
 subsystemHotspots(report.opportunities?.exposure);
 sharedLeads(report.opportunities);
 if (report.cases.length) choose(report.cases[0]);

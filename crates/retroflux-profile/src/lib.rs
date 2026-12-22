@@ -16,6 +16,7 @@ mod opportunities;
 mod stats;
 #[cfg(test)]
 mod tests;
+mod worklist;
 
 const MAX_SAFE: u64 = (1 << 53) - 1;
 /// Maximum capture size per side, including counter and timing arrays.
@@ -138,6 +139,7 @@ struct Report {
     revision: String,
     schema: &'static str,
     toolchain: String,
+    worklist: Vec<worklist::Lead>,
 }
 
 #[derive(Serialize)]
@@ -328,8 +330,10 @@ fn build(profile: Profile, base: Option<&[u8]>) -> Result<Report, String> {
             trial_count: case.trials.len(),
         });
     }
+    let opportunities = drilldown::summary(suite.summary(), profile.drilldowns);
     Ok(Report {
-        opportunities: drilldown::summary(suite.summary(), profile.drilldowns),
+        worklist: worklist::rank(&cases, &opportunities),
+        opportunities,
         base: base.map(|b| b.revision),
         cases,
         project: profile.project,

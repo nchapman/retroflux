@@ -11,9 +11,9 @@ pub(super) const LIMIT: usize = 12;
 
 #[derive(Serialize)]
 pub(super) struct Association<'a> {
-    active_frames: usize,
+    pub active_frames: usize,
     pub counter: &'a str,
-    delta_r: Option<f64>,
+    pub delta_r: Option<f64>,
     pub r: f64,
     pub slow_mean: f64,
     pub typical_mean: f64,

@@ -21,9 +21,29 @@ struct Signal {
     observed: usize,
     active: usize,
     positive: Coverage,
+    movement: Movement,
     negative: Coverage,
     example: String,
     r: f64,
+}
+
+// Keep this screen separate from the broader positive/negative associations.
+// Score every counter before the per-game display limit is applied.
+#[derive(Default)]
+struct Movement {
+    sum: f64,
+    hits: Vec<(String, f64, f64)>,
+}
+
+impl Movement {
+    fn observe(&mut self, game: &str, link: &Association<'_>) {
+        let Some(delta) = link.delta_r else { return };
+        if delta < 0.3 || link.active_frames < 5 {
+            return;
+        }
+        self.sum += link.r + delta;
+        self.hits.push((game.to_owned(), link.r, delta));
+    }
 }
 
 #[derive(Default)]
@@ -95,6 +115,7 @@ impl Suite {
         let Some(link) = link else { return };
         if link.r >= 0.5 && link.slow_mean > link.typical_mean {
             signal.positive.add(self.exposure.current);
+            signal.movement.observe(game, link);
         } else if link.r <= -0.5 && link.slow_mean < link.typical_mean {
             signal.negative.add(self.exposure.current);
         } else {
@@ -108,6 +129,37 @@ impl Suite {
 
     pub fn summary(self) -> Value {
         let exposure = self.exposure.summary(&self.signals);
+        let mut moving: Vec<_> = self
+            .signals
+            .iter()
+            .filter(|(_, s)| !s.movement.hits.is_empty())
+            .collect();
+        moving.sort_by(|a, b| {
+            let (x, y) = (&a.1.movement, &b.1.movement);
+            y.hits
+                .len()
+                .cmp(&x.hits.len())
+                .then_with(|| y.sum.total_cmp(&x.sum))
+        });
+        let moving: Vec<_> = moving
+            .into_iter()
+            .take(5)
+            .map(|(counter, s)| {
+                let m = &s.movement;
+                let (example, r, delta) = m
+                    .hits
+                    .iter()
+                    .max_by(|a, b| (a.1 + a.2).total_cmp(&(b.1 + b.2)))
+                    .unwrap();
+                let hits: Vec<_> = m
+                    .hits
+                    .iter()
+                    .map(|(game, r, delta)| json!({"game":game,"r":r,"delta_r":delta}))
+                    .collect();
+                json!({"counter":counter,"games":hits.len(),"observed_games":s.observed,
+                "example":example,"r":r,"delta_r":delta,"hits":hits})
+            })
+            .collect();
         let mut signals: Vec<_> = self
             .signals
             .into_iter()
@@ -142,7 +194,7 @@ impl Suite {
             "mean_share_pct":s.sum / s.games as f64, "peak_share_pct":s.peak
         })).collect();
         json!({"games":self.games, "instrumented_games":self.instrumented, "sampled_games":self.sampled,
-            "exposure":exposure, "signals":signals, "hotspots":hotspots, "common_buckets":buckets,
+            "exposure":exposure, "moving_counters":moving, "signals":signals, "hotspots":hotspots, "common_buckets":buckets,
             "interpretation":"Screening leads, not savings. Signals need two games with same direction, |r| >= 0.5 and matching slow/typical difference. Self shares average over sampled games only. Bucket shares use nonempty groups only. Confirm on a contrasting game and with paired timings."})
     }
 }

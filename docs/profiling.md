@@ -166,6 +166,35 @@ stay in the table. Group percentages use the recorded event total, not an
 average of frame percentages. They are undefined for standalone counters and
 empty groups. A bucket-set warning means denominators may differ across games.
 
+### Choose the next experiment
+
+**Investigate first** in HTML and Markdown uses the same ordered `worklist`
+as the JSON report. Start with the largest paired regression by median percent
+change, if any. Its verdict applies to the whole route, not the displayed
+slowest window. Then check the leading counter and up to three sampled
+subsystems by time share. With no qualifying leads, repeat the route with
+the highest mean frame time. This is a search order, not an estimate of savings.
+
+- `opportunities.moving_counters` screens **all** recorded counters before
+  truncating the per-game tables. A hit requires at least five active frames,
+  more work in the slow than the middle tenth, Pearson r ≥ 0.50 and r on
+  adjacent changes (Δr) ≥ 0.30. The top five rank by number of hits, then
+  mean of both correlations across hits. The example maximizes r + Δr.
+  These heuristics do not rule out shared phases, outliers or chance matches.
+- Select a window to inspect it. The first is the slowest run of up to 60
+  frames. The second, when available, is the fastest strictly faster,
+  non-overlapping 60 frames with an event total within 10% of the larger
+  total. Check for other work that differs: the report flags the largest
+  relative difference of at least 20% among the other shortlisted counters.
+  If the first total is zero, the second window instead shows the most
+  activity outside it, if any. Window event totals are decimal strings.
+- Select a sampled leaf to inspect full-route stacks. Among games with ≥100
+  samples and ≥10 hits on the subsystem's leading leaf, the example maximizes
+  estimated time per frame for that leaf. The caller is the most sampled
+  nearest distinct ancestor, not a call count. Compare with the lowest
+  estimate for the same leading leaf in another qualifying game, if available.
+  Collect new stacks to attribute time to a particular window.
+
 ### Find a subsystem without an oracle
 
 For one or more sampled routes, start in **Subsystem hotspots** or read
