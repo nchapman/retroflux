@@ -29,6 +29,18 @@ pub fn wrapping_round_shift<const F: u32>(value: i64) -> i64 {
     value.wrapping_add(1 << (F - 1)) >> F
 }
 
+/// One signed PCM sample through a one-pole low-pass. The caller supplies the
+/// previous output of this channel and owns all history and reset policy.
+/// `feedback` retains `feedback / 65536` of that output (zero is bypass).
+/// Round down once, after combining the two terms, including for negatives.
+#[inline]
+pub fn low_pass_q16(previous: i16, input: i16, feedback: u16) -> i16 {
+    // The nonnegative weights sum to 65536; even two i16::MIN inputs fit.
+    let keep = i32::from(feedback);
+    let mix = i32::from(previous) * keep + i32::from(input) * (65536 - keep);
+    (mix >> 16) as i16
+}
+
 /// Bounded PCM staging in chronological order. Allocates at construction or
 /// clone, never on push or drain. The guest owns overflow and snapshot policy.
 #[derive(Debug, PartialEq, Eq)]

@@ -83,7 +83,7 @@ fn arithmetic(name: &str, convert: impl Fn(i32) -> i64) {
     });
 }
 
-// A mono two-pole feedback dependency like the NES mixer, not an emulator.
+// Historical synthetic dependency with wrapping output. Keep its digest stable.
 fn feedback() {
     let values: [_; PAIRS] = std::array::from_fn(|i| i64::from(input(i)[0]));
     let mut output = [[0; 2]; PAIRS];
@@ -93,6 +93,24 @@ fn feedback() {
             slow += round_shift::<16>((x - slow) * 32);
             fast += round_shift::<16>((x - slow - fast) * 128);
             *out = [round_shift::<16>(x - slow - fast) as i16; 2];
+        }
+        submit(&output, hash);
+    });
+}
+
+// NES-style post-mix feedback, including the wide multiply, polarity and
+// final saturation. No chip timing, waveform generation or FIR in this probe.
+fn mixer_feedback() {
+    let values: [_; PAIRS] = std::array::from_fn(|i| i64::from(input(i)[0] >> 16));
+    let mut output = [[0; 2]; PAIRS];
+    probe("mixer-feedback", PAIRS, |hash| {
+        let (mut first, mut second) = (0, 0);
+        for (out, &level) in output.iter_mut().zip(black_box(&values)) {
+            let x = level * 175_964;
+            first += round_shift::<16>((x - first) * 128);
+            second += round_shift::<16>((x - first - second) * 32);
+            let sample = round_shift::<16>(first - x + second);
+            *out = [sample.clamp(-32768, 32767) as i16; 2];
         }
         submit(&output, hash);
     });
@@ -173,7 +191,9 @@ fn pressure(name: &str, mode: Pressure) {
 }
 
 fn main() {
-    let mut cases: [fn(); 11] = [
+    let mut cases: [fn(); 13] = [
+        || arithmetic("saturate-q0", |x| i64::from(floor_pcm::<0>(x >> 15))),
+        mixer_feedback,
         || arithmetic("floor-q15", |x| i64::from(floor_pcm::<15>(x))),
         || arithmetic("nearest-q16", |x| round_shift::<16>(x.into())),
         || arithmetic("wrapping-q15", |x| wrapping_round_shift::<15>(x.into())),

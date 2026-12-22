@@ -1,4 +1,4 @@
-use retroflux_dsp::{StereoQueue, floor_pcm, round_shift, wrapping_round_shift};
+use retroflux_dsp::{StereoQueue, floor_pcm, low_pass_q16, round_shift, wrapping_round_shift};
 
 #[test]
 fn floor_before_saturating_at_every_q15_boundary() {
@@ -29,10 +29,69 @@ fn rounding_matches_wide_biased_division() {
             }
         }
     }
-    check::<1>();
-    check::<15>();
-    check::<16>();
-    check::<63>();
+    macro_rules! widths {
+        ($($bits:literal),*) => { $(check::<$bits>();)* };
+    }
+    widths!(
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+        26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+        49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63
+    );
+}
+
+#[test]
+fn integer_pcm_saturates_without_wrapping() {
+    for input in [
+        i32::MIN,
+        -65536,
+        -32769,
+        -32768,
+        -32767,
+        -1,
+        0,
+        1,
+        32766,
+        32767,
+        32768,
+        65535,
+        i32::MAX,
+    ] {
+        assert_eq!(floor_pcm::<0>(input), input.clamp(-32768, 32767) as i16);
+    }
+}
+
+#[test]
+fn low_pass_matches_wide_floor_across_all_coefficients_at_the_rails() {
+    for keep in 0..=u16::MAX {
+        for (previous, input) in [
+            (i16::MIN, i16::MAX),
+            (i16::MAX, i16::MIN),
+            (i16::MIN, i16::MIN),
+            (i16::MAX, i16::MAX),
+            (-1, 0),
+            (0, -1),
+            (1, 0),
+            (0, 1),
+        ] {
+            let delta = i64::from(previous) - i64::from(input);
+            let expected = i64::from(input) + (delta * i64::from(keep)).div_euclid(65536);
+            assert_eq!(i64::from(low_pass_q16(previous, input, keep)), expected);
+        }
+    }
+}
+
+#[test]
+fn low_pass_tracks_signed_history_at_each_guest_strength() {
+    for percent in (5..=95).step_by(5) {
+        let keep = percent * 65536 / 100;
+        let mut last = 0;
+        for word in 0..=u16::MAX {
+            let input = word.wrapping_mul(40503) as i16;
+            let mix = i64::from(last) * keep + i64::from(input) * (65536 - keep);
+            last = low_pass_q16(last, input, keep as u16);
+            assert_eq!(i64::from(last), mix.div_euclid(65536));
+        }
+    }
 }
 
 #[test]
