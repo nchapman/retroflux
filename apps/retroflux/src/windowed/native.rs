@@ -1,9 +1,10 @@
 //! Run the same compiled-in SDK emulators as the mobile hosts. The desktop
 //! worker owns input, pacing and persistence for both kinds of session.
 use super::*;
+use crate::config::Builtin;
 use retroflux_core::{Rtc, SaveRam, SaveState, Step};
 use retroflux_frontend::settings::{Edit, Frontend, Snapshot};
-use retroflux_native::{Builtin, GameBoy, Pulse, Settings};
+use retroflux_native::{Pulse, Settings};
 use retroflux_runtime::StateSlots;
 use retroflux_sdk::{CoreError, Emulator, NativeSession};
 
@@ -18,9 +19,20 @@ impl Playback {
             return Err("Input recording and replay require a libretro core".into());
         }
         let path = args.content.as_deref().ok_or("Missing cartridge")?;
-        let bytes = builtin.read(path)?;
+        let bytes = retroflux_native::read_cartridge(path, &args.directories.save)?;
         match builtin {
-            Builtin::GameBoy => self.cartridge::<GameBoy>(args, path, bytes, window),
+            #[cfg(feature = "gb")]
+            Builtin::GameBoy => {
+                self.cartridge::<retroflux_native::GameBoy>(args, path, bytes, window)
+            }
+            #[cfg(feature = "gba")]
+            Builtin::GameBoyAdvance => {
+                self.cartridge::<retroflux_native::GameBoyAdvance>(args, path, bytes, window)
+            }
+            #[cfg(feature = "nes")]
+            Builtin::Nes => self.cartridge::<retroflux_native::Nes>(args, path, bytes, window),
+            #[cfg(feature = "snes")]
+            Builtin::Snes => self.cartridge::<retroflux_native::Snes>(args, path, bytes, window),
             Builtin::Pulse => self.cartridge::<Pulse>(args, path, bytes, window),
         }
     }
@@ -34,8 +46,13 @@ impl Playback {
     ) -> AppResult<()> {
         let directory = &args.directories.save;
         std::fs::create_dir_all(directory)?;
-        let (mut settings, mut core) = Settings::load::<E>(path, directory, &bytes)
-            .map_err(|err| format!("Loading {}: {err}", E::INFO.name))?;
+        let mut settings =
+            Settings::open::<E>(path, directory).map_err(Cartridge::<E>::command_error)?;
+        let mut core = NativeSession::<E>::load_with_options(
+            retroflux_sdk::Content::Bytes(&bytes),
+            &settings.choices(),
+        )
+        .map_err(|err| format!("Loading {}: {err}", E::INFO.name))?;
         if !self.player.configure(core.av_info()) {
             return Err(format!("Invalid {} mode", E::INFO.name).into());
         }

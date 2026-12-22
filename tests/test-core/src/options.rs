@@ -30,6 +30,7 @@ impl Core {
             self.scenario.as_str(),
             "diff"
                 | "diff-channels"
+                | "four-pads"
                 | "diff-null"
                 | "diff-missing"
                 | "options-legacy"

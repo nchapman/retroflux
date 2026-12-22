@@ -42,6 +42,44 @@ prefers nonterminal branches, then more unseen video observations, more
 changes, less-used actions and finally earlier options. Compare `--player first`
 to always take the first choice. Both stay offline.
 
+## Two controllers
+
+Each choice is a complete snapshot. Join simultaneous terms with `+`. Prefix
+**each** term with `p1:` through `p4:` (default P1). Use button names or
+`lx`, `ly`, `rx`, `ry` for left/right stick X/Y with signed decimal values
+from -32768 to 32767. Negative X is left; negative Y is up. Omitted controls
+are neutral. Duplicate buttons, repeated axis assignments and choices that
+produce identical snapshots are errors.
+
+For example, with an approved model, trusted cores, content and any required
+firmware configured, try one pilot. Here the reference advertises device
+517 on both ports ([Beetle PSX input.h at 0e58788](https://github.com/libretro/beetle-psx-libretro/blob/0e58788ab10521f18a96c5b0a956589044a7c6c1/input.h)).
+The candidate uses startup options instead:
+
+```sh
+"$lab" playtest --core "$REFERENCE" --player model --env-file .env \
+  --goal 'Move both players in opposite directions and try their actions' \
+  --reference-controller 1=517 --reference-controller 2=517 \
+  --choice p1:lx=-24000+p1:a+p2:rx=18000+p2:b \
+  --choice p1:ly=20000+p1:b+p2:ry=-16000+p2:a \
+  --hold 12 --decisions 4 --record-input target/pair.rfr "$GAME"
+"$lab" recording inspect target/pair.rfr
+"$lab" diff --reference "$REFERENCE" --candidate "$CANDIDATE" \
+  --candidate-option retroflux_psx_pad1=dualshock \
+  --candidate-option retroflux_psx_pad2=dualshock \
+  --replay-input target/pair.rfr "$GAME"
+```
+
+Playtest verifies the published inputs against the reference from power-on.
+Watch the replay and check the actual gameplay event and frame before scaling up.
+Use `--candidate-controller PLAYER=ID` for candidates with advertised devices.
+Either side accepts repeated assignments on distinct players, including ID 0
+to disconnect an advertised port. Unspecified ports retain that core's defaults.
+Check IDs with the frontend's `--list-controllers`; manual selections require
+an exact advertised ID. Don't combine with `--single-pad`. Repeat both sides'
+assignments when extending a prefix. Add `--rumble` to verify motor levels and
+`--compare video,audio,av,rumble` to [compare them offline](diff.md).
+
 ## Ask a local decision model
 
 For `playtest` and `suite generate`, copy [`.env.example`](../.env.example)
@@ -149,7 +187,7 @@ An invalid reply or request failure aborts the run; there's no fallback move.
 
 ## What a verified recording means
 
-- Supply 2–8 distinct P1 choices (`idle` releases everything; `right+a` holds
+- Supply 2–8 distinct choices (`idle` releases everything; `right+a` holds
   both), 1–128 decisions and 1–60 steps per hold (default 3). The core can
   stop early. Pass content as a positional path and repeat
   `--set-option KEY=VALUE` as needed. Keep core, options and content fixed for replay.

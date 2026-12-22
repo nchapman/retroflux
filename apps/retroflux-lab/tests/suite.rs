@@ -698,6 +698,78 @@ fn changed_content_blocks_each_transition_before_measurement() {
 }
 
 #[test]
+fn dual_inputs_survive_reference_review_and_independent_candidate_setup() {
+    let mut plan = plan();
+    plan["cases"].as_array_mut().unwrap().truncate(1);
+    let route = &mut plan["cases"][0];
+    route["hold"] = json!(1);
+    route["choices"] = json!([
+        "p1:a+p1:lx=-123+p2:b+p2:rx=400",
+        "p1:a+p1:lx=-123+p2:b+p2:rx=-400"
+    ]);
+    route["reference_controllers"] = json!(["2=257", "1=257"]);
+    route["candidate_controllers"] = json!(["3=0"]);
+    let dir = setup(&plan);
+    let trace = dir.0.join("events");
+    let run = |action| {
+        fs::write(&trace, "").unwrap();
+        let mut cmd = suite(&dir.0, action, diagnostic());
+        cmd.env("RETROFLUX_SCENARIO", "four-pads")
+            .env("RETROFLUX_TRACE", &trace)
+            .arg("--json");
+        cmd
+    };
+    for action in ["generate", "inspect", "freeze", "run"] {
+        let mut cmd = run(action);
+        if action == "run" {
+            cmd.args(["--candidate-option", "diagnostic_mode=first"]);
+        }
+        let out = check(&mut cmd, 0);
+        if action == "inspect" {
+            fs::write(dir.0.join("routes/review.json"), out).unwrap();
+        }
+        let events = fs::read_to_string(&trace).unwrap();
+        let loads = events.lines().filter(|&line| line == "load").count();
+        let candidates = usize::from(action == "run");
+        assert!(loads >= 2);
+        for port in [0, 1] {
+            assert_eq!(
+                events
+                    .matches(&format!("controller port={port} device=257"))
+                    .count(),
+                loads - candidates,
+                "{action}: {events}"
+            );
+        }
+        assert_eq!(
+            events.matches("controller port=2 device=0").count(),
+            candidates
+        );
+    }
+    let mut replay = Replay::open(&dir.0.join("routes/pulse.rfr")).unwrap();
+    assert_eq!(replay.layout.reference, [(0, 257), (1, 257)]);
+    assert_eq!(replay.layout.candidate, [(2, 0)]);
+    for _ in 0..3 {
+        let bytes = replay.read_frame().unwrap();
+        assert_eq!(&bytes[..4], &[0, 1, 133, 255]);
+        assert_eq!(&bytes[10..12], &[1, 0]);
+        assert_eq!(i16::from_le_bytes([bytes[16], bytes[17]]).abs(), 400);
+    }
+    let out = check(
+        run("run").args(["--candidate-option", "diagnostic_mode=second"]),
+        1,
+    );
+    let report: Value = serde_json::from_str(&out).unwrap();
+    let row = case(&report, "pulse", "fail");
+    assert_eq!(row["frame"], 1);
+    assert_eq!(row["differences"], json!([{"channel":"audio"}]));
+    plan["cases"][0]["candidate_controllers"] = json!(["3=1"]);
+    write_plan(&dir.0, &plan);
+    let report = check(&mut run("inspect"), 2);
+    assert!(report.contains("controller"), "{report}");
+}
+
+#[test]
 fn single_pad_is_pinned_across_preview_review_and_comparison() {
     let mut plan = plan();
     plan["cases"].as_array_mut().unwrap().truncate(1);

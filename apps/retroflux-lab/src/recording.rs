@@ -142,12 +142,24 @@ fn info(mut replay: Replay, path: &Path, json: bool, out: &mut impl Write) -> Ap
     let stored = path.metadata()?.len();
     let raw = replay.frames * retroflux_recording::FRAME_BYTES as u64;
     let encoding = replay.encoding();
+    let describe = |devices: &[(u32, u32)]| {
+        devices
+            .iter()
+            .map(|(port, device)| format!("{}={device}", port + 1))
+            .collect::<Vec<_>>()
+    };
+    let reference = describe(&replay.layout.reference);
+    let candidate = describe(&replay.layout.candidate);
     if json {
-        let report = serde_json::json!({
+        let mut report = serde_json::json!({
             "verified": true, "encoding": encoding, "frames": replay.frames,
             "content_id": content.to_string(), "checksum": checksum.to_string(),
             "single_pad": replay.single_pad, "active_players": players, "analog": analog, "stored_bytes": stored, "input_bytes": raw
         });
+        if !replay.layout.is_empty() {
+            report["reference_controllers"] = serde_json::json!(reference);
+            report["candidate_controllers"] = serde_json::json!(candidate);
+        }
         writeln!(out, "{report}")?;
     } else {
         let pads = players
@@ -165,6 +177,11 @@ fn info(mut replay: Replay, path: &Path, json: bool, out: &mut impl Write) -> Ap
         writeln!(out, "Recording  {}  (verified)", path.display())?;
         if replay.single_pad {
             writeln!(out, "  Devices    P1 digital joypad, P2 disconnected")?;
+        }
+        for (side, devices) in [("Reference", reference), ("Candidate", candidate)] {
+            if !devices.is_empty() {
+                writeln!(out, "  {side} controllers: {}", devices.join(", "))?;
+            }
         }
         writeln!(out, "  Frames     {}", replay.frames)?;
         writeln!(
@@ -203,7 +220,7 @@ fn convert(input: &mut Replay, path: &Path) -> AppResult<&'static str> {
     }
     let steps = usize::try_from(input.frames)?;
     let mut recording =
-        Recording::create_with_controllers(path, input.content(), input.single_pad)?;
+        Recording::create_with_layout(path, input.content(), input.single_pad, &input.layout)?;
     for _ in 0..steps {
         recording.push(Frame(input.read_frame()?))?;
     }

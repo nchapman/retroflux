@@ -291,6 +291,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "block-buffer"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43e7eabd7bc4da18c621ff9b7b3c6709f373bc4894616cdc37a72d4cf98b5e88"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "block2"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -465,6 +474,12 @@ checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
 dependencies = [
  "crossbeam-utils",
 ]
+
+[[package]]
+name = "const-oid"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "constant_time_eq"
@@ -644,6 +659,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crypto-common"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "cursor-icon"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -667,8 +691,19 @@ version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
- "block-buffer",
- "crypto-common",
+ "block-buffer 0.10.4",
+ "crypto-common 0.1.7",
+]
+
+[[package]]
+name = "digest"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
+dependencies = [
+ "block-buffer 0.12.3",
+ "const-oid",
+ "crypto-common 0.2.2",
 ]
 
 [[package]]
@@ -1121,6 +1156,15 @@ name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
+
+[[package]]
+name = "hybrid-array"
+version = "0.4.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
+dependencies = [
+ "typenum",
+]
 
 [[package]]
 name = "iana-time-zone"
@@ -2308,7 +2352,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "clap",
@@ -2338,7 +2382,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-android"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "android-activity",
  "ndk",
@@ -2352,7 +2396,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "audioadapter-buffers",
  "cpal",
@@ -2364,7 +2408,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-browser"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "image-webp",
@@ -2376,7 +2420,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-compare"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "retroflux-core",
  "retroflux-recording",
@@ -2388,21 +2432,21 @@ dependencies = [
 
 [[package]]
 name = "retroflux-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
 ]
 
 [[package]]
 name = "retroflux-cpu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "retroflux-cpu-macros",
 ]
 
 [[package]]
 name = "retroflux-cpu-macros"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2411,7 +2455,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-frontend"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "chrono",
@@ -2439,8 +2483,8 @@ dependencies = [
 
 [[package]]
 name = "retroflux-gb"
-version = "0.1.0"
-source = "git+https://github.com/nchapman/retroflux-gb.git?rev=ffe7c8b7b61d8fa1baaccbb7d9017908b85b4359#ffe7c8b7b61d8fa1baaccbb7d9017908b85b4359"
+version = "0.2.0-rc.1"
+source = "git+https://github.com/nchapman/retroflux-gb.git?rev=8d0c8e9b8e84694e9f8a1eed7d7105d99bd8b691#8d0c8e9b8e84694e9f8a1eed7d7105d99bd8b691"
 dependencies = [
  "blake3",
  "retroflux-cpu",
@@ -2449,8 +2493,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "retroflux-gba"
+version = "0.2.0-rc.1"
+source = "git+https://github.com/nchapman/retroflux-gba.git?rev=157a58a4d68e577682f37da01f4e9050c5528dc6#157a58a4d68e577682f37da01f4e9050c5528dc6"
+dependencies = [
+ "retroflux-cpu",
+ "retroflux-sdk",
+ "retroflux-state",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "retroflux-gpu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ash",
  "pollster",
@@ -2459,7 +2514,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-handheld"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "cc",
@@ -2481,7 +2536,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-input"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gilrs",
  "retroflux-core",
@@ -2489,7 +2544,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-lab"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "blake3",
@@ -2505,7 +2560,7 @@ dependencies = [
  "retroflux-trace",
  "serde",
  "serde_json",
- "sha2",
+ "sha2 0.10.9",
  "tempfile",
  "toml",
  "ureq",
@@ -2514,7 +2569,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-library"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "chrono",
@@ -2524,7 +2579,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-libretro"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ash",
  "cc",
@@ -2543,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-libretro-export"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "retroflux-core",
  "retroflux-libretro-sys",
@@ -2553,37 +2608,54 @@ dependencies = [
 
 [[package]]
 name = "retroflux-libretro-sys"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "retroflux-native"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "blake3",
  "retroflux-audio",
+ "retroflux-compare",
  "retroflux-core",
  "retroflux-frontend",
  "retroflux-gb",
+ "retroflux-gba",
  "retroflux-input",
  "retroflux-library",
  "retroflux-libretro",
+ "retroflux-nes",
  "retroflux-player",
  "retroflux-pulse",
+ "retroflux-recording",
  "retroflux-runtime",
  "retroflux-sdk",
+ "retroflux-snes",
  "retroflux-video",
+ "serde_json",
  "tempfile",
 ]
 
 [[package]]
+name = "retroflux-nes"
+version = "0.2.0-rc.1"
+source = "git+https://github.com/nchapman/retroflux-nes.git?rev=c5b67fe2e2e86139ceef1ac8b04d884da3c64bb7#c5b67fe2e2e86139ceef1ac8b04d884da3c64bb7"
+dependencies = [
+ "retroflux-cpu",
+ "retroflux-sdk",
+ "retroflux-state",
+]
+
+[[package]]
 name = "retroflux-oracle"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "retroflux-player"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "retroflux-audio",
  "retroflux-core",
@@ -2597,7 +2669,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-profile"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2605,7 +2677,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-pulse"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "retroflux-sdk",
  "retroflux-test-host",
@@ -2613,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-pulse-libretro"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "retroflux-libretro-export",
  "retroflux-pulse",
@@ -2621,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-recording"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "retroflux-core",
@@ -2631,7 +2703,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "retroflux-core",
@@ -2641,7 +2713,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-sdk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -2651,7 +2723,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-seek"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "retroflux-core",
@@ -2663,19 +2735,30 @@ dependencies = [
 
 [[package]]
 name = "retroflux-signal"
-version = "0.1.0"
+version = "0.2.0"
+
+[[package]]
+name = "retroflux-snes"
+version = "0.2.0-rc.1"
+source = "git+https://github.com/nchapman/retroflux-snes.git?rev=d5be8d5cd9968eaa279a5cc68bc3ff207a99d787#d5be8d5cd9968eaa279a5cc68bc3ff207a99d787"
+dependencies = [
+ "blake3",
+ "retroflux-cpu",
+ "retroflux-sdk",
+ "retroflux-state",
+]
 
 [[package]]
 name = "retroflux-state"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "retroflux-test-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "retroflux-test-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "retroflux-audio",
@@ -2695,7 +2778,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-theme"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "roxmltree",
  "tempfile",
@@ -2704,14 +2787,14 @@ dependencies = [
 
 [[package]]
 name = "retroflux-time"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "retroflux-trace"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "retroflux-core",
@@ -2722,7 +2805,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -2734,7 +2817,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-video"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pollster",
  "retroflux-core",
@@ -2745,7 +2828,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-window"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "retroflux-core",
  "retroflux-input",
@@ -3011,7 +3094,18 @@ checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
- "digest",
+ "digest 0.10.7",
+]
+
+[[package]]
+name = "sha2"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.2",
+ "digest 0.11.3",
 ]
 
 [[package]]

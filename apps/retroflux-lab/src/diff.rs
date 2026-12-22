@@ -2,8 +2,10 @@
 //! process; the coordinator never loads a plugin or touches user saves.
 
 mod capture;
+mod controllers;
 mod peer;
 mod playtest;
+mod rumble;
 pub(super) mod suite;
 pub(super) use playtest::run as play;
 
@@ -26,6 +28,7 @@ enum Channel {
     Audio,
     Av,
     Memory(MemoryRegion),
+    Rumble,
 }
 
 const CHANNELS: &[(&str, Channel)] = &[
@@ -36,6 +39,7 @@ const CHANNELS: &[(&str, Channel)] = &[
     ("vram", Channel::Memory(MemoryRegion::VideoRam)),
     ("save", Channel::Memory(MemoryRegion::SaveRam)),
     ("rtc", Channel::Memory(MemoryRegion::Rtc)),
+    ("rumble", Channel::Rumble),
 ];
 
 impl Channel {
@@ -103,7 +107,7 @@ pub(super) fn commands(cli: Command) -> Command {
         .value_name("CHANNELS")
         .default_value("video,audio,av")
         .value_parser(channels)
-        .help("Comma-separated: video,audio,av,system,vram,save,rtc");
+        .help("Comma-separated: video,audio,av,system,vram,save,rtc,rumble");
     let content = Arg::new("content")
         .value_name("CONTENT")
         .value_parser(value_parser!(PathBuf));
@@ -122,7 +126,12 @@ pub(super) fn commands(cli: Command) -> Command {
             .arg(library("candidate"))
             .arg(option("reference-option"))
             .arg(option("candidate-option"))
-            .arg(recording::replay_arg().conflicts_with("press"))
+            .args(controllers::arguments())
+            .arg(recording::replay_arg().conflicts_with_all([
+                "press",
+                "reference-controller",
+                "candidate-controller",
+            ]))
             .arg(
                 Arg::new("frames")
                     .long("frames")
@@ -163,6 +172,12 @@ pub(super) fn commands(cli: Command) -> Command {
                     .action(ArgAction::SetTrue),
             )
             .arg(playtest::single_pad_arg())
+            .arg(
+                Arg::new("controller")
+                    .long("controller")
+                    .action(ArgAction::Append)
+                    .conflicts_with("single-pad"),
+            )
             .arg(option("set-option"))
             .arg(compare)
             .arg(content)
@@ -240,6 +255,8 @@ struct Difference {
     channel: &'static str,
     #[serde(flatten)]
     byte: Option<ByteDifference>,
+    #[serde(flatten)]
+    rumble: Option<rumble::Change>,
     #[serde(skip)]
     detail: String,
 }
@@ -271,6 +288,10 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
         .get_one::<PathBuf>("replay-input")
         .map(|path| Replay::open(path))
         .transpose()?;
+    let layout = match &replay {
+        Some(recording) => recording.layout.clone(),
+        None => controllers::from_args(args)?,
+    };
     let limit = args
         .get_one::<u64>("frames")
         .copied()
@@ -299,8 +320,20 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
         differences,
     } = compare_frames(
         (
-            Peer::spawn(args, "reference", &firmware, replay.as_ref())?,
-            Peer::spawn(args, "candidate", &firmware, replay.as_ref())?,
+            Peer::spawn(
+                args,
+                "reference",
+                &firmware,
+                replay.as_ref(),
+                &layout.reference,
+            )?,
+            Peer::spawn(
+                args,
+                "candidate",
+                &firmware,
+                replay.as_ref(),
+                &layout.candidate,
+            )?,
         ),
         channels,
         limit,
@@ -385,6 +418,7 @@ fn compare_frames(
             differences.push(Difference {
                 channel: "shutdown",
                 byte: None,
+                rumble: None,
                 detail: format!("{} vs {}", left.shutdown, right.shutdown),
             });
         }

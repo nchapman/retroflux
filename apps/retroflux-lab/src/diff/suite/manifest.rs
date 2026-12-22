@@ -40,10 +40,27 @@ pub(crate) struct Case {
     pub fast: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub single_pad: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_controllers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidate_controllers: Vec<String>,
     #[serde(default)]
     pub tags: BTreeSet<String>,
     #[serde(default)]
     pub milestones: Vec<Milestone>,
+}
+
+impl Case {
+    pub(super) fn layout(&self) -> AppResult<retroflux_recording::ControllerLayout> {
+        let layout = retroflux_recording::ControllerLayout {
+            reference: super::super::controllers::parse(self.reference_controllers.iter())?,
+            candidate: super::super::controllers::parse(self.candidate_controllers.iter())?,
+        };
+        if self.single_pad && !layout.is_empty() {
+            return Err("single_pad conflicts with explicit controller assignments".into());
+        }
+        Ok(layout)
+    }
 }
 
 fn default_channels() -> String {
@@ -109,6 +126,7 @@ impl Plan {
             if case.recording.as_os_str().is_empty() || case.goal.trim().is_empty() {
                 return Err(format!("{id}: expected recording path and nonempty goal").into());
             }
+            case.layout().map_err(|e| format!("{id}: {e}"))?;
             channels(&case.compare).map_err(|e| format!("{id}: {e}"))?;
             match (case.decisions, case.hold) {
                 (None, None) if case.choices.is_empty() => (),
@@ -241,7 +259,11 @@ impl Frozen {
                 "cannot encode firmware pins in a legacy lock; check the lock checksum".into(),
             );
         }
-        if self.plan.cases.iter().any(|case| case.single_pad) {
+        if self.plan.cases.iter().any(|case| {
+            case.single_pad
+                || !case.reference_controllers.is_empty()
+                || !case.candidate_controllers.is_empty()
+        }) {
             return Err(
                 "cannot encode controller pins in a legacy lock; check the lock checksum".into(),
             );

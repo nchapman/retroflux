@@ -204,6 +204,16 @@ fn le32(bytes: &[u8], offset: usize) -> u32 {
 /// safety checks, without loading a core or extracting anything to disk.
 /// An empty extension list requires exactly one regular file in the archive.
 pub fn read_zip_member(path: &Path, extensions: &[String]) -> io::Result<(String, Vec<u8>)> {
+    read_zip_member_checked(path, extensions, |_, _| Ok(()))
+}
+
+/// As in [`read_zip_member`], with a host check on the selected name and
+/// declared size before decompressing. The generic ZIP limits still apply.
+pub fn read_zip_member_checked(
+    path: &Path,
+    extensions: &[String],
+    check: impl FnOnce(&str, u64) -> io::Result<()>,
+) -> io::Result<(String, Vec<u8>)> {
     let mut archive = open_archive(File::open(path)?)?;
     let (index, _) = select_member(&archive, |path| {
         extensions.is_empty()
@@ -215,6 +225,7 @@ pub fn read_zip_member(path: &Path, extensions: &[String]) -> io::Result<(String
     let file = archive.by_index(index)?;
     let name = file.name()?.into_owned();
     let size = file.size();
+    check(&name, size)?;
     let mut data = Vec::new();
     copy_checked(file, size, &mut data)?;
     Ok((name, data))

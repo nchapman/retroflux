@@ -138,6 +138,20 @@ impl<E: Emulator> NativeSession<E> {
         })
     }
 
+    /// Load as in [`Self::load_path`] and query the mounted machine once,
+    /// before it can advance. A multi-file core can supply a save identity
+    /// covering its tracks, not just the bytes of the selected descriptor.
+    pub fn load_path_with_metadata<T>(
+        path: &Path,
+        choices: &[(&str, &str)],
+        files: &[(&str, &[u8])],
+        metadata: impl FnOnce(&E) -> T,
+    ) -> Result<(Self, T), CoreError> {
+        let session = Self::load_path(path, choices, files)?;
+        let value = metadata(&session.emulator);
+        Ok((session, value))
+    }
+
     fn construct(
         choices: &[(&str, &str)],
         files: &[(&str, &[u8])],
@@ -207,6 +221,32 @@ impl<E: Emulator> NativeSession<E> {
         &self.rtc
     }
 
+    /// Joypad choices for the loaded system, excluding the default pad.
+    pub fn joypad_subclasses(&self) -> &'static [&'static str] {
+        self.emulator.joypad_subclasses()
+    }
+
+    /// Apply a controller selection between frames. Reject stale host settings
+    /// before touching the core.
+    pub fn set_joypad_subclass(
+        &mut self,
+        port: u32,
+        subclass: Option<u8>,
+    ) -> Result<(), CoreError> {
+        self.require_active()?;
+        if !E::INPUT_DESCRIPTORS
+            .iter()
+            .any(|input| input.port == port && input.control.device == crate::Device::Joypad)
+            || subclass.is_some_and(|id| usize::from(id) >= self.joypad_subclasses().len())
+        {
+            return Err("unsupported joypad selection".into());
+        }
+        self.with_fixed_av(|emulator| {
+            emulator.set_joypad_subclass(port, subclass);
+            Ok(())
+        })
+    }
+
     pub fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
         self.require_active()?;
         crate::options::validate_choice::<E>(key, value)?;
@@ -223,14 +263,11 @@ impl<E: Emulator> NativeSession<E> {
         self.emulator.serialize(bytes)
     }
 
-    /// Restore without host callbacks. A failed restore ends the session.
+    /// Restore without host callbacks. Invalid lengths never reach the core.
     pub fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
         self.require_active()?;
-        let expected = self.state_bytes;
-        self.with_fixed_av(|emulator| {
-            Self::check_state_size(expected, bytes.len())?;
-            emulator.unserialize(bytes)
-        })
+        Self::check_state_size(self.state_bytes, bytes.len())?;
+        self.apply_fixed_av(E::ATOMIC_RESTORE, |emulator| emulator.unserialize(bytes))
     }
 
     fn check_state_size(expected: usize, size: usize) -> Result<(), CoreError> {
@@ -247,9 +284,22 @@ impl<E: Emulator> NativeSession<E> {
         &mut self,
         apply: impl FnOnce(&mut E) -> Result<(), CoreError>,
     ) -> Result<(), CoreError> {
-        // A hook may partially mutate the machine before returning an error.
+        self.apply_fixed_av(false, apply)
+    }
+
+    fn apply_fixed_av(
+        &mut self,
+        atomic: bool,
+        apply: impl FnOnce(&mut E) -> Result<(), CoreError>,
+    ) -> Result<(), CoreError> {
+        // A panic or a partially applied mutation must leave the session failed.
         let previous = std::mem::replace(&mut self.state, State::Failed);
-        apply(&mut self.emulator)?;
+        if let Err(error) = apply(&mut self.emulator) {
+            if atomic && self.emulator.av_info() == self.mode {
+                self.state = previous;
+            }
+            return Err(error);
+        }
         if self.emulator.av_info() != self.mode {
             return Err("core changed the loaded AV mode".into());
         }
@@ -258,6 +308,11 @@ impl<E: Emulator> NativeSession<E> {
         self.can_repeat = false;
         self.state = previous;
         Ok(())
+    }
+
+    /// A failed machine must not be stepped or saved.
+    pub fn is_failed(&self) -> bool {
+        self.state == State::Failed
     }
 
     /// The machine has requested a clean stop but still permits final capture.

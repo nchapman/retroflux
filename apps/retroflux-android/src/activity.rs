@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use android_activity::{AndroidApp, MainEvent, PollEvent, WindowManagerFlags};
 use retroflux_frontend::WgpuDisplay;
-use retroflux_frontend::{Application, Event, Library, Platform, menu::Menu};
-use retroflux_native::{EXTENSIONS, Game};
+use retroflux_frontend::{Application, Event, Platform};
+use retroflux_native::Game;
 use retroflux_video::{Presenter, Scale};
 
 use crate::controls::Controls;
@@ -48,17 +48,9 @@ struct Host {
 impl Host {
     fn new(storage: PathBuf, external: Option<PathBuf>) -> Result<Self> {
         let root = crate::library_root(&storage, external.as_deref())?;
-        let theme = root.with_file_name("Theme");
-        let library = Library {
-            root,
-            options: Default::default(),
-        };
-        let saves = storage.join("Saves");
-        let mut menu = Menu::with_storage(library, storage, true, EXTENSIONS);
-        menu.load_optional_theme(&theme);
         Ok(Self {
-            saves,
-            frontend: Application::new(Platform::Android, menu),
+            saves: storage.join("Saves"),
+            frontend: Application::new(Platform::Android, crate::library_menu(root, storage)),
             controls: Controls::default(),
             surface: None,
             resumed: false,

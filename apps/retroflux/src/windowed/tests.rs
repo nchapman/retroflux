@@ -461,8 +461,12 @@ fn device_lost_while_muted_cannot_be_unmuted_before_the_next_step() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("game.pulse");
     std::fs::write(&path, [7]).unwrap();
-    let (mut settings, session) =
-        retroflux_native::Settings::load::<Pulse>(&path, dir.path(), &[7]).unwrap();
+    let mut settings = retroflux_native::Settings::open::<Pulse>(&path, dir.path()).unwrap();
+    let session = retroflux_sdk::NativeSession::<Pulse>::load_with_options(
+        retroflux_sdk::Content::Bytes(&[7]),
+        &settings.choices(),
+    )
+    .unwrap();
     assert_eq!(settings.front.sound, Some(true));
     let mode = session.av_info();
     let mut core = native::Cartridge {

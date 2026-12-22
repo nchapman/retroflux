@@ -32,9 +32,10 @@ lab=target/debug/retroflux-lab
 - **Starts at power-on.** Recording and replay use a fresh temporary save
   directory, no user save RAM, RTC restore, state slots or saved preferences.
   Your regular game progress is neither loaded nor updated. Controller types
-  stay at core defaults unless Lab pinned them with `playtest --single-pad`
-  or a suite case's `"single_pad": true`. Replay applies those devices
-  automatically; check `recording info` for the layout.
+  stay at core defaults unless Lab pinned them with `--single-pad` or
+  [per-side assignments](playtest.md#two-controllers). The frontend applies
+  the reference layout; Lab diff applies each side's own layout automatically.
+  Check `recording info` for the layout.
   `--set-option KEY=VALUE` is per-run in these modes;
   repeat it on replay and use the corresponding side options for `diff`.
 - **One step, one snapshot.** Recording includes four players' mapped joypad
@@ -162,6 +163,17 @@ uses `RFXINPT`, byte `2`, content ID, layout byte and all uncompressed steps.
 Older readers reject these files. Native workloads, seeks and SM83 traces
 cannot apply this libretro setup and reject it too. Unpinned writers still
 emit v1; conversion preserves the layout.
+
+### Retroflux Recording v3 (.rfr, explicit controllers)
+
+Same as v1 with version byte `3`. After the codec, encode reference then
+candidate. Each side has a one-byte port mask (bit 0 for P1 through bit 3
+for P4, upper bits zero), then one little-endian u32 libretro device ID per
+set bit in ascending port order. Zero disconnects; a clear bit means no
+override. At least one assignment is required. The logical checksum covers
+`RFXINPT`, byte `3`, content ID, both encoded layouts and uncompressed steps.
+Conversion preserves both layouts. This pins input devices, **not** startup
+options or output channels such as rumble.
 
 ### Legacy v1 (.rfm)
 

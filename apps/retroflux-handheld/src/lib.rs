@@ -72,6 +72,10 @@ impl<D: Profile> Storage<D> {
         &self,
         extra: impl IntoIterator<Item = &'a str>,
     ) -> AppResult<Application<Game>> {
+        Ok(Application::new(self.device.platform(), self.menu(extra)?))
+    }
+
+    fn menu<'a>(&self, extra: impl IntoIterator<Item = &'a str>) -> AppResult<Menu> {
         if !self.roms.is_dir() {
             return Err("No ROMs directory on SD card".into());
         }
@@ -81,8 +85,7 @@ impl<D: Profile> Storage<D> {
         extensions.extend(extra);
         let mut menu = Menu::with_storage(self.library(), self.data.clone(), true, &extensions);
         menu.load_optional_theme(&self.data.join("Theme"));
-        let platform = self.device.platform();
-        Ok(Application::new(platform, menu))
+        Ok(menu)
     }
 }
 
@@ -264,6 +267,66 @@ pub fn verify_state(game: &mut Game, end: Instant, mut wait: impl FnMut()) -> Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handheld_library_accepts_profile_and_explicit_external_formats() -> AppResult<()> {
+        use retroflux_frontend::menu::Message;
+
+        #[derive(Clone, Copy)]
+        struct TestDevice;
+        impl Profile for TestDevice {
+            fn data_directory(self) -> &'static str {
+                "data"
+            }
+            fn platform(self) -> retroflux_frontend::Platform {
+                retroflux_frontend::Platform::TrimuiBrick
+            }
+        }
+
+        let root = tempfile::tempdir()?;
+        let storage = Storage::card(TestDevice, root.path());
+        let system = storage.roms.join("fixtures");
+        std::fs::create_dir_all(&system)?;
+        let candidates = [
+            "gb", "gbc", "pulse", "gba", "nes", "sfc", "smc", "gdi", "zip",
+        ];
+        for ext in candidates {
+            std::fs::write(system.join(format!("{ext}.{ext}")), [])?;
+        }
+        let mut menu = storage.menu(["gdi"])?;
+        let end = Instant::now() + Duration::from_secs(5);
+        let wait = |menu: &mut Menu| {
+            while menu.loading() {
+                assert!(Instant::now() < end);
+                menu.update();
+                std::thread::yield_now();
+            }
+        };
+        wait(&mut menu);
+        assert!(menu.apply(Message::Browse(0)).is_none());
+        wait(&mut menu);
+        let names: Vec<_> = (0..)
+            .map_while(|i| menu.apply(Message::Browse(i)).map(|game| game.name))
+            .collect();
+        for ext in candidates {
+            assert_eq!(
+                names.iter().any(|name| name == ext),
+                ext == "gdi" || EXTENSIONS.contains(&ext),
+                "{ext}"
+            );
+        }
+        for ext in ["gb", "gbc", "pulse"] {
+            assert!(EXTENSIONS.contains(&ext), "{ext}");
+        }
+        #[cfg(any(feature = "nes", feature = "nintendo"))]
+        assert!(EXTENSIONS.contains(&"nes"));
+        #[cfg(feature = "nintendo")]
+        for ext in ["gba", "sfc", "smc"] {
+            assert!(EXTENSIONS.contains(&ext), "{ext}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn ready_follows_the_first_successful_presentation_only() -> AppResult<()> {
         let dir = tempfile::tempdir()?;

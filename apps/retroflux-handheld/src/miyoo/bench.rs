@@ -16,7 +16,11 @@ fn prepare(device: Device, root: &Path, source: &Path) -> AppResult<Storage<Devi
         .unwrap_or_default()
         .to_ascii_lowercase();
     if !EXTENSIONS.contains(&ext.as_str()) || !source.is_file() {
-        return Err("Expected a .gb, .gbc or .pulse file".into());
+        return Err(format!(
+            "Expected a file with extension: .{}",
+            EXTENSIONS.join(", .")
+        )
+        .into());
     }
     // No Pulse seeding, user settings, prior history or adjacent saves.
     let storage = Storage::card(device, root);
@@ -149,7 +153,7 @@ mod tests {
     fn trial_card_contains_only_the_requested_copy() {
         let source = tempfile::tempdir().unwrap();
         let device = Device::lessui("miyoominiplus").unwrap();
-        for ext in ["gb", "gbc", "pulse"] {
+        for &ext in EXTENSIONS {
             let path = source
                 .path()
                 .join(format!("Example.{}", ext.to_ascii_uppercase()));

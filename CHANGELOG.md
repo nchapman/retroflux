@@ -1,5 +1,21 @@
 # Retroflux changelog
 
+## 0.2.0 — 2026-12-21
+
+- Play supported cartridges with built-in cores on desktop and Android.
+  Desktop also accepts a ZIP containing a single supported cartridge.
+  See [native playback](docs/native-playback.md) for profiles and limitations.
+- Update the Android launcher icon and support selecting the installed Android
+  resource platform at build time.
+
+- Recover empty battery and clock files with warnings and a checked previous
+  generation. Malformed nonempty files still require manual recovery.
+- Keep healthy native audio running silently across menu pauses and fade
+  between playback and silence. Physical device qualification is pending.
+- Let audited cores reject bad snapshots without ending their sessions.
+  Add runtime joypad subclass selection. Generic libretro hosts cannot infer
+  atomicity from a failed load; see [playtest limits](docs/public-playtest.md).
+
 ## 0.1.0 — 2026-12-19
 
 - Desktop libretro frontend with windowed and headless playback, input

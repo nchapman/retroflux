@@ -12,9 +12,9 @@ mod blocks;
 
 const RFR_MAGIC: &[u8; 8] = b"RFXRECD\x01";
 const RFR_V2: &[u8; 8] = b"RFXRECD\x02";
+const RFR_V3: &[u8; 8] = b"RFXRECD\x03";
 const SINGLE_PAD: u8 = 1;
 const ZSTD: u8 = 1;
-const RFR_HEADER: u64 = HEADER + 1;
 const RFR_FOOTER: u64 = FOOTER + 8;
 
 /// Legacy wire prefix, also the domain separator for logical input identity.
@@ -30,13 +30,87 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn identity(content: &[u8; 32], single_pad: bool) -> blake3::Hasher {
-    let mut hash = blake3::Hasher::new();
-    hash.update(if single_pad { b"RFXINPT\x02" } else { MAGIC });
-    hash.update(content);
-    if single_pad {
-        hash.update(&[SINGLE_PAD]);
+/// Per-side overrides as (zero-based port, raw libretro device ID) pairs.
+/// Omitted ports retain core defaults; device zero explicitly disconnects a port.
+#[derive(Clone, Default, Debug, Eq, PartialEq)]
+pub struct ControllerLayout {
+    pub reference: Vec<(u32, u32)>,
+    pub candidate: Vec<(u32, u32)>,
+}
+
+impl ControllerLayout {
+    pub fn is_empty(&self) -> bool {
+        self.reference.is_empty() && self.candidate.is_empty()
     }
+
+    // V3: reference then candidate, each a port mask followed by one little-endian
+    // device ID per set bit in ascending port order. V1/v2 have no explicit overrides.
+    fn encode(&self, single_pad: bool) -> io::Result<Vec<u8>> {
+        if self.is_empty() {
+            return Ok(if single_pad {
+                vec![SINGLE_PAD]
+            } else {
+                Vec::new()
+            });
+        }
+        if single_pad {
+            return Err(invalid(
+                "single_pad conflicts with explicit controller overrides",
+            ));
+        }
+        let mut bytes = Vec::new();
+        for side in [&self.reference, &self.candidate] {
+            let mut devices = [None; PLAYERS];
+            let mut mask = 0;
+            for &(port, device) in side {
+                let slot = devices
+                    .get_mut(port as usize)
+                    .ok_or_else(|| invalid("controller port out of range"))?;
+                if slot.replace(device).is_some() {
+                    return Err(invalid("duplicate controller port"));
+                }
+                mask |= 1 << port;
+            }
+            bytes.push(mask);
+            for device in devices.into_iter().flatten() {
+                bytes.extend_from_slice(&device.to_le_bytes());
+            }
+        }
+        Ok(bytes)
+    }
+
+    fn read(input: &mut impl Read) -> io::Result<Self> {
+        let mut layout = Self::default();
+        for side in [&mut layout.reference, &mut layout.candidate] {
+            let mut mask = [0];
+            input.read_exact(&mut mask)?;
+            if mask[0] >> PLAYERS != 0 {
+                return Err(invalid("controller port out of range"));
+            }
+            for port in 0..PLAYERS as u32 {
+                if mask[0] & (1 << port) != 0 {
+                    let mut device = [0; 4];
+                    input.read_exact(&mut device)?;
+                    side.push((port, u32::from_le_bytes(device)));
+                }
+            }
+        }
+        if layout.is_empty() {
+            return Err(invalid(
+                "v3 recording requires explicit controller overrides",
+            ));
+        }
+        Ok(layout)
+    }
+}
+
+fn identity(content: &[u8; 32], magic: &[u8; 8], controllers: &[u8]) -> blake3::Hasher {
+    let mut hash = blake3::Hasher::new();
+    // The logical checksum domain follows the wire version for both raw and Zstd.
+    hash.update(b"RFXINPT");
+    hash.update(&magic[7..]);
+    hash.update(content);
+    hash.update(controllers);
     hash
 }
 
@@ -124,6 +198,8 @@ pub struct Replay {
     content: [u8; 32],
     /// Select a digital joypad on port one and disconnect port two before stepping.
     pub single_pad: bool,
+    /// Explicit overrides in ascending port order, empty for legacy, v1 and v2.
+    pub layout: ControllerLayout,
     pub checksum: [u8; 32],
     pub frames: u64,
 }
@@ -141,29 +217,34 @@ impl Replay {
         let mut content = [0; 32];
         file.read_exact(&mut content)?;
         let single_pad = magic == *RFR_V2;
-        let mut hash = identity(&content, single_pad);
+        let mut layout = ControllerLayout::default();
+        let mut hash;
         // Verify the entire logical input even when replaying only a prefix.
         let (frames, start, decoder) = if magic == *MAGIC {
             let bytes = size - HEADER - FOOTER;
             if !bytes.is_multiple_of(FRAME_BYTES as u64) {
                 return Err(invalid("empty or invalid input recording length"));
             }
+            hash = identity(&content, &magic, &[]);
             hash.update_reader((&mut file).take(bytes))?;
             (bytes / FRAME_BYTES as u64, HEADER, None)
-        } else if magic == *RFR_MAGIC || single_pad {
+        } else if magic == *RFR_MAGIC || single_pad || magic == *RFR_V3 {
             let mut encoding = [0];
             file.read_exact(&mut encoding)?;
             if encoding != [ZSTD] {
                 return Err(invalid("unsupported recording encoding"));
             }
             if single_pad {
-                let mut layout = [0];
-                file.read_exact(&mut layout)?;
-                if layout != [SINGLE_PAD] {
+                let mut pin = [0];
+                file.read_exact(&mut pin)?;
+                if pin != [SINGLE_PAD] {
                     return Err(invalid("unsupported recording controller layout"));
                 }
+            } else if magic == *RFR_V3 {
+                layout = ControllerLayout::read(&mut file)?;
             }
-            let header = RFR_HEADER + u64::from(single_pad);
+            hash = identity(&content, &magic, &layout.encode(single_pad)?);
+            let header = file.stream_position()?;
             if size <= header + RFR_FOOTER {
                 return Err(invalid("invalid recording length"));
             }
@@ -201,6 +282,7 @@ impl Replay {
             input: BufReader::new(file),
             content,
             single_pad,
+            layout,
             checksum,
             frames,
             decoder,
@@ -226,9 +308,18 @@ impl Replay {
     }
 
     pub fn check_controllers(&self, single_pad: bool) -> io::Result<()> {
+        self.check_layout(single_pad, &ControllerLayout::default())
+    }
+
+    pub fn check_layout(&self, single_pad: bool, layout: &ControllerLayout) -> io::Result<()> {
         if self.single_pad != single_pad {
             return Err(invalid(
                 "recording controller layout does not match requested single_pad setting",
+            ));
+        }
+        if self.layout.encode(self.single_pad)? != layout.encode(single_pad)? {
+            return Err(invalid(
+                "recording controller layout does not match requested overrides",
             ));
         }
         Ok(())
@@ -284,6 +375,17 @@ impl Recording {
         content: [u8; 32],
         single_pad: bool,
     ) -> RecordingResult<Self> {
+        Self::create_with_layout(path, content, single_pad, &ControllerLayout::default())
+    }
+
+    /// Explicit overrides select v3 and cannot be combined with the v2 single-pad pin.
+    pub fn create_with_layout(
+        path: &Path,
+        content: [u8; 32],
+        single_pad: bool,
+        layout: &ControllerLayout,
+    ) -> RecordingResult<Self> {
+        let controllers = layout.encode(single_pad)?;
         if path.try_exists()? {
             return Err(format!("{} already exists", path.display()).into());
         }
@@ -293,11 +395,17 @@ impl Recording {
         let legacy = path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("rfm"));
-        let magic = match (legacy, single_pad) {
-            (true, true) => return Err("legacy .rfm cannot pin controllers; use .rfr".into()),
-            (true, false) => MAGIC,
-            (false, true) => RFR_V2,
-            (false, false) => RFR_MAGIC,
+        let magic = if legacy {
+            if !controllers.is_empty() {
+                return Err("legacy .rfm cannot pin controllers; use .rfr".into());
+            }
+            MAGIC
+        } else if single_pad {
+            RFR_V2
+        } else if !layout.is_empty() {
+            RFR_V3
+        } else {
+            RFR_MAGIC
         };
         file.write_all(magic)?;
         file.write_all(&content)?;
@@ -305,12 +413,10 @@ impl Recording {
             None
         } else {
             file.write_all(&[ZSTD])?;
-            if single_pad {
-                file.write_all(&[SINGLE_PAD])?;
-            }
+            file.write_all(&controllers)?;
             Some(blocks::Encoder::new()?)
         };
-        let checksum = identity(&content, single_pad);
+        let checksum = identity(&content, magic, &controllers);
         Ok(Self {
             file,
             encoder,

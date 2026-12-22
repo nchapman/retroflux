@@ -119,6 +119,7 @@ pub trait SaveState: Session {
     /// A final capture is permitted after clean shutdown, before unload.
     fn capture_state(&mut self, host: &mut Host<'_>) -> Result<Vec<u8>, Self::Error>;
 
-    /// Restore into an active session and refresh AV settings. Failure is terminal.
+    /// Restore into an active session and refresh AV settings. Treat failure as
+    /// terminal unless the implementation explicitly reports a usable session.
     fn restore_state(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), Self::Error>;
 }

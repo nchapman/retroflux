@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use retroflux_library::Game;
 
-use retroflux_native::Builtin;
+use crate::config::Builtin;
 
 use super::{Root, directory_exists};
 use crate::config::{CorePath, LaunchConfig, ResumePolicy};
@@ -78,6 +78,53 @@ impl Preferences {
     }
 }
 
+// Only opt-in desktop builds link emulator ports. Match both the library
+// system and the core's advertised raw extensions; archives use libretro.
+fn builtin(system: &str, ext: &str) -> Option<Builtin> {
+    use retroflux_sdk::Emulator;
+    match system {
+        "pulse" if retroflux_native::Pulse::INFO.extensions.contains(&ext) => Some(Builtin::Pulse),
+        #[cfg(feature = "gb")]
+        "gb" | "gbc" if retroflux_native::GameBoy::INFO.extensions.contains(&ext) => {
+            Some(Builtin::GameBoy)
+        }
+        #[cfg(feature = "gba")]
+        "gba"
+            if retroflux_native::GameBoyAdvance::INFO
+                .extensions
+                .contains(&ext) =>
+        {
+            Some(Builtin::GameBoyAdvance)
+        }
+        #[cfg(feature = "nes")]
+        "nes" | "famicom" if retroflux_native::Nes::INFO.extensions.contains(&ext) => {
+            Some(Builtin::Nes)
+        }
+        #[cfg(feature = "snes")]
+        "snes" | "sfc" | "snesna" if retroflux_native::Snes::INFO.extensions.contains(&ext) => {
+            Some(Builtin::Snes)
+        }
+        _ => None,
+    }
+}
+
+// Published v0.2.0 libretro IDs. Don't shadow other emulators for formats
+// these cores don't handle (for example, FDS and Sega CD).
+fn released(system: &str, ext: &str) -> Option<&'static str> {
+    match (system, ext) {
+        ("gb" | "gbc", "gb" | "gbc" | "zip") => Some("retroflux_gb"),
+        ("gba", "gba" | "zip") => Some("retroflux_gba"),
+        ("nes" | "famicom", "nes" | "zip") => Some("retroflux_nes"),
+        ("snes" | "sfc" | "snesna", "sfc" | "smc" | "swc" | "fig" | "bs" | "st" | "zip") => {
+            Some("retroflux_snes")
+        }
+        ("genesis" | "megadrive" | "megadrivejp", "md" | "gen" | "bin" | "zip")
+        | ("mastersystem" | "mark3", "sms" | "zip")
+        | ("gamegear", "gg" | "zip") => Some("retroflux_genesis"),
+        _ => None,
+    }
+}
+
 // Retroflux policy. Unlike ES-DE 0b2897d (FileData.cpp::launchGame), we
 // never resolve metadata labels to commands. Probe only these IDs in order.
 fn defaults(system: &str) -> &'static [&'static str] {
@@ -123,13 +170,22 @@ impl Player {
     fn core(&self, game: &Game) -> Result<CorePath, String> {
         let preferred = self.preferences.emulator(game);
         let system = &game.system.id;
-        let candidates = match &preferred {
-            Some(id) => std::slice::from_ref(id),
+        let candidates: Vec<_> = match preferred {
+            Some(id) => vec![id],
             None => {
-                if let Some(builtin) = Builtin::for_game(system, &game.path) {
+                let ext = game
+                    .path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if let Some(builtin) = builtin(system, &ext) {
                     return Ok(CorePath::Native(builtin));
                 }
-                defaults(system)
+                released(system, &ext)
+                    .into_iter()
+                    .chain(defaults(system).iter().copied())
+                    .collect()
             }
         };
         if candidates.is_empty() {
@@ -138,7 +194,7 @@ impl Player {
             ));
         }
         directory_exists(&self.directory)?;
-        for id in candidates {
+        for id in &candidates {
             let core = self.directory.join(format!("{id}_libretro{DLL_SUFFIX}"));
             // Trust only direct, regular files, never links to other locations.
             match fs::symlink_metadata(&core) {
@@ -237,8 +293,66 @@ mod tests {
         let player = player(dir.path()).unwrap();
         let pulse = player.settings(&game("pulse", "Test.pulse")).unwrap();
         assert_eq!(pulse.core, CorePath::Native(Builtin::Pulse));
-        let nes = player.settings(&game("nes", "Test.nes")).unwrap_err();
+        let nes = player.settings(&game("nes", "Test.zip")).unwrap_err();
         assert!(nes.contains("Cores") && nes.contains("nestopia"));
+    }
+
+    #[test]
+    fn published_cores_take_priority_only_for_matching_cartridges() {
+        let dir = tempfile::tempdir().unwrap();
+        let player = player(dir.path()).unwrap();
+        for (system, name, id, alternative) in [
+            ("gbc", "Game.zip", "retroflux_gb", "gambatte"),
+            ("gba", "Game.ZIP", "retroflux_gba", "mgba"),
+            ("nes", "Game.zip", "retroflux_nes", "nestopia"),
+            ("snes", "Game.zip", "retroflux_snes", "snes9x"),
+            ("megadrive", "Game.MD", "retroflux_genesis", "picodrive"),
+            ("mastersystem", "Game.sms", "retroflux_genesis", "picodrive"),
+            ("gamegear", "Game.gg", "retroflux_genesis", "picodrive"),
+        ] {
+            install(dir.path(), alternative);
+            let path = install(dir.path(), id);
+            assert_eq!(
+                player.core(&game(system, name)).unwrap(),
+                CorePath::Library(path)
+            );
+        }
+        for (system, name, id) in [
+            ("nes", "Disk.fds", "nestopia"),
+            ("snes", "Other.7z", "snes9x"),
+            ("segacd", "Disc.cue", "picodrive"),
+        ] {
+            let path = install(dir.path(), id);
+            assert_eq!(
+                player.core(&game(system, name)).unwrap(),
+                CorePath::Library(path)
+            );
+        }
+    }
+
+    #[test]
+    fn raw_cartridges_use_published_libraries_unless_compiled_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let player = player(dir.path()).unwrap();
+        for (system, name, id, compiled) in [
+            ("gb", "Game.GB", "retroflux_gb", cfg!(feature = "gb")),
+            ("gba", "Game.gba", "retroflux_gba", cfg!(feature = "gba")),
+            (
+                "famicom",
+                "Game.nes",
+                "retroflux_nes",
+                cfg!(feature = "nes"),
+            ),
+            ("sfc", "Game.sfc", "retroflux_snes", cfg!(feature = "snes")),
+        ] {
+            let path = install(dir.path(), id);
+            let core = player.core(&game(system, name)).unwrap();
+            if compiled {
+                assert!(matches!(core, CorePath::Native(_)));
+            } else {
+                assert_eq!(core, CorePath::Library(path));
+            }
+        }
     }
 
     #[test]

@@ -1,18 +1,28 @@
-# v0.1 release qualification
+# Retroflux releases
 
-**[Download v0.1.0](https://github.com/nchapman/retroflux/releases/tag/v0.1.0).**
-Choose the ZIP for your operating system and CPU. Verify its SHA-256 using
-`SHA256SUMS-linux` for Linux or `SHA256SUMS-binaries` for macOS and Windows.
-Extract it into a new folder.
-Keep the executables and Pulse together and follow `INSTALL.md` inside the
-archive. Download emulator cores separately.
+**[Download Retroflux v0.2.0](https://github.com/nchapman/retroflux/releases/tag/v0.2.0)**.
+Choose the desktop ZIP for your CPU and operating system. Compare its SHA-256
+with `SHA256SUMS` (`shasum -a 256 FILE`, `sha256sum FILE` or PowerShell
+`Get-FileHash FILE`). Extract to a new directory and follow `INSTALL.md`.
+Keep the frontend, Lab and Pulse together. The desktop ZIP uses the default
+feature set. Download emulator cores separately or [build with native cores](native-playback.md#choose-a-build).
 
-To build from the original source, download
-`retroflux-0.1.0-source.tar.gz` and `SHA256SUMS` into the same
-directory. Verify the archive with `shasum -a 256 -c SHA256SUMS` or
-`sha256sum -c SHA256SUMS` before extracting it. Follow the
-[build instructions](../README.md) from the extracted directory. Cargo fetches
-the locked dependencies on the first build.
+| Libretro download | Port license and notices |
+|---|---|
+| [GB](https://github.com/nchapman/retroflux-gb/releases/tag/v0.2.0), [GBA](https://github.com/nchapman/retroflux-gba/releases/tag/v0.2.0), [NES](https://github.com/nchapman/retroflux-nes/releases/tag/v0.2.0), [SNES](https://github.com/nchapman/retroflux-snes/releases/tag/v0.2.0) | GPL-2.0-only. Keep the included notices, including the GB Blipper and GBA Blip Buffer attributions. |
+| [PSX](https://github.com/nchapman/retroflux-psx/releases/tag/v0.2.0) | [GPL-2.0-or-later](https://github.com/nchapman/retroflux-psx/blob/v0.2.0/NOTICE-Beetle). Supply your own compatible US BIOS. |
+| [Genesis](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.2.0) | [Genesis Plus GX terms](https://github.com/nchapman/retroflux-genesis/blob/v0.2.0/LICENSE-Genesis-Plus-GX.txt). No sale or commercial use. Include complete source for the modified work and its components (subject to the system exception). Preserve the notices, including Musashi, Z80 and Blip Buffer. |
+
+Keep each core's library, metadata and notices together. Android downloads
+are ARM64 libretro libraries, **not APKs**. The [Android frontend](android.md)
+uses a local development key and isn't a distribution build. macOS packages
+use ad hoc signing, not Developer ID or notarization.
+
+For each product the matching `-source-vendored.tar.gz` contains the exact
+tagged sources, locked dependencies, notices and `REBUILD.txt` for offline
+builds. Provide this archive alongside redistributed core binaries. GitHub's
+automatic source links omit dependencies. The [playtest notes](public-playtest.md)
+describe scope and upgrade precautions.
 
 Retroflux versions the frontend, Lab and SDK together. Each
 emulator is a separate product with its own version, changelog and release
@@ -139,6 +149,31 @@ and the release gates below before shipping any binaries.
    private builds, recordings, firmware, saves and credentials out of source
    and archives. Prepare versioned archives, checksums and release notes;
    require explicit approval before pushing, tagging or publishing.
+
+### Publishing binaries
+
+A stable `vMAJOR.MINOR.PATCH` tag starts the [release workflow](../.github/workflows/release.yml).
+Use an annotated tag with public notes. Run qualification **before** pushing:
+the [packaging jobs](../.github/workflows/package-release.yml) are independent of CI.
+Each core pins both the reusable workflow and the packaging scripts to the same
+Retroflux commit. Update both references together when changing the recipe.
+
+1. Validate the tag, workspace and lockfile, then archive the exact revision
+   with vendored dependencies. No private ROMs, firmware or local profiles.
+2. Build offline from that archive on all three desktops. Check metadata and
+   exports, run ROM-free smoke tests where possible (PSX requires firmware)
+   and inspect Android core binaries on Linux. These checks do not establish
+   hardware compatibility or substitute for real-device qualification.
+3. Verify the complete set, create `SHA256SUMS`, check the tag again and
+   upload source before binaries. Check GitHub's asset digests before
+   publishing a new draft. Existing public releases can receive missing
+   assets, but a different file with the same name stops publication.
+
+For an existing tag, run **Actions → Release → Run workflow** on `main`,
+enter the tag and leave **publish** off for a rehearsal. Enable it to
+backfill an approved release. Do not move a tag to rerun packaging.
+Verify the published assets, not just the CI result. The older v0.1.0
+candidate recipe above is for historical reproduction only.
 
 ## After the SDK commit is public
 

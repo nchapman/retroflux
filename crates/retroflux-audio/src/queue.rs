@@ -88,6 +88,7 @@ pub(super) struct Writer {
     tx: Producer<Frame>,
     shared: Arc<Shared>,
     written: u64,
+    fresh: usize,
     rejected: u64,
 }
 
@@ -98,6 +99,9 @@ pub(super) struct Reader {
     consumed: u64,
     discard_through: u64,
     running: bool,
+    last: Frame,
+    fade_out: usize,
+    fade_in: usize,
 }
 
 pub(super) fn queue(rate: u32, latency_ms: u32, volume: f32) -> (Writer, Reader) {
@@ -119,6 +123,7 @@ pub(super) fn queue(rate: u32, latency_ms: u32, volume: f32) -> (Writer, Reader)
         tx,
         shared: shared.clone(),
         written: 0,
+        fresh: 0,
         rejected: 0,
     };
     let reader = Reader {
@@ -128,6 +133,9 @@ pub(super) fn queue(rate: u32, latency_ms: u32, volume: f32) -> (Writer, Reader)
         consumed: 0,
         discard_through: 0,
         running: false,
+        last: [0.0; 2],
+        fade_out: 0,
+        fade_in: 0,
     };
     (writer, reader)
 }
@@ -144,13 +152,14 @@ impl Writer {
         };
         let (accepted, _) = self.tx.push_partial_slice(&frames[..limit]);
         self.written += accepted.len() as u64;
+        self.fresh = self.fresh.saturating_add(accepted.len());
         let dropped = frames.len() - accepted.len();
         if dropped != 0 {
             // The newest audio no longer fits. Everything before this gap
             // will be stale when the device returns; re-prime after it.
             self.shared.record_drop(dropped);
             self.rejected += dropped as u64;
-            self.flush();
+            self.flush(false);
         }
     }
 
@@ -167,7 +176,10 @@ impl Writer {
     }
 
     pub(super) fn stats(&self) -> Stats {
-        let queued = self.queued();
+        // Pending discards occupy physical slots but must not stall a new
+        // timeline before the device has acknowledged the watermark.
+        let pending = self.queued();
+        let queued = pending.min(self.fresh);
         let largest_request = self.shared.largest_request.load(Ordering::Relaxed);
         let (target, slack) = self.shared.thresholds(largest_request);
         let skipped = self.shared.skipped.load(Ordering::Relaxed);
@@ -184,7 +196,9 @@ impl Writer {
             queued: queued.min(self.shared.capacity),
             overflow: queued.saturating_sub(self.shared.capacity),
             played: self.shared.played.load(Ordering::Relaxed),
-            running: self.shared.running.load(Ordering::Relaxed),
+            // Until a fresh frame leaves the queue, any running signal
+            // belongs to the old timeline, not the new drift controller.
+            running: pending < self.fresh && self.rendering(),
             underruns: self.shared.underruns.load(Ordering::Relaxed),
             xruns: self.shared.xruns.load(Ordering::Relaxed),
             rate: self.shared.rate,
@@ -192,16 +206,23 @@ impl Writer {
         }
     }
 
+    pub(super) fn rendering(&self) -> bool {
+        self.shared.running.load(Ordering::Relaxed)
+    }
+
     pub(super) fn failed(&self) -> bool {
         self.shared.failed.load(Ordering::Relaxed) || self.tx.is_abandoned()
     }
 
-    pub(super) fn flush(&self) {
+    pub(super) fn flush(&mut self, fade: bool) {
         // A watermark lets the consumer discard old audio without also throwing
         // away new frames produced between this request and the next callback.
+        // Publish the transition and cursor atomically. Reserve the low bit
+        // for a smooth pause; overruns and hard resets still cut immediately.
+        self.fresh = 0;
         self.shared
             .discard_through
-            .store(self.written, Ordering::Release);
+            .store((self.written << 1) | u64::from(fade), Ordering::Release);
     }
 }
 
@@ -230,6 +251,39 @@ impl Reader {
         self.render_with(output, channels, T::EQUILIBRIUM, T::from_sample);
     }
 
+    fn sync_queue(&mut self, ramp: usize) -> Option<usize> {
+        // Snapshot availability first: never consume samples published after
+        // our watermark check on a concurrently resumed timeline.
+        let mut available = self.rx.slots();
+        let watermark = self.shared.discard_through.load(Ordering::Acquire);
+        if watermark != self.discard_through {
+            let stale = (watermark >> 1).saturating_sub(self.consumed) as usize;
+            // The watermark only covers committed frames, including across
+            // ring wrap. Never acknowledge it or play old audio on failure.
+            let chunk = self.rx.read_chunk(stale).ok()?;
+            chunk.commit_all();
+            self.consumed += stale as u64;
+            self.discard_through = watermark;
+            available = available.saturating_sub(stale);
+            if watermark & 1 != 0 {
+                // Synthesize the tail from the last rendered frame. Don't
+                // drain old audio or consume new frames during the fade.
+                if self.running {
+                    self.fade_out = ramp;
+                }
+                self.fade_in = ramp;
+            } else {
+                self.fade_out = 0;
+                self.fade_in = 0;
+            }
+            self.running = false;
+            if self.fade_out == 0 {
+                self.shared.running.store(false, Ordering::Relaxed);
+            }
+        }
+        Some(available)
+    }
+
     /// The complete data callback: no allocation, locks, logging or resampling.
     fn render_with<T: Copy>(
         &mut self,
@@ -252,22 +306,38 @@ impl Reader {
             .shared
             .largest_request
             .fetch_max(requested, Ordering::Relaxed);
-        let watermark = self.shared.discard_through.load(Ordering::Acquire);
-        if watermark != self.discard_through {
-            let stale = watermark.saturating_sub(self.consumed) as usize;
-            // The watermark only covers committed frames, including across
-            // ring wrap. Never acknowledge it or play old audio on failure.
-            let Ok(chunk) = self.rx.read_chunk(stale) else {
-                return;
-            };
-            chunk.commit_all();
-            self.consumed += stale as u64;
-            self.discard_through = watermark;
-            self.running = false;
-            self.shared.running.store(false, Ordering::Relaxed);
-        }
-        let mut available = self.rx.slots();
+        let ramp = self.shared.rate as usize / 200; // 5 ms at device rate.
+        let Some(mut available) = self.sync_queue(ramp) else {
+            return;
+        };
+        let volume = self.volume;
+        let write = |frame: &mut [T], [left, right]: Frame| {
+            // PCM conversion expects [-1, 1); exactly +1 exceeds I24::MAX.
+            let convert = |x: f32| from_sample((x * volume).clamp(-1.0, 1.0f32.next_down()));
+            if channels == 1 {
+                frame[0] = convert((left + right) * 0.5);
+            } else {
+                frame[0] = convert(left);
+                frame[1] = convert(right);
+            }
+        };
         let (target, slack) = self.shared.thresholds(previous.max(requested));
+        let tail = self.fade_out.min(requested);
+        if tail != 0 {
+            for frame in output.chunks_exact_mut(channels).take(tail) {
+                self.fade_out -= 1;
+                let gain = self.fade_out as f32 / ramp as f32;
+                write(frame, self.last.map(|x| x * gain));
+            }
+            if self.fade_out == 0 {
+                self.shared.running.store(false, Ordering::Relaxed);
+            }
+            if tail == requested {
+                return;
+            }
+        }
+        let output = &mut output[tail * channels..];
+        let requested = requested - tail;
         // A paced producer will let even a single large batch drain before
         // advancing again. Only trim when that commitment expires or when
         // the producer isn't using back-pressure at all.
@@ -290,19 +360,22 @@ impl Reader {
         let take = requested.min(available);
         if let Ok(chunk) = self.rx.read_chunk(take) {
             let (first, second) = chunk.as_slices();
-            for (frame, &[left, right]) in output
+            let mut frames = output
                 .chunks_exact_mut(channels)
-                .zip(first.iter().chain(second))
+                .zip(first.iter().chain(second));
+            for (frame, &source) in frames.by_ref().take(self.fade_in) {
+                self.fade_in -= 1;
+                let gain = 1.0 - self.fade_in as f32 / ramp as f32;
+                self.last = source.map(|x| x * gain);
+                write(frame, self.last);
+            }
+            if self.fade_in == 0
+                && let Some(&last) = second.last().or_else(|| first.last())
             {
-                // PCM conversion expects [-1, 1); exactly +1 exceeds I24::MAX.
-                let convert =
-                    |x: f32| from_sample((x * self.volume).clamp(-1.0, 1.0f32.next_down()));
-                if channels == 1 {
-                    frame[0] = convert((left + right) * 0.5);
-                } else {
-                    frame[0] = convert(left);
-                    frame[1] = convert(right);
-                }
+                self.last = last;
+            }
+            for (frame, &source) in frames {
+                write(frame, source);
             }
             chunk.commit_all();
             self.consumed += take as u64;
@@ -356,6 +429,28 @@ mod tests {
     }
 
     #[test]
+    fn custom_device_reverses_a_partial_fade_from_the_last_audible_frame() {
+        let (mut tx, rx) = queue(8_000, 16, 0.5);
+        let mut device = StereoReader(rx);
+        tx.write(&[[0.5, -0.5]]);
+        tx.write(&[[-1.0, 1.0]; 127]); // Never render this queued polarity change.
+        let mut out = [0; 100];
+        device.render(&mut out[..2]);
+        assert_eq!(&out[..2], &[8192, -8192]);
+        tx.flush(true);
+        tx.write(&[[-0.5, 0.5]; 128]);
+        device.render(&mut out);
+        assert_eq!(&out[..2], &[7987, -7987]);
+        assert_eq!(&out[78..80], &[0, 0]);
+        assert_eq!(&out[98..], &[-2048, 2048]); // 10 of 40 fresh frames.
+        tx.flush(true);
+        device.render(&mut out);
+        assert_eq!(&out[..2], &[-1996, 1996]);
+        assert_eq!(&out[78..], &[0; 22]);
+        assert_eq!(tx.stats().played, 11);
+    }
+
+    #[test]
     fn paced_reserve_is_bounded_and_flushes_with_the_queue() {
         let (mut tx, mut rx) = queue(8_000, 32, 1.0);
         tx.set_period(160);
@@ -370,7 +465,7 @@ mod tests {
             (stats.target, stats.high_water, stats.dropped),
             (256, 416, 0)
         );
-        tx.flush();
+        tx.flush(false);
         tx.write(&[[0.5; 2]; 256]);
         let mut block = [0.0f32; 128];
         for _ in 0..4 {

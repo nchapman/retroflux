@@ -4,6 +4,7 @@ mod battery;
 mod config;
 mod controls;
 mod launcher;
+mod native;
 mod options;
 mod persistence;
 mod profiles;
@@ -27,7 +28,6 @@ type AppResult<T> = Result<T, Box<dyn Error>>;
 fn cli() -> Command {
     let core = Arg::new("core")
         .long("core")
-        .required(true)
         .value_name("PATH")
         .value_parser(value_parser!(PathBuf))
         .help("Trusted libretro library (executes native code in this process)");
@@ -38,12 +38,13 @@ fn cli() -> Command {
         .subcommand(
             Command::new("info")
                 .about("Inspect a trusted core without initializing it or loading content")
-                .arg(core.clone()),
+                .arg(core.clone().required(true)),
         )
         .subcommand(
             Command::new("run")
-                .about("Run a trusted core in a window (P pauses, K steps, F toggles fullscreen, Esc exits) or headlessly")
+                .about("Play in a window (P pauses, F toggles fullscreen, Esc exits); --core also supports K to step and --headless")
                 .arg(core)
+                .group(ArgGroup::new("backend").args(["core", "native"]).required(true))
                 .arg(Arg::new("game-menu").long("game-menu").action(ArgAction::SetTrue)
                     .conflicts_with("headless").help("Enable the pause menu (F1 or both stick clicks)"))
                 .group(
@@ -124,6 +125,7 @@ fn cli() -> Command {
         .mut_subcommand("run", controls::arguments)
         .mut_subcommand("run", recording::arguments)
         .mut_subcommand("run", profiles::arguments)
+        .mut_subcommand("run", native::arguments)
 }
 
 fn main() -> ExitCode {
@@ -161,9 +163,13 @@ fn main() -> ExitCode {
             }
         };
     }
-    let path = args.get_one::<PathBuf>("core").expect("required by clap");
+    let native = command == "run" && args.get_flag("native");
+    let path = args
+        .get_one::<PathBuf>(if native { "content" } else { "core" })
+        .expect("required by clap");
     let result = match command {
         "info" => open(path).and_then(inspect).map_err(Into::into),
+        "run" if native => native::run(path, args),
         "run" => profiles::run(args),
         _ => unreachable!("unknown subcommand rejected by clap"),
     };
@@ -249,10 +255,14 @@ fn prepare_playback(
 )> {
     let saves = persistence::Persistence::restore(session, host, args)?;
     let recording = recording::RecordingMode::start(args.recording.as_ref(), session)?;
-    if let recording::RecordingMode::Play(replay) = &recording
-        && replay.single_pad
-    {
-        session.set_single_pad(host)?;
+    if let recording::RecordingMode::Play(replay) = &recording {
+        if replay.single_pad {
+            session.set_single_pad(host)?;
+        }
+        // Watching a Lab recording reproduces the original reference run.
+        for &(port, device) in &replay.layout.reference {
+            session.set_controller(host, port, device)?;
+        }
     }
     let budget = recording.budget(args.frames)?;
     Ok((saves, recording, budget))

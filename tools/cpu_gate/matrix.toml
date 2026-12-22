@@ -1,30 +1,30 @@
 # Trusted guest snapshots. Change both sides of a toolkit comparison together.
 [gb]
 probes = ["DMG CPU CB arithmetic", "CGB busy 2x"]
-revision = "ffe7c8b7b61d8fa1baaccbb7d9017908b85b4359"
+revision = "8d0c8e9b8e84694e9f8a1eed7d7105d99bd8b691"
 cpus = ["SM83"]
 
 [gba]
 probes = ["thumb-keypad", "arm-iwram"]
-revision = "711417788650b977a8ac3b30a3526a62226b25b1"
+revision = "157a58a4d68e577682f37da01f4e9050c5528dc6"
 cpus = ["ARM7TDMI"]
 
 [genesis]
 probes = ["z80-prefix", "m68k-ea"]
-revision = "1e653ec172174212069c7ee9ba9e650895491476"
+revision = "ec13b5347b7856d6d9d52649a60737de98232a0a"
 cpus = ["Z80", "68000"]
 
 [nes]
 probes = ["nrom/cpu-indexed"]
-revision = "3228a4f2fbcdce3e483b8a386cd2d207d691a528"
+revision = "be09d7a50f40957a240a2901b9c19574a2c8e054"
 cpus = ["2A03"]
 
 [snes]
 probes = ["lorom-65c816-spc700"]
-revision = "259d7988944bd64545c91ac34f6f8ddaa9e0cc14"
+revision = "d5be8d5cd9968eaa279a5cc68bc3ff207a99d787"
 cpus = ["65C816", "SPC700"]
 
 [psx]
 probes = ["psx/cpu/integer-load-branch"]
-revision = "4895d71d7ebb3e233c963b40249b6978e4f9da8d"
+revision = "8f711b9725aab874cb40a64eeaf3a400f00d90f4"
 cpus = ["R3000A"]

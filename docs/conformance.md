@@ -137,9 +137,17 @@ This requires deterministic serialization; it cannot detect hidden changes
 that don't affect the tested observations. Use separate cases for other
 invalid fields. An arbitrary bit flip in RAM can be a perfectly valid state.
 
-A failed `NativeSession` restore is terminal. The test instead calls
-`Emulator::unserialize` directly inside a diagnostic step, before running
-the next frame. It never resumes a failed session. To test just a disposable
+`NativeSession` rejects wrong lengths before invoking the core. A hook error
+ends the session unless the core opts into `Emulator::ATOMIC_RESTORE` and
+keeps its AV mode unchanged. Opt in only after checking every rejection path
+for partial writes, including to hidden state. The export then returns `false`
+without requesting shutdown, so a frontend can continue playing. For example,
+[RetroArch at 69a4f0e](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_save.c#L877-L880)
+propagates rejection as a failed load. A frontend cannot infer atomicity from
+`false` for arbitrary third-party cores.
+
+The test calls `Emulator::unserialize` directly inside a diagnostic step,
+before running the next frame. To test just a disposable
 machine's valid round trip, rejection, serialized bytes and AV mode without
 host storage or a route, use the standalone helper:
 

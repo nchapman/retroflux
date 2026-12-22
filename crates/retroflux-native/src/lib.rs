@@ -1,5 +1,6 @@
 //! Native playback sessions for the Retroflux application. No window or OS
 //! handles cross this boundary; the host provides storage and a wake callback.
+#![forbid(unsafe_code)]
 mod playback;
 #[cfg(test)]
 mod tests;
@@ -8,16 +9,23 @@ use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-pub use playback::{Builtin, Settings, restore_battery};
+#[cfg(feature = "gba")]
+pub use native_retroflux_gba::Core as GameBoyAdvance;
+#[cfg(feature = "nes")]
+pub use native_retroflux_nes::Core as Nes;
+#[cfg(feature = "snes")]
+pub use native_retroflux_snes::Core as Snes;
 use playback::{Cartridge, Command, Playback};
+pub use playback::{Settings, read_cartridge, restore_battery};
 use retroflux_frontend::pad::{self, Input, MenuPad};
 use retroflux_frontend::{Backend, Control, GameScreen, Launch, Status};
+#[cfg(feature = "gb")]
 pub use retroflux_gb::GameBoy;
-use retroflux_input::Pad;
+use retroflux_input::{PLAYERS, Pad};
 pub use retroflux_pulse::Pulse;
 use retroflux_video::FrameReceiver;
 
-pub const EXTENSIONS: &[&str] = &["gb", "gbc", "pulse"];
+pub use playback::EXTENSIONS;
 
 /// Share a monotonic timeline between the window and playback threads.
 /// Use fixed stage names so timing logs never need game titles or paths.
@@ -31,6 +39,63 @@ pub fn log_launch(stage: &'static str) {
     if let Some(start) = *START {
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         let _ = writeln!(std::io::stderr(), "Launch {ms:.3} ms: {stage}");
+    }
+}
+
+/// Resolve the core and validate any in-memory member before opening a window.
+/// The launch path remains the settings identity, never the member name.
+pub struct PreparedGame {
+    platform: retroflux_frontend::Platform,
+    title: String,
+    cartridge: Cartridge,
+}
+
+impl PreparedGame {
+    /// Validate declared member size before allocating a cartridge buffer.
+    pub fn check_member(name: &str, size: u64) -> std::io::Result<()> {
+        Cartridge::check_member(name, size)
+    }
+
+    pub fn member_extensions() -> Vec<String> {
+        Cartridge::member_extensions()
+    }
+
+    pub fn new(
+        launch: Launch,
+        saves: &Path,
+        member: Option<(String, Vec<u8>)>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            platform: launch.platform,
+            title: launch.game.name,
+            cartridge: match member {
+                Some((name, bytes)) => {
+                    Cartridge::from_member(launch.game.path, saves, &name, bytes)?
+                }
+                None => Cartridge::new(launch.game.path, saves)?,
+            },
+        })
+    }
+
+    #[cfg(feature = "device")]
+    pub fn start(self, wake: impl Fn() + Send + 'static, muted: bool) -> Result<Game, String> {
+        self.start_with_audio(wake, move |mode, volume| {
+            if muted {
+                None
+            } else {
+                playback::open_sound(mode, volume)
+            }
+        })
+    }
+
+    fn start_with_audio(
+        self,
+        wake: impl Fn() + Send + 'static,
+        open: impl Fn(retroflux_core::AvInfo, u8) -> Option<retroflux_audio::Sound> + Send + 'static,
+    ) -> Result<Game, String> {
+        let (player, frames) =
+            Playback::spawn(self.cartridge, wake, open).map_err(|e| e.to_string())?;
+        Ok(Game::new(self.platform, self.title, player, frames))
     }
 }
 
@@ -48,17 +113,16 @@ impl Game {
         Self::start_with_audio(launch, saves, wake, playback::open_sound)
     }
 
-    /// Open audio on the playback worker at each resume. Returning `None`
-    /// continues muted; pausing or stopping drops the current stream.
+    /// Open audio on the playback worker. Menu pauses retain healthy streams;
+    /// loss of focus and shutdown release them. Returning `None` continues
+    /// muted until the next resume.
     pub fn start_with_audio(
         launch: Launch,
         saves: &Path,
         wake: impl Fn() + Send + 'static,
         open: impl Fn(retroflux_core::AvInfo, u8) -> Option<retroflux_audio::Sound> + Send + 'static,
     ) -> Result<Self, String> {
-        let cartridge = Cartridge::new(launch.game.path, saves)?;
-        let (player, frames) = Playback::spawn(cartridge, wake, open).map_err(|e| e.to_string())?;
-        Ok(Self::new(launch.platform, launch.game.name, player, frames))
+        PreparedGame::new(launch, saves, None)?.start_with_audio(wake, open)
     }
 
     /// Open a host-authorized core on its playback thread. As with SDK games,
@@ -103,23 +167,32 @@ impl Game {
     }
 
     pub fn running(&self) -> bool {
-        self.screen.control.state.running
+        self.screen.control.state.phase == Phase::Playing
     }
     pub fn finished(&self) -> bool {
         self.screen.control.player.finished()
     }
 
-    pub fn pad(&mut self, mut pad: Pad) -> bool {
+    pub fn pad(&mut self, pad: Pad) -> bool {
+        let mut pads = [Pad::default(); PLAYERS];
+        pads[0] = pad;
+        self.pads(pads)
+    }
+
+    /// Publish one coherent sample for every port. Only player one navigates the menu.
+    pub fn pads(&mut self, mut pads: [Pad; PLAYERS]) -> bool {
         let paused = self.screen.menu_open();
         let control = &mut self.screen.control;
-        if control.pad.sample(&mut pad, paused) {
+        if control.pad.sample(&mut pads[0], paused) {
             // Don't coalesce down/up pairs or let a chord enter the game.
-            control.player.send(Command::Pad(Pad::default()));
+            control
+                .player
+                .send(Command::Pads([Pad::default(); PLAYERS]));
             self.screen.process_input();
             return true;
         }
         if !paused {
-            control.player.send(Command::Pad(pad));
+            control.player.send(Command::Pads(pads));
         }
         false
     }
@@ -153,21 +226,33 @@ struct Activity {
     active: bool,
     paused: bool,
     stopping: bool,
-    running: bool,
+    phase: Phase,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Inactive,
+    Menu,
+    Playing,
 }
 
 impl Activity {
     fn transition(&mut self) -> Option<Command> {
-        let running = self.active && !self.paused && !self.stopping;
-        if self.running == running {
-            return None;
-        }
-        self.running = running;
-        Some(if running {
-            Command::Resume
+        let next = if !self.active || self.stopping {
+            Phase::Inactive
+        } else if self.paused {
+            Phase::Menu
         } else {
-            Command::Pause
-        })
+            Phase::Playing
+        };
+        let previous = std::mem::replace(&mut self.phase, next);
+        match (previous, &self.phase) {
+            (Phase::Playing, Phase::Menu) => Some(Command::Pause),
+            (Phase::Playing | Phase::Menu, Phase::Inactive) => Some(Command::Suspend),
+            (Phase::Menu | Phase::Inactive, Phase::Playing) => Some(Command::Resume),
+            _ => None,
+        }
     }
 }
 
@@ -218,13 +303,13 @@ fn lifecycle_never_resumes_the_menu_or_a_stopping_game() {
     state.paused = true;
     assert!(matches!(state.transition(), Some(Command::Pause)));
     state.active = false;
-    assert!(state.transition().is_none());
+    assert!(matches!(state.transition(), Some(Command::Suspend)));
     state.active = true;
     assert!(state.transition().is_none());
     state.paused = false;
     assert!(matches!(state.transition(), Some(Command::Resume)));
     state.active = false;
-    assert!(matches!(state.transition(), Some(Command::Pause)));
+    assert!(matches!(state.transition(), Some(Command::Suspend)));
     state.stopping = true;
     state.active = true;
     assert!(state.transition().is_none());

@@ -16,6 +16,8 @@ path = "src/miyoo/main.rs"
 required-features = ["miyoo"]
 
 [features]
+nes = ["retroflux-native/nes"]
+nintendo = ["retroflux-native/nintendo"]
 # Keep ordinary workspace builds independent of the system SDL2 development package.
 miyoo = ["dep:cc", "dep:retroflux-audio", "retroflux-ui/software"]
 handheld = ["dep:sdl2", "dep:glow", "retroflux-native/device", "retroflux-ui/gles", "retroflux-native/libretro", "dep:retroflux-libretro"]
@@ -31,7 +33,7 @@ sdl2 = { workspace = true, optional = true }
 retroflux-core.workspace = true
 retroflux-frontend.workspace = true
 retroflux-input.workspace = true
-retroflux-native.workspace = true
+retroflux-native = { workspace = true, features = ["gb"] }
 retroflux-libretro = { workspace = true, optional = true, features = ["gles"] }
 retroflux-ui.workspace = true
 retroflux-video.workspace = true

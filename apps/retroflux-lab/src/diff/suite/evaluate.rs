@@ -99,7 +99,7 @@ pub(crate) fn open_recording(
     expected: Option<&Pin>,
 ) -> AppResult<Replay> {
     let recording = Replay::open(path)?;
-    recording.check_controllers(case.single_pad)?;
+    recording.check_layout(case.single_pad, &case.layout()?)?;
     let frames = recording.frames;
     let recording_checksum = blake3::Hash::from(recording.checksum).to_string();
     if let Some(pin) = expected
@@ -143,7 +143,7 @@ pub(super) fn evaluate(
         return Err(format!("missing content: {}", path.display()).into());
     }
     let channels = channels(&case.compare)?;
-    let launch = |side, core: &Core<'_>| {
+    let launch = |side, core: &Core<'_>, devices: &[(u32, u32)]| {
         Peer::launch(
             side,
             core.path,
@@ -153,6 +153,7 @@ pub(super) fn evaluate(
             WorkerSettings {
                 recording: true,
                 single_pad: recording.single_pad,
+                devices,
                 verbose_core_logs,
             },
             core.firmware,
@@ -162,8 +163,13 @@ pub(super) fn evaluate(
     let mut candidate_options = Default::default();
     let result = compare_frames(
         (
-            launch("reference", reference)?,
-            launch("candidate", candidate.unwrap_or(reference))?,
+            launch("reference", reference, &recording.layout.reference)?,
+            // Inspection and freeze replay the reference twice, even when the
+            // eventual candidate uses different device IDs or startup options.
+            match candidate {
+                Some(core) => launch("candidate", core, &recording.layout.candidate)?,
+                None => launch("reference replay", reference, &recording.layout.reference)?,
+            },
         ),
         &channels,
         frames,

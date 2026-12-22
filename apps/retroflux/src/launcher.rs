@@ -22,7 +22,7 @@ const THEME_OPTIONS: [&str; 6] = [
 
 pub fn command() -> Command {
     Command::new("ui")
-        .about("Play from a trusted root (Game Boy, Game Boy Color and Pulse built in), or try the demo without a root")
+        .about("Play from a trusted root using installed cores or built-in Pulse, or try the demo without a root")
         .arg(Arg::new("fullscreen").long("fullscreen").action(ArgAction::SetTrue)
             .help("Start the launcher in borderless fullscreen"))
         .arg(Arg::new("show-discs").long("show-discs").action(ArgAction::SetTrue).requires("root")

@@ -171,6 +171,9 @@ impl Persistence {
             .map_err(|e| format!("loading save RAM: {e}"))?;
             file.restore(session, host)?;
             println!("Save RAM: {size} bytes at {}", file.path().display());
+            if let Some(warning) = file.warning() {
+                eprintln!("warning: Save RAM: {warning}");
+            }
             let ram = match (session.core_name(), size) {
                 ("mGBA", 131_072) => {
                     BatteryRam::prefix(file, &[512, 8192, 32_768, 65_536, 131_072], session, host)?
@@ -197,6 +200,9 @@ impl Persistence {
             file.restore_rtc(session, host)
                 .map_err(|e| format!("restoring RTC: {e}"))?;
             println!("RTC: {size} bytes at {}", file.path().display());
+            if let Some(warning) = file.warning() {
+                eprintln!("warning: RTC: {warning}");
+            }
             Some(file)
         } else {
             None
@@ -253,6 +259,11 @@ impl Persistence {
         } else {
             (None, None)
         };
+        for (label, file) in [("Save RAM", &ram), ("RTC", &rtc)] {
+            if let Some(warning) = file.as_ref().and_then(SaveFile::warning) {
+                eprintln!("warning: {label}: {warning}");
+            }
+        }
         let target = if !battery
             || args.resume == crate::config::ResumePolicy::Disabled
             || session.state_bytes() == 0

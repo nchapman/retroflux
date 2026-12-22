@@ -74,6 +74,18 @@ retroflux-cpu = {{ workspace = true, features = ["record"] }}
         self.revision = commit(self.guest)
         write(bench, "not Rust")
 
+    def test_workspace_dependency_preserves_flags_and_accepts_toml_formatting(self):
+        manifest = self.guest / 'Cargo.toml'
+        text = manifest.read_text().replace('retroflux-cpu = { git =',
+                                            'retroflux-cpu={default-features=false, git=')
+        write(manifest, text)
+        write(self.guest / 'examples/bench.rs', 'fn main() { print!("{}", guest::VALUE); }')
+        self.revision = commit(self.guest)
+        path = self.cpu / 'Cargo.toml'
+        write(path, path.read_text().replace('record = []', 'record = []\ndefault = ["record"]'))
+        a, b = self.build()
+        self.assertEqual([subprocess.check_output([p]) for p in (a, b)], [b'1', b'2'])
+
     def build(self):
         return build_pair(self.guest, self.revision, self.base, self.candidate, self.scratch)
 
@@ -90,6 +102,13 @@ retroflux-cpu = {{ workspace = true, features = ["record"] }}
             self.assertFalse((checkout / "target").exists())
         for toolkit in (self.base, self.candidate):
             self.assertFalse((toolkit / "Cargo.lock").exists())
+
+    def test_prerelease_toolkit_replaces_locked_stable_git_version(self):
+        for name in ('retroflux-cpu', 'retroflux-cpu-macros'):
+            manifest = self.candidate / 'crates' / name / 'Cargo.toml'
+            write(manifest, manifest.read_text().replace('0.1.0', '0.2.0-rc.1'))
+        a, b = self.build()
+        self.assertEqual([subprocess.check_output([p]) for p in (a, b)], [b'1', b'2'])
 
     def test_identical_sources_compile_with_identical_dependency_paths(self):
         write(self.cpu / 'src/lib.rs', 'pub const VALUE: &str = env!("CARGO_MANIFEST_DIR");')

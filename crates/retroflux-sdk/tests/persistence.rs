@@ -240,6 +240,19 @@ fn clean_shutdown_allows_only_final_reads() {
 }
 
 #[test]
+fn rejected_state_size_leaves_the_machine_playable() {
+    with_host(|host| {
+        let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
+        session.restore_state(host, &[3]).unwrap();
+        for bytes in [&[][..], &[1, 2]] {
+            assert!(session.restore_state(host, bytes).is_err());
+            assert_eq!(session.capture_state(host).unwrap(), [3]);
+        }
+        assert_eq!(session.step(host).unwrap(), Step::Continue);
+    });
+}
+
+#[test]
 fn frame_errors_failed_restores_and_av_changes_are_terminal() {
     with_host(|host| {
         let check_failed = |session: &mut NativeSession<Machine>, host: &mut Host<'_>| {
@@ -249,7 +262,7 @@ fn frame_errors_failed_restores_and_av_changes_are_terminal() {
             assert!(session.rtc_size(host).is_err());
             assert!(session.step(host).is_err());
         };
-        for bytes in [&[][..], &[1, 2], &[254], &[255]] {
+        for bytes in [&[254][..], &[255]] {
             let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
             assert!(session.restore_state(host, bytes).is_err());
             check_failed(&mut session, host);

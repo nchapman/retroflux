@@ -518,6 +518,12 @@ extern "C" fn retro_run() {
             return;
         }
         let axis = INPUT.get().unwrap()(1, 5, 1, 0); // right analog X
+        // Simulate a candidate dropping P2's right stick.
+        let axis = if core.scenario == "four-pads" && !core.check_option(None) {
+            0
+        } else {
+            axis
+        };
         let button = INPUT.get().unwrap()(0, 1, 0, 8); // joypad A
         if core.scenario == "capabilities" {
             core.check_capabilities(button);

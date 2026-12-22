@@ -1,9 +1,9 @@
 # Browse a game library
 
 Pass the **parent of ROMs** to the [desktop launcher](ui.md). For Game Boy,
-a single file such as `~/Retroflux/ROMs/gb/Game.gb` is enough. Press Enter to
-open the system, then Enter on the game. No separate core, BIOS, gamelist
-or theme is needed for an uncompressed Game Boy cartridge.
+put a cartridge at `~/Retroflux/ROMs/gb/Game.gb` and install the
+[Retroflux GB core](#launch-games) under `~/Retroflux/Cores/`. Press Enter to
+open the system, then Enter on the game. No BIOS, gamelist or theme is needed.
 
 ```sh
 mise run ui -- "$HOME/Retroflux"
@@ -33,6 +33,7 @@ ES-DE/
 BIOS/
   dc/
 Cores/
+  retroflux_gb_libretro.so
   flycast_libretro.so
 Theme/
   capabilities.xml
@@ -209,18 +210,31 @@ are distinct: an M3U is one launch target.
 
 ## Launch games
 
-The desktop launcher uses **Retroflux GB** for raw `.gb` and `.gbc`
-cartridges under `gb/` and `gbc/`, and built-in Pulse for `pulse/*.pulse`.
-These run directly, even with external cores installed. Other formats,
-including archives, use [installed defaults](../apps/retroflux/src/launcher/player.rs)
-when available. A failed native launch never silently switches cores.
+The standard desktop build includes Pulse (`pulse/*.pulse`), not the
+emulator ports. Download the matching desktop ZIP from a trusted release,
+verify it against its published `SHA256SUMS`, and unpack the library directly
+into `Cores/`. Keep the original filename: `<id>_libretro.so` on Linux,
+`.dylib` on macOS or `.dll` on Windows. No configuration or `.info` file
+is required for the following v0.2.0 cores:
 
-The desktop binary links the pinned
-[GPL-2.0-only Retroflux GB](https://github.com/nchapman/retroflux-gb/blob/ffe7c8b7b61d8fa1baaccbb7d9017908b85b4359/LICENSE).
-As with the handheld builds, review licenses, notices and corresponding
-source requirements before distributing the combined binary.
+| System | Release and core ID |
+| --- | --- |
+| Game Boy / Color | [retroflux_gb](https://github.com/nchapman/retroflux-gb/releases/tag/v0.2.0) |
+| Game Boy Advance | [retroflux_gba](https://github.com/nchapman/retroflux-gba/releases/tag/v0.2.0) |
+| NES / Famicom | [retroflux_nes](https://github.com/nchapman/retroflux-nes/releases/tag/v0.2.0) |
+| SNES / Super Famicom | [retroflux_snes](https://github.com/nchapman/retroflux-snes/releases/tag/v0.2.0) |
+| Genesis / Master System / Game Gear | [retroflux_genesis](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.2.0) (noncommercial preview; not Sega CD) |
 
-Install trusted libretro libraries directly under `Cores/` for other systems
+Explicit mappings below take precedence. Otherwise, for matching cartridges
+and ZIPs, these installed IDs precede the [other defaults](../apps/retroflux/src/launcher/player.rs).
+The launcher does not try another core after a load failure. Builds explicitly
+compiled with `gb`, `gba`, `nes`, `snes` or `nintendo` prefer those built-ins
+for matching **raw** cartridges. For example, to retain built-in GB playback
+without installing a library, run `cargo run --locked --release -p retroflux --features gb -- ui "$HOME/Retroflux"`.
+Review licenses, notices and corresponding source obligations before
+redistributing any build or core.
+
+Install other trusted libretro libraries directly under `Cores/`
 and put their firmware under `BIOS/`, keeping any required subdirectories.
 No cores are downloaded. A missing core only blocks the affected game.
 Games run in the launcher process. Trust both the content and the cores: a crashing

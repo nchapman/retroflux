@@ -125,6 +125,16 @@ there is no match summary on error.
   chunking within the step. `av` checks the current geometry, aspect ratio,
   frame rate and sample rate. These are strict comparisons, not perceptual
   metrics; different palettes or audio buffering can obscure machine behavior.
+- Optional `rumble` checks raw weak and strong motor levels (0–65535) for
+  P1–P4 at load and after each step, before physical device mapping or gain.
+  Both cores must obtain the interface by frame 0. No interface is unavailable,
+  not silence. Negotiated motors start at zero. The last write per motor wins
+  and persists until changed; zero stops it. Repeated writes and pulses that
+  return to the previous value within a step don't differ. The first mismatch
+  names the frame, player, motor and both strengths (JSON `port` is zero-based).
+  For ties, check players in order, weak before strong. See RetroArch
+  [input routing at 69a4f0e](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/input/input_driver.c#L4568-L4588)
+  for the downstream processing Lab deliberately excludes.
 - Optional `system`, `vram`, `save`, `rtc` copy the corresponding standard
   libretro memory blocks (16 MiB maximum per block). Both cores must expose
   the requested regions from load onward. Offsets are relative to the block,

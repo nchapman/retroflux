@@ -865,22 +865,8 @@ impl Display {
             || (self.screen.control.menu_keys.is_some() && code == KeyCode::F1)
         {
             if pressed {
-                use KeyCode::*;
-                use retroflux_frontend::pause::Key;
-                let key = match code {
-                    F1 => Key::Toggle,
-                    Backspace => Key::Back,
-                    ArrowUp => Key::Up,
-                    ArrowDown => Key::Down,
-                    ArrowLeft => Key::Left,
-                    ArrowRight => Key::Right,
-                    PageUp | KeyQ => Key::PageUp,
-                    PageDown | KeyE => Key::PageDown,
-                    Home => Key::First,
-                    End => Key::Last,
-                    Enter | Space => Key::Accept,
-                    KeyX => Key::Clear,
-                    _ => return,
+                let Some(key) = crate::controls::menu_key(code) else {
+                    return;
                 };
                 self.screen.key(key, false);
                 self.screen.control.window.request_redraw();

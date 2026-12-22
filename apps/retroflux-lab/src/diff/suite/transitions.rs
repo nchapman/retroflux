@@ -34,6 +34,8 @@ pub(super) struct Probe {
     pub(super) checkpoint: Option<u64>,
     window_end: Option<u64>,
     first_mismatch: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    difference: Option<super::Difference>,
     timings_ns: BTreeMap<&'static str, u64>,
     bytes: Option<u64>,
 }
@@ -48,6 +50,7 @@ impl Probe {
             checkpoint: None,
             window_end: None,
             first_mismatch: None,
+            difference: None,
             timings_ns: BTreeMap::new(),
             bytes: None,
         };
@@ -118,6 +121,12 @@ impl Probe {
             .zip(&right.hashes)
             .position(|(a, b)| a != b)
         {
+            if channels[index] == Channel::Rumble {
+                self.difference = Some(super::super::rumble::difference(
+                    &left.hashes[index],
+                    &right.hashes[index],
+                ));
+            }
             channels[index].name()
         } else {
             return Ok(true);
@@ -125,12 +134,16 @@ impl Probe {
         self.status = "fail";
         self.first_mismatch = Some(frame);
         self.detail = format!("{phase}: {channel} differs at frame {frame}");
+        if let Some(diff) = &self.difference {
+            self.detail.push_str(&format!(": {}", diff.detail));
+        }
         Ok(false)
     }
 }
 
 struct Route<'a> {
     single_pad: bool,
+    layout: retroflux_recording::ControllerLayout,
     verbose_core_logs: Option<bool>,
     recording: PathBuf,
     content: Option<PathBuf>,
@@ -151,7 +164,7 @@ impl Route<'_> {
 
     fn open(&self) -> AppResult<Replay> {
         let recording = Replay::open(&self.recording)?;
-        recording.check_controllers(self.single_pad)?;
+        recording.check_layout(self.single_pad, &self.layout)?;
         if recording.frames != self.expected.frames
             || blake3::Hash::from(recording.checksum).to_string()
                 != self.expected.recording_checksum
@@ -176,11 +189,22 @@ impl Route<'_> {
             WorkerSettings {
                 recording: true,
                 single_pad: self.single_pad,
+                devices: if side == "reference" {
+                    &self.layout.reference
+                } else {
+                    &self.layout.candidate
+                },
                 verbose_core_logs: self.verbose_core_logs,
             },
             core.firmware,
         )?;
         let initial = peer.receive(0)?;
+        if let Some(i) = channels.iter().position(|c| *c == Channel::Rumble)
+            && initial.unavailable & (1 << i) != 0
+        {
+            peer.close()?;
+            return Err(format!("rumble unavailable on {side} at frame 0").into());
+        }
         if blake3::Hash::from(initial.content.ok_or("missing content identity")?).to_string()
             != self.expected.content
         {
@@ -237,6 +261,15 @@ impl Route<'_> {
         b.close()
     }
 
+    // Probes with their own observation lists still need the frozen host's
+    // feedback capability: a core may change behavior when it is advertised.
+    fn probe_channels(&self, mut channels: Vec<Channel>) -> Vec<Channel> {
+        if self.channels.contains(&Channel::Rumble) {
+            channels.push(Channel::Rumble);
+        }
+        channels
+    }
+
     fn state(&self, probe: &mut Probe, check: StateProbe, window: Window) -> AppResult<()> {
         let Window { at, end } = window;
         probe.checkpoint = Some(at);
@@ -245,7 +278,7 @@ impl Route<'_> {
         }
         probe.window_end = Some(end);
         let mut recording = self.open()?;
-        let mut channels = vec![Channel::Video, Channel::Audio, Channel::Av];
+        let mut channels = self.probe_channels(vec![Channel::Video, Channel::Audio, Channel::Av]);
         if !matches!(check, StateProbe::SaveOwnership) {
             channels.extend(super::replay_memory::selected(
                 self.memory,
@@ -315,14 +348,15 @@ impl Route<'_> {
 
     fn battery(&self, probe: &mut Probe) -> AppResult<()> {
         let mut recording = self.open()?;
-        let (mut writer, loaded) = self.start(self.candidate, "candidate", &[Channel::Av])?;
+        let channels = self.probe_channels(vec![Channel::Av]);
+        let (mut writer, loaded) = self.start(self.candidate, "candidate", &channels)?;
         let (_, initial) = writer.battery(None)?;
         if initial.is_empty() {
             probe.skip("no save RAM");
             return writer.close();
         }
         let frames = recording.frames;
-        advance(&mut recording, &mut writer, frames, &[Channel::Av], loaded)?;
+        advance(&mut recording, &mut writer, frames, &channels, loaded)?;
         let (ns, bytes) = writer.battery(None)?;
         writer.close()?;
         if initial.len() != bytes.len() {
@@ -334,7 +368,7 @@ impl Route<'_> {
         }
         probe.bytes = Some(bytes.len() as u64);
         probe.timings_ns.insert("capture", ns);
-        let (mut reader, _) = self.start(self.candidate, "candidate", &[Channel::Av])?;
+        let (mut reader, _) = self.start(self.candidate, "candidate", &channels)?;
         let (ns, restored) = reader.battery(Some(&bytes))?;
         reader.close()?;
         probe.timings_ns.insert("restore", ns);
@@ -392,6 +426,7 @@ pub(super) fn requested(args: &ArgMatches) -> Vec<&'static str> {
 pub(super) fn run(batch: &Batch<'_>, case: &Case, row: &mut Row<'_>) -> AppResult<()> {
     let route = Route {
         single_pad: case.single_pad,
+        layout: case.layout()?,
         verbose_core_logs: batch.verbose_core_logs,
         recording: batch.root.join(&case.recording),
         content: case.content.as_ref().map(|path| batch.root.join(path)),

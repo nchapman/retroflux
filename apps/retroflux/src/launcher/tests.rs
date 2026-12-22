@@ -1,7 +1,8 @@
 use super::*;
+#[cfg(feature = "gb")]
+use crate::config::Builtin;
 use crate::config::CorePath;
 use retroflux_library::Catalog;
-use retroflux_native::Builtin;
 use std::env::consts::DLL_SUFFIX;
 use std::fs;
 
@@ -29,7 +30,7 @@ pub(crate) fn first_game(path: &std::path::Path) -> crate::config::LaunchConfig 
 }
 
 #[test]
-fn discovered_games_use_native_defaults_and_only_trusted_overrides() {
+fn discovered_games_use_compiled_or_installed_defaults_and_only_trusted_overrides() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     for path in ["roms/gb", "bios", "ES-DE/gamelists/gb"] {
@@ -55,14 +56,21 @@ fn discovered_games_use_native_defaults_and_only_trusted_overrides() {
         let root = Root::open(&base).unwrap();
         player::Player::new(&root).unwrap().settings(&game).unwrap()
     };
+    #[cfg(feature = "gb")]
+    let expected = CorePath::Native(Builtin::GameBoy);
+    #[cfg(not(feature = "gb"))]
+    let expected = {
+        fs::create_dir(base.join("cores")).unwrap();
+        let gb = base.join(format!("cores/retroflux_gb_libretro{DLL_SUFFIX}"));
+        fs::write(&gb, []).unwrap();
+        CorePath::Library(gb)
+    };
     let args = launch();
-    assert_eq!(args.core, CorePath::Native(Builtin::GameBoy));
+    assert_eq!(args.core, expected);
     assert_eq!(args.directories.system, base.join("bios"));
     assert_eq!(args.directories.save, base.join("Saves"));
     assert_eq!(args.content.as_ref(), Some(&game.path));
-    assert!(!base.join("Cores").exists());
-
-    fs::create_dir(base.join("cores")).unwrap();
+    fs::create_dir_all(base.join("cores")).unwrap();
     let custom = base.join(format!("cores/custom_libretro{DLL_SUFFIX}"));
     fs::write(&custom, []).unwrap();
     fs::write(
@@ -70,7 +78,7 @@ fn discovered_games_use_native_defaults_and_only_trusted_overrides() {
         [],
     )
     .unwrap();
-    assert_eq!(launch().core, CorePath::Native(Builtin::GameBoy));
+    assert_eq!(launch().core, expected);
     fs::write(
         base.join("retroflux.toml"),
         "[games]\n'gb/Game.gb' = 'custom'",

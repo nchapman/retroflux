@@ -54,6 +54,7 @@ fn isolated_launches() -> AppResult<bool> {
     Ok(false)
 }
 
+#[cfg(feature = "gb")]
 #[test]
 fn game_boy_needs_only_a_raw_rom_and_keeps_saves_under_the_root() -> AppResult<()> {
     if !isolated_launches()? {

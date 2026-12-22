@@ -358,3 +358,90 @@ fn runs_pulse_headlessly_with_and_without_content() {
         );
     }
 }
+
+#[test]
+fn native_requires_content_and_rejects_external_only_flags() {
+    for flags in [
+        &[][..],
+        &["test.gb", "--core", "plugin"],
+        &["test.gb", "--frames", "1"],
+        &["test.gb", "--headless", "--frames", "1"],
+        &["test.gb", "--system-dir", "."],
+        &["test.gb", "--no-save-ram"],
+        &["test.gb", "--list-options"],
+        &["test.gb", "--volume", "50"],
+    ] {
+        let output = run(&[&["run", "--native"][..], flags].concat());
+        assert_eq!(output.status.code(), Some(2), "{flags:?}: {output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("--native"), "{error}");
+    }
+}
+
+#[test]
+fn native_selection_validates_content_before_opening_a_window_or_library() {
+    let output = run(&[
+        "run",
+        "--native",
+        "unknown.so",
+        "--fullscreen",
+        "--mute",
+        "--no-gamepads",
+        "--save-dir",
+        ".",
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("unsupported native content"), "{error}");
+    for ext in retroflux_native::EXTENSIONS {
+        assert!(error.contains(ext), "{error}");
+    }
+}
+
+#[test]
+fn native_rejects_oversized_members_before_reading_their_payload() {
+    use std::io::Write;
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bad.zip");
+    let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    zip.start_file("game.pulse", options).unwrap();
+    zip.write_all(b"oversized").unwrap();
+    let mut bytes = zip.finish().unwrap().into_inner();
+    // Reading through the payload would report a CRC error instead.
+    let start = bytes.windows(9).position(|s| s == b"oversized").unwrap();
+    bytes[start] ^= 1;
+    fs::write(&path, bytes).unwrap();
+    let output = run(&["run", "--native", path.to_str().unwrap()]);
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("cartridge size"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn native_rejects_unsafe_ambiguous_disc_and_oversized_zip_content_before_window() {
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("game.ZIP");
+    for (names, size, message) in [
+        (&["game.pulse", "../bad.txt"][..], 1, "unsafe ZIP"),
+        (&["game.pulse", "other.PULSE"], 1, "multiple matching ZIP"),
+        (&["disc.cue", "disc.chd"], 1, "no matching ZIP"),
+        (&["game.pulse"], 2, "cartridge size"),
+    ] {
+        let mut zip = ZipWriter::new(fs::File::create(&path).unwrap());
+        for name in names {
+            zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(&[3; 2][..size]).unwrap();
+        }
+        zip.finish().unwrap();
+        let output = run(&["run", "--native", path.to_str().unwrap()]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(message), "{error}");
+    }
+}

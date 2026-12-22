@@ -1,23 +1,30 @@
 # Retroflux on Android
 
 The ARM64 app runs Game Boy and Game Boy Color cartridges with the native
-[Retroflux GB](https://github.com/nchapman/retroflux-gb/tree/ffe7c8b7b61d8fa1baaccbb7d9017908b85b4359)
+[Retroflux GB](https://github.com/nchapman/retroflux-gb/tree/8d0c8e9b8e84694e9f8a1eed7d7105d99bd8b691)
 core. It also includes the SDK's [Pulse](../cores/pulse/src/lib.rs) diagnostic
 machine. Both use the same [Rust application and menus](architecture.md#graphical-application) as desktop. The app needs no boot
 ROM, network access or shared storage permissions. It does not load native
 code from the library or use the separate [Libretro packages](releases.md).
 
 These instructions are for local builds. The APK links the pinned
-[GPL-2.0-only core](https://github.com/nchapman/retroflux-gb/blob/ffe7c8b7b61d8fa1baaccbb7d9017908b85b4359/LICENSE)
+[GPL-2.0-only core](https://github.com/nchapman/retroflux-gb/blob/8d0c8e9b8e84694e9f8a1eed7d7105d99bd8b691/LICENSE)
 against this checkout's SDK. Do not distribute the combined APK as MIT-only;
 review licensing, notices and corresponding source requirements first.
+
+GB/GBC and Pulse are the default. To add GBA, NES and SNES, use
+`mise run android:check -- nintendo` and `mise run android:build -- nintendo`
+with the same SDK setup. Use uncompressed cartridges. See the
+[native profiles](native-playback.md) for storage and validation limits.
 
 ## Build and install
 
 Use Linux or macOS with Rust, mise and an ARM64 Android device (API 26 or
 newer) with a compatible GPU. The tasks use the mise Android SDK and Temurin
 11. In that SDK, install platform-tools, build-tools 30.0.3, platform android-31
-and NDK 26.1.10909125. `ANDROID_NDK_HOME` can override the NDK location.
+and NDK 26.1.10909125. `ANDROID_NDK_HOME` can override the NDK location. Set
+`ANDROID_PLATFORM=android-35` to link resources against an installed API 35
+platform instead of API 31.
 
 ```sh
 rustup target add aarch64-linux-android
@@ -50,12 +57,16 @@ adb -d shell am start -S -W -a android.intent.action.MAIN -c android.intent.cate
     -n org.retroflux.handheld/android.app.NativeActivity
 ```
 
-Use `ROMs/gbc/` for Game Boy Color. Put optional [ES-DE data](library.md#library-layout)
-in `files/ES-DE/` beside `files/ROMs/`. The demo lives in `ROMs/pulse/`.
+Use `ROMs/gbc/` for Game Boy Color. The `nintendo` build also accepts
+`ROMs/gba/`, `ROMs/nes/` and `ROMs/snes/` (`.sfc` or `.smc`). The demo lives
+in `ROMs/pulse/`. Loose files directly under `ROMs/` are ignored.
+Put optional [ES-DE data](library.md#library-layout) in `files/ES-DE/` and
+trusted [themes](emulationstation-themes.md#using-a-theme) in `files/Theme/`
+(default) or `files/Themes/<name>/`, beside `files/ROMs/`.
 If the external directory is unavailable, the app opens its internal Pulse
 library instead. Restore external storage and restart to see your games.
 
-Use uncompressed `.gb` or `.gbc` files up to 8 MiB. No Game Boy game is
+For Game Boy, use uncompressed `.gb` or `.gbc` files up to 8 MiB. No Game Boy game is
 included in the APK. The app saves battery RAM and cartridge clocks in
 internal storage on pause and clean exit, keyed by cartridge contents.
 These in-game saves are separate from the ten manual save-state slots.
@@ -65,7 +76,9 @@ originals elsewhere.
 ## Try it
 
 - Use the D-pad and A to open a system, then a game, or tap its row. Y opens Game Actions;
-  Start opens the UI size selector. B goes back in the library.
+  Start opens Appearance for UI size and theme selection. B goes back in the
+  library. [Navigation sounds](emulationstation-themes.md#motion-and-sound)
+  stop when the app loses focus or starts a game.
 - Use the D-pad, A, B, Start and Select in Game Boy games. In Pulse, hold B
   to reverse the moving bar. To pause, tap the screen, press
   Android Back or click both sticks together. The [game menu](ui.md#in-game-options)

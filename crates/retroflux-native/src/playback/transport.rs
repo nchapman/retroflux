@@ -77,8 +77,11 @@ impl<E: Emulator> Menu<NativeSession<E>> for Actions {
         !self.muted() && self.fast_ratio().is_none()
     }
 
-    fn status(&self, paused: bool) -> Status {
-        self.snapshot(paused)
+    fn status(&mut self, paused: bool) -> Status {
+        Status {
+            message: std::mem::take(&mut self.saves.warning),
+            ..self.snapshot(paused)
+        }
     }
 
     fn published(&mut self) {
@@ -180,11 +183,18 @@ impl<E: Emulator> Menu<NativeSession<E>> for Actions {
             }
             Command::Load => match self.slots.load(number) {
                 Ok(bytes) => {
-                    // Like a failed step, a failed SDK restore is terminal.
-                    session.restore_state(&mut player.host(&mut Discard, input), &bytes)?;
-                    self.fresh_frame = false;
-                    loaded = true;
-                    format!("Loaded state {number}")
+                    match session.restore_state(&mut player.host(&mut Discard, input), &bytes) {
+                        Ok(()) => {
+                            self.fresh_frame = false;
+                            loaded = true;
+                            format!("Loaded state {number}")
+                        }
+                        Err(error) if !session.is_failed() && !session.is_shutdown() => {
+                            eprintln!("Rejected state {number}: {error}");
+                            format!("Load failed slot {number}")
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 Err(error) => {
                     eprintln!("Loading state {number}: {error}");

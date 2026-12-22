@@ -23,6 +23,12 @@ Local and QEMU tests don't establish compatibility with physical hardware.
 For Mini controls and testing, follow the [Miyoo Mini guide](miyoo-mini.md).
 The rest of this page describes the SDL2 host.
 
+For a custom Linux build, add `nes` or `nintendo` to the `handheld` Cargo
+feature list. Use `ROMs/nes/` for NES. The `nintendo` feature also adds
+`ROMs/gba/` and `ROMs/snes/` (`.sfc` or `.smc`). Native extensions are
+reserved before any external core mapping.
+See [native playback](native-playback.md) for profiles and qualification gaps.
+
 ## Try the handheld build on Linux
 
 Install mise, Mesa, and the SDL2 and ALSA development packages. Use a graphical
@@ -47,7 +53,7 @@ Use a **test copy**: the simulated card, saves and preferences are all under
 | Confirm / back | A / B | Z / X |
 | X / Y (Game Actions in library) | X / Y | A / S |
 | Shoulders | L / R | Q / W |
-| Start (library size) / Select | Start / Select | Enter / Backspace |
+| Start (Appearance) / Select | Start / Select | Enter / Backspace |
 | Pause, go back, exit at library root | Tap Menu | Escape or F1 |
 | Close the local host | — | F10 |
 
@@ -111,7 +117,13 @@ Paths relative to the card root are:
 - `ROMs/` — [system directories](library.md#library-layout), with favorites and play statistics in sibling `ES-DE/` data.
 - `Saves/Retroflux/` — battery saves, states and session settings.
 - `.userdata/tg5040/Retroflux/` (Brick) or `.userdata/anbernic/Retroflux/`
-  (RG40XX V) — navigation history and UI size.
+  (RG40XX V) — navigation history, UI size and theme settings.
+
+Install trusted [themes](emulationstation-themes.md#using-a-theme) in `Theme/`
+(default) or `Themes/<name>/` under that device's Retroflux data directory
+(`$USERDATA_PATH/Retroflux` on LessUI). Press **Start** → **Theme** to switch.
+The SDL2 build supports [navigation sounds](emulationstation-themes.md#motion-and-sound);
+the Miyoo build doesn't open a menu audio device.
 
 Only `--device` reads `RETROFLUX_READY`. If the launcher needs a readiness
 signal, it can supply an absolute file path in a private temporary directory.
@@ -133,7 +145,7 @@ exec ./retroflux-handheld --lessui --trusted-core ./flycast_libretro.so chd,gdi
 
 For a local build, append the same arguments after `--local target/brick/sd`
 using a library built for the development host. Only select extensions the
-core advertises. Pulse, GB and GBC stay on their built-in cores. The browser
+core advertises. All compiled native formats stay on their built-in cores. The browser
 never selects an executable from a ROM name, system tag or directory scan.
 
 **This executes native code without a sandbox.** Trust the path, library,
@@ -189,7 +201,7 @@ round trip in temporary storage. It does **not** emulate the display, drivers,
 physical buttons, SD filesystem or device timing.
 
 These are private builds. The binary links the pinned
-[GPL-2.0-only Retroflux GB](https://github.com/nchapman/retroflux-gb/blob/ffe7c8b7b61d8fa1baaccbb7d9017908b85b4359/LICENSE)
+[GPL-2.0-only Retroflux GB](https://github.com/nchapman/retroflux-gb/blob/8d0c8e9b8e84694e9f8a1eed7d7105d99bd8b691/LICENSE)
 and embeds [Inter Tight](../crates/retroflux-ui/fonts/OFL.txt). Review licensing,
 notices and corresponding source obligations before distribution.
 

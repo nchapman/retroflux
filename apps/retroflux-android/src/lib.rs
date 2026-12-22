@@ -28,6 +28,82 @@ fn library_root(
     prepare(storage)
 }
 
+#[cfg(any(target_os = "android", test))]
+fn library_menu(
+    root: std::path::PathBuf,
+    storage: std::path::PathBuf,
+) -> retroflux_frontend::menu::Menu {
+    use retroflux_frontend::{Library, menu::Menu};
+    let theme = root.with_file_name("Theme");
+    let library = Library {
+        root,
+        options: Default::default(),
+    };
+    let mut menu = Menu::with_storage(library, storage, true, retroflux_native::EXTENSIONS);
+    menu.load_optional_theme(&theme);
+    menu
+}
+
+#[test]
+fn discovery_uses_the_compiled_native_extensions() {
+    use retroflux_frontend::menu::{Menu, Message};
+    use retroflux_native::EXTENSIONS;
+    use std::time::{Duration, Instant};
+
+    let storage = tempfile::tempdir().unwrap();
+    let root = library_root(storage.path(), None).unwrap();
+    let candidates = ["gb", "gbc", "gba", "nes", "sfc", "smc", "chd", "zip"];
+    for ext in candidates {
+        let name = format!("{ext}.{}", ext.to_uppercase());
+        std::fs::write(root.join("pulse").join(name), []).unwrap();
+    }
+    let mut menu = library_menu(root, storage.path().into());
+    let end = Instant::now() + Duration::from_secs(5);
+    let wait = |menu: &mut Menu| {
+        while menu.loading() {
+            assert!(Instant::now() < end);
+            menu.update();
+            std::thread::yield_now();
+        }
+    };
+    wait(&mut menu);
+    assert!(menu.apply(Message::Browse(0)).is_none());
+    wait(&mut menu);
+    let names: Vec<_> = (0..)
+        .map_while(|i| menu.apply(Message::Browse(i)).map(|game| game.name))
+        .collect();
+    assert!(names.iter().any(|name| name == "Pulse"));
+    for ext in candidates {
+        assert_eq!(
+            names.iter().any(|name| name == ext),
+            EXTENSIONS.contains(&ext),
+            "{ext}"
+        );
+    }
+    #[cfg(feature = "gb")]
+    assert!(EXTENSIONS.contains(&"gb") && EXTENSIONS.contains(&"gbc"));
+    #[cfg(feature = "nintendo")]
+    for ext in ["gba", "nes", "sfc", "smc"] {
+        assert!(EXTENSIONS.contains(&ext), "{ext}");
+    }
+}
+
+#[test]
+fn theme_follows_the_external_library_not_internal_preferences() {
+    use retroflux_frontend::{Application, Platform};
+
+    let storage = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let root = library_root(storage.path(), Some(external.path())).unwrap();
+    let theme = external.path().join("Theme");
+    std::fs::create_dir(&theme).unwrap();
+    std::fs::write(theme.join("capabilities.xml"), "<themeCapabilities/>").unwrap();
+    let menu = library_menu(root, storage.path().into());
+    let mut app = Application::<retroflux_native::Game>::new(Platform::Android, menu);
+    app.set_menu_active(false);
+    assert!(app.set_menu_active(true));
+}
+
 #[test]
 fn external_library_keeps_an_existing_demo() {
     let storage = tempfile::tempdir().unwrap();

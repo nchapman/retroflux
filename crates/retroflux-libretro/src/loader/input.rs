@@ -39,6 +39,12 @@ impl InputInfo {
         &self.controllers
     }
 
+    pub(super) fn advertises_controller(&self, port: u32, device: u32) -> bool {
+        self.controllers
+            .iter()
+            .any(|c| c.port == port && (device == RETRO_DEVICE_NONE || c.id == device))
+    }
+
     // Some cores label standard buttons without registering selectable types.
     // Infer only this fixed layout, never arbitrary devices or extra ports.
     pub(super) fn describes_pad_pair(&self) -> bool {
@@ -162,6 +168,11 @@ unsafe fn controllers(raw: *const retro_controller_info) -> Option<Vec<Controlle
             }
             for i in 0..info.num_types as usize {
                 let choice = info.types.add(i).read();
+                // Beetle PSX 0e58788 (input.c) counts its trailing {NULL, 0}.
+                // Ignore only that terminator, not malformed or unnamed devices.
+                if choice.desc.is_null() && choice.id == 0 && i + 1 == info.num_types as usize {
+                    break;
+                }
                 entries.push(ControllerType {
                     port: port as u32,
                     id: choice.id,
@@ -280,11 +291,24 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        assert!(env.input.rumble.is_none());
+        env = new_session();
         host.av = &mut init;
         let rumble = callbacks::invoke(&mut env, Some(&mut host), false, negotiate)
             .unwrap()
             .unwrap();
         host.av = &mut run;
+        // Owner-thread calls are events, including identical writes and stops.
+        for (strong, weak) in [(1, 1), (1, 1), (32000, 16000), (0, 0), (0, 0)] {
+            callbacks::invoke(&mut env, Some(&mut host), true, || {
+                // SAFETY: The negotiated callback takes only ABI scalars.
+                unsafe {
+                    assert!(rumble(2, RETRO_RUMBLE_STRONG, strong));
+                    assert!(rumble(2, RETRO_RUMBLE_WEAK, weak));
+                }
+            })
+            .unwrap();
+        }
         // The worker can run even between exports. Queuing cannot confirm
         // device support, so it must not report success.
         std::thread::spawn(move || {
@@ -347,6 +371,16 @@ mod tests {
         assert_eq!(
             run.0,
             [
+                (2, RumbleMotor::Strong, 1),
+                (2, RumbleMotor::Weak, 1),
+                (2, RumbleMotor::Strong, 1),
+                (2, RumbleMotor::Weak, 1),
+                (2, RumbleMotor::Strong, 32000),
+                (2, RumbleMotor::Weak, 16000),
+                (2, RumbleMotor::Strong, 0),
+                (2, RumbleMotor::Weak, 0),
+                (2, RumbleMotor::Strong, 0),
+                (2, RumbleMotor::Weak, 0),
                 (1, RumbleMotor::Strong, u16::MAX),
                 (2, RumbleMotor::Strong, 1000),
                 (2, RumbleMotor::Weak, 0),
@@ -491,6 +525,66 @@ mod tests {
             description: "Special pad".into(),
         });
         assert!(!info.describes_pad_pair());
+    }
+
+    #[test]
+    fn explicit_controller_requires_the_exact_choice_on_the_requested_port() {
+        let mut info = InputInfo::default();
+        assert!(!info.advertises_controller(0, RETRO_DEVICE_NONE));
+        assert!(!info.advertises_controller(0, RETRO_DEVICE_JOYPAD));
+        for (port, id) in [(0, RETRO_DEVICE_JOYPAD), (1, 0x101)] {
+            info.controllers.push(ControllerType {
+                port,
+                id,
+                description: "Pad".into(),
+            });
+            assert!(info.advertises_controller(port, id));
+            assert!(info.advertises_controller(port, RETRO_DEVICE_NONE));
+        }
+        assert!(!info.advertises_controller(0, 0x101));
+        assert!(!info.advertises_controller(1, RETRO_DEVICE_JOYPAD));
+        assert!(!info.advertises_controller(1, 0x201));
+        assert!(!info.advertises_controller(2, RETRO_DEVICE_NONE));
+        assert!(!info.advertises_controller(u32::MAX, 0x101));
+    }
+
+    #[test]
+    fn counted_trailing_sentinel_preserves_advertised_devices_only() {
+        let pad = retro_controller_description {
+            desc: c"DualShock".as_ptr(),
+            id: 517,
+        };
+        let end = retro_controller_description {
+            desc: ptr::null(),
+            id: 0,
+        };
+        let read = |types: &[retro_controller_description]| {
+            let port = retro_controller_info {
+                types: types.as_ptr(),
+                num_types: types.len() as u32,
+            };
+            let table = [
+                port,
+                port,
+                retro_controller_info {
+                    types: ptr::null(),
+                    num_types: 0,
+                },
+            ];
+            // SAFETY: Both ports share the counted slice and the table is terminated.
+            unsafe { controllers(table.as_ptr()) }
+        };
+        let devices = read(&[pad, end]).unwrap();
+        assert_eq!(
+            devices,
+            [0, 1].map(|port| ControllerType {
+                port,
+                id: 517,
+                description: "DualShock".into()
+            })
+        );
+        assert!(read(&[end, pad]).is_none());
+        assert!(read(&[pad, retro_controller_description { id: 517, ..end }]).is_none());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Keep checkpoints in a separate preview worker. The live core and the
 //! independent power-on verifier never load or capture state.
+mod action;
 mod endpoint;
 mod player;
 pub(super) use endpoint::decision_url;
@@ -41,7 +42,10 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
     Command::new("playtest")
         .about("Prototype: choose among simulated inputs and verify a new recording from power-on")
         .arg(core)
-        .arg(single_pad_arg())
+        .arg(single_pad_arg().conflicts_with_all(["reference-controller", "candidate-controller"]))
+        .args(super::controllers::arguments())
+        .arg(Arg::new("rumble").long("rumble").action(ArgAction::SetTrue)
+            .help("Require motor feedback and verify frame-end levels during playtest"))
         .arg(crate::firmware::argument())
         .arg(content)
         .arg(
@@ -66,8 +70,8 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .long("choice")
                 .required(true)
                 .action(ArgAction::Append)
-                .value_name("BUTTONS")
-                .help("P1 chord such as right+a, or idle (repeat for 2–8 choices)"),
+                .value_name("ACTION")
+                .help("idle or simultaneous inputs such as right+a or p1:lx=-123+p2:b (p1–p4, default p1; lx/ly/rx/ry: -32768..32767; repeat for 2–8 choices)"),
         )
         .arg(
             Arg::new("decisions")
@@ -131,18 +135,7 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
 fn actions(args: &ArgMatches) -> AppResult<Vec<(&str, Frame)>> {
     let mut actions = Vec::new();
     for name in args.get_many::<String>("choice").unwrap() {
-        let mut mask = 0u16;
-        if name != "idle" {
-            for button in name.split('+') {
-                let bit = 1 << button.parse::<retroflux_core::Button>()? as usize;
-                if mask & bit != 0 {
-                    return Err(format!("duplicate button in {name}").into());
-                }
-                mask |= bit;
-            }
-        }
-        let mut input = Frame::default();
-        input.0[..2].copy_from_slice(&mask.to_le_bytes());
+        let input = action::parse(name)?;
         if actions.iter().any(|&(_, other)| other == input) {
             return Err(format!("duplicate choice {name}").into());
         }
@@ -156,6 +149,7 @@ fn actions(args: &ArgMatches) -> AppResult<Vec<(&str, Frame)>> {
 
 struct Route<'a> {
     single_pad: bool,
+    layout: retroflux_recording::ControllerLayout,
     firmware: &'a Firmware,
     start: Summary,
     steps: Vec<(Frame, Summary)>,
@@ -179,7 +173,7 @@ impl Route<'_> {
         seen: &mut HashSet<[u8; 32]>,
     ) -> AppResult<()> {
         let mut prefix = Replay::open(path)?;
-        prefix.check_controllers(self.single_pad)?;
+        prefix.check_layout(self.single_pad, &self.layout)?;
         prefix.check_content(self.start.content.unwrap())?;
         // Retain a summary per step, including during replay fallback.
         if prefix.frames > 10_000 {
@@ -206,7 +200,7 @@ impl Route<'_> {
         } else {
             "preview"
         };
-        let mut core = Peer::oracle(args, label, self.firmware)?;
+        let mut core = Peer::oracle(args, label, self.firmware, &self.layout.reference)?;
         check(label, 0, &self.start, &core.receive(0)?)?;
         for (i, &(input, ref expected)) in self.steps.iter().enumerate() {
             if let Some(file) = &mut recording
@@ -222,7 +216,7 @@ impl Route<'_> {
 
     fn verify(&self, args: &ArgMatches, path: &Path) -> AppResult<()> {
         let recording = Replay::open(path)?;
-        recording.check_controllers(self.single_pad)?;
+        recording.check_layout(self.single_pad, &self.layout)?;
         recording.check_content(self.start.content.unwrap())?;
         if recording.frames != self.steps.len() as u64 {
             return Err("recording length differs from route".into());
@@ -341,7 +335,7 @@ impl Checkpoints {
         // input so the next checkpoint costs one hold, not the whole route.
         let resumed = route.advance(&mut self.branch, frame, input)?;
         for (stage, result) in [("selected preview", preview), ("resumed branch", &resumed)] {
-            // Oracle channels are video, audio, AV. Only speculative audio
+            // Oracle channels are video, audio, AV, optional rumble. Only speculative audio
             // may differ; the witness and final replay include it.
             let channel = if result.shutdown != actual.shutdown {
                 "shutdown"
@@ -351,6 +345,8 @@ impl Checkpoints {
                 "video"
             } else if result.hashes[2] != actual.hashes[2] {
                 "AV metadata"
+            } else if result.hashes.get(3) != actual.hashes.get(3) {
+                "rumble"
             } else {
                 continue;
             };
@@ -379,18 +375,27 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
     let path = args.get_one::<PathBuf>("record-input").unwrap();
     let hold = *args.get_one::<u32>("hold").unwrap();
     let decisions = *args.get_one::<u32>("decisions").unwrap();
+    let layout = super::controllers::from_args(args)?;
     let player = Player::new(args)?;
     let started = Instant::now();
-    let mut live = Peer::oracle(args, "live", firmware)?;
+    let mut live = Peer::oracle(args, "live", firmware, &layout.reference)?;
     let mut route = Route {
+        layout,
         single_pad: args.get_flag("single-pad"),
         firmware,
         start: live.receive(0)?,
         steps: Vec::new(),
         deadline: started + Duration::from_secs(600),
     };
-    let mut recording =
-        Recording::create_with_controllers(path, route.start.content.unwrap(), route.single_pad)?;
+    if args.get_flag("rumble") && route.start.unavailable != 0 {
+        return Err("rumble unavailable on reference at frame 0".into());
+    }
+    let mut recording = Recording::create_with_layout(
+        path,
+        route.start.content.unwrap(),
+        route.single_pad,
+        &route.layout,
+    )?;
     let mut seen = HashSet::new();
     if let Some(prefix) = args.get_one::<PathBuf>("prefix-input") {
         route.extend_from_recording(&mut live, prefix, &mut recording, &mut seen)?;

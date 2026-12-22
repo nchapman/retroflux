@@ -36,14 +36,14 @@ impl Route<'_> {
         })
     }
 
-    // Only hashes cross the socket. Ending on the first change avoids
-    // losing evidence if a later step changes the bytes back again.
+    // Stop at the first persistent memory change, not a motor change.
+    // A later step may change the bytes back again.
     fn discover(&self, length: u64) -> AppResult<Option<Window>> {
         let mut recording = self.open()?;
-        let channels = [
+        let channels = self.probe_channels(vec![
             Channel::Memory(MemoryRegion::SaveRam),
             Channel::Memory(MemoryRegion::Rtc),
-        ];
+        ]);
         let (mut peer, initial) = self.start(self.candidate, "candidate", &channels)?;
         let validate = |observation: &Summary, frame| -> AppResult<()> {
             if let Some((index, reason)) = &observation.invalid {
@@ -68,7 +68,7 @@ impl Route<'_> {
         for frame in 1..=self.live_frames() {
             let observation = step(&mut peer, frame, Frame(recording.read_frame()?))?;
             validate(&observation, frame)?;
-            if observation.hashes != initial.hashes {
+            if observation.hashes[..2] != initial.hashes[..2] {
                 window = Some(Window {
                     at: frame.saturating_sub(length),
                     end: frame,

@@ -1,0 +1,163 @@
+name: Package tagged Retroflux source
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      publish:
+        required: true
+        type: boolean
+      recipe:
+        description: Full Retroflux revision containing these packaging tools
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.repository }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  RUSTUP_TOOLCHAIN: '1.99.0'
+  PRODUCT: ${{ github.event.repository.name }}
+  TAG: ${{ inputs.tag }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      revision: ${{ steps.identity.outputs.revision }}
+    steps:
+      - name: Accept stable versions only
+        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          path: source
+          persist-credentials: false
+      - name: Check the tagged commit and workspace version
+        id: identity
+        run: |
+          revision=$(git -C source rev-parse HEAD)
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_SHA" != "$revision" ]]; then
+            echo '::error::Tag moved since push'
+            exit 1
+          fi
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("source/Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [[ "$TAG" != "v$version" ]]; then
+            echo "::error::Tag $TAG does not match workspace version $version"
+            exit 1
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: nchapman/retroflux
+          ref: ${{ inputs.recipe }}
+          path: recipe
+          persist-credentials: false
+      - name: Package complete corresponding source
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          mkdir dist
+          python3 -B recipe/tools/release_source.py --product "$PRODUCT" --version "${TAG#v}" \
+            --source "$PWD/source" --output "$PWD/dist"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-source
+          path: dist/*-source-vendored.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  build:
+    needs: source
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: nchapman/retroflux
+          ref: ${{ inputs.recipe }}
+          path: recipe
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-source
+      - name: Install Rust and native dependencies
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends pkg-config libudev-dev libasound2-dev
+            if [[ "$PRODUCT" != retroflux ]]; then
+              rustup target add aarch64-linux-android
+            fi
+          fi
+      - name: Build offline from the exact source archive being distributed
+        env:
+          CARGO_NET_OFFLINE: 'true'
+          REVISION: ${{ needs.source.outputs.revision }}
+        run: |
+          root="$PRODUCT-${TAG#v}"
+          python -m tarfile -e "$root-source-vendored.tar.gz" . --filter data
+          [[ $(<"$root/REVISION") == "$REVISION" ]]
+          mkdir dist
+          args=()
+          if [[ "$RUNNER_OS" == Linux && "$PRODUCT" != retroflux ]]; then
+            args+=(--android-ndk "${ANDROID_NDK_HOME:?}")
+          fi
+          python -B recipe/tools/release_build.py --product "$PRODUCT" --version "${TAG#v}" \
+            --source "$PWD/$root" --output "$PWD/dist" "${args[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.runner }}
+          path: dist/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  verify:
+    needs: [source, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: nchapman/retroflux
+          ref: ${{ inputs.recipe }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: Verify the complete set and generate SHA256SUMS
+        env:
+          REVISION: ${{ needs.source.outputs.revision }}
+        run: python3 -B tools/release_publish.py verify dist "$PRODUCT" "$TAG" "$REVISION"
+      - name: Publish without overwriting existing downloads
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ needs.source.outputs.revision }}
+        run: python3 -B tools/release_publish.py publish dist "$PRODUCT" "$TAG" "$REVISION"

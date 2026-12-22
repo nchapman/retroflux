@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -8,13 +9,191 @@ use super::*;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+#[test]
+fn discovery_and_dispatch_agree_for_this_build() {
+    for ext in crate::EXTENSIONS {
+        let path = format!("game.{}", ext.to_ascii_uppercase());
+        assert!(Cartridge::new(path.into(), Path::new("saves")).is_ok());
+    }
+    let members = Cartridge::member_extensions();
+    for (ext, enabled) in [
+        ("pulse", true),
+        ("gb", cfg!(feature = "gb")),
+        ("gbc", cfg!(feature = "gb")),
+        ("gba", cfg!(feature = "gba")),
+        ("nes", cfg!(feature = "nes")),
+        ("sfc", cfg!(feature = "snes")),
+        ("gg", cfg!(feature = "sega")),
+        ("chd", cfg!(feature = "playstation")),
+        ("cue", cfg!(feature = "playstation")),
+        (
+            "bin",
+            cfg!(feature = "sega") != cfg!(feature = "playstation"),
+        ),
+        ("so", false),
+    ] {
+        let archived = match ext {
+            "bin" => cfg!(feature = "sega"),
+            "chd" | "cue" => false,
+            _ => enabled,
+        };
+        assert_eq!(members.iter().any(|s| s == ext), archived, "{ext}");
+        let member = format!("nested/game.{}", ext.to_ascii_uppercase());
+        let cart = Cartridge::from_member("outer.zip".into(), Path::new("saves"), &member, vec![3]);
+        assert_eq!(cart.is_ok(), archived, "{ext}");
+        if let Ok(mut cart) = cart {
+            assert_eq!(cart.paths().0, Path::new("outer.zip"));
+            assert_eq!(cart.read().unwrap(), [3]);
+        }
+        assert_eq!(crate::EXTENSIONS.contains(&ext), enabled, "{ext}");
+        let path = format!("game.{ext}");
+        assert_eq!(
+            Cartridge::new(path.into(), Path::new("saves")).is_ok(),
+            enabled,
+            "{ext}"
+        );
+    }
+}
+
+#[test]
+fn controller_samples_keep_ports_separate_and_clear_together_on_suspend() {
+    let playback = Playback {
+        controls: Arc::default(),
+        worker: None,
+    };
+    let mut pads = [Pad::default(); PLAYERS];
+    pads[1].buttons[Button::A as usize] = true;
+    playback.send(Command::Resume);
+    playback.send(Command::Pads(pads));
+    assert_eq!(playback.controls.state.lock().unwrap().pads, pads);
+    playback.send(Command::Suspend);
+    playback.send(Command::Pads(pads));
+    assert_eq!(
+        playback.controls.state.lock().unwrap().pads,
+        [Pad::default(); PLAYERS]
+    );
+}
+
+#[cfg(feature = "nintendo")]
+#[test]
+#[ignore = "requires the four original package conformance probes"]
+fn switch_native_systems_and_reopen_slots() {
+    let saves = switch_cartridges("RETROFLUX_NATIVE_PROBES", &["gb", "gba", "nes", "sfc"]);
+    let count = |ext: &str| {
+        saves
+            .path()
+            .read_dir()
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|e| e == ext))
+            .count()
+    };
+    assert_eq!(count("srm"), 4);
+    assert_eq!(count("rtc"), 1);
+    assert_eq!(count("state0"), 4);
+}
+
+#[cfg(feature = "sega")]
+#[test]
+#[ignore = "requires local conformance.md, conformance.sms and conformance.gg cartridges"]
+fn switch_sega_systems_and_reopen_slots() {
+    switch_cartridges("RETROFLUX_SEGA_PROBES", &["md", "sms", "gg"]);
+}
+
+#[cfg(any(feature = "nintendo", feature = "sega"))]
+fn switch_cartridges(variable: &str, formats: &[&str]) -> tempfile::TempDir {
+    let probes = std::path::PathBuf::from(std::env::var_os(variable).unwrap());
+    let saves = tempfile::tempdir().unwrap();
+    for reload in [false, true] {
+        for ext in formats {
+            let path = probes.join(format!("conformance.{ext}"));
+            let (playback, wakes) = worker(Cartridge::new(path, saves.path()).unwrap());
+            playback.send(Command::Resume);
+            assert!(next(&playback, &wakes).settings.is_some());
+            playback.send(Command::Pause);
+            assert_eq!(next(&playback, &wakes).indicator, Some("Paused"));
+            if !reload {
+                playback.command(Action::Save);
+                assert_eq!(next(&playback, &wakes).message, "Saved state 0", "{ext}");
+            }
+            playback.command(Action::Reset);
+            assert_eq!(next(&playback, &wakes).message, "Reset");
+            playback.command(Action::Load);
+            assert!(next(&playback, &wakes).loaded, "{ext}");
+            playback.join().unwrap();
+        }
+    }
+    saves
+}
+
+#[cfg(feature = "playstation")]
+#[test]
+#[ignore = "requires a trusted local disc and pinned firmware"]
+fn disc_card_layouts_have_independent_saves_and_slots() {
+    use native_retroflux_psx::Core;
+    let dir = tempfile::tempdir().unwrap();
+    let path = std::path::PathBuf::from(std::env::var_os("RETROFLUX_TEST_DISC").unwrap());
+    let launch = || worker(Cartridge::new(path.clone(), dir.path()).unwrap());
+    assert!(launch().0.join().unwrap_err().contains("system folder"));
+    let system = dir.path().join("system");
+    std::fs::create_dir(&system).unwrap();
+    std::fs::copy(
+        std::env::var_os("RETROFLUX_TEST_BIOS").unwrap(),
+        system.join(Core::FIRMWARE[0].name),
+    )
+    .unwrap();
+    for (i, value) in ["enabled", "disabled", "disabled"].into_iter().enumerate() {
+        let (playback, wakes) = launch();
+        let send = |action| {
+            playback.command(action);
+            next(&playback, &wakes)
+        };
+        playback.send(Command::Resume);
+        assert!(next(&playback, &wakes).settings.is_some());
+        playback.send(Command::Pause);
+        assert_eq!(next(&playback, &wakes).indicator, Some("Paused"));
+        let slot = send(Action::Load);
+        assert_eq!(slot.loaded, i == 2, "{}", slot.message);
+        assert_eq!(send(Action::Save).message, "Saved state 0");
+        assert_eq!(send(Action::Reset).message, "Reset");
+        assert!(send(Action::Load).loaded);
+        assert_eq!(
+            send(Action::Edit(Edit::Set(
+                Field::Core("retroflux_psx_card2".into()),
+                value.into()
+            )))
+            .message,
+            "Save and reload to apply"
+        );
+        assert_eq!(
+            send(Action::Edit(Edit::Save { game: true })).message,
+            "Saved for game"
+        );
+        playback.join().unwrap();
+    }
+    let mut sizes: Vec<_> = dir
+        .path()
+        .read_dir()
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|e| e == "srm"))
+        .map(|entry| entry.metadata().unwrap().len())
+        .collect();
+    sizes.sort();
+    assert_eq!(sizes, [131072, 262144]);
+}
+
 fn cartridge() -> tempfile::NamedTempFile {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = tempfile::Builder::new()
+        .suffix(".pulse")
+        .tempfile()
+        .unwrap();
     std::fs::write(file.path(), [3]).unwrap();
     file
 }
 
 // Synthetic MBC3 cartridge with 8 KiB battery RAM and an RTC. Loop at entry.
+#[cfg(feature = "gb")]
 fn gb_image() -> Vec<u8> {
     let mut rom = vec![0; 32 * 1024];
     rom[0x100..0x102].copy_from_slice(&[0x18, 0xfe]);
@@ -90,16 +269,14 @@ fn resume_announces_on_a_repeat_and_coalesces_with_a_new_frame() {
     let (mut player, _frames) = Player::new(Instant::now());
     player.command(Transport::Pause, Instant::now());
     play::<Still>(
-        Cartridge::Pulse {
-            path: file.path().into(),
-            saves: dir.path().to_path_buf(),
-        },
+        Cartridge::new(file.path().into(), dir.path()).unwrap(),
         player,
         Worker {
             controls: &controls,
             wake: &wake,
         },
         |_, _| None,
+        cartridge::cartridge,
     )
     .unwrap();
     let updates = controls.state.into_inner().unwrap().updates;
@@ -109,6 +286,7 @@ fn resume_announces_on_a_repeat_and_coalesces_with_a_new_frame() {
 }
 
 #[test]
+#[cfg(feature = "gb")]
 fn game_boy_publishes_native_frames_and_checkpoints_on_pause() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Test.GB");
@@ -152,6 +330,7 @@ fn game_boy_publishes_native_frames_and_checkpoints_on_pause() {
 }
 
 #[test]
+#[cfg(feature = "gb")]
 fn battery_follows_content_between_launches_and_rejects_truncated_saves() {
     let dir = tempfile::tempdir().unwrap();
     let bytes = gb_image();
@@ -166,9 +345,15 @@ fn battery_follows_content_between_launches_and_rejects_truncated_saves() {
     first.battery()[23].set(99);
     saves.checkpoint(&mut first, &mut host).unwrap();
     drop(saves);
-    let renamed = Cartridge::new("after.gbc".into(), dir.path()).unwrap();
-    let mut second = load();
-    let files = Saves::restore(&renamed, &bytes, &mut second, &mut host).unwrap();
+    let mut renamed = Cartridge::from_member(
+        "after.zip".into(),
+        dir.path(),
+        "nested/other.gbc",
+        bytes.clone(),
+    )
+    .unwrap();
+    let (mut second, member) = cartridge::cartridge::<GameBoy>(&mut renamed, &[]).unwrap();
+    let files = Saves::restore(&renamed, &member, &mut second, &mut host).unwrap();
     assert_eq!(second.battery()[23].get(), 99);
     drop(files);
     let save = dir
@@ -184,6 +369,7 @@ fn battery_follows_content_between_launches_and_rejects_truncated_saves() {
 }
 
 #[test]
+#[cfg(feature = "gb")]
 fn transient_save_conflict_on_pause_keeps_session_and_retries_on_exit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cart.gb");
@@ -217,12 +403,13 @@ fn transient_save_conflict_on_pause_keeps_session_and_retries_on_exit() {
 }
 
 #[test]
+#[cfg(feature = "gb")]
 fn reject_unrecognized_empty_and_oversized_cartridges() {
     let dir = tempfile::tempdir().unwrap();
-    assert!(Cartridge::new("wrong.gba".into(), dir.path()).is_err());
+    assert!(Cartridge::new("wrong.unknown".into(), dir.path()).is_err());
     let path = dir.path().join("game.gb");
     let file = std::fs::File::create(&path).unwrap();
-    let cart = Cartridge::new(path, dir.path()).unwrap();
+    let mut cart = Cartridge::new(path, dir.path()).unwrap();
     assert!(cart.read().is_err());
     file.set_len(8 * 1024 * 1024 + 1).unwrap();
     assert!(cart.read().is_err());
@@ -235,10 +422,7 @@ fn invalid_cartridge_wakes_host_without_opening_audio_or_publishing() {
     std::fs::write(file.path(), [16]).unwrap();
     let (wake, wakes) = mpsc::channel();
     let (playback, mut frames) = Playback::spawn(
-        Cartridge::Pulse {
-            path: file.path().into(),
-            saves: dir.path().to_path_buf(),
-        },
+        Cartridge::new(file.path().into(), dir.path()).unwrap(),
         move || wake.send(()).unwrap(),
         |_, _| panic!("unexpected audio open"),
     )
@@ -257,10 +441,7 @@ fn muted_playback_samples_latest_pad_and_resets_it_across_focus_loss() {
     let dir = tempfile::tempdir().unwrap();
     let file = cartridge();
     let (playback, mut frames) = Playback::spawn(
-        Cartridge::Pulse {
-            path: file.path().into(),
-            saves: dir.path().to_path_buf(),
-        },
+        Cartridge::new(file.path().into(), dir.path()).unwrap(),
         move || {
             let _ = wake.send(());
         },
@@ -277,8 +458,10 @@ fn muted_playback_samples_latest_pad_and_resets_it_across_focus_loss() {
     opens.recv_timeout(TIMEOUT).unwrap();
     let mut reverse = Pad::default();
     reverse.buttons[Button::B as usize] = true;
-    playback.send(Command::Pad(Pad::default()));
-    playback.send(Command::Pad(reverse));
+    let mut pads = [Pad::default(); PLAYERS];
+    playback.send(Command::Pads(pads));
+    pads[0] = reverse;
+    playback.send(Command::Pads(pads));
     release.send(()).unwrap();
     wakes.recv_timeout(TIMEOUT).unwrap();
     playback.send(Command::Pause);
@@ -355,8 +538,31 @@ fn losing_the_audio_device_keeps_video_running_and_resume_reopens_sound() {
     assert!(devices.try_recv().is_err(), "do not reopen on every step");
     playback.send(Command::Pause);
     assert_eq!(next(&playback, &wakes).indicator, Some("Paused"));
-    let _device = resume();
-    playback.join().unwrap();
+    let mut device = resume();
+    playback.send(Command::Pause);
+    assert_eq!(next(&playback, &wakes).indicator, Some("Paused"));
+    let mut samples = [1.0; 1024];
+    device(&mut samples);
+    assert!(samples[..480].iter().any(|&x| x != 0.0));
+    assert!(samples[480..].iter().all(|&x| x == 0.0));
+    device(&mut samples);
+    assert_eq!(samples, [0.0; 1024]);
+    playback.send(Command::Resume);
+    assert_eq!(next(&playback, &wakes).indicator, None);
+    assert!(devices.try_recv().is_err(), "menu reopened healthy audio");
+
+    playback.send(Command::Pause);
+    assert_eq!(next(&playback, &wakes).indicator, Some("Paused"));
+    drop(device); // Loss while blocked in the menu: no step can detect it.
+    // Keep the reader alive but don't run another callback. Bound the join
+    // itself so even a broken drain can't hang the test in Playback::drop.
+    let _unresponsive = resume();
+    let (done, joined) = mpsc::channel();
+    thread::spawn(move || done.send(playback.join()).unwrap());
+    joined
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap()
+        .unwrap();
 }
 
 #[test]
@@ -365,10 +571,7 @@ fn stop_while_paused_notifies_completion_without_a_frame() {
     let dir = tempfile::tempdir().unwrap();
     let file = cartridge();
     let (playback, mut frames) = Playback::spawn(
-        Cartridge::Pulse {
-            path: file.path().into(),
-            saves: dir.path().to_path_buf(),
-        },
+        Cartridge::new(file.path().into(), dir.path()).unwrap(),
         move || wake.send(()).unwrap(),
         |_, _| panic!("unexpected audio open"),
     )
@@ -387,10 +590,7 @@ fn drop_stops_a_sleeping_worker() {
     let dir = tempfile::tempdir().unwrap();
     let file = cartridge();
     let (playback, _) = Playback::spawn(
-        Cartridge::Pulse {
-            path: file.path().into(),
-            saves: dir.path().to_path_buf(),
-        },
+        Cartridge::new(file.path().into(), dir.path()).unwrap(),
         move || wake.send(()).unwrap(),
         |_, _| panic!("unexpected audio open"),
     )
@@ -431,6 +631,36 @@ fn next(playback: &Playback, wakes: &mpsc::Receiver<()>) -> Status {
 }
 
 #[test]
+#[cfg(feature = "gb")]
+fn empty_battery_and_clock_warn_once_on_native_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Test.gb");
+    std::fs::write(&path, gb_image()).unwrap();
+    let launch = || worker(Cartridge::new(path.clone(), dir.path()).unwrap());
+    let (playback, wakes) = launch();
+    playback.send(Command::Resume);
+    assert!(next(&playback, &wakes).message.is_empty());
+    playback.join().unwrap();
+    for entry in dir.path().read_dir().unwrap() {
+        let file = entry.unwrap().path();
+        if matches!(
+            file.extension().and_then(|s| s.to_str()),
+            Some("srm" | "rtc")
+        ) {
+            std::fs::write(file, []).unwrap();
+        }
+    }
+    let (playback, wakes) = launch();
+    playback.send(Command::Resume);
+    let warning = next(&playback, &wakes).message;
+    assert!(warning.contains("RAM: Empty save"), "{warning}");
+    assert!(warning.contains("RTC: Empty save"), "{warning}");
+    playback.send(Command::Pause);
+    assert!(next(&playback, &wakes).message.is_empty());
+    playback.join().unwrap();
+}
+
+#[test]
 fn paused_commands_restore_real_state_in_order_and_keep_load_notice() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Test.pulse");
@@ -454,6 +684,12 @@ fn paused_commands_restore_real_state_in_order_and_keep_load_notice() {
         Some(&[3][..]),
     )
     .unwrap();
+    // Valid state container but the payload has the wrong size for Pulse.
+    slots.save(SLOT_COUNT - 1, &[12, 13]).unwrap();
+    playback.command(Action::Load);
+    let rejected = next(&playback, &wakes);
+    assert!(!rejected.loaded);
+    assert!(rejected.message.contains("Load failed"));
     slots.save(SLOT_COUNT - 1, &[12]).unwrap();
     for action in [
         Action::Load,
@@ -482,6 +718,7 @@ fn paused_commands_restore_real_state_in_order_and_keep_load_notice() {
 }
 
 #[test]
+#[cfg(feature = "gb")]
 fn both_native_cores_save_published_thumbnails_and_restore_after_reset() {
     for (filename, bytes) in [("image.gb", gb_image()), ("image.pulse", vec![3])] {
         let dir = tempfile::tempdir().unwrap();
@@ -522,12 +759,11 @@ fn both_native_cores_save_published_thumbnails_and_restore_after_reset() {
 #[test]
 fn native_options_and_shortcuts_layer_per_game_over_system() {
     let dir = tempfile::tempdir().unwrap();
-    let launch = |name: &str| {
+    let launch = |name: &str, member: &str| {
         let path = dir.path().join(name);
-        std::fs::write(&path, [3]).unwrap();
-        worker(Cartridge::new(path, dir.path()).unwrap())
+        worker(Cartridge::from_member(path, dir.path(), member, vec![3]).unwrap())
     };
-    let (playback, wakes) = launch("first.pulse");
+    let (playback, wakes) = launch("first.zip", "original.pulse");
     let edit = |edit| {
         playback.command(Action::Edit(edit));
         next(&playback, &wakes)
@@ -542,11 +778,12 @@ fn native_options_and_shortcuts_layer_per_game_over_system() {
     assert_eq!(edit(Edit::Save { game: true }).message, "Saved for game");
     assert_eq!(edit(Edit::Restore).settings.unwrap().options[0].value, "1");
     playback.join().unwrap();
-    for (name, stride, binding) in [
-        ("first.pulse", "2", Some(Button::L)),
-        ("other.pulse", "1", None),
+    // Game overrides follow the outer archive, not its member or bytes.
+    for (name, member, stride, binding) in [
+        ("first.zip", "renamed.pulse", "2", Some(Button::L)),
+        ("other.zip", "original.pulse", "1", None),
     ] {
-        let (playback, wakes) = launch(name);
+        let (playback, wakes) = launch(name, member);
         playback.command(Action::Preview);
         let settings = next(&playback, &wakes).settings.unwrap();
         assert_eq!(settings.front.fast, 4);
@@ -587,10 +824,7 @@ fn restore_keeps_unavailable_effects_disabled_and_rejects_stale_bindings() {
 fn mute_and_fast_forward_update_indicators_without_losing_pause() {
     let dir = tempfile::tempdir().unwrap();
     let file = cartridge();
-    let (playback, wakes) = worker(Cartridge::Pulse {
-        path: file.path().into(),
-        saves: dir.path().to_path_buf(),
-    });
+    let (playback, wakes) = worker(Cartridge::new(file.path().into(), dir.path()).unwrap());
     playback.command(Action::Mute);
     assert_eq!(
         next(&playback, &wakes).settings.unwrap().front.sound,
@@ -619,7 +853,10 @@ fn mute_and_fast_forward_update_indicators_without_losing_pause() {
 fn pulse_edit_changes_the_next_step_and_restore_resets_core_and_pad() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Test.pulse");
-    let (settings, mut session) = Settings::load::<Pulse>(&path, dir.path(), &[3]).unwrap();
+    let settings = Settings::open::<Pulse>(&path, dir.path()).unwrap();
+    let mut session =
+        NativeSession::<Pulse>::load_with_options(Content::Bytes(&[3]), &settings.choices())
+            .unwrap();
     let slots = StateSlots::new(
         dir.path(),
         Pulse::INFO.name,

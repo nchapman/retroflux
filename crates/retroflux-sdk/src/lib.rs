@@ -87,6 +87,16 @@ pub trait Emulator: Sized {
     const OPTION_METADATA: &'static [OptionMetadata] = &[];
     const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &[];
 
+    /// Additional joypad types for each densely described joypad port, in
+    /// subclass order (0..=255). Keep this list fixed for the loaded content.
+    fn joypad_subclasses(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Select a listed subclass or return to the loaded default (`None`).
+    /// Preserve AV mode and storage sizes. The host still polls ordinary buttons.
+    fn set_joypad_subclass(&mut self, _port: u32, _subclass: Option<u8>) {}
+
     fn load(content: Content<'_>) -> Result<Self, CoreError>;
 
     /// Construct a full-path machine with resolved options and validated firmware.
@@ -189,9 +199,14 @@ pub trait Emulator: Sized {
         Err("save states are unsupported".into())
     }
 
+    /// Opt in only after verifying that every rejected snapshot leaves all
+    /// machine state unchanged, including state omitted from serialization.
+    /// Without this guarantee the session must stop on a restore hook error.
+    const ATOMIC_RESTORE: bool = false;
+
     /// Restore machine state without changing the loaded AV mode.
     /// Validate before mutation: on error leave the machine and its serialized
-    /// bytes unchanged, even though the session treats failure as terminal.
+    /// bytes unchanged. See [`Self::ATOMIC_RESTORE`] for recovery policy.
     fn unserialize(&mut self, _bytes: &[u8]) -> Result<(), CoreError> {
         Err("save states are unsupported".into())
     }

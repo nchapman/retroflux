@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CStr, CString, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -107,6 +107,7 @@ pub struct State<E> {
     initialized: bool,
     no_content: bool,
     disconnected: HashSet<u32>,
+    subclasses: BTreeMap<u32, u8>,
     machine: Option<Machine<E>>,
 }
 
@@ -117,6 +118,7 @@ impl<E> Default for State<E> {
             initialized: false,
             no_content: false,
             disconnected: HashSet::new(),
+            subclasses: BTreeMap::new(),
             machine: None,
         }
     }
@@ -364,13 +366,22 @@ impl<E: Emulator> Export<E> {
                 }
                 _ => return false,
             };
-            let Some(machine) = Machine::load(content, &state.callbacks, self.geometry) else {
+            let Some(mut machine) = Machine::load(content, &state.callbacks, self.geometry) else {
                 return false;
             };
             if !state.callbacks.negotiate(self.format) || self.failed.load(Relaxed) {
                 return false;
             }
-            metadata::register_controllers::<E>(state.callbacks.environment);
+            let choices = machine.session.joypad_subclasses();
+            metadata::register_controllers::<E>(state.callbacks.environment, choices);
+            for (&port, &id) in &state.subclasses {
+                if usize::from(id) < choices.len() {
+                    let _ = machine.session.set_joypad_subclass(port, Some(id));
+                    if machine.session.is_failed() {
+                        return false;
+                    }
+                }
+            }
             if self.failed.load(Relaxed) {
                 return false;
             }
@@ -506,11 +517,13 @@ impl<E: Emulator> Export<E> {
             if machine.session.is_shutdown() {
                 return false;
             }
-            state.callbacks.stop_rumble(None);
             if machine.session.unserialize(bytes).is_err() {
-                self.failed.store(true, Relaxed);
+                if machine.session.is_failed() {
+                    self.failed.store(true, Relaxed);
+                }
                 return false;
             }
+            state.callbacks.stop_rumble(None);
             true
         })
     }
@@ -518,7 +531,33 @@ impl<E: Emulator> Export<E> {
     pub fn controller(&self, port: u32, device: u32) {
         self.call(Operation::Active, |state| {
             trace!("controller port={port} device={device}");
-            if device & sys::RETRO_DEVICE_MASK != sys::RETRO_DEVICE_NONE {
+            let base = device & sys::RETRO_DEVICE_MASK;
+            let subclass = (device >> 8)
+                .checked_sub(1)
+                .filter(|_| {
+                    base == sys::RETRO_DEVICE_JOYPAD
+                        && E::INPUT_DESCRIPTORS.iter().any(|input| {
+                            input.port == port
+                                && input.control.device == retroflux_sdk::Device::Joypad
+                        })
+                })
+                .and_then(|id| u8::try_from(id).ok());
+            if let Some(id) = subclass {
+                state.subclasses.insert(port, id);
+            } else {
+                state.subclasses.remove(&port);
+            }
+            if let Some(machine) = &mut state.machine {
+                let choices = machine.session.joypad_subclasses();
+                if !choices.is_empty() && !machine.session.is_shutdown() {
+                    let id = subclass.filter(|&id| usize::from(id) < choices.len());
+                    let _ = machine.session.set_joypad_subclass(port, id);
+                    if machine.session.is_failed() {
+                        self.failed.store(true, Relaxed);
+                    }
+                }
+            }
+            if base != sys::RETRO_DEVICE_NONE {
                 state.disconnected.remove(&port);
             } else {
                 state.disconnected.insert(port);

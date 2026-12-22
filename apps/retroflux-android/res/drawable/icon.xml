@@ -1,6 +1,9 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#101114" android:pathData="M0,0H108V108H0Z" />
-    <path android:fillColor="#F5F3ED" android:pathData="M24,24H52V36H36V48H50V60H36V84H24Z M52,60H64V72H52Z M64,72H78V84H64Z" />
-    <path android:fillColor="#59EEA5" android:pathData="M58,24L84,39L58,54Z" />
+    android:width="108dp" android:height="108dp" android:viewportWidth="64" android:viewportHeight="64">
+    <path android:fillColor="#101216" android:pathData="M0,0H64V64H0Z" />
+    <!-- Retroflux Kit maskable mark: center (20,21) at (32,32) after scaling. -->
+    <group android:translateX="15.2" android:translateY="14.36" android:scaleX="0.84" android:scaleY="0.84">
+        <path android:fillColor="#FAF7EC" android:pathData="M0,0H22V9H10V17H22V25H30V33H38V42H25V34H17V26H10V42H0Z" />
+        <path android:fillColor="#56F5AD" android:pathData="M25,0L42,11L25,22Z" />
+    </group>
 </vector>

@@ -6,7 +6,7 @@ mod transport;
 
 use crate::log_launch;
 use cartridge::Saves;
-pub use cartridge::{Builtin, Cartridge, restore_battery};
+pub use cartridge::{Cartridge, EXTENSIONS, read_cartridge, restore_battery};
 pub use settings::Settings;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,20 +17,23 @@ use transport::Actions;
 
 #[cfg(any(feature = "device", test))]
 use retroflux_audio::Output;
-use retroflux_audio::Sound;
+use retroflux_audio::{Sound, SoundStats};
 use retroflux_core::{AudioSink, AvInfo, Host, Session, StereoSample};
 use retroflux_frontend::{Command as Action, Status};
+#[cfg(all(test, feature = "gb"))]
 use retroflux_gb::GameBoy;
 use retroflux_input::{LiveInput, PLAYERS, Pad};
 use retroflux_player::{Command as Transport, Player, State, Stats};
+#[cfg(test)]
 use retroflux_pulse::Pulse;
 use retroflux_runtime::StateSlots;
 use retroflux_sdk::Emulator;
 use retroflux_video::FrameReceiver;
 
 pub enum Command {
-    Pad(Pad),
+    Pads([Pad; PLAYERS]),
     Pause,
+    Suspend,
     Resume,
     Stop,
 }
@@ -48,9 +51,8 @@ impl Playback {
         wake: impl Fn() + Send + 'static,
         open: impl Fn(AvInfo, u8) -> Option<Sound> + Send + 'static,
     ) -> std::io::Result<(Self, FrameReceiver)> {
-        Self::worker(wake, move |player, worker| match cartridge {
-            Cartridge::Pulse { .. } => play::<Pulse>(cartridge, player, worker, open),
-            Cartridge::GameBoy { .. } => play::<GameBoy>(cartridge, player, worker, open),
+        Self::worker(wake, move |player, worker| {
+            cartridge.play(player, worker, open)
         })
     }
 
@@ -91,16 +93,16 @@ impl Playback {
     pub fn send(&self, cmd: Command) {
         let mut state = self.controls.state.lock().unwrap();
         match cmd {
-            Command::Pad(pad) => {
+            Command::Pads(pads) => {
                 if state.running {
-                    state.pad = pad;
+                    state.pads = pads;
                 }
                 // Sample at the next deadline, not at the touch event rate.
                 return;
             }
-            Command::Pause => {
+            Command::Pause | Command::Suspend => {
                 state.running = false;
-                state.pad = Pad::default();
+                state.pads = [Pad::default(); PLAYERS];
             }
             Command::Resume if state.running => return,
             Command::Resume => state.running = true,
@@ -177,7 +179,7 @@ struct Controls {
 
 #[derive(Default)]
 struct Pending {
-    pad: Pad,
+    pads: [Pad; PLAYERS],
     running: bool,
     queue: VecDeque<Event>,
     updates: VecDeque<Status>,
@@ -210,7 +212,7 @@ impl Controls {
             if let Some(due) = deadline {
                 let wait = due.saturating_duration_since(Instant::now());
                 if wait.is_zero() {
-                    return Event::Control(Command::Pad(state.pad));
+                    return Event::Control(Command::Pads(state.pads));
                 }
                 state = self.changed.wait_timeout(state, wait).unwrap().0;
             } else {
@@ -253,17 +255,18 @@ impl AudioSink for Discard {
 }
 
 fn play<E: Emulator>(
-    cartridge: Cartridge,
+    mut cartridge: Cartridge,
     mut player: Player,
     worker: Worker<'_>,
     open: impl Fn(AvInfo, u8) -> Option<Sound>,
+    load: cartridge::Loader<E>,
 ) -> Result<(), String> {
-    let bytes = cartridge.read().map_err(|e| e.to_string())?;
-    log_launch("cartridge read");
     let (path, directory) = cartridge.paths();
     std::fs::create_dir_all(directory).map_err(|e| format!("Opening saves: {e}"))?;
-    let (settings, mut session) =
-        Settings::load::<E>(path, directory, &bytes).map_err(|e| e.to_string())?;
+    let settings = Settings::open::<E>(path, directory).map_err(|e| e.to_string())?;
+    let (mut session, bytes) =
+        load(&mut cartridge, &settings.choices()).map_err(|e| e.to_string())?;
+    let (_, directory) = cartridge.paths();
     log_launch("settings and core loaded");
     let slots = StateSlots::new(
         directory,
@@ -274,9 +277,10 @@ fn play<E: Emulator>(
     .map_err(|e| format!("Opening state slots: {e}"))?;
     let name = E::INFO.name;
     // The host controls media volume. Only attenuate Pulse's continuous test tone.
-    let volume = match cartridge {
-        Cartridge::Pulse { .. } => 10,
-        Cartridge::GameBoy { .. } => 100,
+    let volume = if E::INFO.name == retroflux_pulse::Pulse::INFO.name {
+        10
+    } else {
+        100
     };
     let mode = session.av_info();
     if !player.configure(mode) {
@@ -318,7 +322,7 @@ fn log_mode(name: &str, version: &str, mode: AvInfo) {
 trait Menu<S: Session> {
     fn speed(&self) -> Option<f32>;
     fn audible(&self) -> bool;
-    fn status(&self, paused: bool) -> Status;
+    fn status(&mut self, paused: bool) -> Status;
     fn execute(
         &mut self,
         action: Action,
@@ -390,12 +394,26 @@ where
                 wake();
             }
             Event::Control(Command::Stop) => break,
-            Event::Control(Command::Pause) => {
-                player.command(Transport::Pause, Instant::now());
-                if let Some((start, before)) = started.take() {
-                    report(name, start, before, player.stats(), sound.as_ref());
+            Event::Control(command @ (Command::Pause | Command::Suspend)) => {
+                // RetroArch 69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576:
+                // retroarch.c:4774-4797 and audio/drivers/alsa.c:459-494
+                // separate menu stop from freeing the PCM. Our callback
+                // stays live and silent unless the host loses focus.
+                if let Some(interval) = started.take() {
+                    report(name, interval, player.stats(), sound.as_ref());
                 }
-                sound = None;
+                if matches!(command, Command::Suspend) {
+                    if let Some(active) = sound.take() {
+                        active.close();
+                    }
+                } else if let Some(active) = &mut sound {
+                    active.pause();
+                }
+                if player.state() == State::Paused {
+                    // Focus lost inside the menu: already checkpointed.
+                    continue;
+                }
+                player.command(Transport::Pause, Instant::now());
                 menu.pause(session, &mut player.host(&mut Discard, input))?;
                 controls.publish(menu.status(true));
                 wake();
@@ -403,26 +421,35 @@ where
             Event::Control(Command::Resume) => {
                 // Announce after the first step, even if it only repeats the last image.
                 announce = true;
-                log_launch("opening audio");
-                sound = open(player.mode().ok_or("Missing AV settings on resume")?);
-                log_launch(if sound.is_some() {
-                    "audio ready"
+                if sound.as_ref().is_some_and(Sound::failed) {
+                    sound = None; // Release the failed device before reopening.
+                }
+                if sound.is_none() {
+                    log_launch("opening audio");
+                    sound = open(player.mode().ok_or("Missing AV settings on resume")?);
+                    log_launch(if sound.is_some() {
+                        "audio ready"
+                    } else {
+                        "audio unavailable"
+                    });
                 } else {
-                    "audio unavailable"
-                });
+                    log_launch("audio retained");
+                }
                 let now = Instant::now();
-                started = Some((now, player.stats()));
+                started = Some(Interval {
+                    start: now,
+                    player: player.stats(),
+                    sound: sound.as_ref().map(Sound::stats),
+                });
                 player.command(Transport::Resume, now);
             }
-            Event::Control(Command::Pad(pad)) => {
+            Event::Control(Command::Pads(pads)) => {
                 let now = Instant::now();
                 let audible = menu.audible();
                 if audible && let Some(delay) = sound.as_mut().and_then(|s| s.pressure_delay(now)) {
                     player.restart(now + delay);
                     continue;
                 }
-                let mut pads = [Pad::default(); PLAYERS];
-                pads[0] = pad;
                 input.set_pads(pads);
                 let tick = player
                     .tick_with(now, &mut Discard, input, |mut host, mode, stalled| {
@@ -455,32 +482,42 @@ where
             }
         }
     }
-    if let Some((start, before)) = started {
-        report(name, start, before, player.stats(), sound.as_ref());
+    if let Some(interval) = started {
+        report(name, interval, player.stats(), sound.as_ref());
+    }
+    if let Some(active) = sound {
+        active.close();
     }
     Ok(())
 }
 
-fn report(name: &str, start: Instant, before: Stats, after: Stats, sound: Option<&Sound>) {
-    let seconds = start.elapsed().as_secs_f64();
-    let frames = after.steps - before.steps;
+// A stream can now span several reported gameplay intervals.
+struct Interval {
+    start: Instant,
+    player: Stats,
+    sound: Option<SoundStats>,
+}
+
+fn report(name: &str, before: Interval, after: Stats, sound: Option<&Sound>) {
+    let seconds = before.start.elapsed().as_secs_f64();
+    let frames = after.steps - before.player.steps;
     let fps = frames as f64 / seconds.max(f64::EPSILON);
     eprintln!(
         "{name}: {frames} frames in {seconds:.2}s, {fps:.1} fps, {} stalls",
-        after.stalls - before.stalls
+        after.stalls - before.player.stalls
     );
-    if let Some(sound) = sound {
+    if let (Some(sound), Some(start)) = (sound, before.sound) {
         let stats = sound.stats();
         let output = stats.output;
         eprintln!(
             "{name} audio: {} Hz, {} played, {} underruns, {} dropped, {} xruns, {} waits, {} timeouts",
             output.rate,
-            output.played,
-            output.underruns,
-            output.dropped,
-            output.xruns,
-            stats.waits,
-            stats.timeouts
+            output.played - start.output.played,
+            output.underruns - start.output.underruns,
+            output.dropped - start.output.dropped,
+            output.xruns - start.output.xruns,
+            stats.waits - start.waits,
+            stats.timeouts - start.timeouts
         );
     }
 }

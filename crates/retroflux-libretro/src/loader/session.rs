@@ -285,6 +285,11 @@ impl LibretroSession {
         self.env.input.controllers()
     }
 
+    /// Whether the core obtained a rumble interface, even if all motors are idle.
+    pub fn rumble_available(&self) -> bool {
+        self.env.input.rumble.is_some()
+    }
+
     /// Defaults for single-player hosts. Visit every supported standard pad
     /// port in order: some cores discover peripherals only on the last call.
     /// Special-only ports keep the core's defaults.
@@ -318,8 +323,9 @@ impl LibretroSession {
         }
     }
 
-    /// Select an advertised controller, or disconnect a port (device 0).
-    /// Unspecified ports keep the core's default joypad behavior.
+    /// Select an exact libretro device ID (including subclass bits) on a
+    /// zero-based port. Device 0 disconnects any advertised port. Never infer
+    /// choices from button labels or fall back to a standard joypad.
     pub fn set_controller(
         &mut self,
         host: &mut Host<'_>,
@@ -329,11 +335,7 @@ impl LibretroSession {
         if self.state != State::Active {
             return Err(CoreError::Ended);
         }
-        if !self
-            .controllers()
-            .iter()
-            .any(|c| c.port == port && (device == 0 || c.id == device))
-        {
+        if !self.env.input.advertises_controller(port, device) {
             return Err(CoreError::Controller { port, device });
         }
         self.apply_controller(host, port, device)

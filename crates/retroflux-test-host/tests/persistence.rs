@@ -78,16 +78,16 @@ fn fresh_load_can_resume_an_earlier_snapshot_with_newer_battery_data() -> Result
 }
 
 #[test]
-fn invalid_battery_lengths_are_recoverable_but_failed_state_restore_ends_play()
--> Result<(), CoreError> {
+fn invalid_storage_and_snapshot_lengths_are_recoverable() -> Result<(), CoreError> {
     let mut host = TestHost::<Counter>::load(Content::None)?;
     assert!(host.restore_save_ram(&[1, 2]).is_err());
     assert!(host.restore_rtc(&[3]).is_err());
     assert_eq!(host.save_ram()?, [0]);
     assert_eq!(host.rtc()?, [0, 0]);
     assert!(host.restore_state(&[]).is_err());
-    assert!(host.run_frames(1).is_err());
-    assert!(host.save_ram().is_err());
-    assert!(host.rtc().is_err());
+    host.run_frames(1)?;
+    assert_eq!(host.capture_state()?, [1]);
+    assert_eq!(host.save_ram()?, [2]);
+    assert_eq!(host.rtc()?, [0, 3]);
     Ok(())
 }
