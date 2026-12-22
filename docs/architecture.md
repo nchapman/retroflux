@@ -318,15 +318,17 @@ keeps directory and option strings valid through deinit.
 Software frames default to 0RGB1555; RGB565 and XRGB8888 are negotiated.
 Software duplicate frames require explicit negotiation and host repeat support.
 
-On Linux, [offscreen GL](../crates/retroflux-libretro/src/loader/hardware.rs)
-handles desktop OpenGL Core requests during content load. It dynamically loads
-EGL 1.5, requires Mesa's surfaceless platform and creates a session-local
-GL 3.3 or newer context. Each core call binds and releases it on the owner
-thread. After AV configuration the frontend allocates a framebuffer at the
+The [offscreen GL loader](../crates/retroflux-libretro/src/loader/hardware.rs)
+handles desktop OpenGL Core requests during content load. Linux uses EGL 1.5
+with Mesa's surfaceless platform and a GL 3.3 or newer context.
+[macOS](../crates/retroflux-libretro/src/loader/hardware/macos.rs) uses an
+offscreen CGL 4.1 Core context with no window or AppKit dependency. Each core
+call binds the session context on the owner thread and releases it on return.
+On macOS this restores any previously current context. After AV configuration the frontend allocates a framebuffer at the
 maximum geometry, then calls the core's context reset. Larger maxima require
 a new session. Context destruction precedes unload.
 
-The [Vulkan backend](../crates/retroflux-libretro/src/loader/vulkan.rs)
+The Linux [Vulkan backend](../crates/retroflux-libretro/src/loader/vulkan.rs)
 supports v1/v2 device negotiation and render interface v5. The core and
 display have separate logical devices. The frontend owns the negotiated
 instance and device; the interface and worker handle stay stable through

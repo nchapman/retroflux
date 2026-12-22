@@ -41,6 +41,19 @@ fn check(cmd: &mut Command, code: i32) -> String {
     .unwrap()
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn offscreen_gl_workers_match_across_repeated_and_updated_frames() {
+    let core = diagnostic();
+    let out = check(
+        diff(core, core)
+            .env("RETROFLUX_SCENARIO", "gl-core")
+            .args(["--compare", "video"]),
+        0,
+    );
+    assert_eq!(out.trim(), "Matched 10 frames (video)");
+}
+
 #[test]
 fn standalone_diff_keeps_the_loader_log_level() {
     let core = diagnostic();

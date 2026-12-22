@@ -19,7 +19,7 @@ pub(super) fn arguments(run: Command) -> Command {
         Arg::new("hw-render")
             .long("hw-render")
             .value_parser(["auto", "glcore", "vulkan"])
-            .help("Limit the graphics API offered to hardware cores (Linux; default: auto)"),
+            .help("Limit hardware cores to OpenGL Core (macOS/Linux) or Vulkan (Linux); default: auto"),
     )
     .arg(
         Arg::new("shader")

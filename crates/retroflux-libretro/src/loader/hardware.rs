@@ -1,26 +1,36 @@
-//! Offscreen hardware contexts for Linux. The core owns GL state, not the window.
+//! Offscreen hardware contexts for Linux and macOS. The core owns GL state, not the window.
 
 use std::ffi::{CStr, c_void};
+#[cfg(target_os = "linux")]
 use std::sync::LazyLock;
 
 use glow::HasContext;
+#[cfg(target_os = "linux")]
 use khronos_egl as egl;
 use retroflux_libretro_sys::*;
 
-use super::{HardwareApi, callbacks, vulkan::Vulkan};
+#[cfg(target_os = "linux")]
+use super::vulkan::Vulkan;
+use super::{HardwareApi, callbacks};
+#[cfg(target_os = "macos")]
+mod macos;
 use crate::CoreError;
+#[cfg(target_os = "macos")]
+use macos::Current;
 
-#[cfg(feature = "gles")]
+#[cfg(all(target_os = "linux", feature = "gles"))]
 pub(crate) mod gles;
-#[cfg(feature = "gpu")]
+#[cfg(all(target_os = "linux", feature = "gpu"))]
 mod interop;
-#[cfg(feature = "gpu")]
+#[cfg(all(target_os = "linux", feature = "gpu"))]
 mod transfer;
 
 // Like the native cores, keep the dynamically loaded driver mapped. EGL displays
 // are shared by platform, not owned by a session: don't terminate another user's
 // display. Each session owns and destroys its own context.
+#[cfg(target_os = "linux")]
 type Egl = egl::DynamicInstance<egl::EGL1_4>;
+#[cfg(target_os = "linux")]
 static EGL: LazyLock<Result<Egl, String>> = LazyLock::new(|| {
     // SAFETY: Use the system EGL 1.4 ABI and its standard Linux SONAME.
     unsafe { Egl::load_required_from_filename("libEGL.so.1") }.map_err(|e| e.to_string())
@@ -28,6 +38,7 @@ static EGL: LazyLock<Result<Egl, String>> = LazyLock::new(|| {
 
 pub(super) enum Hardware {
     Gl(Box<Gl>),
+    #[cfg(target_os = "linux")]
     Vulkan {
         backend: Box<Vulkan>,
         request: retro_hw_render_callback,
@@ -36,14 +47,19 @@ pub(super) enum Hardware {
 }
 
 pub(super) struct Gl {
+    #[cfg(target_os = "macos")]
+    context: macos::Context,
+    #[cfg(target_os = "linux")]
     egl: &'static Egl,
+    #[cfg(target_os = "linux")]
     display: egl::Display,
+    #[cfg(target_os = "linux")]
     context: egl::Context,
-    #[cfg(feature = "gles")]
+    #[cfg(all(target_os = "linux", feature = "gles"))]
     gles: Option<gles::Surface>,
     request: retro_hw_render_callback,
     target: Option<Box<Target>>,
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     transfer: Option<transfer::Transfer>,
 }
 
@@ -77,7 +93,7 @@ pub(super) unsafe fn negotiate(
         copy.assume_init()
     };
     let result = match request.context_type {
-        #[cfg(feature = "gles")]
+        #[cfg(all(target_os = "linux", feature = "gles"))]
         RETRO_HW_CONTEXT_OPENGLES2 | RETRO_HW_CONTEXT_OPENGLES_VERSION
             if let HardwareApi::Gles2(output) = api
                 && (request.context_type == RETRO_HW_CONTEXT_OPENGLES2
@@ -88,6 +104,7 @@ pub(super) unsafe fn negotiate(
         RETRO_HW_CONTEXT_OPENGL_CORE if matches!(api, HardwareApi::Auto | HardwareApi::GlCore) => {
             Gl::create(request).map(|gl| Hardware::Gl(Box::new(gl)))
         }
+        #[cfg(target_os = "linux")]
         RETRO_HW_CONTEXT_VULKAN if api.allows_vulkan() => Vulkan::new().map(|v| Hardware::Vulkan {
             backend: Box::new(v),
             request,
@@ -111,12 +128,14 @@ pub(super) unsafe fn negotiate(
 
 // Scope the API selection and context to each call into the core. In particular,
 // don't leave a context current when the owner thread returns to the UI.
+#[cfg(target_os = "linux")]
 pub(super) struct Current {
     egl: &'static Egl,
     display: egl::Display,
     previous_api: egl::Enum,
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for Current {
     fn drop(&mut self) {
         let _ = self.egl.make_current(self.display, None, None, None);
@@ -131,7 +150,7 @@ impl Drop for Gl {
         if self.target.is_some() {
             match self.bind() {
                 Ok(_current) => {
-                    #[cfg(feature = "gpu")]
+                    #[cfg(all(target_os = "linux", feature = "gpu"))]
                     self.disconnect();
                     if let Some(target) = self.target.take() {
                         // SAFETY: The target belongs to this current context.
@@ -143,15 +162,17 @@ impl Drop for Gl {
                 ),
             }
         }
-        #[cfg(feature = "gles")]
+        #[cfg(all(target_os = "linux", feature = "gles"))]
         if let Some(surface) = &self.gles {
             let _ = self.egl.destroy_surface(self.display, surface.pbuffer);
         }
+        #[cfg(target_os = "linux")]
         let _ = self.egl.destroy_context(self.display, self.context);
     }
 }
 
 impl Hardware {
+    #[cfg(target_os = "linux")]
     pub(super) unsafe fn interface(&self, data: *mut c_void) -> bool {
         match self {
             Self::Vulkan {
@@ -169,6 +190,7 @@ impl Hardware {
     pub(super) fn bind(&self) -> Result<Option<Current>, CoreError> {
         match self {
             Self::Gl(gl) => gl.bind().map(Some),
+            #[cfg(target_os = "linux")]
             Self::Vulkan { .. } => Ok(None),
         }
     }
@@ -182,6 +204,7 @@ impl Hardware {
                     .target
                     .as_ref()
                     .is_none_or(|t| width <= t.width && height <= t.height),
+                #[cfg(target_os = "linux")]
                 Self::Vulkan { .. } => true,
             }
     }
@@ -190,10 +213,11 @@ impl Hardware {
         &mut self,
         width: u32,
         height: u32,
-        negotiation: super::vulkan::Negotiation,
+        #[cfg(target_os = "linux")] negotiation: super::vulkan::Negotiation,
     ) -> Result<unsafe extern "C" fn(), CoreError> {
         match self {
             Self::Gl(gl) => gl.prepare(width, height),
+            #[cfg(target_os = "linux")]
             Self::Vulkan {
                 backend,
                 request,
@@ -209,6 +233,7 @@ impl Hardware {
     pub(super) fn destroy_callback(&self) -> retro_hw_context_reset_t {
         match self {
             Self::Gl(gl) => gl.target.as_ref().and(gl.request.context_destroy),
+            #[cfg(target_os = "linux")]
             Self::Vulkan { request, ready, .. } => {
                 ready.then_some(request.context_destroy).flatten()
             }
@@ -221,6 +246,7 @@ impl Hardware {
                 .target
                 .as_ref()
                 .map_or(0, |t| t.framebuffer.0.get() as usize),
+            #[cfg(target_os = "linux")]
             _ => 0,
         }
     }
@@ -228,10 +254,12 @@ impl Hardware {
     pub(super) fn proc_address(&self, symbol: &CStr) -> retro_proc_address_t {
         match self {
             Self::Gl(gl) => gl.proc_address(symbol),
+            #[cfg(target_os = "linux")]
             _ => None,
         }
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn repeat(&self) -> Result<(), &'static str> {
         if let Self::Vulkan {
             backend,
@@ -258,15 +286,17 @@ impl Hardware {
         let flip = match self {
             Self::Gl(gl) => {
                 let target = gl.target.as_ref().ok_or("hardware frame before reset")?;
-                if gl.egl.get_current_context() != Some(gl.context) {
+                if !gl.is_current() {
                     return Err("invalid GL context");
                 }
+                #[cfg(target_os = "linux")]
                 if gl.pbuffer().is_some() {
                     return Err("GLES requires shared texture presentation");
                 }
                 target.read(width, height, pixels)?;
                 gl.request.bottom_left_origin
             }
+            #[cfg(target_os = "linux")]
             Self::Vulkan {
                 backend,
                 request,
@@ -275,6 +305,7 @@ impl Hardware {
                 backend.read(width, height, pixels)?;
                 request.bottom_left_origin
             }
+            #[cfg(target_os = "linux")]
             _ => return Err("hardware frame before reset"),
         };
         if flip {
@@ -291,6 +322,7 @@ impl Hardware {
 }
 
 impl Gl {
+    #[cfg(target_os = "linux")]
     fn create(request: retro_hw_render_callback) -> Result<Self, String> {
         let egl = EGL
             .as_ref()
@@ -346,25 +378,27 @@ impl Gl {
         let _ = egl.bind_api(previous);
         Ok(Self {
             egl: egl.downcast(),
-            #[cfg(feature = "gles")]
+            #[cfg(all(target_os = "linux", feature = "gles"))]
             gles: None,
             display,
             context: context.map_err(|e| e.to_string())?,
             request,
             target: None,
-            #[cfg(feature = "gpu")]
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
             transfer: None,
         })
     }
 
+    #[cfg(target_os = "linux")]
     fn pbuffer(&self) -> Option<egl::Surface> {
-        #[cfg(feature = "gles")]
+        #[cfg(all(target_os = "linux", feature = "gles"))]
         if let Some(surface) = &self.gles {
             return Some(surface.pbuffer);
         }
         None
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn bind(&self) -> Result<Current, CoreError> {
         if self.egl.get_current_context().is_some() {
             return Err(CoreError::Hardware(
@@ -392,6 +426,11 @@ impl Gl {
         Ok(current)
     }
 
+    #[cfg(target_os = "linux")]
+    fn is_current(&self) -> bool {
+        self.egl.get_current_context() == Some(self.context)
+    }
+
     pub(super) fn prepare(
         &mut self,
         width: u32,
@@ -403,7 +442,7 @@ impl Gl {
             ));
         }
         let _current = self.bind()?;
-        // SAFETY: The session's GL or GLES context is current. The EGL
+        // SAFETY: The session's GL or GLES context is current. The driver
         // dispatch table stays loaded for the lifetime of all GL calls.
         let gl = unsafe {
             glow::Context::from_loader_function_cstr(|name| {
@@ -417,8 +456,9 @@ impl Gl {
         Ok(self.request.context_reset.expect("checked on negotiation"))
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn proc_address(&self, symbol: &CStr) -> retro_proc_address_t {
-        #[cfg(feature = "gles")]
+        #[cfg(all(target_os = "linux", feature = "gles"))]
         if let Some(surface) = &self.gles
             && let Some(function) = surface.symbol(symbol)
         {

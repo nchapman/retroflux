@@ -126,7 +126,17 @@ The two GPU readback tests now run serially. Running them concurrently in
 one process repeatedly crashed inside `vkEnumerateInstanceExtensionProperties`
 with Vulkan loader 1.4.370. The player opens a single instance.
 
-### Flycast on Linux
+### OpenGL Core on macOS
+
+The desktop player and Lab can host libretro OpenGL Core requests through
+4.1 on Macs with a compatible CGL renderer. Frames use CPU readback, even
+in a window. This does not add Vulkan, GLES or legacy OpenGL support.
+The [synthetic core](../tests/test-core/src/hardware.rs) exercises headless
+readback, orientation, repeats, context teardown, comparison in two Lab
+workers and rejection of 4.3. The [buildbot survey](#macos-arm64-buildbot-survey)
+predates this backend. It is not a current Flycast compatibility result.
+
+## Flycast on Linux
 
 The signed Linux x86-64 Flycast build `fbe185a` loaded Crazy Taxi 2 (USA)
 from CHD using its built-in REIOS, without an external Dreamcast BIOS.

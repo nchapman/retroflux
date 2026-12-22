@@ -21,8 +21,10 @@ retroflux-gpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 retroflux-video = { workspace = true, optional = true, features = ["gles"] }
 ash.workspace = true
-glow.workspace = true
 khronos-egl.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+glow.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 pollster.workspace = true

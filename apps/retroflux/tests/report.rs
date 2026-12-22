@@ -46,6 +46,28 @@ fn run(scenario: &str, args: &[&str], code: i32) -> Run {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn offscreen_gl_headless_presents_the_repeat() {
+    let Run { stdout, stderr, .. } = run("gl-core", &[REPORT, "--hw-render", "glcore"], 0);
+    assert!(
+        stdout.contains("Frames: 3\nVideo: 3 presentations"),
+        "{stdout}"
+    );
+    assert!(stderr.contains("Output: 2 frames, 1 repeats"), "{stderr}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn offscreen_gl_rejects_43_instead_of_downgrading() {
+    let Run { stderr, trace, .. } = run("gl-core-43", &[REPORT], 1);
+    assert!(
+        stderr.contains("SET_HW_RENDER (0xe): true=0 false=1"),
+        "{stderr}"
+    );
+    assert!(trace.ends_with("load\naccepted=false\ndeinit\n"), "{trace}");
+}
+
 #[test]
 fn report_counts_negotiation_and_output_through_shutdown() {
     let Run {

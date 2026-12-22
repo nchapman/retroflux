@@ -67,7 +67,7 @@ pub(super) fn invoke<T>(
     if !ACTIVE.get().is_null() {
         return Err(CoreError::Callback("nested core operation"));
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let _current = env.hardware.as_ref().map(|hw| hw.bind()).transpose()?;
     let mut route = Route {
         env,
@@ -139,14 +139,14 @@ pub(super) unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) unsafe extern "C" fn framebuffer() -> usize {
     dispatch(0, |r| {
         Ok(r.env.hardware.as_ref().map_or(0, |hw| hw.framebuffer()))
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) unsafe extern "C" fn proc_address(
     symbol: *const std::ffi::c_char,
 ) -> retro_proc_address_t {
@@ -188,7 +188,7 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
                 Err("unavailable or unnegotiated duplicate frame")
             };
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if data.addr() == usize::MAX
             && let Some(hw) = &mut r.env.hardware
         {
@@ -200,7 +200,7 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
                 return Err("invalid hardware frame");
             }
             let start = r.env.report.as_ref().map(|_| std::time::Instant::now());
-            #[cfg(feature = "gles")]
+            #[cfg(all(target_os = "linux", feature = "gles"))]
             if let Some(frame) = hw.gles_frame(width, height)? {
                 if !host.video.submit_external(&frame) {
                     return Err("sink rejected shared GLES texture");
@@ -213,24 +213,24 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
                 r.env.has_video = true;
                 return Ok(());
             }
-            #[cfg(feature = "gpu")]
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
             let external = hw.render(width, height).unwrap_or_else(|error| {
                 eprintln!("Hardware video: {error}");
                 None
             });
-            #[cfg(feature = "gpu")]
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
             let shared = external
                 .as_ref()
                 .is_some_and(|frame| host.video.submit_external(frame));
-            #[cfg(not(feature = "gpu"))]
+            #[cfg(not(all(target_os = "linux", feature = "gpu")))]
             let shared = false;
-            #[cfg(feature = "gpu")]
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
             if !shared && r.env.require_gpu {
                 return Err("required GPU frame transfer unavailable");
             }
             if !shared {
                 let scratch = &mut r.env.video_scratch;
-                #[cfg(feature = "gpu")]
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
                 if let Some(frame) = external {
                     // The Vulkan source may have returned to the core already.
                     // A declining sink must read the display lease, not the source.
@@ -243,7 +243,7 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
                 } else {
                     hw.read(width, height, scratch)?;
                 }
-                #[cfg(not(feature = "gpu"))]
+                #[cfg(not(all(target_os = "linux", feature = "gpu")))]
                 hw.read(width, height, scratch)?;
                 host.video.submit_frame(VideoFrame {
                     data: &r.env.video_scratch,

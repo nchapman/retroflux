@@ -84,7 +84,7 @@ impl LibretroCore {
     ) -> Result<LibretroSession, CoreError> {
         let mut env = Environment::new(directories, options)?;
         env.path = self.path.clone();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             env.api = self.api;
         }
@@ -207,12 +207,13 @@ impl LibretroSession {
             return Err(CoreError::LoadRejected);
         }
         self.configure(host)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(hardware) = &mut self.env.hardware {
             let geometry = self.env.av.expect("configured AV").geometry;
             let reset = hardware.prepare(
                 geometry.max_width,
                 geometry.max_height,
+                #[cfg(target_os = "linux")]
                 self.env.negotiation,
             )?;
             invoke(&mut self.env, Some(host), false, || {
@@ -635,7 +636,7 @@ impl LibretroSession {
 
     fn teardown(&mut self, mut host: Option<&mut Host<'_>>) -> Result<(), CoreError> {
         let mut result = callbacks::check_thread();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             if let Some(destroy) = self
                 .env

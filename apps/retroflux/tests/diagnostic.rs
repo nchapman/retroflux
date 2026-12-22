@@ -77,9 +77,12 @@ fn c_smoke(library: &Path, dir: &Path) {
     assert!(!trace.contains("role=save accepted=true value=1"));
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-#[ignore = "requires surfaceless EGL with desktop OpenGL Core 3.3"]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires surfaceless EGL with desktop OpenGL Core 3.3"
+)]
 fn offscreen_gl() {
     let library = support::build_core("retroflux-test-core");
     let temp = support::TestDir::new("offscreen-gl");

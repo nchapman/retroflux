@@ -289,7 +289,7 @@ extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
                 core.register_capabilities();
                 return core.request_render();
             }
-            "gl-core" | "gl-rejected" => return core.request_render(),
+            "gl-core" | "gl-core-43" | "gl-rejected" => return core.request_render(),
             "path" | "memory" | "save-path" => {
                 assert!(!game.is_null());
                 // SAFETY: Non-null game information is valid for this call.

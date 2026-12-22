@@ -233,6 +233,17 @@ assertions do not cover every callback below.
   The [export](../crates/retroflux-libretro-export/tests/persistence.rs)
   writes just the state prefix and requires an exact SDK payload on restore.
 
+### macOS OpenGL Core
+
+RetroArch [Cocoa GL context selection](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers_context/cocoa_gl_ctx.m#L372-L417)
+uses 3.2 and 4.1 Core profiles and can share contexts with the display.
+[Flycast fbe185a](https://github.com/flyinghead/flycast/blob/fbe185a064750d94dea8d6a81657a1a89b49d1a9/shell/libretro/libretro.cpp#L2099-L2136)
+requests Core on Apple, normally 3.2 but 4.3 for its optional order-independent
+transparency renderer. Neither profile selection nor display sharing is a
+libretro requirement. Retroflux chooses CGL 4.1 for the common framebuffer
+path, rejects higher requests and reads back without a shared display.
+This also works in a Lab worker without a Cocoa window.
+
 ### Linux hardware playback
 
 Targeted comparison: RetroArch 1.22.2, commit

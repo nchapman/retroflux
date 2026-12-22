@@ -72,11 +72,11 @@ pub(super) struct Environment {
     pub(super) format: PixelFormat,
     pub(super) av: Option<retro_system_av_info>,
     pub(super) video_scratch: Vec<u8>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) hardware: Option<super::hardware::Hardware>,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub(super) require_gpu: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) api: super::HardwareApi,
     #[cfg(target_os = "linux")]
     pub(super) negotiation: super::vulkan::Negotiation,
@@ -100,11 +100,11 @@ impl Environment {
     ) -> Result<Self, CoreError> {
         Ok(Self {
             path: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             hardware: None,
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             require_gpu: false,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             api: super::HardwareApi::Auto,
             #[cfg(target_os = "linux")]
             negotiation: Default::default(),
@@ -159,7 +159,7 @@ impl Environment {
 
     pub(super) fn configure(&mut self, sink: &mut dyn AvSink, av: retro_system_av_info) -> bool {
         let g = av.geometry;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self
             .hardware
             .as_ref()
@@ -205,11 +205,11 @@ impl Environment {
         // SAFETY: These commands handle null explicitly (including probes).
         unsafe {
             match cmd {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER if !data.is_null() => {
                     data.cast::<u32>().write(match self.api {
                         super::HardwareApi::Vulkan => RETRO_HW_CONTEXT_VULKAN,
-                        #[cfg(feature = "gles")]
+                        #[cfg(all(target_os = "linux", feature = "gles"))]
                         super::HardwareApi::Gles2(_) => RETRO_HW_CONTEXT_OPENGLES2,
                         _ => RETRO_HW_CONTEXT_OPENGL_CORE,
                     });
@@ -250,7 +250,7 @@ impl Environment {
                 RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE if !data.is_null() => {
                     return self.hardware.as_ref().is_some_and(|hw| hw.interface(data));
                 }
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 RETRO_ENVIRONMENT_SET_HW_RENDER if self.loading && self.hardware.is_none() => {
                     let accepted = super::hardware::negotiate(&mut self.hardware, self.api, data);
                     if accepted {

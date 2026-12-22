@@ -55,7 +55,10 @@ impl Core {
     }
 
     pub fn request_render(&mut self) -> bool {
-        let gl = matches!(self.scenario.as_str(), "gl-core" | "off-thread-load");
+        let gl = matches!(
+            self.scenario.as_str(),
+            "gl-core" | "gl-core-43" | "off-thread-load"
+        );
         let es = self.scenario == "gles2";
         if es {
             self.fast_forward(true);
@@ -81,7 +84,11 @@ impl Core {
             depth: true,
             stencil: true,
             bottom_left_origin: true,
-            version_major: if es { 0 } else { 3 },
+            version_major: match self.scenario.as_str() {
+                "gles2" => 0,
+                "gl-core-43" => 4,
+                _ => 3,
+            },
             version_minor: if es { 0 } else { 3 },
             ..Render::default()
         };

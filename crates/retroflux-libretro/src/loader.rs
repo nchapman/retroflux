@@ -15,7 +15,7 @@ mod callbacks;
 mod diagnostics;
 mod disc;
 mod environment;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod hardware;
 mod input;
 mod options;
@@ -46,7 +46,7 @@ struct Libraries {
 
 static LIBRARIES: LazyLock<Mutex<Libraries>> = LazyLock::new(Mutex::default);
 
-/// Automatic selection prefers desktop GL while accepting Vulkan-only cores.
+/// Automatic selection prefers desktop GL and also accepts Vulkan on Linux.
 /// Explicit selections restrict hardware negotiation, not software rendering.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HardwareApi {
