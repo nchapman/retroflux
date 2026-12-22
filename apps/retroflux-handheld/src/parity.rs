@@ -1,3 +1,4 @@
+mod bench;
 mod hardware;
 
 use glow::HasContext;
@@ -32,10 +33,33 @@ fn gles_matches_wgpu_and_composites_frame_uploads() {
     .padding(24.0)
     .gap(16.0)
     .background(ui::INK);
-    let frame = ui.layout(viewport, menu);
+    let mut frame = ui.layout(viewport, menu);
+    // Force two atlas pages with artwork drawn over the menu. Return to
+    // the first page for the last card to check paint order across bindings.
+    let mut art = ui.canvas(viewport);
+    let cards: Vec<std::sync::Arc<[u8]>> = (0..5)
+        .map(|i| [30 * i, 180, 255, 128].repeat(512 * 384).into())
+        .collect();
+    for (i, pixels) in cards.iter().chain(cards.first()).enumerate() {
+        art.image(
+            retroflux_ui::Rect {
+                x: 30. + 75. * i as f32,
+                y: 330.,
+                width: 120.,
+                height: 90.,
+            },
+            512,
+            384,
+            pixels.clone(),
+        );
+    }
+    frame.overlay(art.finish());
     let expected = wgpu_pixels(&mut ui, &frame);
 
     let mut screen = crate::display::Screen::new(crate::Device::Brick, false).unwrap();
+    screen
+        .draw_ui((WIDTH, HEIGHT), &mut ui, &frame, None, || {})
+        .unwrap();
     let gl = screen.context();
     let mut actual = vec![0; BYTES];
     let read = |out: &mut [u8]| {
@@ -87,11 +111,12 @@ fn gles_matches_wgpu_and_composites_frame_uploads() {
 }
 
 fn check_ui_limits(screen: &mut crate::display::Screen, ui: &mut Ui, viewport: Viewport) {
-    // Seventeen 512-square images need a fifth atlas. Reuse one input
-    // allocation so that only the renderer is under memory pressure.
-    let source: std::sync::Arc<[u8]> = vec![255; 512 * 512 * 4].into();
-    let images =
-        column((0..17).map(|_| image::<()>(512, 512, source.clone()).width(8.).height(8.)));
+    // Shared allocations deduplicate. Use unique images to require a fifth page.
+    let images = column((0..17).map(|i| {
+        image::<()>(512, 512, vec![i; 512 * 512 * 4].into())
+            .width(8.)
+            .height(8.)
+    }));
     let frame = ui.layout(viewport, images);
     let err = screen
         .draw_ui((WIDTH, HEIGHT), ui, &frame, None, || {})

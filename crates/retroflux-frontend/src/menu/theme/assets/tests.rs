@@ -213,6 +213,89 @@ fn frame_replaces_backlog_and_hits_share_storage_even_after_removal() {
 }
 
 #[test]
+fn animated_layout_retries_overflow_only_when_space_opens() {
+    let (requests, rx) = mpsc::sync_channel(PIPELINE);
+    let (tx, results) = mpsc::sync_channel(PIPELINE);
+    let mut assets = Assets {
+        worker: Some(Worker { requests, results }),
+        ..Assets::default()
+    };
+    let image = Asset::Image(Bitmap {
+        width: 512,
+        height: 512,
+        pixels: vec![0; 512 * 512 * 4].into(),
+        aspect: 1.0,
+    });
+    let count = CACHE_BYTES / image.bytes();
+    let key = |n: usize| request(Path::new(&n.to_string()));
+    for n in 0..count {
+        assert!(assets.insert(key(n), Some(image.clone())));
+    }
+    let mut decodes = 0;
+    for frame in 0..=60 {
+        assets.begin_frame();
+        // The overflow image may be drawn before any of the residents.
+        assert!(assets.lookup(key(count)).is_none());
+        for n in 0..count {
+            assert!(assets.lookup(key(n)).is_some());
+        }
+        assert!(!assets.update());
+        if let Ok(work) = rx.try_recv() {
+            assert!(work == key(count));
+            decodes += 1;
+            tx.send(Some(image.clone())).unwrap();
+            assert!(!assets.update());
+        }
+        assert!(!assets.pending());
+        if frame == 0 {
+            assert_eq!(decodes, 1);
+        }
+    }
+    assert_eq!(decodes, 1);
+
+    assets.begin_frame();
+    assert!(assets.lookup(key(count)).is_none());
+    for n in 1..count {
+        assert!(assets.lookup(key(n)).is_some());
+    }
+    assert!(assets.pending());
+    assert!(!assets.update());
+    assert!(rx.try_recv().unwrap() == key(count));
+    tx.send(Some(image)).unwrap();
+    assert!(assets.update());
+    assert!(assets.lookup(key(count)).is_some());
+    assert!(!assets.pending());
+}
+
+#[test]
+fn slot_overflow_is_bounded_and_only_retries_visible_requests() {
+    let mut assets = Assets::default();
+    let dir = tempfile::tempdir().unwrap();
+    let key = |n: usize| request(&dir.path().join(n.to_string()));
+    for n in 0..3 * MAX_ENTRIES {
+        assert!(!assets.insert(key(n), None));
+    }
+    assert_eq!(assets.cache.len(), MAX_ENTRIES);
+    assert_eq!(assets.overflow.len(), MAX_ENTRIES);
+    assert!(!assets.pending());
+
+    assets.begin_frame();
+    for n in 0..=MAX_ENTRIES {
+        assert!(assets.lookup(key(n)).is_none());
+    }
+    assert!(!assets.pending());
+
+    assets.begin_frame();
+    assert_eq!(assets.overflow.len(), 1);
+    assert!(!assets.pending());
+    assert!(assets.lookup(key(MAX_ENTRIES)).is_none());
+    assert!(assets.pending());
+    assert!(!finish(&mut assets));
+    assert!(assets.overflow.is_empty());
+    assert!(assets.cache.iter().any(|e| e.request == key(MAX_ENTRIES)));
+}
+
+#[test]
 fn cache_evicts_oldest_without_churning_visible_images() {
     let mut assets = Assets::default();
     let bitmap = Bitmap {

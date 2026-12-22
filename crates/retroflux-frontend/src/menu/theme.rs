@@ -27,6 +27,7 @@ pub(super) struct Runtime {
     pub options: appearance::Options,
     pub suspended: bool,
     scenes: Scenes,
+    worker_poll: WorkerPoll,
     assets: Assets,
     navigation: NavigationMode,
     motion: motion::Motion,
@@ -35,6 +36,25 @@ pub(super) struct Runtime {
     camera: motion::Camera,
     scroll: Option<scroll::Scroll>,
     pub deadline: Option<Instant>,
+}
+
+// Give quick reads a short first wake, then back off while a survey or
+// decode is stalled. Playback, input and motion keep their own deadlines.
+#[derive(Default)]
+struct WorkerPoll(u8);
+
+impl WorkerPoll {
+    fn delay(&self) -> Duration {
+        Duration::from_millis((5 << self.0).min(30))
+    }
+
+    fn observe(&mut self, waiting: bool, progress: bool) {
+        self.0 = if waiting && !progress {
+            (self.0 + 1).min(3)
+        } else {
+            0
+        };
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -58,6 +78,7 @@ impl Runtime {
             suspended: false,
             scenes: Scenes::new(theme, settings)?,
             assets: Assets::default(),
+            worker_poll: WorkerPoll::default(),
             navigation: NavigationMode::List,
             motion: motion::Motion::default(),
             playback: Default::default(),
@@ -107,16 +128,26 @@ impl Runtime {
         self.deadline
             .into_iter()
             .chain(self.playback.deadline())
+            .chain(
+                self.work_pending()
+                    .then(|| Instant::now() + self.worker_poll.delay()),
+            )
             .min()
     }
 
+    fn work_pending(&self) -> bool {
+        self.scenes.pending || self.assets.pending()
+    }
+
     pub fn pending(&self) -> bool {
-        self.scenes.pending || self.assets.pending() || self.playback.pending()
+        self.work_pending() || self.playback.pending()
     }
 
     pub fn update(&mut self) -> bool {
         let scenes = self.scenes.update();
         let assets = self.assets.update();
+        self.worker_poll
+            .observe(self.work_pending(), scenes || assets);
         let now = Instant::now();
         let media = self.playback.update(now);
         let tick = self.deadline.is_some_and(|at| now >= at);

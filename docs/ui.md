@@ -176,7 +176,21 @@ submission. See the [shared drawing code](../crates/retroflux-frontend/src/ui/gr
 and the [independent frontend examples](frontends.md).
 Disable default features for layout and input tests without wgpu. Enable
 `gles` for the [GLES 2 renderer](../crates/retroflux-ui/src/render/gles.rs).
-Keep the SDL context current until the renderer is dropped.
+Keep the SDL context current until the renderer is dropped. GLES reuses
+artwork in the same atlas slot across draws when the frame shares the same
+immutable pixel allocation. Glyphs occupy a separate strip. A second
+1024×1024 RGBA texture (4 MiB) is allocated on demand and retained until
+renderer drop. Larger frames stream through the original four-page path.
+
+To measure GLES draw throughput on a machine with a GLES display, run:
+
+```sh
+MESA_GLES_VERSION_OVERRIDE=2.0 cargo test --locked --release -p retroflux-handheld --features parity benchmark_gles_carousel -- --ignored --nocapture
+```
+
+This moves three or six shared 512×384 images over 240 draws, including
+GPU completion but excluding layout, swapping and vsync. Compare the same
+driver and hardware; desktop results don't establish handheld frame rates.
 
 Run `mise exec -- cargo test --locked -p retroflux-ui` for device-free tests.
 With a GPU adapter, also run `mise exec -- cargo test --locked -p retroflux-ui --test renderer -- --ignored`

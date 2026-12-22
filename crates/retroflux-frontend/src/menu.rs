@@ -274,12 +274,9 @@ impl Menu {
     }
 
     pub fn deadline(&self) -> Option<std::time::Instant> {
-        self.theme
-            .as_ref()
-            .filter(|theme| theme.pending())
-            .map(|_| std::time::Instant::now() + std::time::Duration::from_millis(5))
+        self.power
+            .deadline()
             .into_iter()
-            .chain(self.power.deadline())
             .chain(self.theme.as_ref().and_then(theme::Runtime::deadline))
             .min()
     }

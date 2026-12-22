@@ -14,6 +14,27 @@ fn fixture(xml: &str) -> tempfile::TempDir {
     dir
 }
 
+#[test]
+fn slow_worker_backs_off_without_delaying_motion_or_the_next_request() {
+    let dir = fixture("");
+    let mut runtime = Runtime::new(dir.path(), Settings::default(), None).unwrap();
+    runtime.scenes.pending = true;
+    let mut elapsed = Duration::ZERO;
+    let mut wakes = 0;
+    while elapsed < Duration::from_secs(1) {
+        elapsed += runtime.worker_poll.delay();
+        wakes += 1;
+        runtime.update();
+    }
+    assert!((33..=37).contains(&wakes), "{wakes} wakes");
+    let tick = Instant::now() + Duration::from_millis(8);
+    runtime.deadline = Some(tick);
+    assert_eq!(runtime.deadline(), Some(tick));
+    runtime.scenes.pending = false;
+    runtime.update();
+    assert_eq!(runtime.worker_poll.delay(), Duration::from_millis(5));
+}
+
 fn viewport() -> Viewport {
     Viewport::new(640, 480, 480., 1.).unwrap()
 }

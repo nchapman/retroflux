@@ -91,8 +91,16 @@ struct Entry {
     last_frame: u64,
 }
 
+// Keep the decoded size, not the pixels, for visible requests that didn't fit.
+struct Overflow {
+    request: Request,
+    bytes: usize,
+    last_frame: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Assets {
+    overflow: Vec<Overflow>,
     cache: Vec<Entry>,
     frame: u64,
     bytes: usize,
@@ -103,6 +111,7 @@ pub(super) struct Assets {
 
 impl Assets {
     pub fn begin_frame(&mut self) {
+        self.overflow.retain(|e| e.last_frame == self.frame);
         self.waiting.clear();
         for (_, wanted) in &mut self.active {
             *wanted = false;
@@ -154,6 +163,10 @@ impl Assets {
             entry.last_frame = self.frame;
             return entry.asset.clone();
         }
+        if let Some(entry) = self.overflow.iter_mut().find(|e| e.request == request) {
+            entry.last_frame = self.frame;
+            return None;
+        }
         if let Some((_, wanted)) = self.active.iter_mut().find(|(r, _)| *r == request) {
             *wanted = true;
         } else if self.waiting.len() < MAX_WAITING && !self.waiting.contains(&request) {
@@ -164,7 +177,27 @@ impl Assets {
     }
 
     pub fn pending(&self) -> bool {
-        !self.active.is_empty()
+        !self.active.is_empty() || self.retry_index().is_some()
+    }
+
+    // Only after layout do we know which residents can be evicted, regardless
+    // of draw order. Count failures and manual probes as slots but not bytes.
+    fn retry_index(&self) -> Option<usize> {
+        if self.overflow.is_empty() {
+            return None;
+        }
+        let mut slots = MAX_ENTRIES;
+        let mut bytes = CACHE_BYTES;
+        for entry in self.cache.iter().filter(|e| e.last_frame == self.frame) {
+            slots -= 1;
+            bytes -= entry.asset.as_ref().map_or(0, Asset::bytes);
+        }
+        if slots == 0 {
+            return None;
+        }
+        self.overflow
+            .iter()
+            .position(|e| e.last_frame == self.frame && e.bytes <= bytes)
     }
 
     // A small pipeline amortizes host wakeups. The rest of the backlog is
@@ -195,7 +228,13 @@ impl Assets {
     pub fn update(&mut self) -> bool {
         let mut changed = false;
         for _ in 0..PIPELINE {
-            if !self.pending() {
+            if self.active.is_empty() {
+                // Retry one at a time so multiple images don't claim the same space.
+                if let Some(index) = self.retry_index() {
+                    self.waiting
+                        .push_back(self.overflow.swap_remove(index).request);
+                    self.dispatch();
+                }
                 break;
             }
             changed |= self.receive();
@@ -236,6 +275,13 @@ impl Assets {
                 .filter(|(_, e)| e.last_frame != self.frame)
                 .min_by_key(|(_, e)| e.last_frame)
             else {
+                if self.overflow.len() < MAX_ENTRIES {
+                    self.overflow.push(Overflow {
+                        request,
+                        bytes: size,
+                        last_frame: self.frame,
+                    });
+                }
                 return false;
             };
             if let Some(old) = self.cache.swap_remove(index).asset {

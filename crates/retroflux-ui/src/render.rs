@@ -42,8 +42,8 @@ struct Quad {
     transform: [f32; 4], // cosine, sine, top and bottom opacity
 }
 
-// GLES packs artwork alongside glyphs. Desktop and software use the frame
-// images directly, independently of the glyph atlas page limit.
+// Only the GLES streaming fallback packs artwork alongside glyphs. The
+// other paths use frame images directly, independently of glyph packing.
 fn prepare<'a, M>(
     swash: &mut SwashCache,
     ui: &mut Ui,
