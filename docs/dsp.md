@@ -15,7 +15,7 @@ source observations, **not** allocation counts or measured timings.
 
 | Port | Write to output | Continuity and delivery |
 | --- | --- | --- |
-| GB `4f598d1` | `apu/playback.rs` advances to the write; `apu/mixer.rs` routes four DACs through NR50 gain. 4,194,304 dots/s, two dots/tick, 64 ticks/output. `apu/sinc.rs` deposits deltas into a 32-tap wrapping i32 stereo tail, leaks and rounds with anti-windup at 32,768 Hz. | Tick, level, sums and tails survive; distinguish pending synthesis from already emitted queue entries cleared on restore (`apu/snapshot.rs`). Bounded deque slices to `sdk.rs`, oldest dropped on overflow. |
+| GB `4f598d1` | `apu/playback.rs` advances to the write; `apu/mixer.rs` routes four DACs through NR50 gain. 4,194,304 dots/s, two dots/tick, 64 ticks/output. `apu/sinc.rs` deposits deltas into a 32-tap wrapping i32 stereo tail, leaks and rounds with anti-windup at 32,768 Hz. | Tick, level, sums, tails and pending PCM survive; restore replaces the queue in FIFO order (`apu/snapshot.rs`). Bounded deque slices to `sdk.rs`, oldest dropped on overflow. |
 | NES `559d81c` | `apu.rs` advances affected channels before writes. NTSC CPU time maps through `SOUNDTSINC=152727` to sub-sample slots. Nonlinear pulse/TND tables, i64 accumulation, two rounded feedback stages and clipped mono duplicated at 48,000 Hz. | Preserve partial wave, fractional offset, channel cursors and filter accumulators. `emit` builds a frame vector taken by `machine.rs`; not saved. Don't silently substitute a high-quality reference mode. |
 | Genesis `6faaa6c` | `sound.rs` queues PSG edges and FM differences. MD 53,693,175 Hz to 44,100 Hz via Q52 offset, 32 phases and fractional interpolation into 16-tap stereo impulses (`sound/blip.rs`). | Save offset, sums, buffer and source levels. Drain whole frames to a reusable vector, retaining tails. Check SMS and GG separately; don't benchmark the fixture rate as MD. |
 | GBA `001441a` | `gba/audio.rs` combines PSG and FIFO at bias-dependent DAC edges. 16,777,216 Hz to 32,768 Hz, 512 cycles/output; two mono impulse banks (`gba/audio/filter.rs`) commit pairs. `lib.rs` adds 180-step release smoothing and optional low-pass. | Fixed slots, prior levels, clock, impulse arrays, ready counts and integrators; preserve partial drains. Check presentation average and filter separately. Reset retains some DAC history; not equivalent to zeroing state. |
@@ -41,6 +41,26 @@ source observations, **not** allocation counts or measured timings.
   rule for noncommercial source; import neither tables nor logic.
 * [Beetle PSX 0e58788](https://github.com/libretro/beetle-psx-libretro/blob/0e58788ab10521f18a96c5b0a956589044a7c6c1/mednafen/psx/spu.c#L1589-L1612)
   applies headroom after saturation. Keep GPL-2.0-or-later coefficients local.
+
+## Adoption notes
+
+* Genesis and GBA use `floor_pcm::<15>` only at the output tap. GBA drains
+  into reusable pairs before its optional low-pass; no filter history moves.
+* GB and NES use `round_shift` for signed nearest rounding, including ties
+  toward positive infinity. GB keeps anti-windup local. NES keeps two wide
+  recursive stages and reuses its contiguous output vector, not a ring.
+* GB uses `StereoQueue::push_latest` and two borrowed slices. SNES and PSX
+  use `try_push`. SNES adoption exposed a fragile assumption that a deque
+  never wraps; `drain_batch` now guarantees one contiguous submission even
+  after wrap. SNES no longer repacks interleaved output. PSX still owns a
+  separate frame vector but fills it with a slice copy rather than an iterator.
+
+On the development machine, six exploratory runs of the 800-pair release
+probe gave median 1.071 ns/pair for iterator-to-vector staging versus 0.621
+for whole-slice staging (checksum −956700000 for both). Fixed order, changing
+clock speeds and synthetic data limit this result to choosing the PSX staging
+experiment. It is **not** an end-to-end speedup. Private per-port timing,
+allocation counts and frozen replay are not measured here.
 
 ## Playback is a separate experiment
 

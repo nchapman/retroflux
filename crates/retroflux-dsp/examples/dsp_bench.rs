@@ -18,6 +18,13 @@ fn probe(name: &str, mut step: impl FnMut() -> i64) {
     println!("{name}: {ns:.3} ns/pair checksum={checksum}");
 }
 
+fn checksum(batch: &[[i16; 2]]) -> i64 {
+    batch
+        .iter()
+        .map(|&[l, r]| i64::from(l) - i64::from(r))
+        .sum()
+}
+
 fn main() {
     let input: [i32; PAIRS] = std::array::from_fn(|i| (i as i32).wrapping_mul(0x61c88647));
     let wide = input.map(|x| [x, x.rotate_left(13)]);
@@ -35,6 +42,29 @@ fn main() {
             .sum()
     });
     let mut queue = StereoQueue::<2048>::default();
+    let mut frame = Vec::with_capacity(PAIRS);
+    probe("frame via iterator", || {
+        for &pair in black_box(&pairs) {
+            assert!(queue.try_push(pair));
+        }
+        frame.clear();
+        frame.extend(queue.drain(PAIRS));
+        checksum(black_box(&frame))
+    });
+    probe("frame via slice", || {
+        for &pair in black_box(&pairs) {
+            assert!(queue.try_push(pair));
+        }
+        frame.clear();
+        queue.drain_batch(|batch| frame.extend_from_slice(batch));
+        checksum(black_box(&frame))
+    });
+    probe("whole batch", || {
+        for &pair in black_box(&pairs) {
+            assert!(queue.try_push(pair));
+        }
+        queue.drain_batch(|batch| checksum(black_box(batch)))
+    });
     probe("stereo staging", || {
         for &pair in black_box(&pairs) {
             assert!(queue.try_push(pair));

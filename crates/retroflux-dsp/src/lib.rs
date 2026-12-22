@@ -81,6 +81,19 @@ impl<const N: usize> StereoQueue<N> {
         self.0.iter()
     }
 
+    /// Submit the whole queue as one borrowed batch, even when empty. Wrapped
+    /// data is rearranged in place. Errors and unwinding consume the batch too.
+    pub fn drain_batch<T>(&mut self, write: impl FnOnce(&[[i16; 2]]) -> T) -> T {
+        struct Batch<'a>(&'a mut VecDeque<[i16; 2]>);
+        impl Drop for Batch<'_> {
+            fn drop(&mut self) {
+                self.0.clear();
+            }
+        }
+        let batch = Batch(&mut self.0);
+        write(batch.0.make_contiguous())
+    }
+
     /// Remove up to `count` pairs. Dropping the iterator discards the rest
     /// of the selected prefix, not the remainder of the queue.
     pub fn drain(&mut self, count: usize) -> impl Iterator<Item = [i16; 2]> + '_ {

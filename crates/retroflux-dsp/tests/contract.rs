@@ -31,6 +31,32 @@ fn rounding_matches_wide_biased_division() {
 }
 
 #[test]
+fn unwinding_a_writer_does_not_replay_submitted_audio() {
+    let mut queue = StereoQueue::<1>::default();
+    queue.push_latest([1, 2]);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        queue.drain_batch(|_| panic!("writer failed"));
+    }));
+    assert!(result.is_err());
+    assert!(queue.is_empty());
+    assert!(queue.try_push([3, 4]));
+}
+
+#[test]
+fn wrapped_batch_is_submitted_once_even_on_failure() {
+    let mut queue = StereoQueue::<3>::default();
+    for i in 0..5 {
+        queue.push_latest([i, -i]);
+    }
+    let result = queue.drain_batch(|pairs| {
+        assert_eq!(pairs, [[2, -2], [3, -3], [4, -4]]);
+        Err::<(), _>("short write")
+    });
+    assert_eq!(result, Err("short write"));
+    assert_eq!(queue.drain_batch(<[_]>::len), 0);
+}
+
+#[test]
 fn overflow_wrap_and_partial_drain_keep_stereo_order() {
     let mut queue = StereoQueue::<3>::default();
     for i in 1..=3 {
