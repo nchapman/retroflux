@@ -36,6 +36,8 @@ Cores/
   flycast_libretro.so
 Theme/
   capabilities.xml
+Themes/
+  modern-es-de/capabilities.xml
 Saves/
 .retroflux/
 retroflux.toml
@@ -43,8 +45,10 @@ retroflux.toml
 
 Top-level names are ASCII case-insensitive (`roms`, `bios`, `cores` work).
 Use direct directories, not links; avoid duplicates like `ROMs` and `roms`.
-Place one unpacked [theme](emulationstation-themes.md#using-a-theme) under
-`Theme/` to load it automatically. Keep the root stable while Retroflux is running.
+Use `Theme/` for an optional default and put additional unpacked
+[themes](emulationstation-themes.md#using-a-theme) in separate folders under
+`Themes/`. Press **S** → **Theme** to switch. Keep the root stable while
+Retroflux is running.
 
 The [registry](../crates/retroflux-library/src/systems/data.rs) covers the
 195 systems in the pinned Unix definitions. It separates IDs, full names,

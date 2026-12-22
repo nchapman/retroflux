@@ -35,7 +35,7 @@ pub fn command() -> Command {
                 .help("Select a value declared by the theme")))
         .group(clap::ArgGroup::new("theme-source").args(["theme", "root"]).multiple(true))
         .arg(Arg::new("root").value_name("ROOT").value_parser(value_parser!(PathBuf))
-            .help("Library with ROMs/, BIOS/, Saves/, ES-DE/ data, .retroflux/ UI state and optional Theme/. Trusts optional ROOT/Cores/ for in-process native code and ROOT/retroflux.toml for emulator mappings unless --browse-only"))
+            .help("Library with ROMs/, BIOS/, Saves/, ES-DE/ data, .retroflux/ UI state and optional Theme/ and Themes/. Trusts optional ROOT/Cores/ for in-process native code and ROOT/retroflux.toml for emulator mappings unless --browse-only"))
         .arg(Arg::new("browse-only").long("browse-only").action(ArgAction::SetTrue).requires("root")
             .help("Disable playback; ignore Cores/ and retroflux.toml"))
 }
@@ -46,8 +46,21 @@ pub fn run(args: &ArgMatches) -> crate::AppResult<()> {
 }
 
 fn setup(args: &ArgMatches) -> crate::AppResult<(Menu, Option<player::Player>)> {
-    let mut theme = args.get_one::<PathBuf>("theme").cloned();
-    let (mut menu, player) = if let Some(path) = args.get_one::<PathBuf>("root") {
+    let theme = args.get_one::<PathBuf>("theme").map(PathBuf::as_path);
+    let setting = |name| args.get_one::<String>(name).cloned().unwrap_or_default();
+    let settings = THEME_OPTIONS
+        .iter()
+        .any(|name| args.contains_id(name))
+        .then(|| ThemeSettings {
+            variant: setting("variant"),
+            color_scheme: setting("color-scheme"),
+            font_size: setting("font-size"),
+            language: setting("language"),
+            aspect_ratio: setting("aspect-ratio"),
+            transitions: setting("transitions"),
+            ..Default::default()
+        });
+    if let Some(path) = args.get_one::<PathBuf>("root") {
         let root = Root::open(path)?;
         let library = root.library(args.get_flag("show-discs"))?;
         let player = if args.get_flag("browse-only") {
@@ -55,42 +68,25 @@ fn setup(args: &ArgMatches) -> crate::AppResult<(Menu, Option<player::Player>)> 
         } else {
             Some(player::Player::new(&root)?)
         };
-        if theme.is_none() {
-            let path = root.child("Theme")?;
-            if directory_exists(&path)? {
-                theme = Some(path);
+        let mut menu = Menu::with_storage(library, root.path.clone(), player.is_some(), EXTENSIONS);
+        match root.theme_dirs() {
+            Ok((default, collection)) => {
+                menu.load_themes(&default, &collection, theme, settings)?
+            }
+            Err(error) => {
+                // An explicit override doesn't require a usable automatic layout.
+                let Some(path) = theme else { return Err(error) };
+                eprintln!("Skipping theme discovery: {error}");
+                menu.set_theme(path, settings.unwrap_or_default())?;
             }
         }
-        (
-            Menu::with_storage(library, root.path, player.is_some(), EXTENSIONS),
-            player,
-        )
-    } else {
-        (Menu::new(None, false), None)
-    };
-    let customize = THEME_OPTIONS.iter().any(|name| args.contains_id(name));
-    if let Some(path) = theme {
-        if !customize && !args.contains_id("theme") {
-            menu.load_optional_theme(&path);
-            return Ok((menu, player));
-        }
-        let setting = |name| args.get_one::<String>(name).cloned().unwrap_or_default();
-        menu.set_theme(
-            &path,
-            ThemeSettings {
-                variant: setting("variant"),
-                color_scheme: setting("color-scheme"),
-                font_size: setting("font-size"),
-                language: setting("language"),
-                aspect_ratio: setting("aspect-ratio"),
-                transitions: setting("transitions"),
-                ..Default::default()
-            },
-        )?;
-    } else if customize {
-        return Err("Theme options require ROOT/Theme or --theme".into());
+        return Ok((menu, player));
     }
-    Ok((menu, player))
+    let mut menu = Menu::new(None, false);
+    if let Some(path) = theme {
+        menu.set_theme(path, settings.unwrap_or_default())?;
+    }
+    Ok((menu, None))
 }
 
 #[cfg(test)]

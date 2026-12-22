@@ -3,6 +3,8 @@ use crate::menu::{Menu, Movement};
 use retroflux_ui::{Navigation, Ui, Viewport};
 use std::time::{Duration, Instant};
 
+mod switching;
+
 fn theme(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
     fs::write(dir.join("capabilities.xml"), r#"<themeCapabilities>

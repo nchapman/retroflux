@@ -30,6 +30,7 @@ impl Root {
                 "ROMs",
                 "ES-DE",
                 "Theme",
+                "Themes",
                 "Cores",
                 "BIOS",
                 "Saves",
@@ -55,6 +56,14 @@ impl Root {
             }
             None => Ok(self.path.join(name)),
         }
+    }
+
+    pub fn theme_dirs(&self) -> AppResult<(PathBuf, PathBuf)> {
+        let default = self.child("Theme")?;
+        let collection = self.child("Themes")?;
+        directory_exists(&default)?;
+        directory_exists(&collection)?;
+        Ok((default, collection))
     }
 
     pub fn library(&self, show_discs: bool) -> AppResult<Library> {

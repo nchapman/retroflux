@@ -10,6 +10,9 @@ use retroflux_ui::ListState;
 
 use super::{Library, Message, View, item, menu_list, title};
 
+mod themes;
+pub(super) use themes::Themes;
+
 pub(super) struct Storage {
     base: PathBuf,
     library: PathBuf,
@@ -32,14 +35,21 @@ impl Storage {
 
     // Match the browser's local history boundary; never store paths or raw
     // manifest strings. The host supplies trusted, stable directories.
-    fn file(&self, path: &Path) -> Option<PathBuf> {
-        let theme = path.canonicalize().ok()?;
+    fn directory(&self) -> Option<PathBuf> {
         let dir = self.base.canonicalize().ok()?.join(".retroflux");
-        if dir.starts_with(&theme)
-            || dir.starts_with(self.library.canonicalize().ok()?)
+        if dir.starts_with(self.library.canonicalize().ok()?)
             || (self.data.try_exists().ok()? && dir.starts_with(self.data.canonicalize().ok()?))
             || (dir.try_exists().ok()? && !dir.symlink_metadata().ok()?.is_dir())
         {
+            return None;
+        }
+        Some(dir)
+    }
+
+    fn file(&self, path: &Path) -> Option<PathBuf> {
+        let dir = self.directory()?;
+        let theme = path.canonicalize().ok()?;
+        if dir.starts_with(&theme) {
             return None;
         }
         let id = blake3::hash(theme.as_os_str().as_encoded_bytes());
@@ -60,7 +70,10 @@ fn read(file: &Path) -> Option<String> {
     (text.len() <= 1024).then_some(text)
 }
 
-fn save(file: &Path, rows: &[Row]) -> io::Result<()> {
+fn save(
+    file: &Path,
+    values: impl IntoIterator<Item = (&'static str, blake3::Hash)>,
+) -> io::Result<()> {
     let dir = file.parent().unwrap();
     fs::create_dir_all(dir)?;
     if !dir.symlink_metadata()?.is_dir() {
@@ -69,11 +82,10 @@ fn save(file: &Path, rows: &[Row]) -> io::Result<()> {
     let temp = file.with_extension(format!("{}.tmp", std::process::id()));
     let mut out = fs::File::create_new(&temp)?;
     let result = (|| {
-        for row in rows {
-            if let Some(hash) = row.saved {
-                writeln!(out, "{}={hash}", row.title)?;
-            }
+        for (title, hash) in values {
+            writeln!(out, "{title}={hash}")?;
         }
+        out.sync_all()?;
         drop(out);
         fs::rename(&temp, file)
     })();
@@ -250,7 +262,12 @@ impl Options {
         row.current = Some(value);
         row.saved = Some(blake3::hash(row.choices[value].name.as_bytes()));
         if let Some(file) = &self.file
-            && let Err(error) = save(file, &self.rows)
+            && let Err(error) = save(
+                file,
+                self.rows
+                    .iter()
+                    .filter_map(|row| Some((row.title, row.saved?))),
+            )
         {
             eprintln!("Could not save theme settings: {}", error.kind());
         }
@@ -260,13 +277,23 @@ impl Options {
 #[derive(Default)]
 pub(super) struct Picker {
     root: ListState,
+    themes: Option<ListState>,
     values: Option<(usize, ListState)>,
 }
 
 impl Picker {
-    pub fn open(&mut self, index: usize, options: &Options) {
+    pub fn open_themes(&mut self, current: Option<usize>) {
+        self.root.select(0);
+        self.themes = Some(ListState::new(current.unwrap_or_default()));
+    }
+
+    pub fn choosing_theme(&self) -> bool {
+        self.themes.is_some()
+    }
+
+    pub fn open(&mut self, index: usize, options: &Options, has_themes: bool) {
         if let Some(row) = options.rows.get(index) {
-            self.root.select(index + 1);
+            self.root.select(index + 1 + usize::from(has_themes));
             self.values = Some((index, ListState::new(row.current.unwrap_or_default())));
         }
     }
@@ -276,10 +303,13 @@ impl Picker {
     }
 
     pub fn back(&mut self) -> bool {
-        self.values.take().is_some()
+        self.themes.take().is_some() || self.values.take().is_some()
     }
 
     pub fn cursor(&mut self) -> &mut ListState {
+        if let Some(list) = &mut self.themes {
+            return list;
+        }
         match &mut self.values {
             Some((_, list)) => list,
             None => &mut self.root,
@@ -288,12 +318,26 @@ impl Picker {
 
     pub fn view<'a>(
         &'a mut self,
-        options: &'a Options,
+        themes: &'a Themes,
+        options: Option<&'a Options>,
         percent: u16,
         body: &mut Vec<View<'a>>,
     ) -> &'static str {
-        let language = &options.settings.language;
-        if let Some((index, list)) = &mut self.values {
+        let current = themes.current(options);
+        if let Some(list) = &mut self.themes {
+            body.push(title("Theme"));
+            body.push(menu_list(list, themes.len(), 48., move |i, selected| {
+                item(
+                    themes.label(Some(i)),
+                    selected,
+                    if current == Some(i) { "Current" } else { "" },
+                )
+                .on_click(Message::SelectTheme(i))
+            }));
+            "Apply"
+        } else if let Some((index, list)) = &mut self.values {
+            let options = options.expect("only installed themes have options");
+            let language = &options.settings.language;
             let row = &options.rows[*index];
             body.push(title(row.title));
             body.push(menu_list(
@@ -312,17 +356,25 @@ impl Picker {
             ));
             "Apply"
         } else {
+            let extra = usize::from(themes.available());
+            let rows = options.map_or(&[][..], |o| o.rows.as_slice());
+            let language = options.map_or("", |o| o.settings.language.as_str());
             body.push(title("Appearance"));
             body.push(menu_list(
                 &mut self.root,
-                options.rows.len() + 1,
+                rows.len() + 1 + extra,
                 48.,
                 move |i, selected| {
+                    if i < extra {
+                        return item("Theme", selected, themes.label(current))
+                            .on_click(Message::Themes);
+                    }
+                    let i = i - extra;
                     if i == 0 {
                         return item("UI Size", selected, format!("{percent}%"))
                             .on_click(Message::Sizes);
                     }
-                    let row = &options.rows[i - 1];
+                    let row = &rows[i - 1];
                     item(
                         row.title,
                         selected,

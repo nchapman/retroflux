@@ -51,13 +51,36 @@ mise run ui -- --theme "$ARTBOOK" --font-size large --transitions slide "$ROOT"
 
 Use names, not translated labels, from the manifest. Also available:
 `--color-scheme` and `--language`. Without a selection, the first declared
-options, automatic aspect and English locale apply. On desktop, place the theme in `ROOT/Theme/` for automatic loading, or use
-`--theme` to override it. On Android place the
-directory named `Theme` next to the ROM library directory. On Linux handhelds
-use `Theme` inside Retroflux's data directory.
-Restart after changing files. Remove the directory to restore the stock browser.
+options, automatic aspect and English locale apply.
 
-Press **Start** (keyboard **S**) to open **Appearance**. The installed
+### Switch themes in Appearance
+
+Install one unpacked theme per directory, with `capabilities.xml` directly
+inside it. On desktop the layout is relative to your library root:
+
+```text
+Theme/capabilities.xml             # optional default
+Themes/modern-es-de/capabilities.xml
+Themes/another-theme/capabilities.xml
+```
+
+On Android put these directories beside the ROM library directory. On Linux
+handhelds use Retroflux's data directory. Use trusted local directories, not
+symlinks. Restart after installing or removing files. At startup the menu
+checks up to 256 immediate entries in `Themes/` and lists up to 64 valid
+manifests including `Theme/`, using the theme name or folder name.
+
+Press **Start** (keyboard **S**) → **Theme**. Select an installation or
+**Stock**, then confirm to switch immediately and return to the library.
+Back cancels. The selection is saved separately from each theme's settings,
+in `.retroflux/appearance-*.txt` per library. If the chosen installation is
+missing, the launcher tries `Theme/`, then Stock. A desktop `--theme DIR`
+overrides the startup choice without saving it; to keep it, install it
+under `Themes/` and select it in the menu.
+
+### Customize a theme
+
+The installed
 manifest supplies selectable variants, color schemes, font sizes, aspect
 ratios, transitions and languages. You can also turn off **Video Previews**,
 **Animations** (GIF, Lottie and carousel motion) and **Navigation Sounds**
@@ -159,7 +182,7 @@ To check software rendering with trusted ES-DE and Art Book Next checkouts
 at the revisions above, run:
 
 ```sh
-ESDE="$ESDE" THEME="$ARTBOOK" cargo test --locked --release -p retroflux-frontend --lib render_upstream_themes -- --ignored
+ESDE="$ESDE" THEME="$ARTBOOK" cargo test --locked --release -p retroflux-frontend --lib upstream_themes -- --ignored
 ```
 
 This exercises Linear, Modern, Slate and two Art Book Next layouts at seven

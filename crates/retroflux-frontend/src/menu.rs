@@ -6,7 +6,7 @@ pub use retroflux_theme::Settings as ThemeSettings;
 use retroflux_ui::{Frame, Ui, Viewport};
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::Library;
 use crate::ui::{HINT_HEIGHT, PAPER, hint, hint_group, item, menu_list, title};
@@ -60,6 +60,8 @@ pub enum Message {
     Details,
     StartFresh,
     Settings,
+    Themes,
+    SelectTheme(usize),
     ThemeOption(usize),
     ThemeValue(usize),
     Sizes,
@@ -99,6 +101,7 @@ pub struct Menu {
     browser: Option<Browser>,
     browser_view: BrowserView,
     theme: Option<theme::Runtime>,
+    themes: appearance::Themes,
     storage: Option<appearance::Storage>,
     picker: Option<appearance::Picker>,
     play: bool,
@@ -148,24 +151,67 @@ impl Menu {
 
     /// Opt into a trusted, immutable ES-DE directory. On manifest failure
     /// leave the previous theme (or the stock menu) intact.
-    pub fn set_theme(
-        &mut self,
-        path: &std::path::Path,
-        settings: ThemeSettings,
-    ) -> crate::AppResult<()> {
-        self.theme = Some(theme::Runtime::new(path, settings, self.storage.as_ref())?);
+    pub fn set_theme(&mut self, path: &Path, settings: ThemeSettings) -> crate::AppResult<()> {
+        self.theme = Some(theme::Runtime::new(
+            &path.canonicalize()?,
+            settings,
+            self.storage.as_ref(),
+        )?);
         self.picker = None;
         Ok(())
     }
 
-    /// For automatic discovery: installing a Theme directory is
-    /// optional, and a damaged theme must not prevent the app from opening.
-    pub fn load_optional_theme(&mut self, path: &std::path::Path) {
-        if path.is_dir()
-            && let Err(error) = self.set_theme(path, ThemeSettings::default())
+    /// Discover trusted theme installations. Explicit launch options don't
+    /// change the library's preference; only a selection in Appearance does.
+    pub fn load_themes(
+        &mut self,
+        default: &Path,
+        collection: &Path,
+        explicit: Option<&Path>,
+        settings: Option<ThemeSettings>,
+    ) -> crate::AppResult<()> {
+        self.themes = appearance::Themes::discover(default, collection, self.storage.as_ref());
+        let automatic = self.themes.saved().unwrap_or_else(|| {
+            default
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_dir())
+                .then_some(default)
+        });
+        let path = explicit.or(automatic).map(Path::to_owned);
+        if explicit.is_some() || settings.is_some() {
+            let path = path.ok_or("Theme options require an active theme or --theme")?;
+            return self.set_theme(&path, settings.unwrap_or_default());
+        }
+        if let Some(path) = path
+            && let Err(error) = self.set_theme(&path, ThemeSettings::default())
         {
             eprintln!("Could not load theme: {error}");
         }
+        Ok(())
+    }
+
+    /// Optional installations must not prevent the app from opening.
+    pub fn load_optional_theme(&mut self, path: &Path) {
+        if let Err(error) = self.load_themes(path, &path.with_file_name("Themes"), None, None) {
+            eprintln!("Could not load themes: {error}");
+        }
+    }
+
+    fn switch_theme(&mut self, index: usize) -> crate::AppResult<()> {
+        match self
+            .themes
+            .choice(index)
+            .ok_or("Theme no longer available")?
+            .map(Path::to_owned)
+        {
+            Some(path) => self.set_theme(&path, ThemeSettings::default())?,
+            None => {
+                self.theme = None;
+                self.picker = None;
+            }
+        }
+        self.themes.remember(index);
+        Ok(())
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -395,9 +441,25 @@ impl Menu {
             match message {
                 Message::Back | Message::Zoom(_) => (),
                 _ if self.sizes.is_some() => return None,
+                Message::SelectTheme(index) if picker.choosing_theme() => {
+                    if let Err(err) = self.switch_theme(index) {
+                        self.error = Some(err.to_string());
+                    }
+                    return None;
+                }
+                _ if picker.choosing_theme() => return None,
+                Message::Themes if picker.option().is_none() && self.themes.available() => {
+                    picker
+                        .open_themes(self.themes.current(self.theme.as_ref().map(|t| &t.options)));
+                    return None;
+                }
                 Message::Sizes if picker.option().is_none() => (),
                 Message::ThemeOption(index) if picker.option().is_none() => {
-                    picker.open(index, &self.theme.as_ref()?.options);
+                    picker.open(
+                        index,
+                        &self.theme.as_ref()?.options,
+                        self.themes.available(),
+                    );
                     return None;
                 }
                 Message::ThemeValue(index) => {
@@ -413,12 +475,14 @@ impl Menu {
             }
         }
         match message {
-            Message::Settings if self.theme.is_some() => {
+            Message::Settings if self.theme.is_some() || self.themes.available() => {
                 if self.sizes.is_none() {
                     self.picker = Some(appearance::Picker::default());
                 }
             }
-            Message::ThemeOption(_)
+            Message::Themes
+            | Message::SelectTheme(_)
+            | Message::ThemeOption(_)
             | Message::ThemeValue(_)
             | Message::Organize
             | Message::Arrange(_) => (),
@@ -524,7 +588,11 @@ impl Menu {
         let button = |key, label: &str| hint(key, label, compact);
         if let Some(message) = &self.error {
             return column([
-                title("Could not play game"),
+                title(if self.picker.is_some() {
+                    "Could not load theme"
+                } else {
+                    "Could not play game"
+                }),
                 spacer(),
                 paragraph(message.as_str(), 22.0, 4)
                     .center_text()
@@ -567,7 +635,7 @@ impl Menu {
                 rows.push(("Start Fresh", Message::StartFresh));
             }
             rows.push(("Sort & filter", Message::Organize));
-            rows.push(if self.theme.is_some() {
+            rows.push(if self.theme.is_some() || self.themes.available() {
                 ("Settings", Message::Settings)
             } else {
                 ("UI Size", Message::Sizes)
@@ -592,8 +660,13 @@ impl Menu {
                 item(format!("{value}%"), selected, status).on_click(Message::Zoom(value))
             }));
             action = Some("Apply");
-        } else if let (Some(picker), Some(theme)) = (&mut self.picker, &self.theme) {
-            action = Some(picker.view(&theme.options, percent, &mut body));
+        } else if let Some(picker) = &mut self.picker {
+            action = Some(picker.view(
+                &self.themes,
+                self.theme.as_ref().map(|t| &t.options),
+                percent,
+                &mut body,
+            ));
         } else if let Some(browser) = &mut self.browser {
             let play = self.play && game;
             let (view, label) = self.browser_view.view(browser, width, self.power.battery);

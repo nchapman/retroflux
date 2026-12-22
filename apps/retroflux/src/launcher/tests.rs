@@ -112,7 +112,9 @@ fn theme_options_accept_the_automatic_theme_or_an_explicit_override() {
     assert!(setup(&args).unwrap().1.is_some());
     let other = path.join("Other");
     fs::rename(path.join("Theme"), &other).unwrap();
-    fs::create_dir(path.join("Theme")).unwrap();
+    // Explicit themes must still work when automatic discovery is unsafe.
+    fs::write(path.join("Theme"), []).unwrap();
+    fs::write(path.join("Themes"), []).unwrap();
     let args = command()
         .try_get_matches_from([
             "ui",
@@ -137,7 +139,7 @@ fn ambiguous_layout_names_are_rejected_on_case_sensitive_filesystems() {
     let args = command()
         .try_get_matches_from(["ui", path.to_str().unwrap()])
         .unwrap();
-    for name in ["ROMs", "BIOS", "Cores", "Theme", "ES-DE", "Saves"] {
+    for name in ["ROMs", "BIOS", "Cores", "Theme", "Themes", "ES-DE", "Saves"] {
         fs::create_dir_all(path.join(name)).unwrap();
         let duplicate = path.join(name.to_ascii_lowercase());
         fs::create_dir(&duplicate).unwrap();

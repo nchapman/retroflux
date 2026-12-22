@@ -1,0 +1,137 @@
+use super::*;
+
+fn library(base: &Path) -> Menu {
+    let root = base.join("ROMs");
+    fs::create_dir_all(root.join("gb")).unwrap();
+    fs::write(root.join("gb/Game.gb"), []).unwrap();
+    let mut menu = Menu::with_storage(
+        Library {
+            root,
+            options: Default::default(),
+        },
+        base.into(),
+        true,
+        &["gb"],
+    );
+    menu.load_optional_theme(&base.join("Theme"));
+    menu
+}
+
+fn open(menu: &mut Menu, ui: &mut Ui) -> Message {
+    menu.apply(Message::Settings);
+    assert_eq!(focused(menu, ui), Message::Themes);
+    menu.apply(Message::Themes);
+    focused(menu, ui)
+}
+
+#[test]
+fn switch_from_stock_and_back_without_losing_the_game_or_launching_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    theme(&base.join("Themes/New"));
+    let mut menu = library(base);
+    let mut ui = crate::ui::new();
+    first_hit(&mut menu, &mut ui);
+    menu.apply(Message::Browse(0));
+    first_hit(&mut menu, &mut ui);
+    assert!(menu.playable());
+    assert_eq!(open(&mut menu, &mut ui), Message::SelectTheme(0));
+    assert!(!menu.playable());
+    assert!(menu.apply(Message::Browse(0)).is_none());
+    assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    let select = focused(&mut menu, &mut ui);
+    assert_eq!(select, Message::SelectTheme(1));
+    assert!(menu.apply(select).is_none());
+    assert!(menu.playable());
+    first_hit(&mut menu, &mut ui);
+    assert_eq!(focused(&mut menu, &mut ui), Message::Browse(0));
+    assert_eq!(open(&mut menu, &mut ui), Message::SelectTheme(1));
+    menu.apply(Message::Back);
+    assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
+    menu.apply(Message::Themes);
+    menu.apply(Message::SelectTheme(0));
+    assert!(menu.theme.is_none());
+    assert_eq!(focused(&mut menu, &mut ui), Message::Browse(0));
+}
+
+#[test]
+fn explicit_override_is_temporary_and_missing_saved_install_falls_back_to_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    let default = base.join("Theme");
+    let collection = base.join("Themes");
+    let other = collection.join("Zebra");
+    theme(&default);
+    theme(&other);
+    let mut ui = crate::ui::new();
+    let mut menu = library(base);
+    assert_eq!(open(&mut menu, &mut ui), Message::SelectTheme(1));
+    menu.apply(Message::SelectTheme(2));
+    drop(menu);
+    // Inserting an earlier choice must not change the saved selection.
+    theme(&collection.join("Alpha"));
+    let mut menu = library(base);
+    assert_eq!(open(&mut menu, &mut ui), Message::SelectTheme(3));
+    menu.load_themes(&default, &collection, Some(&default), None)
+        .unwrap();
+    assert_eq!(open(&mut menu, &mut ui), Message::SelectTheme(2));
+    drop(menu);
+    let mut menu = library(base);
+    assert_eq!(open(&mut menu, &mut ui), Message::SelectTheme(3));
+    drop(menu);
+    fs::remove_dir_all(other).unwrap();
+    let mut menu = library(base);
+    assert_eq!(open(&mut menu, &mut ui), Message::SelectTheme(2));
+    menu.apply(Message::SelectTheme(0));
+    drop(menu);
+    assert_eq!(open(&mut library(base), &mut ui), Message::SelectTheme(0));
+}
+
+#[test]
+fn invalid_manifests_are_skipped_and_failed_switches_keep_the_old_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    theme(&base.join("Theme"));
+    let other = base.join("Themes/Zebra");
+    theme(&other);
+    theme(&base.join("Themes/.staged"));
+    theme(&base.join("Themes/broken"));
+    fs::write(base.join("Themes/broken/capabilities.xml"), "bad").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&other, base.join("Themes/linked")).unwrap();
+    let mut menu = library(base);
+    let mut ui = crate::ui::new();
+    assert_eq!(open(&mut menu, &mut ui), Message::SelectTheme(1));
+    menu.navigate(Movement::List(Navigation::Last), false);
+    assert_eq!(focused(&mut menu, &mut ui), Message::SelectTheme(2));
+    fs::write(other.join("capabilities.xml"), "bad").unwrap();
+    menu.apply(Message::SelectTheme(2));
+    assert_eq!(focused(&mut menu, &mut ui), Message::Back);
+    menu.apply(Message::Back);
+    menu.apply(Message::Back);
+    menu.apply(Message::Back);
+    assert_eq!(open(&mut menu, &mut ui), Message::SelectTheme(1));
+}
+
+#[test]
+#[ignore = "requires ESDE and THEME checkouts, see docs/emulationstation-themes.md"]
+fn switch_upstream_themes() {
+    let art = PathBuf::from(std::env::var_os("THEME").unwrap());
+    let themes = PathBuf::from(std::env::var_os("ESDE").unwrap()).join("themes");
+    let mut menu = Menu::default();
+    menu.load_themes(&art, &themes, None, None).unwrap();
+    let mut ui = crate::ui::new();
+    for (name, next) in [("Art Book Next", "Modern"), ("Modern", "Art Book Next")] {
+        first_hit(&mut menu, &mut ui);
+        assert_eq!(focused(&mut menu, &mut ui), Message::Open(0));
+        let Message::SelectTheme(current) = open(&mut menu, &mut ui) else {
+            panic!()
+        };
+        assert_eq!(menu.themes.label(Some(current)), name);
+        let target = (0..menu.themes.len())
+            .find(|&i| menu.themes.label(Some(i)) == next)
+            .unwrap();
+        menu.apply(Message::SelectTheme(target));
+        assert!(menu.theme.is_some() && menu.picker.is_none());
+    }
+}

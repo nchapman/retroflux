@@ -9,8 +9,10 @@ memory and never opens a ROM or loads a core. Pass the parent of `ROMs/`, e.g.
 Use a trusted root: it can contain executable cores. Add `--browse-only`
 to disable playback.
 
-Use `mise run ui -- --theme DIR` to try an unpacked
-[ES-DE theme](emulationstation-themes.md#using-a-theme). On a grid or
+Press **S** (controller **Start**) → **Theme** in Appearance to switch
+between the stock browser and [installed themes](emulationstation-themes.md#using-a-theme).
+Confirm to return to the same library location. Use `mise run ui -- --theme DIR`
+to try a theme with the demo. On a grid or
 carousel, left and right move between entries rather than paging.
 
 | Action | Keyboard | Controller |
@@ -23,7 +25,7 @@ carousel, left and right move between entries rather than paging.
 | [Game actions](library.md#favorites) | Y | Y |
 | Launch fresh (skip automatic resume) | X | X |
 | Back | Escape or Backspace | B (south) |
-| Appearance (UI size without a theme) | S | Start |
+| Appearance (UI size if no themes installed) | S | Start |
 | Toggle fullscreen | F | — |
 
 Tap past either end to wrap. Hold to scroll faster and stop at the boundary.
