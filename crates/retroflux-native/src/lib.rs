@@ -8,10 +8,13 @@ use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
+pub use playback::{Builtin, Settings, restore_battery};
 use playback::{Cartridge, Command, Playback};
 use retroflux_frontend::pad::{self, Input, MenuPad};
 use retroflux_frontend::{Backend, Control, GameScreen, Launch, Status};
+pub use retroflux_gb::GameBoy;
 use retroflux_input::Pad;
+pub use retroflux_pulse::Pulse;
 use retroflux_video::FrameReceiver;
 
 pub const EXTENSIONS: &[&str] = &["gb", "gbc", "pulse"];

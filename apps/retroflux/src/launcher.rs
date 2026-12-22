@@ -1,64 +1,82 @@
-//! Desktop library frontend with opt-in playback in the same window and process.
+//! Desktop library frontend with playback in the same window and process.
 
 use std::path::PathBuf;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
-use retroflux_frontend::{
-    Library,
-    menu::{Menu, ThemeSettings},
-};
+use retroflux_frontend::menu::{EXTENSIONS, Menu, ThemeSettings};
+
+use root::{Root, directory_exists};
 
 mod host;
 mod player;
+mod root;
+
+const THEME_OPTIONS: [&str; 6] = [
+    "variant",
+    "color-scheme",
+    "font-size",
+    "language",
+    "aspect-ratio",
+    "transitions",
+];
 
 pub fn command() -> Command {
     Command::new("ui")
-        .about("Browse a ROM library, or try the generated demo without a directory")
+        .about("Play from a trusted root (Game Boy, Game Boy Color and Pulse built in), or try the demo without a root")
         .arg(Arg::new("fullscreen").long("fullscreen").action(ArgAction::SetTrue)
             .help("Start the launcher in borderless fullscreen"))
-        .arg(Arg::new("show-discs").long("show-discs").action(ArgAction::SetTrue).requires("roms")
+        .arg(Arg::new("show-discs").long("show-discs").action(ArgAction::SetTrue).requires("root")
             .help("Show individual disc images alongside playlists to access direct-disc saves"))
         .arg(Arg::new("theme").long("theme").value_name("DIR")
             .value_parser(value_parser!(PathBuf))
             .help("Load a trusted ES-DE theme directory containing capabilities.xml"))
-        .args(["variant", "color-scheme", "font-size", "language", "aspect-ratio", "transitions"].map(|name|
-            Arg::new(name).long(name).requires("theme").value_name("NAME")
+        .args(THEME_OPTIONS.map(|name|
+            Arg::new(name).long(name).requires("theme-source").value_name("NAME")
                 .help("Select a value declared by the theme")))
-        .arg(Arg::new("roms").value_name("ROMS").value_parser(value_parser!(PathBuf)))
-        .arg(Arg::new("es-de").long("es-de").value_name("DIR")
-            .value_parser(value_parser!(PathBuf)).requires("roms")
-            .help("Use DIR for ES-DE library data, including favorite and play history updates"))
-        .arg(Arg::new("emulator-preferences").long("emulator-preferences").value_name("PATH")
-            .value_parser(value_parser!(PathBuf)).requires("emulators")
-            .help("Read trusted Retroflux TOML mapping [games] ROM-relative paths and [systems] IDs to emulator IDs"))
-        .arg(Arg::new("emulators").long("emulators").value_name("DIR")
-            .value_parser(value_parser!(PathBuf)).requires("roms")
-            .help("Trust native <id>_libretro libraries in DIR for repeated in-process use; omit to browse only"))
+        .group(clap::ArgGroup::new("theme-source").args(["theme", "root"]).multiple(true))
+        .arg(Arg::new("root").value_name("ROOT").value_parser(value_parser!(PathBuf))
+            .help("Library with ROMs/, BIOS/, Saves/, ES-DE/ data, .retroflux/ UI state and optional Theme/. Trusts optional ROOT/Cores/ for in-process native code and ROOT/retroflux.toml for emulator mappings unless --browse-only"))
+        .arg(Arg::new("browse-only").long("browse-only").action(ArgAction::SetTrue).requires("root")
+            .help("Disable playback; ignore Cores/ and retroflux.toml"))
 }
 
 pub fn run(args: &ArgMatches) -> crate::AppResult<()> {
-    let library = args.get_one::<PathBuf>("roms").map(|root| Library {
-        root: root.clone(),
-        options: retroflux_library::ListingOptions {
-            show_discs: args.get_flag("show-discs"),
-            data_dir: args.get_one::<PathBuf>("es-de").cloned(),
-        },
-    });
-    let player = args
-        .get_one::<PathBuf>("emulators")
-        .map(|path| {
-            player::Player::new(
-                path,
-                args.get_one::<PathBuf>("emulator-preferences")
-                    .map(PathBuf::as_path),
-            )
-        })
-        .transpose()?;
-    let mut menu = Menu::new(library, player.is_some());
-    if let Some(path) = args.get_one::<PathBuf>("theme") {
+    let (menu, player) = setup(args)?;
+    host::run(menu, player, args.get_flag("fullscreen"))
+}
+
+fn setup(args: &ArgMatches) -> crate::AppResult<(Menu, Option<player::Player>)> {
+    let mut theme = args.get_one::<PathBuf>("theme").cloned();
+    let (mut menu, player) = if let Some(path) = args.get_one::<PathBuf>("root") {
+        let root = Root::open(path)?;
+        let library = root.library(args.get_flag("show-discs"))?;
+        let player = if args.get_flag("browse-only") {
+            None
+        } else {
+            Some(player::Player::new(&root)?)
+        };
+        if theme.is_none() {
+            let path = root.child("Theme")?;
+            if directory_exists(&path)? {
+                theme = Some(path);
+            }
+        }
+        (
+            Menu::with_storage(library, root.path, player.is_some(), EXTENSIONS),
+            player,
+        )
+    } else {
+        (Menu::new(None, false), None)
+    };
+    let customize = THEME_OPTIONS.iter().any(|name| args.contains_id(name));
+    if let Some(path) = theme {
+        if !customize && !args.contains_id("theme") {
+            menu.load_optional_theme(&path);
+            return Ok((menu, player));
+        }
         let setting = |name| args.get_one::<String>(name).cloned().unwrap_or_default();
         menu.set_theme(
-            path,
+            &path,
             ThemeSettings {
                 variant: setting("variant"),
                 color_scheme: setting("color-scheme"),
@@ -69,6 +87,11 @@ pub fn run(args: &ArgMatches) -> crate::AppResult<()> {
                 ..Default::default()
             },
         )?;
+    } else if customize {
+        return Err("Theme options require ROOT/Theme or --theme".into());
     }
-    host::run(menu, player, args.get_flag("fullscreen"))
+    Ok((menu, player))
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::CorePath;
-use settings::{Edit, Field, Settings};
+use settings::{Edit, Field, SessionMenu, Settings};
 use std::env::{
     self,
     consts::{DLL_PREFIX, DLL_SUFFIX},

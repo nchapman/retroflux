@@ -4,8 +4,10 @@ The desktop, [Android](android.md) and [Linux handheld](handheld.md) launchers r
 [Rust frontend](../crates/retroflux-frontend/src/application.rs).
 Run `mise run ui` to try it on desktop.
 Without arguments it generates 10,000 entries per system, keeps favorites in
-memory and never opens a ROM or loads a core. Pass a folder to browse real
-files, or add `--emulators DIR` to [launch games](library.md#launch-games).
+memory and never opens a ROM or loads a core. Pass the parent of `ROMs/`, e.g.
+`mise run ui -- "$HOME/Retroflux"`, to [launch games](library.md#launch-games).
+Use a trusted root: it can contain executable cores. Add `--browse-only`
+to disable playback.
 
 Use `mise run ui -- --theme DIR` to try an unpacked
 [ES-DE theme](emulationstation-themes.md#using-a-theme). On a grid or
@@ -43,10 +45,8 @@ constrain the size. During playback the same window shows the game.
 **F1** on desktop, **Back** on Android, **Menu** on Linux handhelds, **L3 + R3**, or a tap on the
 game opens the [game menu](cli.md#windowed-shortcuts).
 
-For a dedicated device, use `retroflux ui --fullscreen /path/to/ROMs`
-as the startup command in a graphical session. Add `--emulators DIR` only
-for trusted local cores, and set a writable local working directory outside
-the ROM tree. This doesn't install a login service or change power settings.
+For a dedicated device, use `retroflux ui --fullscreen /path/to/Retroflux`
+as the startup command in a graphical session. Use a writable local root. This doesn't install a login service or change power settings.
 On Linux, the library shows a battery gauge when a system battery exposes
 capacity through sysfs. A plus beside the gauge means charging.
 

@@ -16,7 +16,7 @@ use retroflux_ui::{Color, Element, ListState, Navigation, column, paragraph, row
 
 // Desktop browses all registered system extensions, plus these formats for
 // custom folders. This is not a claim that a core supports a given file.
-const EXTENSIONS: &[&str] = &[
+pub const EXTENSIONS: &[&str] = &[
     "*", "gb", "gbc", "gba", "nes", "fds", "sfc", "smc", "n64", "v64", "z64", "md", "gen", "sms",
     "gg", "pce", "ws", "wsc", "ngp", "ngc", "neo", "cue", "gdi", "chd", "iso", "pbp", "m3u", "zip",
     "pulse",
@@ -158,7 +158,7 @@ impl Menu {
         Ok(())
     }
 
-    /// For hosts without a command line: installing a Theme directory is
+    /// For automatic discovery: installing a Theme directory is
     /// optional, and a damaged theme must not prevent the app from opening.
     pub fn load_optional_theme(&mut self, path: &std::path::Path) {
         if path.is_dir()

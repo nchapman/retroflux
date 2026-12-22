@@ -56,14 +56,26 @@ fn resume_target(
     {
         return Ok(None);
     }
-    // Compute the content identity once and keep it for the exit snapshot.
-    let prepare = || -> io::Result<_> {
-        let slots = StateSlots::new(
+    let slots = session.content_reader().and_then(|reader| {
+        StateSlots::new(
             directory,
             session.core_name(),
             session.core_version(),
-            session.content_reader()?,
-        )?;
+            reader,
+        )
+    });
+    restore_resume(session, host, slots, resume, battery)
+}
+
+fn restore_resume<S: SaveState<Error: std::fmt::Display>>(
+    session: &mut S,
+    host: &mut Host<'_>,
+    slots: io::Result<StateSlots>,
+    resume: bool,
+    battery: [Option<&SaveFile>; 2],
+) -> AppResult<Option<(StateSlots, u8)>> {
+    let prepare = || -> io::Result<_> {
+        let slots = slots?;
         let bytes = if resume {
             slots.load_if_current(RESUME_SLOT, battery.into_iter().flatten())?
         } else {
@@ -220,6 +232,44 @@ impl Persistence {
         Ok(Self {
             directory: storage,
             ram,
+            rtc,
+            target,
+            autosave_interval: args.autosave_interval,
+        })
+    }
+
+    pub(super) fn native<E: retroflux_sdk::Emulator>(
+        session: &mut retroflux_sdk::NativeSession<E>,
+        host: &mut Host<'_>,
+        args: &crate::config::LaunchConfig,
+        bytes: &[u8],
+        slots: &StateSlots,
+    ) -> AppResult<Self> {
+        let directory = args.directories.save.clone();
+        let battery = args.save_ram && args.frames != Some(0);
+        let (ram, rtc) = if battery {
+            retroflux_native::restore_battery(&directory, bytes, session, host)
+                .map_err(|err| format!("Opening saves: {err}"))?
+        } else {
+            (None, None)
+        };
+        let target = if !battery
+            || args.resume == crate::config::ResumePolicy::Disabled
+            || session.state_bytes() == 0
+        {
+            None
+        } else {
+            restore_resume(
+                session,
+                host,
+                Ok(slots.clone()),
+                args.resume == crate::config::ResumePolicy::Resume,
+                [ram.as_ref(), rtc.as_ref()],
+            )?
+        };
+        Ok(Self {
+            directory,
+            ram: ram.map(BatteryRam::from),
             rtc,
             target,
             autosave_interval: args.autosave_interval,

@@ -46,12 +46,13 @@ required. Retroflux ships no third-party themes. For example:
 ```sh
 mise run ui -- --theme "$ARTBOOK"
 mise run ui -- --theme "$ARTBOOK" --variant gamelist-grid-cover --aspect-ratio 4:3
-mise run ui -- --theme "$ARTBOOK" --font-size large --transitions slide "$ROMS"
+mise run ui -- --theme "$ARTBOOK" --font-size large --transitions slide "$ROOT"
 ```
 
 Use names, not translated labels, from the manifest. Also available:
 `--color-scheme` and `--language`. Without a selection, the first declared
-options, automatic aspect and English locale apply. On Android place the
+options, automatic aspect and English locale apply. On desktop, place the theme in `ROOT/Theme/` for automatic loading, or use
+`--theme` to override it. On Android place the
 directory named `Theme` next to the ROM library directory. On Linux handhelds
 use `Theme` inside Retroflux's data directory.
 Restart after changing files. Remove the directory to restore the stock browser.

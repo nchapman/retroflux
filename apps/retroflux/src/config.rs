@@ -17,6 +17,7 @@ pub const SAVE_DIR: &str = ".retroflux/saves";
 pub enum CorePath {
     Single(PathBuf),
     Library(PathBuf),
+    Native(retroflux_native::Builtin),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,8 +110,12 @@ impl LaunchConfig {
         }
     }
 
-    pub fn launcher(core: PathBuf, content: PathBuf, resume: ResumePolicy) -> Result<Self, String> {
-        let mut config = Self::new(CorePath::Library(core), Some(content));
+    pub fn launcher(
+        core: CorePath,
+        content: PathBuf,
+        resume: ResumePolicy,
+    ) -> Result<Self, String> {
+        let mut config = Self::new(core, Some(content));
         config.game_menu = true;
         config.resume = resume;
         config.validated()
@@ -215,8 +220,12 @@ mod tests {
     #[test]
     fn game_menu_shares_launcher_defaults_but_not_resume_or_reusable_core_trust() {
         let cli = test_config(&["--game-menu", "--", "--game.gb"]);
-        let ui = LaunchConfig::launcher("unused".into(), "--game.gb".into(), ResumePolicy::Resume)
-            .unwrap();
+        let ui = LaunchConfig::launcher(
+            CorePath::Library("unused".into()),
+            "--game.gb".into(),
+            ResumePolicy::Resume,
+        )
+        .unwrap();
         assert_eq!(cli.core, CorePath::Single("unused".into()));
         assert_eq!(ui.core, CorePath::Library("unused".into()));
         assert_eq!(cli.resume, ResumePolicy::Disabled);
@@ -245,7 +254,12 @@ mod tests {
     #[test]
     fn invalid_requests_fail_before_opening_a_core() {
         assert!(
-            LaunchConfig::launcher("unused".into(), PathBuf::new(), ResumePolicy::Fresh).is_err()
+            LaunchConfig::launcher(
+                CorePath::Library("unused".into()),
+                PathBuf::new(),
+                ResumePolicy::Fresh
+            )
+            .is_err()
         );
         for (flags, message) in [
             (

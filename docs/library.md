@@ -1,19 +1,26 @@
 # Browse a game library
 
-Retroflux browses an ES-DE library in place. Browsing alone does not write
-gamelists. **Favoriting or playing a game updates the shared library.** Pass
-the **ROM directory**, not an individual system folder.
-With no directory the [launcher](ui.md) runs its generated demo.
+Pass the **parent of ROMs** to the [desktop launcher](ui.md). For Game Boy,
+a single file such as `~/Retroflux/ROMs/gb/Game.gb` is enough. Press Enter to
+open the system, then Enter on the game. No separate core, BIOS, gamelist
+or theme is needed for an uncompressed Game Boy cartridge.
 
 ```sh
-mise run ui -- "$HOME/ROMs"
-mise run ui -- "/mnt/card/ROMs" --es-de "$HOME/ES-DE" --theme "$HOME/ES-DE/themes/mytheme-es-de"
+mise run ui -- "$HOME/Retroflux"
 ```
+
+**Only play from a trusted local root you control.** This command authorizes
+in-process code from its `Cores/` directory and emulator choices from its
+`retroflux.toml`. To disable playback and ignore both, use
+`mise run ui -- "$HOME/Retroflux" --browse-only`. Browsing alone does not
+write gamelists, but **favoriting or playing a game updates the shared
+library**. Without a root, the launcher runs its generated demo.
 
 ## Library layout
 
-By default `ES-DE` is beside `ROMs`. Use `--es-de DIR` for a different data
-root. The names under `ROMs` are system IDs. For example:
+Only `ROMs/` is required. The names inside it are system IDs. Retroflux
+uses the ES-DE layout directly, without an import or a separate switch.
+For example, under the root:
 
 ```text
 ROMs/
@@ -23,7 +30,21 @@ ES-DE/
   gamelists/gb/gamelist.xml
   downloaded_media/gb/covers/Homebrew/Moon Garden.png
   collections/custom-Weekend.cfg
+BIOS/
+  dc/
+Cores/
+  flycast_libretro.so
+Theme/
+  capabilities.xml
+Saves/
+.retroflux/
+retroflux.toml
 ```
+
+Top-level names are ASCII case-insensitive (`roms`, `bios`, `cores` work).
+Use direct directories, not links; avoid duplicates like `ROMs` and `roms`.
+Place one unpacked [theme](emulationstation-themes.md#using-a-theme) under
+`Theme/` to load it automatically. Keep the root stable while Retroflux is running.
 
 The [registry](../crates/retroflux-library/src/systems/data.rs) covers the
 195 systems in the pinned Unix definitions. It separates IDs, full names,
@@ -184,21 +205,28 @@ are distinct: an M3U is one launch target.
 
 ## Launch games
 
-```sh
-mise run ui -- "/path/to/ROMs" --emulators "/path/to/Emulators"
-```
+The desktop launcher uses **Retroflux GB** for raw `.gb` and `.gbc`
+cartridges under `gb/` and `gbc/`, and built-in Pulse for `pulse/*.pulse`.
+These run directly, even with external cores installed. Other formats,
+including archives, use [installed defaults](../apps/retroflux/src/launcher/player.rs)
+when available. A failed native launch never silently switches cores.
 
-**Only specify a local directory of trusted native libraries that you control.**
-Keep it separate from ROMs and shared or writable-by-others folders. Games
-run in the launcher process. Trust both the content and the cores: a crashing
+The desktop binary links the pinned
+[GPL-2.0-only Retroflux GB](https://github.com/nchapman/retroflux-gb/blob/ffe7c8b7b61d8fa1baaccbb7d9017908b85b4359/LICENSE).
+As with the handheld builds, review licenses, notices and corresponding
+source requirements before distributing the combined binary.
+
+Install trusted libretro libraries directly under `Cores/` for other systems
+and put their firmware under `BIOS/`, keeping any required subdirectories.
+No cores are downloaded. A missing core only blocks the affected game.
+Games run in the launcher process. Trust both the content and the cores: a crashing
 or hung core can take down the application. Use cores that release resources,
 stop callbacks and reset their state at deinit. The launcher keeps each loaded
 library mapped until exit. Quit before updating a library, even if it failed
 validation. In particular, avoid MAME 2015 and MAME 2016 builds that fail
 on repeated initialization. A successful standalone launch doesn’t test reuse.
 
-The launcher checks a trusted Retroflux preferences file (optional), then
-[installed defaults](../apps/retroflux/src/launcher/player.rs) for the system.
+To override either kind of default, create `retroflux.toml` at the root.
 A game setting overrides a system setting. Keys under `games` are exact
 ROM-relative paths, including the system directory and filename extension.
 
@@ -210,21 +238,17 @@ gb = "gambatte"
 "gb/Homebrew/Moon Garden.gb" = "sameboy"
 ```
 
-```sh
-mise run ui -- "$HOME/ROMs" --emulators "$HOME/Emulators" --emulator-preferences "$HOME/retroflux.toml"
-```
-
-For this game, install `sameboy_libretro.so` directly in the chosen directory
-(on macOS use `.dylib`; Windows `.dll`). IDs contain only ASCII letters,
+For this game, install `Cores/sameboy_libretro.so` and for other GB games
+install `Cores/gambatte_libretro.so` (on macOS use `.dylib`; Windows `.dll`). IDs contain only ASCII letters,
 digits, underscores and hyphens. No symlinks, plugin scans or downloads.
 A missing explicit choice fails without fallback. Unknown systems require a
 mapping. XML commands, shortcuts and alternative emulator labels cannot
 select native code or start external processes.
 
 On Linux with [surfaceless EGL and desktop OpenGL Core](compatibility.md#flycast-on-linux),
-`dreamcast/` uses `Emulators/flycast_libretro.so`. Leave the CHD
+`dreamcast/` uses `Cores/flycast_libretro.so`. Leave the CHD
 intact. Flycast's default shared memory card for player one lives under
-`.retroflux/system/dc/`, not beside the game.
+`BIOS/dc/`, not beside the game.
 
 For multi-disc games, launch an existing `.m3u` supported by your core.
 If the core reports multiple images, use **Options → Disc** in the game
@@ -238,9 +262,12 @@ core offers at least one image. Highlighting an image doesn't insert it.
 Press **F1** or **L3 + R3** in the player for the [game menu](cli.md#windowed-shortcuts),
 or **Esc** to quit directly. The game, menu and library share one window.
 Quitting a game returns to the same row and scroll position after saving;
-closing the window exits the application. The player uses its normal local
-`.retroflux/saves` and `.retroflux/system` directories relative to the working
-directory, not the ROM tree.
+closing the window exits the application. The launcher keeps game saves and core
+preferences under `Saves/`, and UI history and appearance under `.retroflux/`
+in the selected root. It does not migrate files from the old working-directory
+`.retroflux/saves` or `.retroflux/system`. Back up old files before bringing
+them over; saves and states are core-specific. To continue with the same
+external core, set the mapping above.
 
 **Play** automatically resumes the last clean exit for cores that support
 persistent states. MAME 2003 (0.78) and MAME 2003-Plus start fresh because
@@ -261,7 +288,7 @@ existing saves and resume point. A playlist is a different launch target.
 To see individual images alongside their playlists without editing the library:
 
 ```sh
-mise run ui -- "/path/to/ROMs" --emulators "/path/to/Emulators" --show-discs
+mise run ui -- "$HOME/Retroflux" --show-discs
 ```
 
 Star the disc under **Actions** to keep it accessible from Favorites when you go
@@ -288,16 +315,13 @@ To recover a **trusted** set for the same game, core and unchanged playlist:
 
 ### Try the Pulse test core
 
-On Linux, use the repository's diagnostic core and a one-byte file:
+Try the built-in diagnostic core with a one-byte cartridge:
 
 ```sh
-mise exec -- cargo build --locked --release -p retroflux-pulse-libretro
 demo=$(mktemp -d)
-mkdir -p "$demo/Emulators" "$demo/ROMs/pulse"
-cp target/release/libretroflux_pulse_libretro.so "$demo/Emulators/pulse_libretro.so"
+mkdir -p "$demo/ROMs/pulse"
 printf '\002' > "$demo/ROMs/pulse/Green Bar.pulse"
-printf '[systems]\npulse = "pulse"\n' > "$demo/preferences.toml"
-mise run ui -- "$demo/ROMs" --emulators "$demo/Emulators" --emulator-preferences "$demo/preferences.toml"
+mise run ui -- "$demo"
 ```
 
 ## Use without the launcher

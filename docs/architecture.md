@@ -85,8 +85,10 @@ before returning to the same library selection.
   The [launcher](library.md#launch-games) keeps its navigation state, window,
   GPU surface and controller backend. Each game gets a new
   [windowed worker](#windowed-playback) thread in the same process.
-  Native Pulse and the SDK are test
-  dependencies, not built-in playback choices.
+  The [native adapter](../apps/retroflux/src/windowed/native.rs) uses the
+  same compiled-in Game Boy and Pulse emulators, SDK options and battery
+  storage as the other hosts. Native and libretro sessions share desktop
+  input, presentation, pause controls and automatic resume.
 - **`retroflux-android`** hosts the [Android app](android.md). NativeActivity
   owns the window and event loop. A worker drives the selected native SDK core (Pulse or Retroflux GB),
   samples the latest pad state and wakes the activity on frame publication.
@@ -236,8 +238,9 @@ hardware, third-party and provenance work:
 ## Core inspection
 
 The CLI treats an explicit `--core` path as permission to execute a trusted
-native library. For `ui`, `--emulators DIR` explicitly trusts native cores in
-that directory, not paths from the ROM tree. This is not a sandbox. The [loader](../crates/retroflux-libretro/src/loader.rs)
+native library. For `ui ROOT`, the [launcher](library.md#launch-games)
+trusts `ROOT/Cores` and `ROOT/retroflux.toml`, never paths from the ROM tree
+or gamelist. Use `--browse-only` to skip that trust decision. This is not a sandbox. The [loader](../crates/retroflux-libretro/src/loader.rs)
 requests eager, local binding on Unix (`RTLD_NOW | RTLD_LOCAL`) so missing
 imports can fail at load rather than during playback. It resolves all 25 exports,
 checks the API version and copies static system info without installing callbacks
@@ -537,15 +540,21 @@ the trust decision, controls, settings, resume policy and threading. It uses
 [Player](../crates/retroflux-player/src/lib.rs) to schedule and execute steps
 with the same public interface as an independent host.
 
+RetroArch [`69a4f0e`](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L1935-L1981)
+answers the libretro system and save directory queries separately and can
+fall back to the content directory for system files. Retroflux always provides
+`ROOT/BIOS` and `ROOT/Saves` respectively in the desktop launcher. It never
+uses the ROM directory as a firmware fallback.
+
 The [application](../apps/retroflux/src/windowed.rs) separates three clocks:
 
 ```text
 main thread: winit + GPU   ← latest RGBA + geometry ←  core owner thread
-                           → keyboard + focus      →  libretro, input, clock
+                           → keyboard + focus      →  SDK or libretro, input, clock
 audio device callback      ← bounded stereo queue   ←  and resampling
 ```
 
-The worker opens the library, starts the session and waits for the display to
+The worker loads the selected core, starts the session and waits for the display to
 initialize. Standalone playback creates a window and GPU only for a successful
 nonzero run. The [embedded player](../apps/retroflux/src/windowed/embedded.rs)
 connects to the existing presenter and borrows the launcher's controllers

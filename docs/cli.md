@@ -6,16 +6,17 @@ repository root. They use macOS library names; on Linux use `.so` instead of
 
 ## Launch from a library
 
-`retroflux ui ROMS` browses [system folders](library.md#library-layout) without
-loading native code. Use `--es-de DIR` if the ES-DE data directory isn't beside
-`ROMS`. [Favorite and play updates](library.md#saving-library-changes) write to that
-directory. Add `--emulators DIR` to [play from a trusted directory](library.md#launch-games).
-`--emulator-preferences PATH` selects an optional Retroflux TOML mapping.
-Games use the windowed `run` defaults with `--game-menu` enabled, in the
+Run `mise run ui -- "$HOME/Retroflux"` or `retroflux ui ROOT`. Pass the
+[parent of ROMs](library.md#library-layout). Game Boy, Game Boy Color and
+Pulse cartridges use built-in emulators. The launcher finds firmware in
+`BIOS/`, saves in `Saves/` and library metadata and media in `ES-DE/`.
+**Use a trusted root:** `Cores/` can contain executable libraries and
+`retroflux.toml` can [override emulator choices](library.md#launch-games).
+Use `--browse-only` to ignore both and disable playback. Games run in the
 same process and window. **Esc** ends the game and returns to the library.
 The launcher also [resumes games](library.md#launch-games) automatically.
 Use **X** instead of Play to start from power-on with battery saves.
-Without a ROM root, `retroflux ui` opens the [generated demo](ui.md).
+Without a root, `retroflux ui` opens the [generated demo](ui.md).
 
 ## Run a core
 

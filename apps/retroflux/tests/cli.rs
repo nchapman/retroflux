@@ -59,44 +59,52 @@ fn frontend_only_handles_browsing_playback_and_inspection() {
 }
 
 #[test]
-fn launching_requires_a_rom_root_and_an_explicit_existing_emulator_directory() {
-    let output = run(&["ui", "--emulators", "."]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("ROMS"));
-    let file = tempfile::NamedTempFile::new().unwrap();
-    let output = run(&["ui", ".", "--emulators", file.path().to_str().unwrap()]);
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("not an emulator directory"));
+fn ui_help_explains_the_library_root_and_playback_trust() {
+    let output = run(&["ui", "--help"]);
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    for text in [
+        "[ROOT]",
+        "ROMs/",
+        "BIOS/",
+        "Saves/",
+        "ES-DE/",
+        "Theme/",
+        "Trusts",
+        "ROOT/Cores/",
+        "ROOT/retroflux.toml",
+        "--browse-only",
+    ] {
+        assert!(help.contains(text), "{text}: {help}");
+    }
+    for flag in ["--es-de", "--emulators", "--emulator-preferences"] {
+        assert!(!help.contains(flag));
+        let output = run(&["ui", ".", flag, "."]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(flag));
+    }
 }
 
 #[test]
-fn library_data_and_emulator_preferences_require_explicit_roots() {
-    let output = run(&["ui", "--es-de", "."]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("ROMS"));
-
-    let output = run(&["ui", ".", "--emulator-preferences", "prefs.toml"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--emulators"));
-
+fn ui_takes_only_one_root_and_requires_roms_before_opening_a_window() {
+    for args in [["ui", "--show-discs"], ["ui", "--browse-only"]] {
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("ROOT"));
+    }
+    assert_eq!(run(&["ui", ".", "."]).status.code(), Some(2));
     let dir = tempfile::tempdir().unwrap();
-    let preferences = dir.path().join("preferences.toml");
-    for contents in [None, Some("[systems"), Some("[emulators]\ngb = 'gambatte'")] {
-        if let Some(contents) = contents {
-            fs::write(&preferences, contents).unwrap();
-        }
-        let output = run(&[
-            "ui",
-            ".",
-            "--es-de",
-            ".",
-            "--emulators",
-            dir.path().to_str().unwrap(),
-            "--emulator-preferences",
-            preferences.to_str().unwrap(),
-        ]);
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("preferences.toml"));
+    let root = dir.path().to_str().unwrap();
+    let output = run(&["ui", root]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ROMs"));
+
+    fs::create_dir(dir.path().join("roms")).unwrap();
+    for contents in ["[systems", "[emulators]\ngb = 'gambatte'"] {
+        fs::write(dir.path().join("retroflux.toml"), contents).unwrap();
+        let output = run(&["ui", root]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("retroflux.toml"));
     }
 }
 

@@ -14,7 +14,7 @@ use retroflux_sdk::{Content, CoreError, Emulator, NativeSession};
 
 type Choices = BTreeMap<String, String>;
 
-pub(super) struct Settings {
+pub struct Settings {
     directory: PathBuf,
     files: MenuPreferences,
     defaults: Frontend,

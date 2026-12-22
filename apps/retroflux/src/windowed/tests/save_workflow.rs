@@ -144,7 +144,7 @@ fn worker(phase: &str) -> AppResult<()> {
         }
     });
     let (_control, pacing) = command_loop();
-    playback.play(&mut session, args, budget, pacing, || {})?;
+    playback.play(&mut session, None, args, budget, pacing, || {})?;
     if phase == "lost-exit" {
         assert_eq!(playback.player.stats().steps, 2);
         // The second step must not reach disk through a clean exit capture.

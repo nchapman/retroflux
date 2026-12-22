@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 retroflux-library.workspace = true
+retroflux-native.workspace = true
+retroflux-sdk.workspace = true
 retroflux-frontend = { workspace = true, features = ["gpu", "theme-sounds"] }
 wgpu.workspace = true
 winit.workspace = true
@@ -31,11 +33,10 @@ wgpu = { workspace = true, features = ["noop"] }
 retroflux-runtime = { workspace = true, features = ["storage-simulation"] }
 retroflux-audio = { workspace = true, features = ["simulation"] }
 retroflux-pulse = { path = "../../cores/pulse" }
-retroflux-sdk.workspace = true
 retroflux-compare.workspace = true
 zip.workspace = true
 
-# Only explicit --core and --emulators trust decisions may invoke the unsafe loader.
+# Only explicit --core and launcher root trust decisions may invoke the unsafe loader.
 [lints.rust]
 unsafe_code = "deny"
 

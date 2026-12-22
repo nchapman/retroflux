@@ -212,7 +212,7 @@ description = "Compare resolved themes against the pinned headless ES-DE parser"
 run = "bash tools/theme-oracle/check.sh"
 
 [tasks.ui]
-description = "Open the launcher (optional ROM root and --emulators DIR)"
+description = "Open the launcher (optional trusted root containing ROMs, BIOS and Cores)"
 run = "cargo run --locked --release -p retroflux -- ui"
 
 [tasks.lab]

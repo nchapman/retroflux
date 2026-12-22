@@ -6,10 +6,15 @@ use std::path::{Path, PathBuf};
 
 use retroflux_library::Game;
 
-use crate::config::{LaunchConfig, ResumePolicy};
+use retroflux_native::Builtin;
+
+use super::{Root, directory_exists};
+use crate::config::{CorePath, LaunchConfig, ResumePolicy};
 
 pub(super) struct Player {
     directory: PathBuf,
+    system: PathBuf,
+    save: PathBuf,
     preferences: Preferences,
 }
 
@@ -22,6 +27,12 @@ struct Preferences {
 
 impl Preferences {
     fn read(path: &Path) -> crate::AppResult<Self> {
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_file() => (),
+            Ok(_) => return Err("not a direct regular file".into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(error.into()),
+        }
         let text = fs::read_to_string(path)?;
         let preferences: Self = toml::from_str(&text)?;
         for key in preferences.games.keys() {
@@ -91,45 +102,54 @@ fn defaults(system: &str) -> &'static [&'static str] {
 }
 
 impl Player {
-    pub fn new(directory: &Path, preferences: Option<&Path>) -> crate::AppResult<Self> {
-        if !directory.is_dir() {
-            return Err(format!("not an emulator directory: {}", directory.display()).into());
+    pub fn new(root: &Root) -> crate::AppResult<Self> {
+        let directory = root.child("Cores")?;
+        let system = root.child("BIOS")?;
+        let save = root.child("Saves")?;
+        for path in [&directory, &system, &save] {
+            directory_exists(path)?;
         }
-        let preferences = match preferences {
-            Some(path) => Preferences::read(path)
-                .map_err(|error| format!("emulator preferences {}: {error}", path.display()))?,
-            None => Preferences::default(),
-        };
+        let path = root.child("retroflux.toml")?;
+        let preferences = Preferences::read(&path)
+            .map_err(|error| format!("emulator preferences {}: {error}", path.display()))?;
         Ok(Self {
-            directory: directory.canonicalize()?,
+            directory,
+            system,
+            save,
             preferences,
         })
     }
 
-    fn core(&self, game: &Game) -> Result<PathBuf, String> {
+    fn core(&self, game: &Game) -> Result<CorePath, String> {
         let preferred = self.preferences.emulator(game);
         let system = &game.system.id;
         let candidates = match &preferred {
             Some(id) => std::slice::from_ref(id),
-            None => defaults(system),
+            None => {
+                if let Some(builtin) = Builtin::for_game(system, &game.path) {
+                    return Ok(CorePath::Native(builtin));
+                }
+                defaults(system)
+            }
         };
         if candidates.is_empty() {
             return Err(format!(
-                "No default emulator for {system}; set --emulator-preferences."
+                "No default emulator for {system}; set a mapping in retroflux.toml."
             ));
         }
+        directory_exists(&self.directory)?;
         for id in candidates {
             let core = self.directory.join(format!("{id}_libretro{DLL_SUFFIX}"));
             // Trust only direct, regular files, never links to other locations.
             match fs::symlink_metadata(&core) {
-                Ok(meta) if meta.is_file() => return Ok(core),
+                Ok(meta) if meta.is_file() => return Ok(CorePath::Library(core)),
                 Ok(_) => return Err(format!("Not a regular file: {}", core.display())),
                 Err(error) if error.kind() == ErrorKind::NotFound && preferred.is_none() => (),
                 Err(error) => return Err(format!("{}: {error}", core.display())),
             }
         }
         Err(format!(
-            "No installed emulator for {system} in {} (tried {}); set --emulator-preferences.",
+            "No installed emulator for {system} in {} (tried {}); set a mapping in retroflux.toml.",
             self.directory.display(),
             candidates.join(", ")
         ))
@@ -147,7 +167,14 @@ impl Player {
         } else {
             ResumePolicy::Fresh
         };
-        LaunchConfig::launcher(self.core(game)?, game.path.clone(), policy)
+        // A missing directory can appear after startup. Check again before
+        // passing paths to a worker that can create files there.
+        directory_exists(&self.system)?;
+        directory_exists(&self.save)?;
+        let mut args = LaunchConfig::launcher(self.core(game)?, game.path.clone(), policy)?;
+        args.directories.system = self.system.clone();
+        args.directories.save = self.save.clone();
+        Ok(args)
     }
 }
 
@@ -161,7 +188,13 @@ mod tests {
         Game::new(root.join(file), System::new(root, "data".into()).into())
     }
 
+    fn player(path: &Path) -> crate::AppResult<Player> {
+        Player::new(&Root::open(path)?)
+    }
+
     fn install(directory: &Path, id: &str) -> PathBuf {
+        let directory = directory.join("Cores");
+        fs::create_dir_all(&directory).unwrap();
         let core = directory
             .canonicalize()
             .unwrap()
@@ -173,13 +206,13 @@ mod tests {
     #[test]
     fn game_overrides_system_and_preserves_content_and_resume_policy() {
         let dir = tempfile::tempdir().unwrap();
-        let preferences = dir.path().join("preferences.toml");
+        let preferences = dir.path().join("retroflux.toml");
         fs::write(
             &preferences,
             "[systems]\ngb = 'custom-1'\n[games]\n'gb/Homebrew/--core Something.gb' = 'other_2'",
         )
         .unwrap();
-        let player = Player::new(dir.path(), Some(&preferences)).unwrap();
+        let player = player(dir.path()).unwrap();
         install(dir.path(), "gambatte");
         let system_core = install(dir.path(), "custom-1");
         let game_core = install(dir.path(), "other_2");
@@ -199,22 +232,32 @@ mod tests {
     }
 
     #[test]
+    fn missing_cores_only_blocks_games_needing_external_emulators() {
+        let dir = tempfile::tempdir().unwrap();
+        let player = player(dir.path()).unwrap();
+        let pulse = player.settings(&game("pulse", "Test.pulse")).unwrap();
+        assert_eq!(pulse.core, CorePath::Native(Builtin::Pulse));
+        let nes = player.settings(&game("nes", "Test.nes")).unwrap_err();
+        assert!(nes.contains("Cores") && nes.contains("nestopia"));
+    }
+
+    #[test]
     fn only_probe_known_defaults_in_order_for_the_system() {
         let dir = tempfile::tempdir().unwrap();
-        let player = Player::new(dir.path(), None).unwrap();
-        let gb = game("gb", "Game.gb");
+        let player = player(dir.path()).unwrap();
+        let gb = game("gb", "Game.zip");
         install(dir.path(), "gb");
         assert!(player.core(&gb).unwrap_err().contains("gambatte"));
         let fallback = install(dir.path(), "sameboy");
-        assert_eq!(player.core(&gb).unwrap(), fallback);
+        assert_eq!(player.core(&gb).unwrap(), CorePath::Library(fallback));
         let first = install(dir.path(), "gambatte");
-        assert_eq!(player.core(&gb).unwrap(), first);
+        assert_eq!(player.core(&gb).unwrap(), CorePath::Library(first));
         for system in ["gambatte", "Game Boy (gambatte)"] {
             assert!(
                 player
                     .core(&game(system, "Game.gb"))
                     .unwrap_err()
-                    .contains("--emulator-preferences")
+                    .contains("retroflux.toml")
             );
         }
     }
@@ -227,11 +270,11 @@ mod tests {
         let root = dir.path().join("roms");
         let data = dir.path().join("data");
         fs::create_dir_all(root.join("gb")).unwrap();
-        fs::write(root.join("gb/Game.gb"), []).unwrap();
+        fs::write(root.join("gb/Game.zip"), []).unwrap();
         fs::create_dir_all(data.join("gamelists/gb")).unwrap();
         fs::write(
             data.join("gamelists/gb/gamelist.xml"),
-            "<gameList><game><path>./Game.gb</path><altemulator>other</altemulator></game></gameList>",
+            "<gameList><game><path>./Game.zip</path><altemulator>other</altemulator></game></gameList>",
         ).unwrap();
         let catalog = Catalog::new(
             root,
@@ -240,33 +283,69 @@ mod tests {
                 ..Default::default()
             },
         );
-        let systems = catalog.read_root(&["gb"]).unwrap();
+        let systems = catalog.read_root(&["zip"]).unwrap();
         let [Entry::Folder(folder)] = &systems[..] else {
             panic!()
         };
-        let games = catalog.read_folder(folder, &["gb"]).unwrap();
+        let games = catalog.read_folder(folder, &["zip"]).unwrap();
         let [Entry::Game(game)] = &games[..] else {
             panic!()
         };
         assert_eq!(game.metadata.get("altemulator"), Some("other"));
 
-        let player = Player::new(dir.path(), None).unwrap();
+        let player = player(dir.path()).unwrap();
         install(dir.path(), "other");
         let expected = install(dir.path(), "gambatte");
-        assert_eq!(player.core(game).unwrap(), expected);
+        assert_eq!(player.core(game).unwrap(), CorePath::Library(expected));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn never_follow_links_to_rom_config_or_cores_even_after_startup() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let roms = root.join("ROMs");
+        install(&roms, "gambatte");
+        fs::write(roms.join("retroflux.toml"), "[systems]\ngb = 'gambatte'").unwrap();
+        let config = root.join("retroflux.toml");
+        symlink(roms.join("retroflux.toml"), &config).unwrap();
+        assert!(player(root).is_err());
+        fs::remove_file(config).unwrap();
+
+        let running = player(root).unwrap();
+        symlink(roms.join("Cores"), root.join("Cores")).unwrap();
+        assert!(player(root).is_err());
+        assert!(running.settings(&game("gb", "Game.zip")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recheck_storage_before_a_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let running = player(dir.path()).unwrap();
+        for name in ["Saves", "BIOS"] {
+            let path = dir.path().join(name);
+            std::os::unix::fs::symlink(other.path(), &path).unwrap();
+            let err = running.settings(&game("gb", "Game.gb")).unwrap_err();
+            assert!(err.contains(name), "{err}");
+            fs::remove_file(path).unwrap();
+        }
     }
 
     #[test]
     fn invalid_preferences_fail_at_startup() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("preferences.toml");
+        let path = dir.path().join("retroflux.toml");
         for id in ["", "./gb", "../gb", "other/gb", "other\\gb", "a b", "gb.so"] {
             fs::write(&path, format!("[systems]\ngb = '{id}'")).unwrap();
-            assert!(Player::new(dir.path(), Some(&path)).is_err(), "{id}");
+            assert!(player(dir.path()).is_err(), "{id}");
         }
         for key in ["Game.gb", "/gb/Game.gb", "gb/../Game.gb", "gb//Game.gb"] {
             fs::write(&path, format!("[games]\n'{key}' = 'gb'")).unwrap();
-            assert!(Player::new(dir.path(), Some(&path)).is_err(), "{key}");
+            assert!(player(dir.path()).is_err(), "{key}");
         }
     }
 
@@ -274,13 +353,13 @@ mod tests {
     fn missing_and_indirect_preferences_never_fall_back() {
         let dir = tempfile::tempdir().unwrap();
         let core = install(dir.path(), "gambatte");
-        let path = dir.path().join("preferences.toml");
+        let path = dir.path().join("retroflux.toml");
         fs::write(
             &path,
             "[systems]\ngb = 'gambatte'\n[games]\n'gb/Game.gb' = 'chosen'",
         )
         .unwrap();
-        let player = Player::new(dir.path(), Some(&path)).unwrap();
+        let player = player(dir.path()).unwrap();
         let game = game("gb", "Game.gb");
         let rejected = || assert!(player.core(&game).unwrap_err().contains("chosen_libretro"));
         rejected();

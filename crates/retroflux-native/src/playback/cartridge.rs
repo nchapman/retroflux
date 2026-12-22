@@ -7,56 +7,51 @@ use retroflux_pulse::Pulse;
 use retroflux_runtime::{AutosaveError, SaveFile};
 use retroflux_sdk::{Emulator, NativeSession};
 
-/// Only compiled-in cores can be selected, never a library from the ROM directory.
-pub enum Cartridge {
-    Pulse { path: PathBuf, saves: PathBuf },
-    GameBoy { path: PathBuf, saves: PathBuf },
+/// A compiled-in emulator. Raw cartridges only: an archive on a matching
+/// system may still need an installed core with its own archive reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Builtin {
+    GameBoy,
+    Pulse,
 }
 
-impl Cartridge {
-    pub fn new(path: PathBuf, saves: &Path) -> Result<Self, String> {
-        let ext = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
+impl Builtin {
+    fn for_path(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?;
         if GameBoy::INFO
             .extensions
             .iter()
             .any(|s| s.eq_ignore_ascii_case(ext))
         {
-            Ok(Self::GameBoy {
-                path,
-                saves: saves.to_owned(),
-            })
+            Some(Self::GameBoy)
         } else if ext.eq_ignore_ascii_case("pulse") {
-            Ok(Self::Pulse {
-                path,
-                saves: saves.to_owned(),
-            })
+            Some(Self::Pulse)
         } else {
-            Err("Expected a Game Boy or Pulse cartridge".into())
+            None
         }
     }
 
-    pub fn name(&self) -> &'static str {
+    pub fn for_game(system: &str, path: &Path) -> Option<Self> {
+        match (system, Self::for_path(path)?) {
+            ("gb" | "gbc", Self::GameBoy) => Some(Self::GameBoy),
+            ("pulse", Self::Pulse) => Some(Self::Pulse),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
         match self {
-            Self::Pulse { .. } => Pulse::INFO.name,
-            Self::GameBoy { .. } => GameBoy::INFO.name,
+            Self::Pulse => Pulse::INFO.name,
+            Self::GameBoy => GameBoy::INFO.name,
         }
     }
 
-    pub(super) fn paths(&self) -> (&Path, &Path) {
-        match self {
-            Self::Pulse { path, saves } | Self::GameBoy { path, saves } => (path, saves),
-        }
-    }
-
-    pub(super) fn read(&self) -> io::Result<Vec<u8>> {
+    pub fn read(self, path: &Path) -> io::Result<Vec<u8>> {
         let limit = match self {
-            Self::Pulse { .. } => 1,
-            Self::GameBoy { .. } => 8 * 1024 * 1024,
+            Self::Pulse => 1,
+            Self::GameBoy => 8 * 1024 * 1024,
         };
-        let file = std::fs::File::open(self.paths().0)?;
+        let file = std::fs::File::open(path)?;
         let size = file.metadata()?.len();
         if size == 0 || size > limit {
             return Err(io::Error::other(format!(
@@ -70,6 +65,45 @@ impl Cartridge {
             return Err(io::Error::other("Cartridge size changed while loading"));
         }
         Ok(bytes)
+    }
+}
+
+/// Only compiled-in cores can be selected, never a library from the ROM directory.
+pub enum Cartridge {
+    Pulse { path: PathBuf, saves: PathBuf },
+    GameBoy { path: PathBuf, saves: PathBuf },
+}
+
+impl Cartridge {
+    pub fn new(path: PathBuf, saves: &Path) -> Result<Self, String> {
+        let saves = saves.to_owned();
+        match Builtin::for_path(&path) {
+            Some(Builtin::GameBoy) => Ok(Self::GameBoy { path, saves }),
+            Some(Builtin::Pulse) => Ok(Self::Pulse { path, saves }),
+            None => Err("Expected a Game Boy or Pulse cartridge".into()),
+        }
+    }
+
+    fn builtin(&self) -> Builtin {
+        match self {
+            Self::Pulse { .. } => Builtin::Pulse,
+            Self::GameBoy { .. } => Builtin::GameBoy,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn name(&self) -> &'static str {
+        self.builtin().name()
+    }
+
+    pub(super) fn paths(&self) -> (&Path, &Path) {
+        match self {
+            Self::Pulse { path, saves } | Self::GameBoy { path, saves } => (path, saves),
+        }
+    }
+
+    pub(super) fn read(&self) -> io::Result<Vec<u8>> {
+        self.builtin().read(self.paths().0)
     }
 }
 
@@ -87,24 +121,36 @@ impl Saves {
         session: &mut NativeSession<E>,
         host: &mut Host<'_>,
     ) -> Result<Self, retroflux_sdk::CoreError> {
-        let mut files = Self::default();
         let Cartridge::GameBoy { saves, .. } = cartridge else {
-            return Ok(files);
+            return Ok(Self::default());
         };
-        std::fs::create_dir_all(saves)?;
-        if !session.battery().is_empty() {
-            let ram = SaveFile::open(saves, E::INFO.name, bytes, session.battery().len())?;
-            ram.restore(session, host)?;
-            files.ram = Some(ram);
-        }
-        if !session.rtc().is_empty() {
-            let rtc = SaveFile::open_rtc(saves, E::INFO.name, bytes, session.rtc().len())?;
-            rtc.restore_rtc(session, host)?;
-            files.rtc = Some(rtc);
-        }
-        Ok(files)
+        let (ram, rtc) = restore_battery(saves, bytes, session, host)?;
+        Ok(Self { ram, rtc })
     }
+}
 
+pub fn restore_battery<E: Emulator>(
+    saves: &Path,
+    bytes: &[u8],
+    session: &mut NativeSession<E>,
+    host: &mut Host<'_>,
+) -> Result<(Option<SaveFile>, Option<SaveFile>), retroflux_sdk::CoreError> {
+    let mut files = Saves::default();
+    std::fs::create_dir_all(saves)?;
+    if !session.battery().is_empty() {
+        let ram = SaveFile::open(saves, E::INFO.name, bytes, session.battery().len())?;
+        ram.restore(session, host)?;
+        files.ram = Some(ram);
+    }
+    if !session.rtc().is_empty() {
+        let rtc = SaveFile::open_rtc(saves, E::INFO.name, bytes, session.rtc().len())?;
+        rtc.restore_rtc(session, host)?;
+        files.rtc = Some(rtc);
+    }
+    Ok((files.ram, files.rtc))
+}
+
+impl Saves {
     pub fn checkpoint<E: Emulator>(
         &mut self,
         session: &mut NativeSession<E>,

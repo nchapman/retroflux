@@ -27,7 +27,9 @@ use super::{AppResult, AudioCount, describe, finish, options, summary};
 mod embedded;
 pub(super) use embedded::{Game, Notice};
 use retroflux_frontend::{Command, GameScreen, Platform, Status, pad as menu, preview};
+mod native;
 mod settings;
+use settings::SessionMenu;
 mod timing;
 mod transport;
 use transport::{Interactive, Transport};
@@ -59,6 +61,13 @@ struct DisplayPort {
     frames: FrameReceiver,
     keys: Input<Keyboard<KeyCode>>,
     begin: Sender<Connection>,
+}
+
+struct StartWindow<F> {
+    frames: FrameReceiver,
+    keys: Input<Keyboard<KeyCode>>,
+    pacing: PlaybackLoop<Command>,
+    ready: F,
 }
 
 #[derive(Default)]
@@ -158,7 +167,6 @@ impl AvSink for WindowAv {
 struct Playback {
     prepared: Option<Prepared>,
     menu_pad: Option<menu::MenuPad>,
-    settings: Option<settings::Settings>,
     saves: Option<Persistence>,
     status: Option<Input<Status>>,
     player: Player<WindowAv>,
@@ -185,7 +193,6 @@ impl Playback {
         let playback = Self {
             prepared: None,
             menu_pad: None,
-            settings: None,
             saves: None,
             status: None,
             player,
@@ -203,98 +210,18 @@ impl Playback {
         ready: impl FnOnce(DisplayPort) -> bool,
     ) -> AppResult<Report> {
         let (mut playback, frames, keys) = Self::new(args);
-        let (mut session, mut prefs) = options::start(&mut playback.host(), args)?;
-        playback.settings = prefs
-            .menu
-            .take()
-            .map(|files| settings::Settings::new(files, args, &playback.input));
-        let (begin, start) = mpsc::channel();
-        let (messages, status) = TripleBuffer::default().split();
-        playback.status = Some(messages);
-        let menu_keys = args.game_menu.then(|| {
-            let (pad, keys) = menu::channel();
-            playback.menu_pad = Some(pad);
-            keys
-        });
-        let result = (|| -> AppResult<()> {
-            let (saves, recording, budget) =
-                super::prepare_playback(&mut session, &mut playback.host(), args)?;
-            playback.recording = recording;
-            if budget != Some(0)
-                && ready(DisplayPort {
-                    game_title: args
-                        .content
-                        .as_deref()
-                        .and_then(Path::file_stem)
-                        .map(|stem| stem.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| session.core_name().to_owned()),
-                    menu_keys,
-                    video_settings: playback.settings.as_ref().map(|s| s.front.video),
-                    status,
-                    hotkeys: hotkeys(&playback.input),
-                    frames,
-                    keys,
-                    begin,
-                })
-                && let Ok(connection) = start.recv()
-            {
-                playback.saves = Some(saves);
-                let Connection {
-                    gpu,
-                    notify,
-                    pads,
-                    warmup,
-                } = connection;
-                let transfer = args.transfer;
-                #[cfg(target_os = "linux")]
-                if transfer != VideoTransfer::Cpu {
-                    session.connect_gpu(gpu, transfer == VideoTransfer::Gpu)?;
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    let _ = gpu;
-                    if transfer == VideoTransfer::Gpu {
-                        return Err("GPU transfer requires Linux".into());
-                    }
-                }
-                playback.prepared = warmup;
-                let pads = pads.filter(|_| playback.player.feedback_mut().gamepads_enabled);
-                if let Some(shared) = &pads {
-                    playback.player.feedback_mut().pads =
-                        shared.lock().ok().and_then(|mut pads| pads.take());
-                } else if playback.player.feedback_mut().gamepads_enabled {
-                    playback.player.feedback_mut().pads = Gamepads::new()
-                        .inspect_err(|error| {
-                            eprintln!("warning: gamepads unavailable, using keyboard only: {error}")
-                        })
-                        .ok();
-                }
-                let result = playback.play(&mut session, args, budget, pacing, notify);
-                // Silence effects before save capture and teardown, including on error.
-                if let Some(shared) = pads {
-                    if let Some(pads) = &mut playback.player.feedback_mut().pads {
-                        pads.stop_rumble();
-                        pads.pause_rumble(false);
-                    }
-                    if let Ok(mut slot) = shared.lock() {
-                        *slot = playback.player.feedback_mut().pads.take();
-                    }
-                } else {
-                    playback.player.feedback_mut().pads = None;
-                }
-                result?;
-                if let Some(saves) = playback.saves.take() {
-                    let steps = playback.player.stats().steps;
-                    playback.report.pending =
-                        saves.capture(&mut session, &mut playback.host(), steps);
-                }
+        let window = StartWindow {
+            frames,
+            keys,
+            pacing,
+            ready,
+        };
+        match args.core {
+            crate::config::CorePath::Native(builtin) => {
+                playback.run_native(args, builtin, window)?;
             }
-            if matches!(playback.recording, RecordingMode::Off) {
-                playback.report.pending.options = Some(prefs.capture(&session));
-            }
-            Ok(())
-        })();
-        finish(result, session.close(&mut playback.host()))?;
+            _ => playback.run_libretro(args, window)?,
+        }
         playback.report.stats = playback.player.stats();
         playback.recording.finish(playback.report.stats.steps)?;
         playback.report.presentations = playback.player.video().presentations();
@@ -302,9 +229,133 @@ impl Playback {
         Ok(playback.report)
     }
 
-    fn play(
+    fn run_libretro(
         &mut self,
-        session: &mut impl Interactive<Error: std::fmt::Display>,
+        args: &LaunchConfig,
+        window: StartWindow<impl FnOnce(DisplayPort) -> bool>,
+    ) -> AppResult<()> {
+        let (mut session, mut prefs) = options::start(&mut self.host(), args)?;
+        let mut settings = prefs
+            .menu
+            .take()
+            .map(|files| settings::Settings::new(files, args, &self.input));
+        let result = (|| -> AppResult<()> {
+            let (saves, recording, budget) =
+                super::prepare_playback(&mut session, &mut self.host(), args)?;
+            self.recording = recording;
+            self.saves = Some(saves);
+            self.run_session(
+                args,
+                &mut session,
+                settings.as_mut().map(|s| s as &mut dyn SessionMenu<_>),
+                budget,
+                window,
+            )?;
+            if matches!(self.recording, RecordingMode::Off) {
+                self.report.pending.options = Some(prefs.capture(&session));
+            }
+            Ok(())
+        })();
+        finish(result, session.close(&mut self.host()))
+    }
+
+    fn run_session<S: Interactive<Error: std::fmt::Display>>(
+        &mut self,
+        args: &LaunchConfig,
+        session: &mut S,
+        mut settings: Option<&mut dyn SessionMenu<S>>,
+        budget: Option<usize>,
+        start_window: StartWindow<impl FnOnce(DisplayPort) -> bool>,
+    ) -> AppResult<()> {
+        let (begin, start) = mpsc::channel();
+        let (messages, status) = TripleBuffer::default().split();
+        self.status = Some(messages);
+        let menu_keys = args.game_menu.then(|| {
+            let (pad, keys) = menu::channel();
+            self.menu_pad = Some(pad);
+            keys
+        });
+        if budget != Some(0)
+            && (start_window.ready)(DisplayPort {
+                game_title: args
+                    .content
+                    .as_deref()
+                    .and_then(Path::file_stem)
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| {
+                        session
+                            .core()
+                            .map_or("Retroflux", |core| core.core_name())
+                            .to_owned()
+                    }),
+                menu_keys,
+                video_settings: settings.as_deref_mut().map(|s| s.front().video),
+                status,
+                hotkeys: hotkeys(&self.input),
+                frames: start_window.frames,
+                keys: start_window.keys,
+                begin,
+            })
+            && let Ok(connection) = start.recv()
+        {
+            let Connection {
+                gpu,
+                notify,
+                pads,
+                warmup,
+            } = connection;
+            let transfer = args.transfer;
+            #[cfg(target_os = "linux")]
+            if transfer != VideoTransfer::Cpu
+                && let Some(core) = session.core()
+            {
+                core.connect_gpu(gpu, transfer == VideoTransfer::Gpu)?;
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = gpu;
+                if transfer == VideoTransfer::Gpu {
+                    return Err("GPU transfer requires Linux".into());
+                }
+            }
+            self.prepared = warmup;
+            let pads = pads.filter(|_| self.player.feedback_mut().gamepads_enabled);
+            if let Some(shared) = &pads {
+                self.player.feedback_mut().pads =
+                    shared.lock().ok().and_then(|mut pads| pads.take());
+            } else if self.player.feedback_mut().gamepads_enabled {
+                self.player.feedback_mut().pads = Gamepads::new()
+                    .inspect_err(|error| {
+                        eprintln!("warning: gamepads unavailable, using keyboard only: {error}")
+                    })
+                    .ok();
+            }
+            let result = self.play(session, settings, args, budget, start_window.pacing, notify);
+            // Silence effects before save capture and teardown, including on error.
+            if let Some(shared) = pads {
+                if let Some(pads) = &mut self.player.feedback_mut().pads {
+                    pads.stop_rumble();
+                    pads.pause_rumble(false);
+                }
+                if let Ok(mut slot) = shared.lock() {
+                    *slot = self.player.feedback_mut().pads.take();
+                }
+            } else {
+                self.player.feedback_mut().pads = None;
+            }
+            result?;
+            if let Some(saves) = self.saves.take() {
+                let steps = self.player.stats().steps;
+                self.report.pending = saves.capture(session, &mut self.host(), steps);
+            }
+        }
+        Ok(())
+    }
+
+    fn play<S: Interactive<Error: std::fmt::Display>>(
+        &mut self,
+        session: &mut S,
+        mut settings: Option<&mut dyn SessionMenu<S>>,
         args: &LaunchConfig,
         budget: Option<usize>,
         pacing: PlaybackLoop<Command>,
@@ -322,13 +373,13 @@ impl Playback {
             .unwrap_or(&args.directories.save)
             .clone();
         let mut transport = Transport::default();
-        if let Some(settings) = &mut self.settings {
+        if let Some(settings) = settings.as_deref_mut() {
             if sound.is_none() {
-                settings.front.sound = None;
+                settings.front().sound = None;
             }
             settings.apply(&mut self.input, &mut transport);
             if let Some(menu) = &mut self.menu_pad {
-                menu.shortcuts = settings.front.shortcuts;
+                menu.shortcuts = settings.front().shortcuts;
             }
         }
         let mut snapshot = None;
@@ -359,8 +410,8 @@ impl Playback {
                 eprintln!("warning: audio output lost, continuing muted");
                 sound = None;
                 transport.muted = false;
-                if let Some(settings) = &mut self.settings {
-                    settings.front.sound = None;
+                if let Some(settings) = settings.as_deref_mut() {
+                    settings.front().sound = None;
                 }
             }
             let manual = event == PlaybackEvent::Advance;
@@ -393,34 +444,31 @@ impl Playback {
                 }
                 PlaybackEvent::Command(Command::Quit) => break,
                 PlaybackEvent::Command(Command::EffectUnavailable) => {
-                    if let Some(settings) = &mut self.settings {
+                    if let Some(settings) = settings.as_deref_mut() {
                         settings.disable_effect();
                         message = "Scanlines unavailable".into();
                     }
                 }
                 PlaybackEvent::Command(Command::Edit(edit)) => {
-                    if let Some(mut settings) = self.settings.take() {
-                        if self.player.state() == State::Paused
-                            && let Some(core) = session.core()
-                        {
-                            message = match settings.edit(edit.clone(), core, &mut self.host()) {
-                                Ok(text) => text,
-                                Err(error) if matches!(error.downcast_ref::<retroflux_libretro::CoreError>(), Some(e) if !matches!(e, retroflux_libretro::CoreError::Option { .. })) =>
-                                {
-                                    self.end_command(Command::Edit(edit.clone()), error);
-                                    break;
-                                }
-                                Err(error) => {
-                                    eprintln!("Unable to update settings: {error}");
-                                    "Could not apply changes".into()
-                                }
-                            };
-                            settings.apply(&mut self.input, &mut transport);
-                            if let Some(menu) = &mut self.menu_pad {
-                                menu.shortcuts = settings.front.shortcuts;
+                    if let Some(settings) = settings.as_deref_mut()
+                        && self.player.state() == State::Paused
+                    {
+                        message = match settings.edit(edit.clone(), session, &mut self.host()) {
+                            Ok(text) => text,
+                            Err(error) if matches!(error.downcast_ref::<retroflux_libretro::CoreError>(), Some(e) if !matches!(e, retroflux_libretro::CoreError::Option { .. })) =>
+                            {
+                                self.end_command(Command::Edit(edit.clone()), error);
+                                break;
                             }
+                            Err(error) => {
+                                eprintln!("Unable to update settings: {error}");
+                                "Could not apply changes".into()
+                            }
+                        };
+                        settings.apply(&mut self.input, &mut transport);
+                        if let Some(menu) = &mut self.menu_pad {
+                            menu.shortcuts = settings.front().shortcuts;
                         }
-                        self.settings = Some(settings);
                     }
                 }
                 PlaybackEvent::Command(action) => {
@@ -474,12 +522,9 @@ impl Playback {
                 }
                 self.player.restart(Instant::now());
             }
-            if refresh
-                && let Some(settings) = &mut self.settings
-                && let Some(core) = session.core()
-            {
-                settings.front.sound = sound.as_ref().map(|_| !transport.muted);
-                match settings.snapshot(core) {
+            if refresh && let Some(settings) = settings.as_deref_mut() {
+                settings.front().sound = sound.as_ref().map(|_| !transport.muted);
+                match settings.snapshot(session) {
                     Ok(updated) => snapshot = Some(updated),
                     Err(error) => {
                         self.end_command(event, error);

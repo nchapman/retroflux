@@ -5,6 +5,7 @@ use retroflux_sdk::{Content, NativeSession};
 
 use super::*;
 
+mod builtins;
 #[cfg(debug_assertions)]
 mod save_workflow;
 
@@ -236,7 +237,7 @@ fn manual_steps_publish_and_record_exactly_one_input_each_then_resume_on_a_fresh
     // Send each next command only after the preceding step was published.
     control.advance();
     playback
-        .play(&mut core, args, Some(3), pacing, || {
+        .play(&mut core, None, args, Some(3), pacing, || {
             published += 1;
             keyboard.key(KeyCode::KeyZ, published == 1);
             keys.write(keyboard.clone());
@@ -441,7 +442,7 @@ fn menu_commands_run_in_order_and_quit_without_advancing_the_paused_game() {
     control.set_paused(false);
     let mut notices = vec![];
     playback
-        .play(&mut core, args, Some(1), pacing, || {
+        .play(&mut core, None, args, Some(1), pacing, || {
             if status.update() {
                 let notice = status.output_buffer_mut();
                 assert_eq!(notice.indicator, Some("Paused"));
@@ -458,13 +459,16 @@ fn device_lost_while_muted_cannot_be_unmuted_before_the_next_step() {
     let args = &crate::config::test_config(&["--no-gamepads", "--game-menu"]);
     let (mut playback, mut frames, _) = Playback::new(args);
     let dir = tempfile::tempdir().unwrap();
-    let file = retroflux_runtime::OptionFile::open(dir.path(), dir.path()).unwrap();
-    let (prefs, _) = options::Preferences::load(file, args).unwrap();
-    let settings = settings::Settings::new(prefs.menu.unwrap(), args, &playback.input);
+    let path = dir.path().join("game.pulse");
+    std::fs::write(&path, [7]).unwrap();
+    let (mut settings, session) =
+        retroflux_native::Settings::load::<Pulse>(&path, dir.path(), &[7]).unwrap();
     assert_eq!(settings.front.sound, Some(true));
-    playback.settings = Some(settings);
-    let mut core = NativeSession::<Pulse>::load(Content::None).unwrap();
-    let mode = core.av_info();
+    let mode = session.av_info();
+    let mut core = native::Cartridge {
+        core: session,
+        slots: slots(dir.path()),
+    };
     assert!(playback.player.configure(mode));
     let (output, callback) =
         retroflux_audio::Output::simulated(mode.sample_rate_hz, 48000, 32).unwrap();
@@ -477,13 +481,20 @@ fn device_lost_while_muted_cannot_be_unmuted_before_the_next_step() {
     control.command(Command::Mute);
     let mut notices = Vec::new();
     playback
-        .play(&mut core, args, Some(1), pacing, || {
-            if status.update() {
-                let notice = std::mem::take(status.output_buffer_mut());
-                notices.push((notice.indicator, notice.message));
-                drop(device.take());
-            }
-        })
+        .play(
+            &mut core,
+            Some(&mut settings),
+            args,
+            Some(1),
+            pacing,
+            || {
+                if status.update() {
+                    let notice = std::mem::take(status.output_buffer_mut());
+                    notices.push((notice.indicator, notice.message));
+                    drop(device.take());
+                }
+            },
+        )
         .unwrap();
     assert_eq!(
         notices,
@@ -492,7 +503,7 @@ fn device_lost_while_muted_cannot_be_unmuted_before_the_next_step() {
             (None, "Audio disabled".into()),
         ]
     );
-    assert_eq!(playback.settings.unwrap().front.sound, None);
+    assert_eq!(settings.front.sound, None);
     frames.latest().unwrap();
     assert_eq!(frames.timing().unwrap().sequence, 1);
     assert_eq!(playback.report.audio.0, 800);
@@ -514,7 +525,7 @@ fn disabled_audio_and_paused_speed_toggle_leave_no_indicator_on_resume() {
 
     let mut notices = Vec::new();
     playback
-        .play(&mut core, args, Some(1), pacing, || {
+        .play(&mut core, None, args, Some(1), pacing, || {
             if status.update() {
                 let notice = std::mem::take(status.output_buffer_mut());
                 notices.push((notice.indicator, notice.message));
@@ -765,7 +776,7 @@ fn rejected_state_ends_play_and_reports_failure_at_commit_without_recapturing() 
     control.command(Command::Load);
     control.set_paused(false);
     playback
-        .play(&mut core, args, Some(3), pacing, || {})
+        .play(&mut core, None, args, Some(3), pacing, || {})
         .unwrap();
     assert_eq!(playback.player.stats().steps, 1);
     assert!(playback.saves.is_none());
@@ -796,7 +807,7 @@ fn checkpoint_conflict_stops_play_but_preserves_independent_exit_state() {
     });
     let (_control, pacing) = command_loop();
     playback
-        .play(&mut core, args, Some(3), pacing, || {})
+        .play(&mut core, None, args, Some(3), pacing, || {})
         .unwrap();
     assert_eq!(playback.player.stats().steps, 1);
     let err = playback.report.pending.commit().unwrap_err();
@@ -828,7 +839,7 @@ fn an_autosave_notice_preserves_the_selected_manual_slot() {
     let (control, pacing) = command_loop();
     control.command(Command::Slot(true));
     playback
-        .play(&mut core, args, Some(2), pacing, || {})
+        .play(&mut core, None, args, Some(2), pacing, || {})
         .unwrap();
     let notice = status.read();
     assert_eq!(notice.message, "Autosaved");
@@ -859,7 +870,7 @@ fn stalled_play_checkpoints_battery_before_fast_forward_and_final_capture() {
     let (control, pacing) = command_loop();
     let mut published = 0;
     playback
-        .play(&mut core, args, Some(4), pacing, || {
+        .play(&mut core, None, args, Some(4), pacing, || {
             published += 1;
             match published {
                 1 => control.command(Command::ToggleFast),
@@ -910,7 +921,7 @@ fn paused_slot_commands_and_reset_do_not_spend_frame_budget() {
     control.command(Command::Save);
     control.set_paused(false);
     playback
-        .play(&mut core, args, Some(4), pacing, || {})
+        .play(&mut core, None, args, Some(4), pacing, || {})
         .unwrap();
     let slots = slots(dir.path());
     assert_eq!(slots.load(9).unwrap(), [8]);
@@ -938,7 +949,7 @@ fn a_display_holding_the_first_upload_cannot_stop_core_audio_or_input() {
             assert!(playback.player.configure(session.av_info()));
             let mut sent = false;
             playback
-                .play(&mut session, args, Some(8), pacing, || {
+                .play(&mut session, None, args, Some(8), pacing, || {
                     if !sent {
                         // A test-only rendezvous establishes which frame is held.
                         first.send(()).unwrap();

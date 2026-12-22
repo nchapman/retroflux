@@ -2319,6 +2319,7 @@ dependencies = [
  "retroflux-input",
  "retroflux-library",
  "retroflux-libretro",
+ "retroflux-native",
  "retroflux-player",
  "retroflux-pulse",
  "retroflux-recording",

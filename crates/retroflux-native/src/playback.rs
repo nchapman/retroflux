@@ -5,9 +5,9 @@ mod settings;
 mod transport;
 
 use crate::log_launch;
-pub use cartridge::Cartridge;
 use cartridge::Saves;
-use settings::Settings;
+pub use cartridge::{Builtin, Cartridge, restore_battery};
+pub use settings::Settings;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
