@@ -49,14 +49,15 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
 }
 
 fn shade(x: f32, y: f32) -> [u8; 4] {
-    let horizontal = if x < 0.28 {
-        mix(247., 209., x / 0.28)
-    } else if x < 0.56 {
-        mix(209., 68., (x - 0.28) / 0.28)
+    // Match the Clean .shade stops in Menu Studio's preview.css.
+    let horizontal = if x < 0.38 {
+        mix(252., 240., x / 0.38)
+    } else if x < 0.58 {
+        mix(240., 170., (x - 0.38) / 0.20)
     } else {
-        mix(68., 0., (x - 0.56) / 0.23)
+        mix(170., 0., (x - 0.58) / 0.32)
     };
-    let vertical = mix(119., 0., y / 0.26) + mix(0., 190., (y - 0.69) / 0.31);
+    let vertical = mix(204., 0., y / 0.34) + mix(0., 245., (y - 0.66) / 0.34);
     // Only vary opacity so the shade never tints the paused game.
     let alpha = horizontal + vertical * (1. - horizontal / 255.);
     [0, 0, 0, alpha.round() as u8]
@@ -76,10 +77,13 @@ fn pause_dims_gameplay_with_black_and_leaves_the_right_side_clear() {
         assert_eq!([r, g, b], [0; 3]);
     }
     let alpha = |x, y| image.pixels[((y * w + x) * 4 + 3) as usize];
-    assert!(alpha(0, h / 2) > alpha(w / 2, h / 2));
-    assert_eq!(alpha(w - 1, h / 2), 0);
-    assert!(alpha(w - 1, 0) > 0);
-    assert!(alpha(w - 1, h - 1) > 0);
+    // Keep busy game art dark behind the action labels, long titles and
+    // footer hints, while leaving the far right clear at mid-height.
+    assert!(alpha(w * 38 / 100, h / 2) >= 235);
+    assert!(alpha(w * 60 / 100, h * 16 / 100) >= 195);
+    assert!(alpha(w * 9 / 10, h * 93 / 100) >= 180);
+    assert!(alpha(w * 4 / 5, h / 2) >= 40);
+    assert_eq!(alpha(w * 92 / 100, h / 2), 0);
 }
 
 #[cfg(all(test, feature = "software"))]
