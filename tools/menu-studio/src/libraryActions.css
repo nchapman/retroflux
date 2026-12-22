@@ -1,11 +1,5 @@
 .la-overlay {
-  position: absolute;
-  inset: 0;
   z-index: 2;
-  display: grid;
-  place-items: center;
-  background: #080915b8;
-  backdrop-filter: blur(0.45em);
   font:
     530 min(3.9cqh, calc(var(--unit) * 2.55 * var(--scale)))/1.15
       "Geist Variable",
@@ -19,14 +13,6 @@
   overflow: auto;
   padding: 1.2em;
   border-radius: 1.12em;
-  background: linear-gradient(
-    145deg,
-    color-mix(in srgb, var(--accent-color) 7%, #22232f),
-    #191a24 75%
-  );
-  box-shadow:
-    inset 0 0 0 1px #ffffff1c,
-    0 1em 3em #04051266;
   outline: none;
 }
 .la-panel h2,
@@ -64,6 +50,7 @@
   height: min(2.18em, 5.7cqh);
   font-size: 0.92em;
 }
+.la-sort button svg,
 .la-list button svg:last-child:not(:first-child) {
   margin-left: auto;
   width: 1em;

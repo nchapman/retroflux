@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   menuRows,
+  menuScale,
   accent,
   initial,
   move,
@@ -62,6 +63,36 @@ test("An empty search can be cleared without launching a game", () => {
 });
 test("Ignore invalid studio slider and swatch values", () => {
   assert.deepEqual(run({ scale: 99 }, { accent: -1 }), initial);
+});
+test("UI Size is a bounded percentage choice with the same picker as other settings", () => {
+  const max = run(
+    { screen: "App settings" },
+    { scale: 120 },
+    { row: 1, delta: 1 },
+  );
+  assert.equal(menuScale(max), 120);
+  assert.equal(
+    menuScale(move(move(move(max, "select"), "down"), "select")),
+    120,
+  );
+  const min = move(move(max, "select"), { choose: 0 });
+  assert.equal(menuScale(move(min, "left")), 85);
+  assert.equal(menuScale(move(min, "clear")), 100);
+});
+test("Disc navigation previews a choice and inserts only on confirmation", () => {
+  const game = run(
+    { screen: "Library" },
+    { tab: 3 },
+    "select",
+    "back",
+    { row: 3 },
+    "next",
+  );
+  const disc = menuRows(game).findIndex((r) => r.label === "Disc");
+  assert.notEqual(disc, -1);
+  const preview = move(game, { row: disc, delta: 1 });
+  assert.equal(value(move(preview, "back"), disc), 0);
+  assert.equal(move(preview, "select").notice, "Disc 2 inserted");
 });
 test("Art Book uses the browsing system, not the highlighted game", () => {
   const library = run(

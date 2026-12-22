@@ -1,3 +1,4 @@
+import { useInput } from "./useInput";
 import { LibraryActions, defaultView, titles } from "./LibraryActions";
 import { Toast, type ToastSample } from "./toasts";
 import { Cartridge, RowControl, Picker, Slots } from "./Controls";
@@ -26,6 +27,8 @@ import {
   pages,
   surfaceSeed,
   menuRows,
+  isBinding,
+  isDisc,
   type State,
   type Action,
   type Input,
@@ -39,108 +42,6 @@ const icons: LucideIcon[] = [
   RotateCcw,
   LogOut,
 ];
-const keys: Record<string, Input> = {
-  ArrowUp: "up",
-  ArrowDown: "down",
-  ArrowLeft: "left",
-  ArrowRight: "right",
-  x: "clear",
-  y: "actions",
-  s: "start",
-  q: "prev",
-  e: "next",
-  Enter: "select",
-  Escape: "back",
-  Backspace: "back",
-};
-const pads: Record<number, Input> = {
-  0: "select",
-  1: "back",
-  2: "clear",
-  3: "actions",
-  9: "start",
-  4: "prev",
-  5: "next",
-  12: "up",
-  13: "down",
-  14: "left",
-  15: "right",
-};
-function useInput(send: Dispatch<Input>, disabled: boolean) {
-  useEffect(() => {
-    if (disabled) return;
-    // Tab opts into browser focus. Pointer clicks must not steal the next
-    // Enter press from the virtual controller.
-    let tabbing = false;
-    function pointer() {
-      tabbing = false;
-    }
-    function keyboard(event: KeyboardEvent) {
-      if (
-        event.altKey ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.defaultPrevented
-      )
-        return;
-      const target = event.target as HTMLElement;
-      if (event.key === "Tab") {
-        tabbing = true;
-        return;
-      }
-      if (target.closest('[role="slider"]') && event.key.startsWith("Arrow"))
-        return;
-      if (tabbing && event.key === "Enter" && target.closest("button")) return;
-      const input =
-        keys[event.key.length === 1 ? event.key.toLowerCase() : event.key];
-      if (!input) return;
-      event.preventDefault();
-      tabbing = false;
-      if (target.closest('button,[role="slider"]')) target.blur();
-      if (!event.repeat || ["up", "down", "left", "right"].includes(input))
-        send(input);
-    }
-    let frame = 0;
-    let held = new Set<Input>();
-    function poll() {
-      const pad = navigator
-        .getGamepads?.()
-        .find((p) => p?.mapping === "standard");
-      const pressed = new Set<Input>();
-      if (pad && document.hasFocus()) {
-        pad.buttons.forEach((button, i) => {
-          if (button.pressed && pads[i]) pressed.add(pads[i]);
-        });
-        const [x, y] = pad.axes;
-        if (Math.max(Math.abs(x), Math.abs(y)) > 0.6)
-          pressed.add(
-            Math.abs(x) > Math.abs(y)
-              ? x > 0
-                ? "right"
-                : "left"
-              : y > 0
-                ? "down"
-                : "up",
-          );
-        pressed.forEach((input) => {
-          if (!held.has(input)) send(input);
-        });
-      }
-      held = pressed;
-      frame = requestAnimationFrame(poll);
-    }
-    window.addEventListener("pointerdown", pointer);
-    window.addEventListener("keydown", keyboard);
-    if (typeof navigator.getGamepads === "function")
-      frame = requestAnimationFrame(poll);
-    return () => {
-      window.removeEventListener("pointerdown", pointer);
-      window.removeEventListener("keydown", keyboard);
-      cancelAnimationFrame(frame);
-    };
-  }, [send, disabled]);
-}
-
 export function Preview({
   state: s,
   send,
@@ -169,7 +70,7 @@ export function Preview({
   const library = s.screen === "Library";
   const rows = menuRows(s);
   const current = rows[s.row];
-  const slots = pause && [1, 2].includes(s.row);
+  const slots = current?.kind === "action" && current.slots;
   const group = s.group === undefined ? undefined : tabs[s.tab].rows[s.group];
   const gameSettings = s.screen === "Game settings";
   const Identity = pause ? Gamepad2 : gameSettings ? Cartridge : Layers;
@@ -211,9 +112,9 @@ export function Preview({
     ? "Clear"
     : library
       ? "Play"
-      : current.kind === "binding"
+      : isBinding(current)
         ? "Assign"
-        : current.choices
+        : "choices" in current
           ? "Change"
           : "Select";
   return (
@@ -271,38 +172,41 @@ export function Preview({
                 </button>
               </nav>
             )}
-            <div className="choices" ref={list}>
-              {rows.map(({ label }, i) => {
-                const Icon = pause ? icons[i] : Cartridge;
-                return (
-                  <div
-                    className="choice"
-                    data-current={s.row === i}
-                    key={label}
-                  >
-                    <button
-                      onClick={() =>
-                        send(
-                          pause && (i === 1 || i === 2) && s.row !== i
-                            ? { focus: i }
-                            : { row: i },
-                        )
-                      }
-                      aria-current={s.row === i}
+            <div className="list-space">
+              <div className="choices" ref={list}>
+                {rows.map((row, i) => {
+                  const { label } = row;
+                  const Icon = pause ? icons[i] : Cartridge;
+                  return (
+                    <div
+                      className="choice"
+                      data-current={s.row === i}
+                      key={label}
                     >
-                      {(pause || library) && <Icon />}
-                      {label}
-                    </button>
-                    <RowControl
-                      state={s}
-                      send={send}
-                      row={rows[i]}
-                      index={i}
-                      favorite={library && view.favorites.includes(label)}
-                    />
-                  </div>
-                );
-              })}
+                      <button
+                        onClick={() =>
+                          send(
+                            row.kind === "action" && row.slots && s.row !== i
+                              ? { focus: i }
+                              : { row: i },
+                          )
+                        }
+                        aria-current={s.row === i}
+                      >
+                        {(pause || library) && <Icon />}
+                        {label}
+                      </button>
+                      <RowControl
+                        state={s}
+                        send={send}
+                        row={row}
+                        index={i}
+                        favorite={library && view.favorites.includes(label)}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
             </div>
             {!current && <div className="empty">No matches</div>}
             {slots && <Slots state={s} send={send} />}
@@ -326,10 +230,10 @@ export function Preview({
                 </>
               ) : (
                 <>
-                  {current?.choices && current.kind !== "disc" && (
+                  {current && "choices" in current && !isDisc(current) && (
                     <button onClick={() => send("clear")}>
                       <b>X</b>
-                      {current.kind === "binding" ? "Clear" : "Default"}
+                      {isBinding(current) ? "Clear" : "Default"}
                     </button>
                   )}
                   <button onClick={() => send("back")}>
@@ -344,7 +248,7 @@ export function Preview({
               )}
             </div>
           </div>
-          {s.picker !== undefined && (
+          {s.picker !== undefined && current?.kind === "choice" && (
             <Picker row={current} state={s} send={send} />
           )}
           {s.actions && (
@@ -390,7 +294,9 @@ export function Preview({
           )}
         </>
       )}
-      <Toast sample={sample} notice={s.notice} onDismiss={dismissSample} />
+      {!overlay && (
+        <Toast sample={sample} notice={s.notice} onDismiss={dismissSample} />
+      )}
     </div>
   );
 }

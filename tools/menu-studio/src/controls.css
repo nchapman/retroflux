@@ -65,21 +65,6 @@
   border-radius: 50%;
   box-shadow: 0 0 0 0.095em currentColor;
 }
-.ticks {
-  display: flex;
-  gap: 0.105em;
-  margin-right: 0.35em;
-}
-.ticks i {
-  width: 0.35em;
-  height: 0.74em;
-  border-radius: 0.08em;
-  background: currentColor;
-  opacity: 0.22;
-}
-.ticks i[data-fill="true"] {
-  opacity: 1;
-}
 .picture .fav {
   position: absolute;
   right: 2.6em;
@@ -104,12 +89,7 @@
   max-height: 86cqh;
   display: flex;
   flex-direction: column;
-  background: #1b1e29;
-  color: white;
-  border: 1px solid #ffffff24;
   padding: 1em;
-  box-shadow: 0 1.2em 3em #0004;
-  border-radius: 0.95em;
 }
 .picture .picker h2 {
   text-align: left;

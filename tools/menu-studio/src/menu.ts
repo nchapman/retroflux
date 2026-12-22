@@ -14,20 +14,40 @@ export const colors = {
   Coral: "#ff967e",
   Gold: "#ffd568",
 };
-export type Row = {
-  label: string;
-  choices?: string[];
-  kind?: "switch" | "scale" | "color" | "binding" | "disc";
-  help?: string;
-  children?: Row[];
+// Four interaction types. Decorations don't introduce new navigation modes.
+type Label = { label: string; help?: string };
+export type Choice = Label & {
+  kind: "choice";
+  choices: string[];
   defaultIndex?: number;
+  variant?: "color" | "binding" | "disc";
+  clamp?: boolean;
 };
+type Toggle = Label & {
+  kind: "switch";
+  choices: ["Off", "On"];
+  defaultIndex: number;
+};
+export type Row =
+  | Choice
+  | Toggle
+  | (Label & { kind: "action"; slots?: boolean })
+  | (Label & { kind: "group"; children: Row[] });
+export type Setting = Choice | Toggle;
+export function isBinding(row: Row): row is Choice & { variant: "binding" } {
+  return row.kind === "choice" && row.variant === "binding";
+}
+export function isDisc(row: Row) {
+  return row.kind === "choice" && row.variant === "disc";
+}
 type Category = { name: string; rows: Row[] };
-const option = (label: string, ...choices: string[]): Row => ({
+const option = (label: string, ...choices: string[]): Choice => ({
+  kind: "choice",
   label,
   choices,
 });
-const actions = (...labels: string[]) => labels.map((label) => ({ label }));
+const actions = (...labels: string[]) =>
+  labels.map((label) => ({ kind: "action" as const, label }));
 
 // Studio fixtures: largest non-neutral cluster covering at least 5% of
 // the 64×36 system artwork sample (Art Book Next d772d07, Screenshots).
@@ -85,40 +105,45 @@ const buttons = [
   "Select",
 ];
 const shortcuts = ["None", ...buttons.slice(0, -2).map((b) => "Select + " + b)];
-const binding = (label: string, choices: string[], defaultIndex = 0): Row => ({
+const binding = (
+  label: string,
+  choices: string[],
+  defaultIndex = 0,
+): Choice => ({
   label,
   choices,
   defaultIndex,
-  kind: "binding",
+  kind: "choice",
+  variant: "binding",
   help: "Assign a button or clear it. Buttons already in use swap places.",
 });
-const toggle = (label: string, enabled = true, help?: string): Row => ({
+const toggle = (label: string, enabled = true, help?: string): Toggle => ({
   label,
-  choices: enabled ? ["On", "Off"] : ["Off", "On"],
+  choices: ["Off", "On"],
+  defaultIndex: enabled ? 1 : 0,
   kind: "switch",
   help,
 });
 const scale = Array.from({ length: 8 }, (_, i) => 85 + i * 5 + "%");
 const appearance = [
   option("Theme", "Stock", "Art Book Next", "Modern"),
-  { ...option("UI Size", ...scale), kind: "scale", defaultIndex: 3 },
+  { ...option("UI Size", ...scale), clamp: true, defaultIndex: 3 },
   {
     ...option("Accent Color", ...Object.keys(colors)),
-    kind: "color",
+    variant: "color",
     help: "Stock uses this color for both the selection and background tint.",
   },
   option("Color Scheme", "Default", "Dark", "Light"),
   option("Variant", "List", "Grid", "Carousel"),
   option("Font Size", "Medium", "Large", "Small"),
-] satisfies Row[];
-const pause = actions(
-  "Resume",
-  "Save State",
-  "Load State",
-  "Game Settings",
-  "Reset",
-  "Quit Game",
-);
+] satisfies Choice[];
+const stockAppearance = appearance.slice(0, 3);
+const pause: Row[] = [
+  ...actions("Resume"),
+  { kind: "action", label: "Save State", slots: true },
+  { kind: "action", label: "Load State", slots: true },
+  ...actions("Game Settings", "Reset", "Quit Game"),
+];
 export const pages: Record<Screen, Category[]> = {
   "Pause menu": [{ name: "Pause", rows: pause }],
   "Game settings": [
@@ -144,6 +169,7 @@ export const pages: Record<Screen, Category[]> = {
       name: "Emulator",
       rows: [
         {
+          kind: "group",
           label: "Video",
           children: [
             toggle(
@@ -178,6 +204,7 @@ export const pages: Record<Screen, Category[]> = {
           ],
         },
         {
+          kind: "group",
           label: "Audio",
           children: [
             option("Sample Rate", "Automatic", "32 kHz", "44.1 kHz", "48 kHz"),
@@ -278,7 +305,7 @@ export type State = {
   values: Values;
   slots: Record<string, boolean>;
   slot: number;
-  games?: string[];
+  games?: Row[];
   actions?: boolean;
   group?: number;
   picker?: number;
@@ -299,7 +326,7 @@ export const initial: State = {
 };
 function appearanceValue(s: State, label: string) {
   const row = appearance.find((r) => r.label === label)!;
-  return row.choices![
+  return row.choices[
     s.values["App settings/0/" + label] ?? row.defaultIndex ?? 0
   ];
 }
@@ -309,24 +336,26 @@ export function menuScale(s: State) {
 export function accent(s: State) {
   return appearanceValue(s, "Accent Color") as keyof typeof colors;
 }
-export const slotKey = (s: State) => s.game + "/" + s.slot;
+export const slotKey = (s: State, slot = s.slot) => s.game + "/" + slot;
 export function menuRows(s: State): Row[] {
   const category = pages[s.screen][s.tab];
-  if (s.screen === "Library" && s.games) return actions(...s.games);
+  if (s.screen === "Library" && s.games) return s.games;
   if (
     s.screen === "App settings" &&
     s.tab === 0 &&
     appearanceValue(s, "Theme") === "Stock"
   )
-    return appearance.slice(0, 3);
+    return stockAppearance;
   if (s.screen === "Game settings" && category.name === "Emulator") {
-    if (s.group !== undefined) return category.rows[s.group].children!;
+    const group = s.group === undefined ? undefined : category.rows[s.group];
+    if (group?.kind === "group") return group.children;
     if (s.game === "Skybound")
       return [
         ...category.rows,
         {
           label: "Disc",
-          kind: "disc",
+          kind: "choice",
+          variant: "disc",
           choices: ["Disc 1", "Disc 2", "Disc 3"],
           help: "Insert a disc for this session.",
         },
@@ -337,19 +366,19 @@ export function menuRows(s: State): Row[] {
 function key(s: State, row: Row) {
   const base = s.screen + "/" + s.tab + "/";
   const player =
-    s.screen === "Game settings" && s.tab === 2 && row.kind === "binding"
+    s.screen === "Game settings" && s.tab === 2 && isBinding(row)
       ? (s.values[base + "Player"] ?? 0) + "/"
       : "";
   return (
     base + player + (s.group === undefined ? "" : s.group + "/") + row.label
   );
 }
-function indexOfValue(s: State, row: Row) {
+export function indexOfValue(s: State, row: Setting) {
   return s.values[key(s, row)] ?? row.defaultIndex ?? 0;
 }
 export function value(s: State, index: number) {
   const row = menuRows(s)[index];
-  return row ? indexOfValue(s, row) : 0;
+  return row && "choices" in row ? indexOfValue(s, row) : 0;
 }
 
 function visibleSystem(s: State) {
@@ -372,6 +401,11 @@ export function surfaceSeed(s: State): string | undefined {
   }
 }
 const wrap = (index: number, length: number) => (index + length) % length;
+function stepSetting(row: Setting, next: number) {
+  return row.kind === "choice" && row.clamp
+    ? Math.max(0, Math.min(row.choices.length - 1, next))
+    : wrap(next, row.choices.length);
+}
 function open(s: State, screen: Screen, row = 0): State {
   return {
     ...s,
@@ -389,19 +423,19 @@ function open(s: State, screen: Screen, row = 0): State {
   };
 }
 function apply(s: State, row: Row, index: number): State {
-  if (!row.choices?.[index]) return s;
+  if (!("choices" in row) || !row.choices[index]) return s;
   const values = { ...s.values, [key(s, row)]: index };
-  if (row.kind === "binding" && index !== 0) {
+  if (isBinding(row) && index !== 0) {
     const occupied = menuRows(s).find(
       (other) =>
-        other.kind === "binding" &&
+        isBinding(other) &&
         other.label !== row.label &&
         indexOfValue(s, other) === index,
     );
     if (occupied) values[key(s, occupied)] = indexOfValue(s, row);
   }
   const updated = { ...s, values, picker: undefined };
-  if (row.kind === "disc")
+  if (isDisc(row))
     return {
       ...open(updated, "Pause menu"),
       notice: row.choices[index] + " inserted",
@@ -503,8 +537,8 @@ export function move(state: State, action: Action): State {
     if ("games" in action)
       return {
         ...s,
-        games: action.games,
-        row: action.games === s.games ? s.row : 0,
+        games: action.games && actions(...action.games),
+        row: !action.games && !s.games ? s.row : 0,
         actions: false,
       };
     if ("tab" in action)
@@ -541,10 +575,10 @@ export function move(state: State, action: Action): State {
   const row = rows[s.row];
   const delta =
     action === "left" || action === "up" || action === "prev" ? -1 : 1;
-  if (s.picker !== undefined && row?.choices) {
+  if (s.picker !== undefined && row?.kind === "choice") {
     if (action === "select") return apply(s, row, s.picker);
     return ["up", "down", "left", "right"].includes(action)
-      ? { ...s, picker: wrap(s.picker + delta, row.choices.length) }
+      ? { ...s, picker: stepSetting(row, s.picker + delta) }
       : s;
   }
   if (action === "start" && s.screen === "Library")
@@ -563,32 +597,24 @@ export function move(state: State, action: Action): State {
   if (action === "actions" && s.screen === "Library")
     return { ...s, actions: true };
   if (action === "clear") {
-    if (row.kind === "disc") return s;
+    if (isDisc(row)) return s;
     if (s.screen === "Library") return activate(s, row.label);
-    return row.choices
-      ? apply(s, row, row.kind === "binding" ? 0 : (row.defaultIndex ?? 0))
+    return "choices" in row
+      ? apply(s, row, isBinding(row) ? 0 : (row.defaultIndex ?? 0))
       : s;
   }
   if (action !== "select" && action !== "left" && action !== "right") return s;
-  if (row.choices) {
+  if ("choices" in row) {
     const current = indexOfValue(s, row);
     if (action === "select" && row.kind !== "switch")
       return { ...s, picker: current };
-    const next = current + delta;
-    if (row.kind === "disc")
-      return { ...s, picker: wrap(next, row.choices.length) };
-    return apply(
-      s,
-      row,
-      row.kind === "scale"
-        ? Math.max(0, Math.min(row.choices.length - 1, next))
-        : wrap(next, row.choices.length),
-    );
+    const next = stepSetting(row, current + delta);
+    return isDisc(row) ? { ...s, picker: next } : apply(s, row, next);
   }
   if (action !== "select")
-    return s.screen === "Pause menu" && [1, 2].includes(s.row)
+    return row.kind === "action" && row.slots
       ? move(s, { slot: s.slot + delta })
       : s;
-  if (row.children) return { ...s, group: s.row, row: 0 };
+  if (row.kind === "group") return { ...s, group: s.row, row: 0 };
   return activate(s, row.label);
 }

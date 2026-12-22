@@ -1,8 +1,3 @@
-@property --seed {
-  syntax: "<color>";
-  inherits: false;
-  initial-value: #303034;
-}
 .picture {
   --ink: #171628;
   --unit: min(1cqw, 1.48cqh);
@@ -30,9 +25,22 @@
     sans-serif;
   letter-spacing: -0.025em;
 }
+.picture button:focus-visible {
+  outline: 0.12em solid currentColor;
+  outline-offset: -0.18em;
+}
+.picture .pick-list button[data-current="true"]:focus-visible {
+  outline: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .picture button {
+    transition: none;
+  }
+}
 .game-frame,
 .shade,
-.confirm {
+.confirm,
+.la-overlay {
   position: absolute;
   inset: 0;
 }
@@ -45,9 +53,6 @@
   opacity: 0;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .detail {
-    transition: --seed 190ms ease-out;
-  }
   .game-frame {
     transition: opacity 155ms ease-out;
   }
@@ -233,6 +238,28 @@
   gap: 0.2em;
   margin-bottom: 2cqh;
 }
+.list-space {
+  display: contents;
+}
+/* Fit whole rows above help and the legend, including after a scale change. */
+.clean .detail .list-space {
+  display: block;
+  flex: 1;
+  min-height: 0;
+  margin: 0.25em 0 2cqh;
+}
+.clean .detail .choices {
+  --pitch: 2.55em;
+  height: 100%;
+  height: round(down, calc(100% + 0.2em), var(--pitch));
+  margin: 0;
+  padding: 0;
+  scroll-snap-type: y proximity;
+}
+.clean .detail .choice {
+  min-height: calc(var(--pitch) - 0.2em);
+  scroll-snap-align: start;
+}
 .detail .choice {
   background-color: #ffffff0c;
   min-height: 2.4em;
@@ -264,17 +291,23 @@
   gap: 0.5em;
   white-space: nowrap;
 }
-.confirm {
+.confirm,
+.la-overlay {
   display: grid;
   place-items: center;
-  background: #060416ab;
-  backdrop-filter: blur(4px);
+  background: #080915cf;
+}
+.confirm section,
+.la-panel {
+  background: #1b1e29;
+  color: white;
+  border: 1px solid #ffffff24;
+  border-radius: 0.95em;
+  box-shadow: 0 0.4em 1.4em #04051459;
 }
 .confirm section {
   padding: 1.5em;
-  background: #202039;
   text-align: center;
-  border-radius: 0.8em;
 }
 .confirm h2 {
   font-size: 1.4em;

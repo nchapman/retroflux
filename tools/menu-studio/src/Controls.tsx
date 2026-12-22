@@ -10,8 +10,9 @@ import {
 import {
   colors,
   slotKey,
-  value,
+  indexOfValue,
   type Action,
+  type Choice,
   type Row,
   type State,
 } from "./menu.ts";
@@ -51,22 +52,22 @@ export function RowControl({
   send,
   favorite,
 }: { row: Row; index: number; favorite?: boolean } & Props) {
-  const { choices, kind, label } = row;
-  if (!choices)
+  if (!("choices" in row))
     return (
       <>
         {favorite && <Heart className="fav" fill="currentColor" />}
         <ChevronRight className="pointer-events-none end" />
       </>
     );
-  const selected = value(state, index);
+  const { choices, kind, label } = row;
+  const selected = indexOfValue(state, row);
   const current = choices[selected];
   if (kind === "switch")
     return (
       <button
         className="toggle"
         role="switch"
-        aria-checked={current === "On"}
+        aria-checked={selected === 1}
         aria-label={label}
         onClick={() => send({ row: index })}
       >
@@ -86,16 +87,9 @@ export function RowControl({
         aria-label={label + ": " + current}
         onClick={() => send({ row: index })}
       >
-        {kind === "color" && <Swatch color={current} />}
-        {kind === "disc" && <Disc3 />}
-        {kind === "scale" && (
-          <span className="ticks" aria-hidden="true">
-            {choices.map((val, i) => (
-              <i key={val} data-fill={i <= selected} />
-            ))}
-          </span>
-        )}
-        {kind === "binding" && current !== "None"
+        {row.variant === "color" && <Swatch color={current} />}
+        {row.variant === "disc" && <Disc3 />}
+        {row.variant === "binding" && current !== "None"
           ? current.split(" + ").map((v) => <b key={v}>{v}</b>)
           : current}
       </button>
@@ -109,13 +103,13 @@ export function RowControl({
   );
 }
 
-export function Picker({ state: s, row, send }: Props & { row: Row }) {
+export function Picker({ state: s, row, send }: Props & { row: Choice }) {
   const active = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     active.current?.focus({ preventScroll: true });
     active.current?.scrollIntoView({ block: "nearest" });
   }, [s.picker]);
-  const selected = value(s, s.row);
+  const selected = indexOfValue(s, row);
   return (
     <div className="confirm picker" onClick={() => send("back")}>
       <section
@@ -125,7 +119,7 @@ export function Picker({ state: s, row, send }: Props & { row: Row }) {
       >
         <h2>{row.label}</h2>
         <div className="pick-list">
-          {row.choices!.map((label, i) => (
+          {row.choices.map((label, i) => (
             <button
               key={label}
               ref={s.picker === i ? active : null}
@@ -133,7 +127,7 @@ export function Picker({ state: s, row, send }: Props & { row: Row }) {
               aria-pressed={selected === i}
               onClick={() => send({ choose: i })}
             >
-              {row.kind === "color" && <Swatch color={label} />}
+              {row.variant === "color" && <Swatch color={label} />}
               {label}
               {selected === i && <Check />}
             </button>
@@ -183,7 +177,7 @@ export function Slots({ state: s, send }: Props) {
             aria-pressed={s.slot === slot}
             onClick={() => send({ slot })}
           >
-            <i data-saved={s.slots[slotKey({ ...s, slot })] ?? false} />
+            <i data-saved={s.slots[slotKey(s, slot)] ?? false} />
           </button>
         ))}
       </div>

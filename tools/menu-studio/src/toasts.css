@@ -40,7 +40,7 @@
   position: absolute;
   z-index: 1;
   right: 5.6%;
-  top: 11%;
+  top: 5.6%;
   max-width: 48%;
   display: flex;
   align-items: center;
@@ -61,16 +61,12 @@
   white-space: pre-line;
   pointer-events: none;
 }
-/* Use the spare end of the legend on full-width menus. */
-.detail .game-toast {
-  left: 5.6%;
-  top: auto;
-  right: auto;
-  bottom: 2.3%;
+/* Borrow the status corner instead of covering help or button hints. */
+.picture:has(.game-toast) .status {
+  visibility: hidden;
 }
+
 .playback ~ .game-toast {
-  top: 5.6%;
-  bottom: auto;
   max-width: 88%;
 }
 .game-toast > span {
@@ -127,7 +123,8 @@
   background: var(--tone);
   height: 100%;
   border-radius: inherit;
-  width: 65%;
+  transform-origin: left;
+  transform: scaleX(0.65);
 }
 .game-toast[inert] {
   opacity: 0;
@@ -149,15 +146,15 @@
     animation: toast-fill 4.6s ease-out both;
   }
   .game-toast[data-kind="indeterminate"] svg {
-    animation: toast-spin 1s linear infinite;
+    animation: toast-spin 1s steps(12) infinite;
   }
 }
 @keyframes toast-fill {
   from {
-    width: 0;
+    transform: scaleX(0);
   }
   to {
-    width: 100%;
+    transform: scaleX(1);
   }
 }
 @keyframes toast-spin {
