@@ -142,6 +142,8 @@ struct Report {
     experiments: BTreeMap<String, experiments::Experiment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     focus_counter: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    focus_lead: Option<usize>,
     opportunities: Value,
     project: String,
     revision: String,
@@ -218,19 +220,33 @@ pub fn render_bundle(
     render_report(prepare(inputs, base, None)?, json_name)
 }
 
-/// Pin a counter for workload selection, or as an explicit normalization
-/// hypothesis when supplying a second, separately sampled window.
+/// Pin a counter for workload selection or a window volume comparison.
 pub fn render_investigation(
     inputs: &[&[u8]],
     control: Option<&[u8]>,
     counter: Option<&str>,
     json_name: &str,
 ) -> Result<ReportFiles, String> {
+    render_investigation_with_lead(inputs, control, counter, None, json_name)
+}
+
+/// Optionally associate a work proxy with one 1-based sampled lead.
+/// The association is local to this report, not a mapping across captures.
+pub fn render_investigation_with_lead(
+    inputs: &[&[u8]],
+    control: Option<&[u8]>,
+    counter: Option<&str>,
+    lead: Option<usize>,
+    json_name: &str,
+) -> Result<ReportFiles, String> {
+    if lead.is_some() && (control.is_none() || counter.is_none()) {
+        return Err("--lead requires --control and --counter".into());
+    }
     if let Some(other) = control {
         let [target] = inputs else {
             return Err("--control needs exactly one --input".into());
         };
-        window_contrast::render_focused(target, other, counter, json_name)
+        window_contrast::render_focused(target, other, counter, lead, json_name)
     } else {
         render_report(prepare(inputs, None, counter)?, json_name)
     }
@@ -394,6 +410,7 @@ fn build(profile: Profile, base: Option<&[u8]>) -> Result<Report, String> {
         window_contrast: None,
         experiments: BTreeMap::new(),
         focus_counter: None,
+        focus_lead: None,
         opportunities,
         base: base.map(|b| b.revision),
         cases,
@@ -498,7 +515,10 @@ fn embed(json: &str) -> String {
         start = i + 1;
     }
     page.push_str(&json[start..]);
-    page.push_str(tail);
+    let (before, after) = tail.split_once("__SELECTION_SCRIPT__").unwrap();
+    page.push_str(before);
+    page.push_str(include_str!("selection.js"));
+    page.push_str(after);
     page
 }
 

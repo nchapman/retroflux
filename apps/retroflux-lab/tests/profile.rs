@@ -69,6 +69,61 @@ fn report_can_rank_window_differences_without_counting_a_game_twice() {
 }
 
 #[test]
+fn normalize_only_an_explicit_sampled_lead() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut target = capture();
+    for key in ["pairing", "pair_id"] {
+        target.as_object_mut().unwrap().remove(key);
+    }
+    target["cases"][0]["stacks"] =
+        json!([{"frames":["draw"],"count":50},{"frames":["run"],"count":50}]);
+    let mut control = target.clone();
+    control["cases"][0]["first"] = json!(1);
+    control["cases"][0]["trials"] = json!([[10, 15], [10, 15]]);
+    fs::write(root.join("capture.json"), target.to_string()).unwrap();
+    fs::write(root.join("control.json"), control.to_string()).unwrap();
+    for option in [
+        vec![],
+        vec!["--counter", "ppu.lines"],
+        vec!["--control", "control.json"],
+    ] {
+        let result = lab(root, "report")
+            .args(["index.html", "--lead", "2"])
+            .args(option)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(!root.join("report.json").exists());
+    }
+    let result = lab(root, "report")
+        .args([
+            "index.html",
+            "--lead",
+            "2",
+            "--control",
+            "control.json",
+            "--counter",
+            "ppu.lines",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let report: Value =
+        serde_json::from_slice(&fs::read(root.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report["focus_lead"], 2);
+    let brief = fs::read_to_string(root.join("report.md")).unwrap();
+    assert_eq!(brief.matches("× per event").count(), 1);
+    assert!(
+        brief
+            .split_once("### 2.")
+            .unwrap()
+            .1
+            .contains("× per event")
+    );
+}
+
+#[test]
 fn focused_report_recommends_a_stress_window_repeat_and_disjoint_guard() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

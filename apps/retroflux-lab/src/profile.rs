@@ -42,7 +42,9 @@ pub fn command() -> Command {
         .subcommand_required(true)
         .subcommand(report("report").about("Inspect one capture or combine sampled routes")
             .arg(Arg::new("counter").long("counter")
-                .help("Choose validation routes for this counter; with --control, scale sampled costs by its volume"))
+                .help("Choose validation routes for this counter; with --control, compare volume"))
+            .arg(Arg::new("lead").long("lead").value_parser(value_parser!(usize))
+                .help("Show ns/event for one numbered sampled lead (requires --control and --counter)"))
             .arg(file("control").required(false)
                 .help("Contrast one sampled input with a disjoint window of the same route and build")))
         .subcommand(Command::new("opportunities")
@@ -161,10 +163,11 @@ pub fn run(args: &ArgMatches) -> AppResult<()> {
             .get_one::<PathBuf>("control")
             .map(|p| read(p))
             .transpose()?;
-        retroflux_profile::render_investigation(
+        retroflux_profile::render_investigation_with_lead(
             &captures,
             control.as_deref(),
             args.get_one::<String>("counter").map(String::as_str),
+            args.get_one::<usize>("lead").copied(),
             name,
         )?
     } else {

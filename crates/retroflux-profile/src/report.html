@@ -67,6 +67,17 @@ canvas { width:100%; display:block }
 #tip { pointer-events:none; position:absolute; background:#080e16f5; border:1px solid #455663; border-radius:7px; padding:9px; white-space:pre-wrap; max-width:90%; overflow-wrap:anywhere; font:12px/1.65 var(--mono) }
 #range { border-top:1px solid var(--line); padding:12px 18px }
 #range input { width:9ch; font:12px var(--mono) }
+#pairView .split { grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); margin:12px 0 }
+#pairView article { padding:12px; border:1px solid var(--line); border-radius:8px; overflow-wrap:anywhere }
+#pairView .track { margin:6px 0 }
+#pairA .track div { background:var(--mint) }
+#pairView .row { margin-top:10px }
+#pairView .scroll { max-height:246px; margin-top:8px }
+#pairView .hint { margin:6px 0 }
+#pairView .link { max-width:42ch; white-space:normal; overflow-wrap:anywhere; text-align:left }
+#pairView button[aria-pressed=true], #leads .rate button[aria-pressed=true] { color:var(--mint); border-color:var(--mint) }
+#pairView td { padding:5px 10px }
+#pairView th { padding:7px 10px }
 #range label { color:var(--muted); font-size:12px }
 #selection { margin-top:22px }
 .split { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px }
@@ -272,10 +283,32 @@ canvas { width:100%; display:block }
     <div id="drilldown" class="group pad" hidden></div>
     <div id="plot"><canvas id="timeline" role="img" aria-label="Step time by frame"></canvas><div id="brush" hidden></div><div id="crosshair" hidden></div><div id="tip" hidden></div></div>
     <form id="range" class="row">
-      <div class="group"><label>First <input id="first" type="number" required></label><label>Last <input id="last" type="number" required></label><button class="primary">Zoom</button><button type="button" id="reset">Full range</button></div>
+      <div class="group"><label>First <input id="first" type="number" required></label><label>Last <input id="last" type="number" required></label><button class="primary">Zoom</button><button type="button" id="reset">Full range</button><button type="button" id="pinA">Pin selection as A</button></div>
       <div class="group"><small id="cursor"></small><button id="slowest" type="button"></button></div>
     </form>
   </div>
+  <section class="panel pad" id="pairView" hidden>
+    <div class="row">
+      <h3>Compare selections · current build</h3>
+      <div class="group"><button id="swapAB">Swap A and B</button><button id="clearA">Clear pin</button></div>
+    </div>
+    <div class="split"><article id="pairA"></article><article id="pairB"></article></div>
+    <strong id="pairDelta" aria-live="polite"></strong>
+    <p class="hint">B follows the selected frames or game. Bars compare mean frame time. Descriptive only: no build verdict or window-specific stack samples.</p>
+    <div id="pairWork">
+      <div class="row">
+        <h3>Match work per frame</h3>
+        <div class="group">
+          <input type="search" id="pairSearch" aria-label="Filter comparison counters" placeholder="Filter counters…">
+          <label>Tolerance <select id="pairTolerance"><option>0%</option><option>2%</option><option>5%</option><option selected>10%</option><option>20%</option></select></label>
+        </div>
+      </div>
+      <p class="hint">Choose counters to check. Gap is the absolute difference as a share of the larger mean. Missing is not zero. Select a counter name to plot it in B.</p>
+      <div id="pairStatus" aria-live="polite"></div>
+      <div class="scroll"><table id="pairTable" aria-label="Compare work per frame"></table></div>
+      <div class="scroll" id="pairRates"><table id="pairRatioTable" aria-label="Compare counter ratios"></table></div>
+    </div>
+  </section>
   <section class="panel pad" id="ratios" hidden>
     <div class="row"><h3>Work per event</h3><small id="ratioScope"></small></div>
     <p id="workMix"></p>
@@ -574,16 +607,30 @@ function showPlan(key) {
   }
   $('expNote').textContent = notes.join(' ');
 }
+let rateLead = report.focus_lead;
+let rateKey = report.focus_counter;
 function showRates(key) {
+  if (key !== rateKey) rateLead = null;
+  rateKey = key;
   const counts = report.window_contrast.counters[key];
   const volume = counts?.target && counts.control ? ' · '+(counts.target/counts.control).toFixed(2)+'× volume' : '';
   $('expNote').textContent = counts ?
-    `${quantity(counts.target)} vs ${quantity(counts.control)} events/frame${volume}. Apply ns/event only to leaves that perform this work. A proxy, not a measured event cost.` :
+    `${quantity(counts.target)} vs ${quantity(counts.control)} events/frame${volume}. Select one leaf below that performs this work. Estimates use a proxy, not a measured event cost.` :
     'Pick a counter that measures the work a leaf performs. Compare estimated time per event, not just total cost.';
   document.querySelectorAll('#leads .rate').forEach((node,i) => {
     const rate = counts?.per_event?.[i];
+    const button = node.querySelector('button');
+    const value = node.querySelector('span');
     node.hidden = !counts;
-    node.textContent = rate ? `${rate.time_ratio.toFixed(2)}× self time · ${rate.ratio.toFixed(2)}× per event (${quantity(rate.target_ns)} vs ${quantity(rate.control_ns)} ns/event)` :
+    const selected = rateLead === i+1;
+    button.setAttribute('aria-pressed', String(selected));
+    button.textContent = selected ? 'Remove ns/event' : 'Estimate ns/event';
+    button.onclick = () => {
+      rateLead = selected ? null : i+1;
+      showRates(key);
+    };
+    value.hidden = !selected;
+    value.textContent = !selected ? '' : rate ? `${rate.time_ratio.toFixed(2)}× self time · ${rate.ratio.toFixed(2)}× per event (${quantity(rate.target_ns)} vs ${quantity(rate.control_ns)} ns/event)` :
       'Need positive work and ≥10 leaf hits on both sides.';
   });
 }
@@ -668,7 +715,12 @@ function worklist(leads, signals) {
         }
         why.append(details);
       } else if (lead.caller) why.append(element('div','← '+lead.caller,'meta'));
-      if (diff) why.append(element('div','','meta rate'));
+      if (diff) {
+        const rate = element('div','','meta rate group');
+        rate.hidden = true;
+        rate.append(element('button','Estimate ns/event'),element('span',''));
+        why.append(rate);
+      }
     }
     const steps = element('div','','steps');
     steps.append(element('div','Next test','eyebrow'),element('p',lead.action));
@@ -851,7 +903,10 @@ function choose(c, selectedRow) {
   for (const [i,id] of ['numerator','denominator'].entries()) {
     $(id).replaceChildren(...keys.map(k => new Option(k,k)));
     $(id).value = keep ? pair[i] : c.workload?.ratios[0]?.[id] ?? keys[i] ?? '';
-    $(id).onchange = showCustomRatio;
+    $(id).onchange = () => {
+      showCustomRatio();
+      selections.refreshRatios();
+    };
   }
   evidence(c.insights);
   select(0,c.ns.length - 1);
@@ -928,7 +983,8 @@ function select(a,b) {
   if (counters.rows.length === 1) empty(counters,6,'No frame counters recorded.');
   buckets(groups);
   showWork();
-  distribution();
+  const timing = distribution();
+  selections.update(timing);
   drawTimeline();
 }
 function drilldown() {
@@ -1131,12 +1187,13 @@ function distribution() {
   const table = $('times');
   table.replaceChildren();
   row(table,['Build','Mean','Min','P50','P95','Max'],'th');
-  let peak = 0;
+  let peak = 0, timing;
   const counts = groups.map(([label,series]) => {
     const values = series.slice(start,end+1).sort((a,b)=>a-b);
     const n = values.length;
     const percentile = p => values[Math.ceil(n*p/100)-1];
     const mean = values.reduce((sum,v)=>sum+v,0)/n;
+    if (series === game.ns) timing = {mean,p95:percentile(95)};
     row(table,[element('span',label,label.toLowerCase()), ...[mean,values[0],percentile(50),percentile(95),values[n-1]].map(time)]);
     const bars = Array(bins).fill(0);
     for (const value of values) {
@@ -1158,6 +1215,7 @@ function distribution() {
   ctx.fillText(time(min),0,h-3);
   ctx.textAlign = 'right';
   if (min !== max) ctx.fillText(time(max),w,h-3);
+  return timing;
 }
 let root, focusNode, functions;
 const share = n => (100*n/root.total).toFixed(2)+'%';
@@ -1241,6 +1299,8 @@ function search() {
 $('search').oninput = search;
 $('root').onclick = () => { focusNode = root; flame(); };
 $('up').onclick = () => { focusNode = focusNode.parent; flame(); };
+__SELECTION_SCRIPT__
+const selections = selectionPanel();
 worklist(report.worklist,report.opportunities?.moving_counters);
 experiments();
 subsystemHotspots(report.opportunities?.exposure);

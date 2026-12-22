@@ -123,7 +123,28 @@ fn separate_volume_from_leaf_cost_and_identify_a_shift_in_callers() {
     assert_eq!(rates[0]["target_ns"], 60.);
     assert_eq!(rates[0]["control_ns"], 60.);
     assert_eq!(rates[0]["ratio"], 1.);
-    assert!(files.markdown.contains("2.00× self time · 1.00× per event"));
+    assert!(!files.markdown.contains("× per event"));
+    assert!(files.markdown.contains("2.00× volume"));
+    let focused =
+        |n| render_investigation_with_lead(&[&a], Some(&b), Some("dots"), Some(n), "report.json");
+    for n in [0, 3] {
+        assert!(focused(n).is_err());
+    }
+    let selected = focused(1).unwrap();
+    assert!(
+        selected
+            .markdown
+            .contains("2.00× self time · 1.00× per event")
+    );
+    assert_eq!(selected.markdown.matches("× per event").count(), 1);
+    assert!(
+        focused(2)
+            .unwrap()
+            .markdown
+            .split("### 2.")
+            .next()
+            .is_some_and(|part| !part.contains("× per event"))
+    );
     assert!(files.markdown.contains("Via `new`"));
     for key in ["zero", "target_only"] {
         assert_eq!(diff["counters"][key]["per_event"], json!([null, null]));

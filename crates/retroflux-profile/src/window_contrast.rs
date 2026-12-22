@@ -249,13 +249,14 @@ pub fn render_windows(
     control: &[u8],
     json_name: &str,
 ) -> Result<ReportFiles, String> {
-    render_focused(input, control, None, json_name)
+    render_focused(input, control, None, None, json_name)
 }
 
 pub(super) fn render_focused(
     input: &[u8],
     control: &[u8],
     counter: Option<&str>,
+    lead: Option<usize>,
     json_name: &str,
 ) -> Result<ReportFiles, String> {
     if input.len().saturating_add(control.len()) > MAX_BYTES {
@@ -296,6 +297,12 @@ pub(super) fn render_focused(
     }
     report.focus_counter = counter.map(str::to_owned);
     report.worklist = contrast.leads(target, &control.cases[0]);
+    if let Some(n) = lead {
+        if !(1..=contrast.caller_changes.len()).contains(&n) {
+            return Err("--lead must name a numbered sampled leaf in this report".into());
+        }
+        report.focus_lead = Some(n);
+    }
     report.window_contrast = Some(contrast);
     render_report(report, json_name)
 }

@@ -118,6 +118,7 @@ fn worklist(out: &mut String, report: &Report) {
         }
         if let Some(key) = &report.focus_counter
             && let Some(diff) = &report.window_contrast
+            && report.focus_lead == Some(i + 1)
             && let Some(rate) = diff.counters[key].per_event.get(i)
         {
             if let Some(rate) = rate {
@@ -209,7 +210,22 @@ fn experiment(out: &mut String, report: &Report) {
             (Some(t), Some(c)) if c > 0. && t > 0. => format!(" ({:.2}× volume)", t / c),
             _ => String::new(),
         };
-        writeln!(out, "\n**Volume check:** `{key}` · {} vs {} events/frame{factor}. Apply ratios only to leaves that perform this work. This is a proxy, not a measured event cost.",rate(work.target),rate(work.control)).unwrap();
+        writeln!(
+            out,
+            "\n**Volume check:** `{key}` · {} vs {} events/frame{factor}.",
+            rate(work.target),
+            rate(work.control)
+        )
+        .unwrap();
+        if let Some(n) = report.focus_lead {
+            writeln!(
+                out,
+                "Work proxy for lead {n} only, not a measured event cost."
+            )
+            .unwrap();
+        } else if report.worklist.iter().any(|item| item.symbol.is_some()) {
+            out.push_str("Select the leaf that performs this work in HTML or add `--lead N` to estimate ns/event.\n");
+        }
         return;
     }
     let p = &report.experiments[key];
@@ -449,8 +465,9 @@ jq -c '.worklist[] | .game as $game | .windows[] | {game:$game,first,last,worklo
             writeln!(
                 out,
                 r#"
-# Change the work proxy. Per-event values follow worklist order; null means insufficient evidence.
-jq --arg counter '{key}' '.window_contrast.counters[$counter]' "$report""#
+# Only show the explicitly selected lead's estimate. Null means unset or insufficient evidence.
+jq --arg counter '{key}' '.focus_lead as $n | .window_contrast.counters[$counter] |
+  {{target,control,lead:$n,estimate:(if $n then .per_event[$n-1] else null end)}}' "$report""#
             )
             .unwrap();
         } else {

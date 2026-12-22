@@ -215,6 +215,19 @@ requires ≥1.5× the average and ≥5 active frames. The strongest increase
 per group wins; cards show at most two groups. No label means no known
 marker cleared the threshold, not that the machine was idle.
 
+**Pin selection as A** keeps the current interval while you zoom to B or
+choose another game. Compare means and P95s of frame medians, counter
+means and ratios of totals. **Swap A and B** restores the pinned interval
+on the timeline. Only current-build data is used; overlapping selections
+are flagged. This is not a paired build comparison. Zooming does not
+assign samples to frames.
+
+Under **Match work per frame**, add the counters that should stay similar.
+The tolerance applies to each absolute gap as a percentage of the larger
+mean, as in `profile contrast`. Two recorded zeros match; missing data never
+matches. This checks your selections, not a search for alternative windows.
+Use **Clear pin** to drop the constraints and comparison.
+
 **Work per event** compares selection and route totals. For example, 150
 hunks decoded for 150 sectors read is 1 decode/sector. This alone says
 nothing about repeated addresses: trace hunk identities before proposing
@@ -292,8 +305,12 @@ parts of the leaf estimate, not measurements of caller duration or call
 counts. Inlining and missing stacks can hide a path.
 
 To check volume, choose a counter in HTML or add `--counter NAME` to the
-`--control` command. Only interpret the ratio for a leaf that actually
-performs the counted work. If both estimated time and work double, the
+`--control` command. This shows volume only. Select **Estimate ns/event**
+on the leaf that performs that work, or add `--lead N` using its one-based
+worklist number (for example, `--counter ppu.indexed_pixels --lead 2`).
+Inspect the symbol first: ranks can change between captures. Only one
+leaf has an active estimate; changing the counter clears the choice.
+The initial CLI choice is recorded in JSON as `focus_lead`. If both estimated time and work double, the
 estimate per event stays flat. Different mixes of work can still change
 this ratio. Lab doesn't infer the mapping or claim an event was timed.
 
