@@ -1,30 +1,58 @@
+@property --seed {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: #303034;
+}
 .picture {
   --ink: #171628;
   --unit: min(1cqw, 1.48cqh);
   position: relative;
   height: 100%;
   isolation: isolate;
-  background: #181430;
+  /* The studio accent stays independent of theme-provided tint. */
+  --seed: var(--surface-seed, var(--accent-color));
+  background: #17191f;
+  background-image:
+    radial-gradient(
+      ellipse 84% 92% at 96% 0%,
+      oklch(from var(--seed) 38% min(0.056, c) calc(h + 8)),
+      transparent 95%
+    ),
+    radial-gradient(
+      ellipse 72% 70% at 0% 100%,
+      oklch(from var(--seed) 27% min(0.035, c) calc(h + 30)),
+      transparent 92%
+    ),
+    linear-gradient(145deg, #191b23, #101017 84%);
   color: white;
   font:
     530 calc(var(--unit) * 2.55 * var(--scale))/1.15 "Geist Variable",
     sans-serif;
   letter-spacing: -0.025em;
 }
-.picture:before,
+.game-frame,
 .shade,
 .confirm {
   position: absolute;
   inset: 0;
 }
-.picture:before {
-  content: "";
-  background: url("/summit.png") 70% 44% / cover;
+.game-frame {
+  background: #08090d url("/summit.png") center / contain no-repeat;
   image-rendering: pixelated;
-  z-index: -2;
+  z-index: -1;
+}
+.detail .game-frame {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .detail {
+    transition: --seed 190ms ease-out;
+  }
+  .game-frame {
+    transition: opacity 155ms ease-out;
+  }
 }
 .shade {
-  z-index: -1;
   background:
     linear-gradient(
       90deg,
@@ -34,10 +62,6 @@
       transparent 79%
     ),
     linear-gradient(#11163077, transparent 26% 69%, #0c0d23be);
-}
-.detail .shade {
-  background: #121329da;
-  backdrop-filter: blur(10px);
 }
 .console {
   height: 100%;
@@ -90,7 +114,9 @@
   height: 1.65em;
 }
 .picture h1 {
-  font: 620 2.08em/1.15 "Geist Variable", sans-serif;
+  font:
+    620 2.08em/1.15 "Geist Variable",
+    sans-serif;
   letter-spacing: -0.04em;
   margin-top: 0.1em;
 }
@@ -280,9 +306,6 @@
 .retro .shade {
   background: #0d05212e;
 }
-.retro .detail .shade {
-  background: #0d0521c2;
-}
 .retro .picture h1 {
   font: inherit;
   font-size: 1.65em;
@@ -353,9 +376,6 @@
 .friendly .shade {
   background: linear-gradient(#25194485, transparent 55%, #281935aa);
 }
-.friendly .detail .shade {
-  background: #362540ba;
-}
 .friendly h1 {
   font:
     960 2em/1.1 "Nunito Variable",
@@ -407,9 +427,6 @@
 }
 [data-ratio="16:9"] .picture {
   --unit: 1.4cqh;
-}
-[data-ratio="16:9"] .picture:before {
-  background-position: 70% 37%;
 }
 [data-ratio="16:9"] .pause .choices {
   width: 35%;

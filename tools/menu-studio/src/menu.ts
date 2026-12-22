@@ -14,9 +14,13 @@ const option = (label: string, ...choices: string[]): Row => ({
 });
 const actions = (...labels: string[]) => labels.map((label) => ({ label }));
 const onOff = ["On", "Off"];
+// Studio fixtures: largest non-neutral cluster covering at least 5% of
+// the 64×36 system artwork sample (Art Book Next d772d07, Screenshots).
+// GBA has no such cluster. Never take the hue from a game's cover.
 const systems = [
   {
     name: "Super Nintendo",
+    artBook: "#547c71",
     rows: actions(
       "Summit Trail",
       "Star Circuit",
@@ -26,12 +30,21 @@ const systems = [
       "Cloud Castle",
     ),
   },
-  { name: "Game Boy", rows: actions("Tiny Peak", "Pocket Race", "Mint Quest") },
+  {
+    name: "Game Boy",
+    artBook: "#9bc008",
+    rows: actions("Tiny Peak", "Pocket Race", "Mint Quest"),
+  },
   {
     name: "Game Boy Advance",
+    artBook: null,
     rows: actions("Ember Coast", "Night Rally", "Paper Wings"),
   },
-  { name: "PICO-8", rows: actions("Orbit Dash", "Lemon Loop", "Wild Skies") },
+  {
+    name: "PICO-8",
+    artBook: "#813e40",
+    rows: actions("Orbit Dash", "Lemon Loop", "Wild Skies"),
+  },
 ];
 const shortcuts = [
   "None",
@@ -140,6 +153,8 @@ export type State = {
   row: number;
   game: string;
   system: number;
+  // The studio can switch screens without launching the highlighted game.
+  previewSystem: number;
   values: Values;
   slots: Record<string, boolean>;
   dialog?: string;
@@ -152,6 +167,7 @@ export const initial: State = {
   row: 0,
   game: "Summit Trail",
   system: 0,
+  previewSystem: 0,
   values: {},
   slots: {},
 };
@@ -161,13 +177,38 @@ export function key(s: State, row: number) {
 export function value(s: State, row: number) {
   return s.values[key(s, row)] ?? 0;
 }
+
+function visibleSystem(s: State) {
+  return s.screen === "Library" ? s.tab : s.previewSystem;
+}
+
+// Stock follows the studio accent. A theme without a usable tint gets graphite.
+export function surfaceSeed(s: State): string | undefined {
+  const appearance = { ...s, screen: "App settings" as const, tab: 0 };
+  function setting(label: string) {
+    const rows = pages["App settings"][0].rows;
+    const row = rows.findIndex((item) => item.label === label);
+    return rows[row].choices?.[value(appearance, row)];
+  }
+  switch (setting("Theme")) {
+    case "Stock":
+      return undefined;
+    case "Modern":
+      return setting("Color Scheme") === "Light" ? "#334ff0" : "#0afdca";
+    case "Art Book Next":
+      return systems[visibleSystem(s)].artBook ?? "#303034";
+    default:
+      return "#303034";
+  }
+}
 const wrap = (index: number, length: number) => (index + length) % length;
 function open(s: State, screen: Screen, row = 0): State {
   return {
     ...s,
     screen,
     row,
-    tab: screen === "Library" ? s.system : 0,
+    previewSystem: visibleSystem(s),
+    tab: screen === "Library" ? visibleSystem(s) : 0,
     dialog: undefined,
     playing: false,
     notice: undefined,

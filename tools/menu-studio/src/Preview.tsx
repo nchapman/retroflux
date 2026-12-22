@@ -1,4 +1,4 @@
-import { useEffect, useRef, type Dispatch } from "react";
+import { useEffect, useRef, type CSSProperties, type Dispatch } from "react";
 import {
   BatteryFull,
   ChevronLeft,
@@ -13,7 +13,14 @@ import {
   Pause,
   type LucideIcon,
 } from "lucide-react";
-import { pages, value, type State, type Action, type Input } from "./menu.ts";
+import {
+  pages,
+  surfaceSeed,
+  value,
+  type State,
+  type Action,
+  type Input,
+} from "./menu.ts";
 
 const icons: LucideIcon[] = [
   Play,
@@ -175,15 +182,18 @@ export function Preview({
   return (
     <div
       className={"picture " + (pause ? "pause" : "detail")}
+      style={{ "--surface-seed": surfaceSeed(s) } as CSSProperties}
       aria-label="Interactive menu preview"
     >
+      <div className="game-frame" aria-hidden="true">
+        {!s.playing && <div className="shade" />}
+      </div>
       {s.playing ? (
         <button className="playback" onClick={() => send("back")}>
           <Pause /> Return to menu
         </button>
       ) : (
         <>
-          <div className="shade" />
           <div className="console" inert={!!s.dialog}>
             <div className="titlebar">
               <div>
