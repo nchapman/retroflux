@@ -1,6 +1,6 @@
 //! ROM-free release workloads. See docs/dsp.md for the paired comparison.
 use blake3::Hasher;
-use retroflux_dsp::{StereoQueue, floor_pcm, round_shift, wrapping_round_shift};
+use retroflux_dsp::{StereoQueue, floor_pcm, low_pass_q16, round_shift, wrapping_round_shift};
 use serde_json::json;
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::{alloc::System, hint::black_box, time::Instant};
@@ -116,6 +116,24 @@ fn mixer_feedback() {
     });
 }
 
+// Stereo feedback with either a fixed 60% pole or a setting read
+// at runtime. Include the whole output in the digest, not just final history.
+fn low_pass<const FIXED: bool>(name: &str) {
+    let values: [_; PAIRS] = std::array::from_fn(pair);
+    let mut output = [[0; 2]; PAIRS];
+    probe(name, PAIRS, |hash| {
+        let keep = if FIXED { 39321 } else { black_box(39321) };
+        let mut history = [0; 2];
+        for (out, &input) in output.iter_mut().zip(black_box(&values)) {
+            for side in 0..2 {
+                history[side] = low_pass_q16(history[side], input[side], keep);
+            }
+            *out = history;
+        }
+        submit(&output, hash);
+    });
+}
+
 #[derive(Clone, Copy)]
 enum Drain {
     Iterator,
@@ -191,7 +209,9 @@ fn pressure(name: &str, mode: Pressure) {
 }
 
 fn main() {
-    let mut cases: [fn(); 13] = [
+    let mut cases: [fn(); 15] = [
+        || low_pass::<true>("low-pass-fixed"),
+        || low_pass::<false>("low-pass-runtime"),
         || arithmetic("saturate-q0", |x| i64::from(floor_pcm::<0>(x >> 15))),
         mixer_feedback,
         || arithmetic("floor-q15", |x| i64::from(floor_pcm::<15>(x))),

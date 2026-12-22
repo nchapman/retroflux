@@ -44,8 +44,16 @@ source observations, **not** allocation counts or measured timings.
 
 ## Adoption notes
 
-* Genesis and GBA use `floor_pcm::<15>` only at the output tap. GBA drains
-  into reusable pairs before its optional low-pass; no filter history moves.
+* Genesis and GBA use `floor_pcm::<15>` at the output tap. Their post-mix
+  filters use `low_pass_q16(previous, input, feedback)`. Retain each channel's
+  previous output in the guest, truncate the percentage to unsigned Q16 and
+  round the combined result down once per sample. See [GX 51348f6](https://github.com/ekeeke/Genesis-Plus-GX/blob/51348f65738b0c75f4b8b4488fbc67645e3769af/core/system.c#L253-L289)
+  and [mGBA 26b7884](https://github.com/mgba-emu/mgba/blob/26b7884bc25a5933960f3cdcd98bac1ae14d42e2/src/platform/libretro/libretro.c#L128-L178).
+  This shares arithmetic, not the setting, history format or callback clock.
+* `floor_pcm::<0>` saturates integer PCM without discarding any fractional
+  bits. PSX uses it after chip-specific shifts, SNES immediately widens the
+  clamped result before further arithmetic, and PICO uses it after limiting.
+  Preserve earlier deliberate wrapping in all three ports.
 * GB and NES round to nearest, including ties toward positive infinity.
   GB's sinc sum of three i32 terms has room for a Q15 bias, so use
   `wrapping_round_shift` there. Keep anti-windup local. NES uses the full
@@ -54,8 +62,8 @@ source observations, **not** allocation counts or measured timings.
 * GB uses `StereoQueue::push_latest` and two borrowed slices. SNES and PSX
   use `try_push`. SNES adoption exposed a fragile assumption that a deque
   never wraps; `drain_batch` now guarantees one contiguous submission even
-  after wrap. SNES no longer repacks interleaved output. PSX still owns a
-  separate frame vector but fills it with a slice copy rather than an iterator.
+  after wrap. SNES no longer repacks interleaved output. PSX retains a
+  separate frame vector only for standalone callers, not SDK submission.
 
 On the development machine, six exploratory runs of the 800-pair release
 probe gave median 1.071 ns/pair for iterator-to-vector staging versus 0.621
@@ -68,7 +76,7 @@ and allocation counts are not measured here. Frozen results follow below.
 
 ```sh
 mise run dsp:check
-mise run dsp:bench -- --base 5f9709a --pairs 12
+mise run dsp:bench -- --base 3e3d8a9 --pairs 12
 ```
 
 `dsp:check` runs the gate tests, release contracts and benchmark. It's part
@@ -78,7 +86,8 @@ copy of HEAD it overlays the current root manifest and lock, DSP manifest
 and example, changing **only** `crates/retroflux-dsp/src` between clean,
 locked offline builds at the same path. This tests source changes against
 the same harness, not a version change to the benchmark itself. It does not
-load native cores or use private recordings.
+load native cores or use private recordings. The current harness needs
+`low_pass_q16` on both sides; `3e3d8a9` is the first compatible base.
 
 The release example emits JSON lines. Each workload repeats one deterministic
 step 32,000 times after 100 warmups. Hash the complete ordered step output
@@ -89,8 +98,12 @@ the measured region fails the probe. This covers the Rust DSP hot loops
 and preallocated staging, not startup, clones, core code or device drivers.
 The DSP library still has no runtime dependencies.
 
-Arithmetic, sequential two-stage feedback and contiguous queue workloads
-process 800 stereo pairs per step. The pressure workloads fill 1,024 slots
+Arithmetic, feedback and contiguous queue workloads process 800 stereo
+pairs per step. `saturate-q0` straddles both signed rails. `feedback` retains
+its historical wrapping output; `mixer-feedback` models NES gain, polarity
+and saturation after two wide recursive stages. `low-pass-fixed` and
+`low-pass-runtime` use the same stereo stream and 60% history weight, once
+constant and once hidden from the optimizer. The pressure workloads fill 1,024 slots
 then offer 800 more pairs, counting **all 1,824 offered pairs**. They either
 drop a prefix before refill to force a wrapped drain, reject excess pairs,
 or discard the oldest. The wrap probes verify the split during digest runs.
@@ -115,12 +128,42 @@ copy 0.561, borrow 0.529; forced-wrap batch 0.569, split slices 0.527.
 The revised harness uses output buffers and black-box submission instead of
 the old in-loop checksum, so don't compare absolute timings across harnesses.
 
+### Low-pass experiment
+
+Keep the two weighted products in `low_pass_q16`. Using one multiply on
+`input − previous` needs care: a full-scale difference times a Q16 weight
+can exceed i32. Two alternatives matched every output but lost on the
+same M4 Max in alternating release runs:
+
+| Formulation vs weighted i32 sum | Pairs | Fixed 60% | Runtime 60% |
+| --- | ---: | ---: | ---: |
+| i64 difference × input weight | 16 | +15.34% | +17.42% |
+| i32 difference × smaller weight, swap endpoints as needed | 12 | +15.99% | +16.14% |
+
+The second form was slower in all 12 pairs for each workload (MAD 0.78
+and 0.65 percentage points). These are per-filter times, not whole-frame
+costs. The retained formula sums two i32 products with nonnegative weights
+totalling 65,536, so even the negative rail is representable. The tests
+check all 65,536 coefficients at boundary inputs plus full-range streams
+at each selectable guest strength.
+
+In the ports, compare `3e3d8a9`'s shared filter against the local arithmetic
+in Genesis `4e94e3f` and GBA `af8820e`. Lab audio probes matched the PCM
+digest, rate, pair count and frame count with filtering both on and off:
+three Genesis-family inputs (4,239,057 pairs per setting, including two
+unaffected controls) and five GBA inputs (6,581,155 pairs per setting).
+With filtering enabled on the first input of each set, 12 alternating pairs
+of whole-core runs gave +0.17% (Genesis, MAD 0.90 points) and −0.09% (GBA,
+MAD 1.63 points). Neither supports a speed claim. This change removes
+repeated arithmetic without changing playback settings or state formats.
+
 ## Release comparison after tuning
 
 All 21 synthetic outputs matched the revisions in the survey on every run.
 DSP pin `5f9709a`, SDK pin `5f0edbb`, rustc 1.99.0, aarch64-apple-darwin.
 In each port build `cargo build --locked --release --example bench` at both
-revisions and keep both binaries. the historical PSX comparison instead uses `--example spu_bench` at `a78c7c2`;
+revisions and keep both binaries. The historical PSX comparison instead
+uses `--example spu_bench` at `a78c7c2`;
 copy it into the baseline checkout and replace `spu.drain_frame(&mut frame);`
 with `frame.clear(); frame.extend(spu.drain_samples());` for the old API.
 Run without arguments, one port at a time. Warm each binary once, then alternate AB/BA for 12 pairs.
