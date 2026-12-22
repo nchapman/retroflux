@@ -1,8 +1,8 @@
 //! Launcher-specific labels, shoulder jumps and scroll positions.
 use super::{Message, Movement};
 use retroflux_browser::{Arrange, Browser, Entry, Listing, Location, Notice};
+use retroflux_ui::ListState;
 use retroflux_ui::clean::{Header, Hint, Icon, Row as CleanRow, Screen, Trailing};
-use retroflux_ui::{ListState, Viewport};
 
 pub(super) fn entry_name(entry: &Entry) -> &str {
     match entry {
@@ -196,13 +196,11 @@ impl BrowserView {
     pub fn draw(
         &mut self,
         screen: &mut Screen<'_, Message>,
-        browser: &mut Browser,
-        viewport: Viewport,
+        browser: &Browser,
         play: bool,
         header: Header<'_>,
         tabs: bool,
     ) {
-        let artwork = browser.artwork(viewport.logical_size().0 >= 480.);
         let active = tabs.then(|| Self::tabs(browser)).flatten();
         let location = location_name(browser.location());
         let title = if active.is_some() {
@@ -263,9 +261,6 @@ impl BrowserView {
                 });
             }
             Listing::Ready(entries) => {
-                if artwork.is_some() {
-                    screen.preview(entry_name(&entries[browser.index()]), artwork, "");
-                }
                 screen.list(self.cursor(browser), entries.len(), |i| {
                     entry_row(browser, &entries[i], i)
                 });

@@ -809,11 +809,10 @@ impl Menu {
                 |i| size_row(i, percent),
                 appearance::picker_controls().into_iter().filter(|_| hints),
             );
-        } else if let Some(browser) = &mut self.browser {
+        } else if let Some(browser) = &self.browser {
             self.browser_view.draw(
                 &mut screen,
                 browser,
-                viewport,
                 self.play,
                 header,
                 self.theme.is_none(),

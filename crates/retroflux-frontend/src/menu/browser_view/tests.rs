@@ -9,17 +9,10 @@ fn draw(
     ui: &mut Ui,
     viewport: Viewport,
     view: &mut BrowserView,
-    browser: &mut Browser,
+    browser: &Browser,
 ) -> Frame<Message> {
     let mut screen = Screen::new(ui, viewport, Style::Library);
-    view.draw(
-        &mut screen,
-        browser,
-        viewport,
-        false,
-        Header::default(),
-        true,
-    );
+    view.draw(&mut screen, browser, false, Header::default(), true);
     screen.finish()
 }
 
@@ -194,11 +187,11 @@ fn back_restores_selection_and_scroll_from_the_cached_listing() {
     enter_system(&mut browser);
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     let mut view = BrowserView::default();
-    draw(&mut ui, viewport, &mut view, &mut browser);
+    draw(&mut ui, viewport, &mut view, &browser);
     view.navigate(&mut browser, Movement::List(Navigation::Last), false);
     view.navigate(&mut browser, Movement::List(Navigation::Up), false);
     let visible = view.cursor(&browser).visible();
-    let frame = draw(&mut ui, viewport, &mut view, &mut browser);
+    let frame = draw(&mut ui, viewport, &mut view, &browser);
     let Some(&Message::Browse(index)) = frame.confirm() else {
         panic!()
     };
@@ -206,14 +199,14 @@ fn back_restores_selection_and_scroll_from_the_cached_listing() {
     let selected = browser.open(index, true).unwrap();
     assert_eq!(selected.name, "Example 98");
     assert_eq!(
-        draw(&mut ui, viewport, &mut view, &mut browser).confirm(),
+        draw(&mut ui, viewport, &mut view, &browser).confirm(),
         frame.confirm()
     );
     browser.open(index, false);
     assert!(browser.can_go_back());
     assert!(!view.navigate(&mut browser, Movement::List(Navigation::First), false));
     browser.back();
-    let restored = draw(&mut ui, viewport, &mut view, &mut browser);
+    let restored = draw(&mut ui, viewport, &mut view, &browser);
     assert!(restored.confirm() == frame.confirm());
     assert_eq!(view.cursor(&browser).visible(), visible);
 }
@@ -229,12 +222,12 @@ fn a_shortcut_can_shift_the_last_row_past_the_previous_layout() {
     let mut view = BrowserView::default();
     let mut ui = crate::ui::new();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
-    draw(&mut ui, viewport, &mut view, &mut browser);
+    draw(&mut ui, viewport, &mut view, &browser);
     enter_system(&mut browser);
     browser.played();
     wait_for_saves(&mut browser);
     browser.back();
-    let frame = draw(&mut ui, viewport, &mut view, &mut browser);
+    let frame = draw(&mut ui, viewport, &mut view, &browser);
     assert_eq!(frame.confirm(), Some(&Message::Browse(1)));
     assert_eq!(browser.index(), 1);
 }
@@ -580,7 +573,7 @@ fn group_jumps_follow_sorted_display_names_and_remember_the_selected_group() {
     let mut ui = crate::ui::new();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     assert_eq!(
-        draw(&mut ui, viewport, &mut view, &mut browser).confirm(),
+        draw(&mut ui, viewport, &mut view, &browser).confirm(),
         Some(&Message::Browse(0))
     );
     assert!(!view.navigate(&mut browser, PreviousGroup, false));
@@ -625,7 +618,7 @@ fn empty_collection_can_be_refreshed_and_paged_in_title_order() {
     let mut view = BrowserView::default();
     let mut ui = crate::ui::new();
     let viewport = Viewport::new(400, 480, 480.0, 1.0).unwrap();
-    let empty = draw(&mut ui, viewport, &mut view, &mut browser);
+    let empty = draw(&mut ui, viewport, &mut view, &browser);
     assert_eq!(action_label(&browser, false), Some("Refresh"));
     assert_eq!(empty.confirm(), Some(&Message::Retry));
     assert!(!view.navigate(&mut browser, Movement::NextGroup, false));
@@ -639,7 +632,7 @@ fn empty_collection_can_be_refreshed_and_paged_in_title_order() {
     std::fs::write(list, contents).unwrap();
     browser.reload();
     wait_for_page(&mut browser);
-    draw(&mut ui, viewport, &mut view, &mut browser);
+    draw(&mut ui, viewport, &mut view, &browser);
     let page = view.cursor(&browser).visible().len();
     assert!(view.navigate(&mut browser, Movement::NextGroup, false));
     assert_eq!(selected_name(&browser), format!("Demo {page:02}"));
@@ -648,13 +641,14 @@ fn empty_collection_can_be_refreshed_and_paged_in_title_order() {
 }
 
 #[test]
-fn loaded_cover_reserves_space_outside_the_game_hit_target() {
+fn clean_rows_stay_full_width_and_scrolling_does_not_request_artwork() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("roms/gb");
     let covers = temp.path().join("ES-DE/downloaded_media/gb/covers");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(&covers).unwrap();
     std::fs::write(root.join("Blue.gb"), []).unwrap();
+    std::fs::write(root.join("Red.gb"), []).unwrap();
     // A single solid blue pixel, PNG RGB8.
     let png = [
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
@@ -668,14 +662,23 @@ fn loaded_cover_reserves_space_outside_the_game_hit_target() {
     let mut view = BrowserView::default();
     let mut ui = crate::ui::new();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
-    let before = draw(&mut ui, viewport, &mut view, &mut browser);
+    let before = draw(&mut ui, viewport, &mut view, &browser);
     let (_, y) = target(&before, Message::Browse(0));
     assert_eq!(before.hit_test(550.0, y), Some(&Message::Browse(0)));
+    assert!(!browser.loading(), "layout scheduled an artwork read");
+
+    // Even a cover already available from the browser must not resize the list.
+    browser.artwork(true);
     wait_for_page(&mut browser);
-    let after = draw(&mut ui, viewport, &mut view, &mut browser);
-    assert_eq!(after.hit_test(550.0, y), None);
+    let after = draw(&mut ui, viewport, &mut view, &browser);
+    assert_eq!(after.hit_test(550.0, y), Some(&Message::Browse(0)));
     assert_eq!(after.hit_test(50.0, y), before.confirm());
     assert_eq!(after.confirm(), before.confirm());
+
+    assert!(view.navigate(&mut browser, Movement::List(Navigation::Down), false));
+    let next = draw(&mut ui, viewport, &mut view, &browser);
+    assert_eq!(next.confirm(), Some(&Message::Browse(1)));
+    assert!(!browser.loading(), "scrolling scheduled an artwork read");
 }
 
 #[test]

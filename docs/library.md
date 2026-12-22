@@ -141,15 +141,16 @@ order. Missing files are skipped without erasing their metadata.
 
 ## Artwork
 
+The stock Clean game list keeps rows full width and doesn't load artwork
+as you scroll. To show artwork, use an [installed theme](emulationstation-themes.md#using-a-theme).
+
 Mirror the ROM's subdirectories under the media type. Match the **original
 filename stem**, not a display name or a filename including its game extension.
-The stock browser and the theme property `imageType=image` try miximages,
-screenshots, title screens and covers in that order. Themed folder art uses
-the complete physical folder name: `Series.v2` looks up `Series.v2.png`.
-As in ES-DE, use lowercase media extensions on case-sensitive filesystems:
-`.png`, `.jpg` or `.webp` for images. Both the stock preview and the
-[theme engine](emulationstation-themes.md#using-a-theme) decode all three
-still formats and skip corrupt or oversized candidates. Use files no larger
+The theme property `imageType=image` tries miximages, screenshots, title screens
+and covers in that order. Themed folder art uses the complete physical folder
+name: `Series.v2` looks up `Series.v2.png`. As in ES-DE, use lowercase media
+extensions on case-sensitive filesystems: `.png`, `.jpg` or `.webp` for images.
+The theme engine skips corrupt or oversized candidates. Use files no larger
 than 8 MiB and images no larger than 4,194,304 pixels.
 
 ## Favorites
