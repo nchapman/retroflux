@@ -340,6 +340,26 @@ fn publish(video: &mut FramePublisher) -> Instant {
 }
 
 #[test]
+fn a_display_change_reaches_the_game_screen_and_paces_the_portal() {
+    let (mut app, _video) = running_game();
+    let mut surface = Surface::default();
+    let now = Instant::now();
+    for (rate, ns) in [(Some(120_000), 8_333_334), (None, 16_666_667)] {
+        app.set_display_refresh_millihertz(rate);
+        app.draw(&mut surface, (640, 480), || {}).unwrap();
+        let screen = app.game().unwrap();
+        screen.portal = Default::default();
+        screen
+            .portal
+            .configure(retroflux_ui::clean::Transition::Reveal);
+        screen.portal.tick(&mut screen.control, now, screen.cadence);
+        assert_eq!(app.deadline(), Some(now + Duration::from_nanos(ns)));
+        app.reset_graphics();
+        assert_eq!(app.deadline(), None);
+    }
+}
+
+#[test]
 fn launch_composites_fresh_publications_and_quit_does_not_resume_or_flash_pause() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = library_app(temp.path());

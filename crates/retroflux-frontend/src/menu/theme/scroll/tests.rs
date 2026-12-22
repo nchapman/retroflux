@@ -21,7 +21,15 @@ fn draw(e: &Element, previous: Option<Scroll>, now: Instant, index: usize) -> (S
     let favorites = Default::default();
     let page = Page::Demo(Some(0), &favorites);
     let key = page.key(index);
-    let mut scroll = Scroll::begin(previous, &page, index, &key, viewport, now);
+    let mut scroll = Scroll::begin(
+        previous,
+        &page,
+        index,
+        &key,
+        viewport,
+        now,
+        Cadence::from_millihertz(Some(120_000)),
+    );
     let mut ui = crate::ui::new();
     let mut p = Painter {
         canvas: ui.canvas(viewport),
@@ -55,10 +63,13 @@ fn marquee_sleeps_then_moves_and_restarts_on_selection() {
     let start = Instant::now();
     let (scroll, first) = draw(&e, None, start, 0);
     assert_eq!(scroll.deadline, Some(start + Duration::from_millis(1500)));
-    let now = start + Duration::from_secs(2);
+    let now = start + Duration::from_millis(2005);
     let (scroll, moved) = draw(&e, Some(scroll), now, 0);
     assert_ne!(first, moved);
-    assert_eq!(scroll.deadline, Some(now + super::super::motion::FRAME));
+    assert_eq!(
+        scroll.deadline,
+        Some(start + Duration::from_nanos(8_333_334) * 241)
+    );
     let (scroll, reset) = draw(&e, Some(scroll), now, 1);
     assert_eq!(reset, first);
     assert_eq!(scroll.deadline, Some(now + Duration::from_millis(1500)));
@@ -119,7 +130,8 @@ fn text_budget_applies_per_label_and_frame_without_splitting_utf8() {
     let favorites = Default::default();
     let page = Page::Demo(Some(0), &favorites);
     let now = Instant::now();
-    let begin = |previous| Scroll::begin(previous, &page, 0, &page.key(0), viewport, now);
+    let cadence = Cadence::default();
+    let begin = |previous| Scroll::begin(previous, &page, 0, &page.key(0), viewport, now, cadence);
     let mut scroll = begin(None);
     let long = "猫".repeat(4096);
     assert_eq!(scroll.bounded(&long).len(), 4095);

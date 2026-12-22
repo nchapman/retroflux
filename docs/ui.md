@@ -17,6 +17,15 @@ Reveal are the defaults. Reveal opens the game over the library; Iris,
 Shutter and Fade pass through black. Instant skips the animation. These
 choices don't affect pause/resume or transitions inside a library theme.
 
+Clean moves focus immediately and eases the highlight and scrolling over
+95 ms. Page jumps and long wraps snap into place. Active menu animations,
+including theme motion and game transitions, use the current display rate
+reported by the desktop, Android or SDL2 host. Unknown rates and SDL 1.2
+(Miyoo Mini) use 60 Hz. This sets a redraw target, not a guaranteed frame
+rate or a request to change display modes. A settled menu requests no
+animation frames. Controller repeat, video timestamps and emulation keep
+their own clocks.
+
 When themes are installed, choose **Theme** in App Settings to switch
 between the stock browser and [installed themes](emulationstation-themes.md#using-a-theme).
 Confirm to return to the same library location. Use `mise run ui -- --theme DIR`

@@ -71,8 +71,8 @@ impl<M> Screen<'_, M> {
         }
     }
 
-    /// Materialize only whole visible rows. The cursor is also the sole
-    /// source of truth for the controller focus target.
+    /// Only materialize visible rows and the incoming edge during a scroll.
+    /// The cursor remains the sole source of truth for controller focus.
     pub fn list<'b>(
         &mut self,
         state: &mut ListState,
@@ -104,19 +104,30 @@ impl<M> Screen<'_, M> {
         } else {
             area.y + self.em * 0.25
         };
-        for (index, i) in range.clone().enumerate() {
+        let track = pitch * range.len() as f32 - gap;
+        let rows = self.rows(
+            state,
+            count,
+            rect(area.x, top, width, track),
+            height,
+            pitch,
+            self.em * 0.58,
+        );
+        for i in rows.indices.clone() {
             let bounds = rect(
                 area.x,
-                top + index as f32 * pitch,
+                top + rows.offset(i) * pitch,
                 width,
                 height.min(area.height),
             );
-            self.row(bounds, build(i), Some(i) == state.selected());
+            self.paint_row(bounds, build(i), Some(i) == state.selected(), false, &rows);
         }
+        self.canvas.set_clip(None);
         if count > range.len() && !range.is_empty() {
-            let track = pitch * range.len() as f32 - gap;
             let thumb = (track * range.len() as f32 / count as f32).max(self.em * 0.65);
-            let y = top + (track - thumb) * range.start as f32 / (count - range.len()) as f32;
+            let y = top
+                + (track - thumb) * (range.start as f32 + rows.scroll)
+                    / (count - range.len()) as f32;
             self.canvas.fill(
                 rect(area.x + width + self.em * 0.28, y, self.em * 0.15, thumb),
                 Color([255, 255, 255, 80]),
@@ -125,31 +136,55 @@ impl<M> Screen<'_, M> {
         }
     }
 
-    fn row(&mut self, bounds: Rect, row: Row<'_, M>, selected: bool) {
-        self.paint_row(bounds, row, selected, false);
-    }
-
     pub(super) fn paint_row(
         &mut self,
         bounds: Rect,
         row: Row<'_, M>,
         selected: bool,
         picker: bool,
+        rows: &super::motion::Rows,
     ) {
+        if !self.canvas.visible(bounds) {
+            if selected {
+                self.canvas.focus_only(row.action);
+            }
+            return;
+        }
+        let em = self.em;
+        let mut steps = [0.; 2];
+        rows.foreground(self, bounds, selected, |screen, ink| {
+            if ink && rows.band.is_none() {
+                screen
+                    .canvas
+                    .fill(bounds, screen.accent, em * if picker { 0.48 } else { 0.58 });
+            } else if !ink && !picker && screen.style != Style::Pause {
+                screen
+                    .canvas
+                    .fill(bounds, Color([255, 255, 255, 12]), em * 0.58);
+            }
+            steps = screen.row_content(bounds, &row, ink, picker);
+        });
+        self.canvas.target(bounds, row.action, selected);
+        if let Some(actions) = row.steps {
+            for (x, msg) in steps.into_iter().zip(actions) {
+                self.canvas.target(
+                    rect(x - em * 0.9, bounds.y, 1.8 * em, bounds.height),
+                    msg,
+                    false,
+                );
+            }
+        }
+    }
+
+    fn row_content(
+        &mut self,
+        bounds: Rect,
+        row: &Row<'_, M>,
+        selected: bool,
+        picker: bool,
+    ) -> [f32; 2] {
         let em = self.em;
         let color = if selected { INK } else { WHITE };
-        if selected || (!picker && self.style != Style::Pause) {
-            self.canvas.fill(
-                bounds,
-                if selected {
-                    self.accent
-                } else {
-                    Color([255, 255, 255, 12])
-                },
-                em * if picker { 0.48 } else { 0.58 },
-            );
-        }
-        self.canvas.target(bounds, row.action, selected);
         let center = bounds.y + bounds.height * 0.5;
         let inset = if picker { 0.72 * em } else { em };
         let mut start = bounds.x + inset;
@@ -169,7 +204,7 @@ impl<M> Screen<'_, M> {
             start += 2. * em;
         }
         let sample_value = matches!(row.trailing, Trailing::Value(_));
-        let mut value = match row.trailing {
+        let mut value = match &row.trailing {
             Trailing::None if selected && self.style == Style::Pause => {
                 Icon::Chevron.draw(
                     &mut self.canvas,
@@ -195,24 +230,24 @@ impl<M> Screen<'_, M> {
                 1.45 * em
             }
             Trailing::Switch(on) => {
-                self.switch(end, center, on, selected);
+                self.switch(end, center, *on, selected);
                 2.8 * em
             }
             Trailing::Value(value) if !value.is_empty() => {
                 let mut font = label(em * 0.9, if selected { 650 } else { 530 }, color);
                 font.align = TextAlign::Right;
                 let width =
-                    (self.canvas.text_width(&value, font) + self.pixel).min((end - start) * 0.5);
+                    (self.canvas.text_width(value, font) + self.pixel).min((end - start) * 0.5);
                 self.canvas.text(
                     rect(end - width, bounds.y - em * 0.08, width, bounds.height),
-                    &value,
+                    value,
                     font,
                 );
                 width + em * 0.65
             }
             Trailing::Binding(first, second) => {
                 let mut width = 0.;
-                for key in second.into_iter().chain([first]) {
+                for key in second.iter().chain([first]) {
                     width += self.keycap(end - width, center, key, color, selected) + em * 0.4;
                 }
                 width + em * 0.25
@@ -247,21 +282,13 @@ impl<M> Screen<'_, M> {
                 em * 0.41,
             );
         }
-        if let Some([prev, next]) = row.steps {
-            let left = end - value - 0.56 * em;
-            for (x, icon, msg) in [
-                (left, Icon::Back, prev),
-                (end + em * 1.21, Icon::Chevron, next),
-            ] {
+        let steps = [end - value - 0.56 * em, end + em * 1.21];
+        if row.steps.is_some() {
+            for (x, icon) in steps.into_iter().zip([Icon::Back, Icon::Chevron]) {
                 icon.draw(
                     &mut self.canvas,
                     rect(x - em * 0.5, center - em * 0.5, em, em),
                     color,
-                );
-                self.canvas.target(
-                    rect(x - em * 0.9, bounds.y, 1.8 * em, bounds.height),
-                    msg,
-                    false,
                 );
             }
             value += em * 1.5;
@@ -291,6 +318,7 @@ impl<M> Screen<'_, M> {
                 color,
             ),
         );
+        steps
     }
 
     fn keycap(&mut self, end: f32, center: f32, key: &str, color: Color, selected: bool) -> f32 {

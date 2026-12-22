@@ -19,7 +19,9 @@ impl<C: Control> super::GameScreen<C> {
         if self.portal.waiting() && self.frames.latest().is_none() {
             return self.present(presenter, size, before_present, now);
         }
-        let Some((effect, direction, elapsed)) = self.portal.tick(&mut self.control, now) else {
+        let Some((effect, direction, elapsed)) =
+            self.portal.tick(&mut self.control, now, self.cadence)
+        else {
             if matches!(self.portal, Portal::Stopping) {
                 // Do not resurrect Pause while the host joins the worker.
                 return Ok(super::Draw::default());
@@ -126,6 +128,7 @@ impl Portal {
         &mut self,
         control: &mut impl Control,
         now: Instant,
+        cadence: crate::cadence::Cadence,
     ) -> Option<(Transition, Direction, Duration)> {
         if let Self::Waiting(effect) = *self {
             *self = Self::Moving {
@@ -149,7 +152,7 @@ impl Portal {
             self.interrupt(control);
             return None;
         }
-        *next = (now + Duration::from_millis(16)).min(*start + effect.duration());
+        *next = cadence.next(*start, now).min(*start + effect.duration());
         Some((*effect, *direction, elapsed))
     }
 }

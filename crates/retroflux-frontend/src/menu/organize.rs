@@ -114,6 +114,9 @@ impl Organizer {
         };
         let next = match movement {
             List(First | Last) => return movement.apply(&mut self.cursor, repeat),
+            List(Navigation::Up | Down) if !self.searching => {
+                return movement.apply(&mut self.cursor, repeat);
+            }
             _ if !self.searching => {
                 let distance = match movement {
                     PreviousGroup | NextGroup | List(PageUp | PageDown) => {

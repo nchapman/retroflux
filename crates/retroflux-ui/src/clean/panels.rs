@@ -118,39 +118,43 @@ impl<M: Copy> Screen<'_, M> {
             back,
             Primary::Select(select),
         );
+        let motion = self.rows(state, count, body, pitch - gap, pitch, 0.55 * size);
         for (i, row) in rows.enumerate() {
             let selected = state.selected() == Some(i);
             let area = rect(body.x, body.y + i as f32 * pitch, body.width, pitch - gap);
-            let color = if selected { INK } else { WHITE };
-            if selected {
+            if selected && motion.band.is_none() {
                 self.canvas.fill(area, self.accent, 0.55 * size);
             }
             self.canvas.target(area, row.action, selected);
-            let middle = area.y + area.height * 0.5;
-            let mut left = area.x + 0.9 * size;
-            let mut right = area.x + area.width - 0.9 * size;
-            if let Some(icon) = row.icon {
-                icon.draw(
-                    &mut self.canvas,
-                    rect(left, middle - 0.575 * size, 1.15 * size, 1.15 * size),
-                    color,
+            motion.foreground(self, area, selected, |screen, selected| {
+                let color = if selected { INK } else { WHITE };
+                let middle = area.y + area.height * 0.5;
+                let mut left = area.x + 0.9 * size;
+                let mut right = area.x + area.width - 0.9 * size;
+                if let Some(icon) = row.icon {
+                    icon.draw(
+                        &mut screen.canvas,
+                        rect(left, middle - 0.575 * size, 1.15 * size, 1.15 * size),
+                        color,
+                    );
+                    left += 1.95 * size;
+                }
+                if let Some(icon) = row.trailing {
+                    icon.draw(
+                        &mut screen.canvas,
+                        rect(right - size, middle - 0.5 * size, size, size),
+                        color,
+                    );
+                    right -= 1.8 * size;
+                }
+                screen.canvas.text(
+                    rect(left, area.y, right - left, area.height),
+                    row.label,
+                    label(size, if selected { 680 } else { 560 }, color),
                 );
-                left += 1.95 * size;
-            }
-            if let Some(icon) = row.trailing {
-                icon.draw(
-                    &mut self.canvas,
-                    rect(right - size, middle - 0.5 * size, size, size),
-                    color,
-                );
-                right -= 1.8 * size;
-            }
-            self.canvas.text(
-                rect(left, area.y, right - left, area.height),
-                row.label,
-                label(size, if selected { 680 } else { 560 }, color),
-            );
+            });
         }
+        self.canvas.set_clip(None);
     }
 
     /// Four rows of nine characters and three full-width groups below them.

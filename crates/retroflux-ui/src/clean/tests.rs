@@ -55,6 +55,85 @@ fn rolling_through_large_collections_only_builds_visible_rows() {
 }
 
 #[test]
+fn sliding_focus_tracks_the_display_clock_but_confirmation_never_waits() {
+    use std::time::{Duration, Instant};
+    let mut ui = ui();
+    let view = Viewport::new(640, 480, 480., 1.).unwrap();
+    let mut sample = |cursor: &mut ListState, now| {
+        let mut screen = Screen::new(&mut ui, view, Style::Pause);
+        screen.animate_at(now);
+        screen.list(cursor, 6, |i| Row::new("Action", i));
+        let active = screen.animation();
+        let frame = screen.finish();
+        let y = frame
+            .paint
+            .iter()
+            .find_map(|p| match p {
+                crate::Primitive::Rect { bounds, color, .. } if *color == MINT => Some(bounds.y),
+                _ => None,
+            })
+            .unwrap();
+        (frame.confirm().copied(), y, active)
+    };
+    let mut cursor = ListState::default();
+    let start = Instant::now();
+    let (_, top, idle) = sample(&mut cursor, start);
+    assert!(idle.is_none());
+    assert!(cursor.navigate_animated(Navigation::Down, true, start));
+    let (focus, y, active) = sample(&mut cursor, start);
+    assert_eq!((focus, y), (Some(1), top));
+    let end = active.unwrap().end;
+    let later = start + Duration::from_millis(20);
+    let (_, mid, _) = sample(&mut cursor, later);
+    let (_, bottom, idle) = sample(&mut cursor, end);
+    assert!(top < mid && mid < bottom);
+    assert!(idle.is_none());
+    // Reverse while the first slide is still in flight.
+    cursor.navigate_animated(Navigation::Up, false, later);
+    let (focus, y, _) = sample(&mut cursor, later);
+    assert_eq!((focus, y), (Some(0), mid));
+    cursor.navigate_animated(Navigation::Up, true, later);
+    assert_eq!(sample(&mut cursor, later).0, Some(5));
+    assert!(sample(&mut cursor, later).2.is_none());
+}
+
+#[test]
+fn scrolling_clips_edge_rows_keeps_pointer_geometry_and_never_walks_the_collection() {
+    use std::time::{Duration, Instant};
+    let mut ui = ui();
+    let viewport = Viewport::new(640, 480, 480., 1.).unwrap();
+    let mut sample = |cursor: &mut ListState, now| {
+        let mut screen = Screen::new(&mut ui, viewport, Style::Library);
+        screen.animate_at(now);
+        let mut built = vec![];
+        screen.list(cursor, 100_000, |i| {
+            built.push(i);
+            Row::new("Game", i)
+        });
+        (screen.finish(), built)
+    };
+    let mut cursor = ListState::new(90_000);
+    let start = Instant::now();
+    let (before, page) = sample(&mut cursor, start);
+    let first = before.targets[0].0;
+    let last = before.targets.last().unwrap().0;
+    let bottom = last.y + last.height;
+    assert!(cursor.navigate_animated(Navigation::Down, false, start));
+    let (initial, _) = sample(&mut cursor, start);
+    assert_eq!(initial.confirm(), Some(&90_001));
+    assert_eq!(initial.hit_test(last.x + 2., bottom - 2.), Some(&90_000));
+    let (moving, built) = sample(&mut cursor, start + Duration::from_millis(21));
+    assert_eq!(built.len(), page.len() + 1);
+    assert_eq!(moving.confirm(), Some(&90_001));
+    assert_eq!(moving.hit_test(last.x + 2., bottom - 2.), Some(&90_001));
+    assert_eq!(moving.hit_test(first.x + 2., first.y - 1.), None);
+    assert_eq!(moving.hit_test(last.x + 2., bottom), None);
+    let (settled, built) = sample(&mut cursor, start + Duration::from_secs(1));
+    assert_eq!(built, cursor.visible().collect::<Vec<_>>());
+    assert_eq!(settled.targets.last(), Some(&(last, 90_001)));
+}
+
+#[test]
 fn tabs_space_intrinsic_labels_and_keep_shoulders_at_the_edges() {
     let mut ui = ui();
     let viewport = Viewport::new(640, 480, 480., 1.).unwrap();

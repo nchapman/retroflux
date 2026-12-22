@@ -243,6 +243,12 @@ impl<M> Canvas<'_, M> {
         self.frame.clear_targets();
     }
 
+    pub(crate) fn visible(&self, bounds: Rect) -> bool {
+        self.clip
+            .intersect(self.frame.viewport.pixels(bounds))
+            .is_some()
+    }
+
     pub fn target(&mut self, bounds: Rect, action: M, focused: bool) {
         if let Some(clip) = self.clip.intersect(self.frame.viewport.pixels(bounds)) {
             if focused {

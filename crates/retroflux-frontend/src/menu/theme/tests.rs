@@ -1,4 +1,5 @@
 use super::*;
+use crate::cadence::Cadence;
 use crate::menu::{EXTENSIONS, Library};
 use retroflux_ui::SoftwareRenderer;
 use std::fs;
@@ -199,6 +200,34 @@ fn video_still_uses_its_own_max_size_before_video_geometry() {
 }
 
 #[test]
+fn fade_sleeps_while_black_and_finishes_on_time_between_ticks() {
+    use retroflux_theme::{Animation, Profile};
+    let favorites = Default::default();
+    let key = Page::Demo(None, &favorites).key(0);
+    let mut motion = motion::Motion::default();
+    let mut ui = crate::ui::new();
+    let mut profile = Profile::default();
+    profile
+        .animations
+        .insert("startupToSystem".into(), Animation::Fade);
+    let cadence = Cadence::from_millihertz(Some(59_940));
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut tick = |ms| {
+        let frame = ui.canvas(viewport()).finish();
+        motion
+            .compose(&mut ui, key.clone(), &profile, frame, at(ms), cadence)
+            .1
+    };
+    assert_eq!(tick(0), Some(start + cadence.interval()));
+    assert_eq!(tick(119), Some(at(120)));
+    assert_eq!(tick(120), Some(at(320)));
+    assert_eq!(tick(320), Some(start + cadence.interval() * 20));
+    assert_eq!(tick(439), Some(at(440)));
+    assert_eq!(tick(440), None);
+}
+
+#[test]
 fn slide_preserves_only_incoming_actions_and_stops_scheduling() {
     use retroflux_theme::{Animation, Profile};
     let favorites = Default::default();
@@ -210,6 +239,7 @@ fn slide_preserves_only_incoming_actions_and_stops_scheduling() {
         .animations
         .insert("systemToSystem".into(), Animation::Slide);
     let start = Instant::now();
+    let cadence = Cadence::from_millihertz(Some(120_000));
     let mut scene = |index, ms| {
         let mut canvas = ui.canvas(viewport());
         canvas.target(
@@ -229,12 +259,19 @@ fn slide_preserves_only_incoming_actions_and_stops_scheduling() {
             &profile,
             layer,
             start + Duration::from_millis(ms),
+            cadence,
         )
     };
     assert!(scene(0, 0).1.is_none());
-    assert!(scene(1, 1).1.is_some());
+    let origin = start + Duration::from_millis(1);
+    let first = origin + cadence.interval();
+    assert_eq!(scene(1, 1).1, Some(first));
+    assert_eq!(scene(1, 7).1, Some(first));
     let (frame, tick) = scene(1, 201);
-    assert!(tick.is_some());
+    assert_eq!(
+        tick,
+        Some(cadence.next(origin, start + Duration::from_millis(201)))
+    );
     assert_eq!(frame.hit_test(20., 20.), None);
     assert_eq!(frame.hit_test(81., 20.), Some(&Message::Open(1)));
     assert_eq!(frame.confirm(), Some(&Message::Open(1)));

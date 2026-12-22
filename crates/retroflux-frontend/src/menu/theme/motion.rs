@@ -7,9 +7,7 @@ use retroflux_theme::{Animation, Profile};
 use retroflux_ui::{Color, Frame, Rect, Ui, Viewport};
 
 use super::{Message, data::Key};
-
-/// Shared cadence for continuous motion. Media and pauses use their exact deadlines.
-pub(super) const FRAME: Duration = Duration::from_nanos(1_000_000_000_u64.div_ceil(60));
+use crate::cadence::Cadence;
 
 /// Travel in item units relative to the current selection. This avoids
 /// subpixel precision loss on large lists and needs no per-item timelines.
@@ -28,7 +26,14 @@ impl Camera {
         self.pending_steps += if forward { 1 } else { -1 };
     }
 
-    pub fn sample(&mut self, systems: bool, len: usize, index: usize, now: Instant) -> f32 {
+    pub fn sample(
+        &mut self,
+        systems: bool,
+        len: usize,
+        index: usize,
+        now: Instant,
+        cadence: Cadence,
+    ) -> f32 {
         let mut offset = 0.;
         if let Some((start, duration, distance)) = self.leg {
             let elapsed = now.saturating_duration_since(start);
@@ -66,9 +71,7 @@ impl Camera {
         self.deadline = self.leg.map(|(start, duration, _)| {
             // Asset arrivals can request extra layouts between two ticks.
             // Don't let those postpone the next tick, or replay missed ones.
-            let elapsed = now.saturating_duration_since(start);
-            let tick = (elapsed.as_nanos() / FRAME.as_nanos()) as u32 + 1;
-            start + duration.min(FRAME * tick)
+            cadence.next(start, now).min(start + duration)
         });
         offset
     }
@@ -102,6 +105,7 @@ impl Motion {
         profile: &Profile,
         frame: Layer,
         now: Instant,
+        cadence: Cadence,
     ) -> (Layer, Option<Instant>) {
         let viewport = frame.viewport();
         if self
@@ -135,24 +139,24 @@ impl Motion {
         let Some(transition) = &self.active else {
             return (frame, None);
         };
-        let elapsed = now
-            .saturating_duration_since(transition.start)
-            .as_secs_f32()
-            * 1000.;
-        let end = if transition.animation == Animation::Slide {
-            400.
-        } else {
-            440.
-        };
-        if elapsed >= end {
+        let start = transition.start;
+        let fade = transition.animation == Animation::Fade;
+        let end = start + Duration::from_millis(if fade { 440 } else { 400 });
+        if now >= end {
             self.active = None;
             return (frame, None);
         }
-        let next = if transition.animation == Animation::Fade && (120.0..320.0).contains(&elapsed) {
-            transition.start + Duration::from_millis(320)
-        } else {
-            now + FRAME
-        };
+        let mut next = cadence.next(start, now).min(end);
+        if fade {
+            let black = start + Duration::from_millis(120);
+            let resume = start + Duration::from_millis(320);
+            if now < black {
+                next = next.min(black);
+            } else if now < resume {
+                next = resume;
+            }
+        }
+        let elapsed = now.saturating_duration_since(start).as_secs_f32() * 1000.;
         (transition.render(ui, frame, elapsed), Some(next))
     }
 }

@@ -8,6 +8,7 @@ use retroflux_ui::{Rect, TextAlign, TextStyle, Viewport};
 
 use super::Painter;
 use super::data::{Key, Page};
+use crate::cadence::Cadence;
 
 const LABEL_BYTES: usize = 32 * 1024;
 
@@ -15,6 +16,7 @@ pub(super) struct Scroll {
     selection: (Key, usize, usize, u64, Viewport),
     start: Instant,
     now: Instant,
+    cadence: Cadence,
     pub deadline: Option<Instant>,
     paragraphs: HashMap<String, (String, Vec<String>)>,
     remaining: usize,
@@ -28,6 +30,7 @@ impl Scroll {
         key: &Key,
         viewport: Viewport,
         now: Instant,
+        cadence: Cadence,
     ) -> Self {
         let depth = match page {
             Page::Library(browser, _) => browser.depth(),
@@ -36,6 +39,7 @@ impl Scroll {
         let selection = (key.clone(), index, depth, page.revision(), viewport);
         if let Some(mut scroll) = previous.filter(|s| s.selection == selection) {
             scroll.now = now;
+            scroll.cadence = cadence;
             scroll.deadline = None;
             scroll.remaining = LABEL_BYTES;
             return scroll;
@@ -44,6 +48,7 @@ impl Scroll {
             selection,
             start: now,
             now,
+            cadence,
             deadline: None,
             paragraphs: HashMap::new(),
             remaining: LABEL_BYTES,
@@ -76,14 +81,15 @@ impl Scroll {
         let cycle = delay + travel + hold;
         let phase = (self.now - self.start).as_secs_f32() % cycle;
         // Sleep through both pauses. Only moving text needs regular frames.
-        let wait = if phase < delay {
-            Duration::from_secs_f32(delay - phase)
+        let after =
+            |seconds| self.now + Duration::from_secs_f32(seconds).max(Duration::from_millis(1));
+        let next = if phase < delay {
+            after(delay - phase)
         } else if phase >= delay + travel {
-            Duration::from_secs_f32(cycle - phase)
+            after(cycle - phase)
         } else {
-            super::motion::FRAME
+            self.cadence.next(self.start, self.now)
         };
-        let next = self.now + wait.max(Duration::from_millis(1));
         self.deadline = Some(self.deadline.map_or(next, |d| d.min(next)));
         ((phase - delay) * speed).clamp(0., distance)
     }

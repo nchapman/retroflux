@@ -146,9 +146,12 @@ pub fn run(
             wakes.sender(&events),
         )
     });
+    let mut refresh_millihertz = screen.refresh_millihertz();
+    host.app.set_display_refresh_millihertz(refresh_millihertz);
     'main: loop {
         let timeout = host.update(&mut screen)?;
         let first = pump.wait_event_timeout(timeout);
+        let mut check_display = false;
         for event in first.into_iter().chain(pump.poll_iter()).take(128) {
             let id = stick.as_ref().map(Joystick::instance_id);
             match event {
@@ -157,7 +160,17 @@ pub fn run(
                     win_event: WindowEvent::Close,
                     ..
                 } => break 'main,
+                SdlEvent::Display { .. } => check_display = true,
                 SdlEvent::Window { win_event, .. } => {
+                    check_display |= matches!(
+                        win_event,
+                        WindowEvent::DisplayChanged(_)
+                            | WindowEvent::Moved(..)
+                            | WindowEvent::Resized(..)
+                            | WindowEvent::SizeChanged(..)
+                            | WindowEvent::FocusGained
+                            | WindowEvent::Restored
+                    );
                     match win_event {
                         WindowEvent::FocusLost | WindowEvent::Minimized => {
                             host.focused = false;
@@ -187,6 +200,13 @@ pub fn run(
                     }
                 }
                 _ => (),
+            }
+        }
+        if check_display {
+            let rate = screen.refresh_millihertz();
+            if rate != refresh_millihertz {
+                refresh_millihertz = rate;
+                host.app.set_display_refresh_millihertz(rate);
             }
         }
     }

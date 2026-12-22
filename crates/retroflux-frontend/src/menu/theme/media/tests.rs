@@ -50,7 +50,10 @@ fn delayed_preview_keeps_art_during_load_and_restores_it_after_last_frame() {
         <imageType>cover</imageType><delay>3</delay><fadeInTime>0.1</fadeInTime>
         <iterationCount>1</iterationCount><onIterationsDone>image</onIterationsDone></video>"#,
     );
-    let mut player = Playback::default();
+    let mut player = Playback {
+        cadence: Cadence::from_millihertz(Some(120_000)),
+        ..Default::default()
+    };
     let now = Instant::now();
     assert!(matches!(display(&mut player, &e, now), Display::Still));
     assert!(!player.pending());
@@ -61,7 +64,7 @@ fn delayed_preview_keeps_art_during_load_and_restores_it_after_last_frame() {
         display(&mut player, &e, start),
         Display::Moving(_, 0.)
     ));
-    assert!(player.fade.is_some());
+    assert_eq!(player.fade, Some(start + Duration::from_nanos(8_333_334)));
     let Display::Moving(b, 1.) = display(&mut player, &e, start + Duration::from_millis(150))
     else {
         panic!()
@@ -75,6 +78,39 @@ fn delayed_preview_keeps_art_during_load_and_restores_it_after_last_frame() {
     assert!(!player.pending());
 }
 
+fn two_frame_gif(delay: u16) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = gif::Encoder::new(&mut bytes, 1, 1, &[255, 0, 0, 0, 255, 0]).unwrap();
+        for i in 0..=1 {
+            let mut frame = gif::Frame::from_indexed_pixels(1, 1, vec![i], None);
+            frame.delay = delay;
+            encoder.write_frame(&frame).unwrap();
+        }
+    }
+    bytes
+}
+
+#[test]
+fn fast_animation_skips_sub_frame_samples_at_the_display_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("fast.gif"), two_frame_gif(2)).unwrap();
+    let fast = layer(
+        dir.path(),
+        r#"<animation name="fast"><path>./fast.gif</path><speed>10</speed></animation>"#,
+    );
+    let mut player = Playback {
+        cadence: Cadence::from_millihertz(Some(120_000)),
+        ..Default::default()
+    };
+    display(&mut player, &fast, Instant::now());
+    let start = advance(&mut player);
+    assert_eq!(
+        player.deadline(),
+        Some(start + Duration::from_nanos(8_333_334))
+    );
+}
+
 #[test]
 fn stale_work_cannot_replace_a_new_animation_and_finite_playback_goes_idle() {
     let dir = tempfile::tempdir().unwrap();
@@ -83,22 +119,16 @@ fn stale_work_cannot_replace_a_new_animation_and_finite_playback_goes_idle() {
         dir.path(),
         r#"<animation name="bad"><path>./bad.gif</path></animation>"#,
     );
-    let mut bytes = Vec::new();
-    {
-        let mut encoder = gif::Encoder::new(&mut bytes, 1, 1, &[255, 0, 0, 0, 255, 0]).unwrap();
-        for i in 0..=1 {
-            let mut frame = gif::Frame::from_indexed_pixels(1, 1, vec![i], None);
-            frame.delay = 20;
-            encoder.write_frame(&frame).unwrap();
-        }
-    }
-    fs::write(dir.path().join("good.gif"), bytes).unwrap();
+    fs::write(dir.path().join("good.gif"), two_frame_gif(20)).unwrap();
     let good = layer(
         dir.path(),
         r#"<animation name="good"><path>./good.gif</path>
         <speed>2</speed><direction>reverse</direction><iterationCount>1</iterationCount></animation>"#,
     );
-    let mut player = Playback::default();
+    let mut player = Playback {
+        cadence: Cadence::from_millihertz(Some(120_000)),
+        ..Default::default()
+    };
     let now = Instant::now();
     display(&mut player, &bad, now);
     display(&mut player, &good, now);
@@ -112,7 +142,11 @@ fn stale_work_cannot_replace_a_new_animation_and_finite_playback_goes_idle() {
     // don't repaint the whole view twice in a few milliseconds.
     let drawn = first + Duration::from_millis(99);
     player.presented(drawn);
-    assert_eq!(player.deadline(), Some(drawn + super::super::motion::FRAME));
+    player.presented(drawn + Duration::from_millis(1));
+    assert_eq!(
+        player.deadline(),
+        Some(drawn + Duration::from_nanos(8_333_334))
+    );
     assert!(!player.update(first + Duration::from_millis(100)));
     let last = advance(&mut player);
     let Display::Moving(b, _) = display(&mut player, &good, last) else {

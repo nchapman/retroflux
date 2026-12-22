@@ -22,6 +22,27 @@ fn library(base: &std::path::Path, play: bool) -> Menu {
 }
 
 #[test]
+fn clean_ticks_are_visual_only_and_stop_on_the_destination_frame() {
+    let mut menu = Menu::default();
+    let mut ui = crate::ui::new();
+    let view = Viewport::new(640, 480, 480., 1.).unwrap();
+    let start = Instant::now() - Duration::from_secs(1);
+    menu.stock_layout(&mut ui, view, true, start);
+    assert_eq!(menu.deadline(), None);
+    menu.games[0].navigate_animated(Navigation::Down, true, start);
+    for (rate, ns) in [(120_000, 8_333_334), (60_000, 16_666_667)] {
+        menu.cadence = crate::cadence::Cadence::from_millihertz(Some(rate));
+        let frame = menu.stock_layout(&mut ui, view, true, start);
+        assert_eq!(frame.confirm(), Some(&Message::Demo(1)));
+        assert_eq!(menu.deadline(), Some(start + Duration::from_nanos(ns)));
+        assert_eq!(menu.poll_updates(), (true, false));
+        assert_eq!(menu.poll_updates(), (false, false));
+    }
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Demo(1)));
+    assert_eq!(menu.deadline(), None);
+}
+
+#[test]
 fn only_a_library_with_a_host_reader_polls_for_battery_changes() {
     fn read() -> Option<Battery> {
         Some(Battery {

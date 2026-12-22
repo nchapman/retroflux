@@ -33,6 +33,13 @@ pub struct Screen {
     window: Window,
 }
 
+fn millihertz(hertz: i32) -> Option<u32> {
+    u32::try_from(hertz)
+        .ok()?
+        .checked_mul(1000)
+        .filter(|&rate| rate > 0)
+}
+
 impl Screen {
     pub fn new(device: Device, fullscreen: bool) -> AppResult<Self> {
         // X11 can otherwise expose ES via GLX, with no EGL share group.
@@ -110,6 +117,12 @@ impl Screen {
             _context: context,
             window,
         })
+    }
+
+    pub fn refresh_millihertz(&self) -> Option<u32> {
+        let display = self.window.display_index().ok()?;
+        let mode = self.window.subsystem().current_display_mode(display).ok()?;
+        millihertz(mode.refresh_rate)
     }
 
     #[cfg(all(test, feature = "parity"))]
@@ -243,4 +256,13 @@ impl Presentation for Screen {
         self.present(before_present)?;
         Ok(false)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn sdl_refresh_is_whole_hertz_or_unknown() {
+    assert_eq!(millihertz(120), Some(120_000));
+    assert_eq!(millihertz(0), None);
+    assert_eq!(millihertz(-1), None);
+    assert_eq!(millihertz(i32::MAX), None);
 }

@@ -216,6 +216,8 @@ impl Runtime {
         viewport: Viewport,
         now: Instant,
     ) -> Option<Frame<Message>> {
+        let cadence = menu.cadence;
+        self.playback.cadence = cadence;
         self.navigation = NavigationMode::List;
         self.deadline = None;
         let previous = self.scroll.take();
@@ -276,14 +278,16 @@ impl Runtime {
             height,
             scale: viewport.scale(),
         };
-        let mut scroll = scroll::Scroll::begin(previous, &page, index, &key, viewport, now);
+        let mut scroll =
+            scroll::Scroll::begin(previous, &page, index, &key, viewport, now, cadence);
         let primary = &scene.layers[scene.primary];
         let offset = if !overlay
             && primary.kind == "carousel"
             && p.playback.animated
             && primary.string("itemTransitions") != Some("instant")
         {
-            self.camera.sample(key.systems, page.len(), index, now)
+            self.camera
+                .sample(key.systems, page.len(), index, now, cadence)
         } else {
             self.camera = Default::default();
             0.
@@ -305,16 +309,16 @@ impl Runtime {
                 .layers
                 .iter()
                 .any(|e| e.kind == "helpsystem" && e.string("scope") != Some("view"));
-            menu.stock_layout(ui, viewport, !help)
+            menu.stock_layout(ui, viewport, !help, now)
         } else {
             // An off-screen or empty primary must not strand the user.
             if content.confirm().is_none() {
                 self.navigation = NavigationMode::List;
                 return None;
             }
-            let (frame, tick) = self
-                .motion
-                .compose(ui, key, &scene.transitions, content, now);
+            let (frame, tick) =
+                self.motion
+                    .compose(ui, key, &scene.transitions, content, now, cadence);
             self.deadline = tick
                 .into_iter()
                 .chain(scroll.deadline)

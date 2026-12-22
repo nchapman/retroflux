@@ -2335,6 +2335,7 @@ name = "retroflux-android"
 version = "0.2.0"
 dependencies = [
  "android-activity",
+ "jni",
  "libc",
  "ndk",
  "retroflux-frontend",

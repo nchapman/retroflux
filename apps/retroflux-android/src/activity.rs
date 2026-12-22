@@ -74,6 +74,7 @@ struct Host {
     libraries: PathBuf,
     controls: Controls,
     surface: Option<WgpuDisplay>,
+    refresh_checked: Option<Instant>,
     resumed: bool,
     focused: bool,
     dirty: bool,
@@ -89,6 +90,7 @@ impl Host {
             frontend,
             controls: Controls::default(),
             surface: None,
+            refresh_checked: None,
             resumed: false,
             focused: false,
             dirty: true,
@@ -178,6 +180,17 @@ impl Host {
             )?));
             eprintln!("Retroflux: surface {}x{}", size.0, size.1);
         }
+        // Mode changes need not resize the window. Recheck only on existing
+        // menu draws, never by scheduling a wake or polling during playback.
+        if self.frontend.game().is_none_or(|game| game.menu_open())
+            && self
+                .refresh_checked
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
+        {
+            self.frontend
+                .set_display_refresh_millihertz(crate::refresh::display_rate(app));
+            self.refresh_checked = Some(Instant::now());
+        }
         self.dirty = self
             .frontend
             .draw(self.surface.as_mut().unwrap(), size, || {})?
@@ -201,7 +214,12 @@ impl Host {
             .into_iter()
             .chain(repeat)
             .min()
-            .map(|due| due.saturating_duration_since(now))
+            // NativeActivity truncates to whole milliseconds. Round up so
+            // fractional refresh periods don't end in a zero-timeout spin.
+            .map(|due| {
+                let wait = due.saturating_duration_since(now);
+                Duration::from_millis(wait.as_nanos().div_ceil(1_000_000) as u64)
+            })
     }
 }
 
@@ -242,11 +260,15 @@ pub fn run(app: AndroidApp) -> Result<()> {
                         return;
                     }
                     Destroy => destroyed = true,
-                    WindowResized { .. } | RedrawNeeded { .. } | ContentRectChanged { .. } => (),
+                    ConfigChanged { .. }
+                    | WindowResized { .. }
+                    | RedrawNeeded { .. }
+                    | ContentRectChanged { .. } => (),
                     _ => return,
                 },
                 _ => return,
             }
+            host.refresh_checked = None;
             host.dirty = true;
         });
         if destroyed {

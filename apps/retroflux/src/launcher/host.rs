@@ -55,8 +55,29 @@ struct Launcher {
     window: Arc<Window>,
     cursor: Option<(f32, f32)>,
     occluded: bool,
+    check_display: bool,
+    refresh_millihertz: Option<u32>,
     pads: Option<Gamepads>,
     keys: Pad,
+}
+
+fn refresh_millihertz(window: &Window) -> Option<u32> {
+    window
+        .current_monitor()
+        .and_then(|monitor| monitor.refresh_rate_millihertz())
+        .filter(|&rate| rate > 0)
+}
+
+fn display_may_have_changed(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::Moved(_)
+            | WindowEvent::Resized(_)
+            | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::Focused(true)
+            | WindowEvent::Occluded(false)
+            | WindowEvent::CursorEntered { .. }
+    )
 }
 
 fn pad_key(key: KeyCode) -> Option<Button> {
@@ -95,15 +116,20 @@ impl Launcher {
             )?,
         );
         let presenter = WgpuDisplay::new(Presenter::new(window.clone(), Scale::Fit)?);
+        let refresh_millihertz = refresh_millihertz(&window);
+        let mut frontend = Application::new(Platform::Desktop, menu);
+        frontend.set_display_refresh_millihertz(refresh_millihertz);
         let mut launcher = Self {
             window,
             presenter,
-            frontend: Application::new(Platform::Desktop, menu),
+            frontend,
             resolver,
             pending: Arc::default(),
             proxy,
             cursor: None,
             occluded: false,
+            check_display: false,
+            refresh_millihertz,
             pads: Gamepads::new()
                 .map_err(|e| eprintln!("Gamepad input unavailable: {e}"))
                 .ok(),
@@ -295,7 +321,9 @@ impl ApplicationHandler<()> for App {
     }
 
     fn resumed(&mut self, events: &ActiveEventLoop) {
-        if self.launcher.is_none() {
+        if let Some(app) = &mut self.launcher {
+            app.check_display = true;
+        } else {
             match Launcher::new(
                 events,
                 self.proxy.clone(),
@@ -316,6 +344,7 @@ impl ApplicationHandler<()> for App {
         let Some(app) = &mut self.launcher else {
             return;
         };
+        app.check_display |= display_may_have_changed(&event);
         match event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => events.exit(),
             WindowEvent::RedrawRequested => {
@@ -400,6 +429,15 @@ impl ApplicationHandler<()> for App {
         let Some(app) = &mut self.launcher else {
             return;
         };
+        // On X11 winit updates current_monitor *after* dispatching Moved.
+        // Coalesce display changes here, before computing the next deadline.
+        if std::mem::take(&mut app.check_display) {
+            let rate = refresh_millihertz(&app.window);
+            if rate != app.refresh_millihertz {
+                app.refresh_millihertz = rate;
+                app.frontend.set_display_refresh_millihertz(rate);
+            }
+        }
         if let Some(game) = app.frontend.game() {
             let now = Instant::now();
             let active = app.window.has_focus() && !app.occluded;
@@ -453,5 +491,18 @@ impl ApplicationHandler<()> for App {
                     .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_without_resizing_rechecks_the_display_but_drawing_does_not() {
+        let moved = WindowEvent::Moved((640, 0).into());
+        assert!(display_may_have_changed(&moved));
+        assert!(display_may_have_changed(&WindowEvent::Focused(true)));
+        assert!(!display_may_have_changed(&WindowEvent::RedrawRequested));
     }
 }

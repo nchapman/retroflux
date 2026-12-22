@@ -134,6 +134,12 @@ impl<B: Backend> Application<B> {
         self.invalidate();
     }
 
+    /// Update the UI animation clock for the current display. Pass None if the
+    /// host has no display timing information. This never changes the game clock.
+    pub fn set_display_refresh_millihertz(&mut self, rate: Option<u32>) {
+        self.menu.cadence = crate::cadence::Cadence::from_millihertz(rate);
+    }
+
     pub fn set_battery_reader(&mut self, read: fn() -> Option<crate::menu::Battery>) {
         self.menu.set_battery_reader(read);
     }
@@ -258,6 +264,7 @@ impl<B: Backend> Application<B> {
                 screen.accent = self.menu.accent();
                 screen.zoom = f32::from(self.menu.percent()) / 100.;
             }
+            screen.cadence = self.menu.cadence;
             screen.prepare(presenter, now, Some(&mut self.menu.power));
             let draw = screen.draw_with_library(presenter, size, before_present, now, || {
                 let frame = self.frame.get_or_insert_with(|| {

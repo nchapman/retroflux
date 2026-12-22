@@ -133,16 +133,14 @@ impl Movement {
             Self::Left | Self::PreviousGroup => Navigation::PageUp,
             Self::Right | Self::NextGroup => Navigation::PageDown,
         };
-        if repeat {
-            state.navigate(direction)
-        } else {
-            state.navigate_wrapping(direction)
-        }
+        state.navigate_animated(direction, !repeat, std::time::Instant::now())
     }
 }
 
 #[derive(Default)]
 pub struct Menu {
+    pub(super) cadence: crate::cadence::Cadence,
+    next_motion: Option<std::time::Instant>,
     browser: Option<Browser>,
     browser_view: BrowserView,
     theme: Option<theme::Runtime>,
@@ -334,8 +332,10 @@ impl Menu {
     // Visual-only updates (including every preview frame) must not cancel
     // a tap. Structural browser changes can reuse indices for different rows.
     pub(super) fn poll_updates(&mut self) -> (bool, bool) {
+        let now = std::time::Instant::now();
+        let motion = self.next_motion.take_if(|due| *due <= now).is_some();
         let animation = self.theme.as_mut().is_some_and(theme::Runtime::update);
-        let battery = self.browser.is_some() && self.power.update(std::time::Instant::now());
+        let battery = self.browser.is_some() && self.power.update(now);
         let listing = self.browser.as_mut().is_some_and(Browser::update);
         if listing
             && self.theme.is_none()
@@ -343,13 +343,14 @@ impl Menu {
         {
             BrowserView::enter_library(browser);
         }
-        (animation || battery || listing, listing)
+        (motion || animation || battery || listing, listing)
     }
 
     pub fn deadline(&self) -> Option<std::time::Instant> {
         self.power
             .deadline()
             .into_iter()
+            .chain(self.next_motion)
             .chain(self.theme.as_ref().and_then(theme::Runtime::deadline))
             .min()
     }
@@ -742,6 +743,7 @@ impl Menu {
 
     /// Lay out a browser frame, including the optional absolute theme layer.
     pub fn layout(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
+        self.next_motion = None;
         if self.picker.is_none()
             && let Some(mut theme) = self.theme.take()
         {
@@ -751,16 +753,23 @@ impl Menu {
                 return frame;
             }
         }
-        self.stock_layout(ui, viewport, true)
+        self.stock_layout(ui, viewport, true, std::time::Instant::now())
     }
 
-    fn stock_layout(&mut self, ui: &mut Ui, viewport: Viewport, hints: bool) -> Frame<Message> {
+    fn stock_layout(
+        &mut self,
+        ui: &mut Ui,
+        viewport: Viewport,
+        hints: bool,
+        now: std::time::Instant,
+    ) -> Frame<Message> {
         let style = if self.sizes.is_some() || self.picker.is_some() {
             Style::Settings
         } else {
             Style::Library
         };
         let mut screen = Screen::with_accent(ui, viewport, style, self.accent());
+        screen.animate_at(now);
         let percent = self.percent();
         let clock = chrono::Local::now().format("%H:%M").to_string();
         let header = crate::ui::status(self.power.battery, &clock);
@@ -834,6 +843,7 @@ impl Menu {
         } else {
             self.draw_demo(&mut screen, header);
         }
+        self.next_motion = self.cadence.animation(screen.animation(), now);
         screen.finish()
     }
 }

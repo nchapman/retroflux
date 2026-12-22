@@ -8,6 +8,7 @@
 mod background;
 mod chrome;
 mod icons;
+mod motion;
 mod overlays;
 mod panels;
 mod picker;
@@ -47,6 +48,7 @@ pub enum Style {
 #[must_use]
 pub struct Screen<'a, M> {
     canvas: Canvas<'a, M>,
+    motion: motion::Motion,
     style: Style,
     accent: Color,
     viewport: Rect,
@@ -95,6 +97,7 @@ impl<'a, M> Screen<'a, M> {
         }
         Self {
             canvas,
+            motion: Default::default(),
             style,
             accent,
             viewport: full,

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use retroflux_library::ListingOptions;
 
 mod application;
+mod cadence;
 pub mod emulators;
 pub mod environment;
 #[cfg(feature = "playback")]

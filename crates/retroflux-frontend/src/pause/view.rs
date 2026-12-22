@@ -80,6 +80,8 @@ impl Menu {
             Style::Settings
         };
         let mut screen = Screen::with_accent(&mut self.ui, viewport, style, self.accent);
+        let now = std::time::Instant::now();
+        screen.animate_at(now);
         screen.header(Header {
             title: &self.panel.name,
             context: if paused {
@@ -171,6 +173,7 @@ impl Menu {
         } else if let Some(text) = status.filter(|s| *s != "Paused") {
             screen.toast(text, crate::ui::toast_icon(text));
         }
+        self.next_motion = self.cadence.animation(screen.animation(), now);
         self.frame = Some(screen.finish());
     }
 }

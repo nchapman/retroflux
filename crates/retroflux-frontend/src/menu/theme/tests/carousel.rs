@@ -2,20 +2,21 @@ use super::*;
 
 #[test]
 fn repeated_steps_retarget_from_the_visible_position() {
+    let cadence = Cadence::default();
     let mut camera = motion::Camera::default();
     let start = Instant::now();
-    camera.sample(true, 20, 0, start);
+    camera.sample(true, 20, 0, start, cadence);
     for i in 1..=10 {
         let now = start + Duration::from_millis(i as u64 * 50);
-        let before = camera.sample(true, 20, i - 1, now);
-        let after = camera.sample(true, 20, i, now);
+        let before = camera.sample(true, 20, i - 1, now, cadence);
+        let after = camera.sample(true, 20, i, now, cadence);
         assert!(
             (after - before - 1.).abs() < 1e-5,
             "step {i}: {before} → {after}"
         );
     }
     assert_eq!(
-        camera.sample(true, 20, 10, start + Duration::from_secs(1)),
+        camera.sample(true, 20, 10, start + Duration::from_secs(1), cadence),
         0.
     );
     assert!(camera.deadline.is_none());
@@ -29,7 +30,8 @@ fn two_entries_wrap_in_the_requested_direction() {
     let mut cursor = ListState::default();
     cursor.fit(2, 2);
     let mut now = Instant::now();
-    runtime.camera.sample(true, 2, 0, now);
+    let cadence = Cadence::default();
+    runtime.camera.sample(true, 2, 0, now, cadence);
     for (movement, expected) in [
         (Movement::Left, -1.),
         (Movement::Left, -1.),
@@ -39,7 +41,10 @@ fn two_entries_wrap_in_the_requested_direction() {
         now += Duration::from_millis(500);
         assert_eq!(runtime.navigate(&mut cursor, movement, false), Some(true));
         let index = cursor.selected().unwrap();
-        assert_eq!(runtime.camera.sample(true, 2, index, now), expected);
+        assert_eq!(
+            runtime.camera.sample(true, 2, index, now, cadence),
+            expected
+        );
     }
     // Two events may arrive before the host lays out another frame.
     for _ in 0..2 {
@@ -50,18 +55,25 @@ fn two_entries_wrap_in_the_requested_direction() {
     }
     now += Duration::from_millis(500);
     assert_eq!(cursor.selected(), Some(0));
-    assert_eq!(runtime.camera.sample(true, 2, 0, now), 2.);
+    assert_eq!(runtime.camera.sample(true, 2, 0, now, cadence), 2.);
 }
 
 #[test]
 fn early_asset_redraws_and_late_frames_keep_the_camera_cadence() {
-    let mut camera = motion::Camera::default();
     let start = Instant::now();
-    camera.sample(true, 10, 0, start);
-    camera.sample(true, 10, 1, start);
-    for (elapsed, tick) in [(6, 1), (19, 2), (87, 6)] {
-        camera.sample(true, 10, 1, start + Duration::from_millis(elapsed));
-        assert_eq!(camera.deadline, Some(start + motion::FRAME * tick));
+    for (rate, ticks) in [
+        (60_000, [1, 2, 6]),
+        (120_000, [1, 3, 11]),
+        (59_940, [1, 2, 6]),
+    ] {
+        let cadence = Cadence::from_millihertz(Some(rate));
+        let mut camera = motion::Camera::default();
+        camera.sample(true, 10, 0, start, cadence);
+        camera.sample(true, 10, 1, start, cadence);
+        for (elapsed, tick) in [6, 19, 87].into_iter().zip(ticks) {
+            camera.sample(true, 10, 1, start + Duration::from_millis(elapsed), cadence);
+            assert_eq!(camera.deadline, Some(start + cadence.interval() * tick));
+        }
     }
 }
 
@@ -89,6 +101,7 @@ fn diagonal_cards_move_as_a_rigid_strip() {
         let mut ui = crate::ui::new();
         let viewport = Viewport::new(w, h, 480., 1.).unwrap();
         settle_at(&mut menu, &mut ui, viewport);
+        menu.cadence = Cadence::from_millihertz(Some(120_000));
         assert!(menu.navigate(Movement::Right, false));
         let mut theme = menu.theme.take().unwrap();
         let mut renderer = SoftwareRenderer::default();
@@ -102,6 +115,7 @@ fn diagonal_cards_move_as_a_rigid_strip() {
                 .draw(&mut ui, &frame, &mut pixels, w as usize)
                 .unwrap();
             if ms == 0 {
+                assert_eq!(theme.deadline, Some(start + menu.cadence.interval()));
                 assert!(pixels.contains(&0) && pixels.contains(&0xffff));
                 initial.extend_from_slice(&pixels);
             } else {

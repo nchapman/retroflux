@@ -4,6 +4,8 @@
 mod activity;
 #[cfg(any(target_os = "android", test))]
 mod controls;
+#[cfg(any(target_os = "android", test))]
+mod refresh;
 
 // SAFETY: android-activity looks up this unique Rust-ABI entry point.
 #[cfg(target_os = "android")]

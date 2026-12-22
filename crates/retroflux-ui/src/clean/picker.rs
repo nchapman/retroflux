@@ -39,19 +39,30 @@ impl<M> Screen<'_, M> {
         );
         let top = y + inset + title_height;
         self.em *= 0.95;
-        for (offset, i) in visible.clone().enumerate() {
+        let rows = self.rows(
+            state,
+            count,
+            rect(left, top, width, list),
+            row,
+            pitch,
+            self.em * 0.48,
+        );
+        for i in rows.indices.clone() {
             self.paint_row(
-                rect(left, top + offset as f32 * pitch, width, row),
+                rect(left, top + rows.offset(i) * pitch, width, row),
                 build(i),
                 state.selected() == Some(i),
                 true,
+                &rows,
             );
         }
+        self.canvas.set_clip(None);
         self.em = em;
         if visible.len() < count {
             let unit = list / count as f32;
             let thumb = (unit * visible.len() as f32).max(em * 0.5);
-            let offset = (list - thumb) * visible.start as f32 / (count - visible.len()) as f32;
+            let offset = (list - thumb) * (visible.start as f32 + rows.scroll)
+                / (count - visible.len()) as f32;
             self.canvas.fill(
                 rect(left + width + 0.25 * em, top + offset, 0.15 * em, thumb),
                 Color([255, 255, 255, 64]),

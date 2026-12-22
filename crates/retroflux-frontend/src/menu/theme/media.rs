@@ -14,6 +14,7 @@ use retroflux_theme::Element;
 
 use super::assets::Raster;
 use super::data::Page;
+use crate::cadence::Cadence;
 use stream::{Frame, Session, Worker};
 
 #[derive(Clone)]
@@ -52,6 +53,8 @@ pub(super) struct Playback {
     animations: [Lane; 2],
     // Coalesce independent decoder clocks into at most one presentation per
     // display interval. Input, newly loaded assets and first frames bypass it.
+    pub cadence: Cadence,
+    origin: Option<Instant>,
     not_before: Option<Instant>,
     pub fade: Option<Instant>,
     pub videos: bool,
@@ -100,6 +103,7 @@ impl Playback {
     }
 
     pub fn stop(&mut self) {
+        self.origin = None;
         self.not_before = None;
         self.begin();
         self.finish();
@@ -120,9 +124,8 @@ impl Playback {
     pub fn presented(&mut self, now: Instant) {
         // Input can force faster redraws. Don't let that continually push
         // out the next scheduled frame and starve an active decoder.
-        if self.not_before.is_none_or(|due| due <= now) {
-            self.not_before = Some(now + super::motion::FRAME);
-        }
+        let start = *self.origin.get_or_insert(now);
+        self.not_before = Some(self.cadence.next(start, now));
     }
 
     pub fn deadline(&self) -> Option<Instant> {
@@ -135,11 +138,12 @@ impl Playback {
     pub fn update(&mut self, now: Instant) -> bool {
         let mut changed = false;
         let not_before = self.not_before;
+        let cadence = self.cadence;
         for lane in self.lanes() {
             if let Some(track) = &mut lane.track
                 && track.wake(not_before).is_some_and(|due| now >= due)
             {
-                track.advance(&mut lane.worker, now);
+                track.advance(&mut lane.worker, now, cadence);
                 if track.due.is_some_and(|due| due <= now) {
                     // Poll only a late decoder, without invalidating the display list.
                     track.due = Some(now + Duration::from_millis(4));
@@ -218,7 +222,7 @@ impl Playback {
         }
         let track = lane.track.as_mut().unwrap();
         if track.session.is_none() && track.due.is_some_and(|due| now >= due) {
-            track.advance(&mut lane.worker, now);
+            track.advance(&mut lane.worker, now, self.cadence);
         }
         let Some(picture) = &track.picture else {
             return if track.ended && e.string("onIterationsDone") != Some("image") {
@@ -230,12 +234,11 @@ impl Playback {
         let mut opacity = 1.;
         if e.kind == "video" {
             let duration = e.float("fadeInTime").unwrap_or(1.).clamp(0., 8.);
-            let elapsed = now
-                .saturating_duration_since(track.start.unwrap())
-                .as_secs_f32();
-            if elapsed < duration {
-                opacity = elapsed / duration;
-                self.fade = Some(now + super::motion::FRAME);
+            let start = track.start.unwrap();
+            let end = start + Duration::from_secs_f32(duration);
+            if now < end {
+                opacity = now.saturating_duration_since(start).as_secs_f32() / duration;
+                self.fade = Some(self.cadence.next(start, now).min(end));
             }
         }
         Display::Moving(
@@ -272,7 +275,7 @@ impl Track {
         }
     }
 
-    fn advance(&mut self, worker: &mut Option<Worker>, now: Instant) {
+    fn advance(&mut self, worker: &mut Option<Worker>, now: Instant, cadence: Cadence) {
         if self.session.is_none() {
             if worker.is_none() {
                 *worker = Worker::start();
@@ -305,12 +308,11 @@ impl Track {
                 if let Some(next) = next {
                     // Recover after stalls without decoding a backlog. Animations
                     // sample the clock directly; video continues in decode order.
-                    let elapsed = now.saturating_duration_since(start);
-                    // A high-speed animation can request submillisecond
-                    // samples. Skip over those rather than waking above 60 Hz.
-                    let next = next.max(self.elapsed + super::motion::FRAME);
-                    let next = if next <= elapsed {
-                        elapsed + super::motion::FRAME
+                    // Keep slower source timestamps even after a late draw.
+                    let next = if next <= now.saturating_duration_since(start)
+                        || next < self.elapsed + cadence.interval()
+                    {
+                        next.max(cadence.next(start, now) - start)
                     } else {
                         next
                     };

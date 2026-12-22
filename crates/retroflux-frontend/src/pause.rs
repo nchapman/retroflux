@@ -106,6 +106,8 @@ impl Panel {
 pub struct Menu {
     platform: Platform,
     frame: Option<Frame<Hit>>,
+    pub(crate) cadence: crate::cadence::Cadence,
+    pub(crate) next_motion: Option<std::time::Instant>,
     pressed: Option<(Press<Hit>, f32)>,
     ui: Ui,
     pub(crate) accent: retroflux_ui::Color,
@@ -194,6 +196,8 @@ impl Menu {
         Self {
             platform,
             frame: None,
+            cadence: Default::default(),
+            next_motion: None,
             pressed: None,
             ui,
             accent: retroflux_ui::clean::MINT,
@@ -316,11 +320,7 @@ impl Menu {
         };
         if let Some(movement) = movement {
             let cursor = self.picker.as_mut().unwrap_or(&mut self.panel.cursor);
-            if repeat {
-                cursor.navigate(movement);
-            } else {
-                cursor.navigate_wrapping(movement);
-            }
+            cursor.navigate_animated(movement, !repeat, std::time::Instant::now());
             return None;
         }
         let accept = code == Accept && !repeat;
@@ -435,6 +435,7 @@ impl Menu {
 
     fn invalidate_frame(&mut self) {
         self.frame = None;
+        self.next_motion = None;
         self.cancel_pointer();
     }
 

@@ -2,21 +2,22 @@ use super::*;
 
 #[test]
 fn camera_wraps_retargets_without_a_jump_and_stops_on_time() {
+    let cadence = Cadence::default();
     let mut camera = motion::Camera::default();
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
-    assert_eq!(camera.sample(true, 10, 9, start), 0.);
+    assert_eq!(camera.sample(true, 10, 9, start, cadence), 0.);
     assert!(camera.deadline.is_none());
-    assert_eq!(camera.sample(true, 10, 0, start), 1.);
-    assert_eq!(camera.deadline, Some(start + motion::FRAME));
-    assert_eq!(camera.sample(true, 10, 0, at(200)), 0.25);
-    assert_eq!(camera.sample(true, 10, 9, at(200)), -0.75);
-    assert_eq!(camera.sample(true, 10, 9, at(599)).signum(), -1.);
+    assert_eq!(camera.sample(true, 10, 0, start, cadence), 1.);
+    assert_eq!(camera.deadline, Some(start + cadence.interval()));
+    assert_eq!(camera.sample(true, 10, 0, at(200), cadence), 0.25);
+    assert_eq!(camera.sample(true, 10, 9, at(200), cadence), -0.75);
+    assert_eq!(camera.sample(true, 10, 9, at(599), cadence).signum(), -1.);
     assert_eq!(camera.deadline, Some(at(600)));
-    assert_eq!(camera.sample(true, 10, 9, at(600)), 0.);
+    assert_eq!(camera.sample(true, 10, 9, at(600), cadence), 0.);
     assert!(camera.deadline.is_none());
     for (systems, len, index) in [(true, 10, 3), (false, 10, 4), (false, 12, 5)] {
-        assert_eq!(camera.sample(systems, len, index, at(610)), 0.);
+        assert_eq!(camera.sample(systems, len, index, at(610), cadence), 0.);
         assert!(camera.deadline.is_none());
     }
 }
