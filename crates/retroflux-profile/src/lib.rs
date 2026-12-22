@@ -20,6 +20,7 @@ mod tests;
 mod window_contrast;
 pub use window_contrast::render_windows;
 mod worklist;
+mod workload;
 
 const MAX_SAFE: u64 = (1 << 53) - 1;
 /// Maximum capture size per side, including counter and timing arrays.
@@ -166,6 +167,7 @@ struct CaseReport {
     stacks: Vec<Stack>,
     stats: Value,
     trial_count: usize,
+    workload: workload::Workload,
 }
 
 /// Analyze a v1 profile (up to 32 MiB per revision). Compare only explicitly
@@ -371,6 +373,7 @@ fn build(profile: Profile, base: Option<&[u8]>) -> Result<Report, String> {
             None
         };
         cases.push(CaseReport {
+            workload: workload::Workload::route(&case.counters, case.trials[0].len()),
             insights,
             comparison,
             content_id: case.content_id,
@@ -447,6 +450,8 @@ pub fn explain(
     if count == 0 || count > len - start {
         return Err("requested interval outside capture".into());
     }
+    let workload = workload::Workload::route(&case.counters, len as usize)
+        .window(&case.counters, start as usize..(start + count) as usize);
     let omitted = count != len && !case.stacks.is_empty();
     if count != len {
         case.first = first;
@@ -465,7 +470,7 @@ pub fn explain(
     Ok(serde_json::json!({
         "schema":"retroflux.profile-explanation.v1", "project":profile.project, "revision":profile.revision,
         "name":case.name, "first":first, "frames":count, "trial_count":case.trials.len(),
-        "stats":stats, "insights":insights, "window_excludes_stacks":omitted,
+        "stats":stats, "insights":insights, "workload":workload, "window_excludes_stacks":omitted,
         "hotspots":suite.summary()["hotspots"]
     }))
 }

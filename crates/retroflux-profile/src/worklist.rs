@@ -22,10 +22,13 @@ pub(super) struct Lead {
 
 #[derive(Serialize)]
 pub(super) struct Window {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<super::insights::LocalSignal>,
     pub events: Option<String>,
     pub first: u64,
     pub last: u64,
     pub mean_ns: f64,
+    pub workload: super::workload::Workload,
 }
 
 fn window(case: &CaseReport, start: usize, counts: Option<&[u64]>) -> Window {
@@ -36,6 +39,8 @@ fn window(case: &CaseReport, start: usize, counts: Option<&[u64]>) -> Window {
         .map(|t| t.as_f64().unwrap())
         .sum();
     Window {
+        alternatives: vec![],
+        workload: case.workload.window(&case.counters, start..start + width),
         // A 60-frame counter sum can exceed the JS-safe integer range.
         events: counts.map(|v| v[start..start + width].iter().sum::<u64>().to_string()),
         first: case.first + start as u64,
@@ -114,7 +119,7 @@ fn confounder(case: &CaseReport, windows: &[Window], others: &[Value]) -> Option
 
 fn counter_lead(case: &CaseReport, signal: &Value, others: &[Value]) -> Lead {
     let counter = signal["counter"].as_str().unwrap();
-    let windows = contrast(case, &case.counters[counter]);
+    let mut windows = contrast(case, &case.counters[counter]);
     let mut evidence = format!(
         "Moves with frame time in {}/{} games recording it. Here: r {:+.2}, Δr {:+.2}.",
         signal["games"],
@@ -123,7 +128,15 @@ fn counter_lead(case: &CaseReport, signal: &Value, others: &[Value]) -> Lead {
         signal["delta_r"].as_f64().unwrap()
     );
     let action = if windows[0].events.as_deref() == Some("0") {
-        "No events in the slowest window. Look for a different cause there; check when this counter is active."
+        let w = &mut windows[0];
+        let start = slowest(case);
+        let range = start..start + (w.last - w.first + 1) as usize;
+        w.alternatives = super::insights::local_signals(case, range);
+        if w.alternatives.is_empty() {
+            "No events in the slowest window. No clear local association either. Sample that interval before choosing a cause."
+        } else {
+            "No events in the slowest window. Plot the local signals and sample that interval. Co-moving counters may describe the same work."
+        }
     } else if windows.len() == 2 {
         if let Some(note) = confounder(case, &windows, others) {
             evidence.push_str(&note);

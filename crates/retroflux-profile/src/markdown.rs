@@ -144,11 +144,57 @@ fn worklist(out: &mut String, report: &Report) {
                 write!(out, " · {n} events").unwrap();
             }
             out.push('\n');
+            describe_work(out, &w.workload, None);
+            for s in &w.alternatives {
+                writeln!(
+                    out,
+                    "  - Local signal · {}: r {:+.2}, Δr {:+.2}",
+                    s.counter, s.r, s.delta_r
+                )
+                .unwrap();
+                if !s.same_counts.is_empty() {
+                    writeln!(
+                        out,
+                        "    - Identical counts here: `{}`",
+                        s.same_counts.join("`, `")
+                    )
+                    .unwrap();
+                }
+            }
         }
         writeln!(out, "\n**Next:** {}", lead.action).unwrap();
         if lead.windows.len() == 2 {
             out.push_str("\nAfter sampling these two intervals, use `profile report --input slow/capture.json --control other/capture.json --output windows.json --html windows.html` to rank cost differences.\n");
         }
+    }
+}
+
+fn describe_work(
+    out: &mut String,
+    workload: &super::workload::Workload,
+    pick: Option<(&str, &str)>,
+) {
+    let mut parts = Vec::new();
+    for m in workload.markers.iter().take(2) {
+        parts.push(format!(
+            "{} · `{}` {:.2}× route avg",
+            m.group, m.counter, m.factor
+        ));
+    }
+    for ratio in &workload.ratios {
+        let Some(value) = ratio.value else { continue };
+        if pick.is_some_and(|(_, key)| key != ratio.numerator && key != ratio.denominator) {
+            continue;
+        }
+        parts.push(format!(
+            "`{}` / `{}`: {} / {} = {:.4}",
+            ratio.numerator, ratio.denominator, ratio.total, ratio.divisor, value
+        ));
+    }
+    if !parts.is_empty() {
+        let prefix = pick.map_or("  - ".into(), |(role, _)| format!("- {role}: "));
+        let separator = if pick.is_some() { " · " } else { "\n  - " };
+        writeln!(out, "{prefix}{}", parts.join(separator)).unwrap();
     }
 }
 
@@ -194,6 +240,10 @@ fn experiment(out: &mut String, report: &Report) {
             w.mean_ns / 1000.
         )
         .unwrap();
+    }
+    out.push('\n');
+    for w in &p.windows {
+        describe_work(out, &w.workload, Some((w.role, key)));
     }
     out.push_str("\nPair old/new builds on the peak window. ");
     if p.windows.iter().any(|w| w.role == "Repeat") {
@@ -359,7 +409,7 @@ fn routes<'a>(out: &mut String, report: &'a Report) -> &'a CaseReport {
         )
         .unwrap();
     }
-    out.push_str("\nCounter correlations and stack samples cover whole captured routes, not individual slow windows. Weak Δr can indicate a scene trend; negative r can indicate displaced work. Re-sample a window and a contrasting route before optimizing; confirm changes with paired release timings.\n");
+    out.push_str("\nWorkload labels indicate ≥1.5× route-average counts per frame on at least five active frames, not time attribution. Local signals use only the indicated window; other correlations and stack samples cover whole captured routes. Weak Δr can indicate a scene trend; negative r can indicate displaced work. Re-sample a window and a contrasting route before optimizing; confirm changes with paired release timings.\n");
     cases[0]
 }
 
@@ -378,6 +428,22 @@ fn queries(out: &mut String, json_name: &str, first: &CaseReport, report: &Repor
 jq '.worklist[0]' "$report"
 "#,
     );
+    if report
+        .cases
+        .iter()
+        .any(|case| !case.workload.ratios.is_empty())
+    {
+        out.push_str(r#"
+# Measured count ratios, not time. Null means no denominator events.
+jq -c '.cases[] | select(.workload.ratios | length > 0) | {name, ratios: .workload.ratios}' "$report"
+"#);
+    }
+    if report.worklist.iter().any(|lead| !lead.windows.is_empty()) {
+        out.push_str(r#"
+# Inspect workload spikes and alternative signals inside each lead's own intervals.
+jq -c '.worklist[] | .game as $game | .windows[] | {game:$game,first,last,workload,alternatives}' "$report"
+"#);
+    }
     if let Some(key) = &report.focus_counter {
         if report.window_contrast.is_some() {
             writeln!(

@@ -110,6 +110,10 @@ canvas { width:100%; display:block }
 #plan .track span { display:block; height:100%; background:var(--blue) }
 #plan .primary .track span { background:var(--mint) }
 #plan .meta { display:block }
+#workMix { margin:6px 0; color:var(--mint); overflow-wrap:anywhere }
+#ratios select { font:12px var(--mono); max-width:min(100%,35ch) }
+#leads .local { margin-top:8px; font-size:12px; display:grid; gap:4px }
+#leads .local button { text-align:left; white-space:normal; overflow-wrap:anywhere }
 #leads .rate { color:var(--blue); margin-top:6px }
 #leads { list-style:none; padding:0; margin:0 }
 #leads li { display:grid; grid-template-columns:30px minmax(0,1fr) minmax(0,1fr); gap:8px 14px; padding:16px 18px; border-top:1px solid var(--line) }
@@ -272,6 +276,16 @@ canvas { width:100%; display:block }
       <div class="group"><small id="cursor"></small><button id="slowest" type="button"></button></div>
     </form>
   </div>
+  <section class="panel pad" id="ratios" hidden>
+    <div class="row"><h3>Work per event</h3><small id="ratioScope"></small></div>
+    <p id="workMix"></p>
+    <div class="scroll"><table id="ratioTable" aria-label="Counter ratios for selection"></table></div>
+    <details id="customRatio"><summary>Compare any two counters</summary>
+      <div class="group"><select id="numerator" aria-label="Numerator"></select> / <select id="denominator" aria-label="Denominator"></select>
+      <strong id="customValue" aria-live="polite"></strong></div>
+    </details>
+    <p class="hint">Ratios divide totals, not frame averages. A dash means no denominator events. Workload labels compare counts/frame with this route’s average, not time spent. Select a counter to plot it.</p>
+  </section>
   <section class="panel pad" id="evidence" hidden>
     <div class="row"><h3>Slow vs typical frames</h3><small>Current build · Full interval · Unchanged by zoom</small></div>
     <ul class="hint" id="warnings"></ul>
@@ -520,6 +534,9 @@ function zoom(c,key,w) {
   jump('name');
 }
 const quantity = n => n == null ? 'missing' : n.toLocaleString('en-US',{maximumSignificantDigits:6});
+function signature(work) {
+  return (work?.markers ?? []).slice(0,2).map(m => m.group+' · '+m.counter+' '+m.factor.toFixed(2)+'× route avg').join(' · ');
+}
 function showPlan(key) {
   const plan = report.experiments[key];
   $('plan').replaceChildren();
@@ -541,6 +558,10 @@ function showPlan(key) {
       element('span',quantity(w.per_frame)+' events/frame · '+w.active+'/120 active'),track,
       element('span',`Frames ${w.first}–${w.last} · ${time(w.mean_ns)}/frame`,'meta'),
       element('span','Route average: '+quantity(w.route_per_frame)+' events/frame','meta'));
+    const mix = signature(w.workload);
+    if (mix) button.append(element('span',mix,'meta'));
+    const ratio = w.workload?.ratios.find(r => r.numerator === key || r.denominator === key);
+    if (ratio?.value != null) button.append(element('span',ratio.numerator+' / '+ratio.denominator+' = '+quantity(ratio.value),'meta'));
     button.onclick = () => zoom(c,key,w);
     $('plan').append(button);
   }
@@ -678,6 +699,22 @@ function worklist(leads, signals) {
       button.append(bar);
       button.onclick = () => zoom(c,lead.counter,w);
       windows.append(button);
+      const mix = signature(w.workload);
+      if (mix) windows.append(element('div',mix,'meta'));
+      if (w.alternatives?.length) {
+        const box = element('div','Local signals · frames '+w.first+'–'+w.last+' · plot to investigate','local');
+        for (const s of w.alternatives) {
+          const plot = element('button',s.counter+' · r '+correlation(s.r)+' · Δr '+correlation(s.delta_r));
+          plot.onclick = () => zoom(c,s.counter,w);
+          box.append(plot);
+          if (s.same_counts.length) {
+            const same = element('div','Identical counts here: ','hint');
+            for (const key of s.same_counts) same.append(link(key,()=>zoom(c,key,w)),' ');
+            box.append(same);
+          }
+        }
+        windows.append(box);
+      }
     }
     steps.append(windows);
     item.append(element('span',String(i+1).padStart(2,'0'),'rank'),why,steps);
@@ -807,9 +844,57 @@ function choose(c, selectedRow) {
     input.min = c.first;
     input.max = c.first + (c.ns.length - 1);
   }
+  $('ratios').hidden = keys.length < 2 && !c.workload?.markers.length;
+  $('customRatio').hidden = keys.length < 2;
+  const pair = [$('numerator').value, $('denominator').value];
+  const keep = pair.every(key => keys.includes(key));
+  for (const [i,id] of ['numerator','denominator'].entries()) {
+    $(id).replaceChildren(...keys.map(k => new Option(k,k)));
+    $(id).value = keep ? pair[i] : c.workload?.ratios[0]?.[id] ?? keys[i] ?? '';
+    $(id).onchange = showCustomRatio;
+  }
   evidence(c.insights);
   select(0,c.ns.length - 1);
   samples(c.stacks);
+}
+function total(key) {
+  let sum = 0n;
+  const series = game.counters[key];
+  for (let i=start;i<=end;i++) sum += BigInt(series[i]);
+  return sum;
+}
+function quotient(n,d) {
+  return d ? quantity(Number(n)/Number(d)) : '—';
+}
+function showCustomRatio() {
+  if ($('customRatio').hidden) return;
+  const n = total($('numerator').value), d = total($('denominator').value);
+  $('customValue').textContent = integer(n)+' / '+integer(d)+' = '+quotient(n,d);
+}
+function showWork() {
+  if ($('ratios').hidden) return;
+  $('ratioScope').textContent = 'Frames '+integer(game.first+start)+'–'+integer(game.first+end);
+  const markers = [];
+  for (const m of game.workload?.markers ?? []) {
+    const factor = Number(total(m.counter))/(end-start+1)/m.per_frame;
+    if (factor < 1.5) continue;
+    let active = 0;
+    for (let i=start;i<=end && active<5;i++) if (game.counters[m.counter][i]) active++;
+    if (active>=5) markers.push({...m,factor});
+  }
+  markers.sort((a,b)=>b.factor-a.factor);
+  const unique = markers.filter((m,i) => markers.findIndex(x=>x.group===m.group)===i);
+  $('workMix').textContent = signature({markers:unique});
+  const table = $('ratioTable');
+  table.replaceChildren();
+  table.hidden = !game.workload?.ratios.length;
+  if (!table.hidden) row(table,['Work','Per','Totals','Selection','Route'],'th');
+  for (const r of game.workload?.ratios ?? []) {
+    const n=total(r.numerator), d=total(r.denominator);
+    row(table,[link(r.numerator,()=>overlay(r.numerator)),link(r.denominator,()=>overlay(r.denominator)),
+      integer(n)+' / '+integer(d),quotient(n,d),r.value == null ? '—' : quantity(r.value)]);
+  }
+  showCustomRatio();
 }
 function select(a,b) {
   start = a;
@@ -842,6 +927,7 @@ function select(a,b) {
   }
   if (counters.rows.length === 1) empty(counters,6,'No frame counters recorded.');
   buckets(groups);
+  showWork();
   distribution();
   drawTimeline();
 }

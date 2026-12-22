@@ -20,6 +20,7 @@ pub(super) struct Pick {
     pub per_frame: f64,
     pub role: &'static str,
     pub route_per_frame: f64,
+    pub workload: super::workload::Workload,
 }
 
 struct Route<'a> {
@@ -63,6 +64,7 @@ impl<'a> Route<'a> {
         let ns = &self.case.ns.as_array().unwrap()[i..i + WIDTH];
         let first = self.case.first + i as u64;
         Pick {
+            workload: self.case.workload.window(&self.case.counters, i..i + WIDTH),
             role,
             game: self.case.name.clone(),
             first,

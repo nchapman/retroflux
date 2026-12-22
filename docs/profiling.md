@@ -195,6 +195,42 @@ the highest mean frame time. This is a search order, not an estimate of savings.
   estimate for the same leading leaf in another qualifying game, if available.
   Collect new stacks to attribute time to a particular window.
 
+### Why is this interval slow when the top counter is idle?
+
+If the leading moving counter records no events in the slowest window,
+Lab rechecks **all** counters inside that window. Select a local signal
+to zoom and overlay it. Up to three distinct traces are ranked by r + Δr
+using the same positive association thresholds as the route screen
+(r ≥ 0.50, Δr ≥ 0.30, ≥5 active frames and higher counts in slow than
+typical frames). Up to three more counters with identical counts appear
+alongside each trace. They are not independent evidence. Tied cohorts,
+constant work or fewer than 20 frames can leave no local signal. Sample
+the interval rather than attributing a route-wide stack to it.
+
+Workload labels highlight unusual **counts per frame**, not host time or
+game state. For example, high media activity isn't proof of a loading
+screen. Lab compares selected CPU, rendering, media, transfer and audio
+counters with their own full-capture averages for that game. A label
+requires ≥1.5× the average and ≥5 active frames. The strongest increase
+per group wins; cards show at most two groups. No label means no known
+marker cleared the threshold, not that the machine was idle.
+
+**Work per event** compares selection and route totals. For example, 150
+hunks decoded for 150 sectors read is 1 decode/sector. This alone says
+nothing about repeated addresses: trace hunk identities before proposing
+a larger cache. Other pairs include cache misses/instruction, texture
+misses/sample, reused lines/line, bytes/DMA transfer and sprite rows/tile
+row. Select either counter to plot it, or compare any two recorded
+counters. Ratios divide sums, not individual frame ratios. Missing
+counter pairs are omitted and zero denominators give a dash (JSON null).
+
+In JSON, `cases[].workload` has the marker baselines and route ratios.
+Worklist and experiment windows carry their own `workload`, as does
+`profile explain` for the requested interval relative to the entire input
+case. Ratio totals are decimal strings to preserve large counts.
+`worklist[].windows[].alternatives` is present only for local matches.
+The Markdown brief includes queries for inspecting them offline.
+
 ### Where should I test a change?
 
 Use **Where to test** to select a recorded counter. For example, if a change

@@ -131,6 +131,71 @@ fn separate_volume_from_leaf_cost_and_identify_a_shift_in_callers() {
 }
 
 #[test]
+fn explain_an_inactive_lead_with_local_work_not_the_full_route_trend() {
+    let mut input = profile();
+    let case = &mut input["cases"][0];
+    let draws: Vec<_> = (0..1200).map(|i| if i < 60 { 0 } else { i % 10 }).collect();
+    let reads: Vec<_> = (0..1200)
+        .map(|i| if i < 60 { 1 + i % 4 } else { 0 })
+        .collect();
+    let times: Vec<_> = (0..1200)
+        .map(|i| if i < 60 { 7 + reads[i] } else { 1 + draws[i] })
+        .collect();
+    case["trials"] = json!([times]);
+    case["counters"] = json!({"dist.gpu.primitive.triangles":draws, "media.hunks_decoded":reads,"other":reads,
+        "media.sectors_read":vec![4;1200],"gpu.texture_samples":vec![0;1200],"gpu.texture_misses":vec![0;1200]});
+    let data = single(&input).unwrap();
+    let slow = &data["worklist"][0]["windows"][0];
+    assert_eq!(slow["alternatives"][0]["counter"], "media.hunks_decoded");
+    assert_eq!(slow["alternatives"][0]["delta_r"], 1.);
+    assert_eq!(slow["alternatives"][0]["same_counts"], json!(["other"]));
+    assert_eq!(slow["alternatives"].as_array().unwrap().len(), 1);
+    assert_eq!(slow["workload"]["markers"][0]["group"], "Media");
+    let ratios = &slow["workload"]["ratios"];
+    assert_eq!(ratios[0]["value"], 0.625);
+    assert_eq!(ratios[1]["value"], Value::Null);
+    assert_eq!(ratios.as_array().unwrap().len(), 2);
+    let bytes = serde_json::to_vec(&input).unwrap();
+    let out = explain(&bytes, None, Some(12), Some(60), None).unwrap();
+    assert_eq!(out["workload"], slow["workload"]);
+    let files = render_bundle(&[&bytes], None, "a.json").unwrap();
+    assert!(files.markdown.contains("media.hunks_decoded: r +1.00"));
+    assert!(files.markdown.contains("150 / 240"));
+}
+
+#[test]
+fn workload_uses_totals_and_filters_isolated_spikes_and_unknown_units() {
+    let mut input = profile();
+    let case = &mut input["cases"][0];
+    case["trials"] = json!([vec![100; 240]]);
+    let burst = |n| [vec![1; n], vec![0; 240 - n]].concat();
+    case["counters"] = json!({
+        "cpu.instructions": burst(120), "cpu.cache_misses": burst(60),
+        "gpu.raster_pixels":burst(4),"media.hunks_decoded":burst(5),
+        "media.unknown":burst(10),"gpu.texture_misses":burst(10)
+    });
+    let data = single(&input).unwrap();
+    let work = &data["experiments"]["cpu.instructions"]["windows"][0]["workload"];
+    assert_eq!(work["markers"].as_array().unwrap().len(), 2);
+    assert_eq!(work["markers"][0]["group"], "Media");
+    assert_eq!(work["markers"][1]["group"], "CPU");
+    assert_eq!(work["markers"][1]["factor"], 2.);
+    assert_eq!(work["ratios"].as_array().unwrap().len(), 1);
+    assert_eq!(work["ratios"][0]["value"], 0.5);
+}
+
+#[test]
+fn route_ratios_keep_exact_large_totals_and_weight_the_denominator() {
+    let mut input = profile();
+    input["cases"][0]["counters"] =
+        json!({"dma.bytes":[MAX_SAFE,MAX_SAFE-1],"dma.transfers":[1,3]});
+    let data = single(&input).unwrap();
+    let r = &data["cases"][0]["workload"]["ratios"][0];
+    assert_eq!(r["total"], (2 * MAX_SAFE - 1).to_string());
+    assert_eq!(r["value"], (2 * MAX_SAFE - 1) as f64 / 4.);
+}
+
+#[test]
 fn an_inactive_slow_window_is_not_matched_to_another_zero() {
     let mut input = profile();
     let case = &mut input["cases"][0];
@@ -146,5 +211,6 @@ fn an_inactive_slow_window_is_not_matched_to_another_zero() {
     let lead = &data["worklist"][0];
     assert_eq!(lead["windows"][0]["events"], "0");
     assert_eq!(lead["windows"][1]["events"], "270");
+    assert!(lead["windows"][0].get("alternatives").is_none());
     assert!(lead["action"].as_str().unwrap().contains("No events"));
 }
