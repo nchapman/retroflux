@@ -1,0 +1,196 @@
+"""Offline checks for vendored release builds and their distribution ZIPs."""
+
+from contextlib import ExitStack
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import release_build as release
+
+
+VERSION = "0.2.0"
+PSX = '''id = "retroflux_psx"
+expected_name = "retroflux-psx"
+display_name = "Sony PlayStation (PSX) (retroflux-psx)"
+systemname = "Sony PlayStation (PSX)"
+license = "GPL-2.0-or-later"
+supports_no_game = false
+savestate = true
+[[firmware]]
+name = "scph5501.bin"
+description = "PlayStation US BIOS (SCPH-5501, 512 KiB)"
+required = true
+'''
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.src, self.out, self.work = root / "src", root / "out", root / "work"
+        self.out.mkdir()
+        self.work.mkdir()
+        for name in (".cargo/config.toml", "REBUILD.txt", "Cargo.lock", "COPYING", "NOTICE-Beetle",
+                     "LICENSE-profile-tools", "vendor/retroflux-libretro-sys/libretro.h",
+                     "notices/retroflux/LICENSE", "notices/DEPENDENCIES.txt", "vendor/crate/LICENSE-MIT",
+                     "vendor/crate/LICENSES/Apache-2.0.txt", "vendor/font/FiraMono-LICENSE",
+                     "vendor/crate/src/copying.rs", "target/private/NOTICE", "game.bin"):
+            self.write(name, name)
+        self.write("REVISION", "a" * 40 + "\n")
+        self.write("Cargo.toml", '[workspace.package]\nversion="0.2.0"\n[package]\nname="retroflux-psx"')
+        self.write("libretro/core-info.toml", PSX)
+
+    def write(self, name, text):
+        path = self.src / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def build_psx(self, symbols):
+        # Simulate only external commands, including the native ABI worker. Exercise
+        # real header checks, staging, Android export checks and archive handling.
+        def command(args, **kwargs):
+            if args[0] == "rustc":
+                stdout = "host: x86_64-unknown-linux-gnu\nrelease: 1.99.0\n"
+            elif args[0] == "cargo":
+                self.assertIn("--frozen", args)
+                self.assertIn("retroflux-psx-libretro", args)
+                env = kwargs["env"]
+                self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
+                triple = args[args.index("--target") + 1]
+                output = Path(env["CARGO_TARGET_DIR"]) / triple / "release"
+                output.mkdir(parents=True)
+                android = triple == "aarch64-linux-android"
+                if android:
+                    self.assertTrue(env["CC_aarch64_linux_android"].endswith("android24-clang"))
+                elf = bytearray(64)
+                elf[:7] = b"\x7fELF\x02\x01\x01"
+                elf[16:20] = bytes([3, 0, 183 if android else 62, 0])
+                (output / "libretroflux_psx_libretro.so").write_bytes(elf)
+                stdout = None
+            elif args[0] == sys.executable:
+                self.assertEqual(args[-3].name, "retroflux_psx_libretro.so")
+                self.assertEqual(args[-1], "")
+                stdout = b'["retroflux-psx", "0.2.0", "chd|cue|bin", true]'
+            else:
+                self.assertEqual(args[0].name, "llvm-nm")
+                self.assertIn("--defined-only", args)
+                stdout = symbols
+            return subprocess.CompletedProcess(args, 0, stdout=stdout)
+
+        with patch("subprocess.run", side_effect=command):
+            release.build(self.src, self.out, release.PSX, VERSION, self.work / "ndk", self.work)
+
+    def test_psx_pair_includes_required_bios_metadata_but_no_bios(self):
+        self.build_psx("".join(f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS))
+        for target, suffix, extensions in (("linux-x86_64", ".so", "chd|cue|bin"),
+                                            ("android-arm64", "_android.so", "chd|bin")):
+            with zipfile.ZipFile(self.out / f"retroflux-psx-0.2.0-{target}.zip") as archive:
+                info = tomllib.loads(archive.read("retroflux_psx_libretro.info").decode())
+                self.assertEqual(info["supported_extensions"], extensions)
+                self.assertEqual(info["firmware_count"], 1)
+                self.assertEqual(info["firmware0_path"], "scph5501.bin")
+                self.assertEqual(info["firmware0_opt"], "false")
+                self.assertEqual(info["needs_fullpath"], "true")
+                self.assertEqual(info["license"], "GPL-2.0-or-later")
+                self.assertEqual(archive.read("REVISION").strip(), b"a" * 40)
+                self.assertIn(b"scph5501.bin", archive.read("INSTALL.md"))
+                self.assertIn(b"retroflux-psx-0.2.0-source-vendored.tar.gz", archive.read("INSTALL.md"))
+                self.assertEqual(set(archive.namelist()), {
+                    "retroflux_psx_libretro" + suffix, "retroflux_psx_libretro.info", "REVISION", "INSTALL.md",
+                    "COPYING", "NOTICE-Beetle", "LICENSE-profile-tools", "notices/retroflux/LICENSE",
+                    "notices/DEPENDENCIES.txt", "notices/vendor/crate/LICENSE-MIT",
+                    "notices/vendor/crate/LICENSES/Apache-2.0.txt", "notices/vendor/font/FiraMono-LICENSE",
+                    "notices/vendor/retroflux-libretro-sys/libretro.h"})
+
+    def test_windows_frontend_probes_pulse_and_packages_only_dynamic_build(self):
+        self.write("Cargo.toml", '[workspace.package]\nversion="0.2.0"')
+        self.write("LICENSE", "MIT")
+        self.write("crates/retroflux-libretro-sys/libretro.h", "header")
+        steps = []
+
+        def command(args, **kwargs):
+            if args[0] == "rustc":
+                stdout = "host: x86_64-pc-windows-msvc\nrelease: 1.99.0\n"
+            elif args[0] == "cargo":
+                self.assertIn("--frozen", args)
+                self.assertNotIn("--features", args)
+                self.assertEqual(list(args[-6:]), ["-p", "retroflux", "-p", "retroflux-lab",
+                                                  "-p", "retroflux-pulse-libretro"])
+                out = Path(kwargs["env"]["CARGO_TARGET_DIR"]) / "x86_64-pc-windows-msvc/release"
+                out.mkdir(parents=True)
+                for app in ("retroflux.exe", "retroflux-lab.exe", "retroflux.pdb"):
+                    (out / app).write_bytes(b"app")
+                pe = bytearray(90)
+                pe[:2], pe[60] = b"MZ", 64
+                pe[64:70], pe[87], pe[88:] = b"PE\0\0\x64\x86", 0x20, b"\x0b\x02"
+                (out / "retroflux_pulse_libretro.dll").write_bytes(pe)
+                stdout = None
+            elif args[0] == sys.executable:
+                stdout = b'["Pulse", "0.2.0", "pulse", false]'
+            else:
+                self.assertEqual(args[3].name, "retroflux_pulse_libretro.dll")
+                steps.append((args[0].name, args[1]))
+                stdout = "Frames: 60\n"
+            return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+
+        with patch("subprocess.run", side_effect=command), patch.object(sys, "platform", "win32"):
+            release.build(self.src, self.out, release.FRONTEND, VERSION, None, self.work)
+        self.assertEqual(steps, [("retroflux-lab.exe", "conformance"), ("retroflux.exe", "run")])
+        with zipfile.ZipFile(self.out / "retroflux-0.2.0-windows-x86_64.zip") as archive:
+            self.assertIn("retroflux.exe", archive.namelist())
+            self.assertIn("retroflux-lab.exe", archive.namelist())
+            self.assertIn("retroflux_pulse_libretro.dll", archive.namelist())
+            self.assertNotIn("retroflux.pdb", archive.namelist())
+
+    def test_bad_android_exports_roll_back_native_zip(self):
+        with self.assertRaisesRegex(ValueError, "retro_run"):
+            self.build_psx("         U retro_run\n")
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_invalid_source_rejected_before_build(self):
+        for product, version in ((release.FRONTEND, VERSION), (release.PSX, "0.2.1")):
+            with self.assertRaisesRegex(ValueError, "product or version"):
+                release.validate_source(self.src, self.out, product, version)
+        self.write("REVISION", "short")
+        with self.assertRaisesRegex(ValueError, "REVISION"):
+            release.validate_source(self.src, self.out, release.PSX, VERSION)
+
+    def test_refuse_mismatched_core_or_optional_psx_bios(self):
+        for old, new in (("required = true", "required = false"), ("scph5501", "scph5500"),
+                         ("GPL-2.0-or-later", "GPL-2.0-only"), ("retroflux_psx", "retroflux_gb")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                release.render_info(tomllib.loads(PSX.replace(old, new)), release.PSX, VERSION,
+                                    "windows-x86_64", [release.PSX, VERSION, "chd|bin", True])
+
+    def test_genesis_requires_license_and_discloses_redistribution_terms(self):
+        self.write("LICENSE-Genesis-Plus-GX.txt", "license")
+        with self.assertRaises(FileNotFoundError):
+            release.notices(self.src, release.GENESIS)
+        self.write("NOTICE-Genesis-Plus-GX.md", "notice")
+        files = release.notices(self.src, release.GENESIS)
+        self.assertIn("LICENSE-Genesis-Plus-GX.txt", files)
+        doc = release.install(release.GENESIS, VERSION, "windows-x86_64", "retroflux_genesis_libretro.dll")
+        self.assertIn(b"No sale or commercial use", doc)
+        self.assertIn(b"complete corresponding source", doc)
+
+    def test_executable_modes_and_no_overwrite(self):
+        path = self.out / "frontend.zip"
+        with ExitStack() as rollback:
+            release.write_zip(path, {"retroflux": b"app", "retroflux-lab": b"lab", "LICENSE": b"MIT"}, rollback)
+            rollback.pop_all()
+        with self.assertRaises(FileExistsError), ExitStack() as rollback:
+            release.write_zip(path, {}, rollback)
+        with zipfile.ZipFile(path) as archive:
+            for name in ("retroflux", "retroflux-lab"):
+                self.assertEqual(archive.getinfo(name).external_attr >> 16 & 0o777, 0o755)
+            self.assertEqual(archive.getinfo("LICENSE").external_attr >> 16 & 0o777, 0o644)
+
+
+if __name__ == "__main__":
+    unittest.main()

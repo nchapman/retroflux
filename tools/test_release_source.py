@@ -1,0 +1,122 @@
+"""Offline tests for the public corresponding-source recipe."""
+
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import release_source as recipe
+
+
+class SourceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name).resolve()
+        self.src = self.out / "source"
+        self.src.mkdir()
+
+    def write(self, name, text):
+        path = self.src / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def tag(self):
+        recipe.git(self.src, "init", "-q")
+        recipe.git(self.src, "add", ".")
+        recipe.git(self.src, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                   "commit", "-qm", "fixture", "--no-gpg-sign")
+        recipe.git(self.src, "tag", "-a", "v1.2.3", "-m", "release")
+        return recipe.git(self.src, "rev-parse", "HEAD")
+
+    def test_virtual_frontend_workspace_is_archived_without_local_overrides(self):
+        self.write("Cargo.toml", '[workspace]\nmembers=["apps/*"]\nresolver="3"\n'
+                   '[workspace.package]\nversion="1.2.3"\n')
+        for name in ("retroflux", "retroflux-lab", "retroflux-pulse-libretro"):
+            self.write(f"apps/{name}/Cargo.toml", f'[package]\nname="{name}"\nversion.workspace=true\nedition="2024"\n')
+            self.write(f"apps/{name}/src/lib.rs", "")
+        recipe.cargo(self.src, self.out / "cargo", "generate-lockfile", "--offline")
+        self.write(recipe.HEADER, "exact header\n")
+        self.write("LICENSE", "exact license\n")
+        self.write(".gitignore", ".cargo/\n.env\n")
+        revision = self.tag()
+        self.write(".cargo/config.toml", "invalid local overrides")
+        self.write(".env", "not part of release")
+        archive = recipe.build(self.src, self.out, "retroflux", "1.2.3")
+        self.assertEqual(archive.name, "retroflux-1.2.3-source-vendored.tar.gz")
+        with tarfile.open(archive) as tar:
+            self.assertTrue(all(m.isfile() and m.name.startswith("retroflux-1.2.3/") for m in tar))
+            tar.extractall(self.out, filter="data")
+        root = self.out / "retroflux-1.2.3"
+        self.assertEqual((root / "REVISION").read_bytes(), revision)
+        self.assertFalse((root / ".env").exists())
+        self.assertNotIn("overrides", (root / ".cargo/config.toml").read_text())
+        self.assertEqual((root / "notices/retroflux/LICENSE").read_bytes(), b"exact license\n")
+        self.assertEqual((root / recipe.HEADER).read_bytes(), b"exact header\n")
+        self.assertIn("--frozen --release -p retroflux -p retroflux-lab -p retroflux-pulse-libretro",
+                      (root / "REBUILD.txt").read_text())
+        recipe.cargo(root, self.out / "offline", "metadata", "--format-version=1", "--frozen")
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            recipe.build(self.src, self.out, "retroflux", "1.2.3")
+
+    def test_tracked_private_and_dirty_inputs_fail_before_vendoring(self):
+        self.write("profile.local.toml", "private")
+        self.tag()
+        with self.assertRaisesRegex(ValueError, "private"):
+            recipe.build(self.src, self.out, "retroflux-psx", "1.2.3")
+        self.write("untracked", "dirty")
+        with self.assertRaisesRegex(ValueError, "clean worktree"):
+            recipe.build(self.src, self.out, "retroflux-psx", "1.2.3")
+        self.assertFalse(list(self.out.glob("*.tar.gz")))
+
+    def test_product_version_and_exact_sdk_pin_are_checked(self):
+        self.write("Cargo.toml", '[workspace.package]\nversion="1.2.3"\n[package]\nname="retroflux-psx"')
+        rev = "a" * 40
+        lock = ''.join(f'[[package]]\nname="{p}"\nversion="1.2.3"\n'
+                       for p in ("retroflux-psx", "retroflux-psx-libretro", "retroflux-sdk"))
+        lock += f'source="git+https://github.com/nchapman/retroflux.git?rev={rev}#{rev}"\n'
+        self.write("Cargo.lock", lock)
+        recipe.locked(self.src, "retroflux-psx", "1.2.3")
+        with self.assertRaisesRegex(ValueError, "product"):
+            recipe.locked(self.src, "retroflux-nes", "1.2.3")
+        with self.assertRaisesRegex(ValueError, "version"):
+            recipe.locked(self.src, "retroflux-psx", "1.2.4")
+        for bad in (lock.replace(f"#{rev}", "#" + "b" * 40), lock.replace("https://github.com", "file:///tmp")):
+            self.write("Cargo.lock", bad)
+            with self.assertRaisesRegex(ValueError, "unpinned"):
+                recipe.locked(self.src, "retroflux-psx", "1.2.3")
+
+    def test_unknown_missing_or_changed_dependency_notice_fails(self):
+        self.write("vendor/test/Cargo.toml", "")
+        self.write("vendor/test/.cargo-checksum.json", '{"files":{}}')
+        pkg = {"source": recipe.REGISTRY, "name": "test", "license": "MIT",
+               "manifest_path": str(self.src / "vendor/test/Cargo.toml")}
+        with self.assertRaisesRegex(ValueError, "missing license text"):
+            recipe.notices(self.src, [pkg])
+        with patch.object(subprocess, "check_output", return_value=b"changed"):
+            with self.assertRaisesRegex(ValueError, "unreviewed license"):
+                recipe.upstream_license("org/repo", "a" * 40, "LICENSE", "0" * 64)
+
+    def test_missing_or_changed_vendored_file_fails_despite_valid_manifest(self):
+        self.write("vendor/test/.cargo-checksum.json", '{"files":{"src/lib.rs":"' + "0" * 64 + '"}}')
+        with self.assertRaises(FileNotFoundError):
+            recipe.verify_crate(self.src / "vendor/test")
+        self.write("vendor/test/src/lib.rs", "changed")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            recipe.verify_crate(self.src / "vendor/test")
+
+    def test_rebuild_scope(self):
+        self.assertNotIn("--features", recipe.rebuild("retroflux"))
+        for product in recipe.PRODUCTS[1:]:
+            text = recipe.rebuild(product)
+            self.assertIn(f"--lib -p {product}-libretro --target aarch64-linux-android", text)
+            self.assertIn("aarch64-linux-android24-clang", text)
+        for version in ("v1.2.3", "1.2.3-rc.1", "1.2.3+dev", "1.2.03"):
+            with self.assertRaisesRegex(ValueError, "stable version"):
+                recipe.build(self.src, self.out, "retroflux", version)
+
+
+if __name__ == "__main__":
+    unittest.main()

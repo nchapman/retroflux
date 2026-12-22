@@ -1,6 +1,6 @@
 # Retroflux
 
-[Source v0.2.0](https://github.com/nchapman/retroflux/tree/v0.2.0) · [Binaries v0.1.0](https://github.com/nchapman/retroflux/releases/tag/v0.1.0) · [Installation and build instructions](docs/releases.md)
+[Download v0.2.0](https://github.com/nchapman/retroflux/releases/tag/v0.2.0) · [Installation and build instructions](docs/releases.md)
 
 Retroflux is a Rust frontend for libretro cores and an SDK for writing emulators.
 Play a game, record the controls, then replay the same session against two builds
