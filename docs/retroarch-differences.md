@@ -85,8 +85,9 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   not aliases for firmware or saves. See `runloop.c:2604–2636` and [tests][env].
 - **`SET_DISK_CONTROL_EXT_INTERFACE`.** RetroArch pairs path lookup with
   initial-image selection ([drive checks](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/disk_control_interface.c#L151-L195)).
-  We can request each optional label or path independently for an existing
-  image. We accept nonempty UTF-8 terminated inside a 4,096-byte buffer,
+  Our host can request each optional label or path independently for an
+  existing image. The [SDK and exporter still lack standard disk control](compatibility.md#standard-disk-control-for-psx).
+  The host accepts nonempty UTF-8 terminated inside a 4,096-byte buffer,
   not arbitrary native path bytes. Unavailable metadata returns `None`;
   we never open it or edit the playlist. Revisit before adding initial-disc
   persistence, editing or native path handling. See [disc tests](../crates/retroflux-libretro/src/loader/disc/tests.rs).
