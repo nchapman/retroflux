@@ -6,18 +6,25 @@ fn camera_wraps_retargets_without_a_jump_and_stops_on_time() {
     let mut camera = motion::Camera::default();
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
-    assert_eq!(camera.sample(true, 10, 9, start, cadence), 0.);
+    let next = |now| cadence.next(start, now);
+    assert_eq!(camera.sample(true, 10, 9, start, next(start)), 0.);
     assert!(camera.deadline.is_none());
-    assert_eq!(camera.sample(true, 10, 0, start, cadence), 1.);
+    assert_eq!(camera.sample(true, 10, 0, start, next(start)), 1.);
     assert_eq!(camera.deadline, Some(start + cadence.interval()));
-    assert_eq!(camera.sample(true, 10, 0, at(200), cadence), 0.25);
-    assert_eq!(camera.sample(true, 10, 9, at(200), cadence), -0.75);
-    assert_eq!(camera.sample(true, 10, 9, at(599), cadence).signum(), -1.);
+    assert_eq!(camera.sample(true, 10, 0, at(200), next(at(200))), 0.25);
+    assert_eq!(camera.sample(true, 10, 9, at(200), next(at(200))), -0.75);
+    assert_eq!(
+        camera.sample(true, 10, 9, at(599), next(at(599))).signum(),
+        -1.
+    );
     assert_eq!(camera.deadline, Some(at(600)));
-    assert_eq!(camera.sample(true, 10, 9, at(600), cadence), 0.);
+    assert_eq!(camera.sample(true, 10, 9, at(600), next(at(600))), 0.);
     assert!(camera.deadline.is_none());
     for (systems, len, index) in [(true, 10, 3), (false, 10, 4), (false, 12, 5)] {
-        assert_eq!(camera.sample(systems, len, index, at(610), cadence), 0.);
+        assert_eq!(
+            camera.sample(systems, len, index, at(610), next(at(610))),
+            0.
+        );
         assert!(camera.deadline.is_none());
     }
 }
@@ -67,6 +74,45 @@ fn carousel_mirrors_artwork_with_falloff_inside_the_primary_clip() {
     assert!(red(250) > red(300) && red(300) > red(350));
     assert_eq!(red(361), 0);
     assert!(menu.deadline().is_none());
+}
+
+#[test]
+fn a_marquee_started_between_video_fade_ticks_shares_the_presentation_budget() {
+    let dir = fixture(
+        r#"<view name="gamelist"><textlist name="games"/>
+        <video name="movie"><path>./clip.mp4</path><size>0.25 0.25</size><fadeInTime>1</fadeInTime></video>
+        <text name="ticker"><size>0.04 0.1</size><text>A long title that must scroll</text>
+        <container>true</container><containerType>horizontal</containerType><containerStartDelay>0</containerStartDelay></text>
+        </view>"#,
+    );
+    fs::write(dir.path().join("clip.mp4"), media::preview()).unwrap();
+    let mut ui = crate::ui::new();
+    for rate in [59_940, 120_000] {
+        let mut menu = Menu::default();
+        menu.select_demo(0);
+        menu.cadence = Cadence::from_millihertz(Some(rate));
+        menu.set_theme(dir.path(), Settings::default()).unwrap();
+        settle(&mut menu, &mut ui);
+        let period = menu.cadence.interval();
+        // Keep the same video playing, but restart the marquee on a new row.
+        assert!(menu.navigate(Movement::List(Navigation::Down), false));
+        let mut theme = menu.theme.take().unwrap();
+        let start = theme.deadline.unwrap() + period / 2;
+        let mut now = start;
+        for _ in 0..6 {
+            theme.playback.begin();
+            theme.paint(&mut menu, &mut ui, viewport(), now).unwrap();
+            theme.playback.finish();
+            assert!(theme.playback.fade_end.is_some());
+            assert!(theme.scroll.as_ref().unwrap().deadline.is_some());
+            now = theme.deadline().unwrap();
+        }
+        assert!(
+            now > start + 5 * period && now <= start + 6 * period,
+            "six ticks at {rate} mHz only covered {:?}",
+            now - start
+        );
+    }
 }
 
 #[test]

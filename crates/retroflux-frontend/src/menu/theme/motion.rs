@@ -7,7 +7,6 @@ use retroflux_theme::{Animation, Profile};
 use retroflux_ui::{Color, Frame, Rect, Ui, Viewport};
 
 use super::{Message, data::Key};
-use crate::cadence::Cadence;
 
 /// Travel in item units relative to the current selection. This avoids
 /// subpixel precision loss on large lists and needs no per-item timelines.
@@ -32,7 +31,7 @@ impl Camera {
         len: usize,
         index: usize,
         now: Instant,
-        cadence: Cadence,
+        next_frame: Instant,
     ) -> f32 {
         let mut offset = 0.;
         if let Some((start, duration, distance)) = self.leg {
@@ -68,11 +67,9 @@ impl Camera {
             let ms = (offset.abs() * 600.).clamp(200., 400.);
             self.leg = (offset != 0.).then_some((now, Duration::from_millis(ms as u64), offset));
         }
-        self.deadline = self.leg.map(|(start, duration, _)| {
-            // Asset arrivals can request extra layouts between two ticks.
-            // Don't let those postpone the next tick, or replay missed ones.
-            cadence.next(start, now).min(start + duration)
-        });
+        self.deadline = self
+            .leg
+            .map(|(start, duration, _)| next_frame.min(start + duration));
         offset
     }
 }
@@ -105,7 +102,7 @@ impl Motion {
         profile: &Profile,
         frame: Layer,
         now: Instant,
-        cadence: Cadence,
+        next_frame: Instant,
     ) -> (Layer, Option<Instant>) {
         let viewport = frame.viewport();
         if self
@@ -146,7 +143,7 @@ impl Motion {
             self.active = None;
             return (frame, None);
         }
-        let mut next = cadence.next(start, now).min(end);
+        let mut next = next_frame.min(end);
         if fade {
             let black = start + Duration::from_millis(120);
             let resume = start + Duration::from_millis(320);

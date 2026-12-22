@@ -10,6 +10,7 @@ use cosmic_text::{
 };
 
 use crate::element::Image;
+use crate::frame::{Button, Target};
 use crate::{Color, Frame, Primitive, Rect, Ui, Viewport};
 
 /// Image-local effects, applied before clipping to the canvas.
@@ -234,8 +235,7 @@ impl<M> Canvas<'_, M> {
     /// Keep keyboard/controller focus on an incoming item while its pointer
     /// target is still outside the visible clip during a transition.
     pub fn focus_only(&mut self, action: M) {
-        self.frame.focus = Some(self.frame.targets.len());
-        self.frame.targets.push((Rect::default(), action));
+        self.add_target(Target::fixed(Rect::default(), action), true);
     }
 
     /// Remove interaction from lower layers before painting a modal panel.
@@ -251,11 +251,43 @@ impl<M> Canvas<'_, M> {
 
     pub fn target(&mut self, bounds: Rect, action: M, focused: bool) {
         if let Some(clip) = self.clip.intersect(self.frame.viewport.pixels(bounds)) {
-            if focused {
-                self.frame.focus = Some(self.frame.targets.len());
-            }
-            self.frame.targets.push((clip, action));
+            self.add_target(Target::fixed(clip, action), focused);
         }
+    }
+
+    /// Keep the button's identity independent of its changing visible clip.
+    pub(crate) fn row_target(
+        &mut self,
+        bounds: Rect,
+        action: M,
+        focused: bool,
+        list: Rect,
+        index: usize,
+        part: usize,
+    ) {
+        let view = self.frame.viewport;
+        if let Some(bounds) = self.clip.intersect(view.pixels(bounds)) {
+            let button = Button::Row {
+                list: view.pixels(list),
+                index,
+                part,
+            };
+            self.add_target(
+                Target {
+                    bounds,
+                    action,
+                    button,
+                },
+                focused,
+            );
+        }
+    }
+
+    fn add_target(&mut self, target: Target<M>, focused: bool) {
+        if focused {
+            self.frame.focus = Some(self.frame.targets.len());
+        }
+        self.frame.targets.push(target);
     }
 
     /// Natural single-line width before wrapping or ellipsis.

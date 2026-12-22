@@ -8,7 +8,6 @@ use retroflux_ui::{Rect, TextAlign, TextStyle, Viewport};
 
 use super::Painter;
 use super::data::{Key, Page};
-use crate::cadence::Cadence;
 
 const LABEL_BYTES: usize = 32 * 1024;
 
@@ -16,7 +15,7 @@ pub(super) struct Scroll {
     selection: (Key, usize, usize, u64, Viewport),
     start: Instant,
     now: Instant,
-    cadence: Cadence,
+    next_frame: Instant,
     pub deadline: Option<Instant>,
     paragraphs: HashMap<String, (String, Vec<String>)>,
     remaining: usize,
@@ -30,7 +29,7 @@ impl Scroll {
         key: &Key,
         viewport: Viewport,
         now: Instant,
-        cadence: Cadence,
+        next_frame: Instant,
     ) -> Self {
         let depth = match page {
             Page::Library(browser, _) => browser.depth(),
@@ -39,7 +38,7 @@ impl Scroll {
         let selection = (key.clone(), index, depth, page.revision(), viewport);
         if let Some(mut scroll) = previous.filter(|s| s.selection == selection) {
             scroll.now = now;
-            scroll.cadence = cadence;
+            scroll.next_frame = next_frame;
             scroll.deadline = None;
             scroll.remaining = LABEL_BYTES;
             return scroll;
@@ -48,7 +47,7 @@ impl Scroll {
             selection,
             start: now,
             now,
-            cadence,
+            next_frame,
             deadline: None,
             paragraphs: HashMap::new(),
             remaining: LABEL_BYTES,
@@ -88,7 +87,7 @@ impl Scroll {
         } else if phase >= delay + travel {
             after(cycle - phase)
         } else {
-            self.cadence.next(self.start, self.now)
+            self.next_frame
         };
         self.deadline = Some(self.deadline.map_or(next, |d| d.min(next)));
         ((phase - delay) * speed).clamp(0., distance)

@@ -11,7 +11,7 @@ fn modal_replaces_the_lower_targets_and_focus() {
     let frame = screen.finish();
     assert_eq!(frame.confirm(), Some(&2));
     assert_eq!(frame.hit_test(80., 240.), None);
-    assert!(frame.targets.iter().any(|(_, action)| *action == 1));
+    assert!(frame.targets.iter().any(|t| t.action == 1));
 }
 
 #[test]
@@ -44,7 +44,8 @@ fn rolling_through_large_collections_only_builds_visible_rows() {
         let focused = cursor.selected().unwrap();
         assert_eq!(frame.confirm(), Some(&focused));
         let bounds = viewport.pixels(body);
-        for (target, action) in &frame.targets {
+        for t in &frame.targets {
+            let (target, action) = (&t.bounds, &t.action);
             if built.contains(action) {
                 assert_eq!(bounds.intersect(*target), Some(*target));
                 assert_eq!(frame.hit_test(target.x + 1., target.y + 1.), Some(action));
@@ -115,8 +116,8 @@ fn scrolling_clips_edge_rows_keeps_pointer_geometry_and_never_walks_the_collecti
     let mut cursor = ListState::new(90_000);
     let start = Instant::now();
     let (before, page) = sample(&mut cursor, start);
-    let first = before.targets[0].0;
-    let last = before.targets.last().unwrap().0;
+    let first = before.targets[0].bounds;
+    let last = before.targets.last().unwrap().bounds;
     let bottom = last.y + last.height;
     assert!(cursor.navigate_animated(Navigation::Down, false, start));
     let (initial, _) = sample(&mut cursor, start);
@@ -130,7 +131,61 @@ fn scrolling_clips_edge_rows_keeps_pointer_geometry_and_never_walks_the_collecti
     assert_eq!(moving.hit_test(last.x + 2., bottom), None);
     let (settled, built) = sample(&mut cursor, start + Duration::from_secs(1));
     assert_eq!(built, cursor.visible().collect::<Vec<_>>());
-    assert_eq!(settled.targets.last(), Some(&(last, 90_001)));
+    let end = settled.targets.last().unwrap();
+    assert_eq!((end.bounds, end.action), (last, 90_001));
+}
+
+#[test]
+fn taps_follow_the_same_scrolling_row_but_not_a_neighbor_with_the_same_action() {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let mut ui = ui();
+    for picker in [false, true] {
+        let mut cursor = ListState::new(100);
+        let mut sample = |cursor: &mut ListState, ms| {
+            let view = Viewport::new(640, 480, 480., 1.).unwrap();
+            let mut screen = Screen::new(&mut ui, view, Style::Settings);
+            screen.animate_at(start + Duration::from_millis(ms));
+            let row = |_| Row::new("Item", 1).steps(2, 2);
+            if picker {
+                screen.picker("Choice", cursor, 200, row, []);
+            } else {
+                screen.list(cursor, 200, row);
+            }
+            screen.finish()
+        };
+        let before = sample(&mut cursor, 0);
+        assert!(cursor.navigate_animated(Navigation::Down, false, start));
+        let initial = sample(&mut cursor, 0);
+        let moving = sample(&mut cursor, 30);
+        let later = sample(&mut cursor, 45);
+        let settled = sample(&mut cursor, 120);
+        // All rows deliberately share messages. The same on-screen slot
+        // contains a different row after scrolling one step.
+        let center = |r: Rect| r.x + r.width * 0.5;
+        let left = before.targets[7].bounds;
+        let right = before.targets[8].bounds;
+        let y = left.y + left.height * 0.5;
+        let press = moving.press(center(left), y).unwrap();
+        assert_eq!(press.release(&settled, center(right), y), None);
+        for t in &before.targets[6..9] {
+            let (bounds, action) = (t.bounds, &t.action);
+            let x = if *action == 1 {
+                bounds.x + 5.
+            } else {
+                bounds.x + bounds.width * 0.5
+            };
+            let y = bounds.y + bounds.height * 0.5;
+            assert_eq!(initial.press(x, y).unwrap().release(&settled, x, y), None);
+            assert_eq!(moving.hit_test(x, y), Some(action));
+            for end in [&later, &settled] {
+                assert_eq!(
+                    moving.press(x, y).unwrap().release(end, x, y),
+                    Some(*action)
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -156,12 +211,7 @@ fn tabs_space_intrinsic_labels_and_keep_shoulders_at_the_edges() {
     ] {
         assert_eq!(frame.hit_test(x, 114.), Some(&index));
     }
-    let snes = frame
-        .targets
-        .iter()
-        .find(|(_, index)| *index == 0)
-        .unwrap()
-        .0;
+    let snes = frame.targets.iter().find(|t| t.action == 0).unwrap().bounds;
     assert!((snes.x + snes.width * 0.5 - 135.).abs() < 2.);
 }
 

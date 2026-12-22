@@ -126,8 +126,8 @@ impl<M: Copy> Screen<'_, M> {
                 self.canvas.fill(area, self.accent, 0.55 * size);
             }
             self.canvas.target(area, row.action, selected);
-            motion.foreground(self, area, selected, |screen, selected| {
-                let color = if selected { INK } else { WHITE };
+            motion.foreground(self, area, selected, |screen, ink| {
+                let color = if ink { INK } else { WHITE };
                 let middle = area.y + area.height * 0.5;
                 let mut left = area.x + 0.9 * size;
                 let mut right = area.x + area.width - 0.9 * size;
@@ -343,21 +343,22 @@ mod tests {
             let frame = screen.finish();
             assert_eq!(frame.confirm(), Some(&37));
             assert_eq!(frame.hit_test(0., 0.), Some(&40));
-            assert!(!frame.targets.iter().any(|(_, id)| *id == 42));
+            assert!(!frame.targets.iter().any(|t| t.action == 42));
             // Search is also available as Results in the footer. Check both
             // targets and use the upper one to measure the keyboard itself.
             let key = |id| {
                 frame
                     .targets
                     .iter()
-                    .filter(|(_, i)| *i == id)
-                    .map(|(bounds, _)| *bounds)
+                    .filter(|t| t.action == id)
+                    .map(|t| t.bounds)
                     .min_by(|a, b| a.y.total_cmp(&b.y))
                     .unwrap()
             };
-            let results = frame.targets.iter().filter(|(_, id)| *id == 38);
+            let results = frame.targets.iter().filter(|t| t.action == 38);
             assert_eq!(results.clone().count(), 2);
-            for (r, id) in results {
+            for t in results {
+                let (r, id) = (t.bounds, &t.action);
                 assert_eq!(
                     frame.hit_test(r.x + r.width / 2., r.y + r.height / 2.),
                     Some(id)
@@ -394,7 +395,7 @@ mod tests {
             );
             let frame = screen.finish();
             assert_eq!(frame.confirm().copied(), play);
-            assert!(frame.targets.iter().all(|(_, id)| *id != 0));
+            assert!(frame.targets.iter().all(|t| t.action != 0));
         }
     }
 }

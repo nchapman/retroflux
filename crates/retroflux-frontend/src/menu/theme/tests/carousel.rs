@@ -5,18 +5,24 @@ fn repeated_steps_retarget_from_the_visible_position() {
     let cadence = Cadence::default();
     let mut camera = motion::Camera::default();
     let start = Instant::now();
-    camera.sample(true, 20, 0, start, cadence);
+    camera.sample(true, 20, 0, start, start + cadence.interval());
     for i in 1..=10 {
         let now = start + Duration::from_millis(i as u64 * 50);
-        let before = camera.sample(true, 20, i - 1, now, cadence);
-        let after = camera.sample(true, 20, i, now, cadence);
+        let before = camera.sample(true, 20, i - 1, now, now + cadence.interval());
+        let after = camera.sample(true, 20, i, now, now + cadence.interval());
         assert!(
             (after - before - 1.).abs() < 1e-5,
             "step {i}: {before} → {after}"
         );
     }
     assert_eq!(
-        camera.sample(true, 20, 10, start + Duration::from_secs(1), cadence),
+        camera.sample(
+            true,
+            20,
+            10,
+            start + Duration::from_secs(1),
+            start + Duration::from_secs(1) + cadence.interval()
+        ),
         0.
     );
     assert!(camera.deadline.is_none());
@@ -31,7 +37,9 @@ fn two_entries_wrap_in_the_requested_direction() {
     cursor.fit(2, 2);
     let mut now = Instant::now();
     let cadence = Cadence::default();
-    runtime.camera.sample(true, 2, 0, now, cadence);
+    runtime
+        .camera
+        .sample(true, 2, 0, now, now + cadence.interval());
     for (movement, expected) in [
         (Movement::Left, -1.),
         (Movement::Left, -1.),
@@ -42,7 +50,9 @@ fn two_entries_wrap_in_the_requested_direction() {
         assert_eq!(runtime.navigate(&mut cursor, movement, false), Some(true));
         let index = cursor.selected().unwrap();
         assert_eq!(
-            runtime.camera.sample(true, 2, index, now, cadence),
+            runtime
+                .camera
+                .sample(true, 2, index, now, now + cadence.interval()),
             expected
         );
     }
@@ -55,7 +65,12 @@ fn two_entries_wrap_in_the_requested_direction() {
     }
     now += Duration::from_millis(500);
     assert_eq!(cursor.selected(), Some(0));
-    assert_eq!(runtime.camera.sample(true, 2, 0, now, cadence), 2.);
+    assert_eq!(
+        runtime
+            .camera
+            .sample(true, 2, 0, now, now + cadence.interval()),
+        2.
+    );
 }
 
 #[test]
@@ -68,10 +83,11 @@ fn early_asset_redraws_and_late_frames_keep_the_camera_cadence() {
     ] {
         let cadence = Cadence::from_millihertz(Some(rate));
         let mut camera = motion::Camera::default();
-        camera.sample(true, 10, 0, start, cadence);
-        camera.sample(true, 10, 1, start, cadence);
+        camera.sample(true, 10, 0, start, start + cadence.interval());
+        camera.sample(true, 10, 1, start, start + cadence.interval());
         for (elapsed, tick) in [6, 19, 87].into_iter().zip(ticks) {
-            camera.sample(true, 10, 1, start + Duration::from_millis(elapsed), cadence);
+            let now = start + Duration::from_millis(elapsed);
+            camera.sample(true, 10, 1, now, cadence.next(start, now));
             assert_eq!(camera.deadline, Some(start + cadence.interval() * tick));
         }
     }

@@ -49,6 +49,7 @@ impl<M> Screen<'_, M> {
         );
         for i in rows.indices.clone() {
             self.paint_row(
+                i,
                 rect(left, top + rows.offset(i) * pitch, width, row),
                 build(i),
                 state.selected() == Some(i),

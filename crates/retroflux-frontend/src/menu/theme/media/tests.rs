@@ -64,13 +64,13 @@ fn delayed_preview_keeps_art_during_load_and_restores_it_after_last_frame() {
         display(&mut player, &e, start),
         Display::Moving(_, 0.)
     ));
-    assert_eq!(player.fade, Some(start + Duration::from_nanos(8_333_334)));
+    assert_eq!(player.fade_end, Some(start + Duration::from_secs_f32(0.1)));
     let Display::Moving(b, 1.) = display(&mut player, &e, start + Duration::from_millis(150))
     else {
         panic!()
     };
     assert!(b.pixels[0] >= 250);
-    assert_eq!(player.fade, None);
+    assert_eq!(player.fade_end, None);
     assert_eq!(player.deadline(), Some(start + Duration::from_millis(200)));
     let end = advance(&mut player);
     assert!(matches!(display(&mut player, &e, end), Display::Still));
@@ -141,8 +141,8 @@ fn stale_work_cannot_replace_a_new_animation_and_finite_playback_goes_idle() {
     // If another layer caused a draw just before this frame was ready,
     // don't repaint the whole view twice in a few milliseconds.
     let drawn = first + Duration::from_millis(99);
-    player.presented(drawn);
-    player.presented(drawn + Duration::from_millis(1));
+    player.presented(player.cadence.next(drawn, drawn));
+    player.presented(player.cadence.next(drawn, drawn + Duration::from_millis(1)));
     assert_eq!(
         player.deadline(),
         Some(drawn + Duration::from_nanos(8_333_334))

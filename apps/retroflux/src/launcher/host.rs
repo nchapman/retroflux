@@ -11,6 +11,7 @@ use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{Fullscreen, Window, WindowId};
 
 use super::Resolver;
@@ -55,29 +56,49 @@ struct Launcher {
     window: Arc<Window>,
     cursor: Option<(f32, f32)>,
     occluded: bool,
+    x11: bool,
     check_display: bool,
     refresh_millihertz: Option<u32>,
     pads: Option<Gamepads>,
     keys: Pad,
 }
 
-fn refresh_millihertz(window: &Window) -> Option<u32> {
-    window
-        .current_monitor()
-        .and_then(|monitor| monitor.refresh_rate_millihertz())
+// winit 0.30.13 on X11 caches the window's monitor until ConfigureNotify.
+// RandR updates the separate monitor list; handles compare by CRTC ID.
+fn display_monitor<M: PartialEq>(
+    current: M,
+    available: Option<impl IntoIterator<Item = M>>,
+) -> Option<M> {
+    match available {
+        Some(monitors) => monitors.into_iter().find(|monitor| *monitor == current),
+        None => Some(current),
+    }
+}
+
+fn refresh_millihertz(window: &Window, x11: bool) -> Option<u32> {
+    let current = window.current_monitor()?;
+    display_monitor(current, x11.then(|| window.available_monitors()))?
+        .refresh_rate_millihertz()
         .filter(|&rate| rate > 0)
 }
 
-fn display_may_have_changed(event: &WindowEvent) -> bool {
-    matches!(
-        event,
+fn display_may_have_changed(
+    event: &WindowEvent,
+    x11: bool,
+    active_menu: impl FnOnce() -> bool,
+) -> bool {
+    match event {
+        // A refresh-only RandR change emits no window event. Sample the cached
+        // list on existing menu draws, without scheduling any extra wakes.
+        WindowEvent::RedrawRequested => x11 && active_menu(),
         WindowEvent::Moved(_)
-            | WindowEvent::Resized(_)
-            | WindowEvent::ScaleFactorChanged { .. }
-            | WindowEvent::Focused(true)
-            | WindowEvent::Occluded(false)
-            | WindowEvent::CursorEntered { .. }
-    )
+        | WindowEvent::Resized(_)
+        | WindowEvent::ScaleFactorChanged { .. }
+        | WindowEvent::Focused(true)
+        | WindowEvent::Occluded(false)
+        | WindowEvent::CursorEntered { .. } => true,
+        _ => false,
+    }
 }
 
 fn pad_key(key: KeyCode) -> Option<Button> {
@@ -116,7 +137,11 @@ impl Launcher {
             )?,
         );
         let presenter = WgpuDisplay::new(Presenter::new(window.clone(), Scale::Fit)?);
-        let refresh_millihertz = refresh_millihertz(&window);
+        let x11 = matches!(
+            events.display_handle().map(|handle| handle.as_raw()),
+            Ok(RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_))
+        );
+        let refresh_millihertz = refresh_millihertz(&window, x11);
         let mut frontend = Application::new(Platform::Desktop, menu);
         frontend.set_display_refresh_millihertz(refresh_millihertz);
         let mut launcher = Self {
@@ -128,6 +153,7 @@ impl Launcher {
             proxy,
             cursor: None,
             occluded: false,
+            x11,
             check_display: false,
             refresh_millihertz,
             pads: Gamepads::new()
@@ -344,7 +370,11 @@ impl ApplicationHandler<()> for App {
         let Some(app) = &mut self.launcher else {
             return;
         };
-        app.check_display |= display_may_have_changed(&event);
+        app.check_display |= display_may_have_changed(&event, app.x11, || {
+            app.frontend.game().is_none_or(|game| game.menu_open())
+                && !app.occluded
+                && app.window.has_focus()
+        });
         match event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => events.exit(),
             WindowEvent::RedrawRequested => {
@@ -432,7 +462,7 @@ impl ApplicationHandler<()> for App {
         // On X11 winit updates current_monitor *after* dispatching Moved.
         // Coalesce display changes here, before computing the next deadline.
         if std::mem::take(&mut app.check_display) {
-            let rate = refresh_millihertz(&app.window);
+            let rate = refresh_millihertz(&app.window, app.x11);
             if rate != app.refresh_millihertz {
                 app.refresh_millihertz = rate;
                 app.frontend.set_display_refresh_millihertz(rate);
@@ -499,10 +529,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn moving_without_resizing_rechecks_the_display_but_drawing_does_not() {
+    fn a_stationary_x11_menu_rechecks_the_display_on_redraw() {
+        let draw = WindowEvent::RedrawRequested;
+        assert!(display_may_have_changed(&draw, true, || true));
+        assert!(!display_may_have_changed(&draw, true, || false));
+        assert!(!display_may_have_changed(&draw, false, || true));
+    }
+
+    #[test]
+    fn a_refresh_only_change_uses_the_new_mode_of_the_same_monitor() {
+        // Like winit's X11 handle, equality compares the CRTC, not the mode.
+        #[derive(Clone, Copy)]
+        struct Monitor {
+            id: u32,
+            rate: u32,
+        }
+        impl PartialEq for Monitor {
+            fn eq(&self, other: &Self) -> bool {
+                self.id == other.id
+            }
+        }
+
+        let monitor = |id, rate| Monitor { id, rate };
+        let cached = monitor(2, 60_000);
+        let other = monitor(1, 90_000);
+        let updated = monitor(2, 119_880);
+        let rate = |available| display_monitor(cached, available).map(|m| m.rate);
+        assert_eq!(rate(Some(vec![other, updated])), Some(119_880));
+        assert_eq!(rate(Some(vec![other])), None);
+        assert_eq!(rate(None), Some(60_000));
+    }
+
+    #[test]
+    fn moving_without_resizing_rechecks_the_display() {
         let moved = WindowEvent::Moved((640, 0).into());
-        assert!(display_may_have_changed(&moved));
-        assert!(display_may_have_changed(&WindowEvent::Focused(true)));
-        assert!(!display_may_have_changed(&WindowEvent::RedrawRequested));
+        for event in [
+            moved,
+            WindowEvent::Focused(true),
+            WindowEvent::Occluded(false),
+        ] {
+            assert!(display_may_have_changed(&event, false, || false));
+            assert!(display_may_have_changed(&event, true, || false));
+        }
     }
 }

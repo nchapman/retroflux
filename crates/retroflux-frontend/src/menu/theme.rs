@@ -31,6 +31,7 @@ pub(super) struct Runtime {
     assets: Assets,
     navigation: NavigationMode,
     motion: motion::Motion,
+    presentation_origin: Option<Instant>,
     playback: media::Playback,
     sounds: sounds::Sounds,
     camera: motion::Camera,
@@ -81,6 +82,7 @@ impl Runtime {
             worker_poll: WorkerPoll::default(),
             navigation: NavigationMode::List,
             motion: motion::Motion::default(),
+            presentation_origin: None,
             playback: Default::default(),
             sounds: Default::default(),
             camera: Default::default(),
@@ -114,6 +116,7 @@ impl Runtime {
 
     pub fn hide(&mut self) {
         self.playback.stop();
+        self.presentation_origin = None;
         self.camera = Default::default();
         self.deadline = None;
     }
@@ -278,8 +281,12 @@ impl Runtime {
             height,
             scale: viewport.scale(),
         };
+        // Progress belongs to each animation, but all visible layers share one
+        // presentation grid. Offset start times must not interleave redraws.
+        let origin = self.presentation_origin.unwrap_or(now);
+        let next_frame = cadence.next(origin, now);
         let mut scroll =
-            scroll::Scroll::begin(previous, &page, index, &key, viewport, now, cadence);
+            scroll::Scroll::begin(previous, &page, index, &key, viewport, now, next_frame);
         let primary = &scene.layers[scene.primary];
         let offset = if !overlay
             && primary.kind == "carousel"
@@ -287,7 +294,7 @@ impl Runtime {
             && primary.string("itemTransitions") != Some("instant")
         {
             self.camera
-                .sample(key.systems, page.len(), index, now, cadence)
+                .sample(key.systems, page.len(), index, now, next_frame)
         } else {
             self.camera = Default::default();
             0.
@@ -318,14 +325,16 @@ impl Runtime {
             }
             let (frame, tick) =
                 self.motion
-                    .compose(ui, key, &scene.transitions, content, now, cadence);
+                    .compose(ui, key, &scene.transitions, content, now, next_frame);
             self.deadline = tick
                 .into_iter()
                 .chain(scroll.deadline)
-                .chain(self.playback.fade)
+                .chain(self.playback.fade_end.map(|end| end.min(next_frame)))
                 .chain(self.camera.deadline)
                 .min();
-            self.playback.presented(now);
+            self.playback.presented(next_frame);
+            self.presentation_origin =
+                (self.deadline.is_some() || self.playback.deadline().is_some()).then_some(origin);
             self.scroll = Some(scroll);
             frame
         };

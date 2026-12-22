@@ -54,9 +54,8 @@ pub(super) struct Playback {
     // Coalesce independent decoder clocks into at most one presentation per
     // display interval. Input, newly loaded assets and first frames bypass it.
     pub cadence: Cadence,
-    origin: Option<Instant>,
     not_before: Option<Instant>,
-    pub fade: Option<Instant>,
+    pub fade_end: Option<Instant>,
     pub videos: bool,
     pub animated: bool,
 }
@@ -86,7 +85,7 @@ pub(super) enum Display {
 
 impl Playback {
     pub fn begin(&mut self) {
-        self.fade = None;
+        self.fade_end = None;
         for lane in self.lanes() {
             lane.used = false;
         }
@@ -103,7 +102,6 @@ impl Playback {
     }
 
     pub fn stop(&mut self) {
-        self.origin = None;
         self.not_before = None;
         self.begin();
         self.finish();
@@ -121,11 +119,8 @@ impl Playback {
             })
     }
 
-    pub fn presented(&mut self, now: Instant) {
-        // Input can force faster redraws. Don't let that continually push
-        // out the next scheduled frame and starve an active decoder.
-        let start = *self.origin.get_or_insert(now);
-        self.not_before = Some(self.cadence.next(start, now));
+    pub fn presented(&mut self, next_frame: Instant) {
+        self.not_before = Some(next_frame);
     }
 
     pub fn deadline(&self) -> Option<Instant> {
@@ -238,7 +233,7 @@ impl Playback {
             let end = start + Duration::from_secs_f32(duration);
             if now < end {
                 opacity = now.saturating_duration_since(start).as_secs_f32() / duration;
-                self.fade = Some(self.cadence.next(start, now).min(end));
+                self.fade_end = Some(end);
             }
         }
         Display::Moving(

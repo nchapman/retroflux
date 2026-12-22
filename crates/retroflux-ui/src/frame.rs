@@ -110,6 +110,33 @@ pub(crate) enum Primitive {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Button {
+    Fixed(Rect),
+    Row {
+        list: Rect,
+        index: usize,
+        part: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Target<M> {
+    pub bounds: Rect,
+    pub action: M,
+    pub button: Button,
+}
+
+impl<M> Target<M> {
+    pub fn fixed(bounds: Rect, action: M) -> Self {
+        Self {
+            bounds,
+            action,
+            button: Button::Fixed(bounds),
+        }
+    }
+}
+
 /// The result of one layout. Pointer coordinates are physical window pixels,
 /// just like the positions reported by the host window system.
 #[derive(Clone)]
@@ -117,7 +144,7 @@ pub struct Frame<M> {
     pub(crate) viewport: Viewport,
     pub(crate) paint: Vec<Primitive>,
     pub(crate) aperture: f32,
-    pub(crate) targets: Vec<(Rect, M)>,
+    pub(crate) targets: Vec<Target<M>>,
     pub(crate) focus: Option<usize>,
 }
 
@@ -148,8 +175,11 @@ impl<M> Frame<M> {
                 }
             }
         }
-        for (bounds, _) in &mut self.targets {
-            shift(bounds);
+        for target in &mut self.targets {
+            shift(&mut target.bounds);
+            match &mut target.button {
+                Button::Fixed(bounds) | Button::Row { list: bounds, .. } => shift(bounds),
+            }
         }
     }
 
@@ -172,18 +202,18 @@ impl<M> Frame<M> {
 
     /// The same message a click on the focused target would produce.
     pub fn confirm(&self) -> Option<&M> {
-        self.focus.map(|i| &self.targets[i].1)
+        self.focus.map(|i| &self.targets[i].action)
     }
 
-    fn target(&self, x: f32, y: f32) -> Option<&(Rect, M)> {
+    fn target(&self, x: f32, y: f32) -> Option<&Target<M>> {
         self.targets
             .iter()
             .rev()
-            .find(|(bounds, _)| bounds.contains(x, y))
+            .find(|target| target.bounds.contains(x, y))
     }
 
     pub fn hit_test(&self, x: f32, y: f32) -> Option<&M> {
-        self.target(x, y).map(|(_, message)| message)
+        self.target(x, y).map(|target| &target.action)
     }
 
     /// Retain this until release; drop it on cancellation or loss of focus.
@@ -191,17 +221,18 @@ impl<M> Frame<M> {
     where
         M: Clone,
     {
-        self.target(x, y).cloned().map(Press)
+        let target = self.target(x, y)?;
+        Some(Press(target.button, target.action.clone()))
     }
 }
 
 /// A single pointer or touch press. Identical messages on distinct buttons
 /// don't activate one another when dragged across the screen.
-pub struct Press<M>((Rect, M));
+pub struct Press<M>(Button, M);
 
 impl<M: PartialEq> Press<M> {
     pub fn release(self, frame: &Frame<M>, x: f32, y: f32) -> Option<M> {
-        let target = self.0;
-        (frame.target(x, y) == Some(&target)).then_some(target.1)
+        let target = frame.target(x, y)?;
+        (target.button == self.0 && target.action == self.1).then_some(self.1)
     }
 }

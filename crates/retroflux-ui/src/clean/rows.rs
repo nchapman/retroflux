@@ -1,4 +1,5 @@
 use super::{Color, INK, Icon, ListState, Rect, Screen, Style, TextAlign, WHITE, label, rect};
+use crate::TextStyle;
 use std::borrow::Cow;
 
 /// A semantic end cap. Switch is for known boolean mappings only.
@@ -13,6 +14,15 @@ pub enum Trailing<'a> {
     Switch(bool),
     Check,
     Slot(i32),
+}
+
+// The end cap after measuring the destination, before applying a slice's tint.
+enum Control<'a> {
+    None,
+    Icon(Icon, f32),
+    Switch(bool),
+    Text(Rect, Cow<'a, str>, TextStyle<'static>),
+    Keys([Option<(Rect, &'a str)>; 2]),
 }
 
 pub struct Row<'a, M> {
@@ -120,7 +130,14 @@ impl<M> Screen<'_, M> {
                 width,
                 height.min(area.height),
             );
-            self.paint_row(bounds, build(i), Some(i) == state.selected(), false, &rows);
+            self.paint_row(
+                i,
+                bounds,
+                build(i),
+                Some(i) == state.selected(),
+                false,
+                &rows,
+            );
         }
         self.canvas.set_clip(None);
         if count > range.len() && !range.is_empty() {
@@ -138,6 +155,7 @@ impl<M> Screen<'_, M> {
 
     pub(super) fn paint_row(
         &mut self,
+        index: usize,
         bounds: Rect,
         row: Row<'_, M>,
         selected: bool,
@@ -151,26 +169,18 @@ impl<M> Screen<'_, M> {
             return;
         }
         let em = self.em;
-        let mut steps = [0.; 2];
-        rows.foreground(self, bounds, selected, |screen, ink| {
-            if ink && rows.band.is_none() {
-                screen
-                    .canvas
-                    .fill(bounds, screen.accent, em * if picker { 0.48 } else { 0.58 });
-            } else if !ink && !picker && screen.style != Style::Pause {
-                screen
-                    .canvas
-                    .fill(bounds, Color([255, 255, 255, 12]), em * 0.58);
-            }
-            steps = screen.row_content(bounds, &row, ink, picker);
-        });
-        self.canvas.target(bounds, row.action, selected);
+        let steps = self.row_content(bounds, &row, selected, picker, rows);
+        self.canvas
+            .row_target(bounds, row.action, selected, rows.area, index, 0);
         if let Some(actions) = row.steps {
-            for (x, msg) in steps.into_iter().zip(actions) {
-                self.canvas.target(
+            for (i, (x, msg)) in steps.into_iter().zip(actions).enumerate() {
+                self.canvas.row_target(
                     rect(x - em * 0.9, bounds.y, 1.8 * em, bounds.height),
                     msg,
                     false,
+                    rows.area,
+                    index,
+                    i + 1,
                 );
             }
         }
@@ -182,9 +192,11 @@ impl<M> Screen<'_, M> {
         row: &Row<'_, M>,
         selected: bool,
         picker: bool,
+        rows: &super::motion::Rows,
     ) -> [f32; 2] {
+        // Lay out the destination once. The moving band changes contrast,
+        // never the text metrics, visible controls or their hit areas.
         let em = self.em;
-        let color = if selected { INK } else { WHITE };
         let center = bounds.y + bounds.height * 0.5;
         let inset = if picker { 0.72 * em } else { em };
         let mut start = bounds.x + inset;
@@ -194,78 +206,51 @@ impl<M> Screen<'_, M> {
             } else {
                 inset
             };
-        if let Some(icon) = row.icon {
+        let leading = row.icon.map(|icon| {
             let size = em * 1.15;
-            icon.draw(
-                &mut self.canvas,
-                rect(start, center - size * 0.5, size, size),
-                color,
-            );
+            let bounds = rect(start, center - size * 0.5, size, size);
             start += 2. * em;
-        }
-        let sample_value = matches!(row.trailing, Trailing::Value(_));
-        let mut value = match &row.trailing {
+            (icon, bounds)
+        });
+        let (control, mut value) = match &row.trailing {
             Trailing::None if selected && self.style == Style::Pause => {
-                Icon::Chevron.draw(
-                    &mut self.canvas,
-                    rect(end - em, center - em * 0.5, em, em),
-                    color,
-                );
-                1.45 * em
+                (Control::Icon(Icon::Chevron, end - em), 1.45 * em)
             }
             Trailing::Chevron if selected || self.style == Style::Settings => {
-                Icon::Chevron.draw(
-                    &mut self.canvas,
-                    rect(end - em * 0.86, center - em * 0.5, em, em),
-                    color,
-                );
-                1.45 * em
+                (Control::Icon(Icon::Chevron, end - em * 0.86), 1.45 * em)
             }
-            Trailing::Check => {
-                Icon::Check.draw(
-                    &mut self.canvas,
-                    rect(end - em, center - em * 0.5, em, em),
-                    color,
-                );
-                1.45 * em
-            }
-            Trailing::Switch(on) => {
-                self.switch(end, center, *on, selected);
-                2.8 * em
-            }
+            Trailing::Check => (Control::Icon(Icon::Check, end - em), 1.45 * em),
+            Trailing::Switch(on) => (Control::Switch(*on), 2.8 * em),
             Trailing::Value(value) if !value.is_empty() => {
-                let mut font = label(em * 0.9, if selected { 650 } else { 530 }, color);
+                let mut font = label(em * 0.9, if selected { 650 } else { 530 }, WHITE);
                 font.align = TextAlign::Right;
                 let width =
                     (self.canvas.text_width(value, font) + self.pixel).min((end - start) * 0.5);
-                self.canvas.text(
-                    rect(end - width, bounds.y - em * 0.08, width, bounds.height),
-                    value,
-                    font,
-                );
-                width + em * 0.65
+                let area = rect(end - width, bounds.y - em * 0.08, width, bounds.height);
+                let text = Control::Text(area, Cow::Borrowed(value.as_ref()), font);
+                (text, width + em * 0.65)
             }
             Trailing::Binding(first, second) => {
+                let mut keys = [None; 2];
                 let mut width = 0.;
-                for key in second.iter().chain([first]) {
-                    width += self.keycap(end - width, center, key, color, selected) + em * 0.4;
+                for (cap, key) in keys.iter_mut().zip(second.iter().chain([first])) {
+                    let area = self.keycap_bounds(end - width, center, key);
+                    *cap = Some((area, *key));
+                    width += area.width + em * 0.4;
                 }
-                width + em * 0.25
+                (Control::Keys(keys), width + em * 0.25)
             }
             Trailing::Slot(slot) => {
-                let mut font = label(em * 0.9, 650, color);
+                let mut font = label(em * 0.9, 650, WHITE);
                 font.align = TextAlign::Right;
-                self.canvas.text(
-                    rect(end - em * 2., bounds.y, 2. * em, bounds.height),
-                    &slot.to_string(),
-                    font,
-                );
-                1.75 * em
+                let area = rect(end - em * 2., bounds.y, 2. * em, bounds.height);
+                let text = Control::Text(area, Cow::Owned(slot.to_string()), font);
+                (text, 1.75 * em)
             }
-            _ => 0.,
+            _ => (Control::None, 0.),
         };
-        if let Some(fill) = row.swatch {
-            let x = if sample_value {
+        let swatch = row.swatch.map(|fill| {
+            let x = if matches!(row.trailing, Trailing::Value(_)) {
                 let x = end - value - em;
                 value += em * 1.5;
                 x
@@ -274,65 +259,106 @@ impl<M> Screen<'_, M> {
                 start += em * 1.5;
                 x
             };
-            self.canvas
-                .fill(rect(x, center - em * 0.5, em, em), color, em * 0.5);
-            self.canvas.fill(
-                rect(x + em * 0.09, center - em * 0.41, em * 0.82, em * 0.82),
-                fill,
-                em * 0.41,
-            );
-        }
+            (x, fill)
+        });
         let steps = [end - value - 0.56 * em, end + em * 1.21];
         if row.steps.is_some() {
-            for (x, icon) in steps.into_iter().zip([Icon::Back, Icon::Chevron]) {
-                icon.draw(
-                    &mut self.canvas,
-                    rect(x - em * 0.5, center - em * 0.5, em, em),
-                    color,
-                );
-            }
             value += em * 1.5;
         }
-        self.canvas.text(
-            rect(
-                start,
-                bounds.y
-                    - if picker || self.style == Style::Pause {
-                        0.
-                    } else {
-                        em * 0.08
-                    },
-                end - start - value,
-                bounds.height,
-            ),
-            &row.label,
-            label(
-                em,
-                if picker {
-                    530
-                } else if selected {
-                    680
-                } else {
-                    560
-                },
-                color,
-            ),
-        );
+        let y = if picker || self.style == Style::Pause {
+            bounds.y
+        } else {
+            bounds.y - em * 0.08
+        };
+        let area = rect(start, y, end - start - value, bounds.height);
+        let weight = if picker {
+            530
+        } else if selected {
+            680
+        } else {
+            560
+        };
+
+        rows.foreground(self, bounds, selected, |screen, ink| {
+            if ink && rows.band.is_none() {
+                screen
+                    .canvas
+                    .fill(bounds, screen.accent, em * if picker { 0.48 } else { 0.58 });
+            } else if !ink && !picker && screen.style != Style::Pause {
+                screen
+                    .canvas
+                    .fill(bounds, Color([255, 255, 255, 12]), em * 0.58);
+            }
+            let color = if ink { INK } else { WHITE };
+            if let Some((icon, bounds)) = leading {
+                icon.draw(&mut screen.canvas, bounds, color);
+            }
+            match control {
+                Control::None => {}
+                Control::Icon(icon, x) => icon.draw(
+                    &mut screen.canvas,
+                    rect(x, center - em * 0.5, em, em),
+                    color,
+                ),
+                Control::Switch(on) => screen.switch(end, center, on, ink),
+                Control::Text(bounds, ref value, mut font) => {
+                    font.color = color;
+                    screen.canvas.text(bounds, value, font);
+                }
+                Control::Keys(keys) => {
+                    for (bounds, key) in keys.into_iter().flatten() {
+                        screen.keycap(bounds, key, color, ink);
+                    }
+                }
+            }
+            if let Some((x, fill)) = swatch {
+                screen
+                    .canvas
+                    .fill(rect(x, center - em * 0.5, em, em), color, em * 0.5);
+                screen.canvas.fill(
+                    rect(x + em * 0.09, center - em * 0.41, em * 0.82, em * 0.82),
+                    fill,
+                    em * 0.41,
+                );
+            }
+            if row.steps.is_some() {
+                for (x, icon) in steps.into_iter().zip([Icon::Back, Icon::Chevron]) {
+                    icon.draw(
+                        &mut screen.canvas,
+                        rect(x - em * 0.5, center - em * 0.5, em, em),
+                        color,
+                    );
+                }
+            }
+            screen
+                .canvas
+                .text(area, &row.label, label(em, weight, color));
+        });
         steps
     }
 
-    fn keycap(&mut self, end: f32, center: f32, key: &str, color: Color, selected: bool) -> f32 {
+    fn keycap_bounds(&mut self, end: f32, center: f32, key: &str) -> Rect {
+        let size = self.em * 0.81;
+        let width = self.canvas.text_width(key, label(size, 680, WHITE));
+        let w = (width + size * 0.88).clamp(size * 1.9, size * 5.);
+        rect(end - w, center - size * 0.77, w, size * 1.54)
+    }
+
+    fn keycap(&mut self, outer: Rect, key: &str, color: Color, ink: bool) {
         let size = self.em * 0.81;
         let mut font = label(size, 680, color);
         font.align = TextAlign::Center;
-        let w = (self.canvas.text_width(key, font) + size * 0.88).clamp(size * 1.9, size * 5.);
-        let outer = rect(end - w, center - size * 0.77, w, size * 1.54);
         self.canvas.fill(outer, color, size * 0.36);
         let p = self.pixel;
-        let inner = rect(outer.x + p, outer.y + p, w - 2. * p, outer.height - 2. * p);
+        let inner = rect(
+            outer.x + p,
+            outer.y + p,
+            outer.width - 2. * p,
+            outer.height - 2. * p,
+        );
         self.canvas.fill(
             inner,
-            if selected {
+            if ink {
                 self.accent
             } else {
                 Color::rgb(30, 38, 44)
@@ -340,11 +366,10 @@ impl<M> Screen<'_, M> {
             size * 0.3,
         );
         self.canvas.text(outer, key, font);
-        w
     }
 
-    fn switch(&mut self, end: f32, center: f32, on: bool, selected: bool) {
-        let (track, knob) = match (on, selected) {
+    fn switch(&mut self, end: f32, center: f32, on: bool, ink: bool) {
+        let (track, knob) = match (on, ink) {
             (true, true) => (INK, self.accent),
             (true, false) => (self.accent, INK),
             (false, true) => (Color([0, 0, 0, 51]), WHITE),
@@ -364,3 +389,6 @@ impl<M> Screen<'_, M> {
         );
     }
 }
+
+#[cfg(test)]
+mod tests;

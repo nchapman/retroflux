@@ -216,7 +216,14 @@ fn fade_sleeps_while_black_and_finishes_on_time_between_ticks() {
     let mut tick = |ms| {
         let frame = ui.canvas(viewport()).finish();
         motion
-            .compose(&mut ui, key.clone(), &profile, frame, at(ms), cadence)
+            .compose(
+                &mut ui,
+                key.clone(),
+                &profile,
+                frame,
+                at(ms),
+                cadence.next(start, at(ms)),
+            )
             .1
     };
     assert_eq!(tick(0), Some(start + cadence.interval()));
@@ -240,6 +247,7 @@ fn slide_preserves_only_incoming_actions_and_stops_scheduling() {
         .insert("systemToSystem".into(), Animation::Slide);
     let start = Instant::now();
     let cadence = Cadence::from_millihertz(Some(120_000));
+    let origin = start + Duration::from_millis(1);
     let mut scene = |index, ms| {
         let mut canvas = ui.canvas(viewport());
         canvas.target(
@@ -259,11 +267,10 @@ fn slide_preserves_only_incoming_actions_and_stops_scheduling() {
             &profile,
             layer,
             start + Duration::from_millis(ms),
-            cadence,
+            cadence.next(origin, start + Duration::from_millis(ms)),
         )
     };
     assert!(scene(0, 0).1.is_none());
-    let origin = start + Duration::from_millis(1);
     let first = origin + cadence.interval();
     assert_eq!(scene(1, 1).1, Some(first));
     assert_eq!(scene(1, 7).1, Some(first));

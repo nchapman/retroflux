@@ -198,7 +198,9 @@ impl<M> Layout<'_, M> {
             if element.focused {
                 self.frame.focus = Some(self.frame.targets.len());
             }
-            self.frame.targets.push((clip, message));
+            self.frame
+                .targets
+                .push(crate::frame::Target::fixed(clip, message));
         }
         let pad = layout.padding;
         let content = Rect {

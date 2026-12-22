@@ -1,4 +1,5 @@
 use super::*;
+use crate::cadence::Cadence;
 use retroflux_theme::Theme;
 use retroflux_ui::SoftwareRenderer;
 
@@ -21,6 +22,7 @@ fn draw(e: &Element, previous: Option<Scroll>, now: Instant, index: usize) -> (S
     let favorites = Default::default();
     let page = Page::Demo(Some(0), &favorites);
     let key = page.key(index);
+    let origin = previous.as_ref().map_or(now, |scroll| scroll.start);
     let mut scroll = Scroll::begin(
         previous,
         &page,
@@ -28,7 +30,7 @@ fn draw(e: &Element, previous: Option<Scroll>, now: Instant, index: usize) -> (S
         &key,
         viewport,
         now,
-        Cadence::from_millihertz(Some(120_000)),
+        Cadence::from_millihertz(Some(120_000)).next(origin, now),
     );
     let mut ui = crate::ui::new();
     let mut p = Painter {
@@ -131,7 +133,17 @@ fn text_budget_applies_per_label_and_frame_without_splitting_utf8() {
     let page = Page::Demo(Some(0), &favorites);
     let now = Instant::now();
     let cadence = Cadence::default();
-    let begin = |previous| Scroll::begin(previous, &page, 0, &page.key(0), viewport, now, cadence);
+    let begin = |previous| {
+        Scroll::begin(
+            previous,
+            &page,
+            0,
+            &page.key(0),
+            viewport,
+            now,
+            cadence.next(now, now),
+        )
+    };
     let mut scroll = begin(None);
     let long = "猫".repeat(4096);
     assert_eq!(scroll.bounded(&long).len(), 4095);

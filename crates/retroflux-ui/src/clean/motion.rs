@@ -15,7 +15,7 @@ pub(super) struct Rows {
     pub first: usize,
     pub scroll: f32,
     pub band: Option<Rect>,
-    area: Rect,
+    pub area: Rect,
 }
 
 impl Rows {
