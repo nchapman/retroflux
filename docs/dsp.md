@@ -61,8 +61,8 @@ On the development machine, six exploratory runs of the 800-pair release
 probe gave median 1.071 ns/pair for iterator-to-vector staging versus 0.621
 for whole-slice staging (checksum −956700000 for both). Fixed order, changing
 clock speeds and synthetic data limit this result to choosing the PSX staging
-experiment. It is **not** an end-to-end speedup. Private per-port timing,
-allocation counts and frozen replay are not measured here.
+experiment. It is **not** an end-to-end speedup. Private per-port timing
+and allocation counts are not measured here. Frozen results follow below.
 
 ## Release comparison after tuning
 
@@ -70,8 +70,9 @@ All 21 synthetic outputs matched the revisions in the survey on every run.
 DSP pin `5f9709a`, SDK pin `5f0edbb`, rustc 1.99.0, aarch64-apple-darwin.
 In each port build `cargo build --locked --release --example bench` at both
 revisions and keep both binaries. PSX instead uses `--example spu_bench`;
-copy that example alone into the baseline checkout. Run without arguments,
-one port at a time. Warm each binary once, then alternate AB/BA for 12 pairs.
+copy it into the baseline checkout and replace `spu.drain_frame(&mut frame);`
+with `frame.clear(); frame.extend(spu.drain_samples());` for the old API.
+Run without arguments, one port at a time. Warm each binary once, then alternate AB/BA for 12 pairs.
 Compare every JSON record's name, frames and complete digest to the first
 baseline before dividing elapsed_ns by frames. Digest prefixes below identify
 the cases. GB uses 120 frames, others 600. PSX measures 600 windows of 735
@@ -93,7 +94,7 @@ are exploratory: clock speed varied, and no noise budget is certified.
 | nes / nrom/render | 51461 | 51219 | -0.65% | 3/12 | `c842c1a9d4d0` |
 | nes / nrom/blank | 49455 | 49427 | 0.07% | 7/12 | `17ad80e3f7c4` |
 | nes / nrom/cpu-indexed | 42996 | 44187 | 0.23% | 6/12 | `38796ad54574` |
-| genesis / bar | 100 | 98 | 0.06% | 6/12 | `37dedc2664a7` |
+| genesis / bar | digest only | — | — | — | `37dedc2664a7` |
 | genesis / sms | 99540 | 99172 | -0.24% | 5/12 | `e2d86807d8ed` |
 | genesis / gg | 93075 | 93617 | 0.1% | 6/12 | `39de92214a06` |
 | genesis / genesis | 350548 | 352566 | 0.24% | 6/12 | `9d97ebac25c4` |
@@ -105,7 +106,7 @@ are exploratory: clock speed varied, and no noise budget is certified.
 | snes / lorom-bg1 | 127416 | 126391 | -1.67% | 3/12 | `c269051efa13` |
 | snes / lorom-wide | 155976 | 155824 | 0.32% | 8/12 | `64dd9487b5c6` |
 | snes / lorom-65c816-spc700 | 197433 | 197991 | -0.34% | 4/12 | `99a8691d37c4` |
-| psx / spu/cd | 139702 | 136025 | -2.51% | 0/12 | `4e0dc350e25f` |
+| psx / spu/cd | superseded iterator probe | — | — | — | `4e0dc350e25f` |
 
 The initial GB idle slowdown (+8.57% LCD off) motivated the bounded bias
 path. On a further 30 pairs, LCD off was −1.30%, LCD on +0.74%, busy +0.30%,
@@ -114,6 +115,76 @@ keeping the reusable vector local to the feedback loop removed that pattern.
 GBA keypad was +4.30% and +6.23% on repeat with a resizable vector. A fixed
 scratch slice avoided length management and reduced that difference to +0.33%.
 These comparisons do not establish an audible improvement or gameplay parity.
+
+## Post-review calibration
+
+The performance SME found that the initial PSX timing measured the iterator,
+not the system's whole-frame drain. Discard that timing. The updated example
+times each SPU window through the production drain into a reused vector and
+hashes the result outside the timer. It retained the pre-port digest.
+
+Repeat the procedure above, first comparing the baseline binary with itself
+for six pairs (A/A), then baseline with candidate for twelve (A/B). MAD is
+the median absolute deviation of paired percentage changes, in percentage
+points. Both timing columns are base / DSP in ns: median trial p95 per
+frame, then maximum observed 60-frame sum (PSX: one 735-pair window for
+both). These are synthetic workload times, not isolated mixer profiles.
+All digests matched; exclude the sub-microsecond bar fixture from timing.
+
+| Workload | A/A MAD | Change | A/B MAD | p95 | Peak window |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| gb DMG HALT LCD off | 2.14 | -0.24% | 1.77 | 4730 / 4708 | 297292 / 320209 |
+| gb DMG HALT LCD on | 0.45 | 0.26% | 1.31 | 8584 / 8625 | 557203 / 590460 |
+| gb DMG busy | 1.05 | 0.20% | 0.60 | 34750 / 34875 | 2046539 / 2071458 |
+| gb CGB busy 2x | 0.48 | -0.20% | 0.16 | 58792 / 58729 | 3460629 / 3443085 |
+| gb DMG CPU CB arithmetic | 0.68 | -0.07% | 0.61 | 39583 / 39542 | 2675085 / 2357579 |
+| nes nrom/render | 1.75 | -0.09% | 1.38 | 49417 / 49479 | 3066877 / 3186997 |
+| nes nrom/blank | 0.57 | -0.38% | 1.00 | 48875 / 47708 | 3078372 / 2888374 |
+| nes nrom/cpu-indexed | 0.99 | -0.60% | 0.67 | 42000 / 41938 | 2584209 / 2766038 |
+| genesis sms | 0.59 | 0.05% | 0.48 | 98730 / 98708 | 6192377 / 6089043 |
+| genesis gg | 1.00 | -0.74% | 0.54 | 92271 / 92624 | 5566623 / 5766875 |
+| genesis genesis | 0.48 | 0.25% | 0.93 | 346646 / 346271 | 20479295 / 20547834 |
+| genesis z80-prefix | 2.27 | -0.14% | 2.34 | 62666 / 62916 | 3716958 / 3983999 |
+| genesis m68k-ea | 0.39 | 0.51% | 0.73 | 330500 / 333250 | 19692790 / 20952162 |
+| gba arm-mode3 | 1.08 | -1.70% | 0.80 | 371875 / 364250 | 23318791 / 21713871 |
+| gba thumb-keypad | 0.73 | 0.39% | 0.89 | 180563 / 182104 | 10886626 / 12725162 |
+| gba arm-iwram | 0.33 | -2.48% | 0.47 | 536500 / 523438 | 34488085 / 32811499 |
+| snes lorom-bg1 | 0.72 | -1.41% | 0.44 | 129229 / 127250 | 7969252 / 7528167 |
+| snes lorom-wide | 0.19 | -0.07% | 0.66 | 156771 / 156854 | 9547294 / 9676872 |
+| snes lorom-65c816-spc700 | 0.62 | -0.27% | 0.40 | 200792 / 200230 | 13105001 / 13236746 |
+| psx spu/cd | 0.65 | 2.86% | 1.03 | 138688 / 142771 | 167500 / 175208 |
+
+PSX was slower again over 30 more pairs (+1.52%, 28/30 slower; medians
+132,996 → 135,072 ns). Retain the bounded queue for this branch: the
+difference is about 2 µs per 735 pairs, and a split-slice copy trial was
+worse (+3.96%). This is a cost, not a speedup. Measure whole-machine
+playback before deciding on any further tradeoff.
+
+## Frozen verification of the experimental branches
+
+| Port | Local commit | Matched | Frames | Lock SHA-256 prefixes in suite order |
+| --- | --- | ---: | ---: | --- |
+| GB | `d78c475` | 59 | 289,663 | v1 `5c936cdba00a`, cgb-v1 `47dc62b93258`, v2 `7043bc9a9f54`, cgb-v2 `f68101d9419a` |
+| NES | `8e9ca67` | 57 | 307,776 | ntsc `99bab0057e6b`, tas `b4b04dc19cd2` |
+| Genesis | `2719c33` | 100 | 214,720 | sms `d2bf091a52f1`, gg `f180bc72ee51`, genesis `aa7d069672b1` |
+| GBA | `af8820e` | 50 | 148,680 | gba `30632fa98101` |
+| SNES | `d00ac87` | 50 | 106,560 | ntsc `6716a552f653` |
+| PSX | `a78c7c2` | 20 | 114,720 | ntsc `41d455d3cb67`, ntsc-wipeout `ccd1e6efdabb` |
+
+Zero differing or blocked routes. Use each port's tracked suite pins for full
+hashes. All compared video, audio and AV; GB also system RAM, PSX system RAM
+and saves. GB includes 48 compatibility routes beyond acceptance. Run
+`mise run verify:full` in GB, NES, GBA and SNES, plus GB's compatibility
+group. Genesis and PSX used `mise run verify` plus acceptance transitions
+and the configured save suites. These extra gates passed with some skipped
+probes; not every route exercises a changed save. Making the PSX drain public
+for the benchmark left the verified release export byte-identical.
+
+The arithmetic and state SMEs found no parity blocker. Keep the existing
+GB multi-write policy, GBA's bounded internal drain and the experimental
+split pins. Before merging, align pins and reverify, instrument steady-state
+allocation counts and check device playback. No hardware or listening test
+was performed.
 
 ## Playback is a separate experiment
 
