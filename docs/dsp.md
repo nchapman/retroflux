@@ -44,12 +44,13 @@ source observations, **not** allocation counts or measured timings.
 
 ## Adoption notes
 
-* Genesis and GBA use `floor_pcm::<15>` at the output tap. Their post-mix
-  filters use `low_pass_q16(previous, input, feedback)`. Retain each channel's
+* Genesis and GBA use `floor_pcm::<15>` at the output tap. Genesis uses
+  `low_pass_q16(previous, input, feedback)` after mixing. GBA retains its
+  equivalent local step (see the low-pass experiment). Retain each channel's
   previous output in the guest, truncate the percentage to unsigned Q16 and
   round the combined result down once per sample. See [GX 51348f6](https://github.com/ekeeke/Genesis-Plus-GX/blob/51348f65738b0c75f4b8b4488fbc67645e3769af/core/system.c#L253-L289)
   and [mGBA 26b7884](https://github.com/mgba-emu/mgba/blob/26b7884bc25a5933960f3cdcd98bac1ae14d42e2/src/platform/libretro/libretro.c#L128-L178).
-  This shares arithmetic, not the setting, history format or callback clock.
+  The setting, history format and callback clock belong to the port.
 * `floor_pcm::<0>` saturates integer PCM without discarding any fractional
   bits. PSX uses it after chip-specific shifts, SNES immediately widens the
   clamped result before further arithmetic, and PICO uses it after limiting.
@@ -154,8 +155,15 @@ three Genesis-family inputs (4,239,057 pairs per setting, including two
 unaffected controls) and five GBA inputs (6,581,155 pairs per setting).
 With filtering enabled on the first input of each set, 12 alternating pairs
 of whole-core runs gave +0.17% (Genesis, MAD 0.90 points) and −0.09% (GBA,
-MAD 1.63 points). Neither supports a speed claim. This change removes
-repeated arithmetic without changing playback settings or state formats.
+MAD 1.63 points). Neither supports a speed claim.
+
+Adopt the helper in Genesis only. The GBA `arm-iwram` synthetic workload
+regressed across three builds (+1.94%, +2.52%, +2.39%; 8, 16 and 12 pairs).
+In the last comparison A/A was +0.32% and updating the dependency alone
+was −0.42%. Filtering is off in that workload, so this is not a direct cost
+of computing the pole. Code layout is a possible explanation, not a proven
+cause. Keep the GBA arithmetic and pin unchanged rather than accept the
+whole-core loss for a small reduction in duplication.
 
 ## Release comparison after tuning
 
