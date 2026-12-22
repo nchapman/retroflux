@@ -25,6 +25,7 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-state](state-codecs.md) | Optional fixed-width state codecs |
 | [retroflux-time](time.md) | Clock conversion and external inputs |
 | [retroflux-signal](signal.md) | Emulator-side level integration |
+| [retroflux-dsp](dsp.md) | Fixed-point audio arithmetic, Q16 low-pass filtering and bounded stereo staging |
 | [retroflux-sdk](../crates/retroflux-sdk/src/lib.rs) | Safe `Emulator` API and `NativeSession` |
 | [retroflux-libretro-export](../crates/retroflux-libretro-export/src/lib.rs) | SDK-to-C bridge and `export_core!` macro, independent of the loader |
 | [retroflux-test-host](../crates/retroflux-test-host/src/lib.rs) | Bounded native SDK harness with scripted input and capture |

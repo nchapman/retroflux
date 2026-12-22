@@ -22,6 +22,18 @@ run = [
     "python3 -B tools/check_docs.py",
 ]
 
+[tasks."dsp:check"]
+description = "Check DSP arithmetic, queue contracts and steady-state allocations"
+run = [
+    "python3 -B -m unittest tools.test_dsp_gate",
+    "cargo test --locked --release -p retroflux-dsp",
+    "cargo run --locked --release -p retroflux-dsp --example dsp_bench",
+]
+
+[tasks."dsp:bench"]
+description = "Compare trusted DSP sources with the current release workloads"
+run = "python3 -B -m tools.dsp_gate"
+
 [tasks."cpu:check"]
 description = "Check CPU semantics, gate tooling and ROM-free release code generation"
 run = [
@@ -44,6 +56,7 @@ run = "python3 -B -m tools.cpu_gate verify"
 run = [
     { task = "docs:check" },
     "python3 -B tools/test_native_bench.py",
+    { task = "dsp:check" },
     "python3 -B -m unittest discover -s tools/cpu_gate -t .",
     "cargo test --locked -p retroflux-cpu --example cpu_bench",
     "python3 -B tools/test_coverage.py",

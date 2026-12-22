@@ -29,6 +29,7 @@ cargo run --locked -qp retroflux-lab -- inspect-state lamp.json --component lamp
 | Banked addresses or persistent transfers | [SDK storage](storage.md) | selection, side effects, ownership boundaries |
 | Fractional clocks, epoch, entropy or sampled input | [retroflux-time](time.md) | deadlines, rate changes and external input policy |
 | Stereo level transitions | [retroflux-signal](signal.md) | device, mixing law, gain and filtering |
+| Fixed-point audio arithmetic or stereo staging | [retroflux-dsp](dsp.md) | quantization points, filter coefficients, history and overflow policy |
 | Self-consistency tests | [test-host conformance](conformance.md) | meaningful routes, reset expectations, required observations |
 | State and capability queries | SDK `inspection` feature below | selected fields, safe boundaries and supported operations |
 | Correlated execution | [trace timelines](timelines.md) | activity IDs and evidence of side effects |

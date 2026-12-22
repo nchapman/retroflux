@@ -50,12 +50,14 @@ pub(super) struct Capture {
     recording: Option<Frame>,
     output: OutputCapture,
     feedback: Option<rumble::Feedback>,
+    probe: Option<super::audio_probe::Clock>,
 }
 
 impl Capture {
-    pub fn new(recording: bool, channels: &[Channel]) -> Self {
+    pub fn new(recording: bool, channels: &[Channel], audio_probe: bool) -> Self {
         Self {
             recording: recording.then(Frame::default),
+            probe: audio_probe.then(Default::default),
             feedback: channels.contains(&Channel::Rumble).then(Default::default),
             ..Self::default()
         }
@@ -68,6 +70,8 @@ impl Capture {
         });
         if let Some(feedback) = &mut self.feedback {
             host.av = feedback;
+        } else if let Some(clock) = &mut self.probe {
+            host.av = clock;
         }
         host
     }
@@ -123,7 +127,10 @@ impl Capture {
             *value = match channel {
                 Channel::Video => Cow::Borrowed(output.video),
                 Channel::Audio => Cow::Borrowed(output.audio),
-                Channel::Av => Cow::Borrowed(output.av.ok_or("missing AV mode")?),
+                Channel::Av => Cow::Borrowed(match &self.probe {
+                    Some(clock) => clock.bytes()?,
+                    None => output.av.ok_or("missing AV mode")?,
+                }),
                 Channel::Rumble => {
                     if !session.rumble_available() {
                         unavailable |= 1 << data_index;

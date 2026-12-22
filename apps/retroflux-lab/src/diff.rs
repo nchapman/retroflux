@@ -1,6 +1,7 @@
 //! Headless, frame-boundary comparisons. Each trusted core runs in its own
 //! process; the coordinator never loads a plugin or touches user saves.
 
+pub(super) mod audio_probe;
 mod capture;
 mod controllers;
 mod peer;
@@ -116,6 +117,11 @@ pub(super) fn commands(cli: Command) -> Command {
         library("candidate"),
         option("candidate-option"),
     ))
+    .subcommand(audio_probe::command(
+        library("core"),
+        option("set-option"),
+        content.clone(),
+    ))
     .subcommand(suite::bench_worker::command())
     .subcommand(playtest::command(library("core"), content.clone()))
     .subcommand(
@@ -169,6 +175,11 @@ pub(super) fn commands(cli: Command) -> Command {
             .arg(
                 Arg::new("recording")
                     .long("recording")
+                    .action(ArgAction::SetTrue),
+            )
+            .arg(
+                Arg::new("audio-probe")
+                    .long("audio-probe")
                     .action(ArgAction::SetTrue),
             )
             .arg(playtest::single_pad_arg())

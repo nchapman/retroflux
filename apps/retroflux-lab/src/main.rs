@@ -78,6 +78,8 @@ fn main() -> ExitCode {
         #[cfg(unix)]
         "firmware" => project::exit(firmware::describe(args)),
         #[cfg(unix)]
+        "audio-probe" => checked(diff::audio_probe::run(args)),
+        #[cfg(unix)]
         "diff" => diff::run(args),
         #[cfg(unix)]
         "bench-worker" => match diff::suite::bench_worker::run(args) {
