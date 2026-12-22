@@ -227,7 +227,38 @@ impl Route<'_> {
 
 fn check(label: &str, frame: usize, expected: &Summary, actual: &Summary) -> AppResult<()> {
     if actual != expected {
-        return Err(format!("{label} diverged at frame {frame}; refusing unstable route").into());
+        let mut differences = Vec::new();
+        for (changed, name) in [
+            (expected.content != actual.content, "content"),
+            (expected.invalid != actual.invalid, "invalid observation"),
+            (expected.shutdown != actual.shutdown, "shutdown"),
+            (
+                expected.unavailable != actual.unavailable,
+                "channel availability",
+            ),
+            (
+                expected.hashes.len() != actual.hashes.len(),
+                "channel count",
+            ),
+        ] {
+            if changed {
+                differences.push(name);
+            }
+        }
+        // Peer::oracle sends these in order, with rumble optional.
+        for (i, name) in ["video", "audio", "AV metadata", "rumble"]
+            .iter()
+            .enumerate()
+        {
+            if expected.hashes.get(i) != actual.hashes.get(i) {
+                differences.push(name);
+            }
+        }
+        let channels = differences.join(", ");
+        return Err(format!(
+            "{label} diverged at frame {frame} ({channels}); refusing unstable route"
+        )
+        .into());
     }
     Ok(())
 }
@@ -478,4 +509,48 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         path.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unstable_preview_names_only_the_diverging_channels() {
+        let observed = || Summary {
+            content: None,
+            invalid: None,
+            shutdown: false,
+            unavailable: 0,
+            hashes: vec![[0; 32]; 4],
+        };
+        let mut actual = observed();
+        actual.hashes[0][0] = 1;
+        actual.hashes[2][0] = 2;
+        let error = check("preview", 4604, &observed(), &actual).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "preview diverged at frame 4604 (video, AV metadata); refusing unstable route"
+        );
+
+        let mut actual = observed();
+        actual.hashes[3][0] = 1;
+        let error = check("replay", 2, &observed(), &actual).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "replay diverged at frame 2 (rumble); refusing unstable route"
+        );
+
+        actual.hashes.pop();
+        actual.hashes[1][0] = 1;
+        actual.content = Some([1; 32]);
+        actual.invalid = Some((0, "invalid".into()));
+        actual.shutdown = true;
+        actual.unavailable = 1;
+        let error = check("preview", 0, &observed(), &actual).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "preview diverged at frame 0 (content, invalid observation, shutdown, channel availability, channel count, audio, rumble); refusing unstable route"
+        );
+    }
 }
