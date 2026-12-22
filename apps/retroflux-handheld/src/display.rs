@@ -10,7 +10,7 @@ use retroflux_frontend::playback::log_launch;
 use retroflux_frontend::{AppResult, Presentation};
 use retroflux_libretro::GlesOutput;
 use retroflux_ui::{Frame, GlesRenderer, Ui};
-use retroflux_video::{FrameReceiver, Scale, SoftwareVideo, Viewport, notification};
+use retroflux_video::{FrameReceiver, Scale, SoftwareVideo, Viewport};
 use sdl2::video::{GLContext, GLProfile, SwapInterval, Window};
 
 mod texture;
@@ -25,9 +25,7 @@ pub struct Screen {
     blitter: Blitter,
     frame: Texture,
     first_frame: bool,
-    notice: Texture,
     shared: [Texture; 4],
-    message: Option<String>,
     scale: Scale,
     scanlines: bool,
     gl: Rc<glow::Context>,
@@ -100,14 +98,12 @@ impl Screen {
             blitter: Blitter::new(gl.clone())?,
             frame: Texture::new(gl.clone())?,
             first_frame: true,
-            notice: Texture::new(gl.clone())?,
             shared: [
                 Texture::new(gl.clone())?,
                 Texture::new(gl.clone())?,
                 Texture::new(gl.clone())?,
                 Texture::new(gl.clone())?,
             ],
-            message: None,
             scale: Scale::Fit,
             scanlines: false,
             gl,
@@ -197,7 +193,6 @@ impl Presentation for Screen {
         self.scale = Scale::Fit;
         self.scanlines = false;
         self.frame.clear();
-        self.set_notification(None);
     }
 
     fn set_scale(&mut self, scale: Scale) {
@@ -207,13 +202,6 @@ impl Presentation for Screen {
         self.scanlines = enabled;
         Ok(())
     }
-    fn set_notification(&mut self, message: Option<&str>) {
-        self.notice.clear();
-        self.message = message
-            .filter(|s| !s.is_empty())
-            .map(|s| s.chars().take(80).collect());
-    }
-
     fn draw_latest(
         &mut self,
         size: (u32, u32),
@@ -228,20 +216,6 @@ impl Presentation for Screen {
         }
         self.begin();
         self.video(size, video, geometry)?;
-        if let Some(text) = self.message.take() {
-            let (w, h, pixels) = notification::rasterize(&text);
-            self.notice.upload((w, h), bytemuck::cast_slice(&pixels))?;
-        }
-        if !self.notice.empty() {
-            self.blitter.draw(
-                self.notice.id,
-                self.notice.size().1,
-                size.1,
-                notification::viewport(size, self.notice.size()),
-                false,
-                false,
-            );
-        }
         if self.first_frame {
             log_launch("first frame drawn, swapping");
         }

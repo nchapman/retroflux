@@ -116,8 +116,12 @@ surface has no cached image. No emulator step is needed to redraw the menu.
 On completion, the application joins the backend and clears the old image
 before returning to the same library selection.
 
-For the proposed default menus, see the [Clean menu Rust handoff](../tools/menu-studio/port.md).
-It describes the interactive prototype and planned changes, not current playback behavior.
+[Clean](ui.md#compose-a-clean-screen) supplies the default stock and pause
+components. During a library handoff, the frontend keeps a fixed menu display
+list and composites it over video. The [portal](../crates/retroflux-frontend/src/game/portal.rs)
+doesn't run the core. Launch takes new publications. Confirmed quit keeps the
+session paused until the transition ends or is interrupted, so it cannot
+advance battery RAM just to animate the return.
 
 ## Applications and workers
 
@@ -660,8 +664,9 @@ Both software uploads and hardware textures enter the same
 followed by viewport size. Each stage reuses at most two intermediate images
 and skips unchanged intermediates on repeats. The final viewport effect draws
 directly to the output. An empty chain uses just the normal scaling draw.
-Effects and notifications share one submission; application overlays remain
-outside the chain. See [video output](cli.md#video-output).
+Low-level video effects and bitmap notifications share one submission.
+The frontend uses [Clean toasts](ui.md#compose-a-clean-screen) instead:
+they composite after effects, like other application overlays. See [video output](cli.md#video-output).
 
 ## Audio and clock drift
 

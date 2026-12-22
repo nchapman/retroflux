@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 
 use super::Library;
 pub use crate::power::Battery;
-use crate::ui::{HINT_HEIGHT, PAPER, hint, hint_group, item, menu_list, title};
 use browser_view::BrowserView;
 use retroflux_browser::Browser;
-use retroflux_ui::{Color, Element, ListState, Navigation, column, paragraph, row, spacer, text};
+use retroflux_ui::clean::{
+    Header, Hint, Icon, Row as CleanRow, Screen, Style, Trailing, Transition,
+};
+use retroflux_ui::{ListState, Navigation};
 
 // Desktop browses all registered system extensions, plus these formats for
 // custom folders. This is not a claim that a core supports a given file.
@@ -46,11 +48,45 @@ fn demo_name(index: usize) -> String {
     }
 }
 
-type View<'a> = Element<'a, Message>;
+fn status(battery: Option<Battery>, clock: &str) -> Header<'_> {
+    Header {
+        status: clock,
+        battery: battery.map(|b| b.percent.min(100)),
+        charging: battery.is_some_and(|b| b.charging),
+        ..Header::default()
+    }
+}
+
+fn checked(current: bool) -> Trailing<'static> {
+    if current {
+        Trailing::Check
+    } else {
+        Trailing::None
+    }
+}
+
+fn size_row(index: usize, percent: u16) -> CleanRow<'static, Message> {
+    let value = 75 + index as u16 * 5;
+    CleanRow::new(format!("{value}%"), Message::Zoom(value)).trailing(checked(value == percent))
+}
+
+fn controls(label: &str) -> [Hint<'_, Message>; 2] {
+    [
+        Hint::new("B", "Back", Message::Back),
+        Hint::new("A", label, Message::Confirm),
+    ]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AppSetting {
+    GameTransition,
+    AccentColor,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Message {
     Browse(usize),
+    SystemTab(usize),
     Retry,
     Open(usize),
     Favorite(usize, usize),
@@ -61,6 +97,9 @@ pub enum Message {
     Details,
     StartFresh,
     Settings,
+    AppOption(AppSetting),
+    AppValue(usize),
+    Step(usize, bool),
     Themes,
     SelectTheme(usize),
     ThemeOption(usize),
@@ -105,6 +144,7 @@ pub struct Menu {
     themes: appearance::Themes,
     storage: Option<appearance::Storage>,
     picker: Option<appearance::Picker>,
+    preferences: appearance::Preferences,
     play: bool,
     error: Option<String>,
     systems: ListState,
@@ -119,6 +159,14 @@ pub struct Menu {
 }
 
 impl Menu {
+    pub(crate) fn transition(&self) -> Transition {
+        self.preferences.transition()
+    }
+
+    pub(crate) fn accent(&self) -> retroflux_ui::Color {
+        self.preferences.accent()
+    }
+
     pub fn new(library: Option<Library>, play: bool) -> Self {
         match library {
             Some(library) => Self::with_storage(library, ".".into(), play, EXTENSIONS),
@@ -337,12 +385,42 @@ impl Menu {
         if self.error.is_some() {
             return false;
         }
+        if let Some(organizer) = &mut self.organizer {
+            return movement.apply(&mut organizer.cursor, repeat);
+        }
         if let Some(actions) = &mut self.actions {
             return movement.apply(actions, repeat);
         }
         if self.sizes.is_none()
             && let Some(picker) = &mut self.picker
         {
+            if picker.at_root() && matches!(movement, Movement::Left | Movement::Right) {
+                let right = matches!(movement, Movement::Right);
+                if picker.size_selected(&self.themes) {
+                    let size = self.percent();
+                    let next = size
+                        .saturating_add_signed(if right { 5 } else { -5 })
+                        .clamp(75, 125);
+                    if size == next {
+                        return false;
+                    }
+                    self.dispatch(Message::Zoom(next));
+                    return true;
+                }
+                let options = self.theme.as_ref().map(|theme| &theme.options);
+                if picker.step_app(&self.themes, options, &mut self.preferences, right) {
+                    return true;
+                }
+                if let Some(theme) = &mut self.theme
+                    && let Some((index, value)) = picker.step(&theme.options, &self.themes, right)
+                {
+                    if let Err(error) = theme.choose(index, value) {
+                        eprintln!("Could not apply theme setting: {error}");
+                    }
+                    return true;
+                }
+                return false;
+            }
             return movement.apply(picker.cursor(), repeat);
         }
         if self.sizes.is_none()
@@ -364,7 +442,14 @@ impl Menu {
         }
         let state = match (&mut self.sizes, &mut self.browser, self.system) {
             (Some((sizes, _)), _, _) => sizes,
-            (_, Some(browser), _) => return self.browser_view.navigate(browser, movement, repeat),
+            (_, Some(browser), _) => {
+                return self.browser_view.navigate_listing(
+                    browser,
+                    movement,
+                    repeat,
+                    self.theme.is_none(),
+                );
+            }
             (_, _, Some(_)) => &mut self.games,
             _ => &mut self.systems,
         };
@@ -407,13 +492,18 @@ impl Menu {
             if let Some(organizer) = &mut self.organizer {
                 match message {
                     Message::Arrange(index) => {
-                        if let Some(mode) = organizer.choose(index, actions) {
+                        if let Some(mode) = organizer.choose(index) {
                             self.browser.as_mut()?.arrange(mode);
                             self.actions = None;
                             self.organizer = None;
                         }
                     }
-                    Message::Back | Message::Actions => {
+                    Message::Back => {
+                        if !organizer.back() {
+                            self.organizer = None;
+                        }
+                    }
+                    Message::Actions => {
                         self.organizer = None;
                         self.actions = None;
                     }
@@ -423,7 +513,9 @@ impl Menu {
             }
             match message {
                 Message::Organize => {
-                    *actions = ListState::default();
+                    // A tap can enter the organizer without first moving the highlight.
+                    let rows = browser_view::action_rows(self.browser.as_ref()?, self.play);
+                    actions.select(rows.iter().position(|row| row.2 == Message::Organize)?);
                     self.organizer = Some(organize::Organizer::default());
                     return None;
                 }
@@ -444,25 +536,50 @@ impl Menu {
             match message {
                 Message::Back | Message::Zoom(_) => (),
                 _ if self.sizes.is_some() => return None,
+                Message::Step(index, right) if picker.at_root() => {
+                    picker.cursor().select(index);
+                    self.move_cursor(
+                        if right {
+                            Movement::Right
+                        } else {
+                            Movement::Left
+                        },
+                        false,
+                    );
+                    return None;
+                }
+                Message::AppValue(index) => {
+                    picker.apply_app(&mut self.preferences, index);
+                    return None;
+                }
+                Message::AppOption(setting) if picker.at_root() => {
+                    picker.open_app(
+                        setting,
+                        &self.themes,
+                        self.theme.as_ref().map(|theme| &theme.options),
+                        &self.preferences,
+                    );
+                    return None;
+                }
                 Message::SelectTheme(index) if picker.choosing_theme() => {
                     if let Err(err) = self.switch_theme(index) {
                         self.error = Some(err.to_string());
                     }
                     return None;
                 }
-                _ if picker.choosing_theme() => return None,
-                Message::Themes if picker.option().is_none() && self.themes.available() => {
+                Message::Themes if picker.at_root() && self.themes.available() => {
                     picker
                         .open_themes(self.themes.current(self.theme.as_ref().map(|t| &t.options)));
                     return None;
                 }
-                Message::Sizes if picker.option().is_none() => (),
-                Message::ThemeOption(index) if picker.option().is_none() => {
-                    picker.open(
-                        index,
-                        &self.theme.as_ref()?.options,
-                        self.themes.available(),
-                    );
+                Message::Sizes if picker.at_root() => picker.focus_size(&self.themes),
+                Message::ThemeOption(index) if picker.at_root() => {
+                    let theme = self.theme.as_mut()?;
+                    if let Some(value) = picker.open(index, &theme.options, self.themes.available())
+                        && let Err(error) = theme.choose(index, value)
+                    {
+                        eprintln!("Could not apply theme setting: {error}");
+                    }
                     return None;
                 }
                 Message::ThemeValue(index) => {
@@ -478,12 +595,15 @@ impl Menu {
             }
         }
         match message {
-            Message::Settings if self.theme.is_some() || self.themes.available() => {
+            Message::Settings => {
                 if self.sizes.is_none() {
                     self.picker = Some(appearance::Picker::default());
                 }
             }
-            Message::Themes
+            Message::AppOption(_)
+            | Message::AppValue(_)
+            | Message::Step(..)
+            | Message::Themes
             | Message::SelectTheme(_)
             | Message::ThemeOption(_)
             | Message::ThemeValue(_)
@@ -501,7 +621,17 @@ impl Menu {
                         .open(browser.index(), self.play && message == Message::StartFresh);
                 }
             }
-            Message::Browse(index) => return self.browser.as_mut()?.open(index, self.play),
+            Message::Browse(index) => {
+                let browser = self.browser.as_mut()?;
+                self.browser_view.remember_systems(browser);
+                return browser.open(index, self.play);
+            }
+            Message::SystemTab(index) => {
+                if self.sizes.is_none() && self.theme.is_none() {
+                    self.browser_view
+                        .switch_system(self.browser.as_mut()?, index);
+                }
+            }
             Message::Retry => self.browser.as_mut().unwrap().reload(),
             Message::Open(system) => {
                 self.systems.select(system);
@@ -519,7 +649,7 @@ impl Menu {
                     self.browser.as_mut()?.toggle_favorite();
                 }
             }
-            Message::Settings | Message::Sizes => {
+            Message::Sizes => {
                 let percent = self.percent();
                 self.sizes = Some((ListState::new(usize::from((percent - 75) / 5)), percent));
             }
@@ -565,165 +695,122 @@ impl Menu {
                 return frame;
             }
         }
-        ui.layout(viewport, self.view(viewport.logical_size().0))
+        self.stock_layout(ui, viewport, true)
     }
 
-    pub fn view(&mut self, width: f32) -> View<'_> {
-        self.stock_view(width, true)
-    }
-
-    fn stock_view(&mut self, width: f32, hints: bool) -> View<'_> {
-        if self.starting() {
-            return column([
-                spacer(),
-                text("Loading library…", 26.0).center_text(),
-                spacer(),
-            ])
-            .color(PAPER)
-            .bold()
-            .background(Color::BLACK);
-        }
-        let game = self.picker.is_none()
-            && self.sizes.is_none()
-            && self.actions.is_none()
-            && self.game_selected();
-        let compact = width < 510.0;
-        let button = |key, label: &str| hint(key, label, compact);
-        if let Some(message) = &self.error {
-            return column([
-                title(if self.picker.is_some() {
-                    "Could not load theme"
-                } else {
-                    "Could not play game"
-                }),
-                spacer(),
-                paragraph(message.as_str(), 22.0, 4)
-                    .center_text()
-                    .padding_x(16.0),
-                spacer(),
-                row([
-                    spacer(),
-                    hint_group([button("B", "Back").on_click(Message::Back).focused(true)]),
-                ])
-                .height(HINT_HEIGHT),
-            ])
-            .padding(20.0)
-            .color(PAPER)
-            .bold()
-            .background(Color::BLACK);
-        }
+    fn stock_layout(&mut self, ui: &mut Ui, viewport: Viewport, hints: bool) -> Frame<Message> {
+        let style = if self.sizes.is_some() || self.picker.is_some() {
+            Style::Settings
+        } else {
+            Style::Library
+        };
+        let mut screen = Screen::with_accent(ui, viewport, style, self.accent());
         let percent = self.percent();
-        let show_back = self.can_go_back();
-        let mut body = Vec::new();
-        let action;
-        if let Some(organizer) = &self.organizer {
-            let actions = self.actions.as_mut().expect("organizer is a game action");
-            let browser = self.browser.as_ref().expect("organizer requires a library");
-            organizer.view(actions, browser.arrangement(), &mut body);
-            action = Some("Select");
-        } else if let Some(actions) = &mut self.actions {
-            let label = if self.browser.as_ref().is_some_and(Browser::linked_selected) {
-                "Open folder"
+        let clock = chrono::Local::now().format("%H:%M").to_string();
+        let header = status(self.power.battery, &clock);
+        if self.starting() {
+            screen.message("Loading library…");
+        } else if let Some(message) = &self.error {
+            let title = if self.picker.is_some() {
+                "Could not load theme"
             } else {
-                "Details"
+                "Could not play game"
             };
-            let mut rows = vec![(label, Message::Details)];
-            if let Some(starred) = self.browser.as_ref().and_then(Browser::favorite_selected) {
-                rows.push((
-                    if starred { "Unfavorite" } else { "Favorite" },
-                    Message::ToggleFavorite,
-                ));
-            }
-            if self.play {
-                rows.push(("Start Fresh", Message::StartFresh));
-            }
-            rows.push(("Sort & filter", Message::Organize));
-            rows.push(if self.theme.is_some() || self.themes.available() {
-                ("Settings", Message::Settings)
-            } else {
-                ("UI Size", Message::Sizes)
+            screen.header(Header {
+                title,
+                context: "Retroflux",
+                icon: Icon::Info,
+                ..header
             });
-            body.push(title("Game Actions"));
-            body.push(menu_list(actions, rows.len(), 48.0, move |i, selected| {
-                let (label, action) = rows[i];
-                item(label, selected, "").on_click(action)
-            }));
-            action = Some("Select");
-        } else if let Some((sizes, _)) = &mut self.sizes {
-            body.push(title("UI Size"));
-            body.push(menu_list(sizes, 11, 42.0, move |i, selected| {
-                let value = 75 + i as u16 * 5;
-                let status = if value == percent {
-                    "Current"
-                } else if value == 100 {
-                    "Default"
-                } else {
-                    ""
-                };
-                item(format!("{value}%"), selected, status).on_click(Message::Zoom(value))
-            }));
-            action = Some("Apply");
+            screen.footer(message, [Hint::new("B", "Back", Message::Back)]);
+            screen.list(&mut ListState::default(), 1, |_| {
+                CleanRow::new("Back", Message::Back).icon(Icon::Back)
+            });
+        } else if let Some(organizer) = &mut self.organizer {
+            let browser = self.browser.as_ref().expect("organizer requires a library");
+            organizer.draw(&mut screen, browser.arrangement(), header);
+        } else if let Some(actions) = &mut self.actions {
+            let browser = self
+                .browser
+                .as_ref()
+                .expect("game actions require a library");
+            browser_view::actions(&mut screen, actions, browser, self.play, header);
         } else if let Some(picker) = &mut self.picker {
-            action = Some(picker.view(
+            picker.draw(
+                &mut screen,
                 &self.themes,
                 self.theme.as_ref().map(|t| &t.options),
                 percent,
-                &mut body,
-            ));
+                &self.preferences,
+                header,
+            );
+            if let Some((sizes, _)) = &mut self.sizes {
+                screen.picker(
+                    "UI Size",
+                    sizes,
+                    11,
+                    |i| size_row(i, percent),
+                    controls("Apply"),
+                );
+            }
+        } else if let Some((sizes, _)) = &mut self.sizes {
+            screen.header(Header {
+                title: "UI Size",
+                context: "App Settings",
+                icon: Icon::Display,
+                ..header
+            });
+            if hints {
+                screen.footer("Adjust the size of menus and text.", controls("Apply"));
+            } else {
+                // Keep space for the ES-DE help system painted over this screen.
+                screen.footer("", []);
+            }
+            screen.list(sizes, 11, |i| size_row(i, percent));
         } else if let Some(browser) = &mut self.browser {
-            let play = self.play && game;
-            let (view, label) = self.browser_view.view(browser, width, self.power.battery);
-            body.push(view);
-            action = if play { Some("Play") } else { label };
-        } else if let Some(system) = self.system {
-            let favorites = &self.favorites;
-            body.push(title(SYSTEMS[system].1));
-            body.push(menu_list(
-                &mut self.games,
-                10_000,
-                48.0,
-                move |index, selected| {
-                    let name = demo_name(index);
-                    let status = if favorites.contains(&(system, index)) {
-                        "Saved"
-                    } else {
-                        ""
-                    };
-                    item(name, selected, status).on_click(Message::Favorite(system, index))
-                },
-            ));
-            action = Some("Favorite");
+            self.browser_view.draw(
+                &mut screen,
+                browser,
+                viewport,
+                self.play,
+                header,
+                self.theme.is_none(),
+            );
         } else {
-            body.push(menu_list(
-                &mut self.systems,
-                SYSTEMS.len(),
-                48.0,
-                |index, selected| {
-                    item(SYSTEMS[index].1, selected, "").on_click(Message::Open(index))
-                },
-            ));
-            action = Some("Open");
+            screen.header(Header {
+                title: "Library",
+                context: "Retroflux",
+                icon: Icon::Layers,
+                ..header
+            });
+            let settings = Hint::new("+", "Settings", Message::Settings);
+            if let Some(system) = self.system {
+                screen.footer(
+                    SYSTEMS[system].1,
+                    [
+                        settings,
+                        Hint::new("B", "Back", Message::Back),
+                        Hint::new("A", "Favorite", Message::Confirm),
+                    ],
+                );
+                screen.list(&mut self.games, 10_000, |index| {
+                    CleanRow::new(demo_name(index), Message::Favorite(system, index))
+                        .icon(Icon::Cartridge)
+                        .trailing(checked(self.favorites.contains(&(system, index))))
+                });
+            } else {
+                screen.footer(
+                    "Choose a system.",
+                    [settings, Hint::new("A", "Open", Message::Confirm)],
+                );
+                screen.list(&mut self.systems, SYSTEMS.len(), |index| {
+                    CleanRow::new(SYSTEMS[index].1, Message::Open(index))
+                        .icon(Icon::Controller)
+                        .trailing(Trailing::Chevron)
+                });
+            }
         }
-        let secondary = game.then(|| button("Y", "Actions").on_click(Message::Actions));
-        let mut primary = Vec::new();
-        if show_back {
-            primary.push(button("B", "Back").on_click(Message::Back));
-        }
-        if let Some(action) = action {
-            primary.push(button("A", action).on_click(Message::Confirm));
-        }
-        body.push(if hints {
-            row([hint_group(secondary), spacer(), hint_group(primary)])
-                .gap(4.0)
-                .height(HINT_HEIGHT)
-        } else {
-            row([]).height(HINT_HEIGHT)
-        });
-        column(body)
-            .padding(20.0)
-            .color(PAPER)
-            .bold()
-            .background(Color::BLACK)
+        screen.finish()
     }
 }
 
@@ -736,7 +823,7 @@ fn demo_shoulders_page_and_size_navigation_leaves_the_game_cursor_alone() {
     let mut ui = crate::ui::new();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     menu.apply(Message::Open(0));
-    ui.layout(viewport, menu.view(viewport.logical_size().0));
+    menu.layout(&mut ui, viewport);
     let page = menu.games.visible().len();
     assert!(menu.navigate(NextGroup, false));
     assert_eq!(menu.games.selected(), Some(page));
@@ -745,10 +832,10 @@ fn demo_shoulders_page_and_size_navigation_leaves_the_game_cursor_alone() {
     assert!(menu.navigate(List(Navigation::Up), false));
     let visible = menu.games.visible();
     menu.apply(Message::Sizes);
-    ui.layout(viewport, menu.view(viewport.logical_size().0));
+    menu.layout(&mut ui, viewport);
     assert!(menu.navigate(List(Navigation::First), false));
     menu.apply(Message::Back);
-    ui.layout(viewport, menu.view(viewport.logical_size().0));
+    menu.layout(&mut ui, viewport);
     assert_eq!(menu.games.selected(), Some(9999));
     assert_eq!(menu.games.visible(), visible);
 }

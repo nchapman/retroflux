@@ -1,6 +1,6 @@
 //! Construct the menu from capabilities of this session, not emulator names.
 use crate::Platform;
-use retroflux_input::{Button, PLAYERS};
+use retroflux_input::Button;
 use retroflux_video::Scale;
 
 use super::Action;
@@ -9,18 +9,22 @@ use crate::settings::{CoreOption, DiscStatus, Edit, Field, SHORTCUTS, Snapshot, 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Page {
     Pause,
-    Options,
-    Discs,
     Frontend,
     Emulator,
     Category(String),
     Controls,
     Shortcuts,
     Save,
-    Values(Field),
 }
 
-#[derive(Clone)]
+pub(super) const TABS: [(&str, Page); 5] = [
+    ("Frontend", Page::Frontend),
+    ("Emulator", Page::Emulator),
+    ("Controls", Page::Controls),
+    ("Shortcuts", Page::Shortcuts),
+    ("Save", Page::Save),
+];
+
 pub(super) struct Choice {
     pub field: Field,
     pub values: Vec<(String, String)>,
@@ -34,16 +38,15 @@ impl Choice {
     }
 }
 
-#[derive(Clone)]
 pub(super) enum Target {
     Open(Page),
     Run(Action),
     Choose(Choice),
     Player,
+    Discs(DiscStatus),
     Empty,
 }
 
-#[derive(Clone)]
 pub(super) struct Row {
     pub label: String,
     pub help: String,
@@ -190,7 +193,7 @@ pub(super) fn rows(
             Row::run("Load State", "", Action::Load),
         ];
         if settings.is_some() {
-            rows.push(Row::open("Options", "", Options));
+            rows.push(Row::open("Game Settings", "", Frontend));
         }
         rows.push(Row::run("Reset", "", Action::Reset));
         rows.push(Row::run("Quit Game", "", Action::Quit));
@@ -201,46 +204,6 @@ pub(super) fn rows(
     };
     let front = &settings.front;
     match page {
-        Options => {
-            let mut rows = vec![
-                Row::open(
-                    "Frontend",
-                    "Adjust the picture, sound and fast-forward speed.",
-                    Frontend,
-                ),
-                Row::open(
-                    "Emulator",
-                    "Settings provided by the running emulator.",
-                    Emulator,
-                ),
-                Row::open(
-                    "Controls",
-                    "Map gamepad buttons without changing menu controls.",
-                    Controls,
-                ),
-                Row::open(
-                    "Shortcuts",
-                    "Choose controller combinations for quick actions.",
-                    Shortcuts,
-                ),
-            ];
-            if let Some(DiscStatus { current, count }) = settings.disc_picker() {
-                let mut disc = Row::open("Disc", "Choose a disc for this session.", Discs);
-                disc.value = match current {
-                    Some(index) => format!("{} of {count}", index + 1),
-                    None => format!("None of {count}"),
-                };
-                rows.push(disc);
-            }
-            rows.push(Row::open(
-                "Save Changes",
-                "Keep settings for this game or system.",
-                Save,
-            ));
-            rows
-        }
-        // The core supplies a count, not a list. Build only the visible labels.
-        Discs => vec![],
         Frontend => {
             let scale = if front.video.scale == Scale::Integer {
                 "Integer"
@@ -313,6 +276,18 @@ pub(super) fn rows(
                     })
                     .map(|o| Row::core(o, false)),
             );
+            if let Some(status @ DiscStatus { current, count }) = settings.disc_picker() {
+                let mut disc = Row::new(
+                    "Disc",
+                    "Insert a disc for this session.",
+                    Target::Discs(status),
+                );
+                disc.value = match current {
+                    Some(index) => format!("{} of {count}", index + 1),
+                    None => format!("None of {count}"),
+                };
+                rows.push(disc);
+            }
             if rows.is_empty() {
                 rows.push(Row::new(
                     "No options",
@@ -425,19 +400,6 @@ pub(super) fn rows(
             ));
             rows
         }
-        Pause | Values(_) => unreachable!(),
+        Pause => unreachable!(),
     }
-}
-
-pub(super) fn picker(row: &Row, choice: &Choice) -> Vec<Row> {
-    choice
-        .values
-        .iter()
-        .enumerate()
-        .map(|(i, (_, label))| Row::run(label, &row.help, choice.set(i)))
-        .collect()
-}
-
-pub(super) fn next_player(player: usize, forward: bool) -> usize {
-    (player + if forward { 1 } else { PLAYERS - 1 }) % PLAYERS
 }

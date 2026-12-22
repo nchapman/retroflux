@@ -133,10 +133,10 @@ fn explicit_file_beats_installed_family_and_bad_paths_fall_back() {
     let mut canvas = ui.canvas::<()>(viewport());
     for font in [
         None,
-        Some(Path::new("fonts/InterTight.ttf")),
-        Some(Path::new("fonts/OFL.txt")),
+        Some(Path::new("fonts/Geist.ttf")),
+        Some(Path::new("fonts/Geist-OFL.txt")),
         Some(Path::new("missing.ttf")),
-        Some(Path::new("fonts/InterTight.ttf")),
+        Some(Path::new("fonts/Geist.ttf")),
     ] {
         canvas.text(
             BOX,
@@ -163,7 +163,7 @@ fn explicit_file_beats_installed_family_and_bad_paths_fall_back() {
     assert_eq!(ids[1], ids[4]);
     assert_eq!(ui.canvas_cache.paths.len(), 3);
     assert_eq!(ui.fonts.db().faces().count(), 2);
-    assert!(load_face(Path::new("fonts/InterTight.ttf"), 1).is_none());
+    assert!(load_face(Path::new("fonts/Geist.ttf"), 1).is_none());
 }
 
 #[test]

@@ -1,8 +1,41 @@
 use super::super::{EXTENSIONS, Menu};
 use super::*;
 use retroflux_browser::ListingOptions;
-use retroflux_ui::{Navigation, Viewport};
+use retroflux_ui::clean::Style;
+use retroflux_ui::{Frame, Navigation, Ui, Viewport};
 use std::thread;
+
+fn draw(
+    ui: &mut Ui,
+    viewport: Viewport,
+    view: &mut BrowserView,
+    browser: &mut Browser,
+) -> Frame<Message> {
+    let mut screen = Screen::new(ui, viewport, Style::Library);
+    view.draw(
+        &mut screen,
+        browser,
+        viewport,
+        false,
+        Header::default(),
+        true,
+    );
+    screen.finish()
+}
+
+fn target(frame: &Frame<Message>, action: Message) -> (f32, f32) {
+    let viewport = frame.viewport();
+    let (w, h) = viewport.logical_size();
+    let scale = viewport.scale();
+    for y in (0..(h * scale) as u32).rev().step_by(2) {
+        for x in (0..(w * scale) as u32).step_by(2) {
+            if frame.hit_test(x as f32, y as f32) == Some(&action) {
+                return (x as f32, y as f32);
+            }
+        }
+    }
+    panic!("missing {action:?}")
+}
 
 fn start(base: &std::path::Path) -> Browser {
     Browser::new(
@@ -88,16 +121,17 @@ fn clearing_title_search_keeps_the_match_focused_on_the_first_frame() {
 }
 
 #[test]
-fn root_footer_only_offers_open() {
+fn root_footer_offers_settings_and_open_without_back() {
     let mut menu = Menu::default();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     let mut ui = crate::ui::new();
-    let frame = ui.layout(viewport, menu.view(640.0));
+    let frame = menu.layout(&mut ui, viewport);
+    let (_, y) = target(&frame, Message::Confirm);
     let mut footer = (0..640)
-        .filter_map(|x| frame.hit_test(x as f32, 434.0))
+        .filter_map(|x| frame.hit_test(x as f32, y))
         .collect::<Vec<_>>();
     footer.dedup();
-    assert_eq!(footer, [&Message::Confirm]);
+    assert_eq!(footer, [&Message::Settings, &Message::Confirm]);
 }
 
 #[test]
@@ -121,25 +155,25 @@ fn grouped_hints_keep_separate_click_targets_at_handheld_sizes() {
     let mut ui = crate::ui::new();
     for (width, height, percent) in [(640, 480, 100), (320, 240, 125), (720, 720, 125)] {
         menu.apply(Message::Zoom(percent));
-        let scale = height as f32 / 480.0 * f32::from(percent) / 100.0;
         let viewport = Viewport::new(width, height, 480.0, f32::from(percent) / 100.0).unwrap();
-        let mut frame = || ui.layout(viewport, menu.view(viewport.logical_size().0));
-        let _ = frame();
-        let frame = frame();
+        let frame = menu.layout(&mut ui, viewport);
         assert_eq!(frame.confirm(), Some(&Message::Browse(0)));
-        let y = height as f32 - 46.0 * scale;
-        let mut actions = (0..width)
-            .filter_map(|x| frame.hit_test(x as f32, y).copied())
-            .collect::<Vec<_>>();
-        actions.dedup();
-        assert_eq!(actions, [Message::Actions, Message::Back, Message::Confirm]);
-        // The groups must have room to separate, not shrink to ellipses.
-        let gap = (0..width)
-            .filter(|&x| frame.hit_test(x as f32, y).is_none())
-            .count();
-        assert!(gap as f32 >= 52.0 * scale, "{width}×{height}: {gap}");
-        let press = frame.press(width as f32 - 30.0 * scale, y).unwrap();
-        assert_eq!(press.release(&frame, 30.0 * scale, y), None);
+        let (x, y) = target(&frame, Message::Confirm);
+
+        for action in [Message::Settings, Message::Back, Message::Actions] {
+            let (other_x, other_y) = target(&frame, action);
+            assert_eq!(
+                frame.press(x, y).unwrap().release(&frame, other_x, other_y),
+                None
+            );
+            assert_eq!(
+                frame
+                    .press(other_x, other_y)
+                    .unwrap()
+                    .release(&frame, other_x, other_y),
+                Some(action)
+            );
+        }
     }
 }
 
@@ -157,11 +191,11 @@ fn back_restores_selection_and_scroll_from_the_cached_listing() {
     enter_system(&mut browser);
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     let mut view = BrowserView::default();
-    ui.layout(viewport, view.view(&mut browser, 640.0, None).0);
+    draw(&mut ui, viewport, &mut view, &mut browser);
     view.navigate(&mut browser, Movement::List(Navigation::Last), false);
     view.navigate(&mut browser, Movement::List(Navigation::Up), false);
     let visible = view.cursor(&browser).visible();
-    let frame = ui.layout(viewport, view.view(&mut browser, 640.0, None).0);
+    let frame = draw(&mut ui, viewport, &mut view, &mut browser);
     let Some(&Message::Browse(index)) = frame.confirm() else {
         panic!()
     };
@@ -169,15 +203,14 @@ fn back_restores_selection_and_scroll_from_the_cached_listing() {
     let selected = browser.open(index, true).unwrap();
     assert_eq!(selected.name, "Example 98");
     assert_eq!(
-        ui.layout(viewport, view.view(&mut browser, 640.0, None).0)
-            .confirm(),
+        draw(&mut ui, viewport, &mut view, &mut browser).confirm(),
         frame.confirm()
     );
     browser.open(index, false);
     assert!(browser.can_go_back());
     assert!(!view.navigate(&mut browser, Movement::List(Navigation::First), false));
     browser.back();
-    let restored = ui.layout(viewport, view.view(&mut browser, 640.0, None).0);
+    let restored = draw(&mut ui, viewport, &mut view, &mut browser);
     assert!(restored.confirm() == frame.confirm());
     assert_eq!(view.cursor(&browser).visible(), visible);
 }
@@ -193,12 +226,12 @@ fn a_shortcut_can_shift_the_last_row_past_the_previous_layout() {
     let mut view = BrowserView::default();
     let mut ui = crate::ui::new();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
-    ui.layout(viewport, view.view(&mut browser, 640.0, None).0);
+    draw(&mut ui, viewport, &mut view, &mut browser);
     enter_system(&mut browser);
     browser.played();
     wait_for_saves(&mut browser);
     browser.back();
-    let frame = ui.layout(viewport, view.view(&mut browser, 640.0, None).0);
+    let frame = draw(&mut ui, viewport, &mut view, &mut browser);
     assert_eq!(frame.confirm(), Some(&Message::Browse(1)));
     assert_eq!(browser.index(), 1);
 }
@@ -212,12 +245,11 @@ fn existing_gamelists_offer_empty_recent_and_favorites_pages_around_the_system()
     std::fs::create_dir_all(temp.path().join("ES-DE/gamelists")).unwrap();
     let mut browser = start(temp.path());
     wait_for_page(&mut browser);
-    let mut view = BrowserView::default();
     for (index, location) in [(0, Location::Recent), (2, Location::Favorites)] {
         browser.open(index, false);
         assert_eq!(browser.location(), &location);
         wait_for_page(&mut browser);
-        assert_eq!(view.view(&mut browser, 640., None).1, Some("Refresh"));
+        assert_eq!(action_label(&browser, false), Some("Refresh"));
         browser.back();
         assert_eq!(selection(&mut browser), index);
     }
@@ -228,29 +260,28 @@ fn failed_empty_and_populated_pages_offer_retry_refresh_and_open() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("roms");
     let mut browser = start(temp.path());
-    let mut view = BrowserView::default();
     wait_for_page(&mut browser);
-    assert_eq!(view.view(&mut browser, 640.0, None).1, Some("Retry"));
+    assert_eq!(action_label(&browser, false), Some("Retry"));
     std::fs::create_dir(&root).unwrap();
     browser.reload();
     wait_for_page(&mut browser);
-    assert_eq!(view.view(&mut browser, 640.0, None).1, Some("Refresh"));
+    assert_eq!(action_label(&browser, false), Some("Refresh"));
     std::fs::write(root.join("A.gb"), []).unwrap();
     browser.reload();
     wait_for_page(&mut browser);
-    assert_eq!(view.view(&mut browser, 640.0, None).1, Some("Refresh"));
+    assert_eq!(action_label(&browser, false), Some("Refresh"));
     std::fs::create_dir(root.join("gb")).unwrap();
     std::fs::write(root.join("gb/A.gb"), []).unwrap();
     browser.reload();
     wait_for_page(&mut browser);
-    assert_eq!(view.view(&mut browser, 640.0, None).1, Some("Open"));
+    assert_eq!(action_label(&browser, false), Some("Open"));
 }
 
 fn selection(browser: &mut Browser) -> usize {
     let mut view = BrowserView::default();
     let mut ui = crate::ui::new();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
-    let frame = ui.layout(viewport, view.view(browser, 640.0, None).0);
+    let frame = draw(&mut ui, viewport, &mut view, browser);
     let Some(&Message::Browse(index)) = frame.confirm() else {
         panic!("expected a selected row");
     };
@@ -546,8 +577,7 @@ fn group_jumps_follow_sorted_display_names_and_remember_the_selected_group() {
     let mut ui = crate::ui::new();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     assert_eq!(
-        ui.layout(viewport, view.view(&mut browser, 640.0, None).0)
-            .confirm(),
+        draw(&mut ui, viewport, &mut view, &mut browser).confirm(),
         Some(&Message::Browse(0))
     );
     assert!(!view.navigate(&mut browser, PreviousGroup, false));
@@ -592,9 +622,9 @@ fn empty_collection_can_be_refreshed_and_paged_in_title_order() {
     let mut view = BrowserView::default();
     let mut ui = crate::ui::new();
     let viewport = Viewport::new(400, 480, 480.0, 1.0).unwrap();
-    let (empty, action) = view.view(&mut browser, 400.0, None);
-    assert_eq!(action, Some("Refresh"));
-    assert_eq!(ui.layout(viewport, empty).confirm(), Some(&Message::Retry));
+    let empty = draw(&mut ui, viewport, &mut view, &mut browser);
+    assert_eq!(action_label(&browser, false), Some("Refresh"));
+    assert_eq!(empty.confirm(), Some(&Message::Retry));
     assert!(!view.navigate(&mut browser, Movement::NextGroup, false));
 
     std::fs::create_dir(root.join("gb")).unwrap();
@@ -606,7 +636,7 @@ fn empty_collection_can_be_refreshed_and_paged_in_title_order() {
     std::fs::write(list, contents).unwrap();
     browser.reload();
     wait_for_page(&mut browser);
-    ui.layout(viewport, view.view(&mut browser, 400.0, None).0);
+    draw(&mut ui, viewport, &mut view, &mut browser);
     let page = view.cursor(&browser).visible().len();
     assert!(view.navigate(&mut browser, Movement::NextGroup, false));
     assert_eq!(selected_name(&browser), format!("Demo {page:02}"));
@@ -635,11 +665,96 @@ fn loaded_cover_reserves_space_outside_the_game_hit_target() {
     let mut view = BrowserView::default();
     let mut ui = crate::ui::new();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
-    let before = ui.layout(viewport, view.view(&mut browser, 640.0, None).0);
-    assert_eq!(before.hit_test(550.0, 72.0), Some(&Message::Browse(0)));
+    let before = draw(&mut ui, viewport, &mut view, &mut browser);
+    let (_, y) = target(&before, Message::Browse(0));
+    assert_eq!(before.hit_test(550.0, y), Some(&Message::Browse(0)));
     wait_for_page(&mut browser);
-    let after = ui.layout(viewport, view.view(&mut browser, 640.0, None).0);
-    assert_eq!(after.hit_test(550.0, 72.0), None);
-    assert_eq!(after.hit_test(50.0, 72.0), before.confirm());
+    let after = draw(&mut ui, viewport, &mut view, &mut browser);
+    assert_eq!(after.hit_test(550.0, y), None);
+    assert_eq!(after.hit_test(50.0, y), before.confirm());
     assert_eq!(after.confirm(), before.confirm());
+}
+
+#[test]
+fn system_tabs_follow_discovery_and_restore_games_even_when_shortcuts_shift() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("roms");
+    for system in ["gb", "gba"] {
+        std::fs::create_dir_all(root.join(system)).unwrap();
+        for name in ["Alpha.gb", "Bravo.gb"] {
+            std::fs::write(root.join(system).join(name), []).unwrap();
+        }
+    }
+    let mut menu = Menu {
+        browser: Some(start(temp.path())),
+        play: true,
+        ..Default::default()
+    };
+    let mut ui = crate::ui::new();
+    let viewport = Viewport::new(640, 480, 480., 1.).unwrap();
+    wait_for_page(menu.browser.as_mut().unwrap());
+    menu.apply(Message::Browse(0));
+    wait_for_page(menu.browser.as_mut().unwrap());
+    menu.layout(&mut ui, viewport);
+    assert!(menu.navigate(Movement::Right, false));
+    let launch = menu.apply(Message::Browse(1)).unwrap();
+    assert_eq!(launch.path, root.join("gb/Bravo.gb"));
+    menu.played();
+    wait_for_saves(menu.browser.as_mut().unwrap());
+    let frame = menu.layout(&mut ui, viewport);
+    let (x, y) = target(&frame, Message::SystemTab(1));
+    let tab = frame.press(x, y).unwrap().release(&frame, x, y).unwrap();
+    assert!(menu.apply(tab).is_none());
+    wait_for_page(menu.browser.as_mut().unwrap());
+    assert_eq!(
+        menu.apply(Message::Browse(0)).unwrap().path,
+        root.join("gba/Alpha.gb")
+    );
+    assert!(menu.navigate(Movement::PreviousGroup, false));
+    wait_for_page(menu.browser.as_mut().unwrap());
+    assert_eq!(
+        menu.layout(&mut ui, viewport).confirm(),
+        Some(&Message::Browse(1))
+    );
+    menu.apply(Message::Back);
+    assert_eq!(
+        menu.layout(&mut ui, viewport).confirm(),
+        Some(&Message::Browse(1))
+    );
+    assert_eq!(menu.browser.as_ref().unwrap().depth(), 0);
+}
+
+#[test]
+fn stock_game_actions_open_settings_and_tapping_a_color_restores_its_row() {
+    let temp = tempfile::tempdir().unwrap();
+    let system = temp.path().join("roms/System");
+    std::fs::create_dir_all(&system).unwrap();
+    std::fs::write(system.join("Example.gb"), []).unwrap();
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    browser.open(0, false);
+    wait_for_page(&mut browser);
+    let mut menu = Menu {
+        browser: Some(browser),
+        play: true,
+        ..Default::default()
+    };
+    let mut ui = crate::ui::new();
+    let viewport = Viewport::new(640, 480, 480., 1.).unwrap();
+    let colors = Message::AppOption(crate::menu::AppSetting::AccentColor);
+    for action in [
+        Message::Actions,
+        Message::Settings,
+        colors,
+        Message::AppValue(1),
+    ] {
+        let frame = menu.layout(&mut ui, viewport);
+        let (x, y) = target(&frame, action);
+        let tap = frame.press(x, y).unwrap().release(&frame, x, y).unwrap();
+        assert!(menu.apply(tap).is_none());
+    }
+    assert_eq!(menu.accent(), retroflux_ui::Color::rgb(125, 201, 255));
+    assert_eq!(menu.layout(&mut ui, viewport).confirm(), Some(&colors));
+    menu.apply(Message::Back);
+    assert!(menu.playable());
 }

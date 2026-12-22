@@ -1,0 +1,299 @@
+use super::{Color, INK, Icon, ListState, Rect, Screen, Style, TextAlign, WHITE, label, rect};
+use std::borrow::Cow;
+
+/// A semantic end cap. Switch is for known boolean mappings only.
+#[derive(Default)]
+pub enum Trailing<'a> {
+    #[default]
+    None,
+    Chevron,
+    Value(Cow<'a, str>),
+    /// A named button or a two-button chord, in display order.
+    Binding(&'a str, Option<&'a str>),
+    Switch(bool),
+    Check,
+    Slot(i32),
+}
+
+pub struct Row<'a, M> {
+    label: Cow<'a, str>,
+    action: M,
+    icon: Option<Icon>,
+    swatch: Option<Color>,
+    steps: Option<[M; 2]>,
+    trailing: Trailing<'a>,
+}
+
+impl<'a, M> Row<'a, M> {
+    pub fn new(label: impl Into<Cow<'a, str>>, action: M) -> Self {
+        Self {
+            label: label.into(),
+            action,
+            icon: None,
+            swatch: None,
+            steps: None,
+            trailing: Trailing::None,
+        }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+    /// Pair an accent sample with its text value, or with the label in a picker.
+    pub fn swatch(mut self, color: Color) -> Self {
+        self.swatch = Some(color);
+        self
+    }
+
+    /// Give a value independent previous/next hit areas. Activating the
+    /// rest of the row still opens its picker.
+    pub fn steps(mut self, previous: M, next: M) -> Self {
+        self.steps = Some([previous, next]);
+        self
+    }
+
+    pub fn trailing(mut self, trailing: Trailing<'a>) -> Self {
+        self.trailing = trailing;
+        self
+    }
+}
+
+impl<M> Screen<'_, M> {
+    pub(super) fn list_width(&self) -> f32 {
+        if self.style == Style::Pause {
+            (self.content.width * 0.42)
+                .min(self.viewport.height * 0.52)
+                .max(self.em * 12.6)
+                .min(self.content.width)
+        } else {
+            self.content.width
+        }
+    }
+
+    /// Materialize only whole visible rows. The cursor is also the sole
+    /// source of truth for the controller focus target.
+    pub fn list<'b>(
+        &mut self,
+        state: &mut ListState,
+        count: usize,
+        mut build: impl FnMut(usize) -> Row<'b, M>,
+    ) {
+        let area = self.content;
+        let pause = self.style == Style::Pause;
+        let h = self.viewport.height;
+        let (height, gap) = if pause {
+            (
+                (self.em * 2.52).min(h * 0.086),
+                (self.em * 0.34).min(h * 0.0112),
+            )
+        } else {
+            (self.em * 2.35, self.em * 0.2)
+        };
+        let space = if pause {
+            area.height
+        } else {
+            area.height - self.em * 0.25 - h * 0.02
+        };
+        let pitch = height + gap;
+        state.fit(count, ((space + gap) / pitch).floor() as usize);
+        let range = state.visible();
+        let width = self.list_width();
+        let top = if pause {
+            area.y + ((area.height + gap - range.len() as f32 * pitch) * 0.5).max(0.)
+        } else {
+            area.y + self.em * 0.25
+        };
+        for (index, i) in range.clone().enumerate() {
+            let bounds = rect(
+                area.x,
+                top + index as f32 * pitch,
+                width,
+                height.min(area.height),
+            );
+            self.row(bounds, build(i), Some(i) == state.selected());
+        }
+        if count > range.len() && !range.is_empty() {
+            let track = pitch * range.len() as f32 - gap;
+            let thumb = (track * range.len() as f32 / count as f32).max(self.em * 0.65);
+            let y = top + (track - thumb) * range.start as f32 / (count - range.len()) as f32;
+            self.canvas.fill(
+                rect(area.x + width + self.em * 0.28, y, self.em * 0.15, thumb),
+                Color([255, 255, 255, 80]),
+                self.em * 0.08,
+            );
+        }
+    }
+
+    fn row(&mut self, bounds: Rect, row: Row<'_, M>, selected: bool) {
+        let em = self.em;
+        let color = if selected { INK } else { WHITE };
+        if selected || self.style != Style::Pause {
+            self.canvas.fill(
+                bounds,
+                if selected {
+                    self.accent
+                } else {
+                    Color([255, 255, 255, 12])
+                },
+                em * 0.58,
+            );
+        }
+        self.canvas.target(bounds, row.action, selected);
+        let center = bounds.y + bounds.height * 0.5;
+        let mut start = bounds.x + em;
+        let end = bounds.x + bounds.width - if row.steps.is_some() { 2.25 * em } else { em };
+        if let Some(icon) = row.icon {
+            let size = em * 1.15;
+            icon.draw(
+                &mut self.canvas,
+                rect(start, center - size * 0.5, size, size),
+                color,
+            );
+            start += 2. * em;
+        }
+        let sample_value = matches!(row.trailing, Trailing::Value(_));
+        let mut value = match row.trailing {
+            Trailing::None if selected && self.style == Style::Pause => {
+                Icon::Chevron.draw(
+                    &mut self.canvas,
+                    rect(end - em, center - em * 0.5, em, em),
+                    color,
+                );
+                1.45 * em
+            }
+            Trailing::Chevron if selected || self.style == Style::Settings => {
+                Icon::Chevron.draw(
+                    &mut self.canvas,
+                    rect(end - em, center - em * 0.5, em, em),
+                    color,
+                );
+                1.45 * em
+            }
+            Trailing::Check => {
+                Icon::Check.draw(
+                    &mut self.canvas,
+                    rect(end - em, center - em * 0.5, em, em),
+                    color,
+                );
+                1.45 * em
+            }
+            Trailing::Switch(on) => {
+                self.switch(end, center, on, selected);
+                2.8 * em
+            }
+            Trailing::Value(value) if !value.is_empty() => {
+                let mut font = label(em * 0.9, if selected { 650 } else { 530 }, color);
+                font.align = TextAlign::Right;
+                let width =
+                    (self.canvas.text_width(&value, font) + self.pixel).min((end - start) * 0.5);
+                self.canvas.text(
+                    rect(end - width, bounds.y, width, bounds.height),
+                    &value,
+                    font,
+                );
+                width + em * 0.65
+            }
+            Trailing::Binding(first, second) => {
+                let mut width = 0.;
+                for key in second.into_iter().chain([first]) {
+                    width += self.keycap(end - width, center, key, color, selected) + em * 0.4;
+                }
+                width + em * 0.25
+            }
+            Trailing::Slot(slot) => {
+                let mut font = label(em * 0.9, 650, color);
+                font.align = TextAlign::Right;
+                self.canvas.text(
+                    rect(end - em * 2., bounds.y, 2. * em, bounds.height),
+                    &slot.to_string(),
+                    font,
+                );
+                1.75 * em
+            }
+            _ => 0.,
+        };
+        if let Some(fill) = row.swatch {
+            let x = if sample_value {
+                let x = end - value - em;
+                value += em * 1.5;
+                x
+            } else {
+                let x = start;
+                start += em * 1.5;
+                x
+            };
+            self.canvas
+                .fill(rect(x, center - em * 0.5, em, em), color, em * 0.5);
+            self.canvas.fill(
+                rect(x + em * 0.09, center - em * 0.41, em * 0.82, em * 0.82),
+                fill,
+                em * 0.41,
+            );
+        }
+        if let Some([prev, next]) = row.steps {
+            let left = end - value - 0.35 * em;
+            for (x, icon, msg) in [(left, Icon::Back, prev), (end + em, Icon::Chevron, next)] {
+                icon.draw(
+                    &mut self.canvas,
+                    rect(x - em * 0.5, center - em * 0.5, em, em),
+                    color,
+                );
+                self.canvas.target(
+                    rect(x - em * 0.9, bounds.y, 1.8 * em, bounds.height),
+                    msg,
+                    false,
+                );
+            }
+            value += em * 1.5;
+        }
+        self.canvas.text(
+            rect(start, bounds.y, end - start - value, bounds.height),
+            &row.label,
+            label(em, if selected { 680 } else { 560 }, color),
+        );
+    }
+
+    fn keycap(&mut self, end: f32, center: f32, key: &str, color: Color, selected: bool) -> f32 {
+        let size = self.em * 0.81;
+        let mut font = label(size, 680, color);
+        font.align = TextAlign::Center;
+        let w = (self.canvas.text_width(key, font) + size * 0.88).clamp(size * 1.9, size * 5.);
+        let outer = rect(end - w, center - size * 0.77, w, size * 1.54);
+        self.canvas.fill(outer, color, size * 0.36);
+        let p = self.pixel;
+        let inner = rect(outer.x + p, outer.y + p, w - 2. * p, outer.height - 2. * p);
+        self.canvas.fill(
+            inner,
+            if selected {
+                self.accent
+            } else {
+                Color::rgb(30, 38, 44)
+            },
+            size * 0.3,
+        );
+        self.canvas.text(outer, key, font);
+        w
+    }
+
+    fn switch(&mut self, end: f32, center: f32, on: bool, selected: bool) {
+        let (track, knob) = match (on, selected) {
+            (true, true) => (INK, self.accent),
+            (true, false) => (self.accent, INK),
+            (false, true) => (Color([0, 0, 0, 51]), WHITE),
+            (false, false) => (Color([255, 255, 255, 56]), WHITE),
+        };
+        let em = self.em;
+        self.canvas.fill(
+            rect(end - 2.1 * em, center - 0.61 * em, 2.1 * em, 1.22 * em),
+            track,
+            em * 0.61,
+        );
+        let x = end - if on { 1.07 * em } else { 1.95 * em };
+        self.canvas.fill(
+            rect(x, center - 0.46 * em, 0.92 * em, 0.92 * em),
+            knob,
+            0.46 * em,
+        );
+    }
+}

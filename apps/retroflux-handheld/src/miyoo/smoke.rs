@@ -149,6 +149,10 @@ pub fn exercise(
             return Err("Pulse stopped early".into());
         }
         if let Some(timing) = host.app.draw(screen, size, || {})?.presented {
+            // During Reveal the selected game row covers the moving bar.
+            if host.app.game().unwrap().transitioning() {
+                continue;
+            }
             if !screen.capture.as_ref().unwrap().contains(&0x07e0) {
                 return Err("Missing Pulse bar".into());
             }

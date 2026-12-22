@@ -141,6 +141,11 @@ impl Game {
         }
     }
 
+    /// Video can be presented behind the library before controls are live.
+    pub fn transitioning(&self) -> bool {
+        self.screen.portal.busy()
+    }
+
     pub fn menu_open(&self) -> bool {
         self.screen.menu_open()
     }
@@ -151,7 +156,7 @@ impl Game {
 
     /// Host hotkeys use the same transport and pause state as menu actions.
     pub fn shortcut(&mut self, command: crate::Command) {
-        if self.menu_open()
+        if (self.menu_open() || self.screen.portal.busy())
             && !matches!(
                 command,
                 crate::Command::Quit | crate::Command::HoldFast(false)
@@ -167,6 +172,7 @@ impl Game {
 
     pub fn set_active(&mut self, active: bool) {
         if !active {
+            self.screen.portal.interrupt(&mut self.screen.control);
             self.screen.cancel_pointer();
             self.screen.cancel_reset();
         }
@@ -190,6 +196,10 @@ impl Game {
 
     /// Publish one coherent sample for every port. Only player one navigates the menu.
     pub fn pads(&mut self, mut pads: [Pad; PLAYERS]) -> bool {
+        if self.screen.portal.busy() {
+            self.screen.control.pad.resume();
+            return false;
+        }
         let paused = self.screen.menu_open();
         let control = &mut self.screen.control;
         if control.pad.sample(&mut pads[0], paused) {

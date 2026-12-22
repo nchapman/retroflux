@@ -75,46 +75,54 @@ fn main() -> retroflux_frontend::AppResult<()> {
     let mut args = std::env::args().skip(1);
     let dir = args
         .next()
-        .ok_or("usage: theme_bench THEME_DIR [VARIANT] [WIDTH HEIGHT]")?;
+        .ok_or("usage: theme_bench (THEME_DIR [VARIANT] | --clean) [WIDTH HEIGHT]")?;
     let path = Path::new(&dir);
+    let stock = dir == "--clean";
     let settings = ThemeSettings {
         // Repeated selections measure steady-state frames, not animation starts.
         transitions: "builtin-instant".into(),
-        variant: args.next().unwrap_or_default(),
+        variant: if stock {
+            String::new()
+        } else {
+            args.next().unwrap_or_default()
+        },
         ..Default::default()
     };
     let w = args.next().map(|s| s.parse()).transpose()?.unwrap_or(640);
     let h = args.next().map(|s| s.parse()).transpose()?.unwrap_or(480);
     let viewport = Viewport::new(w, h, 480., 1.).ok_or("invalid viewport")?;
     let aspect = w as f32 / h as f32;
-    let start = Instant::now();
-    let mut theme = Theme::open(path)?;
-    let snes = theme.compile("snes", "Super Nintendo", &settings, aspect)?;
-    println!(
-        "{w}×{h}, {:?}: manifest + first compilation {:?}",
-        snes.selection,
-        start.elapsed()
-    );
-    for view in ["system", "gamelist"] {
-        assert!(
-            snes.view(view)
-                .iter()
-                .any(|e| matches!(e.kind.as_str(), "textlist" | "grid" | "carousel")),
-            "no {view} primary"
+    let mut menu = Menu::new(None, false);
+    if !stock {
+        let start = Instant::now();
+        let mut theme = Theme::open(path)?;
+        let snes = theme.compile("snes", "Super Nintendo", &settings, aspect)?;
+        println!(
+            "{w}×{h}, {:?}: manifest + first compilation {:?}",
+            snes.selection,
+            start.elapsed()
         );
+        for view in ["system", "gamelist"] {
+            assert!(
+                snes.view(view)
+                    .iter()
+                    .any(|e| matches!(e.kind.as_str(), "textlist" | "grid" | "carousel")),
+                "no {view} primary"
+            );
+        }
+        measure("cached XML → views", 100, || {
+            black_box(
+                theme
+                    .compile("snes", "Super Nintendo", &settings, aspect)
+                    .unwrap(),
+            );
+        });
+
+        menu.set_theme(path, settings)?;
     }
-    measure("cached XML → views", 100, || {
-        black_box(
-            theme
-                .compile("snes", "Super Nintendo", &settings, aspect)
-                .unwrap(),
-        );
-    });
     let mut ui = retroflux_frontend::ui::new();
     let mut renderer = SoftwareRenderer::default();
     let mut pixels = vec![0; w as usize * h as usize];
-    let mut menu = Menu::new(None, false);
-    menu.set_theme(path, settings)?;
     for label in ["system", "gamelist"] {
         let start = Instant::now();
         let frame = settle(&mut menu, &mut ui, viewport);
@@ -135,6 +143,25 @@ fn main() -> retroflux_frontend::AppResult<()> {
                 .draw(&mut ui, &frame, black_box(&mut pixels), w as usize)
                 .unwrap()
         });
+        if stock && label == "gamelist" {
+            use retroflux_ui::clean::{Direction, Transition};
+            for effect in [Transition::Reveal, Transition::Fade] {
+                let mut ms = 0;
+                measure(
+                    &format!("{} overlay + RGB565 draw", effect.name()),
+                    30,
+                    || {
+                        let overlay = effect
+                            .overlay(Direction::Launch, Duration::from_millis(ms), &frame)
+                            .unwrap();
+                        renderer
+                            .draw(&mut ui, &overlay, black_box(&mut pixels), w as usize)
+                            .unwrap();
+                        ms += 16;
+                    },
+                );
+            }
+        }
         motion(
             &mut menu,
             &mut ui,

@@ -105,12 +105,18 @@ pub(super) fn fixture_launch(
 
 pub(super) struct Headless;
 impl Presentation for Headless {
+    fn game_transition(
+        &self,
+        _: retroflux_ui::clean::Transition,
+    ) -> retroflux_ui::clean::Transition {
+        // No overlay renderer. Verify the actual Pulse upload on every draw.
+        retroflux_ui::clean::Transition::Instant
+    }
     fn clear_frame(&mut self) {}
     fn set_scale(&mut self, _: Scale) {}
     fn set_scanlines(&mut self, _: bool) -> AppResult<()> {
         Ok(())
     }
-    fn set_notification(&mut self, _: Option<&str>) {}
     fn draw_latest(
         &mut self,
         _: (u32, u32),

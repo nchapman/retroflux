@@ -18,11 +18,12 @@ const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 #[derive(Default)]
 pub(super) struct Organizer {
+    pub cursor: ListState,
     query: Option<String>,
 }
 
 impl Organizer {
-    pub fn choose(&mut self, index: usize, cursor: &mut ListState) -> Option<Arrange> {
+    pub fn choose(&mut self, index: usize) -> Option<Arrange> {
         if let Some(query) = &mut self.query {
             match index {
                 0 if query.is_empty() => return Some(Arrange::Default),
@@ -39,42 +40,66 @@ impl Organizer {
         match CHOICES.get(index)? {
             Arrange::Search(_) => {
                 self.query = Some(String::new());
-                *cursor = ListState::new(3);
+                self.cursor = ListState::new(3);
                 None
             }
             mode => Some(mode.clone()),
         }
     }
 
-    pub fn view<'a>(
-        &'a self,
-        cursor: &'a mut ListState,
-        current: &'a Arrange,
-        body: &mut Vec<View<'a>>,
+    pub fn back(&mut self) -> bool {
+        if self.query.take().is_some() {
+            self.cursor = ListState::new(1);
+            return true;
+        }
+        false
+    }
+
+    pub fn draw(
+        &mut self,
+        screen: &mut Screen<'_, Message>,
+        current: &Arrange,
+        header: Header<'_>,
     ) {
         if let Some(query) = &self.query {
-            body.push(title("Search titles"));
-            body.push(text(format!("{query}_"), 24.).padding_x(16.));
-            body.push(menu_list(cursor, LETTERS.len() + 3, 42., |i, selected| {
+            screen.header(Header {
+                title: &format!("{query}_"),
+                context: "Search titles",
+                icon: Icon::Search,
+                ..header
+            });
+            screen.footer("Choose letters, then Show results.", controls("Select"));
+            screen.list(&mut self.cursor, LETTERS.len() + 3, |i| {
                 let label = match i {
                     0 => "Show results",
                     1 => "Delete letter",
                     2 => "Space",
                     _ => std::str::from_utf8(&LETTERS[i - 3..i - 2]).unwrap(),
                 };
-                item(label, selected, "").on_click(Message::Arrange(i))
-            }));
+                CleanRow::new(label, Message::Arrange(i))
+            });
         } else {
-            body.push(title("Sort & filter"));
-            body.push(menu_list(cursor, CHOICES.len(), 44., move |i, selected| {
+            screen.header(Header {
+                title: "Sort & filter",
+                context: "Game Actions",
+                icon: Icon::Sliders,
+                ..header
+            });
+            screen.footer("Back clears an applied sort or filter.", controls("Select"));
+            screen.list(&mut self.cursor, CHOICES.len(), |i| {
                 let mode = &CHOICES[i];
-                let status = if mode.label() == current.label() {
-                    "Current"
+                let row = CleanRow::new(mode.label(), Message::Arrange(i));
+                if matches!(mode, Arrange::Search(_)) {
+                    let trailing = if let Arrange::Search(term) = current {
+                        Trailing::Value(term.as_str().into())
+                    } else {
+                        Trailing::Chevron
+                    };
+                    row.icon(Icon::Search).trailing(trailing)
                 } else {
-                    ""
-                };
-                item(mode.label(), selected, status).on_click(Message::Arrange(i))
-            }));
+                    row.trailing(checked(current == mode))
+                }
+            });
         }
     }
 }

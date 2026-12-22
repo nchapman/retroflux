@@ -219,7 +219,7 @@ It checks SDL event delivery, library launch, nonblank Pulse frames and a state
 round trip in temporary storage. It does **not** emulate the display, drivers,
 physical buttons, SD filesystem or device timing.
 
-These are private builds. The host embeds [Inter Tight](../crates/retroflux-ui/fonts/OFL.txt).
+These are private builds. The host embeds [Geist](../crates/retroflux-ui/fonts/Geist-OFL.txt).
 Review licensing, notices and corresponding source obligations for the host
 and each included core before distribution.
 

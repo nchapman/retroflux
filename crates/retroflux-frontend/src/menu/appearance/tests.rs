@@ -57,7 +57,10 @@ fn start_preserves_stock_size_picker_and_themed_choices_rebuild_scenes() {
     let mut menu = Menu::default();
     let mut ui = crate::ui::new();
     menu.apply(Message::Settings);
+    assert_eq!(focused(&mut menu, &mut ui), Message::Sizes);
+    menu.apply(Message::Sizes);
     assert_eq!(focused(&mut menu, &mut ui), Message::Zoom(100));
+    menu.apply(Message::Back);
     menu.apply(Message::Back);
     menu.set_theme(dir.path(), Settings::default()).unwrap();
     assert_eq!(first_hit(&mut menu, &mut ui), Some(Message::Open(0)));
@@ -220,4 +223,118 @@ fn appearance_from_game_actions_blocks_launch_and_restores_the_selected_game() {
     menu.apply(Message::Back);
     assert!(menu.playable());
     assert_eq!(focused(&mut menu, &mut ui), Message::Browse(0));
+}
+
+#[test]
+fn direct_adjustments_and_cancelled_choices_keep_the_appearance_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    theme(dir.path());
+    let mut menu = Menu::default();
+    menu.set_theme(dir.path(), Settings::default()).unwrap();
+    let mut ui = crate::ui::new();
+    menu.apply(Message::Settings);
+    assert_eq!(focused(&mut menu, &mut ui), Message::Sizes);
+    assert!(menu.navigate(Movement::Right, false));
+    assert_eq!(menu.percent(), 105);
+    assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    assert!(menu.navigate(Movement::Right, false));
+    menu.apply(Message::ThemeOption(0));
+    assert_eq!(focused(&mut menu, &mut ui), Message::ThemeValue(1));
+    assert!(menu.navigate(Movement::List(Navigation::Up), false));
+    menu.apply(Message::Back);
+    assert_eq!(focused(&mut menu, &mut ui), Message::ThemeOption(0));
+    assert_eq!(
+        menu.theme.as_ref().unwrap().options.settings.variant,
+        "half"
+    );
+    menu.apply(Message::ThemeOption(6));
+    assert_eq!(focused(&mut menu, &mut ui), Message::ThemeOption(6));
+    assert!(
+        !menu
+            .theme
+            .as_ref()
+            .unwrap()
+            .options
+            .enabled("Video Previews")
+    );
+    assert!(menu.navigate(Movement::Left, false));
+    assert!(
+        menu.theme
+            .as_ref()
+            .unwrap()
+            .options
+            .enabled("Video Previews")
+    );
+}
+
+#[test]
+fn pointer_steps_move_focus_and_share_the_keyboard_value_rules() {
+    let mut menu = Menu::default();
+    let mut ui = crate::ui::new();
+    menu.apply(Message::Settings);
+    assert_eq!(focused(&mut menu, &mut ui), Message::Sizes);
+    menu.apply(Message::Step(1, false));
+    assert_eq!(menu.transition(), Transition::Instant);
+    assert_eq!(
+        focused(&mut menu, &mut ui),
+        Message::AppOption(AppSetting::GameTransition)
+    );
+    menu.apply(Message::Step(0, true));
+    assert_eq!(menu.percent(), 105);
+    assert_eq!(focused(&mut menu, &mut ui), Message::Sizes);
+}
+
+#[test]
+fn stock_settings_step_cancel_and_commit_without_an_installed_theme() {
+    let mut menu = Menu::default();
+    let mut ui = crate::ui::new();
+    assert_eq!(menu.transition(), Transition::Reveal);
+    assert_eq!(menu.accent(), MINT);
+    menu.apply(Message::Settings);
+    assert_eq!(focused(&mut menu, &mut ui), Message::Sizes);
+    assert!(menu.navigate(Movement::Left, false));
+    assert_eq!(menu.percent(), 95);
+    assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    let transitions = Message::AppOption(AppSetting::GameTransition);
+    assert_eq!(focused(&mut menu, &mut ui), transitions);
+    for effect in [
+        Transition::Iris,
+        Transition::Shutter,
+        Transition::Fade,
+        Transition::Instant,
+        Transition::Reveal,
+    ] {
+        assert!(menu.navigate(Movement::Right, false));
+        assert_eq!(menu.transition(), effect);
+    }
+    menu.apply(transitions);
+    assert_eq!(focused(&mut menu, &mut ui), Message::AppValue(0));
+    assert!(menu.navigate(Movement::List(Navigation::Last), false));
+    assert_eq!(focused(&mut menu, &mut ui), Message::AppValue(4));
+    menu.apply(Message::Back);
+    assert_eq!(menu.transition(), Transition::Reveal);
+    assert_eq!(focused(&mut menu, &mut ui), transitions);
+    menu.apply(transitions);
+    menu.apply(Message::AppValue(5));
+    assert_eq!(focused(&mut menu, &mut ui), Message::AppValue(0));
+    menu.apply(Message::AppValue(3));
+    assert_eq!(menu.transition(), Transition::Fade);
+    assert_eq!(focused(&mut menu, &mut ui), transitions);
+    assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    let colors = Message::AppOption(AppSetting::AccentColor);
+    assert_eq!(focused(&mut menu, &mut ui), colors);
+    assert!(menu.navigate(Movement::Left, false));
+    assert_eq!(menu.accent(), Color::rgb(255, 213, 104));
+    menu.apply(colors);
+    assert_eq!(focused(&mut menu, &mut ui), Message::AppValue(5));
+    assert!(menu.navigate(Movement::List(Navigation::Up), false));
+    let coral = focused(&mut menu, &mut ui);
+    assert_eq!(coral, Message::AppValue(4));
+    assert_eq!(menu.accent(), Color::rgb(255, 213, 104));
+    menu.apply(coral);
+    assert_eq!(focused(&mut menu, &mut ui), colors);
+    menu.apply(Message::Back);
+    assert_eq!(menu.accent(), Color::rgb(255, 150, 126));
+    assert_eq!(menu.transition(), Transition::Fade);
+    assert_eq!(menu.percent(), 95);
 }

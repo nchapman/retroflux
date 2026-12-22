@@ -10,10 +10,7 @@ fn large_type_can_span_multiple_glyph_pages_in_one_overlay() {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let mut renderer = Renderer::new(&device, format);
-    let mut ui = Ui::with_font(
-        "Inter Tight",
-        include_bytes!("../fonts/InterTight.ttf").to_vec(),
-    );
+    let mut ui = Ui::with_font("Geist", include_bytes!("../fonts/Geist.ttf").to_vec());
     let viewport = Viewport::new(3840, 2160, 480.0, 1.25).unwrap();
     let lines = [
         "ABCDEFGHIJK",
@@ -91,10 +88,7 @@ fn software_matches_unorm_preview_and_notification() {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut renderer = Renderer::new(&device, format);
-    let mut ui = Ui::with_font(
-        "Inter Tight",
-        include_bytes!("../fonts/InterTight.ttf").to_vec(),
-    );
+    let mut ui = Ui::with_font("Geist", include_bytes!("../fonts/Geist.ttf").to_vec());
     let frame = ui.layout(
         Viewport::new(256, 96, 96.0, 1.0).unwrap(),
         column([

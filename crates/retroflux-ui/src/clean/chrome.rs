@@ -1,0 +1,269 @@
+use super::{Color, INK, Icon, MUTED, Rect, Screen, TextAlign, WHITE, label, rect};
+
+pub struct Header<'a> {
+    pub title: &'a str,
+    pub context: &'a str,
+    pub icon: Icon,
+    /// Host-supplied status, e.g. local time. Empty space is not reserved.
+    pub status: &'a str,
+    pub battery: Option<u8>,
+    pub charging: bool,
+}
+
+impl Default for Header<'_> {
+    fn default() -> Self {
+        Self {
+            title: "",
+            context: "Retroflux",
+            icon: Icon::Layers,
+            status: "",
+            battery: None,
+            charging: false,
+        }
+    }
+}
+
+pub struct Hint<'a, M> {
+    key: &'a str,
+    label: &'a str,
+    action: M,
+}
+
+impl<'a, M> Hint<'a, M> {
+    pub fn new(key: &'a str, label: &'a str, action: M) -> Self {
+        Self { key, label, action }
+    }
+}
+
+impl<M> Screen<'_, M> {
+    fn reserve_top(&mut self, height: f32) {
+        self.content.y += height;
+        self.content.height = (self.content.height - height).max(0.);
+    }
+
+    pub fn header(&mut self, header: Header<'_>) {
+        let area = self.content;
+        let em = self.em;
+        let size = em * 0.78;
+        let line = size * 1.44;
+        header
+            .icon
+            .draw(&mut self.canvas, rect(area.x, area.y, line, line), MUTED);
+        let mut end = area.x + area.width;
+        if let Some(level) = header.battery {
+            let width = size * 1.65;
+            end -= width;
+            let bounds = rect(end, area.y + (line - width) * 0.5, width, width);
+            self.battery(bounds, level, header.charging);
+            if header.charging {
+                end -= size * 0.8;
+            }
+            end -= size * 0.55;
+        }
+        if !header.status.is_empty() {
+            let font = label(size, 600, WHITE);
+            let width =
+                (self.canvas.text_width(header.status, font) + self.pixel).min(area.width * 0.3);
+            self.canvas
+                .text(rect(end - width, area.y, width, line), header.status, font);
+            end -= width + size * 0.55;
+        }
+        let start = area.x + line + size * 0.55;
+        self.canvas.text(
+            rect(start, area.y, end - start, line),
+            header.context,
+            label(size, 500, MUTED),
+        );
+        let mut title = label(em * 2.08, 620, WHITE);
+        title.tracking = -0.04;
+        let top = line + title.size * 0.1;
+        let height = title.size * 1.15;
+        self.canvas.text(
+            rect(area.x, area.y + top, area.width, height),
+            header.title,
+            title,
+        );
+        self.reserve_top(top + height);
+    }
+
+    fn battery(&mut self, bounds: Rect, percent: u8, charging: bool) {
+        let size = bounds.width;
+        if charging {
+            Icon::Plus.draw(
+                &mut self.canvas,
+                rect(
+                    bounds.x - size * 0.51,
+                    bounds.y + size * 0.25,
+                    size * 0.5,
+                    size * 0.5,
+                ),
+                WHITE,
+            );
+        }
+        Icon::Battery.draw(&mut self.canvas, bounds, WHITE);
+        let fill = if percent <= 10 {
+            Color::rgb(241, 117, 104)
+        } else {
+            WHITE
+        };
+        self.canvas.fill(
+            rect(
+                bounds.x + size * 0.19,
+                bounds.y + size * 0.36,
+                size * 0.48 * f32::from(percent.min(100)) / 100.,
+                size * 0.28,
+            ),
+            fill,
+            0.,
+        );
+    }
+
+    /// Horizontal category strip. Keep a window around the active category;
+    /// the shoulder targets always step through the full set.
+    pub fn tabs(&mut self, names: &[&str], active: usize, mut action: impl FnMut(usize) -> M) {
+        let n = names.len();
+        if n == 0 {
+            return;
+        }
+        let active = active.min(n - 1);
+        let size = (self.em * 0.85).min(self.viewport.width * 0.0235);
+        let area = self.content;
+        let gap = self.viewport.height * 0.021;
+        let y = area.y + gap;
+        let height = 2.51 * size;
+        let key_width = size * 1.8;
+        for (key, x, index) in [
+            ("L", area.x, (active + n - 1) % n),
+            ("R", area.x + area.width - key_width, (active + 1) % n),
+        ] {
+            let bounds = rect(x, y + (height - 1.3 * size) * 0.5, key_width, 1.3 * size);
+            self.canvas.fill(bounds, WHITE, size * 0.25);
+            self.canvas.text(
+                bounds,
+                key,
+                super::TextStyle {
+                    align: TextAlign::Center,
+                    ..label(size * 0.85, 750, INK)
+                },
+            );
+            self.canvas
+                .target(rect(x, y, key_width, height), action(index), false);
+        }
+        let available = area.width - 2. * key_width;
+        let count = n.min((available / (size * 6.)).floor().max(1.) as usize);
+        let first = active.saturating_sub(count / 2).min(n - count);
+        let width = available / count as f32;
+        self.canvas.fill(
+            rect(area.x, y + height - self.pixel, area.width, self.pixel),
+            Color([255, 255, 255, 56]),
+            0.,
+        );
+        for (i, name) in names[first..first + count].iter().enumerate() {
+            let index = i + first;
+            let x = area.x + key_width + i as f32 * width;
+            let mut font = label(size, 530, WHITE);
+            font.align = TextAlign::Center;
+            if index == active {
+                font.color = self.accent;
+                let underline = (self.canvas.text_width(name, font) + size * 0.5).min(width);
+                self.canvas.fill(
+                    rect(
+                        x + (width - underline) * 0.5,
+                        y + height - size * 0.16,
+                        underline,
+                        size * 0.16,
+                    ),
+                    self.accent,
+                    0.,
+                );
+            }
+            self.canvas.text(
+                rect(x + size * 0.15, y, width - size * 0.3, height),
+                name,
+                font,
+            );
+            self.canvas
+                .target(rect(x, y, width, height), action(index), false);
+        }
+        self.reserve_top(height + 2. * gap);
+    }
+
+    /// Reserve the bottom legend and up to two lines of contextual help.
+    pub fn footer<'b>(&mut self, help: &str, hints: impl IntoIterator<Item = Hint<'b, M>>) {
+        let area = self.content;
+        let mut y = area.y + area.height;
+        let size = self.em * 0.84;
+        let height = size * 1.32;
+        y -= height;
+        self.legend(rect(area.x, y, area.width, height), size, hints, false);
+        y -= self.viewport.height * 0.029 + self.pixel;
+        self.canvas.fill(
+            rect(area.x, y, area.width, self.pixel),
+            Color([255, 255, 255, 74]),
+            0.,
+        );
+        if !help.is_empty() {
+            let mut font = label(self.em * 0.78, 530, Color::rgb(225, 227, 237));
+            font.line_spacing = 1.35;
+            font.lines = if self.canvas.text_width(help, font) > area.width {
+                2
+            } else {
+                1
+            };
+            let height = font.size * font.line_spacing * font.lines as f32;
+            y -= height + self.viewport.height * 0.015;
+            self.canvas
+                .text(rect(area.x, y, area.width, height), help, font);
+        }
+        self.content.height = (y - area.y).max(0.);
+    }
+
+    pub(super) fn legend<'b>(
+        &mut self,
+        bounds: Rect,
+        size: f32,
+        hints: impl IntoIterator<Item = Hint<'b, M>>,
+        focus_primary: bool,
+    ) {
+        let font = label(size, 560, WHITE);
+        let gap = (1.35 * size).min(self.viewport.width * 0.025);
+        let mut width = 0.;
+        let buttons: Vec<_> = hints
+            .into_iter()
+            .map(|hint| {
+                let text = self.canvas.text_width(hint.label, font) + self.pixel;
+                width += text + size * 1.77 + gap;
+                (hint, text)
+            })
+            .collect();
+        // Scale the entire group, never independently truncate a command.
+        let factor = (bounds.width / (width - gap).max(1.)).min(1.);
+        let size = size * factor;
+        let d = size * 1.32;
+        let mut end = bounds.x + bounds.width;
+        for (i, (hint, text)) in buttons.into_iter().rev().enumerate() {
+            let x = end - (text * factor + 1.77 * size);
+            let badge = rect(x, bounds.y + (bounds.height - d) * 0.5, d, d);
+            self.canvas.fill(badge, WHITE, d * 0.5);
+            self.canvas.text(
+                badge,
+                hint.key,
+                super::TextStyle {
+                    align: TextAlign::Center,
+                    ..label(size * 0.85, 750, INK)
+                },
+            );
+            self.canvas.text(
+                rect(x + 1.77 * size, bounds.y, text * factor, bounds.height),
+                hint.label,
+                label(size, 560, WHITE),
+            );
+            self.canvas.target(
+                rect(x, bounds.y - size * 0.5, end - x, bounds.height + size),
+                hint.action,
+                focus_primary && i == 0,
+            );
+            end = x - gap * factor;
+        }
+    }
+}

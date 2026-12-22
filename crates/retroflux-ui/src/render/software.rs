@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ops::Range;
 
 use cosmic_text::SwashCache;
 
@@ -8,12 +9,14 @@ use crate::{Frame, Ui};
 /// Composites UI directly over a host-owned RGB565 surface.
 pub struct SoftwareRenderer {
     swash: SwashCache,
+    edges: Vec<usize>,
 }
 
 impl Default for SoftwareRenderer {
     fn default() -> Self {
         Self {
             swash: SwashCache::new(),
+            edges: Vec::new(),
         }
     }
 }
@@ -58,21 +61,21 @@ impl SoftwareRenderer {
                     .ok_or("UI exceeds software image budget")?;
             }
         }
+        let mut surface = Surface::new(
+            pixels,
+            stride,
+            prepared.viewport,
+            frame.aperture,
+            &mut self.edges,
+        );
         let mut images = prepared.images.into_iter().peekable();
         for (atlas, range) in prepared.batches {
             for index in range {
                 let quad = &prepared.quads[index];
                 if let Some((_, image)) = images.next_if(|&(i, _)| i == index) {
-                    draw_image(pixels, stride, prepared.viewport, quad, image);
+                    draw_image(&mut surface, quad, image);
                 } else {
-                    draw_quad(
-                        pixels,
-                        stride,
-                        prepared.viewport,
-                        quad,
-                        &atlas.pixels,
-                        SIDE as usize,
-                    );
+                    draw_quad(&mut surface, quad, &atlas.pixels, SIDE as usize);
                 }
             }
         }
@@ -80,11 +83,86 @@ impl SoftwareRenderer {
     }
 }
 
-fn draw_image(pixels: &mut [u16], stride: usize, viewport: [u32; 2], quad: &Quad, image: &Image) {
+struct Surface<'a> {
+    pixels: &'a mut [u16],
+    stride: usize,
+    width: usize,
+    height: usize,
+    edges: &'a [usize],
+}
+
+impl<'a> Surface<'a> {
+    fn new(
+        pixels: &'a mut [u16],
+        stride: usize,
+        [w, h]: [u32; 2],
+        radius: f32,
+        edges: &'a mut Vec<usize>,
+    ) -> Self {
+        let width = w as usize;
+        let height = h as usize;
+        edges.clear();
+        if radius > 0. {
+            // The first pixel center strictly inside the circle, mirrored
+            // for the other edge. Compute once per row, not per primitive.
+            edges.extend((0..height).map(|y| {
+                let dy = y as f32 + 0.5 - h as f32 * 0.5;
+                let chord = radius * radius - dy * dy;
+                if chord > 0. {
+                    (w as f32 * 0.5 + 0.5 - chord.sqrt()) as usize
+                } else {
+                    width
+                }
+            }));
+        }
+        Self {
+            pixels,
+            stride,
+            width,
+            height,
+            edges,
+        }
+    }
+
+    fn spans(
+        &mut self,
+        x: Range<usize>,
+        rows: Range<usize>,
+        mut paint: impl FnMut(usize, Range<usize>, &mut [u16]),
+    ) {
+        let mut draw = |y: usize, span: Range<usize>| {
+            let offset = y * self.stride;
+            let dst = &mut self.pixels[offset + span.start..offset + span.end];
+            paint(y, span, dst);
+        };
+        if self.edges.is_empty() {
+            for y in rows {
+                draw(y, x.clone());
+            }
+            return;
+        }
+        for y in rows {
+            let edge = self.edges[y];
+            if edge >= self.width.div_ceil(2) {
+                draw(y, x.clone());
+                continue;
+            }
+            if x.start < edge {
+                draw(y, x.start..x.end.min(edge));
+            }
+            let right = self.width - edge;
+            if x.end > right {
+                draw(y, x.start.max(right)..x.end);
+            }
+        }
+    }
+}
+
+fn draw_image(surface: &mut Surface<'_>, quad: &Quad, image: &Image) {
     let src: &[[u8; 4]] = bytemuck::cast_slice(&image.pixels);
     let pitch = image.width as usize;
     if image.rotation != [1., 0.] {
-        return draw_rotated(pixels, stride, viewport, quad, image, src);
+        return draw_rotated(surface, quad, image, src);
     }
     if src.len() == 1 && image.opacity == [1.; 2] {
         let solid = Quad {
@@ -92,7 +170,7 @@ fn draw_image(pixels: &mut [u16], stride: usize, viewport: [u32; 2], quad: &Quad
             color: src[0],
             ..*quad
         };
-        return draw_quad(pixels, stride, viewport, &solid, &[], 0);
+        return draw_quad(surface, &solid, &[], 0);
     }
     if !quad
         .bounds
@@ -100,19 +178,19 @@ fn draw_image(pixels: &mut [u16], stride: usize, viewport: [u32; 2], quad: &Quad
         .chain(&quad.visible)
         .all(|n| n.fract() == 0.)
     {
-        return draw_quad(pixels, stride, viewport, quad, src, pitch);
+        return draw_quad(surface, quad, src, pitch);
     }
     let [left, top, width, height] = quad.bounds;
     let [x0, y0, x1, y1] = quad.visible;
     let start = x0 as usize;
-    let end = (x1 as usize).min(viewport[0] as usize);
-    let bottom = (y1 as usize).min(viewport[1] as usize);
+    let end = (x1 as usize).min(surface.width);
+    let bottom = (y1 as usize).min(surface.height);
     if start >= end {
         return;
     }
     let dx = (x0 - left) as u32;
     let dy = (y0 - top) as u32;
-    let rows = (y0 as usize..bottom).enumerate();
+    let rows = y0 as usize..bottom;
     // Reflections use the same column lookup and contiguous spans as artwork.
     // Only the source row and alpha change per scanline.
     let source_row = |row: usize| {
@@ -134,11 +212,11 @@ fn draw_image(pixels: &mut [u16], stride: usize, viewport: [u32; 2], quad: &Quad
         && dy <= image.height
         && rows.len() <= (image.height - dy) as usize
     {
-        for (i, y) in rows {
-            let offset = source_row(dy as usize + i) * pitch + dx as usize;
-            let dst = &mut pixels[y * stride + start..y * stride + end];
+        surface.spans(start..end, rows, |y, span, dst| {
+            let i = y - y0 as usize;
+            let offset = source_row(dy as usize + i) * pitch + dx as usize + (span.start - start);
             composite_row(dst, src[offset..].iter().copied(), opacity(i));
-        }
+        });
         return;
     }
     // Sample at pixel centers, relative to the unclipped box. Reuse the
@@ -150,12 +228,14 @@ fn draw_image(pixels: &mut [u16], stride: usize, viewport: [u32; 2], quad: &Quad
     let columns: Vec<u16> = (0..end - start)
         .map(|i| nearest(dx, i, image.width, width as u32) as u16)
         .collect();
-    for (i, y) in rows {
+    surface.spans(start..end, rows, |y, span, dst| {
+        let i = y - y0 as usize;
         let offset = source_row(nearest(dy, i, image.height, height as u32)) * pitch;
-        let dst = &mut pixels[y * stride + start..y * stride + end];
-        let samples = columns.iter().map(|&x| src[offset + usize::from(x)]);
+        let samples = columns[span.start - start..]
+            .iter()
+            .map(|&x| src[offset + usize::from(x)]);
         composite_row(dst, samples, opacity(i));
-    }
+    });
 }
 
 fn composite_row(dst: &mut [u16], samples: impl Iterator<Item = [u8; 4]>, opacity: f32) {
@@ -172,18 +252,11 @@ fn composite_row(dst: &mut [u16], samples: impl Iterator<Item = [u8; 4]>, opacit
     }
 }
 
-fn draw_rotated(
-    pixels: &mut [u16],
-    stride: usize,
-    viewport: [u32; 2],
-    quad: &Quad,
-    image: &Image,
-    src: &[[u8; 4]],
-) {
+fn draw_rotated(surface: &mut Surface<'_>, quad: &Quad, image: &Image, src: &[[u8; 4]]) {
     let [left, top, width, height] = quad.bounds;
     let [x0, y0, x1, y1] = quad.visible;
     let start = x0 as usize;
-    let end = (x1 as usize).min(viewport[0] as usize);
+    let end = (x1 as usize).min(surface.width);
     if start >= end {
         return;
     }
@@ -194,10 +267,10 @@ fn draw_rotated(
     let sx = image.width as f32 / width;
     let sy = image.height as f32 / height;
     let slope = (b - a) / height;
-    for y in y0 as usize..(y1 as usize).min(viewport[1] as usize) {
+    let rows = y0 as usize..(y1 as usize).min(surface.height);
+    surface.spans(start..end, rows, |y, span, row| {
         let dy = y as f32 + 0.5 - top;
-        let row = &mut pixels[y * stride + start..y * stride + end];
-        for (x, pixel) in (start..end).zip(row) {
+        for (x, pixel) in span.zip(row) {
             // Inverse-map centers without accumulating error across the row.
             let dx = x as f32 + 0.5 - left;
             let u = dx * cos + dy * sin;
@@ -212,7 +285,7 @@ fn draw_rotated(
             sample[3] = (f32::from(sample[3]) * (a + slope * v) + 0.5) as u8;
             composite(pixel, sample);
         }
-    }
+    });
 }
 
 fn composite(pixel: &mut u16, [r, g, b, a]: [u8; 4]) {
@@ -226,25 +299,18 @@ fn composite(pixel: &mut u16, [r, g, b, a]: [u8; 4]) {
     }
 }
 
-fn draw_quad(
-    pixels: &mut [u16],
-    stride: usize,
-    viewport: [u32; 2],
-    quad: &Quad,
-    texels: &[[u8; 4]],
-    pitch: usize,
-) {
+fn draw_quad(surface: &mut Surface<'_>, quad: &Quad, texels: &[[u8; 4]], pitch: usize) {
     let [x0, y0, x1, y1] = quad.visible;
     let [left, top, width, height] = quad.bounds;
     let start = x0.floor() as usize;
-    let end = (x1.ceil() as usize).min(viewport[0] as usize);
+    let end = (x1.ceil() as usize).min(surface.width);
     if start >= end || quad.color[3] == 0 {
         return;
     }
     let radius = quad.radius.min(width.min(height) * 0.5);
     let solid = radius == 0.0 && quad.visible.iter().all(|n| n.fract() == 0.0);
-    for y in y0.floor() as usize..(y1.ceil() as usize).min(viewport[1] as usize) {
-        let row = &mut pixels[y * stride + start..y * stride + end];
+    let rows = y0.floor() as usize..(y1.ceil() as usize).min(surface.height);
+    surface.spans(start..end, rows, |y, span, row| {
         // Most backgrounds and full-screen dimmers need no coverage math.
         if solid {
             if quad.color[3] == 255 {
@@ -254,12 +320,12 @@ fn draw_quad(
                     *pixel = blend(*pixel, quad.color);
                 }
             }
-            continue;
+            return;
         }
         let y = y as f32;
         let overlap_y = (y + 1.0).min(y1) - y.max(y0);
         let dy = y + 0.5 - top;
-        for (x, pixel) in (start..end).zip(row) {
+        for (x, pixel) in span.zip(row) {
             let x = x as f32;
             let dx = x + 0.5 - left;
             let mut coverage = ((x + 1.0).min(x1) - x.max(x0)) * overlap_y;
@@ -294,7 +360,7 @@ fn draw_quad(
                 *pixel = blend(*pixel, color);
             }
         }
-    }
+    });
 }
 
 fn blend(dst: u16, [r, g, b, a]: [u8; 4]) -> u16 {

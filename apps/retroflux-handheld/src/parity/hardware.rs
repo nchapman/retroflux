@@ -157,6 +157,11 @@ fn exercise() {
                     colors = Some((pixel(192), pixel(576)))
                 })
                 .unwrap();
+            // The first retained publication stays behind Reveal. Sample
+            // uncovered video before acknowledging and switching sources.
+            if app.game().unwrap().transitioning() {
+                continue;
+            }
             if let Some(frame) = draw.presented {
                 let (lower, upper) = colors.unwrap();
                 let expected = match frame.sequence {

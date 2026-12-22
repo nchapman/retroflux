@@ -284,7 +284,7 @@ impl Chrome<'_> {
                         size: icon_height * 0.65,
                         color: contrast(icon_color),
                         align: TextAlign::Center,
-                        bold: true,
+                        weight: 700,
                         ..Default::default()
                     },
                 );

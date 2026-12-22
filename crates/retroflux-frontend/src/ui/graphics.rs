@@ -7,10 +7,18 @@ use crate::AppResult;
 /// Surface and device resources belong to the host. Screens hand off the
 /// same layout, video, and effects regardless of the window system.
 pub trait Presentation {
+    /// Resolve capability or reduced-motion policy once per library launch.
+    /// A constrained presenter can return Fade without changing preferences.
+    fn game_transition(
+        &self,
+        preferred: retroflux_ui::clean::Transition,
+    ) -> retroflux_ui::clean::Transition {
+        preferred
+    }
+
     fn clear_frame(&mut self);
     fn set_scale(&mut self, scale: Scale);
     fn set_scanlines(&mut self, enabled: bool) -> AppResult<()>;
-    fn set_notification(&mut self, message: Option<&str>);
 
     /// Return whether a video publication was presented.
     fn draw_latest(
@@ -20,7 +28,28 @@ pub trait Presentation {
         before_present: impl FnOnce(),
     ) -> AppResult<bool>;
 
-    /// Composite the UI over black or the paused frame. Return whether
+    /// Composite over the newest video without losing the timing of the
+    /// selected publication. Timed scanout hosts also pass it to their swap.
+    fn draw_overlay<M>(
+        &mut self,
+        size: (u32, u32),
+        ui: &mut Ui,
+        frame: &Frame<M>,
+        frames: &mut FrameReceiver,
+        before_present: impl FnOnce(),
+    ) -> AppResult<crate::Draw> {
+        let Some((video, geometry, timing)) = frames.latest_timed() else {
+            return Ok(crate::Draw::default());
+        };
+        let mut presented = None;
+        let retry = self.draw_ui(size, ui, frame, Some((video, geometry)), || {
+            presented = timing;
+            before_present()
+        })?;
+        Ok(crate::Draw { retry, presented })
+    }
+
+    /// Composite the UI over black or a video frame. Return whether
     /// the host should schedule a retry for a stale surface.
     fn draw_ui<M>(
         &mut self,
@@ -71,10 +100,6 @@ impl Presentation for WgpuDisplay {
         }];
         self.video
             .set_shader_passes(if enabled { &passes } else { &[] })
-    }
-
-    fn set_notification(&mut self, message: Option<&str>) {
-        self.video.set_notification(message);
     }
 
     fn draw_latest(

@@ -1,0 +1,114 @@
+//! Clean: one responsive menu vocabulary for library, gameplay and settings.
+//!
+//! Keep the application model and [list cursors](ListState) outside the view.
+//! Start a [Screen], reserve its header, tabs and footer, then populate the
+//! remaining space with a virtual list. Overlays are drawn last. Actions are
+//! owned by the returned frame; labels may borrow temporary data.
+
+mod background;
+mod chrome;
+mod icons;
+mod overlays;
+mod picker;
+mod transition;
+pub use transition::{Direction, Transition};
+mod rows;
+#[cfg(test)]
+mod tests;
+
+pub use chrome::{Header, Hint};
+pub use icons::Icon;
+pub use rows::{Row, Trailing};
+
+use crate::{Canvas, Color, Frame, ListState, Rect, TextAlign, TextStyle, Ui, Viewport};
+
+pub const MINT: Color = Color::rgb(105, 238, 209);
+const INK: Color = Color::rgb(23, 22, 40);
+const MUTED: Color = Color::rgb(232, 232, 250);
+const WHITE: Color = Color::WHITE;
+
+/// Construct once, not on each draw. System fonts still provide fallback glyphs.
+pub fn ui() -> Ui {
+    Ui::with_font("Geist", include_bytes!("../fonts/Geist.ttf").to_vec())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    /// Narrow actions over the last game frame.
+    Pause,
+    Library,
+    Settings,
+    /// Transparent non-modal controls over video.
+    Overlay,
+}
+
+#[must_use]
+pub struct Screen<'a, M> {
+    canvas: Canvas<'a, M>,
+    style: Style,
+    accent: Color,
+    viewport: Rect,
+    content: Rect,
+    edge: f32,
+    em: f32,
+    pixel: f32,
+}
+
+fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
+    Rect {
+        x,
+        y,
+        width: width.max(0.),
+        height: height.max(0.),
+    }
+}
+
+fn label(size: f32, weight: u16, color: Color) -> TextStyle<'static> {
+    TextStyle {
+        size,
+        weight,
+        color,
+        tracking: -0.025,
+        line_spacing: 1.15,
+        ..Default::default()
+    }
+}
+
+impl<'a, M> Screen<'a, M> {
+    pub fn new(ui: &'a mut Ui, viewport: Viewport, style: Style) -> Self {
+        Self::with_accent(ui, viewport, style, MINT)
+    }
+
+    pub fn with_accent(ui: &'a mut Ui, viewport: Viewport, style: Style, accent: Color) -> Self {
+        let (w, h) = viewport.logical_size();
+        // Studio container units, independent of pixel density. Apply the
+        // user's text zoom once; margins stay anchored to the viewport.
+        let unit = (w * 0.0111).min(w * 0.0065 + h * 0.0047).min(h * 0.014);
+        let em = unit * 2.55 * viewport.zoom.clamp(0.75, 1.25);
+        let edge = (0.056 * w).max(0.5 * w - 0.85 * h);
+        let mut canvas = ui.canvas(viewport);
+        let full = rect(0., 0., w, h);
+        if style != Style::Overlay {
+            background::paint(&mut canvas, full, style, accent);
+        }
+        Self {
+            canvas,
+            style,
+            accent,
+            viewport: full,
+            edge,
+            content: rect(edge, h * 0.056, w - 2. * edge, h * 0.898),
+            em,
+            pixel: 1. / viewport.scale(),
+        }
+    }
+
+    /// The current body after subtracting all reserved chrome.
+    pub fn body(&self) -> Rect {
+        self.content
+    }
+
+    pub fn finish(self) -> Frame<M> {
+        self.canvas.finish()
+    }
+}

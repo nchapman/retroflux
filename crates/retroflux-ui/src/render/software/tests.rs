@@ -173,16 +173,12 @@ fn direct_blits_match_packed_sampling_in_paint_order() {
             let packed = prepare(&mut SwashCache::new(), &mut ui, &frame, Some(2), true).unwrap();
             let mut expected = [0x8b54; 33 * 19 - 2];
             let mut actual = expected;
+            let mut edges = Vec::new();
+            let mut surface =
+                super::Surface::new(&mut expected, 33, packed.viewport, 0., &mut edges);
             for (atlas, range) in packed.batches {
                 for quad in &packed.quads[range] {
-                    super::draw_quad(
-                        &mut expected,
-                        33,
-                        packed.viewport,
-                        quad,
-                        &atlas.pixels,
-                        super::SIDE as usize,
-                    );
+                    super::draw_quad(&mut surface, quad, &atlas.pixels, super::SIDE as usize);
                 }
             }
             SoftwareRenderer::default()
@@ -337,5 +333,70 @@ fn single_texel_rotation_leaves_bounding_box_corners_untouched() {
     for (i, pixel) in pixels.into_iter().enumerate() {
         let distance = (i % 7).abs_diff(3) + (i / 7).abs_diff(3);
         assert_eq!(pixel, if distance <= 2 { 0xffff } else { 0 }, "pixel {i}");
+    }
+}
+
+#[test]
+fn aperture_preserves_gameplay_and_does_not_shift_split_image_spans() {
+    let mut ui = crate::tests::ui();
+    let mut renderer = SoftwareRenderer::default();
+    let artwork: std::sync::Arc<[u8]> = (0..17 * 11)
+        .flat_map(|i| [i as u8, (i * 7) as u8, (i * 13) as u8, 150])
+        .collect();
+    for (width, height) in [(17, 11), (16, 10)] {
+        let viewport = Viewport::new(width, height, height as f32, 1.).unwrap();
+        let mut canvas = ui.canvas::<()>(viewport);
+        let bounds = Rect {
+            width: 17.,
+            height: 11.,
+            ..Rect::default()
+        };
+        canvas.fill(bounds, Color::WHITE, 0.);
+        canvas.image(bounds, 17, 11, artwork.clone());
+        for degrees in [0., 12.] {
+            canvas.transformed_image(
+                Rect {
+                    x: -2.,
+                    y: -1.,
+                    width: 22.,
+                    height: 15.,
+                },
+                17,
+                11,
+                artwork.clone(),
+                crate::ImageTransform {
+                    degrees,
+                    flip_y: true,
+                    opacity: [0.8, 0.2],
+                    ..Default::default()
+                },
+            );
+        }
+        let mut frame = canvas.finish();
+        let stride = 19;
+        let game: Vec<_> = (0..stride * height as usize)
+            .map(|i| 0xb000 + i as u16)
+            .collect();
+        let mut unmasked = game.clone();
+        renderer
+            .draw(&mut ui, &frame, &mut unmasked, stride)
+            .unwrap();
+        for radius in [0.25, 3., 5.75, 8.5, 20., 0.] {
+            frame.aperture = radius;
+            let mut actual = game.clone();
+            renderer.draw(&mut ui, &frame, &mut actual, stride).unwrap();
+            for (i, &pixel) in actual.iter().enumerate() {
+                let x = i % stride;
+                let y = i / stride;
+                let dx = x as f32 + 0.5 - width as f32 * 0.5;
+                let dy = y as f32 + 0.5 - height as f32 * 0.5;
+                let untouched = x >= width as usize || dx * dx + dy * dy < radius * radius;
+                assert_eq!(
+                    pixel,
+                    if untouched { game[i] } else { unmasked[i] },
+                    "({x}, {y}) at {radius}"
+                );
+            }
+        }
     }
 }

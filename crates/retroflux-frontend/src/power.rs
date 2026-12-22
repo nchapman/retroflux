@@ -2,42 +2,10 @@
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use retroflux_ui::{Color, Element, row, text};
-
-use crate::ui::{INK, PAPER};
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Battery {
     pub percent: u8,
     pub charging: bool,
-}
-
-impl Battery {
-    pub(crate) fn badge<'a, M>(self) -> Element<'a, M> {
-        let color = if self.percent <= 10 {
-            Color::rgb(241, 117, 104)
-        } else {
-            PAPER
-        };
-        let fill = row([])
-            .width(22.0 * f32::from(self.percent) / 100.0)
-            .height(10.0)
-            .background(color);
-        let level = row([fill])
-            .width(26.0)
-            .height(14.0)
-            .padding_x(2.0)
-            .background(INK);
-        let body = row([level]).padding(2.0).background(PAPER).radius(3.0);
-        let tip = row([]).width(2.0).height(8.0).background(PAPER);
-        let charging = self.charging.then(|| text("+", 23.0).color(PAPER));
-        row(charging.into_iter().chain([row([body, tip])]))
-            .gap(4.0)
-            .padding_x(10.0)
-            .height(34.0)
-            .background(INK)
-            .pill()
-    }
 }
 
 #[derive(Default)]
@@ -84,27 +52,6 @@ impl Monitor {
             self.due
         }
     }
-}
-
-#[test]
-fn battery_reserves_separate_space_for_charging_next_to_the_gauge() {
-    use retroflux_ui::{Viewport, spacer};
-
-    let mut ui = crate::ui::new();
-    let viewport = Viewport::new(320, 240, 480.0, 1.0).unwrap();
-    let mut width = |charging| {
-        let battery = Battery {
-            percent: 50,
-            charging,
-        };
-        let frame = ui.layout(viewport, row([spacer(), battery.badge().on_click(())]));
-        (0..320)
-            .filter(|&x| frame.hit_test(x as f32, 120.0).is_some())
-            .count()
-    };
-    let gauge = width(false);
-    let charging = width(true);
-    assert!(gauge >= 20 && charging >= gauge + 7 && charging <= 40);
 }
 
 #[cfg(test)]

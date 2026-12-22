@@ -9,13 +9,14 @@ struct Vertex {
     @location(3) @interpolate(flat) radius: f32,
     @location(4) @interpolate(flat) color: vec4f,
     @location(5) @interpolate(flat) transform: vec4f,
+    @location(6) @interpolate(flat) aperture: vec3f,
 }
 
 @vertex fn vertex(
     @builtin(vertex_index) index: u32,
     @location(0) bounds: vec4f,
     @location(1) visible: vec4f,
-    @location(2) viewport: vec2f,
+    @location(2) viewport: vec3f,
     @location(3) atlas: vec4f,
     @location(4) radius: f32,
     @location(5) color: vec4f,
@@ -24,16 +25,21 @@ struct Vertex {
     // Rasterize every touched pixel; the fragment computes fractional coverage.
     let corner = vec2f(f32(index & 1u), f32(index >> 1u));
     let pixel = mix(floor(visible.xy), ceil(visible.zw), corner);
-    let ndc = pixel / viewport * vec2f(2, -2) + vec2f(-1, 1);
+    let ndc = pixel / viewport.xy * vec2f(2, -2) + vec2f(-1, 1);
     var rgb = color.rgb;
     if srgb {
         rgb = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
     }
-    return Vertex(vec4f(ndc, 0, 1), bounds, visible, atlas, radius, vec4f(rgb, color.a), transform);
+    let aperture = vec3f(viewport.xy * 0.5, viewport.z * viewport.z);
+    return Vertex(vec4f(ndc, 0, 1), bounds, visible, atlas, radius, vec4f(rgb, color.a), transform, aperture);
 }
 
 @fragment fn fragment(input: Vertex) -> @location(0) vec4f {
     let pixel = input.position.xy;
+    if input.aperture.z > 0.0 {
+        let delta = pixel - input.aperture.xy;
+        if dot(delta, delta) < input.aperture.z { discard; }
+    }
     let overlap = min(pixel + 0.5, input.visible.zw) - max(pixel - 0.5, input.visible.xy);
     var coverage = overlap.x * overlap.y;
     var color = input.color;

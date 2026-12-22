@@ -1,5 +1,6 @@
 //! The library’s in-game screen. Device and worker handles stay behind `Control`.
 mod overlay;
+mod portal;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -32,6 +33,10 @@ pub struct GameScreen<C> {
     platform: Platform,
     title: String,
     frames: FrameReceiver,
+    pub(crate) system: Option<String>,
+    pub(crate) portal: portal::Portal,
+    pub(crate) accent: retroflux_ui::Color,
+    pub(crate) zoom: f32,
     menu: Option<Menu>,
     settings: Option<Arc<Snapshot>>,
     slot: preview::Slot,
@@ -39,6 +44,9 @@ pub struct GameScreen<C> {
     video: Option<Video>,
     overlay: Overlay,
     notification: Option<String>,
+    // Pause and the gameplay HUD alternate ownership of one shaping cache.
+    hud: Option<Box<retroflux_ui::Ui>>,
+    toast: Option<retroflux_ui::Frame<()>>,
     tapping: bool,
 }
 
@@ -54,6 +62,10 @@ impl<C: Control> GameScreen<C> {
             platform,
             title,
             frames,
+            system: None,
+            portal: Default::default(),
+            accent: retroflux_ui::clean::MINT,
+            zoom: 1.,
             control,
             video,
             menu: None,
@@ -62,6 +74,8 @@ impl<C: Control> GameScreen<C> {
             applied: None,
             overlay: Default::default(),
             notification: None,
+            hud: None,
+            toast: None,
             tapping: false,
         }
     }
@@ -71,7 +85,11 @@ impl<C: Control> GameScreen<C> {
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        self.overlay.deadline()
+        self.overlay
+            .deadline()
+            .into_iter()
+            .chain(self.portal.deadline())
+            .min()
     }
 
     pub fn confirm_reset(&mut self, now: Instant) -> bool {
@@ -83,20 +101,29 @@ impl<C: Control> GameScreen<C> {
     }
 
     fn resume(&mut self) {
-        self.menu = None;
+        self.hud = self.menu.take().map(|menu| Box::new(menu.into_ui()));
         self.control.set_paused(false);
     }
 
     pub fn key(&mut self, key: Key, repeat: bool) {
+        if self.portal.busy() {
+            return;
+        }
         self.tapping = false;
         if let Some(menu) = &mut self.menu {
-            if menu.dispatch(key, repeat, |action| self.control.command(action)) {
+            if menu.dispatch(key, repeat, |action| {
+                self.portal.command(&mut self.control, action)
+            }) {
                 self.resume();
             }
         } else if key == Key::Toggle {
             self.cancel_reset();
             self.control.set_paused(true);
-            let mut menu = Menu::new(&self.title, self.platform);
+            let ui = self.hud.take().map_or_else(crate::ui::new, |ui| *ui);
+            let mut menu = Menu::with_ui(&self.title, self.platform, ui);
+            menu.accent = self.accent;
+            menu.system.clone_from(&self.system);
+            menu.zoom = self.zoom;
             if let Some(settings) = &self.settings {
                 menu.update(settings.clone());
             }
@@ -113,8 +140,13 @@ impl<C: Control> GameScreen<C> {
     }
 
     pub(crate) fn pointer(&mut self, down: bool, x: f32, y: f32) {
+        if self.portal.busy() {
+            return;
+        }
         if let Some(menu) = &mut self.menu {
-            if menu.pointer(down, x, y, |action| self.control.command(action)) {
+            if menu.pointer(down, x, y, |action| {
+                self.portal.command(&mut self.control, action)
+            }) {
                 self.resume();
             }
         } else if down {
@@ -125,6 +157,7 @@ impl<C: Control> GameScreen<C> {
     }
 
     pub(crate) fn reset_graphics(&mut self) {
+        self.portal.interrupt(&mut self.control);
         self.applied = None;
         self.notification = None;
         self.cancel_pointer();
@@ -137,6 +170,9 @@ impl<C: Control> GameScreen<C> {
     /// deliver a batch of key transitions between consecutive presentations.
     pub fn process_input(&mut self) {
         while let Some(input) = self.control.input() {
+            if self.portal.busy() {
+                continue;
+            }
             match input {
                 Input::Key(code, repeat) => self.key(code, repeat),
                 Input::Shortcut(action) if self.menu.is_none() => self.control.command(action),
@@ -158,7 +194,7 @@ impl<C: Control> GameScreen<C> {
             self.slot = std::mem::take(&mut status.slot);
             if let Some(menu) = &mut self.menu {
                 menu.slot = self.slot.clone();
-                if status.loaded {
+                if status.loaded && !self.portal.busy() {
                     self.resume();
                 }
             }
@@ -173,6 +209,11 @@ impl<C: Control> GameScreen<C> {
         before_present: impl FnOnce(),
     ) -> AppResult<Draw> {
         let now = Instant::now();
+        self.prepare(presenter, now);
+        self.present(presenter, size, before_present, now)
+    }
+
+    fn prepare(&mut self, presenter: &mut impl Presentation, now: Instant) {
         self.update(now);
         if self.video != self.applied
             && let Some(next) = self.video
@@ -190,16 +231,45 @@ impl<C: Control> GameScreen<C> {
         let label = self.overlay.label(now);
         let notification = if self.menu.is_none() { label } else { None };
         if self.notification.as_deref() != notification {
-            presenter.set_notification(notification);
+            self.toast = None;
             self.control.label(notification);
             self.notification = notification.map(str::to_owned);
         }
+    }
+
+    fn present(
+        &mut self,
+        presenter: &mut impl Presentation,
+        size: (u32, u32),
+        before_present: impl FnOnce(),
+        now: Instant,
+    ) -> AppResult<Draw> {
+        let label = self.overlay.label(now);
         if let Some(menu) = &mut self.menu {
             let retry = menu.draw(presenter, size, label, &mut self.frames, before_present)?;
             return Ok(Draw {
                 retry,
                 presented: None,
             });
+        }
+        if let Some(text) = self.notification.as_deref()
+            && let Some(viewport) = retroflux_ui::Viewport::new(size.0, size.1, 480., self.zoom)
+        {
+            use retroflux_ui::clean::{Screen, Style};
+            let ui = self.hud.get_or_insert_with(|| Box::new(crate::ui::new()));
+            if self
+                .toast
+                .as_ref()
+                .is_some_and(|frame| frame.viewport() != viewport)
+            {
+                self.toast = None;
+            }
+            let frame = self.toast.get_or_insert_with(|| {
+                let mut screen = Screen::with_accent(ui, viewport, Style::Overlay, self.accent);
+                screen.toast(text, crate::ui::toast_icon(text));
+                screen.finish()
+            });
+            return presenter.draw_overlay(size, ui, frame, &mut self.frames, before_present);
         }
         let drawn = presenter.draw_latest(size, &mut self.frames, before_present)?;
         Ok(Draw {

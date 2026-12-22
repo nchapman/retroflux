@@ -58,6 +58,7 @@ pub struct Application<B> {
     wait_release: bool,
     game: Option<B>,
     session: LibrarySession,
+    system: Option<String>,
 }
 
 impl<B: Backend> Application<B> {
@@ -74,6 +75,7 @@ impl<B: Backend> Application<B> {
             wait_release: false,
             game: None,
             session: LibrarySession::Idle,
+            system: None,
         }
     }
 
@@ -99,6 +101,7 @@ impl<B: Backend> Application<B> {
             }
             Err(error) => {
                 self.session = LibrarySession::Idle;
+                self.system = None;
                 self.menu.failed(error);
             }
         }
@@ -110,6 +113,8 @@ impl<B: Backend> Application<B> {
         // Like ES-DE 0b2897d FileData::setPlayMetadata, consume the start once.
         let end = Instant::now();
         let session = std::mem::take(&mut self.session);
+        self.frame = None;
+        self.system = None;
         if let Some(game) = self.game.take() {
             game.finish()?;
             if let LibrarySession::Playing(start) = session {
@@ -237,7 +242,29 @@ impl<B: Backend> Application<B> {
             let Some(screen) = game.screen() else {
                 return Ok(Draw::default());
             };
-            let draw = screen.draw(presenter, size, before_present)?;
+            let now = Instant::now();
+            if matches!(self.session, LibrarySession::AwaitingFrame) {
+                screen
+                    .portal
+                    .configure(presenter.game_transition(self.menu.transition()));
+                if let Some(name) = self.system.take() {
+                    screen.system = Some(name);
+                }
+                screen.accent = self.menu.accent();
+                screen.zoom = f32::from(self.menu.percent()) / 100.;
+            }
+            let draw = screen.draw_with_library(presenter, size, before_present, now, || {
+                let frame = self.frame.get_or_insert_with(|| {
+                    let zoom = f32::from(self.menu.layout_percent()) / 100.;
+                    let viewport = Viewport::new(size.0, size.1, 480., zoom)
+                        .expect("nonempty portal viewport");
+                    self.menu.layout(&mut self.ui, viewport)
+                });
+                (&mut self.ui, &*frame)
+            })?;
+            if !screen.portal.busy() {
+                self.frame = None;
+            }
             if matches!(self.session, LibrarySession::AwaitingFrame) && draw.presented.is_some() {
                 self.session = LibrarySession::Playing(Instant::now());
                 self.menu.played();
@@ -349,6 +376,7 @@ impl<B: Backend> Application<B> {
         }
         self.invalidate();
         let game = self.menu.apply(message)?;
+        self.system = Some(game.system.name.clone());
         self.session = LibrarySession::AwaitingFrame;
         Some(Launch {
             game,

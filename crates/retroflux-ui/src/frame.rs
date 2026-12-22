@@ -7,6 +7,7 @@ pub struct Viewport {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) scale: f32,
+    pub(crate) zoom: f32,
 }
 
 impl Viewport {
@@ -18,6 +19,7 @@ impl Viewport {
             width,
             height,
             scale,
+            zoom,
         };
         let (w, h) = viewport.logical_size();
         (width > 0
@@ -114,6 +116,7 @@ pub(crate) enum Primitive {
 pub struct Frame<M> {
     pub(crate) viewport: Viewport,
     pub(crate) paint: Vec<Primitive>,
+    pub(crate) aperture: f32,
     pub(crate) targets: Vec<(Rect, M)>,
     pub(crate) focus: Option<usize>,
 }

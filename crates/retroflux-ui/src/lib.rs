@@ -4,9 +4,10 @@
 //! content, selection or the viewport changes. For absolute positioning draw
 //! directly with [`Ui::canvas`] instead. The returned [`Frame`] owns its
 //! actions and paint data, not the application state borrowed to build it.
-//! See `apps/retroflux/src/launcher` for a complete host.
+//! For responsive, controller-first menus, use the [Clean components](clean).
 
 mod canvas;
+pub mod clean;
 mod element;
 mod frame;
 mod layout;

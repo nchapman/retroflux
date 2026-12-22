@@ -20,19 +20,19 @@ fn gles_matches_wgpu_and_composites_frame_uploads() {
         255, 128, 0, 255, 0, 192, 255, 128, 96, 0, 255, 255, 0, 0, 0, 0,
     ];
     let menu = column([
-        ui::title("Save states"),
+        text("Save states", 28.).bold(),
         row([
             image(2, 2, pixels.into()).width(100.0).height(100.0),
             text("Pulse", 32.0).bold(),
         ])
         .height(70.0)
         .gap(16.0),
-        ui::item("Load state", true, "Slot 1"),
-        ui::item("Save state", false, "Slot 2"),
+        text("Load state    Slot 1", 21.).bold(),
+        text("Save state    Slot 2", 21.),
     ])
     .padding(24.0)
     .gap(16.0)
-    .background(ui::INK);
+    .background(retroflux_ui::Color::rgb(23, 22, 40));
     let mut frame = ui.layout(viewport, menu);
     // Force two atlas pages with artwork drawn over the menu. Return to
     // the first page for the last card to check paint order across bindings.
@@ -176,18 +176,40 @@ fn check_video(screen: &mut crate::display::Screen, read: impl Fn(&mut [u8])) {
     );
     assert_eq!(&pixels[pixel(320, 600)..pixel(321, 600)], &[255, 0, 0, 255]);
 
-    // No new publication: reuse the last image and composite an opaque notice.
+    // No new publication: reuse the last image and composite a Clean toast.
     screen.set_scanlines(true).unwrap();
-    screen.set_notification(Some("A"));
-    draw(screen, &mut frames, &mut pixels);
+    use retroflux_ui::clean::{Icon, Screen, Style};
+    let mut ui = ui::new();
+    let viewport = Viewport::new(WIDTH, HEIGHT, 480., 1.).unwrap();
+    let mut toast = Screen::<()>::new(&mut ui, viewport, Style::Overlay);
+    toast.toast("Saved", Icon::Check);
+    let toast = toast.finish();
+    screen
+        .draw_overlay((WIDTH, HEIGHT), &mut ui, &toast, &mut frames, || {
+            read(&mut pixels)
+        })
+        .unwrap();
     assert!((1..255).contains(&pixels[pixel(512, 600)]));
-    assert_eq!(&pixels[pixel(14, 24)..pixel(15, 24)], &[255; 4]);
+    let toast_area = pixel(805, 695)..pixel(965, 695);
+    assert!(
+        pixels[toast_area.clone()]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[1] > 150)
+    );
     // A subsequent external core supplies no video settings. It must start
     // with the same defaults as a fresh window, not the last game's effects.
     screen.set_scale(retroflux_video::Scale::Integer);
     screen.clear_frame();
     draw(screen, &mut frames, &mut pixels);
-    assert_eq!(&pixels[pixel(14, 24)..pixel(15, 24)], &[0, 0, 0, 255]);
+    assert!(
+        pixels[toast_area]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [0, 0, 0, 255])
+    );
     assert_eq!(pixels[pixel(512, 600)], 255);
 
     // Five rows leave black bars at integer scale, but fill the height at Fit.

@@ -1,8 +1,8 @@
-# Clean menu Rust handoff
+# Clean menu reference
 
-**Target:** Clean for the default menus and unthemed library, with Geist
-Variable, mint (`#69eed1`) and Reveal. Retro and Friendly are visual comparisons,
-not prerequisites for the first Rust implementation. Keep installed library
+**Rust design:** Clean for the default menus and unthemed library, with Geist
+Variable, mint (`#69eed1`) and Reveal. Retro and Friendly are visual comparisons
+in Studio only. There are no Retro or Friendly modes in Rust. Keep installed library
 themes working. Use a controller for a system and a cartridge for a game.
 The stock background follows the accent; themed surfaces use the theme's
 primary color or a precomputed system tint, never screenshot sampling.
@@ -21,7 +21,9 @@ return to the pause menu and confirm **Quit Game**. **Controls** lists keyboard
 and controller bindings. **Expand** removes the Studio frame. Run `npm test`
 and `npm run build` in the same directory to check the reference.
 
-Suggested Rust implementation order:
+See the [Rust component guide](../../docs/ui.md#compose-a-clean-screen) and
+[shared Clean components](../../crates/retroflux-ui/src/clean.rs). For visual
+or behavior changes, verify these flows in order:
 
 1. Start with one end-to-end slice: the unthemed library, launch, pause,
    resume and confirmed quit with Instant. Preserve selection on return.
@@ -81,7 +83,15 @@ Reveal instead opens the game frame directly over the library in one 480 ms
 pass. On quit the same circle contracts to uncover the library. No black
 midpoint or zoom: the game keeps its final scale throughout.
 
-### Rust target: live game, stationary library
+### Rust implementation and remaining hardware checks
+
+[Portal](../../crates/retroflux-frontend/src/game/portal.rs) selects fresh game
+publications on launch, with a fixed library display list. It doesn't cache a
+second framebuffer. On confirmed exit the renderer currently uses the paused
+game frame: the circle contracts but emulation does **not** resume. Live exit
+is still a design target, subject to the save constraint below. The frontend
+exposes an override for presenters to select a cheaper effect; device budgets
+have not been established by the Studio or by desktop renderer tests.
 
 Keep all five choices. Prefer **Reveal**. If a renderer can't hold both sources
 or meet the measured playback budget, use **Fade** for that handoff without
@@ -99,24 +109,22 @@ from themed library navigation and its simulated Transitions setting.
   through the normal stop and join path. Never wait on animation completion
   to handle host shutdown, worker failure or surface loss.
 - **Lifecycle constraint:** [PlaybackControl](../../crates/retroflux-frontend/src/playback.rs)
-  currently pauses in the menu and Quit goes straight to stop. A live exit
+  pauses in the menu. The portal defers stop for confirmed exit only; a live exit
   would require an explicit pre-stop phase with neutral input. Advancing a
   paused core can change saves. Resolve and test the save boundary before
-  enabling live exit; use Fade over the paused frame if that boundary can't
-  be preserved. Don't synthesize Suspend or resume a stopped worker.
+  enabling live exit. Don't synthesize Suspend or resume a stopped worker.
 - **Input:** discard menu and game actions during the handoff, including
   repeats. Require release of the initiating button before accepting it again.
   Keep host lifecycle events responsive.
 
 Use half the viewport diagonal as the full radius and the Studio easing
-`cubic-bezier(.42, 0, .58, 1)`. On wgpu and GLES 2, try clipping the current
-video over a cached menu texture. In RGB565, copy the game span inside the
-circle on each row, restoring newly exposed library pixels on exit. Iris only
-needs two opaque spans outside the circle. Avoid readback and per-pixel
+`cubic-bezier(.42, 0, .58, 1)`. The wgpu and GLES 2 shaders discard UI fragments
+inside the aperture. RGB565 clips the menu to the spans outside the circle
+on each row, leaving the underlying video untouched. Avoid readback and per-pixel
 software distance tests.
 
 Verify with visibly changing frames: check that video advances while library
-pixels stay unchanged outside the circle, including on quit. Test a delayed
+pixels stay unchanged outside the circle, on launch. On quit verify the paused image stays unchanged. Test a delayed
 first frame, failed launch, held Select, interrupted exit, reduced motion and
 forced fallback. Check save contents, audio continuity and exactly one teardown.
 Run `mise run check` from the checkout root alongside the renderer checks below.

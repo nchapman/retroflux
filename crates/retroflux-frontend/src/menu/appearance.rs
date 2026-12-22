@@ -6,9 +6,10 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use retroflux_theme::{Capabilities, Choice, Settings};
-use retroflux_ui::ListState;
+use retroflux_ui::{Color, ListState};
 
-use super::{Library, Message, View, item, menu_list, title};
+use super::{AppSetting, Library, Message, checked, controls};
+use retroflux_ui::clean::{Header, Icon, MINT, Row as CleanRow, Screen, Trailing, Transition};
 
 mod themes;
 pub(super) use themes::Themes;
@@ -274,117 +275,305 @@ impl Options {
     }
 }
 
+const ACCENTS: [(&str, Color); 6] = [
+    ("Mint", MINT),
+    ("Sky", Color::rgb(0x7d, 0xc9, 0xff)),
+    ("Lilac", Color::rgb(0xc0, 0xa3, 0xff)),
+    ("Pink", Color::rgb(0xff, 0x98, 0xc5)),
+    ("Coral", Color::rgb(0xff, 0x96, 0x7e)),
+    ("Gold", Color::rgb(0xff, 0xd5, 0x68)),
+];
+
+#[derive(Default)]
+pub(super) struct Preferences {
+    transition: usize,
+    accent: usize,
+}
+
+impl Preferences {
+    pub fn transition(&self) -> Transition {
+        Transition::ALL[self.transition]
+    }
+
+    pub fn accent(&self) -> Color {
+        ACCENTS[self.accent].1
+    }
+
+    fn current(&self, setting: AppSetting) -> usize {
+        match setting {
+            AppSetting::GameTransition => self.transition,
+            AppSetting::AccentColor => self.accent,
+        }
+    }
+
+    fn set(&mut self, setting: AppSetting, index: usize) {
+        match setting {
+            AppSetting::GameTransition => self.transition = index,
+            AppSetting::AccentColor => self.accent = index,
+        }
+    }
+}
+
+impl AppSetting {
+    const ALL: [Self; 2] = [Self::GameTransition, Self::AccentColor];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::GameTransition => "Game Transition",
+            Self::AccentColor => "Accent Color",
+        }
+    }
+
+    fn count(self) -> usize {
+        match self {
+            Self::GameTransition => Transition::ALL.len(),
+            Self::AccentColor => ACCENTS.len(),
+        }
+    }
+
+    fn label(self, index: usize) -> &'static str {
+        match self {
+            Self::GameTransition => Transition::ALL[index].name(),
+            Self::AccentColor => ACCENTS[index].0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Panel {
+    Themes,
+    ThemeOption(usize),
+    App(AppSetting),
+}
+
 #[derive(Default)]
 pub(super) struct Picker {
     root: ListState,
-    themes: Option<ListState>,
-    values: Option<(usize, ListState)>,
+    panel: Option<(Panel, ListState)>,
+}
+
+// Append stock choices so manifest rows keep their positions and action indices.
+fn app_start(themes: &Themes, options: Option<&Options>) -> usize {
+    usize::from(themes.available()) + 1 + options.map_or(0, |o| o.rows.len())
 }
 
 impl Picker {
     pub fn open_themes(&mut self, current: Option<usize>) {
         self.root.select(0);
-        self.themes = Some(ListState::new(current.unwrap_or_default()));
+        self.panel = Some((Panel::Themes, ListState::new(current.unwrap_or_default())));
     }
 
     pub fn choosing_theme(&self) -> bool {
-        self.themes.is_some()
+        matches!(self.panel, Some((Panel::Themes, _)))
     }
 
-    pub fn open(&mut self, index: usize, options: &Options, has_themes: bool) {
-        if let Some(row) = options.rows.get(index) {
-            self.root.select(index + 1 + usize::from(has_themes));
-            self.values = Some((index, ListState::new(row.current.unwrap_or_default())));
+    // Boolean runtime settings apply directly; selectable manifest fields
+    // always use a choice picker, even if the manifest has just two values.
+    pub fn open(&mut self, index: usize, options: &Options, has_themes: bool) -> Option<usize> {
+        let row = options.rows.get(index)?;
+        self.root.select(index + 1 + usize::from(has_themes));
+        if row.field.is_none() {
+            return Some(usize::from(row.current == Some(0)));
         }
+        self.panel = Some((
+            Panel::ThemeOption(index),
+            ListState::new(row.current.unwrap_or_default()),
+        ));
+        None
+    }
+
+    pub fn open_app(
+        &mut self,
+        setting: AppSetting,
+        themes: &Themes,
+        options: Option<&Options>,
+        prefs: &Preferences,
+    ) {
+        let offset = AppSetting::ALL.iter().position(|&s| s == setting).unwrap();
+        self.root.select(app_start(themes, options) + offset);
+        self.panel = Some((Panel::App(setting), ListState::new(prefs.current(setting))));
+    }
+
+    pub fn apply_app(&mut self, prefs: &mut Preferences, index: usize) {
+        if let Some((Panel::App(setting), _)) = self.panel
+            && index < setting.count()
+        {
+            prefs.set(setting, index);
+            self.back();
+        }
+    }
+
+    pub fn step_app(
+        &self,
+        themes: &Themes,
+        options: Option<&Options>,
+        prefs: &mut Preferences,
+        right: bool,
+    ) -> bool {
+        let Some(offset) = self
+            .root
+            .selected()
+            .and_then(|i| i.checked_sub(app_start(themes, options)))
+        else {
+            return false;
+        };
+        let Some(&setting) = AppSetting::ALL.get(offset) else {
+            return false;
+        };
+        let count = setting.count();
+        let delta = if right { 1 } else { count - 1 };
+        prefs.set(setting, (prefs.current(setting) + delta) % count);
+        true
+    }
+
+    pub fn focus_size(&mut self, themes: &Themes) {
+        self.root.select(usize::from(themes.available()));
+    }
+
+    pub fn at_root(&self) -> bool {
+        self.panel.is_none()
+    }
+
+    pub fn step(&self, options: &Options, themes: &Themes, right: bool) -> Option<(usize, usize)> {
+        let index = self
+            .root
+            .selected()?
+            .checked_sub(1 + usize::from(themes.available()))?;
+        let row = options.rows.get(index)?;
+        let count = row.choices.len();
+        let value = match row.current {
+            Some(current) if right => (current + 1) % count,
+            Some(current) => (current + count - 1) % count,
+            None if right => 0,
+            None => count - 1,
+        };
+        Some((index, value))
+    }
+
+    pub fn size_selected(&self, themes: &Themes) -> bool {
+        self.root.selected() == Some(usize::from(themes.available()))
     }
 
     pub fn option(&self) -> Option<usize> {
-        self.values.as_ref().map(|(index, _)| *index)
+        match self.panel {
+            Some((Panel::ThemeOption(index), _)) => Some(index),
+            _ => None,
+        }
     }
 
     pub fn back(&mut self) -> bool {
-        self.themes.take().is_some() || self.values.take().is_some()
+        self.panel.take().is_some()
     }
 
     pub fn cursor(&mut self) -> &mut ListState {
-        if let Some(list) = &mut self.themes {
-            return list;
-        }
-        match &mut self.values {
+        match &mut self.panel {
             Some((_, list)) => list,
             None => &mut self.root,
         }
     }
 
-    pub fn view<'a>(
-        &'a mut self,
-        themes: &'a Themes,
-        options: Option<&'a Options>,
+    pub fn draw(
+        &mut self,
+        screen: &mut Screen<'_, Message>,
+        themes: &Themes,
+        options: Option<&Options>,
         percent: u16,
-        body: &mut Vec<View<'a>>,
-    ) -> &'static str {
+        prefs: &Preferences,
+        header: Header<'_>,
+    ) {
         let current = themes.current(options);
-        if let Some(list) = &mut self.themes {
-            body.push(title("Theme"));
-            body.push(menu_list(list, themes.len(), 48., move |i, selected| {
-                item(
-                    themes.label(Some(i)),
-                    selected,
-                    if current == Some(i) { "Current" } else { "" },
+        let start = app_start(themes, options);
+        let extra = usize::from(themes.available());
+        let rows = options.map_or(&[][..], |o| o.rows.as_slice());
+        let language = options.map_or("", |o| o.settings.language.as_str());
+        screen.header(Header {
+            title: "App Settings",
+            context: "Retroflux",
+            icon: Icon::Palette,
+            ..header
+        });
+        screen.footer("", controls("Change"));
+        screen.list(&mut self.root, start + AppSetting::ALL.len(), |i| {
+            if i >= start {
+                let setting = AppSetting::ALL[i - start];
+                let row = CleanRow::new(setting.title(), Message::AppOption(setting)).trailing(
+                    Trailing::Value(setting.label(prefs.current(setting)).into()),
+                );
+                let row = row.steps(Message::Step(i, false), Message::Step(i, true));
+                return match setting {
+                    AppSetting::AccentColor => row.swatch(prefs.accent()),
+                    AppSetting::GameTransition => row,
+                };
+            }
+            if i < extra {
+                return CleanRow::new("Theme", Message::Themes)
+                    .trailing(Trailing::Value(themes.label(current).into()));
+            }
+            if i == extra {
+                return CleanRow::new("UI Size", Message::Sizes)
+                    .steps(Message::Step(i, false), Message::Step(i, true))
+                    .trailing(Trailing::Value(format!("{percent}%").into()));
+            }
+            let index = i - 1 - extra;
+            let row = &rows[index];
+            let trailing = if row.field.is_none() {
+                Trailing::Switch(row.current == Some(0))
+            } else {
+                Trailing::Value(
+                    row.current
+                        .map_or("Default", |i| label(&row.choices[i], language))
+                        .into(),
                 )
-                .on_click(Message::SelectTheme(i))
-            }));
-            "Apply"
-        } else if let Some((index, list)) = &mut self.values {
-            let options = options.expect("only installed themes have options");
-            let language = &options.settings.language;
-            let row = &options.rows[*index];
-            body.push(title(row.title));
-            body.push(menu_list(
+            };
+            let choice = CleanRow::new(row.title, Message::ThemeOption(index)).trailing(trailing);
+            if row.field.is_some() {
+                choice.steps(Message::Step(i, false), Message::Step(i, true))
+            } else {
+                choice
+            }
+        });
+
+        let Some((panel, list)) = &mut self.panel else {
+            return;
+        };
+        match *panel {
+            Panel::Themes => screen.picker(
+                "Theme",
                 list,
-                row.choices.len(),
-                48.,
-                move |i, selected| {
-                    let status = if Some(i) == row.current {
-                        "Current"
-                    } else {
-                        ""
-                    };
-                    item(label(&row.choices[i], language), selected, status)
-                        .on_click(Message::ThemeValue(i))
+                themes.len(),
+                |i| {
+                    CleanRow::new(themes.label(Some(i)), Message::SelectTheme(i))
+                        .trailing(checked(current == Some(i)))
                 },
-            ));
-            "Apply"
-        } else {
-            let extra = usize::from(themes.available());
-            let rows = options.map_or(&[][..], |o| o.rows.as_slice());
-            let language = options.map_or("", |o| o.settings.language.as_str());
-            body.push(title("Appearance"));
-            body.push(menu_list(
-                &mut self.root,
-                rows.len() + 1 + extra,
-                48.,
-                move |i, selected| {
-                    if i < extra {
-                        return item("Theme", selected, themes.label(current))
-                            .on_click(Message::Themes);
+                controls("Apply"),
+            ),
+            Panel::ThemeOption(index) => {
+                let row = &rows[index];
+                screen.picker(
+                    row.title,
+                    list,
+                    row.choices.len(),
+                    |i| {
+                        CleanRow::new(label(&row.choices[i], language), Message::ThemeValue(i))
+                            .trailing(checked(row.current == Some(i)))
+                    },
+                    controls("Apply"),
+                );
+            }
+            Panel::App(setting) => screen.picker(
+                setting.title(),
+                list,
+                setting.count(),
+                |i| {
+                    let row = CleanRow::new(setting.label(i), Message::AppValue(i))
+                        .trailing(checked(prefs.current(setting) == i));
+                    match setting {
+                        AppSetting::AccentColor => row.swatch(ACCENTS[i].1),
+                        AppSetting::GameTransition => row,
                     }
-                    let i = i - extra;
-                    if i == 0 {
-                        return item("UI Size", selected, format!("{percent}%"))
-                            .on_click(Message::Sizes);
-                    }
-                    let row = &rows[i - 1];
-                    item(
-                        row.title,
-                        selected,
-                        row.current
-                            .map_or("Default", |i| label(&row.choices[i], language)),
-                    )
-                    .on_click(Message::ThemeOption(i - 1))
                 },
-            ));
-            "Select"
+                controls("Apply"),
+            ),
         }
     }
 }

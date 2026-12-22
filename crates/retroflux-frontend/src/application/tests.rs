@@ -8,11 +8,11 @@ use retroflux_video::{FramePublisher, Scale, frame_channel};
 struct Surface {
     draws: usize,
     video_draws: usize,
+    last_menu_interactive: bool,
     cleared: bool,
     scales: Vec<Scale>,
     effects: Vec<bool>,
     reject_scanlines: bool,
-    labels: Vec<Option<String>>,
 }
 
 impl Presentation for Surface {
@@ -28,9 +28,6 @@ impl Presentation for Surface {
             return Err("unsupported effect".into());
         }
         Ok(())
-    }
-    fn set_notification(&mut self, label: Option<&str>) {
-        self.labels.push(label.map(str::to_owned));
     }
     fn draw_latest(
         &mut self,
@@ -49,7 +46,7 @@ impl Presentation for Surface {
         &mut self,
         _: (u32, u32),
         _: &mut Ui,
-        _: &Frame<M>,
+        frame: &Frame<M>,
         _: Option<(
             &mut retroflux_video::SoftwareVideo,
             retroflux_core::Geometry,
@@ -57,6 +54,7 @@ impl Presentation for Surface {
         before_present: impl FnOnce(),
     ) -> AppResult<bool> {
         self.draws += 1;
+        self.last_menu_interactive = frame.confirm().is_some();
         before_present();
         Ok(false)
     }
@@ -65,6 +63,7 @@ impl Presentation for Surface {
 #[derive(Default)]
 struct Recorder {
     paused: Vec<bool>,
+    labels: Vec<Option<String>>,
     actions: Vec<Command>,
     inputs: std::collections::VecDeque<pad::Input>,
     status: Option<Status>,
@@ -72,6 +71,9 @@ struct Recorder {
 }
 
 impl Control for Recorder {
+    fn label(&mut self, label: Option<&str>) {
+        self.labels.push(label.map(str::to_owned));
+    }
     fn command(&mut self, command: Command) {
         self.actions.push(command);
     }
@@ -336,6 +338,48 @@ fn publish(video: &mut FramePublisher) -> Instant {
 }
 
 #[test]
+fn launch_composites_fresh_publications_and_quit_does_not_resume_or_flash_pause() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = library_app(temp.path());
+    app.input(Event::Button(Button::A, false)).unwrap();
+    let mut video = start_game(&mut app);
+    let mut surface = Surface::default();
+    let size = (1024, 768);
+    for _ in 0..2 {
+        let sampled = publish(&mut video);
+        let draw = app.draw(&mut surface, size, || {}).unwrap();
+        assert_eq!(draw.presented.unwrap().sampled, sampled);
+        assert!(!surface.last_menu_interactive);
+        app.input(Event::Back);
+        assert!(!app.game().unwrap().menu_open());
+    }
+    assert_eq!(surface.draws, 2);
+    let finish = |app: &mut Application<GameScreen<Recorder>>, surface: &mut Surface| {
+        let screen = app.game().unwrap();
+        screen.portal.fast_forward();
+        app.draw(surface, size, || {}).unwrap();
+    };
+    finish(&mut app, &mut surface);
+    assert_eq!(surface.video_draws, 1);
+    app.input(Event::Back);
+    app.draw(&mut surface, size, || {}).unwrap();
+    let screen = app.game().unwrap();
+    for key in [Key::Up, Key::Accept, Key::Accept] {
+        screen.key(key, false)
+    }
+    app.draw(&mut surface, size, || {}).unwrap();
+    assert!(app.game().unwrap().control.actions.is_empty());
+    finish(&mut app, &mut surface);
+    app.reset_graphics();
+    assert_eq!(app.game().unwrap().control.actions, [Command::Quit]);
+    assert_eq!(app.game().unwrap().control.paused, [true]);
+    assert!(
+        !surface.last_menu_interactive,
+        "showing the pause menu during teardown"
+    );
+}
+
+#[test]
 fn pause_background_does_not_count_as_the_first_game_presentation() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = library_app(temp.path());
@@ -506,6 +550,23 @@ fn failed_scanlines_are_cleared_once_without_losing_scale_on_surface_reset() {
 }
 
 #[test]
+fn game_notices_composite_a_noninteractive_overlay_over_each_publication() {
+    let (mut app, mut video) = running_game();
+    let mut surface = Surface::default();
+    app.game().unwrap().control.status = Some(Status {
+        message: "State saved".into(),
+        ..Default::default()
+    });
+    for (i, size) in [(640, 480), (640, 480), (848, 480)].into_iter().enumerate() {
+        let sampled = publish(&mut video);
+        let draw = app.draw(&mut surface, size, || {}).unwrap();
+        assert_eq!(draw.presented.unwrap().sampled, sampled);
+        assert_eq!(surface.draws, i + 1);
+        assert!(!surface.last_menu_interactive);
+    }
+}
+
+#[test]
 fn persistent_indicator_yields_to_the_pause_menu_and_returns_on_resume() {
     let (mut app, _) = running_game();
     let mut surface = Surface::default();
@@ -520,7 +581,7 @@ fn persistent_indicator_yields_to_the_pause_menu_and_returns_on_resume() {
     app.input(Event::Back);
     app.draw(&mut surface, (1024, 768), || {}).unwrap();
     assert_eq!(
-        surface.labels,
+        app.game().unwrap().control.labels,
         [Some("Muted".into()), None, Some("Muted".into())]
     );
 }

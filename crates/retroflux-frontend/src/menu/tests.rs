@@ -6,9 +6,7 @@ use std::{fs, thread};
 fn focused(ui: &mut Ui, menu: &mut Menu) -> Option<Message> {
     let viewport =
         Viewport::new(640, 480, 480.0, f32::from(menu.layout_percent()) / 100.0).unwrap();
-    ui.layout(viewport, menu.view(viewport.logical_size().0))
-        .confirm()
-        .copied()
+    menu.layout(ui, viewport).confirm().copied()
 }
 
 fn library(base: &std::path::Path, play: bool) -> Menu {
@@ -214,4 +212,29 @@ fn retry_recovers_an_invalid_library_and_browse_only_details_restore_the_row() {
     assert_eq!(menu.browser.as_ref().unwrap().depth(), 1);
     menu.apply(Message::Back);
     assert_eq!(menu.browser.as_ref().unwrap().depth(), 0);
+}
+
+#[test]
+fn cancel_search_returns_through_each_action_without_applying_the_query() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("roms/gb");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("Amber.gb"), []).unwrap();
+    let mut menu = library(temp.path(), true);
+    let mut ui = crate::ui::new();
+    settle(&mut menu);
+    menu.apply(Message::Browse(0));
+    settle(&mut menu);
+    menu.apply(Message::Actions);
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Details));
+    menu.apply(Message::Organize);
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Arrange(0)));
+    menu.apply(Message::Arrange(1));
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Arrange(3)));
+    menu.apply(Message::Arrange(4));
+    for expected in [Message::Arrange(1), Message::Organize, Message::Browse(0)] {
+        menu.apply(Message::Back);
+        assert_eq!(focused(&mut ui, &mut menu), Some(expected));
+    }
+    assert!(menu.playable());
 }

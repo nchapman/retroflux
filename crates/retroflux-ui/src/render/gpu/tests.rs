@@ -196,3 +196,87 @@ fn instance_limit_counts_only_visible_quads_and_preserves_the_last_valid_frame()
     assert!(error.contains("instance buffer capacity"));
     assert_eq!(renderer.pages[0].range, 0..256);
 }
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn aperture_preserves_the_underlying_target_across_texture_changes() {
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = Renderer::new(&device, format);
+    let mut ui = crate::tests::ui();
+    let mut frame = ui.layout(
+        crate::Viewport::new(64, 32, 16., 1.).unwrap(),
+        crate::image::<()>(1, 1, [0, 255, 0, 255].into()).background(crate::Color::WHITE),
+    );
+    frame.aperture = 12.;
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: 64,
+            height: 32,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    renderer
+        .render_to_view(
+            &device,
+            &queue,
+            &target.create_view(&Default::default()),
+            &mut ui,
+            &frame,
+            wgpu::LoadOp::Clear(wgpu::Color::RED),
+        )
+        .unwrap();
+    let pixels = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 256 * 32,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &pixels,
+            layout: wgpu::TexelCopyBufferLayout {
+                bytes_per_row: Some(256),
+                ..Default::default()
+            },
+        },
+        target.size(),
+    );
+    let submission_index = queue.submit([encoder.finish()]);
+    pixels
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+        .unwrap();
+    let rgba = pixels.slice(..).get_mapped_range().unwrap();
+    for (i, &pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
+        let dx = (i % 64) as f32 - 31.5;
+        let dy = (i / 64) as f32 - 15.5;
+        let inside = dx * dx + dy * dy < 144.;
+        assert_eq!(
+            pixel,
+            if inside {
+                [255, 0, 0, 255]
+            } else {
+                [0, 255, 0, 255]
+            },
+            "pixel {i}"
+        );
+    }
+}

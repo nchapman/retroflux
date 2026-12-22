@@ -48,6 +48,7 @@ impl Ui {
         let mut frame = Frame {
             viewport,
             paint: vec![],
+            aperture: 0.,
             targets: vec![],
             focus: None,
         };

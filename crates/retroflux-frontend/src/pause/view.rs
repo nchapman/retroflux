@@ -1,0 +1,157 @@
+//! Clean presentation for the active pause panel or its value picker.
+use super::{Action, Field, Hit, Key, Menu, Page, Picker, Preview, Row, TABS, Target};
+use retroflux_ui::Viewport;
+use retroflux_ui::clean::{Header, Hint, Icon, Row as CleanRow, Screen, Style, Trailing};
+
+impl Row {
+    fn clean(&self, index: usize, slot: u8) -> CleanRow<'_, Hit> {
+        let row = CleanRow::new(self.label.as_str(), Hit::Row(index));
+        match &self.target {
+            Target::Run(Action::Resume) => row.icon(Icon::Play).trailing(Trailing::Chevron),
+            Target::Run(Action::Save) => row.icon(Icon::Save).trailing(Trailing::Slot(slot.into())),
+            Target::Run(Action::Load) => row.icon(Icon::Load).trailing(Trailing::Slot(slot.into())),
+            Target::Run(Action::Reset) => row.icon(Icon::Reset).trailing(Trailing::Chevron),
+            Target::Run(Action::Quit) => row.icon(Icon::Quit).trailing(Trailing::Chevron),
+            Target::Open(Page::Frontend) => row.icon(Icon::Settings).trailing(Trailing::Chevron),
+            Target::Open(_) => row.trailing(Trailing::Chevron),
+            Target::Choose(c) if c.field == Field::Sound => {
+                row.trailing(Trailing::Switch(c.current == 1))
+            }
+            Target::Choose(_) | Target::Player | Target::Discs(_) => {
+                let value = self.value.as_str();
+                let trailing = match &self.target {
+                    Target::Choose(c)
+                        if matches!(c.field, Field::Pad(..) | Field::Shortcut(_))
+                            && value != "None" =>
+                    {
+                        let (first, second) = value
+                            .split_once(" + ")
+                            .map_or((value, None), |(a, b)| (a, Some(b)));
+                        Trailing::Binding(first, second)
+                    }
+                    _ => Trailing::Value(value.into()),
+                };
+                let row = if matches!(self.target, Target::Discs(_)) {
+                    row.icon(Icon::Disc)
+                } else {
+                    row
+                };
+                row.trailing(trailing)
+                    .steps(Hit::Step(index, Key::Left), Hit::Step(index, Key::Right))
+            }
+            _ => row,
+        }
+    }
+}
+
+impl<'a> Picker<'a> {
+    fn clean(self, index: usize) -> CleanRow<'a, Hit> {
+        let hit = Hit::Row(index);
+        let row = match self {
+            Self::Values(c) => CleanRow::new(c.values[index].1.as_str(), hit),
+            Self::Discs(_) => CleanRow::new(format!("Disc {}", index + 1), hit).icon(Icon::Disc),
+            Self::Players(_) => CleanRow::new((index + 1).to_string(), hit),
+        };
+        if self.current() == Some(index) {
+            row.trailing(Trailing::Check)
+        } else {
+            row
+        }
+    }
+}
+
+fn hint(key: &'static str, label: &'static str, code: Key) -> Hint<'static, Hit> {
+    Hint::new(key, label, Hit::Key(code))
+}
+
+impl Menu {
+    pub(super) fn layout(&mut self, viewport: Viewport, status: Option<&str>) {
+        let paused = self.panel.page == Page::Pause;
+        let slot = self.selecting_slot();
+        let tab = self.tab();
+        let selected = self.panel.selected();
+        let help = selected.map_or("", |row| row.help.as_str());
+        let game = self.parents.first().unwrap_or(&self.panel);
+        let style = if paused {
+            Style::Pause
+        } else {
+            Style::Settings
+        };
+        let mut screen = Screen::with_accent(&mut self.ui, viewport, style, self.accent);
+        screen.header(Header {
+            title: &self.panel.name,
+            status: &if status.is_some_and(|text| text != "Paused") {
+                String::new()
+            } else {
+                chrono::Local::now().format("%H:%M").to_string()
+            },
+            context: if paused {
+                self.system.as_deref().unwrap_or("Paused")
+            } else {
+                &game.name
+            },
+            icon: if paused {
+                Icon::Controller
+            } else {
+                Icon::Cartridge
+            },
+            ..Header::default()
+        });
+        if let Some(tab) = tab {
+            screen.tabs(&TABS.map(|(name, _)| name), tab, Hit::Tab);
+        }
+        let mut hints = Vec::new();
+        let accept = match selected.map(|r| &r.target) {
+            Some(Target::Choose(choice)) => {
+                let binding = matches!(choice.field, Field::Pad(..) | Field::Shortcut(_));
+                hints.push(hint(
+                    "X",
+                    if binding { "Clear" } else { "Default" },
+                    Key::Clear,
+                ));
+                if binding { "Assign" } else { "Change" }
+            }
+            Some(Target::Player | Target::Discs(_)) => "Change",
+            _ => "Select",
+        };
+        if slot {
+            hints.extend([hint("‹", "Prev", Key::Left), hint("›", "Next", Key::Right)]);
+        }
+        hints.extend([hint("B", "Back", Key::Back), hint("A", accept, Key::Accept)]);
+        screen.footer(help, hints);
+        if slot {
+            let (image, caption) = match &self.slot.preview {
+                Preview::Image(w, h, pixels) => (Some((*w, *h, pixels.clone())), ""),
+                Preview::Pending => (None, "…"),
+                Preview::Empty => (None, "Empty Slot"),
+                Preview::Unavailable => (None, "Unavailable"),
+                Preview::Legacy => (None, "No Preview"),
+            };
+            screen.preview(&format!("Slot {}", self.slot.number), image, caption);
+        }
+        let rows = &self.panel.rows;
+        screen.list(&mut self.panel.cursor, rows.len(), |i| {
+            rows[i].clean(i, self.slot.number)
+        });
+        if let Some(cursor) = &mut self.picker {
+            let row = self.panel.selected().unwrap();
+            let picker = row.picker(self.player).unwrap();
+            screen.picker(
+                &row.label,
+                cursor,
+                picker.count(),
+                |i| picker.clean(i),
+                [
+                    hint("B", "Cancel", Key::Back),
+                    hint("A", "Apply", Key::Accept),
+                ],
+            );
+        }
+        if let Some((title, body)) = self.confirming.as_ref().and_then(Action::confirmation) {
+            screen.confirm(title, body, Hit::Key(Key::Back), Hit::Key(Key::Accept));
+        } else if let Some(text) = status.filter(|s| *s != "Paused") {
+            screen.toast(text, crate::ui::toast_icon(text));
+        }
+        self.frame = Some(screen.finish());
+    }
+}

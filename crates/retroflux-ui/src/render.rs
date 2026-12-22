@@ -34,8 +34,8 @@ struct Prepared<'a> {
 struct Quad {
     bounds: [f32; 4],
     visible: [f32; 4],
-    viewport: [f32; 2],
-    atlas: [f32; 4], // Texel origin and source size.
+    viewport: [f32; 3], // Width, height and aperture share one of eight ES 2 attributes.
+    atlas: [f32; 4],    // Texel origin and source size.
     // Negative selects the shader path: -1 plain texture, -2 flipped, -3 other effects.
     radius: f32,
     color: [u8; 4],
@@ -197,7 +197,7 @@ fn prepare<'a, M>(
             quads.push(Quad {
                 bounds: [bounds.x, bounds.y, bounds.width, bounds.height],
                 visible: [r.x, r.y, r.x + r.width, r.y + r.height],
-                viewport: size,
+                viewport: [size[0], size[1], frame.aperture],
                 atlas: region,
                 radius,
                 color: color.0,

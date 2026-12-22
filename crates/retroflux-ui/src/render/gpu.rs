@@ -36,7 +36,7 @@ impl Renderer {
                     array_stride: size_of::<Quad>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x4, 1 => Float32x4, 2 => Float32x2,
+                        0 => Float32x4, 1 => Float32x4, 2 => Float32x3,
                         3 => Float32x4, 4 => Float32, 5 => Unorm8x4, 6 => Float32x4
                     ],
                 })],

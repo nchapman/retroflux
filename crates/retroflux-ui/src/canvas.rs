@@ -56,7 +56,10 @@ pub struct TextStyle<'a> {
     pub align: TextAlign,
     /// Maximum displayed lines. One disables wrapping.
     pub lines: usize,
-    pub bold: bool,
+    /// OpenType weight, normally 400 (regular) to 700 (bold).
+    pub weight: u16,
+    /// Additional distance between letters, in em.
+    pub tracking: f32,
     /// Line height as a multiple of the font size.
     pub line_spacing: f32,
 }
@@ -69,7 +72,8 @@ impl Default for TextStyle<'_> {
             font: None,
             align: TextAlign::Left,
             lines: 1,
-            bold: false,
+            weight: 400,
+            tracking: 0.,
             line_spacing: 1.25,
         }
     }
@@ -91,6 +95,7 @@ impl Ui {
             frame: Frame {
                 viewport,
                 paint: vec![],
+                aperture: 0.,
                 targets: vec![],
                 focus: None,
             },
@@ -218,6 +223,11 @@ impl<M> Canvas<'_, M> {
         self.frame.targets.push((Rect::default(), action));
     }
 
+    /// Remove interaction from lower layers before painting a modal panel.
+    pub fn clear_targets(&mut self) {
+        self.frame.clear_targets();
+    }
+
     pub fn target(&mut self, bounds: Rect, action: M, focused: bool) {
         if let Some(clip) = self.clip.intersect(self.frame.viewport.pixels(bounds)) {
             if focused {
@@ -269,7 +279,8 @@ struct ShapeKey {
     width: Option<u32>,
     align: TextAlign,
     lines: usize,
-    bold: bool,
+    weight: u16,
+    tracking: u32,
 }
 
 #[derive(Default)]
@@ -315,7 +326,7 @@ impl Ui {
         // ES-DE 0b2897d, TextComponent::applyTheme / onTextChanged.
         let spacing = style.line_spacing.clamp(0.5, 3.);
         assert!(
-            size.is_finite() && spacing.is_finite(),
+            size.is_finite() && spacing.is_finite() && style.tracking.is_finite(),
             "expected finite text metrics"
         );
         let mut value = value.to_owned();
@@ -330,7 +341,8 @@ impl Ui {
             width: width.map(f32::to_bits),
             align: style.align,
             lines: style.lines,
-            bold: style.bold,
+            weight: style.weight.clamp(1, 1000),
+            tracking: style.tracking.to_bits(),
         };
         let mut shape = |key: &ShapeKey| {
             let mut buffer = Buffer::new_empty(Metrics::new(size, size * spacing));
@@ -345,11 +357,7 @@ impl Ui {
                 .family
                 .as_deref()
                 .map_or(Family::SansSerif, Family::Name);
-            let weight = if style.bold {
-                Weight::BOLD
-            } else {
-                Weight::NORMAL
-            };
+            let weight = Weight(key.weight);
             let align = match style.align {
                 TextAlign::Left => Align::Left,
                 TextAlign::Center => Align::Center,
@@ -357,7 +365,10 @@ impl Ui {
             };
             buffer.set_text(
                 &key.value,
-                &Attrs::new().family(family).weight(weight),
+                &Attrs::new()
+                    .family(family)
+                    .weight(weight)
+                    .letter_spacing(style.tracking),
                 Shaping::Advanced,
                 Some(align),
             );

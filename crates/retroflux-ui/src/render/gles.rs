@@ -40,7 +40,7 @@ struct Vertex {
 const ATTRIBUTES: [(&str, i32, u32, usize); 8] = [
     ("bounds", 4, glow::FLOAT, offset_of!(Quad, bounds)),
     ("visible", 4, glow::FLOAT, offset_of!(Quad, visible)),
-    ("viewport", 2, glow::FLOAT, offset_of!(Quad, viewport)),
+    ("viewport", 3, glow::FLOAT, offset_of!(Quad, viewport)),
     ("atlas", 4, glow::FLOAT, offset_of!(Quad, atlas)),
     ("radius", 1, glow::FLOAT, offset_of!(Quad, radius)),
     ("color", 4, glow::UNSIGNED_BYTE, offset_of!(Quad, color)),
