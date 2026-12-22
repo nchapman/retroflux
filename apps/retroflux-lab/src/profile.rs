@@ -10,6 +10,45 @@ use crate::AppResult;
 
 const MAX_BYTES: u64 = retroflux_profile::MAX_BYTES as u64;
 
+const PROFILE_HELP: &str = r#"Start with capture.json from a port's profiling task, not the generated report.json.
+Lab analyzes files offline. It doesn't run the core or collect samples.
+
+  retroflux-lab profile report --input capture.json --output report.json --html index.html
+
+Read report.md for leads, then open index.html locally. Zoom and pin a selection
+to compare work. Zooming doesn't narrow stack samples; capture that interval again.
+
+Choose the question:
+  Different scenes, same build?    profile report --help (see --control)
+  Same workload, different builds? profile compare --help (paired captures)
+  Shared hotspots across routes?   profile opportunities --input capture.json
+
+Report and compare write new files. Other commands print JSON to stdout.
+ROM-free walkthrough and capture format: docs/profiling.md"#;
+
+const REPORT_HELP: &str = r#"Examples (use fresh output paths each time):
+  retroflux-lab profile report --input capture.json --output report.json --html index.html
+
+  retroflux-lab profile report --input slow.json --control fast.json \
+    --output windows.json --html windows.html
+
+  retroflux-lab profile report --input slow.json --control fast.json \
+    --repeat-target slow2.json --repeat-control fast2.json \
+    --counter ppu.indexed_pixels --lead 2 --output runs.json --html runs.html
+
+Use --input repeatedly for distinct routes, not repeated measurements.
+With --control, use one unpaired route per file, disjoint intervals of the same
+recording and build, and at least 100 stack samples per file. The target comes
+first. This explains a scene difference, not a speedup.
+
+Inspect the numbered leads before choosing a counter. Only select a leaf that
+performs the counted work. Estimated ns/event needs positive work and at least
+10 leaf hits per side. Omit --counter and --lead to inspect ranks alone.
+
+For repeatability, supply fresh captures of both original intervals in matching
+order. Digests and frame counters must match each side. Up to 8 pairs, 32 MiB
+combined. The timeline shows the original target; repeats track leads by symbol."#;
+
 pub fn command() -> Command {
     let file = |name| {
         Arg::new(name)
@@ -39,12 +78,14 @@ pub fn command() -> Command {
     };
     Command::new("profile")
         .about("Analyze native frame timings, work counters and sampled stacks offline")
+        .after_help(PROFILE_HELP)
         .subcommand_required(true)
-        .subcommand(report("report").about("Inspect one capture or combine sampled routes")
+        .subcommand(report("report").about("Explore routes, contrast sampled windows or check repeatability")
+            .after_help(REPORT_HELP)
             .arg(Arg::new("counter").long("counter")
                 .help("Choose validation routes for this counter; with --control, compare volume"))
             .arg(Arg::new("lead").long("lead").value_parser(value_parser!(usize))
-                .help("Show ns/event for one numbered sampled lead (requires --control and --counter)"))
+                .help("Estimate ns/event for a 1-based lead in run 1 (requires --control and --counter)"))
             .arg(file("repeat-target").required(false).action(clap::ArgAction::Append)
                 .help("Independent capture of the same target interval; pair in order with --repeat-control"))
             .arg(file("repeat-control").required(false).action(clap::ArgAction::Append)
@@ -53,9 +94,17 @@ pub fn command() -> Command {
                 .help("Contrast one sampled input with a disjoint window of the same route and build")))
         .subcommand(Command::new("opportunities")
             .about("Print shared work patterns, coverage and sampled hotspots as JSON")
+            .after_help("Example:\n  retroflux-lab profile opportunities --input capture.json\n\nInspect workload coverage and shared hotspots before picking a counter.\nUse report for the interactive view; use breakdown for one counter.")
             .arg(captures()))
         .subcommand(Command::new("contrast")
             .about("Find similar work at different frame times across routes or fixed windows")
+            .after_help(r#"Example:
+  retroflux-lab profile contrast --input map.json --counter ppu.rows \
+    --counter cpu.dispatch --frames 240 --tolerance-pct 5
+
+Print the widest timing gap as JSON. Each counter must match within the
+tolerance relative to the larger mean. A null pair means no qualifying gap.
+Use pair.faster and pair.slower with explain; confirm on fresh captures."#)
             .arg(captures())
             .arg(Arg::new("counter").long("counter").required(true).action(clap::ArgAction::Append)
                 .help("Match mean events per frame for this counter; repeat to require all"))
@@ -66,10 +115,17 @@ pub fn command() -> Command {
                 .help("Maximum percent difference in each matched counter (0 for exact)")))
         .subcommand(Command::new("breakdown")
             .about("Rank routes by events per frame and show bucket shares, peaks and missing coverage")
+            .after_help("Example:\n  retroflux-lab profile breakdown --input capture.json --counter dma.bytes\n\nPrint JSON. Missing counters are not zero; work volume is not elapsed time.")
             .arg(captures())
             .arg(Arg::new("counter").long("counter").required(true).help("Exact counter name")))
         .subcommand(Command::new("explain")
             .about("Contrast slow and typical frames with contextual work and sampling evidence as JSON")
+            .after_help(r#"Example:
+  retroflux-lab profile explain --input map.json --case ntsc/demo \
+    --first 101 --frames 60 --counter dma.bytes
+
+Use the exact case name and absolute frame numbers from the report.
+A narrower interval excludes whole-capture stacks. Recapture it to sample it."#)
             .arg(file("input").help("Capture JSON (not report JSON)"))
             .arg(Arg::new("case").long("case").help("Exact route name, required for a suite"))
             .arg(Arg::new("first").long("first").value_parser(value_parser!(u64).range(1..)).help("Absolute one-based start frame (default: capture start)"))
@@ -77,7 +133,16 @@ pub fn command() -> Command {
             .arg(Arg::new("counter").long("counter").help("Include a specific counter even if constant or outside the top associations")))
         .subcommand(
             report("compare")
-                .about("Check output equivalence and compare paired measurements")
+                .about("Compare two builds on identical workloads from one paired run")
+                .after_help(r#"Example:
+  retroflux-lab profile compare --base base.json --input candidate.json \
+    --output pair.json --html pair.html
+
+Use matching ab-ba captures (same pair_id, toolchain, ordered cases, intervals
+and digests). Independent runs or different scenes are not paired measurements.
+Negative change is faster. A verdict needs at least six trial pairs and a 95%
+median interval entirely beyond ±2%. Read pair.md and inspect individual routes.
+Matching digests check repeatability, not hardware correctness."#)
                 .arg(file("base").help("Base capture from the same paired run")),
         )
 }

@@ -112,7 +112,14 @@ mise run lab -- recording --help
 mise run lab -- diff --help
 mise run lab -- suite generate --help
 mise run lab -- suite bench --help
+mise run lab -- profile --help
 ```
+
+Use [the native frame profiler](profiling.md) to analyze capture JSON offline.
+Try the [ROM-free walkthrough](profiling.md#try-it-without-a-rom), or run
+`mise run lab -- profile report --help` for examples. Use `report --control`
+for different scenes on one build and `compare` for paired builds doing
+the same work.
 
 `retroflux-lab recording` can [verify, inspect and convert recordings](recordings.md#inspect-without-a-game-or-emulator) offline, without loading a game or core.
 

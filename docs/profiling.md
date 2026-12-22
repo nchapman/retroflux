@@ -1,14 +1,73 @@
 # Native frame profiling
 
-Use the port's capture task on a **trusted** checkout. Capture is separate
-from offline analysis: Lab can read reports without running a core, installing
-sample tools, or opening private workloads. The [native benchmark](native-bench.md)
-is still the release throughput gate. A fast replay is not evidence of
-hardware correctness.
+Use `retroflux-lab profile` to find slow frames, see what work changed,
+and check whether a finding repeats. **The port captures; Lab analyzes.**
+Lab reads **capture JSON**, not the generated report JSON. It doesn't run
+a core, need sampling tools or open the original workloads.
+
+## Start here
+
+| Question | Command | What to inspect |
+|---|---|---|
+| Where is the time going? | [`profile report`](#rebuild-an-offline-report) | Read the Markdown leads, then explore the HTML timeline. |
+| What do several games have in common? | [`profile opportunities`](#challenge-a-lead-before-changing-code) | Shared hotspots and counter coverage. |
+| Which routes do the most of one kind of work? | [`profile breakdown`](#challenge-a-lead-before-changing-code) | Events per frame, peaks and missing data. |
+| Which frames differ despite similar work? | [`profile contrast`](#hold-work-roughly-constant) | The matching pair with the largest timing gap. |
+| What changed in this interval? | [`profile explain`](#challenge-a-lead-before-changing-code) | Slow versus typical frames in one route. |
+| Why is one scene slower on the same build? | [`profile report --control`](#what-costs-more-in-the-slow-window) | Sampled cost differences, callers and work volume. |
+| Does that explanation hold up? | [`--repeat-target` and `--repeat-control`](#check-whether-a-window-finding-repeats) | Rank changes, weak samples and per-event reversals. |
+| Did a code change help? | [`profile compare`](#find-a-slow-interval-then-explain-it) | Paired timings of **the same work** on two builds. |
+
+From a Retroflux checkout, use `mise run lab -- profile --help`. Replace
+`retroflux-lab` in the examples with `mise run lab --` if the binary isn't
+on your PATH. Each subcommand has examples under `--help`.
+
+## Try it without a ROM
+
+Save this synthetic two-frame capture as `target/demo-capture.json`
+(create `target/` if needed). No emulator or game is involved.
+
+```json
+{
+  "schema": "retroflux.profile.v1", "project": "probe",
+  "revision": "abc123", "toolchain": "rustc 1.99.0",
+  "cases": [{
+    "name": "ntsc/demo", "first": 101,
+    "content_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "recording_checksum": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "trials": [[21000, 35000], [21500, 32500]],
+    "counters": {"dma.bytes": [0, 256]},
+    "stacks": [{"frames": ["window", "bus::write"], "count": 12}]
+  }]
+}
+```
+
+From the Retroflux checkout, with the [build prerequisites](../README.md#quick-start):
+
+```sh
+mise run lab -- profile report --input target/demo-capture.json \
+  --output target/demo.json --html target/demo.html
+mise run lab -- profile explain --input target/demo-capture.json \
+  --case ntsc/demo --first 102 --frames 1 --counter dma.bytes
+```
+
+Open `target/demo.html`. Set **First** and **Last** to 101, click **Zoom**,
+then **Pin selection as A**. Set both fields to 102 and zoom again.
+The frame median rises from **21.25 µs to 33.75 µs** and `dma.bytes`
+from 0 to 256. That is a clue, not proof that DMA caused the difference.
+The second command prints frame 102 as JSON, without attributing the
+whole capture's stack samples to that frame.
+
+Read `target/demo.md` for the brief and queries against `target/demo.json`.
+Use new output names if you rerun the report. This tiny example is for
+navigation, not statistical conclusions or sampled window comparisons.
 
 ## Find a slow interval, then explain it
 
-In a configured SNES port checkout:
+Switch to a **trusted**, configured SNES port checkout for these capture
+commands. The [native benchmark](native-bench.md) remains the release
+throughput gate. A fast replay is not evidence of hardware correctness.
 
 ```sh
 mise run profile -- --suite ntsc --output target/profiles/map
@@ -326,10 +385,15 @@ order. Use the same build, recording and two intervals. Supply each new
 pair in order (up to seven extra pairs; 32 MiB combined):
 
 ```sh
-mise run lab -- profile report --input target-1.json --control control-1.json \
+retroflux-lab profile report --input target-1.json --control control-1.json \
   --repeat-target target-2.json --repeat-control control-2.json \
   --counter ppu.indexed_pixels --lead 2 --output runs.json --html runs.html
 ```
+
+The SNES port's `--repeat` increases sampling within **one** capture. It does
+not produce independent runs. Use fresh output directories for each
+capture, then pass those files to Lab. The first `--repeat-target` goes
+with the first `--repeat-control`, and so on.
 
 Omit the counter and lead unless you have verified that the original
 numbered leaf performs that work. Both sides need ≥100 stack samples
@@ -450,25 +514,10 @@ build to measure speed.
 ## Capture contract for ports
 
 `retroflux_profile::analyze` accepts UTF-8 JSON, at most 32 MiB per side.
-The following is a minimal two-frame capture. The identifiers are illustrative;
-use the verified workload's full content and recording identities and actual
-[native digest](native-bench.md) in a real capture.
-
-```json
-{
-  "schema": "retroflux.profile.v1", "project": "probe",
-  "revision": "abc123", "toolchain": "rustc 1.99.0",
-  "cases": [{
-    "name": "ntsc/demo", "first": 101,
-    "content_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "recording_checksum": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-    "trials": [[21000, 35000], [21500, 32500]],
-    "counters": {"dma.bytes": [0, 256]},
-    "stacks": [{"frames": ["window", "bus::write"], "count": 12}]
-  }]
-}
-```
+See the [two-frame example](#try-it-without-a-rom) for the minimal shape.
+Its identifiers are illustrative; use the verified workload's full content
+and recording identities and actual [native digest](native-bench.md) in
+a real capture.
 
 Each trial is an equal-length vector of positive nanosecond step times,
 starting at the one-based `first` frame. Each optional counter has one
