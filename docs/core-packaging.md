@@ -27,6 +27,7 @@ mise run package:core -- \
 | --- | --- |
 | `windows-x86_64` | `retroflux_nes_libretro.dll` |
 | `linux-x86_64` | `retroflux_nes_libretro.so` |
+| `linux-armv7` (ARMv7 hard-float) | `retroflux_nes_libretro.so` |
 | `macos-arm64` | `retroflux_nes_libretro.dylib` |
 | `android-arm64` | `retroflux_nes_libretro_android.so` |
 
