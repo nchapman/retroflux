@@ -87,6 +87,50 @@ fn window_contrast_needs_independent_intervals_of_one_sampled_route() {
 }
 
 #[test]
+fn separate_volume_from_leaf_cost_and_identify_a_shift_in_callers() {
+    let mut input = profile();
+    let case = &mut input["cases"][0];
+    case["trials"] = json!([[2000, 2000]]);
+    case["counters"] = json!({"dots":[20,20],"zero":[0,0],"target_only":[1,1]});
+    case["stacks"] = json!([
+        {"frames":["new","draw","draw"],"count":40},
+        {"frames":["old","draw"],"count":20},
+        {"frames":["run"],"count":40}
+    ]);
+    let mut control = input.clone();
+    let c = &mut control["cases"][0];
+    c["first"] = json!(1);
+    c["trials"] = json!([[1000, 1000, 1000]]);
+    c["counters"] = json!({"dots":[5,10,15],"zero":[0,0,0]});
+    c["stacks"] = json!([
+        {"frames":["old","draw"],"count":120},
+        {"frames":["run"],"count":80}
+    ]);
+    let a = serde_json::to_vec(&input).unwrap();
+    let b = serde_json::to_vec(&control).unwrap();
+    let render = |counter| render_investigation(&[&a], Some(&b), Some(counter), "report.json");
+    assert!(render("unknown").is_err());
+    let files = render("dots").unwrap();
+    let report: Value = serde_json::from_str(&files.json).unwrap();
+    let diff = &report["window_contrast"];
+    assert_eq!(report["worklist"][0]["symbol"], "draw");
+    let paths = &diff["caller_changes"][0];
+    assert_eq!(paths[0]["name"], "new");
+    assert_eq!(paths[0]["hits"], json!([40, 0]));
+    assert_eq!(paths[0]["delta_ns"], 800.);
+    assert_eq!(paths[1]["delta_ns"], -200.);
+    let rates = &diff["counters"]["dots"]["per_event"];
+    assert_eq!(rates[0]["target_ns"], 60.);
+    assert_eq!(rates[0]["control_ns"], 60.);
+    assert_eq!(rates[0]["ratio"], 1.);
+    assert!(files.markdown.contains("2.00× self time · 1.00× per event"));
+    assert!(files.markdown.contains("Via `new`"));
+    for key in ["zero", "target_only"] {
+        assert_eq!(diff["counters"][key]["per_event"], json!([null, null]));
+    }
+}
+
+#[test]
 fn an_inactive_slow_window_is_not_matched_to_another_zero() {
     let mut input = profile();
     let case = &mut input["cases"][0];

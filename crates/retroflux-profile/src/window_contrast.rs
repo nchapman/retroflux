@@ -13,7 +13,8 @@ pub(super) struct Contrast {
     control: Window,
     pub subsystems: Vec<Delta>,
     leaves: Vec<Delta>,
-    counters: BTreeMap<String, Counts>,
+    pub counters: BTreeMap<String, Counts>,
+    pub caller_changes: Vec<Vec<Delta>>,
 }
 
 #[derive(Serialize)]
@@ -55,9 +56,37 @@ impl Window {
 }
 
 #[derive(Default, Serialize)]
-struct Counts {
-    target: Option<f64>,
-    control: Option<f64>,
+pub(super) struct Counts {
+    pub target: Option<f64>,
+    pub control: Option<f64>,
+    // Worklist order, not raw delta order. Never materialize the entire
+    // symbols × counters matrix, or silently pick a proxy for a function.
+    pub per_event: Vec<Option<Rate>>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Rate {
+    pub target_ns: f64,
+    pub control_ns: f64,
+    pub ratio: f64,
+    pub time_ratio: f64,
+}
+
+impl Counts {
+    fn rate(&self, leaf: &Delta) -> Option<Rate> {
+        let (a, b) = (self.target?, self.control?);
+        if a == 0. || b == 0. || leaf.hits[1] < 10 {
+            return None;
+        }
+        let target_ns = leaf.target_ns / a;
+        let control_ns = leaf.control_ns / b;
+        Some(Rate {
+            target_ns,
+            control_ns,
+            ratio: target_ns / control_ns,
+            time_ratio: leaf.target_ns / leaf.control_ns,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -66,7 +95,7 @@ pub(super) struct Delta {
     pub target_ns: f64,
     pub control_ns: f64,
     pub delta_ns: f64,
-    hits: [u64; 2],
+    pub hits: [u64; 2],
 }
 
 fn rank(hits: BTreeMap<&str, [u64; 2]>, scale: [f64; 2]) -> Vec<Delta> {
@@ -128,10 +157,11 @@ impl Contrast {
             subsystems: rank(groups, scale),
             leaves: rank(leaves, scale),
             counters,
+            caller_changes: Vec::new(),
         })
     }
 
-    fn leads(&self, case: &CaseReport, control: &CaseReport) -> Vec<Lead> {
+    fn leads(&mut self, case: &CaseReport, control: &CaseReport) -> Vec<Lead> {
         let mut leads = Vec::new();
         for row in self
             .leaves
@@ -139,27 +169,41 @@ impl Contrast {
             .filter(|row| row.hits[0] >= 10 && row.delta_ns > 0.)
             .take(3)
         {
-            let caller = callers(case, &row.name)
-                .into_iter()
-                .max_by_key(|(_, hits)| *hits);
-            let mut evidence = format!(
+            for counts in self.counters.values_mut() {
+                counts.per_event.push(counts.rate(row));
+            }
+            let mut hits = BTreeMap::new();
+            for (i, route) in [case, control].into_iter().enumerate() {
+                for (name, count) in callers(route, &row.name) {
+                    hits.entry(name.as_str()).or_insert([0; 2])[i] = count;
+                }
+            }
+            let caller = hits
+                .iter()
+                .filter(|(_, n)| n[0] > 0)
+                .max_by_key(|(_, n)| n[0])
+                .map(|(name, _)| name.to_string());
+            let mut paths = rank(
+                hits,
+                [&self.target, &self.control].map(|w| w.mean_ns / w.samples as f64),
+            );
+            paths.sort_by(|a, b| b.delta_ns.abs().total_cmp(&a.delta_ns.abs()));
+            paths.truncate(3);
+            let shifted = paths
+                .first()
+                .is_some_and(|p| p.hits[0] >= 10 && p.hits[1] == 0);
+            self.caller_changes.push(paths);
+            let evidence = format!(
                 "~{:.2} vs {:.2} µs/frame; {} vs {} leaf hits.",
                 row.target_ns / 1000.,
                 row.control_ns / 1000.,
                 row.hits[0],
                 row.hits[1]
             );
-            if let Some((name, hits)) = caller {
-                let other = callers(control, &row.name)
-                    .get(name)
-                    .copied()
-                    .unwrap_or_default();
-                evidence.push_str(&format!(
-                    " Leading target caller: {hits} vs {other} hits (samples, not calls)."
-                ));
-            }
             let action = if row.hits[1] < 10 {
                 "Few control hits. Check which paths became active and repeat sampling before estimating the gap."
+            } else if shifted {
+                "The largest caller change has no control hits. Check what activates that path and confirm with call counts before changing the shared function."
             } else {
                 "Compare work per frame and instrument call counts. If volume is similar, measure cost per call in both windows."
             };
@@ -172,7 +216,7 @@ impl Contrast {
                 game: case.name.clone(),
                 kind: "window_delta",
                 evidence,
-                caller: caller.map(|(name, _)| name.clone()),
+                caller,
                 symbol: Some(row.name.clone()),
                 counter: None,
                 other_game: None,
@@ -203,6 +247,15 @@ impl Contrast {
 pub fn render_windows(
     input: &[u8],
     control: &[u8],
+    json_name: &str,
+) -> Result<ReportFiles, String> {
+    render_focused(input, control, None, json_name)
+}
+
+pub(super) fn render_focused(
+    input: &[u8],
+    control: &[u8],
+    counter: Option<&str>,
     json_name: &str,
 ) -> Result<ReportFiles, String> {
     if input.len().saturating_add(control.len()) > MAX_BYTES {
@@ -237,7 +290,11 @@ pub fn render_windows(
     let mut report = build(a, None)?;
     let control = build(b, None)?;
     let target = &report.cases[0];
-    let contrast = Contrast::between(target, &control.cases[0])?;
+    let mut contrast = Contrast::between(target, &control.cases[0])?;
+    if counter.is_some_and(|k| !contrast.counters.contains_key(k)) {
+        return Err("counter not recorded in either window".into());
+    }
+    report.focus_counter = counter.map(str::to_owned);
     report.worklist = contrast.leads(target, &control.cases[0]);
     report.window_contrast = Some(contrast);
     render_report(report, json_name)

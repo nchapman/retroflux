@@ -92,6 +92,25 @@ canvas { width:100%; display:block }
 #times th,#times td { padding:6px 9px }
 #worklist { margin:12px 0 22px }
 #worklist h2 { margin-bottom:3px }
+#experiment { margin-top:15px; border-top:1px solid var(--line); padding-top:12px }
+#experiment select { font:12px var(--mono); width:min(48ch,100%) }
+#experiment input { width:min(22ch,100%) }
+#experiment .group { flex:1 1 300px; justify-content:flex-end }
+#experiment .group select { flex:1 1 240px; max-width:min(55ch,100%) }
+#experiment .hint { margin-top:6px }
+#rankLabel { margin-top:18px }
+#leads details { margin-top:8px; font-size:12px }
+#leads details div { margin-top:4px }
+#leads details span { color:var(--blue) }
+#plan { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr)); gap:10px; margin:10px 0 }
+#plan:empty { display:none }
+#plan button { text-align:left; padding:10px 12px; overflow-wrap:anywhere }
+#plan strong { display:block; margin-bottom:3px }
+#plan .track { display:block; background:#0c141d; margin:6px 0 }
+#plan .track span { display:block; height:100%; background:var(--blue) }
+#plan .primary .track span { background:var(--mint) }
+#plan .meta { display:block }
+#leads .rate { color:var(--blue); margin-top:6px }
 #leads { list-style:none; padding:0; margin:0 }
 #leads li { display:grid; grid-template-columns:30px minmax(0,1fr) minmax(0,1fr); gap:8px 14px; padding:16px 18px; border-top:1px solid var(--line) }
 #leads li:first-child { background:linear-gradient(105deg,#123030,transparent 70%) }
@@ -150,6 +169,19 @@ canvas { width:100%; display:block }
         <div class="scroll" style="max-height:340px"><table id="workDiff" aria-label="Work per frame by window"></table></div>
       </details>
     </div>
+    <section id="experiment" tabindex="-1" hidden>
+      <div class="row">
+        <h3 id="expTitle">Where to test</h3>
+        <div class="group">
+          <input id="experimentFilter" type="search" placeholder="Filter counters…" aria-label="Filter investigation counters">
+          <select id="experimentKey" aria-label="Investigation counter"></select>
+          <button id="compareAll" hidden>All games ↓</button>
+        </div>
+      </div>
+      <div id="plan"></div>
+      <p class="hint" id="expNote" aria-live="polite"></p>
+    </section>
+    <div id="rankLabel" class="eyebrow" hidden>Ranked leads · all counters</div>
   </div>
   <ol id="leads"></ol>
 </section>
@@ -207,7 +239,7 @@ canvas { width:100%; display:block }
     </div>
   </details>
 </section>
-<section class="panel pad" id="volume" hidden>
+<section class="panel pad" id="volume" tabindex="-1" hidden>
   <div class="row">
     <h3>Work by game</h3>
     <select id="volumeKey" aria-label="Compare counter across games"></select>
@@ -230,6 +262,7 @@ canvas { width:100%; display:block }
         <span class="base" id="baseLabel">Base</span><span class="current" id="currentLabel">Current</span>
         <span class="count" id="counterLabel"><label for="counter">Counter</label></span>
         <select id="counter" aria-label="Timeline counter"></select>
+        <button id="useCounter" hidden>Where to test ↑</button>
       </div>
     </div>
     <div id="drilldown" class="group pad" hidden></div>
@@ -480,6 +513,92 @@ function inspectLead(c, item) {
     jump('samples');
   }
 }
+function zoom(c,key,w) {
+  showRoute(c);
+  if (key) $('counter').value = key;
+  select(w.first-c.first,w.last-c.first);
+  jump('name');
+}
+const quantity = n => n == null ? 'missing' : n.toLocaleString('en-US',{maximumSignificantDigits:6});
+function showPlan(key) {
+  const plan = report.experiments[key];
+  $('plan').replaceChildren();
+  $('compareAll').hidden = report.cases.length < 2 || !plan;
+  if (!plan) {
+    $('expNote').textContent = 'Pick a counter to find a high-exposure test and check for slowdowns elsewhere.';
+    return;
+  }
+  const picks = plan.windows;
+  const notes = [plan.recorded+' / '+report.cases.length+' games recorded · '+plan.eligible+' with ≥120 frames.'];
+  for (const w of picks) {
+    const c = report.cases.find(c => c.name === w.game);
+    const button = element('button','',w.role === 'Stress' ? 'primary' : '');
+    const track = element('span','','track');
+    const bar = element('span','');
+    bar.style.width = 100*w.per_frame/picks[0].per_frame+'%';
+    track.append(bar);
+    button.append(element('strong',w.role+' · '+w.game),
+      element('span',quantity(w.per_frame)+' events/frame · '+w.active+'/120 active'),track,
+      element('span',`Frames ${w.first}–${w.last} · ${time(w.mean_ns)}/frame`,'meta'),
+      element('span','Route average: '+quantity(w.route_per_frame)+' events/frame','meta'));
+    button.onclick = () => zoom(c,key,w);
+    $('plan').append(button);
+  }
+  if (!picks.length) notes.push('No active 120-frame window. Record a longer or busier route.');
+  else {
+    notes.push('Test old/new builds on the peak window.');
+    notes.push(picks.some(w => w.role === 'Repeat') ? 'Repeat on the other route with the highest average volume.' : 'No second active route.');
+    notes.push(picks.some(w => w.role === 'Guard') ? 'Guard checks for slowdowns at ≤10% exposure, not matched work.' : 'No disjoint low-exposure window on this route.');
+    notes.push('Select a window to inspect it. Confirm on full routes.');
+  }
+  $('expNote').textContent = notes.join(' ');
+}
+function showRates(key) {
+  const counts = report.window_contrast.counters[key];
+  const volume = counts?.target && counts.control ? ' · '+(counts.target/counts.control).toFixed(2)+'× volume' : '';
+  $('expNote').textContent = counts ?
+    `${quantity(counts.target)} vs ${quantity(counts.control)} events/frame${volume}. Apply ns/event only to leaves that perform this work. A proxy, not a measured event cost.` :
+    'Pick a counter that measures the work a leaf performs. Compare estimated time per event, not just total cost.';
+  document.querySelectorAll('#leads .rate').forEach((node,i) => {
+    const rate = counts?.per_event?.[i];
+    node.hidden = !counts;
+    node.textContent = rate ? `${rate.time_ratio.toFixed(2)}× self time · ${rate.ratio.toFixed(2)}× per event (${quantity(rate.target_ns)} vs ${quantity(rate.control_ns)} ns/event)` :
+      'Need positive work and ≥10 leaf hits on both sides.';
+  });
+}
+function experiments() {
+  const diff = report.window_contrast;
+  const data = diff ? diff.counters : report.experiments;
+  if (!data || !Object.keys(data).length) return;
+  $('experiment').hidden = false;
+  $('expTitle').textContent = diff ? 'Check cost against work volume' : 'Where to test';
+  const picker = $('experimentKey'), search = $('experimentFilter');
+  const keys = Object.keys(data).sort();
+  search.hidden = keys.length < 12;
+  $('rankLabel').hidden = !!diff;
+  function options(value) {
+    const choices = keys.filter(k => matches(k,search.id));
+    picker.replaceChildren(new Option(choices.length ? 'Choose a counter…' : 'No matches',''));
+    for (const key of choices) picker.add(new Option(key,key));
+    picker.value = choices.includes(value) ? value : '';
+    if (!picker.value && choices.length === 1 && search.value) picker.value = choices[0];
+    picker.onchange();
+  }
+  picker.onchange = () => diff ? showRates(picker.value) : showPlan(picker.value);
+  search.oninput = () => options(picker.value);
+  options(report.focus_counter);
+  $('useCounter').textContent = diff ? 'Check ns/event ↑' : 'Where to test ↑';
+  $('useCounter').onclick = () => {
+    search.value = '';
+    options($('counter').value);
+    jump('experiment');
+  };
+  $('compareAll').onclick = () => {
+    $('volumeKey').value = picker.value;
+    $('volumeKey').onchange();
+    jump('volume');
+  };
+}
 function worklist(leads, signals) {
   if (!leads?.length) return;
   $('worklist').hidden = false;
@@ -516,7 +635,19 @@ function worklist(leads, signals) {
     why.append(element('h3',lead.title),element('p',lead.game,'meta'),element('p',lead.evidence));
     if (lead.symbol) {
       why.append(element('div',lead.symbol,'meta'));
-      if (lead.caller) why.append(element('div','← '+lead.caller,'meta'));
+      const paths = diff?.caller_changes?.[i];
+      if (paths?.length) {
+        const details = element('details','');
+        details.append(element('summary','Caller changes · target vs control'));
+        for (const p of paths) {
+          const change = (p.delta_ns > 0 ? '+' : '')+(p.delta_ns/1000).toFixed(2);
+          const line = element('div','','meta');
+          line.append(element('span',change+' µs/frame · '+p.hits.join(' vs ')+' hits'), ' ← '+p.name);
+          details.append(line);
+        }
+        why.append(details);
+      } else if (lead.caller) why.append(element('div','← '+lead.caller,'meta'));
+      if (diff) why.append(element('div','','meta rate'));
     }
     const steps = element('div','','steps');
     steps.append(element('div','Next test','eyebrow'),element('p',lead.action));
@@ -545,12 +676,7 @@ function worklist(leads, signals) {
       const bar = element('span','');
       bar.style.width = 100*w.mean_ns/max+'%';
       button.append(bar);
-      button.onclick = () => {
-        showRoute(c);
-        if (lead.counter) $('counter').value = lead.counter;
-        select(w.first-c.first,w.last-c.first);
-        jump('name');
-      };
+      button.onclick = () => zoom(c,lead.counter,w);
       windows.append(button);
     }
     steps.append(windows);
@@ -792,6 +918,7 @@ function drawTimeline() {
   drilldown();
   const {ctx,w,h} = canvas('timeline');
   const counter = game.counters[$('counter').value];
+  $('useCounter').hidden = !Object.hasOwn(report.window_contrast?.counters ?? report.experiments ?? {}, $('counter').value);
   const base = game.comparison?.base_ns;
   const top = Math.max(extent(game.ns)[1],base ? extent(base)[1] : 0);
   const countTop = counter && extent(counter)[1];
@@ -1029,6 +1156,7 @@ $('search').oninput = search;
 $('root').onclick = () => { focusNode = root; flame(); };
 $('up').onclick = () => { focusNode = focusNode.parent; flame(); };
 worklist(report.worklist,report.opportunities?.moving_counters);
+experiments();
 subsystemHotspots(report.opportunities?.exposure);
 sharedLeads(report.opportunities);
 if (report.cases.length) choose(report.cases[0]);

@@ -10,6 +10,7 @@ pub use breakdown::breakdown;
 mod contrast;
 pub use contrast::contrast;
 mod drilldown;
+mod experiments;
 mod insights;
 mod markdown;
 mod opportunities;
@@ -136,6 +137,10 @@ struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     base: Option<String>,
     cases: Vec<CaseReport>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    experiments: BTreeMap<String, experiments::Experiment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    focus_counter: Option<String>,
     opportunities: Value,
     project: String,
     revision: String,
@@ -175,7 +180,7 @@ struct CaseReport {
 /// the exact 95% sign-test interval entirely beyond ±2%. Below six pairs,
 /// bounds show the observed range only and the verdict is inconclusive.
 pub fn analyze(input: &[u8], base: Option<&[u8]>) -> Result<Value, String> {
-    serde_json::to_value(build(parse(input)?, base)?).map_err(|err| err.to_string())
+    serde_json::to_value(prepare(&[input], base, None)?).map_err(|err| err.to_string())
 }
 
 /// Produce both Lab artifacts without expanding each counter into a JSON
@@ -208,7 +213,47 @@ pub fn render_bundle(
     if base.is_some() && inputs.len() != 1 {
         return Err("comparison needs one capture per side".into());
     }
-    render_report(build(parse_set(inputs)?, base)?, json_name)
+    render_report(prepare(inputs, base, None)?, json_name)
+}
+
+/// Pin a counter for workload selection, or as an explicit normalization
+/// hypothesis when supplying a second, separately sampled window.
+pub fn render_investigation(
+    inputs: &[&[u8]],
+    control: Option<&[u8]>,
+    counter: Option<&str>,
+    json_name: &str,
+) -> Result<ReportFiles, String> {
+    if let Some(other) = control {
+        let [target] = inputs else {
+            return Err("--control needs exactly one --input".into());
+        };
+        window_contrast::render_focused(target, other, counter, json_name)
+    } else {
+        render_report(prepare(inputs, None, counter)?, json_name)
+    }
+}
+
+fn prepare(inputs: &[&[u8]], base: Option<&[u8]>, counter: Option<&str>) -> Result<Report, String> {
+    let mut report = build(parse_set(inputs)?, base)?;
+    if base.is_none() {
+        let key =
+            counter.or_else(|| report.opportunities["moving_counters"][0]["counter"].as_str());
+        report.experiments = experiments::plans(&report.cases, key);
+        if counter.is_some_and(|k| !report.experiments.contains_key(k)) {
+            return Err("counter not recorded in any case".into());
+        }
+        report.focus_counter = key
+            .filter(|k| {
+                counter.is_some()
+                    || report
+                        .experiments
+                        .get(*k)
+                        .is_some_and(|p| !p.windows.is_empty())
+            })
+            .map(str::to_owned);
+    }
+    Ok(report)
 }
 
 fn render_report(report: Report, json_name: &str) -> Result<ReportFiles, String> {
@@ -344,6 +389,8 @@ fn build(profile: Profile, base: Option<&[u8]>) -> Result<Report, String> {
     Ok(Report {
         worklist: worklist::rank(&cases, &opportunities),
         window_contrast: None,
+        experiments: BTreeMap::new(),
+        focus_counter: None,
         opportunities,
         base: base.map(|b| b.revision),
         cases,

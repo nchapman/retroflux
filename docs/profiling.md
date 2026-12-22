@@ -195,6 +195,35 @@ the highest mean frame time. This is a search order, not an estimate of savings.
   estimate for the same leading leaf in another qualifying game, if available.
   Collect new stacks to attribute time to a particular window.
 
+### Where should I test a change?
+
+Use **Where to test** to select a recorded counter. For example, if a change
+affects clipped tiles, select the clipped tile count, not all pixels. Pin it in
+the brief with `--counter`:
+
+```sh
+retroflux-lab profile report --input map/capture.json --counter dist.ppu.tile_path.clipped \
+  --output plan.json --html plan.html
+```
+
+The selection does not change the suite-wide lead ranking. Click a card to
+plot the exact 120-frame interval. Test the **same** frames before and after
+the change, with alternating paired trials. Then confirm on whole routes.
+
+- **Stress** maximizes the selected counter's total in a sliding 120-frame
+  window. Check active frames: a single spike can dominate.
+- **Repeat** uses the peak window of the other active route with the highest
+  full-route average. Missing, idle and shorter routes cannot be repeats.
+- **Guard** is the slowest disjoint window on the stress route at ≤10% of
+  the stress volume. Check for collateral slowdowns here. This is not a
+  matched control: the scene and other work can differ.
+
+Ties prefer alphabetical route names and earlier windows. Missing tests
+mean missing coverage. The JSON `experiments` map includes up to 768 counters
+by number of routes recording them, reserving a slot for the selected counter.
+The initial selection defaults to the top moving counter if it has a test.
+Change it in HTML or use the brief's query without recapturing.
+
 ### What costs more in the slow window?
 
 Re-capture both windows with native sampling enabled. A full-route stack
@@ -220,6 +249,22 @@ then check work per frame to distinguish increased volume from increased
 cost. In JSON, `window_contrast.leaves` includes decreases too. Hit counts
 are in target, control order; zero hits can reflect sampling noise.
 `window_contrast.counters` marks unrecorded values as null.
+
+Open **Caller changes** for a leaf's three largest shifts in sampled time
+by absolute difference, grouped by nearest distinct caller. These are
+parts of the leaf estimate, not measurements of caller duration or call
+counts. Inlining and missing stacks can hide a path.
+
+To check volume, choose a counter in HTML or add `--counter NAME` to the
+`--control` command. Only interpret the ratio for a leaf that actually
+performs the counted work. If both estimated time and work double, the
+estimate per event stays flat. Different mixes of work can still change
+this ratio. Lab doesn't infer the mapping or claim an event was timed.
+
+In worklist order, `window_contrast.caller_changes` contains caller splits
+and each counter's `per_event` contains estimated ns/event and target/control
+ratios. A missing or zero counter or fewer than ten hits on either side
+gives a null rate. No counter is selected automatically for this comparison.
 
 ### Find a subsystem without an oracle
 

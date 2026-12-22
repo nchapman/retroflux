@@ -72,12 +72,13 @@ fn worklist(out: &mut String, report: &Report) {
             )
             .unwrap();
         }
-        out.push_str("\nEstimates from sampled leaves. The timelines, stacks and ordinary rollups below cover the target only.\n");
+        out.push_str("\nEstimates from sampled leaves. Up to three caller changes per lead, by absolute µs/frame difference. Hits are samples, not calls. Timelines and ordinary rollups cover the target only.\n");
     } else {
         out.push_str("Largest confirmed regression first, then the leading counter and sampled subsystems by time share. These are tests to run, not predicted savings.\n");
     }
-    if report.worklist.iter().any(|lead| lead.windows.len() == 2) {
-        out.push_str("\nAfter sampling both windows, use `profile report --input slow/capture.json --control other/capture.json --output windows.json --html windows.html` to rank cost differences.\n");
+    experiment(out, report);
+    if !report.experiments.is_empty() && report.focus_counter.is_some() {
+        out.push_str("\n### Ranked leads across the capture\n\nThe selected test counter does not change this ranking.\n");
     }
     for (i, lead) in report.worklist.iter().enumerate() {
         writeln!(
@@ -91,10 +92,44 @@ fn worklist(out: &mut String, report: &Report) {
         .unwrap();
         if let Some(symbol) = &lead.symbol {
             write!(out, "\n- Leaf: {}", code(symbol)).unwrap();
-            if let Some(caller) = &lead.caller {
+            if report.window_contrast.is_none()
+                && let Some(caller) = &lead.caller
+            {
                 write!(out, " ← {}", code(caller)).unwrap();
             }
             out.push('\n');
+        }
+        if let Some(paths) = report
+            .window_contrast
+            .as_ref()
+            .and_then(|d| d.caller_changes.get(i))
+        {
+            for path in paths {
+                writeln!(
+                    out,
+                    "- Via {}: {:+.2} µs/frame ({} vs {} hits)",
+                    code(&path.name),
+                    path.delta_ns / 1000.,
+                    path.hits[0],
+                    path.hits[1]
+                )
+                .unwrap();
+            }
+        }
+        if let Some(key) = &report.focus_counter
+            && let Some(diff) = &report.window_contrast
+            && let Some(rate) = diff.counters[key].per_event.get(i)
+        {
+            if let Some(rate) = rate {
+                writeln!(
+                    out,
+                    "- {:.2}× self time · {:.2}× per event ({:.4} vs {:.4} ns/event)",
+                    rate.time_ratio, rate.ratio, rate.target_ns, rate.control_ns
+                )
+                .unwrap();
+            } else {
+                out.push_str("- No per-event comparison: need positive work and ≥10 leaf hits on both sides.\n");
+            }
         }
         for w in &lead.windows {
             write!(
@@ -111,7 +146,67 @@ fn worklist(out: &mut String, report: &Report) {
             out.push('\n');
         }
         writeln!(out, "\n**Next:** {}", lead.action).unwrap();
+        if lead.windows.len() == 2 {
+            out.push_str("\nAfter sampling these two intervals, use `profile report --input slow/capture.json --control other/capture.json --output windows.json --html windows.html` to rank cost differences.\n");
+        }
     }
+}
+
+fn experiment(out: &mut String, report: &Report) {
+    let Some(key) = &report.focus_counter else {
+        return;
+    };
+    if let Some(diff) = &report.window_contrast {
+        let work = &diff.counters[key];
+        let rate = |v: Option<f64>| v.map_or_else(|| "missing".into(), |n| format!("{n:.3}"));
+        let factor = match (work.target, work.control) {
+            (Some(t), Some(c)) if c > 0. && t > 0. => format!(" ({:.2}× volume)", t / c),
+            _ => String::new(),
+        };
+        writeln!(out, "\n**Volume check:** `{key}` · {} vs {} events/frame{factor}. Apply ratios only to leaves that perform this work. This is a proxy, not a measured event cost.",rate(work.target),rate(work.control)).unwrap();
+        return;
+    }
+    let p = &report.experiments[key];
+    writeln!(
+        out,
+        "\n**Where to test `{key}`** · {} recorded / {} games · {} with ≥120 frames.",
+        p.recorded,
+        report.cases.len(),
+        p.eligible
+    )
+    .unwrap();
+    if p.windows.is_empty() {
+        out.push_str("\nNo active 120-frame window. Record a longer or busier route.\n");
+        return;
+    }
+    out.push_str("\n| Test | Game | Frames | Events/frame | Route avg | Active / 120 | µs/frame |\n|---|---|---:|---:|---:|---:|---:|\n");
+    for w in &p.windows {
+        writeln!(
+            out,
+            "| {} | `{}` | {}–{} | {:.3} | {:.3} | {} | {:.2} |",
+            w.role,
+            w.game,
+            w.first,
+            w.last,
+            w.per_frame,
+            w.route_per_frame,
+            w.active,
+            w.mean_ns / 1000.
+        )
+        .unwrap();
+    }
+    out.push_str("\nPair old/new builds on the peak window. ");
+    if p.windows.iter().any(|w| w.role == "Repeat") {
+        out.push_str("Repeat on the other route with the highest average volume. ");
+    } else {
+        out.push_str("No second active route. ");
+    }
+    if p.windows.iter().any(|w| w.role == "Guard") {
+        out.push_str("Guard checks for slowdowns at ≤10% exposure, not matched work. ");
+    } else {
+        out.push_str("No disjoint low-exposure window on the stress route. ");
+    }
+    out.push_str("Confirm on full routes.\n");
 }
 
 fn moving_counters(out: &mut String, suite: &Value) {
@@ -283,6 +378,25 @@ fn queries(out: &mut String, json_name: &str, first: &CaseReport, report: &Repor
 jq '.worklist[0]' "$report"
 "#,
     );
+    if let Some(key) = &report.focus_counter {
+        if report.window_contrast.is_some() {
+            writeln!(
+                out,
+                r#"
+# Change the work proxy. Per-event values follow worklist order; null means insufficient evidence.
+jq --arg counter '{key}' '.window_contrast.counters[$counter]' "$report""#
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                out,
+                r#"
+# Replace the counter to find validation routes for another hypothesis.
+jq --arg counter '{key}' '.experiments[$counter]' "$report""#
+            )
+            .unwrap();
+        }
+    }
     if report.window_contrast.is_some() {
         out.push_str(
             r#"

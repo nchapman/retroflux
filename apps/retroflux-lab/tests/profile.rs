@@ -69,6 +69,51 @@ fn report_can_rank_window_differences_without_counting_a_game_twice() {
 }
 
 #[test]
+fn focused_report_recommends_a_stress_window_repeat_and_disjoint_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut input = capture();
+    let route = |name: &str, work: Vec<u64>| {
+        let mut case = input["cases"][0].clone();
+        case["name"] = json!(name);
+        case["trials"] = json!([vec![1000; work.len()]]);
+        case["counters"] = json!({"tiles":work});
+        case
+    };
+    input["cases"] = json!([
+        route("burst", [vec![0; 121], vec![100; 120]].concat()),
+        route("steady", vec![60; 240]),
+        route("other", [vec![0; 120], vec![80; 120]].concat()),
+        route("idle", vec![0; 120]),
+        route("short", vec![500; 119]),
+    ]);
+    fs::write(root.join("capture.json"), input.to_string()).unwrap();
+    let run = |name| {
+        lab(root, "report")
+            .args(["index.html", "--counter", name])
+            .output()
+            .unwrap()
+    };
+    assert!(!run("missing").status.success());
+    let result = run("tiles");
+    assert!(result.status.success(), "{result:?}");
+    let report: Value =
+        serde_json::from_slice(&fs::read(root.join("report.json")).unwrap()).unwrap();
+    let plan = &report["experiments"]["tiles"];
+    assert_eq!(report["focus_counter"], "tiles");
+    assert_eq!(plan["windows"][0]["game"], "burst");
+    assert_eq!(plan["windows"][0]["first"], 131);
+    assert_eq!(plan["windows"][1]["game"], "steady");
+    assert_eq!(plan["windows"][2]["last"], 129);
+    assert_eq!(plan["windows"][2]["per_frame"], 0.);
+    assert_eq!(plan["eligible"], 4);
+    let brief = fs::read_to_string(root.join("report.md")).unwrap();
+    assert!(brief.contains("Stress | `burst` | 131–250"));
+    assert!(brief.contains("Repeat | `steady`"));
+    assert!(brief.contains("Guard | `burst`"));
+}
+
+#[test]
 fn report_is_self_contained_and_never_overwrites() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

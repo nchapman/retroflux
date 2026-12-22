@@ -41,6 +41,8 @@ pub fn command() -> Command {
         .about("Analyze native frame timings, work counters and sampled stacks offline")
         .subcommand_required(true)
         .subcommand(report("report").about("Inspect one capture or combine sampled routes")
+            .arg(Arg::new("counter").long("counter")
+                .help("Choose validation routes for this counter; with --control, scale sampled costs by its volume"))
             .arg(file("control").required(false)
                 .help("Contrast one sampled input with a disjoint window of the same route and build")))
         .subcommand(Command::new("opportunities")
@@ -154,11 +156,17 @@ pub fn run(args: &ArgMatches) -> AppResult<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    let files = if mode == "report" && args.contains_id("control") {
-        let [target] = captures.as_slice() else {
-            return Err("--control needs exactly one --input".into());
-        };
-        retroflux_profile::render_windows(target, &read(path("control"))?, name)?
+    let files = if mode == "report" {
+        let control = args
+            .get_one::<PathBuf>("control")
+            .map(|p| read(p))
+            .transpose()?;
+        retroflux_profile::render_investigation(
+            &captures,
+            control.as_deref(),
+            args.get_one::<String>("counter").map(String::as_str),
+            name,
+        )?
     } else {
         retroflux_profile::render_bundle(&captures, base.as_deref(), name)?
     };
