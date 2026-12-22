@@ -1,5 +1,6 @@
 //! Deterministic arithmetic and storage for guest audio. No device, clock,
 //! resampler or implicit filter state. The chip chooses where to quantize.
+//! See the [DSP guide](https://github.com/nchapman/retroflux/blob/main/docs/dsp.md) for usage and performance checks.
 
 use std::collections::VecDeque;
 
