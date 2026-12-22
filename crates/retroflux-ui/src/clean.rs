@@ -9,6 +9,7 @@ mod background;
 mod chrome;
 mod icons;
 mod overlays;
+mod panels;
 mod picker;
 mod transition;
 pub use transition::{Direction, Transition};
@@ -18,6 +19,7 @@ mod tests;
 
 pub use chrome::{Header, Hint};
 pub use icons::Icon;
+pub use panels::PanelRow;
 pub use rows::{Row, Trailing};
 
 use crate::{Canvas, Color, Frame, ListState, Rect, TextAlign, TextStyle, Ui, Viewport};

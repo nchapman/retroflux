@@ -94,7 +94,7 @@ pub(super) fn fixture_launch(
         if app.update() {
             app.draw(surface, size, || {})?;
         }
-        if retroflux_handheld::fixture_ready(app) {
+        if app.playable() {
             return app
                 .input(Event::Button(Button::A, false))
                 .ok_or_else(|| "Cannot open fixture".into());

@@ -5,7 +5,7 @@ mod tests;
 mod view;
 
 use crate::Presentation;
-use crate::preview::{Preview, Slot};
+use crate::preview::{Preview, SLOT_COUNT, Slot};
 use crate::settings::{DiscStatus, Edit, Field, Snapshot};
 use crate::{AppResult, Command, Platform};
 use pages::{Choice, Page, Row, TABS, Target};
@@ -34,6 +34,7 @@ pub enum Key {
 enum Hit {
     Row(usize),
     Step(usize, Key),
+    Slot(u8),
     Tab(usize),
     Key(Key),
 }
@@ -65,7 +66,10 @@ impl Panel {
         platform: Platform,
     ) -> Self {
         Self {
-            name,
+            name: match page {
+                Page::Pause | Page::Category(_) => name,
+                _ => "Game settings".into(),
+            },
             rows: pages::rows(&page, settings, player, platform),
             page,
             cursor: ListState::default(),
@@ -114,6 +118,10 @@ pub struct Menu {
     confirming: Option<Action>,
     picker: Option<ListState>,
     pub slot: Slot,
+    // Only the worker knows which slots have saves. Remember observed previews
+    // for this pause session, never infer a successful save from a command.
+    saved: [bool; SLOT_COUNT as usize],
+    requested_slot: Option<u8>,
 }
 
 // Keep the committed choice on the parent. Only the highlight moves until Apply.
@@ -154,14 +162,11 @@ impl Row {
 }
 
 impl Action {
-    fn confirmation(&self) -> Option<(&'static str, &'static str)> {
+    fn confirmation(&self) -> Option<&'static str> {
         match self {
-            Self::Reset => Some(("Reset?", "Restart the current game.")),
-            Self::Quit => Some(("Quit Game?", "End this session.")),
-            Self::Edit(Edit::Restore) => Some((
-                "Restore Defaults?",
-                "Reset this session. Save to keep the defaults.",
-            )),
+            Self::Reset => Some("Reset?"),
+            Self::Quit => Some("Quit Game?"),
+            Self::Edit(Edit::Restore) => Some("Restore Defaults?"),
             _ => None,
         }
     }
@@ -200,6 +205,8 @@ impl Menu {
             confirming: None,
             picker: None,
             slot: Slot::default(),
+            saved: [false; SLOT_COUNT as usize],
+            requested_slot: None,
         }
     }
 
@@ -373,6 +380,7 @@ impl Menu {
                     return Some(c.set(next));
                 }
             }
+            Target::Player if code == Clear => self.set_player(0),
             Target::Player if adjust => self.set_player(step(self.player, PLAYERS, forward)),
             Target::Run(action) if accept => {
                 if action.confirmation().is_some() {
@@ -391,8 +399,7 @@ impl Menu {
         self.invalidate_frame();
         let selecting = self.selecting_slot();
         if selecting && matches!(code, Key::Left | Key::Right) {
-            self.slot.preview = Preview::Pending;
-            command(Command::Slot(code == Key::Right));
+            self.step_slot(code == Key::Right, &mut command);
             return false;
         }
         match self.key(code, repeat) {
@@ -413,6 +420,15 @@ impl Menu {
             None => (),
         }
         false
+    }
+
+    // Command::Slot is relative. Base rapid taps on the FIFO destination,
+    // not a possibly older thumbnail still being delivered by the worker.
+    fn step_slot(&mut self, next: bool, command: &mut impl FnMut(Command)) {
+        let from = self.requested_slot.unwrap_or(self.slot.number);
+        self.requested_slot = Some(step(from.into(), SLOT_COUNT.into(), next) as u8);
+        self.slot.preview = Preview::Pending;
+        command(Command::Slot(next));
     }
 
     fn invalidate_frame(&mut self) {
@@ -471,6 +487,16 @@ impl Menu {
         };
         let key = match hit {
             Hit::Key(key) => key,
+            Hit::Slot(number) => {
+                self.invalidate_frame();
+                let from = self.requested_slot.unwrap_or(self.slot.number);
+                let forward = (number + SLOT_COUNT - from) % SLOT_COUNT;
+                let backward = SLOT_COUNT - forward;
+                for _ in 0..forward.min(backward) {
+                    self.step_slot(forward <= backward, &mut command);
+                }
+                return false;
+            }
             Hit::Tab(index) => {
                 self.invalidate_frame();
                 self.switch_tab(index);

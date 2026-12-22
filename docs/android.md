@@ -91,9 +91,9 @@ originals elsewhere.
 
 ## Try it
 
-- Use the D-pad and A to open a system, then a game, or tap its row. Y opens Game Actions;
-  Start opens Appearance for UI size and theme selection. B goes back in the
-  library. [Navigation sounds](emulationstation-themes.md#motion-and-sound)
+- In Clean, switch systems with left/right or tap a tab. Choose a game with
+  up/down and A, or tap its row. Y opens Game Actions. Start opens App Settings
+  for UI size and theme selection. B goes back in the library. [Navigation sounds](emulationstation-themes.md#motion-and-sound)
   stop when the app loses focus or starts a game.
 - Use the D-pad, A, B, Start and Select in Game Boy games. In Pulse, hold B
   to reverse the moving bar. To pause, tap the screen, press

@@ -14,7 +14,7 @@ const cartridge = controls.match(/function Cartridge\(\)[^]*?(<svg[^]*?<\/svg>)/
   .replace('strokeLinecap', 'stroke-linecap').replace('strokeLinejoin', 'stroke-linejoin');
 
 const names = {
-  Load: 'FolderOpen', Settings: 'Settings2', Reset: 'RotateCcw', Quit: 'LogOut',
+  Load: 'FolderOpen', Settings: 'Settings2', Gear: 'Settings', Reset: 'RotateCcw', Quit: 'LogOut',
   Controller: 'Gamepad2', Back: 'ChevronLeft', Chevron: 'ChevronRight', Volume: 'Volume2',
   Display: 'Monitor', Sliders: 'SlidersHorizontal', Disc: 'Disc3', Grid: 'LayoutGrid',
 };

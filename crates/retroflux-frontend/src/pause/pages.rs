@@ -160,6 +160,8 @@ impl Row {
     }
 }
 
+const BINDING_HELP: &str = "Assign a button or clear it. Buttons already in use swap places.";
+
 fn buttons(shortcut: bool) -> Vec<(String, String)> {
     std::iter::once(("None".into(), "None".into()))
         .chain(
@@ -304,11 +306,7 @@ pub(super) fn rows(
             .map(|o| Row::core(o, true))
             .collect(),
         Controls => {
-            let mut port = Row::new(
-                "Player",
-                "Switch gamepad mappings. This does not connect a player.",
-                Target::Player,
-            );
+            let mut port = Row::new("Player", "", Target::Player);
             port.value = (player + 1).to_string();
             let mut rows = vec![port];
             // RetroArch 69a4f0ea menu/menu_displaylist.c:6193-6232 uses port
@@ -336,8 +334,8 @@ pub(super) fn rows(
                     _ => label,
                 };
                 let row = Row::choice(
-                    &name,
-                    "A to assign, X to clear. Used buttons swap places.",
+                    &format!("Button {name}"),
+                    BINDING_HELP,
                     Field::Pad(player, target),
                     &button_name(front.pads[player][target as usize]),
                     "None",
@@ -370,7 +368,7 @@ pub(super) fn rows(
             for (index, (name, _)) in SHORTCUTS.iter().enumerate() {
                 rows.push(Row::choice(
                     name,
-                    "A to assign, X to clear. Hold Select to use a shortcut.",
+                    BINDING_HELP,
                     Field::Shortcut(index),
                     &button_name(front.shortcuts.buttons[index]),
                     "None",
@@ -384,18 +382,18 @@ pub(super) fn rows(
             if settings.game {
                 rows.push(Row::run(
                     "Save for Game",
-                    "Override system settings for this game only.",
+                    "",
                     Action::Edit(Edit::Save { game: true }),
                 ));
             }
             rows.push(Row::run(
                 "Save for System",
-                "Use these settings for games using this emulator.",
+                "",
                 Action::Edit(Edit::Save { game: false }),
             ));
             rows.push(Row::run(
                 "Restore Defaults",
-                "Reset this session. Save to keep the defaults.",
+                "",
                 Action::Edit(Edit::Restore),
             ));
             rows

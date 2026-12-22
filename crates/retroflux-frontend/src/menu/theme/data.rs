@@ -29,7 +29,7 @@ impl<'a> Page<'a> {
         match self {
             Self::Library(_, entries) => entries.len(),
             Self::Demo(None, _) => SYSTEMS.len(),
-            Self::Demo(Some(_), _) => 10_000,
+            Self::Demo(Some(_), _) => super::super::demo::GAME_COUNT,
         }
     }
 

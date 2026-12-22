@@ -55,6 +55,38 @@ fn rolling_through_large_collections_only_builds_visible_rows() {
 }
 
 #[test]
+fn tabs_space_intrinsic_labels_and_keep_shoulders_at_the_edges() {
+    let mut ui = ui();
+    let viewport = Viewport::new(640, 480, 480., 1.).unwrap();
+    let mut screen = Screen::new(&mut ui, viewport, Style::Library);
+    screen.header(Header {
+        title: "Library",
+        ..Header::default()
+    });
+    screen.tabs(&["SNES", "GB", "GBA", "PS1", "PICO-8"], 0, |i| i);
+    let frame = screen.finish();
+    // The same 4:3 container as Studio. Labels have equal gaps, not equal cells.
+    for (x, index) in [
+        (46., 4),
+        (135., 0),
+        (226., 1),
+        (313., 2),
+        (402., 3),
+        (500., 4),
+        (594., 1),
+    ] {
+        assert_eq!(frame.hit_test(x, 114.), Some(&index));
+    }
+    let snes = frame
+        .targets
+        .iter()
+        .find(|(_, index)| *index == 0)
+        .unwrap()
+        .0;
+    assert!((snes.x + snes.width * 0.5 - 135.).abs() < 2.);
+}
+
+#[test]
 fn charging_keeps_the_header_body_and_menu_targets_fixed() {
     let mut ui = ui();
     let mut draw = |charging| {

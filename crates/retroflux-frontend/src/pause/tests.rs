@@ -188,7 +188,7 @@ fn adjust_and_clear_bindings_without_changing_the_navigation_buttons() {
     );
     enter(&mut menu, &[PageDown, PageDown, Right]);
     enter(&mut menu, &[Down; 6]);
-    assert_eq!(menu.panel.selected().unwrap().label, "B");
+    assert_eq!(menu.panel.selected().unwrap().label, "Button B");
     assert_eq!(
         enter(&mut menu, &[Clear]),
         Some(Action::Edit(Edit::Set(
@@ -681,10 +681,78 @@ fn controls_prioritize_the_current_ports_layout_without_losing_other_bindings() 
             assert_eq!(choice.values.len(), 1 + Button::ALL.len());
         }
         if extra.contains(&(X, "Turbo A")) {
-            assert_eq!(rows[7].label, "X · Turbo A");
+            assert_eq!(rows[7].label, "Button X · Turbo A");
         }
         let second = pages::rows(&Page::Controls, Some(&snapshot), 1, Platform::MiyooMini);
-        assert_eq!(second[1].label, "X · Player two");
+        assert_eq!(second[1].label, "Button X · Player two");
         assert_eq!(second.len(), rows.len());
     }
+}
+
+#[test]
+fn settings_title_follows_the_category_not_the_pause_action() {
+    let mut menu = options();
+    assert_eq!(menu.panel.name, "Game settings");
+    enter(&mut menu, &[PageDown, Accept]);
+    assert_eq!(menu.panel.name, "Video");
+    assert_eq!(menu.tab(), Some(1));
+    enter(&mut menu, &[PageDown]);
+    assert_eq!(menu.panel.name, "Game settings");
+    assert_eq!(menu.tab(), Some(2));
+    enter(&mut menu, &[Back]);
+    assert_eq!(menu.panel.selected().unwrap().label, "Game Settings");
+}
+
+#[test]
+fn slot_arrows_are_inside_the_preview_not_the_footer() {
+    let mut menu = Menu::new("Test Game", Platform::Desktop);
+    layout(&mut menu);
+    enter(&mut menu, &[Down]);
+    for key in [Left, Right] {
+        let (x, y) = point(&menu, Hit::Key(key));
+        assert!(x > 180. && (135.0..190.0).contains(&y), "{x}, {y}");
+    }
+}
+
+#[test]
+fn slot_dots_wrap_and_follow_queued_moves_without_saving() {
+    let mut menu = Menu::new("Test Game", Platform::Desktop);
+    layout(&mut menu);
+    enter(&mut menu, &[Down]);
+    menu.slot.preview = Preview::Legacy;
+    layout(&mut menu);
+    assert!(menu.saved[0]);
+    for i in 0..SLOT_COUNT {
+        point(&menu, Hit::Slot(i));
+    }
+    assert_eq!(
+        tap(&mut menu, Hit::Slot(9)),
+        (false, vec![Command::Slot(false)])
+    );
+    assert_eq!(
+        tap(&mut menu, Hit::Slot(7)),
+        (false, vec![Command::Slot(false); 2])
+    );
+    assert_eq!(tap(&mut menu, Hit::Slot(7)), (false, vec![]));
+    assert_eq!(menu.requested_slot, Some(7));
+    menu.slot.number = 7;
+    menu.slot.preview = Preview::Empty;
+    layout(&mut menu);
+    assert_eq!(menu.requested_slot, None);
+    assert!(!menu.saved[7]);
+    assert_eq!(
+        tap(&mut menu, Hit::Slot(0)),
+        (false, vec![Command::Slot(true); 3])
+    );
+    assert_eq!(menu.frame.as_ref().unwrap().confirm(), Some(&Hit::Row(1)));
+}
+
+#[test]
+fn player_default_changes_only_the_mapping_view() {
+    let mut menu = options();
+    enter(&mut menu, &[PageDown, PageDown, Right]);
+    assert_eq!(menu.player, 1);
+    assert_eq!(tap(&mut menu, Hit::Key(Clear)), (false, vec![]));
+    assert_eq!(menu.player, 0);
+    assert_eq!(menu.panel.selected().unwrap().value, "1");
 }

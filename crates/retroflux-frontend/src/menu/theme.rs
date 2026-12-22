@@ -239,8 +239,8 @@ impl Runtime {
             let page = Page::library(browser)?;
             (page, menu.browser_view.cursor(browser), browser.index())
         } else {
-            let cursor = if menu.system.is_some() {
-                &mut menu.games
+            let cursor = if let Some(system) = menu.system {
+                &mut menu.games[system]
             } else {
                 &mut menu.systems
             };

@@ -9,7 +9,8 @@ memory and never opens a ROM or loads a core. Pass the parent of `ROMs/`, e.g.
 Use a trusted root: it can contain executable cores. Add `--browse-only`
 to disable playback.
 
-**Clean** is the default for the library, pause and settings. Press **S**
+**Clean** is the stock library, pause menu and settings UI. The library opens
+directly to games. Systems and collections are tabs, not a separate menu. Press **S**
 (controller **Start**) to open **App Settings**. Choose an **Accent Color**
 or **Game Transition**; these two choices last for this session. Mint and
 Reveal are the defaults. Reveal opens the game over the library; Iris,
@@ -25,23 +26,26 @@ carousel, left and right move between entries rather than paging.
 | Action | Keyboard | Controller |
 | --- | --- | --- |
 | Move | Up / Down | D-pad up / down |
-| Page | Left / Right or Page Up / Page Down | D-pad left / right or L2 / R2 |
-| Previous / next initial | Q / E | L / R |
+| Switch library tab | Left / Right or Q / E | D-pad left / right or L / R |
+| Page through games | Page Up / Page Down | L2 / R2 |
+| Switch settings tab | Q / E | L / R |
+| Adjust setting | Left / Right | D-pad left / right |
 | First / last | Home / End | — |
-| Open, play, toggle demo favorite or apply | Enter or Space | A (east) |
+| Open, play or apply | Enter or Space | A (east) |
 | [Game actions](library.md#favorites) | Y | Y |
-| Launch fresh (skip automatic resume) | X | X |
+| Launch fresh, reset setting or delete search character | X | X |
 | Back | Escape or Backspace | B (south) |
 | App Settings | S | Start |
 | Toggle fullscreen | F | — |
 
 Tap past either end to wrap. Hold to scroll faster and stop at the boundary.
-When the system tabs are visible, Q/E or L/R switch systems. Left/right jump
-to initials instead. In other real folders, L goes to the start of the current initial group, then
-the previous group. R goes to the start of the next. In
-[Recently Played](library.md#recently-played), [Collections](library.md#collections), manually sorted lists, the demo and settings, those
-buttons page instead. A scroll thumb marks the visible range. Highlight a game
-and choose **Actions** to see details,
+Back closes the top panel, clears an active filter or returns from a subfolder.
+It never opens a separate system list in Clean. In a subfolder without tabs,
+L goes to the start of the current initial group, then the previous group.
+R goes to the start of the next. On a manually sorted list without tabs,
+the shoulders page instead. A scroll thumb marks the visible range.
+
+Highlight a game and choose **Actions** to see details,
 add or remove a favorite, [sort or search](library.md#all-games-and-browsing),
 start fresh when playback is enabled or change settings. Each hint is a separate tap target. Start and X also work as shortcuts.
 
@@ -61,8 +65,9 @@ capacity through sysfs. A plus beside the gauge means charging.
 While **Save State** or **Load State** is highlighted, use Left and Right
 to choose a slot. The preview shows the selected number.
 An empty slot and a save without a preview have different labels.
-With a pointer, tap a state row to select it, use **Prev** and **Next** in the
-footer to change slots, then tap the selected row or **Select**. Swipe
+With a pointer, tap a state row to select it, then use the arrows or tap a
+dot on the preview card to change slots. Tap the selected row or **Select**
+to save or load. Swipe
 vertically on a long settings list to page through it.
 
 ## In-game options
@@ -132,8 +137,8 @@ display, ROMs or a playback worker:
 cargo run --locked --release -p retroflux-frontend --no-default-features --example theme_bench -- --clean 640 480
 ```
 
-Set `THEME_PREVIEW_DIR` to an existing output directory to save both demo
-screens in PPM format. This measures UI cost, not the cost of running a game.
+Set `THEME_PREVIEW_DIR` to an existing output directory to save the library
+in PPM format. This measures UI cost, not the cost of running a game.
 
 ## Compose an interface
 
@@ -184,8 +189,7 @@ fn browser<'a>(cursor: &'a mut ListState, names: &'a [String]) -> Element<'a, Ac
 Start a new component as an ordinary function in the application. Share it
 across screens there, even if it never belongs in `retroflux-ui`.
 
-For example, Clean uses `Screen::list` for systems, games and UI
-sizes. The toolkit handles which rows fit, how to page through them and how
+For example, Clean uses `Screen::list` for games, pause actions and settings. The toolkit handles which rows fit, how to page through them and how
 to activate the selection. The application supplies the rows, chooses how to
 highlight them and decides what each action means. A save picker could use
 that same list with a different row builder.

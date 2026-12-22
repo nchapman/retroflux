@@ -364,8 +364,9 @@ impl<B: Backend> Application<B> {
                 A => Message::Confirm,
                 B => Message::Back,
                 X if self.menu.playable() => Message::Fresh,
+                X => Message::AppDefault,
                 Y => Message::Actions,
-                Start => Message::Settings,
+                Start => self.menu.start_button(),
                 _ => return None,
             },
         };

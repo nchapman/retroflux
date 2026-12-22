@@ -4,16 +4,18 @@ use retroflux_ui::Viewport;
 use retroflux_ui::clean::{Header, Hint, Icon, Row as CleanRow, Screen, Style, Trailing};
 
 impl Row {
-    fn clean(&self, index: usize, slot: u8) -> CleanRow<'_, Hit> {
+    fn clean(&self, index: usize, selected: bool) -> CleanRow<'_, Hit> {
         let row = CleanRow::new(self.label.as_str(), Hit::Row(index));
         match &self.target {
             Target::Run(Action::Resume) => row.icon(Icon::Play).trailing(Trailing::Chevron),
-            Target::Run(Action::Save) => row.icon(Icon::Save).trailing(Trailing::Slot(slot.into())),
-            Target::Run(Action::Load) => row.icon(Icon::Load).trailing(Trailing::Slot(slot.into())),
+            Target::Run(Action::Save) => row.icon(Icon::Save).trailing(Trailing::Chevron),
+            Target::Run(Action::Load) => row.icon(Icon::Load).trailing(Trailing::Chevron),
             Target::Run(Action::Reset) => row.icon(Icon::Reset).trailing(Trailing::Chevron),
             Target::Run(Action::Quit) => row.icon(Icon::Quit).trailing(Trailing::Chevron),
             Target::Open(Page::Frontend) => row.icon(Icon::Settings).trailing(Trailing::Chevron),
-            Target::Open(_) => row.trailing(Trailing::Chevron),
+            Target::Open(_) | Target::Run(Action::Edit(_)) if selected => {
+                row.trailing(Trailing::Chevron)
+            }
             Target::Choose(c) if c.field == Field::Sound => {
                 row.trailing(Trailing::Switch(c.current == 1))
             }
@@ -111,28 +113,47 @@ impl Menu {
                 ));
                 if binding { "Assign" } else { "Change" }
             }
-            Some(Target::Player | Target::Discs(_)) => "Change",
+            Some(Target::Player) => {
+                hints.push(hint("X", "Default", Key::Clear));
+                "Change"
+            }
+            Some(Target::Discs(_)) => "Change",
             _ => "Select",
         };
-        if slot {
-            hints.extend([hint("‹", "Prev", Key::Left), hint("›", "Next", Key::Right)]);
-        }
         hints.extend([hint("B", "Back", Key::Back), hint("A", accept, Key::Accept)]);
         screen.footer(help, hints);
+        let rows = &self.panel.rows;
+        let active = self.panel.cursor.selected().unwrap_or(0);
+        screen.list(&mut self.panel.cursor, rows.len(), |i| {
+            rows[i].clean(i, i == active)
+        });
         if slot {
+            let observed = &mut self.saved[self.slot.number as usize];
+            match self.slot.preview {
+                Preview::Image(..) | Preview::Legacy => *observed = true,
+                Preview::Empty => *observed = false,
+                Preview::Pending | Preview::Unavailable => (),
+            }
+            if self.requested_slot == Some(self.slot.number) {
+                self.requested_slot = None;
+            }
             let (image, caption) = match &self.slot.preview {
+                _ if self.requested_slot.is_some() => (None, "…"),
                 Preview::Image(w, h, pixels) => (Some((*w, *h, pixels.clone())), ""),
                 Preview::Pending => (None, "…"),
-                Preview::Empty => (None, "Empty Slot"),
+                Preview::Empty => (None, "Empty slot"),
                 Preview::Unavailable => (None, "Unavailable"),
-                Preview::Legacy => (None, "No Preview"),
+                Preview::Legacy => (None, "No preview"),
             };
-            screen.preview(&format!("Slot {}", self.slot.number), image, caption);
+            screen.slots(
+                self.requested_slot.unwrap_or(self.slot.number),
+                image,
+                caption,
+                &self.saved,
+                [Hit::Key(Key::Left), Hit::Key(Key::Right)],
+                Hit::Slot,
+            );
         }
-        let rows = &self.panel.rows;
-        screen.list(&mut self.panel.cursor, rows.len(), |i| {
-            rows[i].clean(i, self.slot.number)
-        });
         if let Some(cursor) = &mut self.picker {
             let row = self.panel.selected().unwrap();
             let picker = row.picker(self.player).unwrap();
@@ -147,8 +168,8 @@ impl Menu {
                 ],
             );
         }
-        if let Some((title, body)) = self.confirming.as_ref().and_then(Action::confirmation) {
-            screen.confirm(title, body, Hit::Key(Key::Back), Hit::Key(Key::Accept));
+        if let Some(title) = self.confirming.as_ref().and_then(Action::confirmation) {
+            screen.confirm(title, "", Hit::Key(Key::Back), Hit::Key(Key::Accept));
         } else if let Some(text) = status.filter(|s| *s != "Paused") {
             screen.toast(text, crate::ui::toast_icon(text));
         }

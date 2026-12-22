@@ -186,17 +186,6 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
     }
 }
 
-/// Poll only in isolated smoke/benchmark libraries, after updating and drawing.
-/// Confirm at the root is inert until discovery finishes. Once inside the
-/// system, wait for its scan without sending another input or launching a game.
-pub fn fixture_ready(app: &mut Application<Game>) -> bool {
-    if app.can_go_back() {
-        return app.playable();
-    }
-    app.input(Event::Button(Button::A, false));
-    false
-}
-
 /// Both hosts run the same save/load assertions after opening Pulse's pause menu.
 pub fn verify_state(game: &mut Game, end: Instant, mut wait: impl FnMut()) -> AppResult<()> {
     use retroflux_frontend::{Backend, Command, Control, preview::Preview};

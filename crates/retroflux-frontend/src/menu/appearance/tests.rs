@@ -57,7 +57,7 @@ fn start_preserves_stock_size_picker_and_themed_choices_rebuild_scenes() {
     let mut menu = Menu::default();
     let mut ui = crate::ui::new();
     menu.apply(Message::Settings);
-    assert_eq!(focused(&mut menu, &mut ui), Message::Sizes);
+    assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
     menu.apply(Message::Sizes);
     assert_eq!(focused(&mut menu, &mut ui), Message::Zoom(100));
     menu.apply(Message::Back);
@@ -66,12 +66,18 @@ fn start_preserves_stock_size_picker_and_themed_choices_rebuild_scenes() {
     assert_eq!(first_hit(&mut menu, &mut ui), Some(Message::Open(0)));
     menu.apply(Message::Settings);
     assert!(menu.can_go_back());
-    assert_eq!(focused(&mut menu, &mut ui), Message::Sizes);
+    assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
     menu.apply(Message::Sizes);
     assert_eq!(focused(&mut menu, &mut ui), Message::Zoom(100));
     menu.apply(Message::Back);
-    assert!(menu.navigate(Movement::List(Navigation::Down), false));
-    assert_eq!(focused(&mut menu, &mut ui), Message::ThemeOption(0));
+    for action in [
+        Message::AppOption(AppSetting::AccentColor),
+        Message::ThemeOption(1),
+        Message::ThemeOption(0),
+    ] {
+        assert!(menu.navigate(Movement::List(Navigation::Down), false));
+        assert_eq!(focused(&mut menu, &mut ui), action);
+    }
     menu.apply(Message::ThemeOption(0));
     assert_eq!(focused(&mut menu, &mut ui), Message::ThemeValue(0));
     assert!(menu.navigate(Movement::List(Navigation::Down), false));
@@ -233,10 +239,14 @@ fn direct_adjustments_and_cancelled_choices_keep_the_appearance_cursor() {
     menu.set_theme(dir.path(), Settings::default()).unwrap();
     let mut ui = crate::ui::new();
     menu.apply(Message::Settings);
+    assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
+    assert!(menu.navigate(Movement::List(Navigation::Down), false));
     assert_eq!(focused(&mut menu, &mut ui), Message::Sizes);
     assert!(menu.navigate(Movement::Right, false));
     assert_eq!(menu.percent(), 105);
-    assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    for _ in 0..3 {
+        assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    }
     assert!(menu.navigate(Movement::Right, false));
     menu.apply(Message::ThemeOption(0));
     assert_eq!(focused(&mut menu, &mut ui), Message::ThemeValue(1));
@@ -247,6 +257,12 @@ fn direct_adjustments_and_cancelled_choices_keep_the_appearance_cursor() {
         menu.theme.as_ref().unwrap().options.settings.variant,
         "half"
     );
+    menu.apply(Message::AppDefault);
+    assert_eq!(
+        menu.theme.as_ref().unwrap().options.settings.variant,
+        "full"
+    );
+    menu.apply(Message::AppTab(1));
     menu.apply(Message::ThemeOption(6));
     assert_eq!(focused(&mut menu, &mut ui), Message::ThemeOption(6));
     assert!(
@@ -272,16 +288,40 @@ fn pointer_steps_move_focus_and_share_the_keyboard_value_rules() {
     let mut menu = Menu::default();
     let mut ui = crate::ui::new();
     menu.apply(Message::Settings);
-    assert_eq!(focused(&mut menu, &mut ui), Message::Sizes);
-    menu.apply(Message::Step(1, false));
+    let tap = |menu: &mut Menu, ui: &mut Ui, action| {
+        let frame = menu.layout(ui, viewport());
+        for y in (0..480).step_by(4) {
+            for x in (0..640).step_by(4) {
+                let (x, y) = (x as f32, y as f32);
+                if frame.hit_test(x, y) == Some(&action) {
+                    let message = frame.press(x, y).unwrap().release(&frame, x, y).unwrap();
+                    assert!(menu.apply(message).is_none());
+                    return;
+                }
+            }
+        }
+        panic!("missing target {action:?}");
+    };
+    assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
+    tap(&mut menu, &mut ui, Message::AppTab(1));
+    tap(&mut menu, &mut ui, Message::Step(0, false));
     assert_eq!(menu.transition(), Transition::Instant);
     assert_eq!(
         focused(&mut menu, &mut ui),
         Message::AppOption(AppSetting::GameTransition)
     );
-    menu.apply(Message::Step(0, true));
+    tap(&mut menu, &mut ui, Message::AppDefault);
+    assert_eq!(menu.transition(), Transition::Reveal);
+    tap(&mut menu, &mut ui, Message::AppTab(0));
+    tap(&mut menu, &mut ui, Message::Step(1, true));
     assert_eq!(menu.percent(), 105);
     assert_eq!(focused(&mut menu, &mut ui), Message::Sizes);
+    tap(&mut menu, &mut ui, Message::AppDefault);
+    assert_eq!(menu.percent(), 100);
+    tap(&mut menu, &mut ui, Message::Step(2, true));
+    assert_ne!(menu.accent(), MINT);
+    tap(&mut menu, &mut ui, Message::AppDefault);
+    assert_eq!(menu.accent(), MINT);
 }
 
 #[test]
@@ -291,10 +331,16 @@ fn stock_settings_step_cancel_and_commit_without_an_installed_theme() {
     assert_eq!(menu.transition(), Transition::Reveal);
     assert_eq!(menu.accent(), MINT);
     menu.apply(Message::Settings);
+    assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
+    menu.apply(Message::Themes);
+    assert_eq!(focused(&mut menu, &mut ui), Message::SelectTheme(0));
+    menu.apply(Message::SelectTheme(0));
+    assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
+    assert!(menu.navigate(Movement::List(Navigation::Down), false));
     assert_eq!(focused(&mut menu, &mut ui), Message::Sizes);
     assert!(menu.navigate(Movement::Left, false));
     assert_eq!(menu.percent(), 95);
-    assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    assert!(menu.navigate(Movement::NextGroup, false));
     let transitions = Message::AppOption(AppSetting::GameTransition);
     assert_eq!(focused(&mut menu, &mut ui), transitions);
     for effect in [
@@ -320,7 +366,9 @@ fn stock_settings_step_cancel_and_commit_without_an_installed_theme() {
     menu.apply(Message::AppValue(3));
     assert_eq!(menu.transition(), Transition::Fade);
     assert_eq!(focused(&mut menu, &mut ui), transitions);
-    assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    assert!(menu.navigate(Movement::NextGroup, false));
+    assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
+    assert!(menu.navigate(Movement::List(Navigation::Last), false));
     let colors = Message::AppOption(AppSetting::AccentColor);
     assert_eq!(focused(&mut menu, &mut ui), colors);
     assert!(menu.navigate(Movement::Left, false));
@@ -337,4 +385,113 @@ fn stock_settings_step_cancel_and_commit_without_an_installed_theme() {
     assert_eq!(menu.accent(), Color::rgb(255, 150, 126));
     assert_eq!(menu.transition(), Transition::Fade);
     assert_eq!(menu.percent(), 95);
+}
+
+#[test]
+fn tabs_follow_the_active_installation_and_keep_native_option_indices() {
+    let dir = tempfile::tempdir().unwrap();
+    theme(&dir.path().join("Themes/Test"));
+    let mut menu = Menu::default();
+    menu.load_optional_theme(&dir.path().join("Theme"));
+    let mut ui = crate::ui::new();
+    menu.apply(Message::Settings);
+    menu.apply(Message::AppTab(2));
+    assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
+    assert!(menu.navigate(Movement::Right, false));
+    assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
+    assert!(menu.theme.is_some());
+    assert!(menu.navigate(Movement::PreviousGroup, false));
+    assert_eq!(focused(&mut menu, &mut ui), Message::ThemeOption(5));
+    menu.apply(Message::Step(0, true));
+    assert_eq!(
+        menu.theme.as_ref().unwrap().options.settings.language,
+        "en_US"
+    );
+    assert!(menu.navigate(Movement::List(Navigation::PageUp), false));
+    assert_eq!(
+        focused(&mut menu, &mut ui),
+        Message::AppOption(AppSetting::GameTransition)
+    );
+    for index in [3, 4, 6, 7] {
+        assert!(menu.navigate(Movement::List(Navigation::Down), false));
+        assert_eq!(focused(&mut menu, &mut ui), Message::ThemeOption(index));
+    }
+    menu.apply(Message::ThemeOption(7));
+    assert!(!menu.theme.as_ref().unwrap().options.enabled("Animations"));
+    menu.apply(Message::AppDefault);
+    assert!(menu.theme.as_ref().unwrap().options.enabled("Animations"));
+    menu.apply(Message::AppTab(0));
+    menu.apply(Message::AppDefault);
+    assert!(menu.theme.is_none());
+    assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
+    assert!(menu.navigate(Movement::PreviousGroup, false));
+    assert_eq!(
+        focused(&mut menu, &mut ui),
+        Message::AppOption(AppSetting::GameTransition)
+    );
+}
+
+#[test]
+fn modal_input_stays_in_the_picker_and_size_stops_at_the_limit() {
+    let mut menu = Menu::default();
+    let mut ui = crate::ui::new();
+    menu.apply(Message::Settings);
+    menu.apply(Message::Step(2, true));
+    let colors = Message::AppOption(AppSetting::AccentColor);
+    menu.apply(colors);
+    assert_eq!(focused(&mut menu, &mut ui), Message::AppValue(1));
+    menu.apply(Message::AppTab(1));
+    menu.apply(Message::AppDefault);
+    assert!(menu.navigate(Movement::Right, false));
+    assert_eq!(focused(&mut menu, &mut ui), Message::AppValue(2));
+    menu.apply(Message::Back);
+    assert_eq!(menu.accent(), ACCENTS[1].1);
+    assert_eq!(focused(&mut menu, &mut ui), colors);
+    menu.apply(Message::Sizes);
+    assert_eq!(focused(&mut menu, &mut ui), Message::Zoom(100));
+    assert!(menu.navigate(Movement::List(Navigation::Last), false));
+    assert!(!menu.navigate(Movement::Right, false));
+    assert_eq!(focused(&mut menu, &mut ui), Message::Zoom(125));
+    menu.apply(Message::Zoom(125));
+    assert!(!menu.navigate(Movement::Right, false));
+    assert_eq!(menu.percent(), 125);
+}
+
+#[test]
+fn sparse_theme_skips_unsupported_fields_and_empty_general_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    theme(dir.path());
+    fs::write(dir.path().join("capabilities.xml"), "<themeCapabilities/>").unwrap();
+    let mut menu = Menu::default();
+    menu.set_theme(dir.path(), Settings::default()).unwrap();
+    let mut ui = crate::ui::new();
+    menu.apply(Message::Settings);
+    assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
+    assert!(menu.navigate(Movement::List(Navigation::Last), false));
+    assert_eq!(
+        focused(&mut menu, &mut ui),
+        Message::AppOption(AppSetting::AccentColor)
+    );
+    assert!(menu.navigate(Movement::NextGroup, false));
+    assert_eq!(
+        focused(&mut menu, &mut ui),
+        Message::AppOption(AppSetting::GameTransition)
+    );
+    assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    assert_eq!(focused(&mut menu, &mut ui), Message::ThemeOption(0));
+    assert!(menu.navigate(Movement::NextGroup, false));
+    if cfg!(feature = "theme-sounds") {
+        assert_eq!(focused(&mut menu, &mut ui), Message::ThemeOption(3));
+        menu.apply(Message::ThemeOption(3));
+        assert!(
+            !menu
+                .theme
+                .as_ref()
+                .unwrap()
+                .options
+                .enabled("Navigation Sounds")
+        );
+        assert!(menu.navigate(Movement::NextGroup, false));
+    }
+    assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
 }

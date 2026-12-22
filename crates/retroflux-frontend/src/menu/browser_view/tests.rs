@@ -121,7 +121,7 @@ fn clearing_title_search_keeps_the_match_focused_on_the_first_frame() {
 }
 
 #[test]
-fn root_footer_offers_settings_and_open_without_back() {
+fn root_footer_offers_settings_actions_and_confirm_without_back() {
     let mut menu = Menu::default();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     let mut ui = crate::ui::new();
@@ -131,7 +131,10 @@ fn root_footer_offers_settings_and_open_without_back() {
         .filter_map(|x| frame.hit_test(x as f32, y))
         .collect::<Vec<_>>();
     footer.dedup();
-    assert_eq!(footer, [&Message::Settings, &Message::Confirm]);
+    assert_eq!(
+        footer,
+        [&Message::Settings, &Message::Actions, &Message::Confirm]
+    );
 }
 
 #[test]
@@ -160,7 +163,7 @@ fn grouped_hints_keep_separate_click_targets_at_handheld_sizes() {
         assert_eq!(frame.confirm(), Some(&Message::Browse(0)));
         let (x, y) = target(&frame, Message::Confirm);
 
-        for action in [Message::Settings, Message::Back, Message::Actions] {
+        for action in [Message::Settings, Message::Actions] {
             let (other_x, other_y) = target(&frame, action);
             assert_eq!(
                 frame.press(x, y).unwrap().release(&frame, other_x, other_y),
@@ -696,13 +699,13 @@ fn system_tabs_follow_discovery_and_restore_games_even_when_shortcuts_shift() {
     menu.apply(Message::Browse(0));
     wait_for_page(menu.browser.as_mut().unwrap());
     menu.layout(&mut ui, viewport);
-    assert!(menu.navigate(Movement::Right, false));
+    assert!(menu.navigate(Movement::List(Navigation::Down), false));
     let launch = menu.apply(Message::Browse(1)).unwrap();
     assert_eq!(launch.path, root.join("gb/Bravo.gb"));
     menu.played();
     wait_for_saves(menu.browser.as_mut().unwrap());
     let frame = menu.layout(&mut ui, viewport);
-    let (x, y) = target(&frame, Message::SystemTab(1));
+    let (x, y) = target(&frame, Message::SystemTab(2));
     let tab = frame.press(x, y).unwrap().release(&frame, x, y).unwrap();
     assert!(menu.apply(tab).is_none());
     wait_for_page(menu.browser.as_mut().unwrap());
@@ -721,7 +724,8 @@ fn system_tabs_follow_discovery_and_restore_games_even_when_shortcuts_shift() {
         menu.layout(&mut ui, viewport).confirm(),
         Some(&Message::Browse(1))
     );
-    assert_eq!(menu.browser.as_ref().unwrap().depth(), 0);
+    assert_eq!(menu.browser.as_ref().unwrap().depth(), 1);
+    assert!(!menu.can_go_back());
 }
 
 #[test]

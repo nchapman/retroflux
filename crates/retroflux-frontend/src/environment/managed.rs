@@ -85,8 +85,7 @@ mod tests {
             }
         };
         wait(&mut menu);
-        assert!(menu.apply(Message::Browse(0)).is_none());
-        wait(&mut menu);
+        assert!(menu.playable(), "the first system opens directly");
         let names: Vec<_> = (0..)
             .map_while(|i| menu.apply(Message::Browse(i)).map(|game| game.name))
             .collect();

@@ -123,7 +123,12 @@ fn main() -> retroflux_frontend::AppResult<()> {
     let mut ui = retroflux_frontend::ui::new();
     let mut renderer = SoftwareRenderer::default();
     let mut pixels = vec![0; w as usize * h as usize];
-    for label in ["system", "gamelist"] {
+    let pages: &[&str] = if stock {
+        &["gamelist"]
+    } else {
+        &["system", "gamelist"]
+    };
+    for &label in pages {
         let start = Instant::now();
         let frame = settle(&mut menu, &mut ui, viewport);
         println!(

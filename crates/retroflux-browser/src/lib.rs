@@ -739,6 +739,28 @@ impl Browser {
         matches!(self.page.selected(), Some(Entry::Folder(Location::Folder(f))) if f.linked_game.is_some())
     }
 
+    /// Borrow the live directory of systems and shortcuts, including the
+    /// selected row. Edits can insert shortcuts while a child page is open.
+    pub fn root_listing(&self) -> Option<(&[Entry], usize)> {
+        let root = self.parents.first().unwrap_or(&self.page);
+        let Listing::Ready(entries) = &root.listing else {
+            return None;
+        };
+        Some((entries, root.index))
+    }
+
+    /// Present a root folder as the initial tab, without acknowledging
+    /// discovery warnings or writing a new history entry just for starting up.
+    pub fn enter_root(&mut self, index: usize) {
+        if self.parents.is_empty()
+            && let Listing::Ready(entries) = &self.page.listing
+            && let Some(Entry::Folder(location)) = entries.get(index)
+        {
+            self.page.index = index;
+            self.enter(location.clone());
+        }
+    }
+
     /// Number of cached parents, zero at the library root.
     pub fn depth(&self) -> usize {
         self.parents.len()

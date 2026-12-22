@@ -2,8 +2,7 @@
 
 Pass the **parent of ROMs** to the [desktop launcher](ui.md). For Game Boy,
 put a cartridge at `~/Retroflux/ROMs/gb/Game.gb` and install the
-[Retroflux GB core](#launch-games) under `~/Retroflux/Cores/`. Press Enter to
-open the system, then Enter on the game. No BIOS, gamelist or theme is needed.
+[Retroflux GB core](#launch-games) under `~/Retroflux/Cores/`. In Clean, choose the **GB** tab and press Enter on the game. No BIOS, gamelist or theme is needed.
 
 ```sh
 mise run ui -- "$HOME/Retroflux"
@@ -100,12 +99,13 @@ On restart the launcher reopens the last folder and highlights the last
 selection, without starting a game. It matches opaque IDs from a local
 `.retroflux/library-*.txt` file against discovered entries. A missing folder
 stops restoration at its parent. Delete the file to forget this position.
-If local storage is unavailable or a write fails, the launcher warns in the
-header. You can still browse and adjust UI size for the current session.
+If local storage is unavailable or a write fails, the launcher displays a warning. You can still browse and adjust UI size for the current session.
 
 ## All Games and browsing
 
-**All Games** follows the other root entries. Opening it walks the visible
+Clean shows systems, [Recently Played](#recently-played), [Favorites](#favorites)
+and [Collections](#collections) as tabs when available. Left/right or L/R
+switch tabs. **All Games** is the last tab. Opening it walks the visible
 systems, merges games (including those without XML records) and sorts by title.
 It respects playlist grouping, hidden folders and `nogamecount`. This can
 take longer and use more memory than opening a single folder. No persistent
@@ -114,7 +114,7 @@ index is created.
 Highlight a game and choose **Actions → Sort & filter**. Sort favorites first,
 by last played, play count, play time or rating. Show only completed or
 unplayed games, or use **Search titles** to enter letters, digits and spaces
-with the controller. Choose **Show results** to match part of a display name.
+with the controller. Choose **Search**, tap **Results** or press Start to match part of a display name.
 Filters apply to games on the current page, not its subfolders; use All Games
 for a library-wide search. Back clears the temporary view. The launcher also
 remembers the selected path for up to 32 pages during the session.

@@ -52,7 +52,7 @@ Use a **test copy**: the simulated card, saves and preferences are all under
 | Confirm / back | A / B | Z / X |
 | X / Y (Game Actions in library) | X / Y | A / S |
 | Shoulders | L / R | Q / W |
-| Start (Appearance) / Select | Start / Select | Enter / Backspace |
+| Start (App Settings) / Select | Start / Select | Enter / Backspace |
 | Pause, go back, exit at library root | Tap Menu | Escape or F1 |
 | Close the local host | — | F10 |
 

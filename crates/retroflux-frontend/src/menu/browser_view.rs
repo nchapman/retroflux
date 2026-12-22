@@ -1,10 +1,8 @@
 //! Launcher-specific labels, shoulder jumps and scroll positions.
-use super::{Message, Movement, controls};
+use super::{Message, Movement};
 use retroflux_browser::{Arrange, Browser, Entry, Listing, Location, Notice};
-use retroflux_library::System;
 use retroflux_ui::clean::{Header, Hint, Icon, Row as CleanRow, Screen, Trailing};
 use retroflux_ui::{ListState, Viewport};
-use std::sync::Arc;
 
 pub(super) fn entry_name(entry: &Entry) -> &str {
     match entry {
@@ -72,7 +70,6 @@ fn group(entry: &Entry) -> (bool, Option<char>) {
 pub(super) struct BrowserView {
     // Retain the parent viewport on Back, without putting layout state in history.
     cursors: Vec<ListState>,
-    systems: Vec<Arc<System>>,
 }
 
 impl BrowserView {
@@ -138,36 +135,33 @@ impl BrowserView {
         browser.select(cursor.selected().unwrap())
     }
 
-    // The browser owns the parent listing. Retain only system identities, not
-    // root indices: playing a game can insert new shortcuts before the systems.
-    pub fn remember_systems(&mut self, browser: &Browser) {
+    pub fn enter_library(browser: &mut Browser) {
         if browser.depth() == 0
-            && let Listing::Ready(entries) = browser.listing()
+            && let Some((entries, selected)) = browser.root_listing()
         {
-            self.systems = entries
-                .iter()
-                .filter_map(|entry| match entry {
-                    Entry::Folder(Location::Folder(folder)) => Some(folder.system.clone()),
-                    _ => None,
-                })
-                .collect();
+            // A new library may have empty Recents ahead of its first system.
+            // A restored child, on the other hand, is already open.
+            let index = if selected == 0 {
+                entries
+                    .iter()
+                    .position(|entry| matches!(entry, Entry::Folder(Location::Folder(_))))
+                    .unwrap_or(selected)
+            } else {
+                selected
+            };
+            browser.enter_root(index);
         }
     }
 
-    fn active_system(&self, browser: &Browser) -> Option<usize> {
-        if self.systems.len() < 2
-            || browser.depth() != 1
-            || browser.details().is_some()
-            || *browser.arrangement() != Arrange::Default
-        {
-            return None;
-        }
-        let Location::Folder(folder) = browser.location() else {
-            return None;
-        };
-        self.systems
-            .iter()
-            .position(|system| system.root == folder.system.root)
+    fn tabs(browser: &Browser) -> Option<(&[Entry], usize)> {
+        (browser.depth() == 1 && *browser.arrangement() == Arrange::Default)
+            .then(|| browser.root_listing())
+            .flatten()
+    }
+
+    pub fn can_back(browser: &Browser, stock: bool) -> bool {
+        browser.details().is_some()
+            || (browser.can_go_back() && (!stock || Self::tabs(browser).is_none()))
     }
 
     pub fn navigate_listing(
@@ -175,46 +169,26 @@ impl BrowserView {
         browser: &mut Browser,
         movement: Movement,
         repeat: bool,
-        tabs: bool,
+        stock: bool,
     ) -> bool {
-        // The tab strip labels L/R. Keep initial jumps on the D-pad while it
-        // is visible. Explicit PageUp/PageDown remain available on L2/R2.
-        let movement = if tabs && let Some(active) = self.active_system(browser) {
-            let count = self.systems.len();
-            match movement {
-                Movement::PreviousGroup => {
-                    return self.switch_system(browser, (active + count - 1) % count);
-                }
-                Movement::NextGroup => return self.switch_system(browser, (active + 1) % count),
-                Movement::Left => Movement::PreviousGroup,
-                Movement::Right => Movement::NextGroup,
-                Movement::List(_) => movement,
-            }
-        } else {
-            movement
-        };
+        if stock
+            && let Some((entries, active)) = Self::tabs(browser)
+            && let Some(index) = movement.tab(active, entries.len())
+        {
+            return self.switch_system(browser, index);
+        }
         self.navigate(browser, movement, repeat)
     }
 
     pub fn switch_system(&mut self, browser: &mut Browser, index: usize) -> bool {
-        if self
-            .active_system(browser)
-            .is_none_or(|active| active == index)
-        {
-            return false;
-        }
-        let Some(target) = self.systems.get(index) else {
+        let Some((entries, active)) = Self::tabs(browser) else {
             return false;
         };
-        browser.back();
-        if let Listing::Ready(entries) = browser.listing()
-            && let Some(row) = entries.iter().position(|entry| {
-                matches!(entry,
-                Entry::Folder(Location::Folder(folder)) if folder.system.root == target.root)
-            })
-        {
-            browser.open(row, false);
+        if index == active || index >= entries.len() || browser.details().is_some() {
+            return false;
         }
+        browser.back();
+        browser.open(index, false);
         self.cursors.truncate(1);
         true
     }
@@ -228,60 +202,8 @@ impl BrowserView {
         header: Header<'_>,
         tabs: bool,
     ) {
-        let artwork =
-            browser.artwork(browser.details().is_none() && viewport.logical_size().0 >= 480.);
-        if let Some(game) = browser.details() {
-            screen.header(Header {
-                title: &game.name,
-                context: &game.system.name,
-                icon: Icon::Cartridge,
-                ..header
-            });
-            let filename = game.path.file_name().unwrap_or_default().to_string_lossy();
-            screen.footer(&filename, [Hint::new("B", "Back", Message::Back)]);
-            let metadata = &game.metadata;
-            let mut fields = Vec::new();
-            if !metadata.is_suppressed() {
-                let mut summary: Vec<_> = [metadata.developer(), metadata.genre()]
-                    .into_iter()
-                    .flatten()
-                    .map(str::to_owned)
-                    .collect();
-                let stars = rating(metadata);
-                if stars > 0. {
-                    summary.push(format!("{stars}/5 ★"));
-                }
-                if !summary.is_empty() {
-                    fields.push(summary.join(" · "));
-                }
-                let plays = game.play_count();
-                let minutes = game.play_time().as_secs() / 60;
-                let state = if metadata.flag("completed") {
-                    "Completed"
-                } else if plays == 0 {
-                    "Unplayed"
-                } else {
-                    "In progress"
-                };
-                fields.push(format!(
-                    "{state} · Plays: {plays} · {}h {}m",
-                    minutes / 60,
-                    minutes % 60
-                ));
-                if let Some(last) = game.last_played() {
-                    fields.push(format!("Last played: {}", last.date()));
-                }
-                if let Some(desc) = metadata.description() {
-                    fields.push(desc.to_owned());
-                }
-            }
-            if fields.is_empty() {
-                fields.push("No metadata available".to_owned());
-            }
-            screen.message(&fields.join("\n"));
-            return;
-        }
-        let active = tabs.then(|| self.active_system(browser)).flatten();
+        let artwork = browser.artwork(viewport.logical_size().0 >= 480.);
+        let active = tabs.then(|| Self::tabs(browser)).flatten();
         let location = location_name(browser.location());
         let title = if active.is_some() {
             "Library"
@@ -294,26 +216,21 @@ impl BrowserView {
             icon: Icon::Layers,
             ..header
         });
-        if let Some(active) = active {
-            let labels: Vec<_> = self
-                .systems
-                .iter()
-                .map(|system| system.id.as_str())
-                .collect();
-            screen.tabs(&labels, active, Message::SystemTab);
+        if let Some((entries, index)) = active {
+            let labels: Vec<_> = entries.iter().map(tab_label).collect();
+            let names: Vec<_> = labels.iter().map(String::as_str).collect();
+            screen.tabs(&names, index, Message::SystemTab);
         }
         let filtered = *browser.arrangement() != Arrange::Default;
         let help = if let Some(notice) = browser.notice() {
             notice_label(notice)
         } else if filtered {
             browser.arrangement().label()
-        } else if active.is_some() {
-            location
         } else {
             ""
         };
         let mut hints = vec![Hint::new("+", "Settings", Message::Settings)];
-        if browser.can_go_back() {
+        if Self::can_back(browser, tabs) && browser.details().is_none() {
             hints.push(Hint::new(
                 "B",
                 if filtered { "Clear" } else { "Back" },
@@ -385,7 +302,7 @@ fn entry_row<'a>(browser: &Browser, entry: &'a Entry, index: usize) -> CleanRow<
                 (true, true) => Trailing::Value(format!("{}  ★", game.system.name).into()),
                 (true, false) => Trailing::Value(game.system.name.as_str().into()),
                 (false, true) => Trailing::Value("★".into()),
-                (false, false) => Trailing::None,
+                (false, false) => Trailing::Chevron,
             };
             (Icon::Cartridge, trailing)
         }
@@ -428,38 +345,37 @@ pub(super) fn action_rows(browser: &Browser, play: bool) -> Vec<(&'static str, I
         rows.push(("Start Fresh", Icon::Reset, Message::StartFresh));
     }
     rows.push(("Sort & filter", Icon::Sliders, Message::Organize));
-    rows.push(("App Settings", Icon::Settings, Message::Settings));
+    rows.push(("Settings", Icon::Gear, Message::Settings));
     rows
 }
 
-pub(super) fn actions(
-    screen: &mut Screen<'_, Message>,
-    cursor: &mut ListState,
-    browser: &Browser,
-    play: bool,
-    header: Header<'_>,
-) {
-    let context = match browser.listing() {
-        Listing::Ready(entries) => entries.get(browser.index()).map(entry_name),
-        _ => None,
+pub(super) fn action_title(browser: &Browser) -> (&str, &str) {
+    if let Listing::Ready(entries) = browser.listing() {
+        match entries.get(browser.index()) {
+            Some(Entry::Game(game)) => return (&game.name, &game.system.name),
+            Some(Entry::Folder(Location::Folder(folder))) => {
+                return (&folder.name, &folder.system.name);
+            }
+            _ => {}
+        }
     }
-    .unwrap_or("Library");
-    screen.header(Header {
-        title: "Game Actions",
-        context,
-        icon: Icon::Cartridge,
-        ..header
-    });
-    let rows = action_rows(browser, play);
-    screen.footer("", controls("Select"));
-    screen.list(cursor, rows.len(), |i| {
-        let (label, icon, action) = rows[i];
-        let trailing = match action {
-            Message::StartFresh | Message::ToggleFavorite => Trailing::None,
-            _ => Trailing::Chevron,
-        };
-        CleanRow::new(label, action).icon(icon).trailing(trailing)
-    });
+    ("Library", "Retroflux")
+}
+
+pub(super) fn system_label(id: &str) -> String {
+    match id {
+        "psx" => "PS1".into(),
+        "pico8" => "PICO-8".into(),
+        id => id.to_uppercase(),
+    }
+}
+
+fn tab_label(entry: &Entry) -> String {
+    match entry {
+        Entry::Folder(Location::Folder(folder)) => system_label(&folder.system.id),
+        Entry::Folder(Location::Recent) => "Recent".into(),
+        _ => entry_name(entry).into(),
+    }
 }
 
 #[cfg(test)]

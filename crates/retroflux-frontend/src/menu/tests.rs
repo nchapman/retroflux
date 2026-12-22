@@ -86,25 +86,53 @@ fn ui_size_is_scoped_to_the_storage_directory_for_the_same_library() {
 }
 
 #[test]
-fn demo_favorites_follow_the_game_and_back_restores_the_system() {
+fn clean_opens_to_games_and_switches_tabs_without_an_intermediate_system_page() {
+    let temp = tempfile::tempdir().unwrap();
+    for system in ["gb", "gba"] {
+        let root = temp.path().join("roms").join(system);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(format!("First.{system}")), []).unwrap();
+    }
+    let mut menu = library(temp.path(), true);
+    let mut ui = crate::ui::new();
+    settle(&mut menu);
+    assert!(menu.playable(), "Clean should land on a game");
+    assert!(!menu.can_go_back());
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(0)));
+    assert!(menu.navigate(Movement::Right, false));
+    settle(&mut menu);
+    assert_eq!(menu.apply(Message::Browse(0)).unwrap().system.id, "gba");
+    menu.apply(Message::Back);
+    assert!(menu.playable());
+    assert!(!menu.can_go_back());
+    drop(menu);
+    let mut menu = library(temp.path(), true);
+    settle(&mut menu);
+    assert_eq!(menu.apply(Message::Browse(0)).unwrap().system.id, "gba");
+    assert!(menu.navigate(Movement::PreviousGroup, false));
+    settle(&mut menu);
+    assert_eq!(menu.apply(Message::Browse(0)).unwrap().system.id, "gb");
+}
+
+#[test]
+fn demo_opens_on_games_and_remembers_each_tabs_selection() {
     let mut ui = crate::ui::new();
     let mut menu = Menu::new(None, false);
-    assert!(!menu.update());
-    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Open(0)));
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Demo(0)));
     assert!(menu.navigate(Movement::List(Navigation::Down), false));
-    let open = focused(&mut ui, &mut menu).unwrap();
-    assert_eq!(open, Message::Open(1));
-    menu.apply(open);
-    let game = focused(&mut ui, &mut menu).unwrap();
-    assert_eq!(game, Message::Favorite(1, 0));
-    menu.apply(game);
+    menu.apply(Message::Actions);
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Details));
+    menu.apply(Message::ToggleFavorite);
+    assert!(menu.navigate(Movement::NextGroup, false));
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Demo(0)));
+    assert!(menu.navigate(Movement::Left, false));
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Demo(1)));
+    menu.apply(Message::Demo(1));
+    assert!(menu.can_go_back());
+    assert_eq!(menu.demo_details.as_ref().unwrap().name, demo_name(1));
     menu.apply(Message::Back);
-    assert_eq!(focused(&mut ui, &mut menu), Some(open));
-    menu.apply(open);
-    assert_eq!(focused(&mut ui, &mut menu), Some(game));
-    assert!(menu.favorites.contains(&(1, 0)));
-    menu.apply(game);
-    assert!(menu.favorites.is_empty());
+    assert!(!menu.can_go_back());
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Demo(1)));
 }
 
 #[test]
@@ -121,11 +149,9 @@ fn launch_failure_and_size_picker_block_game_actions_until_dismissed() {
     assert_eq!(menu.deadline(), None);
     assert_eq!(focused(&mut ui, &mut menu), None);
     settle(&mut menu);
-    menu.apply(Message::Browse(0));
-    settle(&mut menu);
     assert!(menu.playable());
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(0)));
-    assert!(menu.navigate(Movement::NextGroup, false));
+    assert!(menu.navigate(Movement::List(Navigation::Down), false));
     let launch = focused(&mut ui, &mut menu).unwrap();
     assert_eq!(menu.apply(launch).unwrap().path, root.join("Blue.gb"));
     menu.failed("No emulator assigned".into());
@@ -168,7 +194,7 @@ fn launch_failure_and_size_picker_block_game_actions_until_dismissed() {
     settle(&mut menu);
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(1)));
     menu.apply(Message::Back);
-    // Recently Played precedes the system; Favorites follows it.
+    assert!(!menu.can_go_back());
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(1)));
 }
 
@@ -197,7 +223,7 @@ fn retry_recovers_an_invalid_library_and_browse_only_details_restore_the_row() {
     assert!(menu.apply(Message::Browse(usize::MAX)).is_none());
     menu.apply(Message::Browse(0));
     assert_eq!(focused(&mut ui, &mut menu), None);
-    settle(&mut menu);
+    menu.apply(Message::Back);
     assert!(!menu.playable());
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(0)));
     // Clicking a different game should move the cursor even in browse-only mode.
@@ -211,7 +237,27 @@ fn retry_recovers_an_invalid_library_and_browse_only_details_restore_the_row() {
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(1)));
     assert_eq!(menu.browser.as_ref().unwrap().depth(), 1);
     menu.apply(Message::Back);
-    assert_eq!(menu.browser.as_ref().unwrap().depth(), 0);
+    assert!(!menu.can_go_back());
+    assert_eq!(menu.browser.as_ref().unwrap().depth(), 1);
+}
+
+#[test]
+fn details_return_to_actions_or_launch_the_highlighted_game() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("roms/gb");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("Trail.gb"), []).unwrap();
+    let mut menu = library(temp.path(), true);
+    let mut ui = crate::ui::new();
+    settle(&mut menu);
+    menu.apply(Message::Actions);
+    menu.apply(Message::Details);
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::PlayDetails));
+    menu.apply(Message::Back);
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Details));
+    menu.apply(Message::Details);
+    assert_eq!(menu.apply(Message::PlayDetails).unwrap().name, "Trail");
+    assert!(menu.playable());
 }
 
 #[test]
@@ -222,8 +268,6 @@ fn cancel_search_returns_through_each_action_without_applying_the_query() {
     fs::write(root.join("Amber.gb"), []).unwrap();
     let mut menu = library(temp.path(), true);
     let mut ui = crate::ui::new();
-    settle(&mut menu);
-    menu.apply(Message::Browse(0));
     settle(&mut menu);
     menu.apply(Message::Actions);
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Details));

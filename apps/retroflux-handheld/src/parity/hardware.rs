@@ -52,6 +52,20 @@ fn shared_gles_core() {
     );
 }
 
+fn session_trace(log: &str, launch: usize) -> &str {
+    // Both launches append to one trace. Before the next reset, even the
+    // most recent repeat belongs to the previous core.
+    log.split("context_reset").nth(launch).unwrap_or_default()
+}
+
+#[test]
+fn second_launch_ignores_repeats_from_the_first() {
+    let first = "context_reset\nrepeat GLES\nrepeat GLES\ndeinit\ninit\n";
+    assert_eq!(session_trace(first, 2), "");
+    let second = format!("{first}context_reset\nrepeat GLES\n");
+    assert_eq!(session_trace(&second, 2).matches("repeat GLES").count(), 1);
+}
+
 #[test]
 #[ignore = "subprocess for shared_gles_core"]
 fn exercise() {
@@ -96,7 +110,7 @@ fn exercise() {
         rgba
     };
     let trace = std::env::var_os("RETROFLUX_TRACE").unwrap();
-    for _ in 0..2 {
+    for launch_number in 1..=2 {
         let mut app = storage.application(core.extensions()).unwrap();
         let end = Instant::now() + Duration::from_secs(10);
         let launch =
@@ -140,7 +154,7 @@ fn exercise() {
                 // status updates before draw drains them, without another action.
                 // The first wake can precede core initialization and trace creation.
                 let log = std::fs::read_to_string(&trace).unwrap_or_default();
-                let session = log.rsplit("context_reset").next().unwrap();
+                let session = session_trace(&log, launch_number);
                 if session.matches("repeat GLES").count() < 2 {
                     continue;
                 }
@@ -179,7 +193,7 @@ fn exercise() {
                         "repeat software"
                     };
                     let log = std::fs::read_to_string(&trace).unwrap();
-                    if !log.rsplit("context_reset").next().unwrap().contains(marker) {
+                    if !session_trace(&log, launch_number).contains(marker) {
                         continue;
                     }
                     let redraw = app

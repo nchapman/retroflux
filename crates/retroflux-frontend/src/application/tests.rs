@@ -186,9 +186,7 @@ fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
         settle(&mut app);
         app.draw(&mut surface, size, || {}).unwrap();
         assert!(!app.can_go_back());
-        app.input(Event::Button(Button::A, false));
-        settle(&mut app);
-        app.draw(&mut surface, size, || {}).unwrap();
+        assert!(app.playable());
         app.input(Event::Button(Button::Down, false));
         // All game actions can be reached from the visible menu; opening
         // details and returning must keep the same launch target.
@@ -197,6 +195,8 @@ fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
         assert!(app.input(Event::Button(Button::A, false)).is_none());
         assert!(!app.playable());
         assert!(app.input(Event::Button(Button::X, false)).is_none());
+        app.input(Event::Back);
+        assert!(!app.playable(), "Back from details restores Actions");
         app.input(Event::Back);
         assert!(app.playable());
         let launch = if matches!(platform, Platform::Android) {
@@ -233,7 +233,7 @@ fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
         app.reset_graphics();
         assert!(app.game().unwrap().menu_open());
         app.draw(&mut surface, size, || {}).unwrap();
-        assert_eq!(surface.draws, 3);
+        assert_eq!(surface.draws, 2);
         app.input(Event::Back);
         let screen = app.game().unwrap();
         assert_eq!(screen.control.paused, [true, false]);
@@ -311,8 +311,6 @@ fn library_app(base: &std::path::Path) -> Application<GameScreen<Recorder>> {
     settle(&mut app);
     app.draw(&mut Surface::default(), (1024, 768), || {})
         .unwrap();
-    app.input(Event::Button(Button::A, false));
-    settle(&mut app);
     assert!(app.playable());
     app
 }

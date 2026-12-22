@@ -80,7 +80,7 @@ impl Trial {
                 if Instant::now() >= deadline {
                     return Err("Benchmark library timed out".into());
                 }
-                if retroflux_handheld::fixture_ready(&mut host.app) {
+                if host.app.playable() {
                     // Confirm the sole game, never drive gameplay.
                     let mut pad = Pad::default();
                     pad.buttons[Button::A as usize] = true;

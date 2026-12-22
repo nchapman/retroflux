@@ -151,7 +151,8 @@ mod tests {
             deadline,
             std::thread::yield_now,
         )?;
-        assert!(app.can_go_back());
+        assert!(app.playable());
+        assert!(!app.can_go_back());
         assert_eq!(launch.platform, Platform::Rg40xxV);
         assert_eq!(launch.game.name, "Pulse");
         assert!(storage.saves.is_dir() && storage.data.is_dir());

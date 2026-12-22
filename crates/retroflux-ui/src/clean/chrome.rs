@@ -25,13 +25,28 @@ impl Default for Header<'_> {
 
 pub struct Hint<'a, M> {
     key: &'a str,
+    icon: Option<Icon>,
     label: &'a str,
     action: M,
 }
 
 impl<'a, M> Hint<'a, M> {
     pub fn new(key: &'a str, label: &'a str, action: M) -> Self {
-        Self { key, label, action }
+        Self {
+            key,
+            icon: None,
+            label,
+            action,
+        }
+    }
+
+    pub(super) fn icon(icon: Icon, label: &'a str, action: M) -> Self {
+        Self {
+            key: "",
+            icon: Some(icon),
+            label,
+            action,
+        }
     }
 }
 
@@ -131,12 +146,18 @@ impl<M> Screen<'_, M> {
         let gap = self.viewport.height * 0.021;
         let y = area.y + gap;
         let height = 2.51 * size;
-        let key_width = size * 1.8;
+        let key_size = size * 0.85;
+        let key_width = key_size * 1.8;
         for (key, x, index) in [
             ("L", area.x, (active + n - 1) % n),
             ("R", area.x + area.width - key_width, (active + 1) % n),
         ] {
-            let bounds = rect(x, y + (height - 1.3 * size) * 0.5, key_width, 1.3 * size);
+            let bounds = rect(
+                x,
+                y + (height - 1.3 * key_size) * 0.5,
+                key_width,
+                1.3 * key_size,
+            );
             self.canvas.fill(bounds, WHITE, size * 0.25);
             self.canvas.text(
                 bounds,
@@ -150,9 +171,19 @@ impl<M> Screen<'_, M> {
                 .target(rect(x, y, key_width, height), action(index), false);
         }
         let available = area.width - 2. * key_width;
-        let count = n.min((available / (size * 6.)).floor().max(1.) as usize);
+        // Bound shaping work even when a host exposes hundreds of systems.
+        let count = n.min((available / (size * 4.8)).floor().max(1.) as usize);
         let first = active.saturating_sub(count / 2).min(n - count);
-        let width = available / count as f32;
+        let mut font = label(size, 530, WHITE);
+        font.align = TextAlign::Center;
+        let widths: Vec<_> = names[first..first + count]
+            .iter()
+            .map(|name| self.canvas.text_width(name, font) + size * 0.5)
+            .collect();
+        let total = widths.iter().sum::<f32>();
+        let spacing = ((available - total) / (count + 1) as f32).max(0.2 * size);
+        let cells = available - spacing * (count + 1) as f32;
+        let mut x = area.x + key_width + spacing;
         self.canvas.fill(
             rect(area.x, y + height - self.pixel, area.width, self.pixel),
             Color([255, 255, 255, 56]),
@@ -160,12 +191,15 @@ impl<M> Screen<'_, M> {
         );
         for (i, name) in names[first..first + count].iter().enumerate() {
             let index = i + first;
-            let x = area.x + key_width + i as f32 * width;
-            let mut font = label(size, 530, WHITE);
-            font.align = TextAlign::Center;
+            let width = if total > cells {
+                cells / count as f32
+            } else {
+                widths[i]
+            };
+            font.color = WHITE;
             if index == active {
                 font.color = self.accent;
-                let underline = (self.canvas.text_width(name, font) + size * 0.5).min(width);
+                let underline = widths[i].min(width);
                 self.canvas.fill(
                     rect(
                         x + (width - underline) * 0.5,
@@ -177,15 +211,16 @@ impl<M> Screen<'_, M> {
                     0.,
                 );
             }
-            self.canvas.text(
-                rect(x + size * 0.15, y, width - size * 0.3, height),
-                name,
-                font,
-            );
             self.canvas
-                .target(rect(x, y, width, height), action(index), false);
+                .text(rect(x, y, width, height - 0.16 * size), name, font);
+            self.canvas.target(
+                rect(x - spacing * 0.5, y, width + spacing, height),
+                action(index),
+                false,
+            );
+            x += width + spacing;
         }
-        self.reserve_top(height + 2. * gap);
+        self.reserve_top(height + self.pixel + 2. * gap);
     }
 
     /// Reserve the bottom legend and up to two lines of contextual help.
@@ -231,7 +266,7 @@ impl<M> Screen<'_, M> {
         let buttons: Vec<_> = hints
             .into_iter()
             .map(|hint| {
-                let text = self.canvas.text_width(hint.label, font) + self.pixel;
+                let text = self.canvas.text_width(hint.label, font) + self.pixel * 0.2;
                 width += text + size * 1.77 + gap;
                 (hint, text)
             })
@@ -245,16 +280,26 @@ impl<M> Screen<'_, M> {
             let x = end - (text * factor + 1.77 * size);
             let badge = rect(x, bounds.y + (bounds.height - d) * 0.5, d, d);
             self.canvas.fill(badge, WHITE, d * 0.5);
+            if let Some(icon) = hint.icon {
+                let p = (d - size) * 0.5;
+                icon.draw(&mut self.canvas, rect(x + p, badge.y + p, size, size), INK);
+            } else {
+                self.canvas.text(
+                    badge,
+                    hint.key,
+                    super::TextStyle {
+                        align: TextAlign::Center,
+                        ..label(size * 0.85, 750, INK)
+                    },
+                );
+            }
             self.canvas.text(
-                badge,
-                hint.key,
-                super::TextStyle {
-                    align: TextAlign::Center,
-                    ..label(size * 0.85, 750, INK)
-                },
-            );
-            self.canvas.text(
-                rect(x + 1.77 * size, bounds.y, text * factor, bounds.height),
+                rect(
+                    x + 1.77 * size,
+                    bounds.y - size * 0.08,
+                    text * factor + self.pixel,
+                    bounds.height,
+                ),
                 hint.label,
                 label(size, 560, WHITE),
             );

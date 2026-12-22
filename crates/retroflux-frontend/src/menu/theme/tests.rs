@@ -274,7 +274,7 @@ fn broken_theme_leaves_stock_browser_usable() {
 
 #[test]
 fn collection_bindings_share_source_metadata_and_favorite_changes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = fixture(r#"<view name="system,gamelist"><textlist name="default"/></view>"#);
     let data = dir.path().join("custom-data");
     let root = dir.path().join("roms");
     fs::create_dir_all(root.join("astrocde")).unwrap();
@@ -299,6 +299,7 @@ fn collection_bindings_share_source_metadata_and_favorite_changes() {
         true,
         EXTENSIONS,
     );
+    menu.set_theme(dir.path(), Settings::default()).unwrap();
     let mut ui = crate::ui::new();
     settle(&mut menu, &mut ui);
     let page = Page::library(menu.browser.as_ref().unwrap()).unwrap();

@@ -68,11 +68,25 @@ fn shade(x: f32, y: f32) -> [u8; 4] {
 // Tint the two dark pools independently of the accent's brightness. A
 // nearly neutral accent produces a nearly neutral surface.
 fn stock(Color([r, g, b, _]): Color) -> Arc<[u8]> {
-    let rgb = [r, g, b].map(f32::from);
-    let mean = rgb.iter().sum::<f32>() / 3.;
-    let chroma = rgb.map(|v| v - mean);
-    let top: [f32; 3] = std::array::from_fn(|i| [37., 49., 51.][i] + chroma[i] * 0.30);
-    let bottom: [f32; 3] = std::array::from_fn(|i| [28., 32., 41.][i] + chroma[i] * 0.18);
+    // sRGB endpoints of preview.css's two relative OKLCH stops for each
+    // Studio accent. Keep arbitrary caller colors usable without a color engine.
+    let (top, bottom) = match [r, g, b] {
+        [105, 238, 209] => ([23., 76., 70.], [14., 43., 47.]),
+        [125, 201, 255] => ([42., 69., 95.], [32., 38., 56.]),
+        [192, 163, 255] => ([74., 58., 90.], [48., 32., 47.]),
+        [255, 152, 197] => ([91., 53., 65.], [54., 32., 30.]),
+        [255, 150, 126] => ([92., 56., 42.], [51., 35., 20.]),
+        [255, 213, 104] => ([75., 66., 29.], [37., 41., 21.]),
+        _ => {
+            let rgb = [r, g, b].map(f32::from);
+            let mean = rgb.iter().sum::<f32>() / 3.;
+            let chroma = rgb.map(|v| v - mean);
+            (
+                std::array::from_fn(|i| [37., 49., 51.][i] + chroma[i] * 0.30),
+                std::array::from_fn(|i| [28., 32., 41.][i] + chroma[i] * 0.18),
+            )
+        }
+    };
     texture(|x, y| {
         let a = 1. - ((x - 0.96) / 0.84).hypot(y / 0.92) / 0.95;
         let b = 1. - (x / 0.72).hypot((y - 1.) / 0.70) / 0.92;

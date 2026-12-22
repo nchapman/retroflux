@@ -126,9 +126,19 @@ impl<M> Screen<'_, M> {
     }
 
     fn row(&mut self, bounds: Rect, row: Row<'_, M>, selected: bool) {
+        self.paint_row(bounds, row, selected, false);
+    }
+
+    pub(super) fn paint_row(
+        &mut self,
+        bounds: Rect,
+        row: Row<'_, M>,
+        selected: bool,
+        picker: bool,
+    ) {
         let em = self.em;
         let color = if selected { INK } else { WHITE };
-        if selected || self.style != Style::Pause {
+        if selected || (!picker && self.style != Style::Pause) {
             self.canvas.fill(
                 bounds,
                 if selected {
@@ -136,13 +146,19 @@ impl<M> Screen<'_, M> {
                 } else {
                     Color([255, 255, 255, 12])
                 },
-                em * 0.58,
+                em * if picker { 0.48 } else { 0.58 },
             );
         }
         self.canvas.target(bounds, row.action, selected);
         let center = bounds.y + bounds.height * 0.5;
-        let mut start = bounds.x + em;
-        let end = bounds.x + bounds.width - if row.steps.is_some() { 2.25 * em } else { em };
+        let inset = if picker { 0.72 * em } else { em };
+        let mut start = bounds.x + inset;
+        let end = bounds.x + bounds.width
+            - if row.steps.is_some() {
+                2.36 * em
+            } else {
+                inset
+            };
         if let Some(icon) = row.icon {
             let size = em * 1.15;
             icon.draw(
@@ -165,7 +181,7 @@ impl<M> Screen<'_, M> {
             Trailing::Chevron if selected || self.style == Style::Settings => {
                 Icon::Chevron.draw(
                     &mut self.canvas,
-                    rect(end - em, center - em * 0.5, em, em),
+                    rect(end - em * 0.86, center - em * 0.5, em, em),
                     color,
                 );
                 1.45 * em
@@ -188,7 +204,7 @@ impl<M> Screen<'_, M> {
                 let width =
                     (self.canvas.text_width(&value, font) + self.pixel).min((end - start) * 0.5);
                 self.canvas.text(
-                    rect(end - width, bounds.y, width, bounds.height),
+                    rect(end - width, bounds.y - em * 0.08, width, bounds.height),
                     &value,
                     font,
                 );
@@ -232,8 +248,11 @@ impl<M> Screen<'_, M> {
             );
         }
         if let Some([prev, next]) = row.steps {
-            let left = end - value - 0.35 * em;
-            for (x, icon, msg) in [(left, Icon::Back, prev), (end + em, Icon::Chevron, next)] {
+            let left = end - value - 0.56 * em;
+            for (x, icon, msg) in [
+                (left, Icon::Back, prev),
+                (end + em * 1.21, Icon::Chevron, next),
+            ] {
                 icon.draw(
                     &mut self.canvas,
                     rect(x - em * 0.5, center - em * 0.5, em, em),
@@ -248,9 +267,29 @@ impl<M> Screen<'_, M> {
             value += em * 1.5;
         }
         self.canvas.text(
-            rect(start, bounds.y, end - start - value, bounds.height),
+            rect(
+                start,
+                bounds.y
+                    - if picker || self.style == Style::Pause {
+                        0.
+                    } else {
+                        em * 0.08
+                    },
+                end - start - value,
+                bounds.height,
+            ),
             &row.label,
-            label(em, if selected { 680 } else { 560 }, color),
+            label(
+                em,
+                if picker {
+                    530
+                } else if selected {
+                    680
+                } else {
+                    560
+                },
+                color,
+            ),
         );
     }
 
