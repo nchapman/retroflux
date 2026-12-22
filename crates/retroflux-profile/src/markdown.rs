@@ -48,12 +48,82 @@ pub(super) fn brief(report: &Report, json_name: &str) -> String {
             "\nAt least one game has only one timing trial. Repeat before drawing conclusions.\n",
         );
     }
+    repeats(&mut out, report);
     worklist(&mut out, report);
     hotspots(&mut out, &suite["exposure"]);
     moving_counters(&mut out, suite);
     let first = routes(&mut out, report);
     queries(&mut out, json_name, first, report);
     out
+}
+
+fn repeats(out: &mut String, report: &Report) {
+    let Some(study) = report
+        .window_contrast
+        .as_ref()
+        .and_then(|c| c.repeatability.as_ref())
+    else {
+        return;
+    };
+    writeln!(out, "\n## Repeatability\n\n{}\n", study.summary).unwrap();
+    out.push_str("| Run | Target µs/frame | Control µs/frame | Gap µs/frame | Trials | Samples | Top estimated increase |\n|---:|---:|---:|---:|---:|---:|---|\n");
+    for (i, r) in study.runs.iter().enumerate() {
+        writeln!(
+            out,
+            "| {} | {:.2} | {:.2} | {:+.2} | {} / {} | {} / {} | {} |",
+            i + 1,
+            r.mean_ns[0] / 1000.,
+            r.mean_ns[1] / 1000.,
+            r.delta_ns / 1000.,
+            r.trials[0],
+            r.trials[1],
+            r.samples[0],
+            r.samples[1],
+            r.top.as_deref().map_or_else(|| "—".into(), code)
+        )
+        .unwrap();
+    }
+    out.push_str("\nOriginal leads by symbol, in run order. Hits are target / control. Ranks require a positive estimated gap and ≥10 target hits. Rates require ≥10 hits on both sides and positive work. Observed ranges are not confidence intervals. Other sections show run 1.\n");
+    for (i, t) in study.leads.iter().enumerate() {
+        writeln!(
+            out,
+            "\n**Lead {}** {} · {}\n",
+            i + 1,
+            code(&t.symbol),
+            t.summary
+        )
+        .unwrap();
+        if let Some(summary) = &t.event_summary {
+            writeln!(out, "{summary}\n").unwrap();
+        }
+        for (j, o) in t.observations.iter().enumerate() {
+            let rank = o
+                .rank
+                .map_or_else(|| "unranked".into(), |n| format!("#{n}"));
+            let gap = o.delta_ns.map_or_else(
+                || "no samples".into(),
+                |d| format!("{:+.2} µs/frame", d / 1000.),
+            );
+            write!(
+                out,
+                "- Run {}: {rank} · {gap} · {} / {} hits",
+                j + 1,
+                o.hits[0],
+                o.hits[1]
+            )
+            .unwrap();
+            if report.focus_lead == Some(i + 1)
+                && let Some(key) = &report.focus_counter
+            {
+                let ratio = o.event_ratio.map_or_else(
+                    || "insufficient evidence".into(),
+                    |v| format!("{v:.3}× per event"),
+                );
+                write!(out, " · `{key}`: {ratio}").unwrap();
+            }
+            out.push('\n');
+        }
+    }
 }
 
 fn worklist(out: &mut String, report: &Report) {
@@ -444,6 +514,18 @@ fn queries(out: &mut String, json_name: &str, first: &CaseReport, report: &Repor
 jq '.worklist[0]' "$report"
 "#,
     );
+    if report
+        .window_contrast
+        .as_ref()
+        .is_some_and(|c| c.repeatability.is_some())
+    {
+        out.push_str(
+            r#"
+# Compare ranks, sample support and estimated gaps by symbol across runs.
+jq '.window_contrast.repeatability | {runs,leads}' "$report"
+"#,
+        );
+    }
     if report
         .cases
         .iter()

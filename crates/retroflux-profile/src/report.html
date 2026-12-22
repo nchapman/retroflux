@@ -101,6 +101,8 @@ canvas { width:100%; display:block }
 #hist { height:108px; margin-top:10px }
 #times { margin-top:10px }
 #times th,#times td { padding:6px 9px }
+#repeatRuns td:last-child { white-space:normal; overflow-wrap:anywhere; text-align:left; min-width:180px }
+#leads .repeatTrace { margin:10px 0; padding:8px; border-left:2px solid var(--blue); background:#0c141d }
 #worklist { margin:12px 0 22px }
 #worklist h2 { margin-bottom:3px }
 #experiment { margin-top:15px; border-top:1px solid var(--line); padding-top:12px }
@@ -171,6 +173,12 @@ canvas { width:100%; display:block }
 </header>
 <noscript>This interactive report requires JavaScript.</noscript>
 <div class="summary" id="overview"></div>
+<section id="repeats" class="panel pad" hidden>
+  <h2>Repeatability</h2>
+  <p id="repeatSummary"></p>
+  <div class="scroll"><table id="repeatRuns" aria-label="Measured gaps across runs"></table></div>
+  <p class="hint">Trials and samples: target / control. Each run has equal weight. Observed ranges are not confidence intervals. See the original leads below for rank and hit changes. Timelines and other analyses show run 1.</p>
+</section>
 <section id="worklist" class="panel" tabindex="-1" hidden>
   <div class="pad">
     <h2>Investigate first</h2>
@@ -607,6 +615,26 @@ function showPlan(key) {
   }
   $('expNote').textContent = notes.join(' ');
 }
+const study = report.window_contrast?.repeatability;
+if (study) {
+  $('repeats').hidden = false;
+  $('repeatSummary').textContent = study.summary;
+  const table = $('repeatRuns');
+  row(table,['Run','Target','Control','Measured gap/frame','Trials','Samples','Top estimated increase'],'th');
+  study.runs.forEach((run,i) => row(table,[i+1,...run.mean_ns.map(time),
+    (run.delta_ns < 0 ? '−' : '+')+time(Math.abs(run.delta_ns)),run.trials.join(' / '),
+    run.samples.map(integer).join(' / '),run.top ?? '—']));
+}
+function repeatTrace(trace) {
+  const box = element('div','','repeatTrace meta');
+  box.append(element('strong',trace.summary));
+  trace.observations.forEach((o,i) => {
+    const rank = o.rank ? '#'+o.rank : 'unranked';
+    const gap = o.delta_ns == null ? 'no samples' : (o.delta_ns>0 ? '+' : '')+(o.delta_ns/1000).toFixed(2)+' µs/frame';
+    box.append(element('div',`Run ${i+1} · ${rank} · ${gap} · ${o.hits.join(' / ')} hits`));
+  });
+  return box;
+}
 let rateLead = report.focus_lead;
 let rateKey = report.focus_counter;
 function showRates(key) {
@@ -632,6 +660,19 @@ function showRates(key) {
     value.hidden = !selected;
     value.textContent = !selected ? '' : rate ? `${rate.time_ratio.toFixed(2)}× self time · ${rate.ratio.toFixed(2)}× per event (${quantity(rate.target_ns)} vs ${quantity(rate.control_ns)} ns/event)` :
       'Need positive work and ≥10 leaf hits on both sides.';
+    if (study && selected && counts) {
+      const ratios = study.leads[i].observations.map(o => {
+        if (!counts.target || !counts.control || o.hits.some(h => h < 10)) return null;
+        return o.self_ns[0]/counts.target/(o.self_ns[1]/counts.control);
+      });
+      const supported = ratios.filter(r => r != null);
+      const direction = supported.some(r=>r>1) && supported.some(r=>r<1) ? 'direction reversed' :
+        supported.length < 2 ? 'insufficient repeats' :
+        supported.every(r=>r>1) ? 'higher in all supported runs' :
+        supported.every(r=>r<1) ? 'lower in all supported runs' : 'includes equal estimates';
+      value.append(element('div','Per event by run: '+ratios.map(r => r == null ? '—' : r.toFixed(3)+'×').join(' · ')),
+        element('strong',direction+' · '+supported.length+'/'+ratios.length+' supported'));
+    }
   });
 }
 function experiments() {
@@ -703,6 +744,7 @@ function worklist(leads, signals) {
     why.append(element('h3',lead.title),element('p',lead.game,'meta'),element('p',lead.evidence));
     if (lead.symbol) {
       why.append(element('div',lead.symbol,'meta'));
+      if (study) why.append(repeatTrace(study.leads[i]));
       const paths = diff?.caller_changes?.[i];
       if (paths?.length) {
         const details = element('details','');

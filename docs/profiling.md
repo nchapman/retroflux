@@ -319,6 +319,40 @@ and each counter's `per_event` contains estimated ns/event and target/control
 ratios. A missing or zero counter or fewer than ten hits on either side
 gives a null rate. No counter is selected automatically for this comparison.
 
+### Check whether a window finding repeats
+
+Collect fresh target and control captures, preferably reversing acquisition
+order. Use the same build, recording and two intervals. Supply each new
+pair in order (up to seven extra pairs; 32 MiB combined):
+
+```sh
+mise run lab -- profile report --input target-1.json --control control-1.json \
+  --repeat-target target-2.json --repeat-control control-2.json \
+  --counter ppu.indexed_pixels --lead 2 --output runs.json --html runs.html
+```
+
+Omit the counter and lead unless you have verified that the original
+numbered leaf performs that work. Both sides need ≥100 stack samples
+each run. Trial and sample counts may differ. Each side must reproduce
+its original interval, digest and exact per-frame counters. Lab rejects
+duplicate trial and stack data, but cannot prove runs were independent
+or that the emulator is correct.
+
+**Repeatability** shows each measured target-minus-control gap (means of
+frame medians) and the top estimated increase. No pooling: a longer
+sampling session doesn't get extra votes. Original leads are tracked by
+exact leaf symbol even if their ranks change. Rank counts positive
+estimated increases with ≥10 target hits; unranked doesn't mean absent.
+Missing on both sides gives no estimate. The selected per-event proxy
+requires positive work and ≥10 hits on each side in that run. A reversal
+means supported target/control ratios fell on both sides of 1, not that
+the difference is significant. These are observed ranges and support
+counts, not confidence intervals, savings or a paired regression test.
+
+JSON: `window_contrast.repeatability.runs` and `.leads[].observations`
+follow input order, with target first in two-element arrays. Only the
+original target contributes to the timeline and suite rollups.
+
 ### Find a subsystem without an oracle
 
 For one or more sampled routes, start in **Subsystem hotspots** or read

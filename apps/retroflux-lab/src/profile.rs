@@ -45,6 +45,10 @@ pub fn command() -> Command {
                 .help("Choose validation routes for this counter; with --control, compare volume"))
             .arg(Arg::new("lead").long("lead").value_parser(value_parser!(usize))
                 .help("Show ns/event for one numbered sampled lead (requires --control and --counter)"))
+            .arg(file("repeat-target").required(false).action(clap::ArgAction::Append)
+                .help("Independent capture of the same target interval; pair in order with --repeat-control"))
+            .arg(file("repeat-control").required(false).action(clap::ArgAction::Append)
+                .help("Independent control capture for each --repeat-target (up to seven repeats)"))
             .arg(file("control").required(false)
                 .help("Contrast one sampled input with a disjoint window of the same route and build")))
         .subcommand(Command::new("opportunities")
@@ -108,6 +112,55 @@ fn pending(path: &Path, data: &str) -> AppResult<NamedTempFile> {
     Ok(file)
 }
 
+fn investigation(
+    args: &ArgMatches,
+    captures: &[&[u8]],
+    mut remaining: u64,
+    name: &str,
+) -> AppResult<retroflux_profile::ReportFiles> {
+    let counter = args.get_one::<String>("counter").map(String::as_str);
+    let lead = args.get_one::<usize>("lead").copied();
+    let paths = |key| {
+        args.get_many::<PathBuf>(key)
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+    };
+    let targets = paths("repeat-target");
+    let controls = paths("repeat-control");
+    if targets.len() != controls.len() || targets.len() > 7 {
+        return Err("provide 1–7 matching --repeat-target and --repeat-control pairs".into());
+    }
+    let Some(control) = args.get_one::<PathBuf>("control") else {
+        if !targets.is_empty() {
+            return Err("repeats require --control".into());
+        }
+        return Ok(retroflux_profile::render_investigation_with_lead(
+            captures, None, counter, lead, name,
+        )?);
+    };
+    let [target] = captures else {
+        return Err("--control needs exactly one --input".into());
+    };
+    let mut read_more = |path: &PathBuf| -> AppResult<Vec<u8>> {
+        let input = read(path)?;
+        remaining = remaining
+            .checked_sub(input.len() as u64)
+            .ok_or("combined captures exceed 32 MiB")?;
+        Ok(input)
+    };
+    let control = read_more(control)?;
+    let mut repeats = Vec::new();
+    for (t, c) in targets.into_iter().zip(controls) {
+        repeats.push((read_more(t)?, read_more(c)?));
+    }
+    let mut pairs = vec![(*target, control.as_slice())];
+    pairs.extend(repeats.iter().map(|(t, c)| (t.as_slice(), c.as_slice())));
+    Ok(retroflux_profile::render_repeats(
+        &pairs, counter, lead, name,
+    )?)
+}
+
 pub fn run(args: &ArgMatches) -> AppResult<()> {
     let (mode, args) = args.subcommand().unwrap();
     let path = |name: &str| args.get_one::<PathBuf>(name).unwrap().as_path();
@@ -159,17 +212,7 @@ pub fn run(args: &ArgMatches) -> AppResult<()> {
         .and_then(|n| n.to_str())
         .unwrap_or_default();
     let files = if mode == "report" {
-        let control = args
-            .get_one::<PathBuf>("control")
-            .map(|p| read(p))
-            .transpose()?;
-        retroflux_profile::render_investigation_with_lead(
-            &captures,
-            control.as_deref(),
-            args.get_one::<String>("counter").map(String::as_str),
-            args.get_one::<usize>("lead").copied(),
-            name,
-        )?
+        investigation(args, &captures, remaining, name)?
     } else {
         retroflux_profile::render_bundle(&captures, base.as_deref(), name)?
     };

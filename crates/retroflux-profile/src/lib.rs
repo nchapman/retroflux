@@ -18,7 +18,7 @@ mod stats;
 #[cfg(test)]
 mod tests;
 mod window_contrast;
-pub use window_contrast::render_windows;
+pub use window_contrast::{render_repeats, render_windows};
 mod worklist;
 mod workload;
 
@@ -124,7 +124,7 @@ impl<'de> Deserialize<'de> for EncodedCounters {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Stack {
     count: u64,
@@ -246,7 +246,7 @@ pub fn render_investigation_with_lead(
         let [target] = inputs else {
             return Err("--control needs exactly one --input".into());
         };
-        window_contrast::render_focused(target, other, counter, lead, json_name)
+        render_repeats(&[(target, other)], counter, lead, json_name)
     } else {
         render_report(prepare(inputs, None, counter)?, json_name)
     }

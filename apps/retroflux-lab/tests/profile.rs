@@ -69,6 +69,55 @@ fn report_can_rank_window_differences_without_counting_a_game_twice() {
 }
 
 #[test]
+fn compare_repeated_window_pairs_and_reject_incomplete_sets_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut p = capture();
+    for key in ["pairing", "pair_id"] {
+        p.as_object_mut().unwrap().remove(key);
+    }
+    p["cases"][0]["stacks"][0]["count"] = json!(100);
+    for (file, first, ns) in [
+        ("capture.json", 10, 40),
+        ("control", 1, 20),
+        ("again", 10, 42),
+        ("baseline", 1, 21),
+    ] {
+        p["cases"][0]["first"] = json!(first);
+        p["cases"][0]["trials"] = json!([[ns, ns]]);
+        fs::write(root.join(file), p.to_string()).unwrap();
+    }
+    let mut command = lab(root, "report");
+    command.args([
+        "index.html",
+        "--control",
+        "control",
+        "--repeat-target",
+        "again",
+    ]);
+    let failure = command.output().unwrap();
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("--repeat-control"));
+    assert!(!root.join("report.json").exists());
+    let result = command
+        .args(["--repeat-control", "baseline"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let report: Value =
+        serde_json::from_slice(&fs::read(root.join("report.json")).unwrap()).unwrap();
+    assert_eq!(
+        report["window_contrast"]["repeatability"]["runs"][1]["delta_ns"],
+        21.
+    );
+    assert!(
+        fs::read_to_string(root.join("report.md"))
+            .unwrap()
+            .contains("Target slower in 2/2")
+    );
+}
+
+#[test]
 fn normalize_only_an_explicit_sampled_lead() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

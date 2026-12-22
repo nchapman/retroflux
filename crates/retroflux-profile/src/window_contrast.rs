@@ -1,5 +1,7 @@
 //! Diagnose a difference between scenes without treating two windows as
 //! independent games, or two different workloads as a paired benchmark.
+mod repeats;
+
 use super::worklist::{Lead, callers};
 use super::{
     BTreeMap, CaseReport, MAX_BYTES, ReportFiles, Serialize, build, opportunities, parse_budgeted,
@@ -9,6 +11,8 @@ use super::{
 #[derive(Serialize)]
 pub(super) struct Contrast {
     pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeatability: Option<repeats::Study>,
     target: Window,
     control: Window,
     pub subsystems: Vec<Delta>,
@@ -73,18 +77,18 @@ pub(super) struct Rate {
 }
 
 impl Counts {
-    fn rate(&self, leaf: &Delta) -> Option<Rate> {
+    fn rate(&self, [target, control]: [f64; 2], hits: [u64; 2]) -> Option<Rate> {
         let (a, b) = (self.target?, self.control?);
-        if a == 0. || b == 0. || leaf.hits[1] < 10 {
+        if a == 0. || b == 0. || hits[0] < 10 || hits[1] < 10 {
             return None;
         }
-        let target_ns = leaf.target_ns / a;
-        let control_ns = leaf.control_ns / b;
+        let target_ns = target / a;
+        let control_ns = control / b;
         Some(Rate {
             target_ns,
             control_ns,
             ratio: target_ns / control_ns,
-            time_ratio: leaf.target_ns / leaf.control_ns,
+            time_ratio: target / control,
         })
     }
 }
@@ -147,6 +151,7 @@ impl Contrast {
         }
         let [target, control] = windows;
         Ok(Self {
+            repeatability: None,
             summary: format!(
                 "Target {} vs control {}. Ranked by estimated extra self time per frame, not total cost. Different workloads, not a regression test. Zero hits do not prove absence.",
                 target.label(),
@@ -161,16 +166,17 @@ impl Contrast {
         })
     }
 
+    fn eligible(row: &&Delta) -> bool {
+        row.hits[0] >= 10 && row.delta_ns > 0.
+    }
+
     fn leads(&mut self, case: &CaseReport, control: &CaseReport) -> Vec<Lead> {
         let mut leads = Vec::new();
-        for row in self
-            .leaves
-            .iter()
-            .filter(|row| row.hits[0] >= 10 && row.delta_ns > 0.)
-            .take(3)
-        {
+        for row in self.leaves.iter().filter(Self::eligible).take(3) {
             for counts in self.counters.values_mut() {
-                counts.per_event.push(counts.rate(row));
+                counts
+                    .per_event
+                    .push(counts.rate([row.target_ns, row.control_ns], row.hits));
             }
             let mut hits = BTreeMap::new();
             for (i, route) in [case, control].into_iter().enumerate() {
@@ -249,40 +255,24 @@ pub fn render_windows(
     control: &[u8],
     json_name: &str,
 ) -> Result<ReportFiles, String> {
-    render_focused(input, control, None, None, json_name)
+    render_repeats(&[(input, control)], None, None, json_name)
 }
 
-pub(super) fn render_focused(
-    input: &[u8],
-    control: &[u8],
+/// Compare independently sampled target/control pairs. The first pair
+/// defines the report and lead numbers; repeats add evidence only.
+pub fn render_repeats(
+    pairs: &[(&[u8], &[u8])],
     counter: Option<&str>,
     lead: Option<usize>,
     json_name: &str,
 ) -> Result<ReportFiles, String> {
-    if input.len().saturating_add(control.len()) > MAX_BYTES {
-        return Err("combined captures exceed 32 MiB".into());
+    if lead.is_some() && counter.is_none() {
+        return Err("--lead requires --control and --counter".into());
     }
-    let mut budget = MAX_BYTES / 2;
-    let a = parse_budgeted(&[input], &mut budget)?;
-    let b = parse_budgeted(&[control], &mut budget)?;
-    let ([target], [other]) = (a.cases.as_slice(), b.cases.as_slice()) else {
-        return Err("window contrast requires a single route per capture".into());
-    };
-    if a.project != b.project
-        || a.revision != b.revision
-        || a.toolchain != b.toolchain
-        || a.pairing.is_some()
-        || b.pairing.is_some()
-        || a.pair_id.is_some()
-        || b.pair_id.is_some()
-        || target.name != other.name
-        || target.content_id != other.content_id
-        || target.recording_checksum != other.recording_checksum
-    {
-        return Err(
-            "expected unpaired windows of the same route, recording, build and toolchain".into(),
-        );
-    }
+    let mut runs = repeats::parse(pairs)?.into_iter();
+    let (a, b) = runs.next().unwrap();
+    let target = &a.cases[0];
+    let other = &b.cases[0];
     if target.first < other.first + other.trials[0].len() as u64
         && other.first < target.first + target.trials[0].len() as u64
     {
@@ -302,6 +292,20 @@ pub(super) fn render_focused(
             return Err("--lead must name a numbered sampled leaf in this report".into());
         }
         report.focus_lead = Some(n);
+    }
+    if runs.len() > 0 {
+        let mut study = repeats::Study::new(&contrast);
+        for (a, b) in runs {
+            let a = build(a, None)?;
+            let b = build(b, None)?;
+            study.record(&Contrast::between(&a.cases[0], &b.cases[0])?);
+        }
+        study.finish(
+            counter
+                .zip(lead)
+                .map(|(key, n)| (&contrast.counters[key], n)),
+        );
+        contrast.repeatability = Some(study);
     }
     report.window_contrast = Some(contrast);
     render_report(report, json_name)

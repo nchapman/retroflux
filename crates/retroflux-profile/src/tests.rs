@@ -1,5 +1,6 @@
 mod compact;
 mod investigation;
+mod repeats;
 mod worklist;
 
 use super::*;
