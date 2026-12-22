@@ -118,7 +118,14 @@ main.wrap {
   align-items: center;
   justify-content: center;
 }
+.portal {
+  height: 100%;
+}
+.portal[inert] .game-frame {
+  transition: none;
+}
 .display {
+  background: #050509;
   width: min(100%, 75cqw * var(--ratio));
   aspect-ratio: var(--ratio);
   container-type: size;
@@ -331,14 +338,36 @@ legend output {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
+.transition-control legend {
+  width: 100%;
+}
+.try {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  float: right;
+  font-size: 13px;
+  color: var(--violet);
+  font-weight: 580;
+}
+.try svg {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+.try:hover {
+  text-decoration: underline;
+}
 .ratios {
   margin-bottom: 14px;
+}
+.segments {
   display: flex;
   background: #f1f1f6;
   padding: 4px;
   border-radius: 10px;
 }
-.ratios button {
+.segments button {
   flex: 1;
   display: flex;
   gap: 7px;
@@ -355,7 +384,7 @@ legend output {
   border: 1.5px solid currentColor;
   border-radius: 2px;
 }
-.ratios button[aria-pressed="true"] {
+.segments button[aria-pressed="true"] {
   background: white;
   color: #252435;
   box-shadow: 0 1px 5px #21154720;
@@ -477,7 +506,7 @@ aside [role="slider"] {
     margin: 0;
   }
   fieldset:first-of-type {
-    grid-row: span 3;
+    grid-row: span 4;
   }
   .screen-tabs {
     justify-content: space-between;

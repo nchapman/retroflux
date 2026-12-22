@@ -10,6 +10,7 @@ import {
   Maximize,
   Minimize,
   Pause,
+  Play,
   RotateCcw,
   Settings,
   SlidersHorizontal,
@@ -18,7 +19,16 @@ import {
 import { Dialog } from "radix-ui";
 import { Button } from "./ui/button";
 import { Slider } from "./ui/slider";
-import { menuScale, accent, colors, initial, move, screens } from "./menu.ts";
+import { menuScale, accent, colors, screens } from "./menu.ts";
+import { Portal } from "./Portal";
+import {
+  firstScene,
+  step,
+  transitions,
+  type Scene,
+  type SceneAction,
+  type Transition,
+} from "./scene.ts";
 import { Preview } from "./Preview";
 import { ToastMenu, type ToastSample } from "./toasts";
 import "@fontsource-variable/geist";
@@ -39,6 +49,7 @@ const designs = [
 const ratios = { "4:3": 4 / 3, "16:9": 16 / 9, "1:1": 1 };
 const defaults = {
   design: 0,
+  transition: "Iris" as Transition,
   ratio: ratios["4:3"],
 };
 const controls = [
@@ -108,8 +119,12 @@ function Help({ onChange }: { onChange: (open: boolean) => void }) {
   );
 }
 function App() {
-  const [state, send] = useReducer(move, initial);
   const [prefs, set] = useState(defaults);
+  const [{ state, pending, effect }, send] = useReducer(
+    (scene: Scene, action: SceneAction) =>
+      step(scene, action, prefs.transition),
+    firstScene,
+  );
   const [help, setHelp] = useState(false);
   const [toastOpen, setToastOpen] = useState(false);
   const [sample, setSample] = useState<ToastSample | null>(null);
@@ -173,7 +188,11 @@ function App() {
       </header>
       <main className="wrap">
         <section className="stage">
-          <nav className="screen-tabs" aria-label="Preview screen">
+          <nav
+            inert={!!effect}
+            className="screen-tabs"
+            aria-label="Preview screen"
+          >
             {screens.map((screen, i) => {
               const Icon = tabs[i];
               return (
@@ -201,13 +220,15 @@ function App() {
               </Button>
             )}
             <div className={"display " + designs[design][0].toLowerCase()}>
-              <Preview
-                state={state}
-                send={send}
-                disabled={help || toastOpen}
-                sample={sample}
-                dismissSample={() => setSample(null)}
-              />
+              <Portal effect={effect} closing={!!pending} send={send}>
+                <Preview
+                  state={state}
+                  send={send}
+                  disabled={help || toastOpen}
+                  sample={sample}
+                  dismissSample={() => setSample(null)}
+                />
+              </Portal>
             </div>
           </div>
           <div className="hints">
@@ -235,7 +256,7 @@ function App() {
             </span>
           </div>
         </section>
-        <aside>
+        <aside inert={!!effect}>
           <div className="panel-title">
             <SlidersHorizontal /> Customize{" "}
             <Button
@@ -296,11 +317,31 @@ function App() {
               ))}
             </div>
           </fieldset>
+          <fieldset className="transition-control">
+            <legend>
+              Game transition{" "}
+              <button className="try" onClick={() => send("try")}>
+                <Play />
+                {state.playing ? "Try quit" : "Try launch"}
+              </button>
+            </legend>
+            <div className="segments">
+              {transitions.map((transition) => (
+                <button
+                  key={transition}
+                  aria-pressed={prefs.transition === transition}
+                  onClick={() => update({ transition })}
+                >
+                  {transition}
+                </button>
+              ))}
+            </div>
+          </fieldset>
           <fieldset>
             <legend>
               Aspect ratio <output>{ratio.toFixed(2)}:1</output>
             </legend>
-            <div className="ratios">
+            <div className="segments ratios">
               {Object.entries(ratios).map(([label, r]) => (
                 <button
                   key={r}

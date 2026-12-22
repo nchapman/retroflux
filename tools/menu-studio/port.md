@@ -28,6 +28,24 @@ panel handles input. A toast is a separate, non-modal message, not another
 menu. The Studio shows one example at a time; it doesn't define runtime core
 message priority, targeting or lifetime.
 
+## Launch and quit
+
+Use the portal only when entering a game from the library or confirming Quit
+Game. Pause, resume, reset, load and ordinary navigation stay immediate.
+**Try launch** and **Try quit** in the Studio replay the effect without having
+to navigate the menus.
+
+Iris closes a centered circle to black, switches scenes while covered, then
+opens from the center. The open radius is half the viewport diagonal. Shutter
+uses two horizontal panels; Fade goes through black. The prototype closes in
+245 ms, holds for 45 ms and opens in 335 ms. Instant and reduced motion skip
+both phases. Don't queue input across the handoff.
+
+For the port, reveal the destination once its first frame is ready, not on
+a timer alone. Draw only one scene at a time. A software iris can cover the
+outside of the circle with two opaque spans per row; no second scene texture
+or per-pixel distance test is necessary. Verify costs on each renderer.
+
 ## One responsive layout
 
 The Studio's 4:3, 16:9 and 1:1 presets are test fixtures, not layout modes.
