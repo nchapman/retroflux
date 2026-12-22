@@ -2266,6 +2266,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "retroflux-dsp"
+version = "0.2.0"
+
+[[package]]
 name = "retroflux-frontend"
 version = "0.2.0"
 dependencies = [
