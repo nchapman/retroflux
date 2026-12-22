@@ -13,6 +13,7 @@ struct Surface {
     scales: Vec<Scale>,
     effects: Vec<bool>,
     reject_scanlines: bool,
+    capture: Option<Vec<u16>>,
 }
 
 impl Presentation for Surface {
@@ -45,7 +46,7 @@ impl Presentation for Surface {
     fn draw_ui<M>(
         &mut self,
         _: (u32, u32),
-        _: &mut Ui,
+        ui: &mut Ui,
         frame: &Frame<M>,
         _: Option<(
             &mut retroflux_video::SoftwareVideo,
@@ -53,6 +54,9 @@ impl Presentation for Surface {
         )>,
         before_present: impl FnOnce(),
     ) -> AppResult<bool> {
+        if let Some(pixels) = &mut self.capture {
+            retroflux_ui::SoftwareRenderer::default().draw(ui, frame, pixels, 640)?;
+        }
         self.draws += 1;
         self.last_menu_interactive = frame.confirm().is_some();
         before_present();
@@ -562,6 +566,43 @@ fn game_notices_composite_a_noninteractive_overlay_over_each_publication() {
         assert_eq!(surface.draws, i + 1);
         assert!(!surface.last_menu_interactive);
     }
+}
+
+#[test]
+fn pause_shares_the_library_battery_and_wakes_for_power_reads_only_while_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = library_app(dir.path());
+    app.set_battery_reader(|| {
+        Some(crate::menu::Battery {
+            percent: 84,
+            charging: false,
+        })
+    });
+    let end = Instant::now() + Duration::from_secs(5);
+    while app.menu.power.battery.is_none() {
+        app.update();
+        assert!(Instant::now() < end);
+        std::thread::yield_now();
+    }
+    let mut surface = Surface {
+        capture: Some(vec![0; 640 * 480]),
+        ..Default::default()
+    };
+    let header = |app: &mut Application<GameScreen<Recorder>>, surface: &mut Surface| {
+        app.draw(surface, (640, 480), || {}).unwrap();
+        // The battery sits at the far right, after the clock.
+        let row = &surface.capture.as_ref().unwrap()[37 * 640 + 583..37 * 640 + 604];
+        row.iter().map(|p| p >> 11 > 15).collect::<Vec<_>>()
+    };
+    let expected = header(&mut app, &mut surface);
+    assert!(expected.iter().any(|&ink| ink));
+    let _video = start_game(&mut app);
+    assert!(app.deadline().is_none());
+    app.input(Event::Back);
+    assert_eq!(header(&mut app, &mut surface), expected);
+    assert!(app.deadline().is_some());
+    app.input(Event::Back);
+    assert!(app.deadline().is_none());
 }
 
 #[test]

@@ -28,7 +28,7 @@ pub(super) fn paint<M>(canvas: &mut Canvas<'_, M>, bounds: Rect, style: Style, a
             pixels
         })
     };
-    canvas.image(bounds, W, H, pixels);
+    canvas.gradient(bounds, W, H, pixels);
 }
 
 fn texture(sample: impl Fn(f32, f32) -> [u8; 4]) -> Arc<[u8]> {
@@ -63,6 +63,43 @@ fn shade(x: f32, y: f32) -> [u8; 4] {
         39,
         (horizontal + vertical * (1. - horizontal / 255.)).round() as u8,
     ]
+}
+
+#[cfg(all(test, feature = "software"))]
+#[test]
+fn rgb565_preserves_the_local_average_of_dark_gradients() {
+    use crate::clean::{MINT, Screen, ui};
+    let mut ui = ui();
+    // Four output pixels per texel in each direction.
+    let view = crate::Viewport::new(W * 4, H * 4, 480., 1.).unwrap();
+    for (style, texture) in [
+        (Style::Library, stock(MINT)),
+        (Style::Pause, texture(shade)),
+    ] {
+        let frame = Screen::<()>::new(&mut ui, view, style).finish();
+        let stride = (W * 4) as usize;
+        let mut pixels = vec![0; stride * (H * 4) as usize];
+        crate::SoftwareRenderer::default()
+            .draw(&mut ui, &frame, &mut pixels, stride)
+            .unwrap();
+        for (i, src) in texture.as_chunks::<4>().0.iter().enumerate() {
+            let start = (i / W as usize * stride + i % W as usize) * 4;
+            for (shift, max, reference) in [(11, 31, src[0]), (5, 63, src[1]), (0, 31, src[2])] {
+                let mut sum = 0u16;
+                for y in 0..4 {
+                    for x in 0..4 {
+                        sum += (pixels[start + y * stride + x] >> shift) & max;
+                    }
+                }
+                let average = f32::from(sum) * 255. / (16. * f32::from(max));
+                let reference = f32::from(reference) * f32::from(src[3]) / 255.;
+                assert!(
+                    (average - reference).abs() < 0.6,
+                    "{average} vs {reference}"
+                );
+            }
+        }
+    }
 }
 
 // Tint the two dark pools independently of the accent's brightness. A

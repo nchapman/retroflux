@@ -115,22 +115,18 @@ impl<M> Screen<'_, M> {
                 WHITE,
             );
         }
-        Icon::Battery.draw(&mut self.canvas, bounds, WHITE);
-        let fill = if percent <= 10 {
+        let icon = match percent {
+            0 => Icon::Battery,
+            1..=33 => Icon::BatteryLow,
+            34..=66 => Icon::BatteryMedium,
+            _ => Icon::BatteryFull,
+        };
+        let color = if percent <= 10 && !charging {
             Color::rgb(241, 117, 104)
         } else {
             WHITE
         };
-        self.canvas.fill(
-            rect(
-                bounds.x + size * 0.19,
-                bounds.y + size * 0.36,
-                size * 0.48 * f32::from(percent.min(100)) / 100.,
-                size * 0.28,
-            ),
-            fill,
-            0.,
-        );
+        icon.draw(&mut self.canvas, bounds, color);
     }
 
     /// Horizontal category strip. Keep a window around the active category;

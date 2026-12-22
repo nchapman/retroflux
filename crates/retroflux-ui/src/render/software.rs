@@ -215,7 +215,14 @@ fn draw_image(surface: &mut Surface<'_>, quad: &Quad, image: &Image) {
         surface.spans(start..end, rows, |y, span, dst| {
             let i = y - y0 as usize;
             let offset = source_row(dy as usize + i) * pitch + dx as usize + (span.start - start);
-            composite_row(dst, src[offset..].iter().copied(), opacity(i));
+            composite_row(
+                dst,
+                src[offset..].iter().copied(),
+                opacity(i),
+                image.dither,
+                span.start,
+                y,
+            );
         });
         return;
     }
@@ -234,13 +241,35 @@ fn draw_image(surface: &mut Surface<'_>, quad: &Quad, image: &Image) {
         let samples = columns[span.start - start..]
             .iter()
             .map(|&x| src[offset + usize::from(x)]);
-        composite_row(dst, samples, opacity(i));
+        composite_row(dst, samples, opacity(i), image.dither, span.start, y);
     });
 }
 
-fn composite_row(dst: &mut [u16], samples: impl Iterator<Item = [u8; 4]>, opacity: f32) {
+fn composite_row(
+    dst: &mut [u16],
+    samples: impl Iterator<Item = [u8; 4]>,
+    opacity: f32,
+    dither: bool,
+    x: usize,
+    y: usize,
+) {
     let pairs = dst.iter_mut().zip(samples);
-    if opacity == 1. {
+    if dither {
+        // Anchor the 4x4 Bayer thresholds to output pixels, even when Reveal
+        // splits a scanline. Oppose green to red/blue to limit luma variation.
+        const BAYER: [[u16; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+        let thresholds = BAYER[y % 4];
+        for (i, (pixel, [r, g, b, a])) in pairs.enumerate() {
+            let bias = thresholds[(x + i) % 4] * 16 + 8;
+            if a != 255 {
+                *pixel = blend_biased(*pixel, [r, g, b, a], u32::from(bias) * 255);
+                continue;
+            }
+            let rb = |v| (u16::from(v) * 31 + bias) / 255;
+            let green = (u16::from(g) * 63 + (255 - bias)) / 255;
+            *pixel = rb(r) << 11 | green << 5 | rb(b);
+        }
+    } else if opacity == 1. {
         for (pixel, sample) in pairs {
             composite(pixel, sample);
         }
@@ -363,14 +392,19 @@ fn draw_quad(surface: &mut Surface<'_>, quad: &Quad, texels: &[[u8; 4]], pitch: 
     });
 }
 
-fn blend(dst: u16, [r, g, b, a]: [u8; 4]) -> u16 {
+fn blend(dst: u16, color: [u8; 4]) -> u16 {
+    blend_biased(dst, color, 255 * 255 / 2)
+}
+
+fn blend_biased(dst: u16, [r, g, b, a]: [u8; 4], bias: u32) -> u16 {
     // Straight alpha, rounding only once to the destination channel depth.
     let alpha = u32::from(a);
     let channel = |src: u8, shift: u32, max: u32| {
         let old = (u32::from(dst) >> shift) & max;
         let sum = u32::from(src) * max * alpha + old * 255 * (255 - alpha);
         const SCALE: u32 = 255 * 255;
-        ((sum + SCALE / 2) / SCALE) as u16
+        let rounding = if shift == 5 { SCALE - 1 - bias } else { bias };
+        ((sum + rounding) / SCALE) as u16
     };
     channel(r, 11, 31) << 11 | channel(g, 5, 63) << 5 | channel(b, 0, 31)
 }

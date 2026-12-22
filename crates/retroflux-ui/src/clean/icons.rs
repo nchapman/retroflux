@@ -28,7 +28,8 @@ macro_rules! icons {
 icons! {
     Play, Save, Load, Settings, Reset, Quit, Controller, Cartridge, Layers, Folder,
     Heart, Search, Info, Star, Clock, Check, Back, Chevron, Volume, Video, Display,
-    Gear, Delete, Sliders, Palette, Keyboard, Disc, Plus, Minus, Power, Battery, Grid,
+    Gear, Delete, Sliders, Palette, Keyboard, Disc, Plus, Minus, Power, Battery, BatteryLow,
+    BatteryMedium, BatteryFull, Grid,
 }
 
 struct Tinted {

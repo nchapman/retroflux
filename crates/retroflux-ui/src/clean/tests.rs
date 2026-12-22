@@ -86,6 +86,33 @@ fn tabs_space_intrinsic_labels_and_keep_shoulders_at_the_edges() {
     assert!((snes.x + snes.width * 0.5 - 135.).abs() < 2.);
 }
 
+#[cfg(feature = "software")]
+#[test]
+fn header_battery_uses_discrete_lucide_bars() {
+    let mut ui = ui();
+    let view = Viewport::new(640, 480, 480., 1.).unwrap();
+    let mut renderer = crate::SoftwareRenderer::default();
+    for (percent, bars) in [(0, 0), (10, 1), (50, 2), (84, 3), (100, 3)] {
+        let mut screen = Screen::<()>::new(&mut ui, view, Style::Library);
+        screen.header(Header {
+            battery: Some(percent),
+            ..Header::default()
+        });
+        let mut pixels = vec![0; 640 * 480];
+        let frame = screen.finish();
+        renderer.draw(&mut ui, &frame, &mut pixels, 640).unwrap();
+        let row = &pixels[37 * 640 + 583..37 * 640 + 604];
+        // Two sides of the outline and the terminal, plus separated bars.
+        assert_eq!(
+            row.split(|p| p >> 11 < 16)
+                .filter(|s| !s.is_empty())
+                .count(),
+            3 + bars,
+            "{percent}%"
+        );
+    }
+}
+
 #[test]
 fn charging_keeps_the_header_body_and_menu_targets_fixed() {
     let mut ui = ui();

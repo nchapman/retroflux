@@ -157,7 +157,18 @@ impl<M> Canvas<'_, M> {
         pixels: Arc<[u8]>,
         transform: ImageTransform,
     ) {
+        self.place_image(bounds, Image::new(width, height, pixels), transform);
+    }
+
+    /// Allow adjacent RGB565 levels to represent a smooth gradient. Artwork
+    /// and icons keep their exact nearest-neighbor sampling.
+    pub(crate) fn gradient(&mut self, bounds: Rect, width: u32, height: u32, pixels: Arc<[u8]>) {
         let mut image = Image::new(width, height, pixels);
+        image.dither = true;
+        self.place_image(bounds, image, ImageTransform::default());
+    }
+
+    fn place_image(&mut self, bounds: Rect, mut image: Image, transform: ImageTransform) {
         let mut bounds = self.frame.viewport.pixels(bounds);
         if bounds.width <= 0.
             || bounds.height <= 0.

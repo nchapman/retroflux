@@ -30,6 +30,7 @@ pub(crate) struct Image {
     pub rotation: [f32; 2], // cosine, sine
     pub opacity: [f32; 2],
     pub flip_y: bool,
+    pub dither: bool,
 }
 
 impl Image {
@@ -51,6 +52,7 @@ impl Image {
             rotation: [1., 0.],
             opacity: [1.; 2],
             flip_y: false,
+            dither: false,
         }
     }
 }

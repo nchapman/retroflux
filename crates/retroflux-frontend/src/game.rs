@@ -209,12 +209,23 @@ impl<C: Control> GameScreen<C> {
         before_present: impl FnOnce(),
     ) -> AppResult<Draw> {
         let now = Instant::now();
-        self.prepare(presenter, now);
+        self.prepare(presenter, now, None);
         self.present(presenter, size, before_present, now)
     }
 
-    fn prepare(&mut self, presenter: &mut impl Presentation, now: Instant) {
+    pub(crate) fn prepare(
+        &mut self,
+        presenter: &mut impl Presentation,
+        now: Instant,
+        power: Option<&mut crate::power::Monitor>,
+    ) {
         self.update(now);
+        // Queued input can open Pause during this update. Share the library's
+        // latest reading immediately, without polling during active gameplay.
+        if let (Some(pause), Some(power)) = (&mut self.menu, power) {
+            power.update(now);
+            pause.battery = power.battery;
+        }
         if self.video != self.applied
             && let Some(next) = self.video
         {

@@ -59,8 +59,9 @@ game opens the [game menu](cli.md#windowed-shortcuts).
 
 For a dedicated device, use `retroflux ui --fullscreen /path/to/Retroflux`
 as the startup command in a graphical session. Use a writable local root. This doesn't install a login service or change power settings.
-On Linux, the library shows a battery gauge when a system battery exposes
-capacity through sysfs. A plus beside the gauge means charging.
+On Linux, Clean shows the same battery gauge in the library, pause menu and
+settings when the host reports a system battery through sysfs. A plus means
+charging. Hosts without a reading show only the clock.
 
 While **Save State** or **Load State** is highlighted, use Left and Right
 to choose a slot. The preview shows the selected number.

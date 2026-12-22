@@ -50,15 +50,6 @@ fn demo_name(index: usize) -> String {
     }
 }
 
-fn status(battery: Option<Battery>, clock: &str) -> Header<'_> {
-    Header {
-        status: clock,
-        battery: battery.map(|b| b.percent.min(100)),
-        charging: battery.is_some_and(|b| b.charging),
-        ..Header::default()
-    }
-}
-
 fn checked(current: bool) -> Trailing<'static> {
     if current {
         Trailing::Check
@@ -170,7 +161,7 @@ pub struct Menu {
     organizer: Option<organize::Organizer>,
     sizes: Option<(ListState, u16)>,
     zoom: Option<u16>,
-    power: super::power::Monitor,
+    pub(crate) power: super::power::Monitor,
 }
 
 impl Menu {
@@ -213,7 +204,7 @@ impl Menu {
         }
     }
 
-    /// Read the host battery off the UI thread while browsing the library.
+    /// Read the host battery off the UI thread for library and pause headers.
     pub fn set_battery_reader(&mut self, read: fn() -> Option<Battery>) {
         self.power.reader = Some(read);
     }
@@ -772,7 +763,7 @@ impl Menu {
         let mut screen = Screen::with_accent(ui, viewport, style, self.accent());
         let percent = self.percent();
         let clock = chrono::Local::now().format("%H:%M").to_string();
-        let header = status(self.power.battery, &clock);
+        let header = crate::ui::status(self.power.battery, &clock);
         if self.starting() {
             screen.message("Loading library…");
         } else if let Some(message) = &self.error {

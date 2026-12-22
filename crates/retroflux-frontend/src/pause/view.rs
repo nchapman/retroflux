@@ -82,11 +82,6 @@ impl Menu {
         let mut screen = Screen::with_accent(&mut self.ui, viewport, style, self.accent);
         screen.header(Header {
             title: &self.panel.name,
-            status: &if status.is_some_and(|text| text != "Paused") {
-                String::new()
-            } else {
-                chrono::Local::now().format("%H:%M").to_string()
-            },
             context: if paused {
                 self.system.as_deref().unwrap_or("Paused")
             } else {
@@ -97,7 +92,10 @@ impl Menu {
             } else {
                 Icon::Cartridge
             },
-            ..Header::default()
+            ..crate::ui::status(
+                self.battery,
+                &chrono::Local::now().format("%H:%M").to_string(),
+            )
         });
         if let Some(tab) = tab {
             screen.tabs(&TABS.map(|(name, _)| name), tab, Hit::Tab);

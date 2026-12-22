@@ -13,7 +13,6 @@ impl<C: Control> super::GameScreen<C> {
         now: Instant,
         library: impl FnOnce() -> (&'a mut retroflux_ui::Ui, &'a retroflux_ui::Frame<M>),
     ) -> super::AppResult<super::Draw> {
-        self.prepare(presenter, now);
         if size.0 == 0 || size.1 == 0 || (self.portal.waiting() && self.menu_open()) {
             self.portal.interrupt(&mut self.control);
         }

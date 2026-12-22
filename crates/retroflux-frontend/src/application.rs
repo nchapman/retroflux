@@ -182,8 +182,13 @@ impl<B: Backend> Application<B> {
     }
 
     pub fn deadline(&mut self) -> Option<Instant> {
-        if let Some(game) = self.game() {
-            return game.screen()?.deadline();
+        if let Some(game) = &mut self.game {
+            let screen = game.screen()?;
+            let power = screen
+                .menu_open()
+                .then(|| self.menu.power.deadline())
+                .flatten();
+            return screen.deadline().into_iter().chain(power).min();
         }
         self.menu
             .deadline()
@@ -253,6 +258,7 @@ impl<B: Backend> Application<B> {
                 screen.accent = self.menu.accent();
                 screen.zoom = f32::from(self.menu.percent()) / 100.;
             }
+            screen.prepare(presenter, now, Some(&mut self.menu.power));
             let draw = screen.draw_with_library(presenter, size, before_present, now, || {
                 let frame = self.frame.get_or_insert_with(|| {
                     let zoom = f32::from(self.menu.layout_percent()) / 100.;

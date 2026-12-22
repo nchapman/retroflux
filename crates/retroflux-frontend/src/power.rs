@@ -12,16 +12,21 @@ pub struct Battery {
 pub(super) struct Monitor {
     pub battery: Option<Battery>,
     pub reader: Option<fn() -> Option<Battery>>,
-    pending: Option<Receiver<Option<Battery>>>,
+    pending: Option<(Receiver<Option<Battery>>, Instant)>,
     due: Option<Instant>,
 }
 
 impl Monitor {
     pub fn update(&mut self, now: Instant) -> bool {
-        if let Some(rx) = &self.pending {
+        if let Some((rx, wake)) = &mut self.pending {
             let value = match rx.try_recv() {
                 Ok(value) => value,
-                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Empty) => {
+                    if now >= *wake {
+                        *wake = now + Duration::from_millis(100);
+                    }
+                    return false;
+                }
                 Err(mpsc::TryRecvError::Disconnected) => None,
             };
             self.pending = None;
@@ -39,18 +44,15 @@ impl Monitor {
                 })
                 .is_ok()
             {
-                self.pending = Some(rx);
+                self.pending = Some((rx, now + Duration::from_millis(100)));
             }
         }
         false
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        if self.pending.is_some() {
-            Some(Instant::now() + Duration::from_millis(100))
-        } else {
-            self.due
-        }
+        // Hosts compare this against the current time again after waking.
+        self.pending.as_ref().map(|(_, wake)| *wake).or(self.due)
     }
 }
 
@@ -71,15 +73,21 @@ mod tests {
         let due = monitor.deadline().unwrap();
         let now = Instant::now();
         let (tx, rx) = mpsc::channel();
-        monitor.pending = Some(rx);
+        monitor.pending = Some((rx, now));
         assert!(!monitor.update(now));
-        assert!(monitor.deadline().unwrap() < due);
+        let wake = monitor.deadline().unwrap();
+        assert!(wake < due);
+        assert_eq!(
+            monitor.deadline(),
+            Some(wake),
+            "querying a wake must not postpone it"
+        );
         tx.send(monitor.battery).unwrap();
         assert!(!monitor.update(now));
         assert_eq!(monitor.deadline(), Some(due));
 
         let (tx, rx) = mpsc::channel();
-        monitor.pending = Some(rx);
+        monitor.pending = Some((rx, now));
         drop(tx);
         assert!(monitor.update(now));
         assert_eq!(monitor.battery, None);
