@@ -40,7 +40,9 @@ pub fn command() -> Command {
     Command::new("profile")
         .about("Analyze native frame timings, work counters and sampled stacks offline")
         .subcommand_required(true)
-        .subcommand(report("report").about("Inspect one capture or combine sampled routes"))
+        .subcommand(report("report").about("Inspect one capture or combine sampled routes")
+            .arg(file("control").required(false)
+                .help("Contrast one sampled input with a disjoint window of the same route and build")))
         .subcommand(Command::new("opportunities")
             .about("Print shared work patterns, coverage and sampled hotspots as JSON")
             .arg(captures()))
@@ -152,7 +154,14 @@ pub fn run(args: &ArgMatches) -> AppResult<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    let files = retroflux_profile::render_bundle(&captures, base.as_deref(), name)?;
+    let files = if mode == "report" && args.contains_id("control") {
+        let [target] = captures.as_slice() else {
+            return Err("--control needs exactly one --input".into());
+        };
+        retroflux_profile::render_windows(target, &read(path("control"))?, name)?
+    } else {
+        retroflux_profile::render_bundle(&captures, base.as_deref(), name)?
+    };
     let default_brief = output.with_extension("md");
     let brief = args
         .get_one::<PathBuf>("markdown")

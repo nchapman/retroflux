@@ -140,8 +140,16 @@ canvas { width:100%; display:block }
 <section id="worklist" class="panel" tabindex="-1" hidden>
   <div class="pad">
     <h2>Investigate first</h2>
-    <p class="hint">Largest confirmed regression first, then the leading counter and sampled subsystems by time share. These are tests to run, not predicted savings.</p>
+    <p class="hint" id="order">Largest confirmed regression first, then the leading counter and sampled subsystems by time share. These are tests to run, not predicted savings.</p>
     <p class="hint" id="leadScope"></p>
+    <div id="windowDiff" hidden>
+      <div class="scroll"><table id="costDiff" aria-label="Sampled cost by window"></table></div>
+      <details><summary>Compare work per frame</summary>
+        <p class="hint">Select a counter to plot the target. Missing means unrecorded.</p>
+        <input type="search" id="workFilter" aria-label="Filter window counters" placeholder="Filter counters…">
+        <div class="scroll" style="max-height:340px"><table id="workDiff" aria-label="Work per frame by window"></table></div>
+      </details>
+    </div>
   </div>
   <ol id="leads"></ol>
 </section>
@@ -478,6 +486,29 @@ function worklist(leads, signals) {
   const route = name => report.cases.find(c => c.name === name);
   $('leadScope').textContent = 'Evidence covers full routes; select frames to zoom or a leaf to inspect stacks.' +
     (report.cases.some(c => c.trial_count === 1) ? ' Single-trial timings present. Repeat before drawing conclusions.' : '');
+  const diff = report.window_contrast;
+  if (diff) {
+    $('order').textContent = diff.summary;
+    $('leadScope').textContent = 'Estimates from sampled leaves. Timelines, stacks and ordinary rollups cover the target only.';
+    $('windowDiff').hidden = false;
+    row($('costDiff'),['Subsystem','Target µs/frame','Control µs/frame','Δ µs/frame'],'th');
+    const us = n => (n/1000).toFixed(2);
+    for (const d of diff.subsystems) {
+      row($('costDiff'),[d.name,us(d.target_ns),us(d.control_ns),(d.delta_ns>0?'+':'')+us(d.delta_ns)]);
+    }
+    row($('workDiff'),['Counter','Target','Control'],'th');
+    const events = n => n == null ? 'missing' : n.toLocaleString('en-US',{maximumSignificantDigits:7});
+    for (const [counter, d] of Object.entries(diff.counters)) {
+      if (d.target === 0 && d.control === 0) continue;
+      const label = d.target == null ? counter : link(counter, () => inspectLead(report.cases[0],{counter}));
+      row($('workDiff'),[label,events(d.target),events(d.control)]);
+    }
+    $('workFilter').oninput = () => {
+      for (const tr of $('workDiff').rows) {
+        if (tr.rowIndex) tr.hidden = !matches(tr.cells[0].textContent, 'workFilter');
+      }
+    };
+  }
   leads.forEach((lead, i) => {
     const c = route(lead.game);
     const item = element('li','');

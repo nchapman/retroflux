@@ -2,7 +2,7 @@
 //! generic argument may name a different one, so neither establishes ownership.
 use super::{BTreeMap, Value, json};
 
-fn subsystem(symbol: &str) -> &'static str {
+pub(crate) fn subsystem(symbol: &str) -> &'static str {
     let path = symbol.trim_start_matches('<');
     let Some((root, rest)) = path.split_once("::") else {
         return "Other";

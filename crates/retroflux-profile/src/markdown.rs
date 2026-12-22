@@ -57,7 +57,28 @@ pub(super) fn brief(report: &Report, json_name: &str) -> String {
 }
 
 fn worklist(out: &mut String, report: &Report) {
-    out.push_str("\n## Investigate first\n\nLargest confirmed regression first, then the leading counter and sampled subsystems by time share. These are tests to run, not predicted savings.\n");
+    out.push_str("\n## Investigate first\n\n");
+    if let Some(diff) = &report.window_contrast {
+        writeln!(out, "{}\n", diff.summary).unwrap();
+        out.push_str("| Subsystem | Target µs/frame | Control µs/frame | Δ µs/frame |\n|---|---:|---:|---:|\n");
+        for d in &diff.subsystems {
+            writeln!(
+                out,
+                "| {} | {:.2} | {:.2} | {:+.2} |",
+                d.name,
+                d.target_ns / 1000.,
+                d.control_ns / 1000.,
+                d.delta_ns / 1000.
+            )
+            .unwrap();
+        }
+        out.push_str("\nEstimates from sampled leaves. The timelines, stacks and ordinary rollups below cover the target only.\n");
+    } else {
+        out.push_str("Largest confirmed regression first, then the leading counter and sampled subsystems by time share. These are tests to run, not predicted savings.\n");
+    }
+    if report.worklist.iter().any(|lead| lead.windows.len() == 2) {
+        out.push_str("\nAfter sampling both windows, use `profile report --input slow/capture.json --control other/capture.json --output windows.json --html windows.html` to rank cost differences.\n");
+    }
     for (i, lead) in report.worklist.iter().enumerate() {
         writeln!(
             out,
@@ -262,6 +283,19 @@ fn queries(out: &mut String, json_name: &str, first: &CaseReport, report: &Repor
 jq '.worklist[0]' "$report"
 "#,
     );
+    if report.window_contrast.is_some() {
+        out.push_str(
+            r#"
+# Largest estimated increases; hits are [target, control]
+jq '.window_contrast.leaves[:10]' "$report"
+
+# Work per frame by counter; null means unrecorded. Narrow the prefix to a device.
+jq -r --arg prefix "" '.window_contrast.counters | to_entries[]
+  | select(.key | startswith($prefix)) | select(.value.target != .value.control)
+  | [.key, (.value.target // "missing"), (.value.control // "missing")] | @tsv' "$report"
+"#,
+        );
+    }
     if suite["moving_counters"][0].is_object() {
         out.push_str(
             r#"

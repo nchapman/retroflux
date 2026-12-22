@@ -195,6 +195,32 @@ the highest mean frame time. This is a search order, not an estimate of savings.
   estimate for the same leading leaf in another qualifying game, if available.
   Collect new stacks to attribute time to a particular window.
 
+### What costs more in the slow window?
+
+Re-capture both windows with native sampling enabled. A full-route stack
+cannot be assigned to a particular frame. Put the suspected expensive
+interval first:
+
+```sh
+retroflux-lab profile report --input slow/capture.json --control fast/capture.json \
+  --output windows.json --html windows.html
+```
+
+Use two disjoint, unpaired, single-route captures of the same recording,
+content, build revision and toolchain with at least 100 samples each.
+Unlike `profile compare`, this compares **different guest work**, not
+performance before and after a code change. Don't use it to declare a gain.
+The ordinary report and stack inspector cover only the target; the control
+doesn't count as a second game.
+
+The worklist ranks up to three positive differences with at least ten target
+leaf hits. For each side, estimated self time per frame is the leaf's sample
+fraction times the mean frame-median time. Inspect the subsystem table first,
+then check work per frame to distinguish increased volume from increased
+cost. In JSON, `window_contrast.leaves` includes decreases too. Hit counts
+are in target, control order; zero hits can reflect sampling noise.
+`window_contrast.counters` marks unrecorded values as null.
+
 ### Find a subsystem without an oracle
 
 For one or more sampled routes, start in **Subsystem hotspots** or read

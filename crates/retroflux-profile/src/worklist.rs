@@ -146,6 +146,18 @@ fn counter_lead(case: &CaseReport, signal: &Value, others: &[Value]) -> Lead {
     }
 }
 
+pub(super) fn callers<'a>(case: &'a CaseReport, symbol: &str) -> BTreeMap<&'a String, u64> {
+    let mut callers = BTreeMap::new();
+    for stack in &case.stacks {
+        if stack.frames.last().is_some_and(|name| name == symbol)
+            && let Some(caller) = stack.frames.iter().rev().find(|s| s.as_str() != symbol)
+        {
+            *callers.entry(caller).or_insert(0u64) += stack.count;
+        }
+    }
+    callers
+}
+
 fn sample_lead(cases: &[CaseReport], group: &Value) -> Option<Lead> {
     // Use the costliest top leaf per frame, not the game with most repeats.
     let cost = |r: &Value| {
@@ -162,15 +174,9 @@ fn sample_lead(cases: &[CaseReport], group: &Value) -> Option<Lead> {
     let case = cases.iter().find(|c| c.name == route["game"])?;
     let leaf = &route["leaves"][0];
     let symbol = leaf["symbol"].as_str()?;
-    let mut callers = BTreeMap::new();
-    for stack in &case.stacks {
-        if stack.frames.last().is_some_and(|name| name == symbol)
-            && let Some(caller) = stack.frames.iter().rev().find(|s| s.as_str() != symbol)
-        {
-            *callers.entry(caller).or_insert(0u64) += stack.count;
-        }
-    }
-    let caller = callers.into_iter().max_by_key(|(_, hits)| *hits);
+    let caller = callers(case, symbol)
+        .into_iter()
+        .max_by_key(|(_, hits)| *hits);
     let mut evidence = format!(
         "{:.1}% of sampled route time (weighted). Top leaf here: {}/{} samples, ~{:.2} µs/frame.",
         group["share_pct"].as_f64()?,

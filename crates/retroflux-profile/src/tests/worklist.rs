@@ -63,6 +63,30 @@ fn contrast_uses_disjoint_windows_and_notes_other_work_that_changed() {
 }
 
 #[test]
+fn window_contrast_needs_independent_intervals_of_one_sampled_route() {
+    let mut input = profile();
+    input["cases"][0]["stacks"][0]["count"] = json!(100);
+    let bytes = serde_json::to_vec(&input).unwrap();
+    let run = |other: &Value| render_windows(&bytes, other.to_string().as_bytes(), "report.json");
+    let mut control = input.clone();
+    control["cases"][0]["first"] = json!(13);
+    assert!(run(&control).is_err());
+    control["cases"][0]["first"] = json!(14);
+    control["cases"][0]["digest"] = json!("d".repeat(64));
+    let files = run(&control).unwrap();
+    assert!(files.markdown.contains("Check the window selection"));
+    for (path, value) in [
+        ("/revision", json!("different")),
+        ("/cases/0/recording_checksum", json!("d".repeat(64))),
+        ("/cases/0/stacks/0/count", json!(99)),
+    ] {
+        let mut invalid = control.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert!(run(&invalid).is_err(), "{path}");
+    }
+}
+
+#[test]
 fn an_inactive_slow_window_is_not_matched_to_another_zero() {
     let mut input = profile();
     let case = &mut input["cases"][0];

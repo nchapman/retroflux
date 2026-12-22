@@ -2,6 +2,7 @@
 //! Neither counter associations nor sampled shares predict savings.
 mod exposure;
 mod subsystems;
+pub(super) use subsystems::subsystem;
 
 use std::collections::BTreeMap;
 

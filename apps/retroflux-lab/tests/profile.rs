@@ -28,6 +28,47 @@ fn lab(root: &Path, mode: &str) -> Command {
 }
 
 #[test]
+fn report_can_rank_window_differences_without_counting_a_game_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut target = capture();
+    for key in ["pairing", "pair_id"] {
+        target.as_object_mut().unwrap().remove(key);
+    }
+    target["cases"][0]["trials"] = json!([[20000, 20000]]);
+    target["cases"][0]["stacks"] = json!([
+        {"frames":["draw", "ppu::tile"], "count":30},
+        {"frames":["cpu::step"], "count":70}
+    ]);
+    let mut control = target.clone();
+    control["cases"][0]["first"] = json!(1);
+    control["cases"][0]["trials"] = json!([[15000, 15000]]);
+    control["cases"][0]["stacks"] = json!([{"frames":["cpu::step"],"count":200}]);
+    control["cases"][0]["counters"] = json!({"cpu.ops":[3,4]});
+    fs::write(root.join("capture.json"), target.to_string()).unwrap();
+    fs::write(root.join("control.json"), control.to_string()).unwrap();
+    let result = lab(root, "report")
+        .args(["index.html", "--control", "control.json"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let report: Value =
+        serde_json::from_slice(&fs::read(root.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report["opportunities"]["games"], 1);
+    assert_eq!(report["worklist"][0]["symbol"], "ppu::tile");
+    assert_eq!(report["worklist"][0]["caller"], "draw");
+    let diff = &report["window_contrast"];
+    assert_eq!(diff["subsystems"][0]["name"], "Video");
+    assert_eq!(diff["subsystems"][0]["delta_ns"], 6000.);
+    assert_eq!(diff["subsystems"][1]["delta_ns"], -1000.);
+    assert!(diff["counters"]["ppu.lines"]["control"].is_null());
+    assert!(diff["counters"]["cpu.ops"]["target"].is_null());
+    let brief = fs::read_to_string(root.join("report.md")).unwrap();
+    assert!(brief.contains("Video | 6.00 | 0.00 | +6.00"));
+    assert!(brief.contains("ppu::tile"));
+}
+
+#[test]
 fn report_is_self_contained_and_never_overwrites() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

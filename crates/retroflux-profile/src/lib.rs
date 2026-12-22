@@ -16,6 +16,8 @@ mod opportunities;
 mod stats;
 #[cfg(test)]
 mod tests;
+mod window_contrast;
+pub use window_contrast::render_windows;
 mod worklist;
 
 const MAX_SAFE: u64 = (1 << 53) - 1;
@@ -140,6 +142,8 @@ struct Report {
     schema: &'static str,
     toolchain: String,
     worklist: Vec<worklist::Lead>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window_contrast: Option<window_contrast::Contrast>,
 }
 
 #[derive(Serialize)]
@@ -204,7 +208,10 @@ pub fn render_bundle(
     if base.is_some() && inputs.len() != 1 {
         return Err("comparison needs one capture per side".into());
     }
-    let report = build(parse_set(inputs)?, base)?;
+    render_report(build(parse_set(inputs)?, base)?, json_name)
+}
+
+fn render_report(report: Report, json_name: &str) -> Result<ReportFiles, String> {
     let markdown = markdown::brief(&report, json_name);
     let json = serde_json::to_string(&report).map_err(|err| err.to_string())?;
     let html = embed(&json);
@@ -216,9 +223,12 @@ pub fn render_bundle(
 }
 
 fn parse_set(inputs: &[&[u8]]) -> Result<Profile, String> {
+    parse_budgeted(inputs, &mut (MAX_BYTES / 2))
+}
+
+fn parse_budgeted(inputs: &[&[u8]], remaining: &mut usize) -> Result<Profile, String> {
     let (first, rest) = inputs.split_first().ok_or("missing profile")?;
-    let mut remaining = MAX_BYTES / 2;
-    let mut combined = decode(first, &mut remaining)?;
+    let mut combined = decode(first, remaining)?;
     let mut size = first.len();
     let mut names: BTreeSet<_> = combined.cases.iter().map(|c| c.name.clone()).collect();
     for bytes in rest {
@@ -226,7 +236,7 @@ fn parse_set(inputs: &[&[u8]]) -> Result<Profile, String> {
             return Err("combined captures exceed 32 MiB".into());
         }
         size += bytes.len();
-        let part = decode(bytes, &mut remaining)?;
+        let part = decode(bytes, remaining)?;
         if combined.project != part.project
             || combined.revision != part.revision
             || combined.toolchain != part.toolchain
@@ -333,6 +343,7 @@ fn build(profile: Profile, base: Option<&[u8]>) -> Result<Report, String> {
     let opportunities = drilldown::summary(suite.summary(), profile.drilldowns);
     Ok(Report {
         worklist: worklist::rank(&cases, &opportunities),
+        window_contrast: None,
         opportunities,
         base: base.map(|b| b.revision),
         cases,
