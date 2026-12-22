@@ -119,9 +119,14 @@ main.wrap {
   justify-content: center;
 }
 .portal {
+  position: relative;
   height: 100%;
 }
-.portal[inert] .game-frame {
+.portal > .game-frame {
+  z-index: 1;
+}
+.portal[inert] .game-frame,
+.picture:has(> .playback) .game-frame {
   transition: none;
 }
 .display {
@@ -337,6 +342,9 @@ legend output {
   color: var(--violet);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
+}
+.transition-control .segments button {
+  font-size: 12px;
 }
 .transition-control legend {
   width: 100%;

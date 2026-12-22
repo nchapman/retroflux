@@ -1,6 +1,12 @@
 import { initial, menuRows, move, type Action, type State } from "./menu.ts";
 
-export const transitions = ["Iris", "Shutter", "Fade", "Instant"] as const;
+export const transitions = [
+  "Iris",
+  "Reveal",
+  "Shutter",
+  "Fade",
+  "Instant",
+] as const;
 export type Transition = (typeof transitions)[number];
 export type Scene = { state: State; effect?: Transition; pending?: State };
 export const firstScene: Scene = { state: initial };
@@ -13,20 +19,26 @@ function demo(state: State): State {
   return { ...move(state, { screen: "Pause menu" }), playing: true };
 }
 
-// Keep one scene mounted. Commit the destination only when the aperture is shut.
+// Keep one menu mounted. Only transitions through black need a midpoint swap.
 export function step(
   scene: Scene,
   action: SceneAction,
   transition: Transition,
 ): Scene {
   const { state, pending, effect } = scene;
-  if (action === "advance")
+  if (action === "advance") {
+    if (effect === "Reveal") return { state: pending ?? state };
     return pending ? { state: pending, effect } : { state };
+  }
   if (effect) return scene;
   const next = action === "try" ? demo(state) : move(state, action);
   const launch = state.screen === "Library" && next.playing;
   const quit = state.dialog === "Quit Game" && action === "select";
-  if (action === "try" || launch || quit)
+  if (action === "try" || launch || quit) {
+    // On exit, the destination must already be underneath the shrinking frame.
+    if (transition === "Reveal" && !next.playing)
+      return { state: next, effect: transition };
     return { state, pending: next, effect: transition };
+  }
   return { state: next };
 }

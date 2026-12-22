@@ -14,16 +14,18 @@ const frames = {
 
 export function Portal({
   effect,
-  closing,
+  pending,
   send,
   children,
 }: {
   effect?: Transition;
-  closing: boolean;
+  pending: boolean;
   send: Dispatch<SceneAction>;
   children: ReactNode;
 }) {
   const surface = useRef<HTMLDivElement>(null);
+  const game = useRef<HTMLDivElement>(null);
+  const reveal = effect === "Reveal";
   useLayoutEffect(() => {
     if (!effect) return;
     if (
@@ -35,9 +37,11 @@ export function Portal({
     }
     let animation: Animation;
     try {
-      animation = surface.current!.animate(frames[effect], {
-        duration: closing ? 245 : 335,
-        delay: closing ? 0 : 45,
+      const target = reveal ? game.current! : surface.current!;
+      const closing = reveal ? !pending : pending;
+      animation = target.animate(reveal ? frames.Iris : frames[effect], {
+        duration: reveal ? 480 : closing ? 245 : 335,
+        delay: reveal || closing ? 0 : 45,
         direction: closing ? "normal" : "reverse",
         easing: "cubic-bezier(.42,0,.58,1)",
         fill: "both",
@@ -61,10 +65,11 @@ export function Portal({
       window.clearTimeout(fallback);
       animation.cancel();
     };
-  }, [effect, closing, send]);
+  }, [effect, pending, reveal, send]);
   return (
     <div className="portal" inert={!!effect} ref={surface}>
       {children}
+      {reveal && <div ref={game} aria-hidden="true" className="game-frame" />}
     </div>
   );
 }

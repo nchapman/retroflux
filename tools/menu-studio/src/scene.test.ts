@@ -24,6 +24,28 @@ test("launch keeps the library until closed and ignores input until fully open",
   assert.equal(step(ready, "back", "Iris").state.playing, false);
 });
 
+test("Reveal opens over the library and finishes in a single pass", () => {
+  const library = run({ screen: "Library" }, "down");
+  const launch = step(library, "select", "Reveal");
+  assert.equal(launch.state, library.state);
+  assert.equal(launch.pending?.playing, true);
+  assert.equal(step(launch, "back", "Reveal"), launch);
+  const ready = step(launch, "advance", "Reveal");
+  assert.equal(ready.state.game, "Star Circuit");
+  assert.equal(ready.state.playing, true);
+  assert.equal(ready.effect, undefined);
+});
+
+test("Reveal uncovers the destination library while the game contracts", () => {
+  const quit = step(run("up", "select"), "select", "Reveal");
+  assert.equal(quit.state.screen, "Library");
+  assert.equal(quit.pending, undefined);
+  assert.equal(quit.effect, "Reveal");
+  const ready = step(quit, "advance", "Reveal");
+  assert.equal(ready.effect, undefined);
+  assert.equal(ready.state, quit.state);
+});
+
 test("only confirmed quit transitions back to the library", () => {
   const confirm = run("up", "select");
   assert.equal(confirm.effect, undefined);

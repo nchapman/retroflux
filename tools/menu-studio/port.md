@@ -41,10 +41,16 @@ uses two horizontal panels; Fade goes through black. The prototype closes in
 245 ms, holds for 45 ms and opens in 335 ms. Instant and reduced motion skip
 both phases. Don't queue input across the handoff.
 
-For the port, reveal the destination once its first frame is ready, not on
-a timer alone. Draw only one scene at a time. A software iris can cover the
-outside of the circle with two opaque spans per row; no second scene texture
-or per-pixel distance test is necessary. Verify costs on each renderer.
+Reveal instead opens the game frame directly over the library in one 480 ms
+pass. On quit the same circle contracts to uncover the library. No black
+midpoint or zoom: the game keeps its final scale throughout.
+
+For the port, wait for the first game frame before opening. Iris needs only
+one scene at a time: software can cover the outside of the circle with two
+opaque spans per row. Reveal needs both sources briefly. Reuse the first or
+last game frame over a static menu, copying only the span inside the circle
+on each row. Neither effect needs a per-pixel distance test. Measure memory
+and frame time on each renderer before choosing a default.
 
 ## One responsive layout
 

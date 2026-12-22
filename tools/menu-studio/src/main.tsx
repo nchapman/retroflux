@@ -220,7 +220,7 @@ function App() {
               </Button>
             )}
             <div className={"display " + designs[design][0].toLowerCase()}>
-              <Portal effect={effect} closing={!!pending} send={send}>
+              <Portal effect={effect} pending={!!pending} send={send}>
                 <Preview
                   state={state}
                   send={send}
