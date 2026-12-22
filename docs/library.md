@@ -282,6 +282,8 @@ core offers at least one image. Highlighting an image doesn't insert it.
 
 Press **F1** or **L3 + R3** in the player for the [game menu](cli.md#windowed-shortcuts),
 or **Esc** to quit directly. The game, menu and library share one window.
+The [shared worker](../crates/retroflux-frontend/src/playback/worker.rs) runs
+the core and receives keyboard and controller input from the desktop host.
 Quitting a game returns to the same row and scroll position after saving;
 closing the window exits the application. The launcher keeps game saves and core
 preferences under `Saves/`, and UI history and appearance under `.retroflux/`
@@ -300,7 +302,7 @@ the resume point. The launcher reserves `.state255` for this, separate from
 manual slots 0–9. A newer battery file takes priority. Damaged or incompatible
 snapshots are skipped and preserved until you launch fresh. If the core itself
 rejects a restore, the launch stops rather than continuing with partially
-restored memory. Use Fresh to recover. Standalone `run` never auto-resumes.
+restored memory. Use Fresh to recover. Headless `run` never auto-resumes.
 
 ### Recover multi-disc progress
 

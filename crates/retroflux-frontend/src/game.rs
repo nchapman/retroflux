@@ -1,5 +1,4 @@
-//! The same in-game screen runs in the launcher and standalone player. Device
-//! and worker handles stay on the other side of `Control`.
+//! The library’s in-game screen. Device and worker handles stay behind `Control`.
 mod overlay;
 
 use std::sync::Arc;

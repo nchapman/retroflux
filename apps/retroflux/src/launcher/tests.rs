@@ -1,31 +1,7 @@
 use super::*;
-use crate::config::CorePath;
 use retroflux_library::Catalog;
 use std::env::consts::DLL_SUFFIX;
 use std::fs;
-
-/// Select the first system and game through the actual desktop CLI and browser.
-pub(crate) fn first_game(path: &std::path::Path) -> crate::config::LaunchConfig {
-    use retroflux_frontend::menu::Message;
-    use std::time::{Duration, Instant};
-    let args = command()
-        .try_get_matches_from(["ui", path.to_str().unwrap()])
-        .unwrap();
-    let (mut menu, player) = setup(&args).unwrap();
-    let player = player.unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    for _ in 0..2 {
-        while menu.loading() {
-            assert!(Instant::now() < deadline);
-            menu.update();
-            std::thread::yield_now();
-        }
-        if let Some(game) = menu.apply(Message::Browse(0)) {
-            return player.settings(&game).unwrap();
-        }
-    }
-    panic!("no launchable game")
-}
 
 #[test]
 fn discovered_games_use_installed_defaults_and_only_trusted_overrides() {
@@ -52,19 +28,18 @@ fn discovered_games_use_installed_defaults_and_only_trusted_overrides() {
     assert_eq!(game.name, "My game");
     let launch = || {
         let root = Root::open(&base).unwrap();
-        player::Player::new(&root).unwrap().settings(&game).unwrap()
+        resolver(&root).unwrap().resolve(&game).unwrap()
     };
     let expected = {
         fs::create_dir(base.join("cores")).unwrap();
         let gb = base.join(format!("cores/retroflux_gb_libretro{DLL_SUFFIX}"));
         fs::write(&gb, []).unwrap();
-        CorePath::Library(gb)
+        gb
     };
     let args = launch();
     assert_eq!(args.core, expected);
-    assert_eq!(args.directories.system, base.join("bios"));
-    assert_eq!(args.directories.save, base.join("Saves"));
-    assert_eq!(args.content.as_ref(), Some(&game.path));
+    assert_eq!(args.system, base.join("bios"));
+    assert_eq!(args.save, base.join("Saves"));
     fs::create_dir_all(base.join("cores")).unwrap();
     let custom = base.join(format!("cores/custom_libretro{DLL_SUFFIX}"));
     fs::write(&custom, []).unwrap();
@@ -79,7 +54,7 @@ fn discovered_games_use_installed_defaults_and_only_trusted_overrides() {
         "[games]\n'gb/Game.gb' = 'custom'",
     )
     .unwrap();
-    assert_eq!(launch().core, CorePath::Library(custom));
+    assert_eq!(launch().core, custom);
 }
 
 #[test]

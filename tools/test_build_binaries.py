@@ -112,6 +112,18 @@ class PlaybackTests(unittest.TestCase):
             self.assertIn('suspend_screensaver_enable = "false"', cfg.splitlines())
             self.assertIn('desktop_menu_enable = "false"', cfg.splitlines())
 
+    def test_retroflux_probes_are_bounded_and_headless(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for load, phase in ((False, 'Saved'), (True, 'Loaded')):
+                output = f'{phase} state 0: test\nFrames: 120\n'.encode()
+                with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess(
+                        [], 0, output, b'')) as run:
+                    desktop_smoke.play(Path(tmp), 'retroflux', 'core', 'rom', False, load)
+                self.assertEqual(run.call_args.args[0], [
+                    'retroflux', 'run', '--core', 'core', '--headless', '--frames', '120',
+                    '--system-dir', 'system', '--save-dir', 'save',
+                    '--load-state' if load else '--save-state', '0', 'rom'])
+
     def test_retroflux_requires_requested_phase_and_frame_count(self):
         log = 'Saved state 0: test\nFrames: 120\n'
         self.assertTrue(desktop_smoke.validate(log, reference=False, load=False))

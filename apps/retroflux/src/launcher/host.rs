@@ -1,10 +1,10 @@
 use std::error::Error;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use retroflux_frontend::WgpuDisplay;
 use retroflux_frontend::{Application, Event, Platform, menu::Menu};
-use retroflux_input::{Button, Gamepads};
+use retroflux_input::{Button, Gamepads, Pad};
 use retroflux_video::{Presenter, Scale};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -13,17 +13,18 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
-use super::player::Player;
-use crate::sound::Warmup;
-use crate::windowed::{Game, Notice, SharedPads};
+use super::Resolver;
+use retroflux_frontend::playback::{Game, Resources};
+use retroflux_libretro::LibretroCore;
+use retroflux_window::{KeyAction, PendingFrame};
 
 const TITLE: &str = "Retroflux · Library";
 
-pub fn run(menu: Menu, player: Option<Player>, fullscreen: bool) -> Result<(), Box<dyn Error>> {
-    let events = EventLoop::<Notice>::with_user_event().build()?;
+pub fn run(menu: Menu, resolver: Option<Resolver>, fullscreen: bool) -> Result<(), Box<dyn Error>> {
+    let events = EventLoop::<()>::with_user_event().build()?;
     let mut app = App {
         menu: Some(menu),
-        player,
+        resolver,
         fullscreen,
         proxy: events.create_proxy(),
         launcher: None,
@@ -37,32 +38,52 @@ pub fn run(menu: Menu, player: Option<Player>, fullscreen: bool) -> Result<(), B
 }
 
 struct App {
-    proxy: EventLoopProxy<Notice>,
+    proxy: EventLoopProxy<()>,
     menu: Option<Menu>,
-    player: Option<Player>,
+    resolver: Option<Resolver>,
     fullscreen: bool,
     launcher: Option<Launcher>,
     error: Option<Box<dyn Error>>,
 }
 
 struct Launcher {
-    player: Option<Player>,
-    proxy: EventLoopProxy<Notice>,
+    resolver: Option<Resolver>,
+    proxy: EventLoopProxy<()>,
     frontend: Application<Game>,
-    warmup: Option<Warmup>,
+    pending: Arc<PendingFrame>,
     presenter: WgpuDisplay,
     window: Arc<Window>,
     cursor: Option<(f32, f32)>,
     occluded: bool,
-    pads: SharedPads,
+    pads: Option<Gamepads>,
+    keys: Pad,
+}
+
+fn pad_key(key: KeyCode) -> Option<Button> {
+    use KeyCode::*;
+    Some(match key {
+        KeyZ => Button::B,
+        KeyA => Button::Y,
+        ShiftRight => Button::Select,
+        Enter => Button::Start,
+        ArrowUp => Button::Up,
+        ArrowDown => Button::Down,
+        ArrowLeft => Button::Left,
+        ArrowRight => Button::Right,
+        KeyX => Button::A,
+        KeyS => Button::X,
+        KeyQ => Button::L,
+        KeyW => Button::R,
+        _ => return None,
+    })
 }
 
 impl Launcher {
     fn new(
         events: &ActiveEventLoop,
-        proxy: EventLoopProxy<Notice>,
+        proxy: EventLoopProxy<()>,
         menu: Menu,
-        player: Option<Player>,
+        resolver: Option<Resolver>,
         fullscreen: bool,
     ) -> Result<Self, Box<dyn Error>> {
         let window = Arc::new(
@@ -78,93 +99,147 @@ impl Launcher {
             window,
             presenter,
             frontend: Application::new(Platform::Desktop, menu),
-            player,
-            warmup: None,
+            resolver,
+            pending: Arc::default(),
             proxy,
             cursor: None,
             occluded: false,
-            pads: Arc::new(Mutex::new(
-                Gamepads::new()
-                    .map_err(|e| eprintln!("Gamepad input unavailable: {e}"))
-                    .ok(),
-            )),
+            pads: Gamepads::new()
+                .map_err(|e| eprintln!("Gamepad input unavailable: {e}"))
+                .ok(),
+            keys: Pad::default(),
         };
         launcher.refresh();
         Ok(launcher)
     }
 
     fn refresh(&mut self) {
-        if self.frontend.playable() {
-            Warmup::prepare(&mut self.warmup);
-        }
         self.window.request_redraw();
     }
 
     fn input(&mut self, event: Event) {
         if let Some(launch) = self.frontend.input(event)
-            && let Some(player) = &self.player
+            && let Some(resolver) = &self.resolver
         {
-            let game = launch.game;
-            let settings = if launch.fresh {
-                player.settings_with_resume(&game, false)
-            } else {
-                player.settings(&game)
-            };
-            self.frontend.start(settings.and_then(|args| {
-                Game::start(args, game.name, launch.platform, self.proxy.clone())
-                    .map_err(|e| e.to_string())
-            }));
-            if self.frontend.playing() {
-                Warmup::prepare(&mut self.warmup);
-                self.window.set_title("Retroflux · Loading…");
+            let result = resolver.resolve(&launch.game).and_then(|paths| {
+                let core = paths.core.clone();
+                let resources = Resources::from(paths);
+                #[cfg(target_os = "linux")]
+                let resources = resources.with_gpu(self.presenter.video().gpu_context());
+                let proxy = self.proxy.clone();
+                let pending = self.pending.clone();
+                Game::start_libretro(
+                    launch,
+                    resources,
+                    move || {
+                        #[allow(unsafe_code)]
+                        // SAFETY: UI playback explicitly trusts the installation and
+                        // library Cores directories. Application joins before relaunch.
+                        unsafe { LibretroCore::open_reusable(core) }.map_err(|e| e.to_string())
+                    },
+                    move || {
+                        if pending.try_queue_notice() {
+                            let _ = proxy.send_event(());
+                        }
+                    },
+                )
+            });
+            self.frontend.start(result);
+            if let Some(game) = self.frontend.game() {
+                game.set_active(self.window.has_focus() && !self.occluded);
+                self.window.set_title("Retroflux");
                 self.cursor = None;
             }
         }
         self.refresh();
     }
 
-    fn notice(&mut self, notice: Notice) -> crate::AppResult<()> {
-        let Some(game) = self.frontend.game() else {
-            return Ok(());
-        };
-        match notice {
-            Notice::Ready => {
-                self.window.set_title("Retroflux");
-                game.connect(
-                    self.window.clone(),
-                    self.presenter.video().gpu_context(),
-                    self.pads.clone(),
-                    Warmup::claim(&mut self.warmup),
-                    self.proxy.clone(),
-                )?;
-            }
-            Notice::Frame => game.frame_ready(),
-            Notice::Finished => {
+    fn notice(&mut self) {
+        self.pending.notice_received();
+        if let Some(game) = self.frontend.game() {
+            if game.finished() {
                 self.frontend.finished(Some(&mut self.presenter));
+                self.keys = Pad::default();
                 self.window.set_title(TITLE);
-                self.refresh();
             }
+            self.refresh();
         }
-        Ok(())
     }
 
     fn draw(&mut self) -> crate::AppResult<()> {
-        let mut present = None;
         let draw =
             self.frontend
                 .draw(&mut self.presenter, self.window.inner_size().into(), || {
                     self.window.pre_present_notify();
-                    present = Some(Instant::now());
                 })?;
-        if let (Some(game), Some(frame), Some(call)) =
-            (self.frontend.game(), draw.presented, present)
-        {
-            game.presented(frame, call);
-        }
         if draw.retry {
             self.window.request_redraw();
         }
         Ok(())
+    }
+
+    fn active(&mut self, active: bool) {
+        if !active {
+            self.keys = Pad::default();
+            self.cursor = None;
+            self.frontend.reset_input();
+        }
+        if let Some(game) = self.frontend.game() {
+            game.set_active(active);
+        }
+    }
+
+    fn game_key(&mut self, action: KeyAction) {
+        use KeyCode::*;
+        use retroflux_frontend::{Command, pause::Key};
+        let Some(game) = self.frontend.game() else {
+            return;
+        };
+        match action {
+            KeyAction::Ignore => return,
+            KeyAction::Exit => game.shortcut(Command::Quit),
+            KeyAction::Forward(KeyL, pressed) => game.shortcut(Command::HoldFast(pressed)),
+            KeyAction::Forward(key, pressed) => {
+                if let Some(button) = pad_key(key) {
+                    self.keys.buttons[button as usize] = pressed && !game.menu_open();
+                }
+                if !pressed {
+                    return;
+                }
+                if game.menu_open() || matches!(key, F1 | KeyP) {
+                    let key = match key {
+                        F1 | KeyP => Key::Toggle,
+                        Backspace => Key::Back,
+                        ArrowUp => Key::Up,
+                        ArrowDown => Key::Down,
+                        ArrowLeft => Key::Left,
+                        ArrowRight => Key::Right,
+                        PageUp | KeyQ => Key::PageUp,
+                        PageDown | KeyE => Key::PageDown,
+                        Home => Key::First,
+                        End => Key::Last,
+                        Enter | Space => Key::Accept,
+                        KeyX => Key::Clear,
+                        _ => return,
+                    };
+                    game.menu_key(key);
+                } else {
+                    let command = match key {
+                        KeyF => return retroflux_window::toggle_fullscreen(&self.window),
+                        KeyH => Command::Reset,
+                        Space => Command::ToggleFast,
+                        F9 => Command::Mute,
+                        F2 => Command::Save,
+                        F4 => Command::Load,
+                        F6 => Command::Slot(false),
+                        F7 => Command::Slot(true),
+                        _ => return,
+                    };
+                    game.shortcut(command);
+                }
+            }
+        }
+        self.refresh();
     }
 
     fn key(&mut self, key: KeyCode, repeat: bool) {
@@ -212,13 +287,10 @@ impl Launcher {
     }
 }
 
-impl ApplicationHandler<Notice> for App {
-    fn user_event(&mut self, events: &ActiveEventLoop, notice: Notice) {
-        if let Some(app) = &mut self.launcher
-            && let Err(error) = app.notice(notice)
-        {
-            self.error = Some(error);
-            events.exit();
+impl ApplicationHandler<()> for App {
+    fn user_event(&mut self, _: &ActiveEventLoop, (): ()) {
+        if let Some(app) = &mut self.launcher {
+            app.notice();
         }
     }
 
@@ -228,7 +300,7 @@ impl ApplicationHandler<Notice> for App {
                 events,
                 self.proxy.clone(),
                 self.menu.take().expect("first resume"),
-                self.player.take(),
+                self.resolver.take(),
                 self.fullscreen,
             ) {
                 Ok(launcher) => self.launcher = Some(launcher),
@@ -255,15 +327,14 @@ impl ApplicationHandler<Notice> for App {
             event @ (WindowEvent::KeyboardInput { .. } | WindowEvent::Focused(_))
                 if app.frontend.playing() =>
             {
-                let game = app.frontend.game().unwrap();
                 match event {
-                    WindowEvent::Focused(focused) => game.focus(focused),
+                    WindowEvent::Focused(focused) => app.active(focused && !app.occluded),
                     WindowEvent::KeyboardInput {
                         event,
                         is_synthetic,
                         ..
                     } => {
-                        game.key(retroflux_window::key_action(
+                        app.game_key(retroflux_window::key_action(
                             event.physical_key,
                             event.state,
                             is_synthetic,
@@ -276,6 +347,7 @@ impl ApplicationHandler<Notice> for App {
             WindowEvent::Resized(_) => app.refresh(),
             WindowEvent::Occluded(hidden) => {
                 app.occluded = hidden;
+                app.active(!hidden && app.window.has_focus());
                 if !hidden {
                     app.refresh();
                 }
@@ -328,9 +400,29 @@ impl ApplicationHandler<Notice> for App {
         let Some(app) = &mut self.launcher else {
             return;
         };
-        if app.frontend.playing() {
-            let (flow, redraw) =
-                retroflux_window::redraw_policy(app.frontend.deadline(), Instant::now());
+        if let Some(game) = app.frontend.game() {
+            let now = Instant::now();
+            let active = app.window.has_focus() && !app.occluded;
+            if active {
+                let mut pads = app
+                    .pads
+                    .as_mut()
+                    .map(|pads| pads.sample())
+                    .unwrap_or_default();
+                if game.menu_open() {
+                    app.keys = Pad::default();
+                }
+                for (down, key) in pads[0].buttons.iter_mut().zip(app.keys.buttons) {
+                    *down |= key;
+                }
+                if game.pads(pads) {
+                    app.window.request_redraw();
+                }
+            }
+            let poll = (active && app.pads.is_some())
+                .then(|| now + Duration::from_nanos(1_000_000_000 / 60));
+            let deadline = app.frontend.deadline().into_iter().chain(poll).min();
+            let (flow, redraw) = retroflux_window::redraw_policy(deadline, now);
             if redraw {
                 app.window.request_redraw();
             }
@@ -343,11 +435,8 @@ impl ApplicationHandler<Notice> for App {
         if app.frontend.update() || resumed {
             app.refresh();
         }
-        // No worker remains after join, so the backend can be sampled without
-        // holding a lock across a call into the controller driver.
         if app.window.has_focus()
-            && let Some(shared) = Arc::get_mut(&mut app.pads)
-            && let Ok(Some(pads)) = shared.get_mut()
+            && let Some(pads) = &mut app.pads
         {
             let now = Instant::now();
             let pad = pads.sample()[0];

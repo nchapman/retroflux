@@ -95,6 +95,7 @@ savestate = true
         self.assertEqual(path.with_suffix(".zip.sha256").read_bytes(), bundle.sums({path.name: bundle.digest(path)}))
         with zipfile.ZipFile(path) as archive:
             self.assertEqual(json.loads(archive.read("BUILD.json"))["products"], self.pins)
+            self.assertIn(b"./retroflux ui ROOT", archive.read("INSTALL.md"))
             self.assertEqual(archive.read("retroflux"), b"app")
             self.assertEqual(archive.read("retroflux-lab"), b"app")
             self.assertEqual({n for n in archive.namelist() if n.endswith(".so")},

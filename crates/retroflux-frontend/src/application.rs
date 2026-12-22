@@ -129,6 +129,10 @@ impl<B: Backend> Application<B> {
         self.invalidate();
     }
 
+    pub fn set_battery_reader(&mut self, read: fn() -> Option<crate::menu::Battery>) {
+        self.menu.set_battery_reader(read);
+    }
+
     /// Drop menu media work and release its audio device while hidden.
     /// On return, rebuild even if no user input has arrived.
     pub fn set_menu_active(&mut self, active: bool) -> bool {

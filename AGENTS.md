@@ -32,7 +32,8 @@ From this checkout, use the release-mode mise tasks:
 - `mise run lab -- new --help` — [scaffold a port](docs/scaffold.md).
 - `mise run lab -- playtest --help` — [play one route](docs/playtest.md).
 - `mise run lab -- suite generate --help` — [record a suite](docs/suites.md).
-- `mise run run -- --help` — play or watch a recording in the frontend.
+- `mise run ui -- --help` — play from the library. All interactive hosts use
+  the [frontend worker](docs/architecture.md#windowed-playback); `run` is headless only.
 
 Run `mise run check` for code changes. For docs only, stage new Markdown
 files before `mise run docs:check`; the checker uses Git’s file list.

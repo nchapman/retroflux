@@ -251,8 +251,12 @@ duplicate recordings, few distinct video observations and long unchanged endings
 An animated menu can look busy; a dialogue box can be static. These are
 review hints, not automatic reasons to accept or discard a case.
 
-Save the inspection with `--json` as above. To watch each recording, build
-the frontend separately and use the same reference core. This example uses
+Save the inspection with `--json` as above. Watch the replay using the
+port's approved review tooling. If you can't see the replay, stop before
+freezing: input inspection and frame counts don't prove a gameplay event.
+
+For a separate **headless** replay check, build the frontend and use the
+same reference core. This example uses
 **default core options**. For each entry in `reference_options`, add a matching
 `--set-option KEY=VALUE`. For a firmware-enabled plan, populate a separate
 system directory with only the verified files and pass it to `--system-dir`.
@@ -260,7 +264,7 @@ For the no-firmware baseline, keep the directory empty:
 
 ```sh
 mise exec -- cargo build --locked -p retroflux
-target/debug/retroflux run --core "$ORACLE" --system-dir "$(mktemp -d)" \
+target/debug/retroflux run --headless --core "$ORACLE" --system-dir "$(mktemp -d)" \
   --replay-input "$RECORDING" "$GAME"
 ```
 

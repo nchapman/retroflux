@@ -10,6 +10,9 @@ use retroflux_frontend::playback::{Game, log_launch};
 use retroflux_frontend::{AppResult, Application, Draw, Event, Launch, Presentation};
 use retroflux_input::{Button, Pad};
 
+#[path = "../../linux_power.rs"]
+mod linux_power;
+
 pub fn lessui<D: Profile>(device: D) -> AppResult<Storage<D>> {
     fn directory(key: &str) -> AppResult<PathBuf> {
         let path = PathBuf::from(std::env::var_os(key).ok_or_else(|| format!("Missing {key}"))?);
@@ -78,7 +81,15 @@ pub struct Session<F> {
 }
 
 impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
-    pub fn new(app: Application<Game>, size: (u32, u32), ready: Option<PathBuf>, start: F) -> Self {
+    pub fn new(
+        mut app: Application<Game>,
+        size: (u32, u32),
+        ready: Option<PathBuf>,
+        start: F,
+    ) -> Self {
+        if cfg!(target_os = "linux") {
+            app.set_battery_reader(linux_power::battery);
+        }
         Self {
             app,
             start,

@@ -68,8 +68,7 @@ B or Backspace returns one level; F1 or both stick clicks return directly
 to play. The library and menu keep using the original controller layout.
 
 - **Frontend** — aspect or integer scaling, scanlines, sound and a speed
-  limit for user fast-forward. A custom shader chain replaces the effect
-  setting. Sound requires an open output device.
+  limit for user fast-forward. Sound requires an open output device.
 - **Emulator** — visible options from this core. Open a category if the core
   supplies one. Open a value picker to see more of a long explanation.
   Save before relaunching for settings marked as requiring a restart.
@@ -86,8 +85,7 @@ to play. The library and menu keep using the original controller layout.
   only affects this session until you save again.
 
 Changes take effect for this session without saving. Saving progress or
-quitting does **not** automatically save menu settings. Input recording
-and replay omit Options and don't load menu preferences.
+quitting does **not** automatically save menu settings.
 
 ## Compose an interface
 

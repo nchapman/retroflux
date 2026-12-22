@@ -79,17 +79,17 @@ def bundle(pins, sources, output, work, *, license_review_approved=False):
                 raise ValueError(f"duplicate bundle file: {dest}")
             files[dest] = data
 
-    files["INSTALL.md"] = b"""# Retroflux desktop bundle
+    files["INSTALL.md"] = f"""# Retroflux desktop bundle
 
-Extract to a fresh directory. Keep Cores/ beside Retroflux and Lab. Pulse runs
-without content. For GB, GBA, NES, SNES and PSX use your own game files.
-PSX requires your own US BIOS scph5501.bin (512 KiB) in the system directory.
+Extract to a fresh directory. Keep Cores/ beside Retroflux and Lab.
+{release.launcher_instructions(target)}Pulse runs without content. For GB, GBA, NES, SNES and PSX use your own game files.
+PSX requires your own US BIOS scph5501.bin (512 KiB) in ROOT/BIOS/.
 Load only trusted libraries. No games or BIOS are included.
 
 See BUILD.json for versions and revisions, notices/ for each product's terms,
 and Sources/ for complete corresponding sources including REBUILD.txt.
 Keep these with the binaries. Verify extracted files against SHA256SUMS.
-"""
+""".encode()
     record = {"target": target, "products": pins}
     files["BUILD.json"] = (json.dumps(record, indent=2, sort_keys=True) + "\n").encode()
     files["SHA256SUMS"] = sums({name: hashlib.sha256(data).hexdigest() if isinstance(data, bytes) else digest(data)

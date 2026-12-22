@@ -31,16 +31,29 @@ fn fields(front: &Frontend) -> Choices {
 }
 
 impl Settings {
-    pub fn open(name: &str, path: &Path, saves: &Path) -> std::io::Result<Self> {
-        // Preserve existing per-core preferences, but never interpret core
-        // metadata as a path outside the saves root.
-        let directory = if Path::new(name).file_name() == Some(name.as_ref()) {
+    pub fn open(
+        name: &str,
+        path: &Path,
+        saves: &Path,
+        library: Option<&Path>,
+    ) -> std::io::Result<Self> {
+        // Desktop keys both CLI defaults and menu overrides by resolved
+        // library path in Saves. Managed installs use the saves root as the
+        // identity and a separate directory for each core name.
+        let directory = if library.is_some() {
+            saves.to_owned()
+        } else if Path::new(name).file_name() == Some(name.as_ref()) {
             saves.join(name)
         } else {
             saves.join(blake3::hash(name.as_bytes()).to_hex().as_str())
         };
-        let file = OptionFile::open(&directory, saves)?.open_menu()?;
-        let mut files = MenuPreferences::open(file, Some(path), Choices::new())?;
+        let file = OptionFile::open(&directory, library.unwrap_or(saves))?;
+        let base = if library.is_some() {
+            file.values().clone()
+        } else {
+            Choices::new()
+        };
+        let mut files = MenuPreferences::open(file.open_menu()?, Some(path), base)?;
         let defaults = Frontend::default();
         files.frontend_defaults = fields(&defaults);
         let mut front = defaults.clone();

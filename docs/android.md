@@ -81,8 +81,11 @@ If the external directory is unavailable, the app opens its internal Pulse
 library instead. Restore external storage and restart to see your games.
 
 Use uncompressed `.gb` or `.gbc` files for Game Boy. No Game Boy game is
-included. The app gives cores internal system and save directories. Don't
-rely on manual save states or automatic battery saves in this player.
+included. The app gives cores internal system and save directories. Where
+supported, the frontend checkpoints battery RAM and RTC on pause and saves
+them at clean exit. The pause menu has ten manual state slots. **Play** can
+[resume the last clean exit](library.md#launch-games); **Start Fresh** skips
+the resume state but keeps battery saves.
 Uninstalling deletes the app's library, saves and settings; keep your
 originals elsewhere.
 
@@ -99,8 +102,9 @@ originals elsewhere.
   goes up one level. Touch controls are for menus, not a virtual gamepad.
 - Press Home and reopen the app. The player pauses on focus loss, closes
   audio and releases the GPU surface when Android removes the window. It
-  resumes the same session if the activity survived. Process death starts a
-  fresh session; history, favorites and UI size persist.
+  resumes the same session if the activity survived. Android can kill the process
+  without a clean exit. A pause checkpoint isn't a new resume state, and
+  progress since the last successful save may be lost.
 
 ## Check launcher re-entry
 

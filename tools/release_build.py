@@ -191,14 +191,21 @@ def notices(src, product):
     return files
 
 
+def launcher_instructions(target):
+    command = r".\retroflux.exe" if target.startswith("windows") else "./retroflux"
+    return ("To play, replace ROOT with the path to your trusted library containing ROMs/ and BIOS/:\n\n"
+            f"    {command} ui ROOT\n\n")
+
+
 def install(product, version, target, core):
     text = f"# {product} {version} ({target})\n\nExtract into a new directory. "
     if product == FRONTEND:
         prefix, exe = (".\\", ".exe") if target.startswith("windows") else ("./", "")
         core = "Cores/" + core
-        text += (f"Keep Retroflux, Lab and Pulse together. Test without a game:\n\n"
+        text += "Keep Retroflux, Lab and Pulse together. " + launcher_instructions(target)
+        text += ("Test Pulse without a game or display:\n\n"
                  f"    {prefix}retroflux{exe} run --core {prefix}{core} --headless --frames 60\n\n"
-                 f"Omit --headless --frames 60 for a window. Run {prefix}retroflux-lab{exe} --help for Lab. "
+                 f"Run {prefix}retroflux-lab{exe} --help for Lab. "
                  "Load only trusted libretro cores. Emulator cores are separate downloads.\n")
     else:
         text += (f"Load {core} with a matching libretro frontend. "

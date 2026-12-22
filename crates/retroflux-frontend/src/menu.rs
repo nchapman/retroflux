@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::Library;
+pub use crate::power::Battery;
 use crate::ui::{HINT_HEIGHT, PAPER, hint, hint_group, item, menu_list, title};
 use browser_view::BrowserView;
 use retroflux_browser::Browser;
@@ -147,6 +148,11 @@ impl Menu {
             play,
             ..Self::default()
         }
+    }
+
+    /// Read the host battery off the UI thread while browsing the library.
+    pub fn set_battery_reader(&mut self, read: fn() -> Option<Battery>) {
+        self.power.reader = Some(read);
     }
 
     /// Opt into a trusted, immutable ES-DE directory. On manifest failure

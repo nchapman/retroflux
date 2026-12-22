@@ -136,6 +136,7 @@ fn custom_audio_survives_the_menu_but_closes_on_focus_loss_and_game_drop() {
         open,
         || {},
         move |mode, volume| {
+            assert_eq!(volume, 100);
             let output = Output::custom(mode.sample_rate_hz, 48_000, 32, volume, 512, |reader| {
                 let (stream, closed) = mpsc::channel::<()>();
                 opened.send(closed).unwrap();
@@ -231,6 +232,13 @@ fn options_and_slots_survive_relaunch_and_battery_is_checkpointed_on_pause() {
     }));
     game.finish().unwrap();
 
+    assert!(dir.0.read_dir().unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .path()
+            .extension()
+            .is_some_and(|ext| ext == "state255")
+    }));
     for (name, expected) in [("first.pulse", "2"), ("other.pulse", "1")] {
         let (mut game, wakes) = start(name);
         game.screen().unwrap().control.command(Command::Slot(false));
@@ -242,4 +250,150 @@ fn options_and_slots_survive_relaunch_and_battery_is_checkpointed_on_pause() {
         assert!(next(&mut game, &wakes).loaded);
         game.finish().unwrap();
     }
+}
+
+#[test]
+fn losing_focus_releases_momentary_fast_forward_even_without_a_key_up() {
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("focus.pulse");
+    std::fs::write(&rom, [3]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        |_, _| None,
+    )
+    .unwrap();
+    game.set_active(true);
+    next(&mut game, &wakes);
+    game.shortcut(Command::HoldFast(true));
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Fast forward"));
+    game.set_active(false);
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+    game.set_active(true);
+    assert_eq!(next(&mut game, &wakes).indicator, None);
+    game.finish().unwrap();
+}
+
+#[test]
+fn failed_teardown_preserves_the_last_pause_checkpoint() {
+    const CHILD: &str = "RETROFLUX_TEARDOWN_FIXTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "failed_teardown_preserves_the_last_pause_checkpoint",
+            ])
+            .env(CHILD, "1")
+            .env("RETROFLUX_SCENARIO", "save-bad-unload")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let core = support::build_core("retroflux-test-core");
+    let dir = support::TestDir::new("teardown");
+    let rom = dir.0.join("game.diag");
+    std::fs::write(&rom, b"test").unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        move || {
+            #[allow(unsafe_code)]
+            // SAFETY: One synchronous workspace diagnostic core in an isolated process.
+            unsafe { LibretroCore::open(core) }.map_err(|e| e.to_string())
+        },
+        move || wake.send(()).unwrap(),
+        |_, _| None,
+    )
+    .unwrap();
+    game.set_active(true);
+    next(&mut game, &wakes);
+    game.set_active(false);
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+    let ram = dir
+        .0
+        .read_dir()
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "srm"))
+        .unwrap();
+    let checkpoint = std::fs::read(&ram).unwrap();
+    game.set_active(true);
+    next(&mut game, &wakes);
+    // Esc requests quit while running. It must not trigger a pause checkpoint.
+    game.shortcut(retroflux_frontend::Command::Quit);
+    game.finish().unwrap_err();
+    assert_eq!(std::fs::read(ram).unwrap(), checkpoint);
+}
+
+#[test]
+fn resume_respects_fresh_stale_and_damaged_states() {
+    use retroflux_runtime::StateSlots;
+    use std::fs;
+
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("resume.pulse");
+    fs::write(&rom, [3]).unwrap();
+    let slots =
+        StateSlots::new(&dir.0, "Pulse", env!("CARGO_PKG_VERSION"), Some(&[3][..])).unwrap();
+    let start = |fresh| {
+        let mut request = launch(&rom);
+        request.fresh = fresh;
+        let (wake, wakes) = mpsc::channel();
+        let game = Game::start_libretro_with_audio(
+            request,
+            retroflux_frontend::emulators::desktop::Resolved {
+                core: PULSE.clone(),
+                system: dir.0.join("BIOS"),
+                save: dir.0.clone(),
+            },
+            open,
+            move || wake.send(()).unwrap(),
+            |_, _| None,
+        )
+        .unwrap();
+        (game, wakes)
+    };
+    // Inspect the startup column in a manual slot before any real-time steps.
+    let run = |fresh, play| {
+        let (mut game, wakes) = start(fresh);
+        game.screen().unwrap().control.command(Command::Save);
+        assert_eq!(next(&mut game, &wakes).message, "Saved state 0");
+        if play {
+            game.set_active(true);
+            next(&mut game, &wakes);
+        }
+        game.finish().unwrap();
+        slots.load(0).unwrap()
+    };
+    assert_eq!(run(false, true), [3]);
+    assert_eq!(run(false, false), slots.load(255).unwrap());
+    slots.save(255, &[9]).unwrap();
+    assert_eq!(run(true, false), [3]);
+    assert_eq!(run(false, false), [9]);
+    fs::File::options()
+        .write(true)
+        .open(slots.path(255))
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    assert_eq!(run(false, false), [3]);
+
+    slots.save(255, &[1; 64]).unwrap();
+    let (game, _wakes) = start(false);
+    assert!(
+        game.finish()
+            .unwrap_err()
+            .contains("automatic resume failed")
+    );
+    assert_eq!(slots.load(255).unwrap(), [1; 64]);
+    fs::write(slots.path(255), b"damaged").unwrap();
+    assert_eq!(run(false, true), [3]);
+    assert_eq!(fs::read(slots.path(255)).unwrap(), b"damaged");
+    assert_eq!(run(true, true), [3]);
+    assert_eq!(run(false, false), slots.load(255).unwrap());
 }

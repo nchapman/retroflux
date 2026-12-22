@@ -12,7 +12,7 @@ description = "Require 90% routine Rust production line coverage without externa
 run = "python3 tools/coverage.py"
 
 [tasks."coverage:devices"]
-description = "Measure routine coverage, then add GPU, window and audio tests"
+description = "Measure routine coverage, then add GPU presenter and UI renderer tests"
 run = "python3 tools/coverage.py --devices"
 
 [tasks."docs:check"]
@@ -272,11 +272,10 @@ depends = ["gambatte:fetch"]
 run = 'RETROFLUX_GAMBATTE="$PWD/target/compatibility/gambatte/gambatte_libretro.dylib" cargo test --locked -p retroflux --test info -- --ignored --exact gambatte'
 
 [tasks."video:check"]
-description = "Read back GPU pixels and open short-lived Pulse and diagnostic windows"
+description = "Check GPU presentation, UI rendering and the custom Pulse example window"
 run = [
     "cargo test --locked -p retroflux-video presenter:: -- --ignored --test-threads=1",
     "cargo test --locked -p retroflux-ui --test renderer -- --ignored --test-threads=1",
-    "cargo test --locked -p retroflux --test windowed --test saves --test states -- --ignored --test-threads=1",
     "cargo run --locked -p retroflux-window --example custom_player -- --smoke",
 ]
 
@@ -289,22 +288,18 @@ description = "Measure software frame handoff and RGB565 Fit scaling without a G
 run = 'cargo test --locked --release -p retroflux-video --no-default-features benchmark_ -- --ignored --nocapture --test-threads=1'
 
 [tasks."hardware:bench"]
-description = "Measure release CLI GL readback and windowed CPU/GPU transfer (Linux)"
+description = "Measure headless release CLI GL readback (Linux)"
 run = 'cargo test --locked --release -p retroflux --test hardware_bench -- --ignored --nocapture'
 
 [tasks."audio:bench"]
 description = "Measure streaming resampler and stereo queue throughput without an audio device"
 run = 'cargo test --locked --release -p retroflux-audio benchmark_stereo_pipeline -- --ignored --nocapture'
 
-[tasks."audio:check"]
-description = "Run Pulse with a real window and audio stream at zero volume"
-run = 'cargo test --locked -p retroflux --test audio -- --ignored'
-
 [tasks."saves:check"]
-description = "Verify battery and snapshot resume, autosaves and interrupted writes without devices"
+description = "Verify headless saves, states and launcher resume without devices"
 run = [
-    "cargo test --locked -p retroflux --test saves",
-    "cargo test --locked -p retroflux --bin retroflux save_workflow",
+    "cargo test --locked -p retroflux --test saves --test states",
+    "cargo test --locked -p retroflux --bin retroflux launcher::resume",
 ]
 
 [tasks."pulse:stage"]
@@ -325,14 +320,6 @@ depends = ["oracle:fetch"]
 run = [
     "cargo build --locked --target-dir target/oracle/build -p retroflux -p retroflux-test-core -p retroflux-pulse-libretro --features retroflux-pulse-libretro/oracle",
     "cargo run --locked -p retroflux-oracle -- capture",
-]
-
-[tasks."oracle:playback"]
-description = "Exercise a trusted release core and original fixture in both windowed frontends on macOS ARM64"
-depends = ["oracle:fetch"]
-run = [
-    "cargo build --locked --release --target-dir target/oracle/build -p retroflux",
-    "cargo run --locked --release -p retroflux-oracle -- playback",
 ]
 
 [tasks."oracle:compare"]

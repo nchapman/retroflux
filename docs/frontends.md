@@ -38,12 +38,12 @@ includes this window and the offscreen UI and video readback tests.
    deadline means wait for input or finish; check `state()` to distinguish
    them. For a worker thread, use `retroflux_runtime::command_loop()` and
    pass the deadline to `wait`. Keep redraws separate from steps if display
-   work may block. See the [stock worker](../apps/retroflux/src/windowed.rs).
+   work may block. See the [stock worker](../crates/retroflux-frontend/src/playback/worker.rs).
 5. Use the host directly between steps for optional session capabilities,
    such as reset or snapshots. Rebase with `restart` after a discontinuity.
    After a clean shutdown, capture eligible saves **before** unloading and
    publish after successful teardown. Don't resume a failed restore. See
-   [storage](architecture.md#save-states) and [autosaves](autosaves.md).
+   [storage](architecture.md#save-states) and [battery recovery](autosaves.md).
 
 The player doesn't claim a slot, choose a save path or decide when to
 resume. `retroflux_runtime::StateSlots` validates snapshots and can reject

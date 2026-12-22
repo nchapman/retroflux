@@ -214,9 +214,7 @@ These were separate local probes, not additions to the automated oracle.
   fullscreen, right Shift for Select and no player-one keyboard defaults
   for L2/R2/L3/R3. F5, F6 and F11 belong to desktop menu, slot decrement
   and mouse grab respectively. See the pinned [pad defaults][pad] and
-  [hotkeys][keys]. [Binding tests](../apps/retroflux/src/controls/tests.rs)
-  also cover the Retroflux policy that an explicit game binding takes
-  precedence over a conflicting shortcut.
+  [hotkeys][keys].
 - With the same fixture settings, config saving off, stdin commands enabled,
   `pause_nonactive = false`, Pulse memory content and `--max-frames 20`,
   send FRAMEADVANCE three times then PAUSE_TOGGLE during playback. Use
@@ -226,22 +224,15 @@ These were separate local probes, not additions to the automated oracle.
   The process exited successfully. This checks command behavior, not
   physical key events, audio-device buffers or equivalence of frame limits.
   See [pause and step][step] and [paused audio output][audio].
-  Retroflux [tests](../apps/retroflux/src/windowed/tests.rs) count one
-  recording input per actual step and [flush queued sound](../crates/retroflux-audio/src/sound/tests.rs).
-- Known differences: the release defaults to pausing when inactive and
-  confirming keyboard exit. Retroflux currently clears game input on focus
-  loss without pausing and exits on one Esc. Do not infer full frontend
-  parity from the matching shortcuts.
 
-**Additional windowed controls.** Exported settings confirm H for
-reset, Space/L for toggle/hold fast-forward, F2/F4 for save/load, F6/F7
-for slot selection and F9 for mute. Source observations and [Retroflux choices](cli.md#windowed-shortcuts):
+**Additional RetroArch controls.** Exported settings confirm H for reset,
+Space/L for toggle/hold fast-forward, F2/F4 for save/load, F6/F7 for slot
+selection and F9 for mute. See [Retroflux library playback](cli.md#windowed-shortcuts)
+for the current desktop controls.
 
 - [Keyboard reset][reset] shares the quit confirmation setting. When
   paused, [reset and successful state load][refresh] request different
   refresh intervals before pausing again (eight frames and one respectively).
-  Retroflux requires a second H within three seconds, but never
-  advances automatically on reset or load while paused.
 - [Fast-forward][speed] distinguishes toggle and hold, lets the core inhibit
   switching and has separate audio policy. The release exported a zero
   ratio (unlimited), frame skipping enabled, and both audio muting and

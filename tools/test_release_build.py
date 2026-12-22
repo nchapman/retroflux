@@ -135,6 +135,8 @@ class ReleaseTests(unittest.TestCase):
                 stdout = b'["Pulse", "0.2.0", "pulse", false]'
             else:
                 self.assertEqual(args[3].name, "retroflux_pulse_libretro.dll")
+                if args[1] == "run":
+                    self.assertEqual(args[4:], ["--headless", "--frames", "60"])
                 steps.append((args[0].name, args[1]))
                 stdout = "Frames: 60\n"
             return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
@@ -146,7 +148,10 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn("retroflux.exe", archive.namelist())
             self.assertIn("retroflux-lab.exe", archive.namelist())
             self.assertIn("Cores/retroflux_pulse_libretro.dll", archive.namelist())
-            self.assertIn(b"Cores/retroflux_pulse_libretro.dll", archive.read("INSTALL.md"))
+            install = archive.read("INSTALL.md")
+            self.assertIn(rb".\retroflux.exe ui ROOT", install)
+            self.assertIn(rb".\retroflux.exe run --core .\Cores/retroflux_pulse_libretro.dll --headless --frames 60", install)
+            self.assertNotIn(b"Omit --headless", install)
             self.assertNotIn("retroflux.pdb", archive.namelist())
 
     def test_bad_android_exports_roll_back_native_zip(self):

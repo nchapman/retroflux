@@ -7,7 +7,19 @@ use retroflux_frontend::environment::Root;
 use retroflux_frontend::menu::{EXTENSIONS, Menu, ThemeSettings};
 
 mod host;
-mod player;
+use retroflux_frontend::emulators::desktop::Resolver;
+#[cfg(target_os = "linux")]
+#[path = "../../linux_power.rs"]
+mod linux_power;
+
+#[cfg(test)]
+mod resume;
+
+fn resolver(root: &Root) -> crate::AppResult<Resolver> {
+    let executable = std::env::current_exe()?.canonicalize()?;
+    let parent = executable.parent().ok_or("Missing executable directory")?;
+    Resolver::new(root, parent.join("Cores"))
+}
 
 const THEME_OPTIONS: [&str; 6] = [
     "variant",
@@ -39,11 +51,11 @@ pub fn command() -> Command {
 }
 
 pub fn run(args: &ArgMatches) -> crate::AppResult<()> {
-    let (menu, player) = setup(args)?;
-    host::run(menu, player, args.get_flag("fullscreen"))
+    let (menu, resolver) = setup(args)?;
+    host::run(menu, resolver, args.get_flag("fullscreen"))
 }
 
-fn setup(args: &ArgMatches) -> crate::AppResult<(Menu, Option<player::Player>)> {
+fn setup(args: &ArgMatches) -> crate::AppResult<(Menu, Option<Resolver>)> {
     let theme = args.get_one::<PathBuf>("theme").map(PathBuf::as_path);
     let setting = |name| args.get_one::<String>(name).cloned().unwrap_or_default();
     let settings = THEME_OPTIONS
@@ -61,17 +73,19 @@ fn setup(args: &ArgMatches) -> crate::AppResult<(Menu, Option<player::Player>)> 
     if let Some(path) = args.get_one::<PathBuf>("root") {
         let root = Root::open(path)?;
         let library = root.library(args.get_flag("show-discs"))?;
-        let player = if args.get_flag("browse-only") {
+        let resolver = if args.get_flag("browse-only") {
             None
         } else {
-            Some(player::Player::new(&root)?)
+            Some(resolver(&root)?)
         };
         let mut menu = Menu::with_storage(
             library,
             root.path().to_owned(),
-            player.is_some(),
+            resolver.is_some(),
             EXTENSIONS,
         );
+        #[cfg(target_os = "linux")]
+        menu.set_battery_reader(linux_power::battery);
         match root.theme_dirs() {
             Ok((default, collection)) => {
                 menu.load_themes(&default, &collection, theme, settings)?
@@ -83,7 +97,7 @@ fn setup(args: &ArgMatches) -> crate::AppResult<(Menu, Option<player::Player>)> 
                 menu.set_theme(path, settings.unwrap_or_default())?;
             }
         }
-        return Ok((menu, player));
+        return Ok((menu, resolver));
     }
     let mut menu = Menu::new(None, false);
     if let Some(path) = theme {

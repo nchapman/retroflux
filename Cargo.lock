@@ -2319,7 +2319,6 @@ dependencies = [
  "retroflux-input",
  "retroflux-library",
  "retroflux-libretro",
- "retroflux-player",
  "retroflux-pulse",
  "retroflux-recording",
  "retroflux-runtime",
@@ -2327,8 +2326,6 @@ dependencies = [
  "retroflux-video",
  "retroflux-window",
  "tempfile",
- "triple_buffer",
- "wgpu",
  "winit",
  "zip",
 ]

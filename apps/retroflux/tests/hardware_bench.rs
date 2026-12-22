@@ -22,88 +22,52 @@ fn build_fixture(core: &Path, width: u32, height: u32) {
     assert!(status.success(), "failed to build GL fixture");
 }
 
-fn complete(summary: &str, report: &str, windowed: bool) -> bool {
+fn complete(summary: &str, report: &str) -> bool {
     let frames = format!("Frames: {FRAMES}");
     let video = format!("Video: {FRAMES} presentations");
     let output = format!("Output: {FRAMES} frames, 0 repeats, 0 stereo samples");
     summary.lines().any(|line| line == frames)
         && summary.lines().any(|line| line == video)
         && report.lines().any(|line| line.trim() == output)
-        && (!windowed
-            || summary.lines().any(|line| {
-                line.strip_prefix("Display: ")
-                    .and_then(|s| s.strip_suffix(" frames presented"))
-                    .and_then(|n| n.parse::<usize>().ok())
-                    .is_some_and(|n| n > 0)
-            }))
 }
 
 #[test]
-fn require_full_budget_and_live_window_but_not_one_draw_per_step() {
+fn require_full_budget_and_no_repeats() {
     let summary = format!("Frames: {FRAMES}\nVideo: {FRAMES} presentations\n");
     let report = format!("  Output: {FRAMES} frames, 0 repeats, 0 stereo samples\n");
-    assert!(complete(&summary, &report, false));
-    assert!(!complete(&summary, &report, true));
-    assert!(!complete(&summary, "", false));
+    assert!(complete(&summary, &report));
+    assert!(!complete(&summary, ""));
     assert!(!complete(
         &summary,
-        &report.replace("0 repeats", "1 repeats"),
-        false
+        &report.replace("0 repeats", "1 repeats")
     ));
-    assert!(!complete(
-        "Frames: 1\nVideo: 1 presentations\n",
-        &report,
-        false
-    ));
-    let window = format!("{summary}Display: 42 frames presented\n");
-    assert!(complete(&window, &report, true));
-    assert!(!complete(&window.replace("42", "0"), &report, true));
+    assert!(!complete("Frames: 1\nVideo: 1 presentations\n", &report));
 }
 
 #[test]
-#[ignore = "requires Linux EGL and opens native windows; run mise run hardware:bench"]
+#[ignore = "requires Linux EGL; run mise run hardware:bench"]
 fn hardware_pipeline() {
-    let modes: &[&str] = match std::env::var("RETROFLUX_BENCH_MODE").as_deref() {
-        Err(std::env::VarError::NotPresent) | Ok("all") => &["headless", "cpu", "gpu"],
-        Ok("cpu") => &["headless", "cpu"],
-        Ok("headless") => &["headless"],
-        _ => panic!("RETROFLUX_BENCH_MODE must be all, cpu or headless"),
-    };
-    let shader = std::env::var_os("RETROFLUX_BENCH_SHADER");
     for (width, height) in [(640, 480), (1280, 960)] {
         let build = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let core = build.path().join("bench.so");
         build_fixture(&core, width, height);
-        for &mode in modes {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_retroflux"));
-            command
-                .args(["run", "--core"])
-                .arg(&core)
-                .args([
-                    "--hw-render",
-                    "glcore",
-                    "--no-save-ram",
-                    "--compatibility-report",
-                    "--frames",
-                ])
-                .arg(FRAMES.to_string());
-            let case = format!("{width}x{height} {mode}");
-            if mode == "headless" {
-                command.arg("--headless");
-                measure(&mut command, &case, false);
-            } else {
-                command.args(["--mute", "--no-gamepads", "--video-transfer", mode]);
-                measure(&mut command, &case, true);
-                if let Some(shader) = &shader {
-                    command.arg("--shader").arg(shader);
-                    measure(&mut command, &format!("{case} + shader"), true);
-                }
-            }
-        }
+        let mut command = Command::new(env!("CARGO_BIN_EXE_retroflux"));
+        command
+            .args(["run", "--headless", "--core"])
+            .arg(&core)
+            .args([
+                "--hw-render",
+                "glcore",
+                "--no-save-ram",
+                "--compatibility-report",
+                "--frames",
+            ])
+            .arg(FRAMES.to_string());
+        measure(&mut command, &format!("{width}x{height} headless"));
     }
 }
 
-fn measure(command: &mut Command, case: &str, windowed: bool) {
+fn measure(command: &mut Command, case: &str) {
     let work = tempfile::tempdir().unwrap();
     command.current_dir(work.path());
     let start = Instant::now();
@@ -116,14 +80,10 @@ fn measure(command: &mut Command, case: &str, windowed: bool) {
         .map_or("", |(_, text)| text);
     assert!(output.status.success(), "{case}: {stderr}");
     assert!(
-        complete(&summary, report, windowed),
+        complete(&summary, report),
         "incomplete {case}: {summary}{report}"
     );
-    let counts = if case.contains(" gpu") {
-        format!("Transfer: {FRAMES} GPU frames, 0 readbacks,")
-    } else {
-        format!("Transfer: 0 GPU frames, {FRAMES} readbacks,")
-    };
+    let counts = format!("Transfer: 0 GPU frames, {FRAMES} readbacks,");
     assert!(
         report.contains(&counts),
         "unexpected transfer for {case}: {report}"

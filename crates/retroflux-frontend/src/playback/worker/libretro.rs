@@ -1,33 +1,44 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use retroflux_audio::Sound;
 use retroflux_core::AvInfo;
 use retroflux_libretro::{Directories, LibretroCore, LibretroSession};
 use retroflux_video::FrameReceiver;
 
+use super::super::Resources;
 use super::saves::Saves;
 use super::settings::Settings;
-use super::{Actions, Discard, LiveInput, Playback, Player, Worker, log_launch, log_mode, run};
+use super::{Actions, Discard, LiveInput, Playback, Player, log_launch, log_mode, run};
 
 impl Playback {
     pub fn start_libretro(
         path: PathBuf,
-        saves: &Path,
+        resources: Resources,
+        fresh: bool,
         open: impl FnOnce() -> Result<LibretroCore, String> + Send + 'static,
         wake: impl Fn() + Send + 'static,
         audio: impl Fn(AvInfo, u8) -> Option<Sound> + Send + 'static,
     ) -> std::io::Result<(Self, FrameReceiver)> {
-        let saves = saves.to_owned();
         Self::worker(wake, move |mut player, worker| {
             let mut core = open()?;
             core.set_realtime(true);
             let info = core.system_info().map_err(|e| e.to_string())?;
-            std::fs::create_dir_all(&saves).map_err(|e| format!("Opening saves: {e}"))?;
-            let settings = Settings::open(&info.name, &path, &saves)
-                .map_err(|e| format!("Opening preferences: {e}"))?;
-            let root = saves.join("Libretro");
-            let saves = super::saves::storage(saves, &path)
+            std::fs::create_dir_all(&resources.saves).map_err(|e| format!("Opening saves: {e}"))?;
+            let settings = Settings::open(
+                &info.name,
+                &path,
+                &resources.saves,
+                resources.library.as_deref(),
+            )
+            .map_err(|e| format!("Opening preferences: {e}"))?;
+            let saves = super::saves::save_directory(resources.saves, &path)
                 .map_err(|e| format!("Opening playlist saves: {e}"))?;
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u"))
+            {
+                eprintln!("Playlist saves: {}", saves.display());
+            }
             let mut input = LiveInput::new(Default::default());
             settings.front.apply_pads(&mut input);
             let mut session = core
@@ -35,61 +46,76 @@ impl Playback {
                     &mut player.host(&mut Discard, &mut input),
                     Some(&path),
                     Directories {
-                        system: root.join("system"),
-                        save: root.join("save"),
+                        system: resources.system,
+                        save: resources.core_save,
                     },
                     settings.core.clone(),
                 )
                 .map_err(|e| e.to_string())?;
             log_launch("settings and core loaded");
-            let result = play(
-                worker,
+            let result = prepare(
                 &mut player,
                 &mut session,
                 &mut input,
                 settings,
                 saves,
-                audio,
-            );
-            // Teardown needs the same host even after a failed restore, step or reset.
+                fresh,
+            )
+            .map_err(|e| e.to_string())
+            .and_then(|mut menu| {
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
+                if let Some(context) = resources.gpu {
+                    session
+                        .connect_gpu(context, false)
+                        .map_err(|e| e.to_string())?;
+                }
+                let name = session.core_name().to_owned();
+                if let Some(mode) = player.mode() {
+                    log_mode(&name, session.core_version(), mode);
+                }
+                run(
+                    worker,
+                    &name,
+                    &mut session,
+                    &mut player,
+                    &mut input,
+                    &mut menu,
+                    |mode| audio(mode, 100),
+                )?;
+                // A cancelled Start Fresh must leave the previous resume intact.
+                Ok(if player.stats().steps == 0 {
+                    Default::default()
+                } else {
+                    menu.saves
+                        .capture(&mut session, &mut player.host(&mut Discard, &mut input))
+                })
+            });
+            // Always tear down with the same host. Publish only after clean teardown.
             let closed = session.close(&mut player.host(&mut Discard, &mut input));
-            result
-                .map_err(|e| e.to_string())
-                .and(closed.map_err(|e| e.to_string()))
+            let pending = result?;
+            closed.map_err(|e| e.to_string())?;
+            pending.commit()
         })
     }
 }
 
-fn play(
-    worker: Worker<'_>,
+fn prepare(
     player: &mut Player,
     session: &mut LibretroSession,
     input: &mut LiveInput<()>,
     settings: Settings,
     directory: PathBuf,
-    audio: impl Fn(AvInfo, u8) -> Option<Sound>,
-) -> Result<(), Box<dyn std::error::Error>> {
+    fresh: bool,
+) -> Result<Actions, Box<dyn std::error::Error>> {
     let mut discard = Discard;
     let mut host = player.host(&mut discard, input);
     for (port, device) in session.single_player_pads(host.input.max_users()) {
         session.set_controller(&mut host, port, device)?;
     }
-    let saves = Saves::restore(&directory, session, &mut host)?;
-    let mut menu = Actions::new(settings, directory, saves, session)?;
+    let saves = Saves::restore(&directory, fresh, session, &mut host)?;
+    let menu = Actions::new(settings, directory, saves, session)?;
     log_launch("saves ready");
-    let name = session.core_name().to_owned();
-    if let Some(mode) = player.mode() {
-        log_mode(&name, session.core_version(), mode);
-    }
-    // Keep Pulse's continuous test tone quiet.
-    let volume = if name == "Pulse" { 10 } else { 100 };
-    run(worker, &name, session, player, input, &mut menu, |mode| {
-        audio(mode, volume)
-    })?;
-    menu.saves
-        .checkpoint(session, &mut player.host(&mut Discard, input))
-        .map_err(|e| format!("Saving {name}: {e:?}"))?;
-    Ok(())
+    Ok(menu)
 }
 
 #[cfg(test)]
@@ -107,7 +133,8 @@ mod tests {
         let (wake, wakes) = mpsc::channel();
         let (playback, mut frames) = Playback::start_libretro(
             dir.path().join("missing.chd"),
-            dir.path(),
+            dir.path().into(),
+            false,
             move || {
                 opened.send(thread::current().id()).unwrap();
                 Err("GLES unavailable".into())

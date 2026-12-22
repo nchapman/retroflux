@@ -78,7 +78,7 @@ Copy this into the new port's first task. Replace the bracketed fields.
 | --- | --- |
 | Record new acceptance cases | Port's `suite:generate` task if available, otherwise [Lab `suite generate`](suites.md#record-a-new-route) |
 | Explore one goal or extend a verified prefix | [Lab `playtest`](playtest.md#continue-from-a-verified-recording) |
-| Capture a human reproducing a bug | [Player `run --record-input`](recordings.md); not required for automated suites |
+| Check a neutral boot sequence | [Headless recording and replay](recordings.md); not a gameplay route |
 | Adopt existing `.rfr` files | Skip generation; [inspect, watch and freeze](suites.md#review-then-freeze) |
 | Recheck a port | [Lab `suite run`](suites.md#run-on-a-port) on the approved lock, never regenerate |
 

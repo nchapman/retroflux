@@ -1,5 +1,4 @@
 use super::*;
-use crate::power::Monitor;
 use retroflux_ui::{Ui, Viewport};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
@@ -13,18 +12,48 @@ fn focused(ui: &mut Ui, menu: &mut Menu) -> Option<Message> {
 }
 
 fn library(base: &std::path::Path, play: bool) -> Menu {
-    Menu {
-        power: Monitor::simulated(),
-        ..Menu::with_storage(
-            Library {
-                root: base.join("roms"),
-                options: Default::default(),
-            },
-            base.to_owned(),
-            play,
-            EXTENSIONS,
-        )
+    Menu::with_storage(
+        Library {
+            root: base.join("roms"),
+            options: Default::default(),
+        },
+        base.to_owned(),
+        play,
+        EXTENSIONS,
+    )
+}
+
+#[test]
+fn only_a_library_with_a_host_reader_polls_for_battery_changes() {
+    fn read() -> Option<Battery> {
+        Some(Battery {
+            percent: 10,
+            charging: false,
+        })
     }
+
+    let mut demo = Menu::new(None, false);
+    demo.set_battery_reader(read);
+    demo.update();
+    assert_eq!(demo.deadline(), None);
+
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("roms")).unwrap();
+    let mut menu = library(root.path(), false);
+    settle(&mut menu);
+    assert_eq!(menu.deadline(), None);
+    menu.set_battery_reader(read);
+    let start = Instant::now();
+    while menu.power.battery.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let updates = menu.poll_updates();
+        if menu.power.battery.is_some() {
+            assert_eq!(updates, (true, false));
+        }
+        thread::yield_now();
+    }
+    assert_eq!(menu.power.battery, read());
+    assert!(menu.deadline().unwrap() >= start + Duration::from_secs(60));
 }
 
 fn settle(menu: &mut Menu) {
@@ -91,7 +120,7 @@ fn launch_failure_and_size_picker_block_game_actions_until_dismissed() {
     let mut menu = library(temp.path(), true);
     let mut ui = crate::ui::new();
     assert!(menu.loading());
-    assert!(menu.deadline().is_some());
+    assert_eq!(menu.deadline(), None);
     assert_eq!(focused(&mut ui, &mut menu), None);
     settle(&mut menu);
     menu.apply(Message::Browse(0));

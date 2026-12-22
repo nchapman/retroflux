@@ -1,5 +1,4 @@
 //! Optional, read-only system battery indicator. Never poll a device on the UI thread.
-use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -8,13 +7,13 @@ use retroflux_ui::{Color, Element, row, text};
 use crate::ui::{INK, PAPER};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct Battery {
-    pub(crate) percent: u8,
-    pub(crate) charging: bool,
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
 }
 
 impl Battery {
-    pub fn badge<'a, M>(self) -> Element<'a, M> {
+    pub(crate) fn badge<'a, M>(self) -> Element<'a, M> {
         let color = if self.percent <= 10 {
             Color::rgb(241, 117, 104)
         } else {
@@ -41,27 +40,10 @@ impl Battery {
     }
 }
 
-fn read(root: &Path) -> Option<Battery> {
-    let devices = std::fs::read_dir(root).ok()?;
-    devices.flatten().find_map(|device| {
-        let field = |name: &str| std::fs::read_to_string(device.path().join(name)).ok();
-        if field("type")?.trim() != "Battery"
-            || field("scope").is_some_and(|s| s.trim() == "Device")
-            || field("present").is_some_and(|s| s.trim() == "0")
-        {
-            return None;
-        }
-        let percent = field("capacity")?.trim().parse().ok()?;
-        (percent <= 100).then(|| Battery {
-            percent,
-            charging: field("status").is_some_and(|s| s.trim() == "Charging"),
-        })
-    })
-}
-
 #[derive(Default)]
 pub(super) struct Monitor {
     pub battery: Option<Battery>,
+    pub reader: Option<fn() -> Option<Battery>>,
     pending: Option<Receiver<Option<Battery>>>,
     due: Option<Instant>,
 }
@@ -77,13 +59,15 @@ impl Monitor {
             self.pending = None;
             return std::mem::replace(&mut self.battery, value) != value;
         }
-        if cfg!(target_os = "linux") && self.due.is_none_or(|t| now >= t) {
+        if let Some(read) = self.reader
+            && self.due.is_none_or(|t| now >= t)
+        {
             self.due = Some(now + Duration::from_secs(60));
             let (tx, rx) = mpsc::channel();
             if std::thread::Builder::new()
                 .name("retroflux-power".into())
                 .spawn(move || {
-                    let _ = tx.send(read(Path::new("/sys/class/power_supply")));
+                    let _ = tx.send(read());
                 })
                 .is_ok()
             {
@@ -123,50 +107,20 @@ fn battery_reserves_separate_space_for_charging_next_to_the_gauge() {
     assert!(gauge >= 20 && charging >= gauge + 7 && charging <= 40);
 }
 
-#[test]
-fn battery_ignores_peripherals_and_invalid_levels() {
-    let dir = tempfile::tempdir().unwrap();
-    let device = dir.path().join("BAT0");
-    std::fs::create_dir(&device).unwrap();
-    let set = |name: &str, value: &str| std::fs::write(device.join(name), value).unwrap();
-    set("type", "Battery\n");
-    set("scope", "Device");
-    set("capacity", "73\n");
-    set("status", "Charging\n");
-    assert_eq!(read(dir.path()), None);
-    set("scope", "System");
-    assert_eq!(
-        read(dir.path()),
-        Some(Battery {
-            percent: 73,
-            charging: true
-        })
-    );
-    set("capacity", "101");
-    assert_eq!(read(dir.path()), None);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    impl Monitor {
-        // Keep the real power supply out of headless menu updates.
-        pub(crate) fn simulated() -> Self {
-            Self {
-                battery: Some(Battery {
-                    percent: 10,
-                    charging: false,
-                }),
-                due: Some(Instant::now() + Duration::from_secs(3600)),
-                pending: None,
-            }
-        }
-    }
-
     #[test]
     fn pending_power_reads_only_redraw_on_changes_and_clear_stale_values_on_disconnect() {
-        let mut monitor = Monitor::simulated();
+        let mut monitor = Monitor {
+            battery: Some(Battery {
+                percent: 10,
+                charging: false,
+            }),
+            due: Some(Instant::now() + Duration::from_secs(60)),
+            ..Monitor::default()
+        };
         let due = monitor.deadline().unwrap();
         let now = Instant::now();
         let (tx, rx) = mpsc::channel();

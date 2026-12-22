@@ -3,14 +3,12 @@
 [Download v0.2.0](https://github.com/nchapman/retroflux/releases/tag/v0.2.0) · [Installation and build instructions](docs/releases.md)
 
 Retroflux is a Rust frontend for libretro cores and an SDK for writing emulators.
-Play a game, record the controls, then replay the same session against two builds
-to find the first frame where they disagree.
+Play from a game library. For development, Retroflux Lab replays recorded
+inputs against two builds to find the first frame where they disagree.
 
-- **Play:** Bring a software-rendered libretro core. Run it in a window with
-  keyboard or gamepad input, audio, battery saves and save states.
-  Use [windowed shortcuts](docs/cli.md#windowed-shortcuts) for pause, frame
-  advance, reset, fast-forward, mute and slots. [Profiles](docs/profiles.md)
-  and [battery autosaves](docs/autosaves.md) are opt-in.
+- **Play:** Open a [trusted library](docs/library.md) with `retroflux ui ROOT`.
+  Use a [keyboard or gamepad](docs/cli.md#controls), adjust [in-game options](docs/ui.md#in-game-options)
+  and resume supported games where you left off.
 - **Build:** Write a [native Rust core](CORE_SDK.md), test it without a display,
   and export the same implementation as a libretro library.
 - **Port:** Use [Retroflux Lab and the AI playtester](#start-an-emulator-port-with-retroflux-lab)
@@ -20,8 +18,7 @@ to find the first frame where they disagree.
 
 Retroflux is in development. The [Apple Silicon compatibility report](docs/compatibility.md)
 separates pinned core tests from a [250-core startup survey](docs/compatibility.md#macos-arm64-buildbot-survey).
-Starting a core doesn't establish gameplay accuracy. The desktop frontend
-doesn't support hardware-rendered cores. RetroArch isn't required.
+Starting a core doesn't establish gameplay accuracy. RetroArch isn't required.
 
 [Retroflux Handheld](docs/handheld.md) is the experimental Linux frontend for
 the TrimUI Brick and Anbernic RG40XX V (SDL2 and GLES 2) and the
@@ -57,11 +54,24 @@ mise run build
 rf=target/debug/retroflux
 lab=target/debug/retroflux-lab
 pulse=target/debug/libretroflux_pulse_libretro.dylib
-"$rf" run --core "$pulse"
+"$rf" run --headless --frames 60 --core "$pulse"
 ```
 
-Hold **Z** to turn the green bar red and reverse its direction. **Esc** exits.
-Without a display, append `--headless --frames 60` instead.
+To **play Pulse**, create a small library. A one-byte `.pulse` file sets
+its starting column. The launcher expects the core name without `lib`:
+
+```sh
+root=$(mktemp -d)
+mkdir -p "$root/ROMs/pulse" "$root/Cores"
+cp "$pulse" "$root/Cores/retroflux_pulse_libretro.${pulse##*.}"
+printf '\007' > "$root/ROMs/pulse/Demo.pulse"
+"$rf" ui "$root"
+```
+
+Set the volume low, then open **pulse** and **Demo** with **Enter**.
+Hold **Z** to turn the green bar red and reverse its direction. **F1** opens
+the game menu; **Quit Game** returns to the library. Use a permanent
+[library root](docs/library.md#library-layout) for games whose saves you want to keep.
 
 ## Start an emulator port with Retroflux Lab
 
@@ -109,30 +119,28 @@ error. Remove `--candidate-option pulse_stride=2` to see a match.
 
 **Only load trusted cores.** Even inspecting a library executes native code.
 Retroflux is not a sandbox. Supply your own core and content you have the right
-to use. Replace the paths below with your files:
+to use. For interactive play, put games under `ROMs/` by system, install
+[matching cores](docs/library.md#launch-games) under `Cores/` and place any
+required firmware in `BIOS/`. Pass the parent of `ROMs/` to the frontend:
+
+```sh
+"$rf" ui "$HOME/Retroflux"
+```
+
+For diagnostics, `info` reads metadata and `run` executes a bounded,
+headless session. Replace the paths below with your files:
 
 ```sh
 core=/path/to/gambatte_libretro.dylib
 game=/path/to/game.gb
 "$rf" info --core "$core"
-"$rf" run --core "$core" "$game"
+"$rf" run --headless --frames 120 --core "$core" "$game"
 ```
 
-For a human bug report, record a fresh session, play until it happens and press
-**Esc**. Replay it without a window:
-
-```sh
-"$rf" run --core "$core" --record-input target/route.rfr "$game"
-"$rf" run --core "$core" --replay-input target/route.rfr --headless "$game"
-```
-
-An [input recording](docs/recordings.md) stores controller inputs, not video. Recording
-and replay start from power-on without your usual saves or saved options. Use
-a new filename for each recording. Pass the same recording to [both builds](docs/diff.md)
-with `retroflux-lab diff --replay-input` to compare a real playthrough.
-
-See the [CLI guide](docs/cli.md) for [controls](docs/cli.md#controls), audio,
-saves and [core options](docs/cli.md#core-options), or run `"$rf" run --help`.
+An [input recording](docs/recordings.md) can supply the step limit instead.
+Pass it to [both builds](docs/diff.md) with `retroflux-lab diff --replay-input`
+to compare a playthrough. See the [CLI guide](docs/cli.md) for headless saves,
+[core options](docs/cli.md#core-options) and controller inspection.
 
 ## Development
 

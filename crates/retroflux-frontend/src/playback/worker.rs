@@ -1,5 +1,6 @@
 mod libretro;
 mod saves;
+pub use saves::{restore_ram, save_directory};
 mod settings;
 mod transport;
 
@@ -257,12 +258,15 @@ fn run(
     open: impl Fn(AvInfo) -> Option<Sound>,
 ) -> Result<(), String> {
     let mut sound: Option<Sound> = None;
+    // Before the first resume a mute command sets the initial preference.
+    // Once opened, only a working stream can be muted.
+    let mut audio_pending = true;
     let mut announce = false;
     let mut first_frame = true;
     let mut started = None;
     while player.state() != State::Finished {
         let speed = menu.speed();
-        announce |= menu.refresh_speed(session);
+        announce |= menu.refresh_speed(session, player.state() == State::Paused);
         if speed != menu.speed() {
             if let Some(active) = &mut sound {
                 active.pause();
@@ -275,8 +279,9 @@ fn run(
                 let speed = menu.speed();
                 let audible = menu.audible();
                 let reset = action == Action::Reset;
+                let audio = audio_pending || sound.as_ref().is_some_and(|s| !s.failed());
                 let update = menu
-                    .execute(action, session, player, input)
+                    .execute(action, audio, session, player, input)
                     .map_err(|e| e.to_string())?;
                 if reset || update.loaded || speed != menu.speed() || audible != menu.audible() {
                     if let Some(active) = &mut sound {
@@ -314,6 +319,7 @@ fn run(
                 }
                 player.command(Transport::Pause, Instant::now());
                 menu.pause(session, &mut player.host(&mut Discard, input))?;
+                player.set_speed(menu.speed(), Instant::now());
                 controls.publish(menu.status(true));
                 wake();
             }
@@ -324,6 +330,7 @@ fn run(
                     sound = None; // Release the failed device before reopening.
                 }
                 if sound.is_none() {
+                    audio_pending = false;
                     log_launch("opening audio");
                     sound = open(player.mode().ok_or("Missing AV settings on resume")?);
                     log_launch(if sound.is_some() {

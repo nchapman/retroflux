@@ -1,8 +1,9 @@
 //! Libretro playback for event-driven hosts. No window or OS
 //! handles cross this boundary; the host provides storage and a wake callback.
 mod worker;
+pub use worker::{restore_ram, save_directory};
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
@@ -28,6 +29,58 @@ pub fn log_launch(stage: &'static str) {
     }
 }
 
+/// Host resources for one library launch. Managed installs keep core-owned files
+/// separate; desktop libraries retain their existing BIOS and Saves layout.
+pub struct Resources {
+    saves: PathBuf,
+    system: PathBuf,
+    core_save: PathBuf,
+    library: Option<PathBuf>,
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    gpu: Option<(wgpu::Device, wgpu::Queue, wgpu::TextureFormat)>,
+}
+
+impl From<&Path> for Resources {
+    fn from(saves: &Path) -> Self {
+        let root = saves.join("Libretro");
+        Self {
+            saves: saves.to_owned(),
+            system: root.join("system"),
+            core_save: root.join("save"),
+            library: None,
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            gpu: None,
+        }
+    }
+}
+
+impl From<&PathBuf> for Resources {
+    fn from(saves: &PathBuf) -> Self {
+        saves.as_path().into()
+    }
+}
+
+impl From<crate::emulators::desktop::Resolved> for Resources {
+    fn from(paths: crate::emulators::desktop::Resolved) -> Self {
+        Self {
+            saves: paths.save.clone(),
+            system: paths.system,
+            core_save: paths.save,
+            library: Some(paths.core),
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            gpu: None,
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+impl Resources {
+    pub fn with_gpu(mut self, context: (wgpu::Device, wgpu::Queue, wgpu::TextureFormat)) -> Self {
+        self.gpu = Some(context);
+        self
+    }
+}
+
 pub struct Game {
     screen: GameScreen<PlaybackControl>,
 }
@@ -38,11 +91,11 @@ impl Game {
     #[cfg(feature = "device-audio")]
     pub fn start_libretro(
         launch: Launch,
-        saves: &Path,
+        resources: impl Into<Resources>,
         open: impl FnOnce() -> Result<LibretroCore, String> + Send + 'static,
         wake: impl Fn() + Send + 'static,
     ) -> Result<Self, String> {
-        Self::start_libretro_with_audio(launch, saves, open, wake, worker::open_sound)
+        Self::start_libretro_with_audio(launch, resources, open, wake, worker::open_sound)
     }
 
     /// Open audio on the worker. Menu pauses retain healthy streams; loss
@@ -50,13 +103,20 @@ impl Game {
     /// until the next resume.
     pub fn start_libretro_with_audio(
         launch: Launch,
-        saves: &Path,
+        resources: impl Into<Resources>,
         open: impl FnOnce() -> Result<LibretroCore, String> + Send + 'static,
         wake: impl Fn() + Send + 'static,
         audio: impl Fn(retroflux_core::AvInfo, u8) -> Option<retroflux_audio::Sound> + Send + 'static,
     ) -> Result<Self, String> {
-        let (player, frames) = Playback::start_libretro(launch.game.path, saves, open, wake, audio)
-            .map_err(|e| e.to_string())?;
+        let (player, frames) = Playback::start_libretro(
+            launch.game.path,
+            resources.into(),
+            launch.fresh,
+            open,
+            wake,
+            audio,
+        )
+        .map_err(|e| e.to_string())?;
         Ok(Self::new(launch.platform, launch.game.name, player, frames))
     }
 
@@ -81,7 +141,35 @@ impl Game {
         }
     }
 
+    pub fn menu_open(&self) -> bool {
+        self.screen.menu_open()
+    }
+
+    pub fn menu_key(&mut self, key: crate::pause::Key) {
+        self.screen.key(key, false);
+    }
+
+    /// Host hotkeys use the same transport and pause state as menu actions.
+    pub fn shortcut(&mut self, command: crate::Command) {
+        if self.menu_open()
+            && !matches!(
+                command,
+                crate::Command::Quit | crate::Command::HoldFast(false)
+            )
+        {
+            return;
+        }
+        if command == crate::Command::Reset && !self.screen.confirm_reset(Instant::now()) {
+            return;
+        }
+        self.screen.control.command(command);
+    }
+
     pub fn set_active(&mut self, active: bool) {
+        if !active {
+            self.screen.cancel_pointer();
+            self.screen.cancel_reset();
+        }
         let control = &mut self.screen.control;
         control.state.active = active;
         control.sync();
@@ -160,7 +248,13 @@ enum Phase {
 
 impl Activity {
     fn transition(&mut self) -> Option<Command> {
-        let next = if !self.active || self.stopping {
+        // Quit goes directly to Stop. A synthetic Suspend here would publish
+        // the exit battery image as a pause checkpoint before teardown.
+        if self.stopping {
+            self.phase = Phase::Inactive;
+            return None;
+        }
+        let next = if !self.active {
             Phase::Inactive
         } else if self.paused {
             Phase::Menu

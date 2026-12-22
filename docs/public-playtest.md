@@ -30,7 +30,7 @@ distribution. Requalify the exact libraries and frontend together.
 5. If an empty save is reported, stop and preserve the files. Retroflux can
    recover a checked previous generation or use the core's initial contents.
    It refuses malformed nonempty images. A raw save of the right size can
-   still be corrupt. See [autosave recovery](autosaves.md). Other hosts have
+   still be corrupt. See [battery save recovery](autosaves.md). Other hosts have
    their own policies. Never test power loss with the only copy of a save.
 
 ## Compatibility tracker

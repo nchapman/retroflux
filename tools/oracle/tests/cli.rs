@@ -26,8 +26,16 @@ fn compare_requires_a_local_capture_and_rejects_extra_arguments() {
     assert!(failure(cwd, &["compare"]).contains("oracle:capture first"));
     assert!(!root.exists());
     fs::create_dir_all(&root).unwrap();
-    for args in [&[][..], &["compare", "42"], &["unknown"]] {
-        assert!(failure(cwd, args).contains("usage: retroflux-oracle capture|compare"));
+    for args in [
+        &[][..],
+        &["compare", "42"],
+        &["unknown"],
+        &["playback", "core", "fixture"],
+    ] {
+        assert_eq!(
+            failure(cwd, args).trim_end(),
+            "oracle: usage: retroflux-oracle capture|compare"
+        );
     }
     assert!(failure(cwd, &["compare"]).contains("oracle:capture first"));
     fs::write(root.join("latest"), "../42").unwrap();

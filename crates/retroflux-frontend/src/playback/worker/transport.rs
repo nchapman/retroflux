@@ -21,8 +21,7 @@ pub(super) struct Actions {
     slots: Option<StateSlots>,
     request: Option<FastForwardOverride>,
     slot: Slot,
-    toggled: bool,
-    held: bool,
+    keys: SpeedKeys,
     pub fresh_frame: bool,
     pub saves: Saves,
 }
@@ -38,30 +37,24 @@ impl Actions {
             snapshot: settings.snapshot(session)?,
             settings,
             directory,
-            slots: None,
+            slots: saves.resume.clone(),
             request: None,
             slot: Slot::default(),
-            toggled: false,
-            held: false,
+            keys: SpeedKeys::default(),
             fresh_frame: false,
             saves,
         })
     }
 
-    pub fn refresh_speed(&mut self, session: &mut LibretroSession) -> bool {
+    pub fn refresh_speed(&mut self, session: &mut LibretroSession, paused: bool) -> bool {
         let visible = self.show_fast_forward();
         self.request = session.fast_forward_override();
-        session.set_fast_forwarding(self.speed().is_some());
+        session.set_fast_forwarding(!paused && self.speed().is_some());
         visible != self.show_fast_forward()
     }
 
     pub fn speed(&self) -> Option<f32> {
-        let user = self.held || self.toggled;
-        match self.request {
-            Some(r) if !r.active(user) => None,
-            Some(r) if r.fast_forward => Some(r.ratio.max(0.0)),
-            _ => user.then_some(f32::from(self.settings.front.fast)),
-        }
+        self.keys.ratio(self.request, self.settings.front.fast)
     }
 
     fn show_fast_forward(&self) -> bool {
@@ -108,6 +101,9 @@ impl Actions {
         session: &mut LibretroSession,
         host: &mut Host<'_>,
     ) -> Result<(), String> {
+        // A key release may go to another window while suspended. Keep the
+        // explicit toggle but never carry a momentary hold across a pause.
+        self.keys.held = false;
         self.snapshot = self.settings.snapshot(session).map_err(|e| e.to_string())?;
         match self.saves.checkpoint(session, host) {
             Ok(()) => (),
@@ -122,6 +118,7 @@ impl Actions {
     pub fn execute(
         &mut self,
         action: Command,
+        audio: bool,
         session: &mut LibretroSession,
         player: &mut Player,
         input: &mut LiveInput<()>,
@@ -146,6 +143,8 @@ impl Actions {
             }
             Command::ChangeDisc(_) if !paused => "Pause to change discs".into(),
             Command::ChangeDisc(index) => {
+                // Even a refused selection can have opened the tray.
+                self.fresh_frame = false;
                 let message = match session.change_disc(index) {
                     Ok(()) => format!("Disc {} inserted", index + 1),
                     Err(CoreError::Disc(reason)) => format!("Disc change failed: {reason}"),
@@ -155,26 +154,14 @@ impl Actions {
                 message
             }
             Command::Mute => {
-                let muted = !self.muted();
-                self.settings.front.sound = Some(!muted);
-                self.snapshot = self.settings.snapshot(session)?;
-                if muted { "Muted" } else { "Unmuted" }.into()
-            }
-            Command::HoldFast(active) => {
-                self.held = active;
-                if active && paused {
-                    "Paused".into()
-                } else {
-                    String::new()
+                let message = mute(&mut self.settings.front.sound, audio);
+                if audio {
+                    self.snapshot = self.settings.snapshot(session)?;
                 }
+                message.into()
             }
-            Command::ToggleFast if paused => "Paused".into(),
-            Command::ToggleFast if self.request.is_some_and(|r| r.inhibit_toggle) => {
-                "Speed controlled by core".into()
-            }
-            Command::ToggleFast => {
-                self.toggled = !self.toggled;
-                String::new()
+            Command::HoldFast(_) | Command::ToggleFast => {
+                self.keys.command(action, paused, self.request).into()
             }
             Command::Reset => {
                 session.reset(&mut player.host(&mut Discard, input))?;
@@ -214,7 +201,7 @@ impl Actions {
             self.slot.preview = Preview::Unavailable;
             return Ok("States unavailable".into());
         }
-        // Defer hashing full-path media until the first slot request.
+        // Reuse the resume identity. Only hash here if auto-resume was unavailable.
         let slots = match &self.slots {
             Some(slots) => slots,
             None => match session.content_reader().and_then(|reader| {
@@ -274,4 +261,57 @@ impl Actions {
             _ => unreachable!("only slot commands"),
         })
     }
+}
+
+// RetroArch 69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576, runloop.c:4463-4471,
+// 6711-6731: a negative ratio inherits the frontend setting, and inhibition
+// covers both hold and toggle. Keep physical releases even while inhibited.
+#[derive(Default)]
+pub(super) struct SpeedKeys {
+    toggled: bool,
+    held: bool,
+}
+
+impl SpeedKeys {
+    pub fn ratio(&self, request: Option<FastForwardOverride>, fast: u8) -> Option<f32> {
+        let user = self.held || self.toggled;
+        if !request.map_or(user, |r| r.active(user)) {
+            return None;
+        }
+        let forced = request.filter(|r| r.fast_forward && r.ratio >= 0.0);
+        Some(forced.map_or(f32::from(fast), |r| r.ratio))
+    }
+
+    pub fn command(
+        &mut self,
+        action: Command,
+        paused: bool,
+        request: Option<FastForwardOverride>,
+    ) -> &'static str {
+        if let Command::HoldFast(active) = action {
+            self.held = active;
+            if !active {
+                return "";
+            }
+        }
+        if paused {
+            return "Paused";
+        }
+        if request.is_some_and(|r| r.inhibit_toggle) {
+            return "Speed controlled by core";
+        }
+        if action == Command::ToggleFast {
+            self.toggled = !self.toggled;
+        }
+        ""
+    }
+}
+
+pub(super) fn mute(sound: &mut Option<bool>, audio: bool) -> &'static str {
+    if !audio {
+        return "Audio disabled";
+    }
+    let muted = *sound != Some(false);
+    *sound = Some(!muted);
+    if muted { "Muted" } else { "Unmuted" }
 }

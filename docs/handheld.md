@@ -58,7 +58,8 @@ Use a **test copy**: the simulated card, saves and preferences are all under
 
 Choose **Quit Game** to return to the library. In the [pause menu](ui.md#in-game-options),
 Left/Right selects a state slot on the save/load rows. Battery RAM and RTC are
-separate from manual snapshots. The host pauses on SDL focus loss and clears
+separate from manual snapshots. [Play and Start Fresh](library.md#launch-games)
+use the same automatic resume rules as desktop. The host pauses on SDL focus loss and clears
 held inputs. It doesn't implement hardware suspend or change CPU, speaker or
 backlight settings. Menu + volume is reserved for LessUI brightness control.
 

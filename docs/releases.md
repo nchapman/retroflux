@@ -133,8 +133,9 @@ ARM64 device before distribution.
 The manual [binary workflow](../.github/workflows/binary-candidates.yml)
 runs the same recipe on three hosted desktops, adding Android on Linux.
 Windows and Linux also run [paired save and reload checks](../tools/desktop_smoke.py)
-with pinned RetroArch 1.22.2 builds and the generated probes. Ubuntu 24.04's
-archive has 1.18.0, so CI verifies and installs the 1.22.2 `.deb` from
+with headless Retroflux, pinned RetroArch 1.22.2 builds and the generated
+probes. Ubuntu 24.04's archive has 1.18.0, so CI verifies and installs the
+1.22.2 `.deb` from
 [Libretro’s stable PPA](https://launchpad.net/~libretro/+archive/ubuntu/stable)
 without adding the PPA. It runs the checks directly under Xvfb with PulseAudio.
 
@@ -159,7 +160,7 @@ By default the workflow prints checksums and discards the binaries. To retain
 candidates for packaging, supply a public [age](https://age-encryption.org/)
 recipient as the `recipient` dispatch input. Keep the private identity outside
 the checkout and never send it to Actions. The workflow uploads **encrypted**
-candidate archives for three days, before the windowed checks, so failed runs
+candidate archives for three days, before the reload checks, so failed runs
 can be investigated. It cannot change GitHub releases. Check the run result,
 commit and archive digest before using any artifact. For example, retrieve
 one platform into a fresh private directory:
@@ -188,7 +189,8 @@ and the release gates below before shipping any binaries.
    Run the port tests, [compiled export checks](export-conformance.md), frozen
    acceptance and lifecycle checks, and compare the existing benchmarks.
 3. Run the desktop preflight, then test actual packaged binaries on each
-   target: windowed video, input, audio, persistence and headless replay.
+   target: [library playback](library.md#launch-games), input, audio, persistence
+   and headless replay.
    Record OS, toolchain, package hashes, results and skips. The opt-in
    [RetroArch oracle](compatibility.md#phase-3-retroarch-oracle) covers
    diagnostic fixtures on one platform, not the four emulator releases.
@@ -233,7 +235,7 @@ ARM64 device in RetroArch. Include reviewed `.info` metadata, license texts,
 notices and complete corresponding source including dependencies and build
 instructions for each GPL binary. Validate source rebuilds independently.
 An individual core can remain unreleased without holding back another.
-On macOS ARM64, run the [paired windowed check](compatibility.md#paired-core-playback)
+On macOS ARM64, perform a [paired playback check](compatibility.md#paired-core-playback)
 on the extracted library. Investigate a RetroArch failure as a possible SDK
 or frontend defect even if the Retroflux run passed.
 

@@ -1,4 +1,4 @@
-# Hardware frame benchmark
+# Headless hardware frame benchmark
 
 On Linux, from the checkout:
 
@@ -8,61 +8,30 @@ mise run hardware:bench
 
 This builds the release frontend and a contentless C core with `cc`, the
 [pinned libretro header](clean-room.md#libretro-api-1) and `GL/glcorearb.h`.
-The default run needs surfaceless EGL, desktop GL 3.3, a display and a driver
-that supports GPU sharing with the window presenter. To run fewer cases:
-
-```sh
-# No window; still requires GL and EGL.
-RETROFLUX_BENCH_MODE=headless mise run hardware:bench
-# Headless plus CPU transfer in a window, without requiring GPU sharing.
-RETROFLUX_BENCH_MODE=cpu mise run hardware:bench
-```
-
-Set `RETROFLUX_BENCH_SHADER` to an absolute [effect](cli.md#video-output) path,
-for example `"$PWD/examples/shaders/scanlines.wgsl"`, to repeat each
-windowed case with that effect. The unmodified
-case runs first. Use the same effect across trials and record its identity.
-The runner passes the value as a single argument, not a shell command.
+It requires [surfaceless EGL and desktop GL 3.3](compatibility.md#flycast-on-linux),
+not a display or GPU sharing with a window presenter.
 
 The [fixture](../tools/hardware-bench.c) clears the framebuffer and moves an
 amber bar across the upper half of a blue background. It submits one new GL
 frame per step at 640×480 and then 1280×960. It doesn't emulate a game, query
 buttons or generate sound. The [runner](../apps/retroflux/tests/hardware_bench.rs)
 uses a fresh working directory per process, disables save RAM, and neither
-loads content nor supplies input. Leave the windows visible, don't resize them
-or press shortcuts, and keep the same display settings between trials.
+loads content nor supplies input.
 
 ## Read the results
 
-Each case runs `retroflux run --hw-render glcore --frames 180` with a
-compatibility report. The three modes measure different workloads:
+Each case uses `run --headless --hw-render glcore --frames 180` with a
+compatibility report. The runner checks the full budget, fresh video output
+and one CPU readback per frame. These counts don't prove pixel identity.
 
-- **headless:** unpaced GL rendering and CPU readback, no display upload.
-- **cpu:** `--video-transfer cpu` forces readback before window presentation.
-- **gpu:** `--video-transfer gpu` requires GPU sharing. An unsupported path is
-  a failed case, not a CPU timing labeled as GPU.
-
-Both windows use `--mute --no-gamepads` and normal 60 Hz core pacing. The
-runner checks the frame budget, presentation count, fresh output count and
-at least one window draw. `Display` can differ from `Video`: the window can
-skip intermediate images or redraw the same one. Counts don't prove pixel
-identity. Inspect the moving bar as a visual sanity check.
-
-The runner also verifies the transfer counts. `ms/callback` measures mean
-elapsed time spent handling a new hardware frame, including first-use setup,
-synchronous waits, readback/conversion or GPU submission. It excludes emulation,
-later asynchronous GPU work, frame pacing, presentation and shader execution.
-Use a GPU profiler to attribute actual shader cost.
-
+`ms/callback` measures mean elapsed time handling a new hardware frame,
+including first-use setup, synchronous waits and readback/conversion.
 Wall time starts just before launching each CLI process and ends after it
-exits. It includes context creation, startup, pacing and teardown, but not
-compilation. Milliseconds per core frame divides this time by 180, **not** by
-the display count. Compare CPU and GPU windows at the same resolution; check
-`Display` and `Timing` alongside elapsed time. Similar wall times under pacing
-don't establish equal transfer cost. These aren't GPU timestamps, frame latency
-or peak throughput. Don't subtract the unpaced baseline to estimate upload cost.
+exits. It includes context creation, startup and teardown, not compilation.
+Milliseconds per core frame divides this time by 180. These unpaced runs
+don't measure display latency or [library playback](library.md#launch-games).
 
 For comparisons, warm up once, then repeat the whole task several times and
-report the median and spread per case. Record the revision, GPU, driver,
-display refresh and scale, and whether a software renderer was used. Don't
-include private paths or raw system logs.
+report the median and spread per case. Record the revision, GPU, driver and
+whether a software renderer was used. Don't include private paths or raw
+system logs.
