@@ -358,6 +358,33 @@ screen and can plan the retry around them. The planner can keep a desired transi
 This is a hint, not a death detector: a menu can respond to input and a
 successful finish can disable input. The model still chooses every move.
 
+### Cost per verified clear
+
+Divide **API spend across all attempts** by **visually confirmed clears
+that replay from power-on**. Include both models, discarded moves, rejected
+answers and failed attempts. With no clears, report spend and zero successes
+rather than a cost of zero.
+
+We ran five fresh World 1-1 attempts per version with `typesafe/jev-1.16`
+decisions and `deepseek/deepseek-v4.1-flash-1214` planning (reasoning off),
+24-frame holds, `--planner-every 4`, `--prefer-new-views` and
+`--probe-control left+b right+b`. The adapter requested a stop at $0.05 per
+attempt; totals include calls that took the run over budget. All ten routes
+replayed. Eight showed Mario on the flagpole with a visible bonus.
+
+| Retry policy | Clears | Discarded moves | Total USD | USD per clear |
+| --- | ---: | ---: | ---: | ---: |
+| Same fork (`7d94d4b`) | 5/5 | 170 | 0.177523 | 0.035505 |
+| Overlapping game times (experiment) | 3/5 | 370 | 0.211147 | 0.070382 |
+
+The experiment remembered three discarded intervals across deeper rewinds.
+When all three overlapped, it offered earlier forks instead of nearby retries
+where possible. Matching times need not mean matching obstacles. One run
+backed up 22 moves at once; another stopped just short of the pole at frame
+2,400. The two failures cost $0.100547 together. Counting only successful
+attempts would have put the experiment at $0.036866 per clear. We kept the
+same-fork policy. This small comparison covers one level, not other games.
+
 ### Planner observations
 
 In [World 1-1](#compare-progress-at-different-timings) we asked for just
