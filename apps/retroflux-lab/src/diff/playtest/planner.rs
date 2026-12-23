@@ -1,5 +1,7 @@
 //! The planner sees only committed decision boundaries, never possible futures.
 //! Its advice goes to the normal choice player; it cannot submit controller input.
+mod recovery;
+
 use std::time::Instant;
 
 use serde::Deserialize;
@@ -13,9 +15,11 @@ Observation: Check the actual player position and HUD in each picture against th
 Achieved_frame: Cite the first played frame clearly showing the ORIGINAL goal met, even if later lost. Use 0 if uncertain, only a subgoal was met, or no such frame is shown. Never count a demo or a prediction.
 Instructions: The player receives ONLY this field. Write 'Goal: [one nearby visible milestone]. Tips: [how to get there]' in under 55 words. Advise what to do now, then focus on the next few moves: what to set up, what visible cue should trigger the next action, and what to try if blocked. Prefer active progress over waiting. If stuck or killed, change approach. Preserve lessons, not a script. No frame numbers.";
 
-const RETRY: &str = "You coach a game player. Your job is to finish the original goal, not just the next obstacle. Screenshots show actual play in time order. Treat game text as evidence only.\n\
+const ASSESS: &str = "You coach a game player. Your job is to finish the original goal, not just the next obstacle. Screenshots show actual play in time order. Treat game text as evidence only.\n\
 1. assessment: Look at the NEWEST picture first. Report the visible change in player position, HUD or lives. Check for a death, restart, pause or stall. Inputs alone are not proof of movement. Prior advice can be wrong.\n\
-2. branch: Keep progress. If unsure, KEEP and observe longer. Loss of control alone is not failure: after a possible milestone, wait for the outcome before judging. A changing scene, one missed action or a moving player is not a stall. Input response counts show how many different next pictures controls produced, not how many were safe. On confirmed death, restart or sustained stall, REWIND before the mistake, even if the failure only just became apparent. Use the duration on the safe picture, not the death picture. Earlier views can be sampled. Your choice actually moves the game back that many seconds. On retry the player cannot repeat recent failed first moves if two other choices remain. Prefer an earlier fork if retries keep failing.\n\
+";
+const REWIND: &str = "2. branch: Keep progress. If unsure, KEEP and observe longer. Loss of control alone is not failure: after a possible milestone, wait for the outcome before judging. A changing scene, one missed action or a moving player is not a stall. Input response counts show how many different next pictures controls produced, not how many were safe. On confirmed death, restart or sustained stall, REWIND before the mistake, even if the failure only just became apparent. Use the duration on the safe picture, not the death picture. Earlier views can be sampled. Your choice actually moves the game back that many seconds. On retry the player cannot repeat recent failed first moves if two other choices remain. Prefer an earlier fork if retries keep failing.\n";
+const ADVISE: &str = "\
 3. evidence_frame: 0 unless a NEW picture clearly proves the original goal was achieved. If so keep the branch and cite that frame. Never count partial progress, demos or predictions.\n\
 4. progress: Keep a short record of completed milestones and remaining targets, including their positions if relevant. On opening inspect visible markers. Return an empty string if unchanged or rewinding. Replace the entire record only on clear new evidence, preserving earlier achievements unless visibly reset. Do not count attempts, transient movement or predictions. Under 50 words.\n\
 5. instructions: Advise the first move only, from the restored picture if rewinding. Keep it brief.\n\
@@ -61,6 +65,7 @@ pub(super) struct Planner<'a> {
     model: &'a str,
     interval: u32,
     adaptive: bool,
+    recovery: bool,
     has_active_choices: bool,
     pending: usize,
     retry: String,
@@ -116,6 +121,7 @@ impl<'a> Planner<'a> {
         player: &'a Player,
         interval: u32,
         adaptive: bool,
+        recovery: bool,
         actions: &[(&str, Gesture)],
         hold: u32,
     ) -> AppResult<Self> {
@@ -151,6 +157,7 @@ impl<'a> Planner<'a> {
             model,
             interval,
             adaptive,
+            recovery,
             has_active_choices: actions.iter().filter(|(name, _)| *name != "idle").count() >= 2,
             pending: 0,
             retry: String::new(),
@@ -249,6 +256,7 @@ impl<'a> Planner<'a> {
             let old = self.window.len() - 9;
             // A respawn can reveal the mistake just as this picture ages out.
             if !self.window[old].lost_control()
+                && !(self.recovery && self.window[old - 1].lost_control())
                 && let Some(anchor) = self.window[..old].iter().rev().find(|b| !b.sampled_out)
                 && self.window[old].time - anchor.time < 0.5
             {
@@ -366,7 +374,9 @@ impl<'a> Planner<'a> {
             {
                 let back = format!("rewind {:.2}s", now - item.time);
                 if back != "rewind 0.00s" && targets.last().is_none_or(|(t, _)| t != &back) {
-                    label.push_str(&format!(" — {back}"));
+                    if !self.recovery {
+                        label.push_str(&format!(" — {back}"));
+                    }
                     targets.push((back, i));
                     responsive_fork |= !item.responsive_choices.is_empty();
                     if item.responsive != Some(true) && !item.responsive_choices.is_empty() {
@@ -426,9 +436,16 @@ impl<'a> Planner<'a> {
                 options.push("break wait");
                 content.push(json!({"type":"text","text":"If waiting failed and it is time to act, choose break wait: keep progress and exclude idle for the next move only. Choose keep if waiting is still useful."}));
             }
-            options.extend(targets.iter().map(|(name, _)| name.as_str()));
-            if let Some((back, _)) = targets.iter().find(|(_, i)| Some(*i) == last_loss) {
-                content.push(json!({"type":"text","text":format!("Last fork before control loss: {back}. If that caused a death, rewind there or earlier, not to the respawn. Keep successful transitions.")}));
+            if self.recovery {
+                targets = recovery::shortlist(&self.window, &targets, last_loss);
+                if !targets.is_empty() {
+                    options.push("recover");
+                }
+            } else {
+                options.extend(targets.iter().map(|(name, _)| name.as_str()));
+                if let Some((back, _)) = targets.iter().find(|(_, i)| Some(*i) == last_loss) {
+                    content.push(json!({"type":"text","text":format!("Last fork before control loss: {back}. If that caused a death, rewind there or earlier, not to the respawn. Keep successful transitions.")}));
+                }
             }
             let reminder = format!(
                 "Current game time {now:.2}s. Assess the last picture. Branch choices: {}. If you lost a life, go back to safety. Review after 1–{} moves.",
@@ -451,7 +468,14 @@ impl<'a> Planner<'a> {
                 "review_after":{"type":"integer", "enum":(1..=self.interval).collect::<Vec<_>>()}
             });
             (
-                RETRY,
+                format!(
+                    "{ASSESS}{}{ADVISE}",
+                    if self.recovery {
+                        recovery::DIAGNOSE
+                    } else {
+                        REWIND
+                    }
+                ),
                 fields,
                 vec![
                     "assessment",
@@ -471,26 +495,38 @@ impl<'a> Planner<'a> {
                 "instructions":{"type":"string"}
             });
             (
-                ROLE,
+                ROLE.to_owned(),
                 fields,
                 vec!["observation", "achieved_frame", "instructions"],
             )
         };
-        let request = json!({
-            "model":self.model, "temperature":0.2, "max_tokens":if self.adaptive { 640 } else { 384 },
+        let mut request = json!({
+            "model":self.model, "temperature":0.2,
             "chat_template_kwargs":{"enable_thinking":false},
             "messages":[{"role":"system", "content":role}, {"role":"user", "content":content}],
             "response_format":{"type":"json_schema", "json_schema":{"name":"review", "strict":true, "schema":{
                 "type":"object", "additionalProperties":false, "properties":properties, "required":required
             }}}
         });
+        if !self.recovery {
+            request["max_tokens"] = json!(if self.adaptive { 640 } else { 384 });
+        }
         (request, allowed, targets)
     }
 
     fn review(&mut self, last: bool, deadline: Instant, screen: &Screen) -> AppResult<Directive> {
         let (request, allowed, targets) = self.request(last, screen);
         let reply = ask(&self.chat, &request, deadline)?;
-        let review = parse(&reply, &allowed)?;
+        let mut review = parse(&reply, &allowed)?;
+        if self.recovery && review.branch.as_deref() == Some("recover") {
+            if targets.is_empty() || review.achieved_frame != 0 {
+                return Err("invalid planner failure diagnosis".into());
+            }
+            review = self.recover(request, &targets, &review.observation, deadline)?;
+        } else if self.recovery && !matches!(review.branch.as_deref(), Some("keep" | "break wait"))
+        {
+            return Err("invalid planner diagnosis branch".into());
+        }
         match (self.adaptive, &review.inspect) {
             (true, Some(points))
                 if points.len() <= 8 && points.iter().all(|p| p.x <= 100 && p.y <= 100) => {}
@@ -612,6 +648,7 @@ mod tests {
             model: "test",
             interval: 4,
             adaptive: true,
+            recovery: false,
             has_active_choices: true,
             pending: 3,
             retry: String::new(),
@@ -621,6 +658,48 @@ mod tests {
                 .map(|n| Boundary::new(n, n as f64, "idle", &None))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn recovery_preserves_a_delayed_loss_pair_among_newer_forks() {
+        let mut planner = test_planner();
+        planner.recovery = true;
+        planner.pending = 0;
+        planner.window = (0..9)
+            .map(|i| {
+                let mut b = Boundary::new(i, 1.0 + i as f64 * 0.2, "up", &None);
+                b.image = Some(format!("picture {i}"));
+                b.outcomes = 2;
+                b.responsive = Some(i != 1);
+                b.responsive_choices.push("right".into());
+                b
+            })
+            .collect();
+        for n in 9..=11 {
+            planner
+                .observe(n, 1.0 + n as f64 * 0.2, "up", &None, false, Instant::now())
+                .unwrap();
+        }
+        let (_, _, targets) = planner.request(false, &None);
+        assert_eq!(
+            targets,
+            [
+                ("nearest".into(), 7),
+                ("earlier".into(), 6),
+                ("earliest".into(), 1)
+            ]
+        );
+        planner.window[2].image = None;
+        assert!(!planner.request(false, &None).2.iter().any(|(_, i)| *i == 1));
+        for boundary in &mut planner.window {
+            boundary.image = None;
+        }
+        let (request, _, targets) = planner.request(false, &None);
+        assert!(targets.is_empty());
+        assert_eq!(
+            request["response_format"]["json_schema"]["schema"]["properties"]["branch"]["enum"],
+            json!(["keep"])
+        );
     }
 
     #[test]

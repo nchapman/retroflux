@@ -283,6 +283,28 @@ The planner can always keep playing. Once it moves beyond the failed stretch,
 normal rewind options return. `Planner fork` lines count retries at each
 point on the current branch.
 
+For continuous play, add `--planner-recovery` alongside `--until-goal` and
+`--planner-every` to separate failure diagnosis from choosing a retry point.
+The first review can request `recover` without choosing a timestamp. Only
+then does Lab ask the same planner to compare up to three pairs of played
+screens. Each pair shows the picture before one move and the result of that
+move. The planner chooses the **before** picture and coaches from there;
+the decision model still picks the input. The extra call shares the turn's
+deadline. Neither review sets an output token limit in this mode.
+
+Lab offers the two most recent eligible pairs and, if available, a third
+older pair. It favors the last loss of control for that third slot, otherwise
+the oldest eligible pair. Missing pictures, exhausted retries and the frozen
+prefix still constrain the choices. Without a complete pair, Lab omits
+`recover`. Only the first review can cite goal evidence. Without this flag,
+the planner still chooses rewind durations directly in a single review.
+
+Check the replay, not just the rewind count. In a four-minute Mario pilot
+with local Qwen 4 for both roles, the planner retried once and retained 170
+of 177 moves. Yet the replay showed two lives at frame 2,616, one at 3,048
+and a fresh 1-1 start at 4,080. Choosing among fewer retry points doesn't
+help when the first review misses the failure.
+
 Lab replays the retained inputs from
 power-on, checks them, and resets the player's history. The planner sees the
 discarded sequence at the next review. When retrying the same boundary, Lab

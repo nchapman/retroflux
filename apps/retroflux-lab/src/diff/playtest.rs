@@ -177,6 +177,13 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .help("Compare two available follow-up controls after each preview to flag possible loss of control"),
         )
         .arg(
+            Arg::new("planner-recovery")
+                .long("planner-recovery")
+                .requires("until-goal")
+                .action(ArgAction::SetTrue)
+                .help("Diagnose failure first, then compare up to three played before/after pairs in a separate planner call"),
+        )
+        .arg(
             Arg::new("planner-rewind")
                 .long("planner-rewind")
                 .requires("planner-every")
@@ -592,7 +599,16 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
     let planner_every = args.get_one::<u32>("planner-every").copied();
     let adaptive = args.get_flag("planner-rewind") || stop_file.is_some();
     let mut planner = planner_every
-        .map(|interval| planner::Planner::new(&player, interval, adaptive, &actions, hold))
+        .map(|interval| {
+            planner::Planner::new(
+                &player,
+                interval,
+                adaptive,
+                args.get_flag("planner-recovery"),
+                &actions,
+                hold,
+            )
+        })
         .transpose()?;
     if experiment.is_some() && (!matches!(player, Player::Model { .. }) || hold < 3) {
         return Err("--experiment requires --player model and --hold of at least 3".into());

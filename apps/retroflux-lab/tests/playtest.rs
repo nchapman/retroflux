@@ -570,6 +570,110 @@ fn coach_with_progress(after: usize, rewind: &str, achieved: usize, progress: &s
 }
 
 #[test]
+fn recovery_diagnoses_before_showing_paired_retry_choices() {
+    let dir = support::TestDir::new("planner-recovery");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "b",
+        "--choice",
+        "right",
+        "--hold",
+        "30",
+        "--planner-every",
+        "4",
+        "--until-goal",
+        "stop",
+        "--planner-recovery",
+    ]);
+    let mut requests = Vec::new();
+    let out = model(
+        cmd,
+        &[
+            &coach(4, "keep", 0),
+            A,
+            B,
+            A,
+            B,
+            &coach(1, "recover", 0),
+            &coach(1, "nearest", 0),
+            B,
+            &coach(1, "keep", 120),
+        ],
+        |req| requests.push(req),
+    );
+    assert!(out.status.success(), "{out:?}");
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert!(log.contains("discard 1 moves → frame 90"), "{log}");
+    let branches = |i: usize| {
+        requests[i]["response_format"]["json_schema"]["schema"]["properties"]["branch"]["enum"]
+            .clone()
+    };
+    assert_eq!(branches(0), serde_json::json!(["keep"]));
+    assert_eq!(branches(5), serde_json::json!(["keep", "recover"]));
+    assert!(
+        !requests[5]["messages"][1]["content"]
+            .to_string()
+            .contains("rewind 0.50s")
+    );
+    assert_eq!(
+        branches(6),
+        serde_json::json!(["nearest", "earlier", "earliest"])
+    );
+    assert!(requests[6].get("max_tokens").is_none());
+    let parts = requests[6]["messages"][1]["content"].as_array().unwrap();
+    assert_eq!(parts.iter().filter(|p| p["type"] == "image_url").count(), 6);
+    assert!(
+        parts[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Before frame 90")
+    );
+    assert!(
+        parts[3]["text"]
+            .as_str()
+            .unwrap()
+            .contains("After frame 120")
+    );
+}
+
+#[test]
+fn recovery_cannot_skip_diagnosis_invent_a_target_or_claim_success() {
+    for (diagnosis, recovery) in [
+        (coach(1, "nearest", 0), None),
+        (coach(1, "recover", 60), None),
+        (coach(1, "recover", 0), Some(coach(1, "unlisted", 0))),
+        (coach(1, "recover", 0), Some(coach(1, "nearest", 30))),
+        (coach(1, "recover", 0), Some(coach(1, "keep", 0))),
+    ] {
+        let dir = support::TestDir::new("planner-invalid-recovery");
+        let mut cmd = play(&dir.0, pulse());
+        cmd.args([
+            "--choice",
+            "b",
+            "--choice",
+            "right",
+            "--hold",
+            "30",
+            "--planner-every",
+            "1",
+            "--until-goal",
+            "stop",
+            "--planner-recovery",
+        ]);
+        let opening = coach(1, "keep", 0);
+        let mut replies = vec![opening.as_str(), A, &opening, B, &diagnosis];
+        replies.extend(recovery.as_deref());
+        let out = model(cmd, &replies, |_| {});
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("invalid planner"),
+            "{out:?}"
+        );
+    }
+}
+
+#[test]
 fn coach_can_retry_three_game_seconds_across_reviews_then_stop_on_new_evidence() {
     for mode in ["auto", "replay"] {
         let dir = support::TestDir::new("planner-retry");
