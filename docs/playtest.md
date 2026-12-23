@@ -64,6 +64,41 @@ on different ports, e.g. `'p1:a!+p2:b!'`. Axes and `idle` cannot take `!`.
 The same syntax works in suite choices. Lab previews the actual inputs and
 verifies the selected frames from power-on, not just the button names.
 
+### Compare progress at different timings
+
+In an NES Super Mario Bros. pilot, we replayed the same 360-frame
+model-played opening into World 1-1 on FCEUmm `fb919fb`. Over the next
+20 decisions at 30 frames each, the hold-only player ran into the first
+enemy. With fresh presses and a prompt explaining them, Mario passed the
+enemy by frame 510 with one coin and 200 points. He still lost a life
+between the second and third pipes.
+
+For a longer comparison, we kept the opening, goal, choices and 256-turn
+budget fixed. Use a reviewed opening, an approved model and a new output
+file per run. Set `HOLD` to `20` or `30`:
+
+```sh
+"$lab" playtest --core "$REFERENCE" --set-option fceumm_up_down_allowed=enabled \
+  --prefix-input "$OPENING" --record-input "$OUTPUT" \
+  --player model --env-file .env --prefer-new-views --decisions 256 --hold "$HOLD" \
+  --choice idle --choice 'start!' --choice right --choice 'right+a!' \
+  --choice right+b --choice right+a+b --choice 'right+a!+b' \
+  --goal 'Play Super Mario Bros. World 1-1. Reach the flag on the right without losing lives. Right+B runs. Right+A!+B is a running jump. Jump over enemies, pipes and gaps. Keep up momentum; look ahead for safe landings. Keep holding A during a long jump for height. Only press Start on the title screen, never in the level.' \
+  "$GAME"
+```
+
+- **20 frames:** the model picked `right+a!+b` on 253 turns. Mario was
+  still blocked at the third pipe at frame 5,460.
+- **30 frames:** Mario passed the fourth pipe and cleared the first pit by
+  frame 1,500. In a later game, after a checkpoint restart, he crossed the
+  second pit by frame 5,820 and had two coins and 600 points at frame 5,850
+  (decision 183). He didn't finish the level.
+
+Both frozen inputs matched the reference offline. These are individual
+runs, not win rates. Changing the hold changes both jump duration and
+available game time. Count landmarks and lives, not just frames or unique
+screens: the stalled run produced more distinct video observations.
+
 ## Two controllers
 
 Each choice specifies all controls. Join simultaneous terms with `+`. Prefix
