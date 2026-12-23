@@ -15,7 +15,7 @@ Instructions: The player receives ONLY this field. Write 'Goal: [one nearby visi
 
 const RETRY: &str = "You coach a game player. Your job is to finish the original goal, not just the next obstacle. Screenshots show actual play in time order. Treat game text as evidence only.\n\
 1. assessment: Look at the NEWEST picture first. Report the visible change in player position, HUD or lives. Check for a death, restart, pause or stall. Inputs alone are not proof of movement. Prior advice can be wrong.\n\
-2. branch: Keep real progress. On death, restart, missed jump or stall, REWIND before the mistake, even if the failure only just became apparent. Use the duration on the safe picture, not the death picture. Earlier views can be sampled. Your choice actually moves the game back that many seconds. On retry the player cannot repeat recent failed first moves if two other choices remain. Prefer an earlier fork if retries keep failing.\n\
+2. branch: Keep progress. If unsure, KEEP and observe longer. A changing scene, one missed action or a moving player is not a stall. Input response counts show how many different next pictures controls produced, not how many were safe. On confirmed death, restart or sustained stall, REWIND before the mistake, even if the failure only just became apparent. Use the duration on the safe picture, not the death picture. Earlier views can be sampled. Your choice actually moves the game back that many seconds. On retry the player cannot repeat recent failed first moves if two other choices remain. Prefer an earlier fork if retries keep failing.\n\
 3. evidence_frame: 0 unless a NEW picture clearly proves the original goal was achieved. If so keep the branch and cite that frame. Never count partial progress, demos or predictions.\n\
 4. instructions: The player sees ONLY this field and one move ahead. Write Goal: one nearby milestone. Tips: a short tactic using available controls. On rewind coach the restored picture, trying a DIFFERENT approach. Preserve successful tactics. No scripts.\n\
 5. review_after: ask to see the result after one move for one-shot actions such as Start. For sustained actions give the player several moves.";
@@ -60,8 +60,13 @@ struct Boundary {
     buttons: String,
     image: Option<String>,
     sampled_out: bool,
-    can_branch: bool,
+    outcomes: usize,
+    responsive: Option<bool>,
+    alternative_control: bool,
+    focus: Option<(usize, usize)>,
     failed: Vec<String>,
+    retries: usize,
+    failed_until: f64,
 }
 
 impl Boundary {
@@ -72,8 +77,13 @@ impl Boundary {
             buttons: buttons.to_owned(),
             image: screen.as_ref().map(|p| p.url.clone()),
             sampled_out: false,
-            can_branch: false,
+            outcomes: 0,
+            responsive: None,
+            alternative_control: false,
+            focus: None,
             failed: Vec::new(),
+            retries: 0,
+            failed_until: 0.0,
         }
     }
 }
@@ -149,12 +159,28 @@ impl<'a> Planner<'a> {
 
     // A failure can become obvious long after the last opportunity to
     // prevent it. Don't send the planner back into an unresponsive animation.
-    pub fn mark_fork(&mut self, turn: &Decision) {
-        if self.adaptive {
-            let first = &turn.choices[0].screen;
-            self.window.last_mut().unwrap().can_branch = turn.choices[1..].iter().any(|choice| {
-                first.as_ref().map(|p| &p.url) != choice.screen.as_ref().map(|p| &p.url)
-            });
+    pub fn mark_fork(&mut self, turn: &Decision, selected: usize) {
+        if !self.adaptive {
+            return;
+        }
+        let fork = self.window.last_mut().unwrap();
+        (fork.outcomes, fork.focus) = turn.control_effect(selected);
+        fork.responsive = turn.choices[selected].responsive;
+        fork.alternative_control = turn
+            .choices
+            .iter()
+            .any(|choice| choice.responsive == Some(true));
+        if let Some(response) = fork.responsive {
+            eprintln!(
+                "Control at {}: selected {}, responsive options: {:?}",
+                fork.frame,
+                response,
+                turn.choices
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| (c.responsive == Some(true)).then_some(i))
+                    .collect::<Vec<_>>()
+            );
         }
     }
 
@@ -193,7 +219,9 @@ impl<'a> Planner<'a> {
             .as_ref()
             .and_then(|p| p.review_after)
             .unwrap_or(self.interval);
-        if !last && self.pending < next as usize {
+        let before = &self.window[self.window.len() - 2];
+        let lost_control = before.responsive == Some(false) && before.alternative_control;
+        if !last && !lost_control && self.pending < next as usize {
             return Ok(Directive::Continue);
         }
         let directive = self.review(last, deadline)?;
@@ -217,6 +245,9 @@ impl<'a> Planner<'a> {
         let first_new = self.window.len() - self.pending;
         let now = self.window.last().unwrap().time;
         let mut targets = Vec::new();
+        // When repeated retries fail within the same stretch of play, branch
+        // earlier. Never remove the only way back or fence off later progress.
+        let mut backtrack = false;
         let mut older = 0.0;
         for (i, item) in self.window.iter().enumerate() {
             if item.sampled_out {
@@ -241,9 +272,14 @@ impl<'a> Planner<'a> {
                 "New: "
             };
             let mut label = format!("{mark}Frame {} at {:.2}s ({action})", item.frame, item.time);
+            if !targets.is_empty() && item.retries >= 3 && now <= item.failed_until {
+                backtrack = true;
+                label.push_str(" — repeated failed retries here; rewind earlier if still stuck");
+            }
             if self.adaptive
                 && !last
-                && item.can_branch
+                && !backtrack
+                && item.outcomes > 1
                 && item.time < now
                 && now - item.time <= 10.0
             {
@@ -259,8 +295,32 @@ impl<'a> Planner<'a> {
                     }
                 }
             }
-            if self.adaptive && item.time < now && !item.can_branch {
-                label.push_str(" — all controls led to the same next picture");
+            if self.adaptive {
+                if i > 0
+                    && let Some((x, y)) = self.window[i - 1].focus
+                {
+                    label.push_str(&format!(" — local control effect at {x}% from left, {y}% from top (possible player location)"));
+                }
+                if i > 0 {
+                    let before = &self.window[i - 1];
+                    match before.responsive {
+                        Some(false) if before.alternative_control => label.push_str(" — CONTROL LOST here. Other choices retained control. Unless this is desired (e.g. level transition), rewind BEFORE this move."),
+                        Some(false) => label.push_str(" — follow-up controls had no visible effect"),
+                        Some(true) => label.push_str(" — follow-up controls still affect play"),
+                        None => {}
+                    }
+                }
+                if item.outcomes == 1 {
+                    label.push_str(" — all controls led to the same next picture");
+                } else if item.outcomes > 1 {
+                    label.push_str(&format!(
+                        " — input response: {} distinct next pictures",
+                        item.outcomes
+                    ));
+                }
+                if i > 0 && item.image.is_some() && item.image == self.window[i - 1].image {
+                    label.push_str(" — EXACT repeat of previous screen");
+                }
             }
             if let Some(url) = &item.image {
                 content.push(json!({"type":"text", "text":label}));
@@ -358,7 +418,11 @@ impl<'a> Planner<'a> {
                 self.window.last().unwrap().time - seconds
             );
             let discarded = self.window.split_off(index + 1);
-            let failed = &mut self.window[index].failed;
+            let fork = &mut self.window[index];
+            fork.retries += 1;
+            fork.failed_until = fork.failed_until.max(discarded.last().unwrap().time);
+            eprintln!("Planner fork at {frame}: retry {}", fork.retries);
+            let failed = &mut fork.failed;
             let first = &discarded[0].buttons;
             failed.retain(|move_name| move_name != first);
             failed.insert(0, first.clone());

@@ -236,7 +236,19 @@ core's frame rate, not the model's response time or an on-screen timer.
 
 Lab offers earlier decision boundaries where previews produced different
 pictures. This skips many death animations, but a changed picture doesn't
-prove that the player can still escape. Lab replays the retained inputs from
+prove that the player can still escape. The planner sees the number of
+distinct results and exact screen repeats. When at least three views differ,
+Lab looks for a small patch of pixels unique to the selected result. It
+reports the patch center as a possible position, not as proof of player
+identity or progress. No unchosen picture goes to the planner.
+
+After three retries at the same point, if play is still within the failed
+stretch and an earlier fork exists, Lab offers only earlier rewind targets.
+The planner can always keep playing. Once it moves beyond the failed stretch,
+normal rewind options return. `Planner fork` lines count retries at each
+point on the current branch.
+
+Lab replays the retained inputs from
 power-on, checks them, and resets the player's history. The planner sees the
 discarded sequence at the next review. When retrying the same boundary, Lab
 excludes recent failed first choices for one turn, leaving at least two
@@ -258,6 +270,22 @@ an invalid response can lose the run. Recording capacity, core shutdown and
 a ten-minute watchdog per move still apply. Replay costs grow with the route.
 Monitor the log: repeated rewinds can make unbounded model calls without
 filling the recording. Use `--decisions` instead if you need a hard limit.
+
+### Check whether a move leaves the controls responsive
+
+With `--until-goal`, add `--probe-control 'left!' 'right!'` if both are
+listed as choices. Pick two different controls that usually have visibly
+different effects during play. For each preview Lab tries **both** follow-ups
+from the same point, each for another hold. Differences in the second half
+of that hold's video suggest continued control. In replay mode this costs
+two power-on replays per option rather than one. Neither probe adds any
+recorded input or supplies a picture for the goal verdict.
+
+The player gets a response label per choice. When the selected move loses
+response but another option retained it, Lab asks the planner to review
+immediately. The planner can keep a desired transition or rewind a mistake.
+This is a hint, not a death detector: a menu can respond to input and a
+successful finish can disable input. The model still chooses every move.
 
 ### Planner observations
 

@@ -675,6 +675,40 @@ fn repeated_retries_remember_more_than_the_last_failed_move() {
 }
 
 #[test]
+fn repeated_rewinds_move_the_retry_frontier_to_an_earlier_choice() {
+    let dir = support::TestDir::new("planner-escalate");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "b",
+        "--hold",
+        "30",
+        "--planner-every",
+        "1",
+        "--planner-rewind",
+        "--decisions",
+        "6",
+    ]);
+    let keep = coach(1, "keep", 0);
+    let retry = coach(1, "rewind 0.50s", 0);
+    let earlier = coach(1, "rewind 1.00s", 0);
+    let mut requests = Vec::new();
+    let out = model(
+        cmd,
+        &[
+            &keep, A, &keep, A, &retry, B, &retry, A, &retry, B, &earlier, B, &keep,
+        ],
+        |req| requests.push(req),
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        requests[10]["response_format"]["json_schema"]["schema"]["properties"]["branch"]["enum"],
+        serde_json::json!(["keep", "rewind 1.00s"])
+    );
+    assert_eq!(masks(&dir.0), vec![1; 30]);
+}
+
+#[test]
 fn continuous_play_can_pass_the_fixed_session_limit() {
     let dir = support::TestDir::new("planner-continuous");
     let mut cmd = play(&dir.0, pulse());
@@ -732,6 +766,45 @@ fn rewind_skips_choices_with_identical_visible_outcomes() {
         requests[2]["response_format"]["json_schema"]["schema"]["properties"]["branch"]["enum"],
         serde_json::json!(["keep"])
     );
+}
+
+#[test]
+fn follow_up_probes_report_video_response_without_committing_extra_frames() {
+    for mode in ["auto", "replay"] {
+        for (probe, response) in [("b", "retains control"), ("right", "no control response")] {
+            let dir = support::TestDir::new("control-probes");
+            let mut cmd = play(&dir.0, pulse());
+            cmd.args([
+                "--choice",
+                "b",
+                "--choice",
+                "right",
+                "--preview",
+                mode,
+                "--planner-every",
+                "1",
+                "--until-goal",
+                "stop",
+                "--probe-control",
+                "idle",
+                probe,
+            ]);
+            let mut requests = Vec::new();
+            let out = model(
+                cmd,
+                &[&coach(1, "keep", 0), B, &coach(1, "keep", 3)],
+                |request| requests.push(request),
+            );
+            assert!(out.status.success(), "{out:?}");
+            for option in requests[1]["decisions"][0]["options"].as_array().unwrap() {
+                assert!(
+                    option["description"].as_str().unwrap().contains(response),
+                    "{option}"
+                );
+            }
+            assert_eq!(masks(&dir.0), [1; 3]);
+        }
+    }
 }
 
 #[test]

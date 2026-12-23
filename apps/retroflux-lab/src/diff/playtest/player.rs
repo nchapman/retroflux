@@ -19,6 +19,45 @@ pub(super) struct Picture {
 }
 
 impl Picture {
+    // Pixels unique to one outcome can locate a small moving object even on
+    // a busy background. Ignore broad changes (camera moves, menus, etc.).
+    fn focus(&self, views: &[&Picture]) -> Option<(usize, usize)> {
+        if views.len() < 3
+            || views
+                .iter()
+                .any(|p| p.width != self.width || p.rgb.len() != self.rgb.len())
+        {
+            return None;
+        }
+        let height = self.rgb.len() / (3 * self.width);
+        let mut left = self.width;
+        let mut top = height;
+        let (mut right, mut bottom, mut count) = (0, 0, 0);
+        for (i, pixel) in self.rgb.as_chunks::<3>().0.iter().enumerate() {
+            if views
+                .iter()
+                .any(|other| !std::ptr::eq(*other, self) && &other.rgb[i * 3..i * 3 + 3] == pixel)
+            {
+                continue;
+            }
+            let (x, y) = (i % self.width, i / self.width);
+            left = left.min(x);
+            right = right.max(x);
+            top = top.min(y);
+            bottom = bottom.max(y);
+            if right - left >= self.width / 4 || bottom - top >= height / 4 {
+                return None;
+            }
+            count += 1;
+        }
+        (count >= 8).then(|| {
+            (
+                (left + right + 1) * 50 / self.width,
+                (top + bottom + 1) * 50 / height,
+            )
+        })
+    }
+
     // A blinking sprite or ticking clock needn't count as a new scene.
     // This heuristic is for prompting only, never replay or PNG deduplication.
     fn resembles(&self, other: &Self) -> bool {
@@ -203,6 +242,7 @@ pub(super) struct Choice<'a> {
     changes: usize,
     pub shutdown: bool,
     pub screen: Screen,
+    pub responsive: Option<bool>,
 }
 
 impl<'a> Choice<'a> {
@@ -233,6 +273,7 @@ impl<'a> Choice<'a> {
             new_images: distinct.len(),
             changes,
             shutdown: steps.last().unwrap().shutdown,
+            responsive: None,
             steps,
             screen,
         }
@@ -275,6 +316,19 @@ pub(super) fn key(index: usize) -> String {
 }
 
 impl Decision<'_> {
+    pub(super) fn control_effect(&self, selected: usize) -> (usize, Option<(usize, usize)>) {
+        let selected = self.choices[selected].screen.as_ref();
+        let mut seen = HashSet::new();
+        // Include the selected picture first so duplicate controls don't
+        // count as independent perspectives on its location.
+        let views: Vec<_> = std::iter::once(selected)
+            .chain(self.choices.iter().map(|choice| choice.screen.as_ref()))
+            .filter(|picture| seen.insert(picture.map(|p| p.url.as_str())))
+            .flatten()
+            .collect();
+        (seen.len(), selected.and_then(|p| p.focus(&views)))
+    }
+
     fn view_hints(&self) -> Option<Vec<&'static str>> {
         let current = self.filmstrip.current.as_ref()?;
         let mut hints = Vec::new();
@@ -350,6 +404,11 @@ impl Decision<'_> {
         if hints.is_some() {
             state.push_str(" Prefer new views.");
         }
+        let mixed = self.choices.iter().any(|c| c.responsive == Some(true))
+            && self.choices.iter().any(|c| c.responsive == Some(false));
+        if mixed {
+            state.push_str(" Prefer moves that retain control. No response to follow-up inputs may mean death or pause, but can also be a desired transition.");
+        }
         let options = self
             .choices
             .iter()
@@ -360,6 +419,13 @@ impl Decision<'_> {
                 let mut description = format!("{prefix}{} → {}", c.buttons, label(&c.screen));
                 if let Some(hints) = &hints {
                     description.push_str(&format!(" ({})", hints[i]));
+                }
+                if let Some(response) = c.responsive {
+                    description.push_str(if response {
+                        " (retains control)"
+                    } else {
+                        " (no control response)"
+                    });
                 }
                 if c.shutdown {
                     description.push_str(&format!(" (ends play after {} steps)", c.steps.len()));
@@ -406,6 +472,7 @@ mod tests {
             new_images: 0,
             changes: 0,
             shutdown: false,
+            responsive: None,
             screen: None,
         };
         let turn = Decision {
@@ -423,6 +490,28 @@ mod tests {
             request["decisions"][0]["options"][1]["description"],
             format!("hold {label} → no image")
         );
+    }
+
+    #[test]
+    fn focus_locates_local_control_effects_but_not_whole_scene_changes() {
+        let sprite = |x: usize| {
+            let mut rgb = vec![0; 100 * 100 * 3];
+            for y in 70..80 {
+                let start = (y * 100 + x) * 3;
+                rgb[start..start + 30].fill(200);
+            }
+            Picture {
+                url: String::new(),
+                width: 100,
+                rgb,
+            }
+        };
+        let (left, middle, right) = (sprite(20), sprite(45), sprite(70));
+        assert_eq!(middle.focus(&[&left, &middle, &right]), Some((50, 75)));
+        assert_eq!(middle.focus(&[&left, &middle]), None);
+        let mut flash = sprite(20);
+        flash.rgb.fill(255);
+        assert_eq!(flash.focus(&[&left, &flash, &right]), None);
     }
 
     #[test]

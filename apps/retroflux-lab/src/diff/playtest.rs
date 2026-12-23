@@ -169,6 +169,14 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .help("Ask the same llama-swap model via chat for advice and goal review every 1–8 turns; stop on reported success (model only)"),
         )
         .arg(
+            Arg::new("probe-control")
+                .long("probe-control")
+                .value_names(["FIRST", "SECOND"])
+                .num_args(2)
+                .requires("until-goal")
+                .help("Compare two available follow-up controls after each preview to flag possible loss of control"),
+        )
+        .arg(
             Arg::new("planner-rewind")
                 .long("planner-rewind")
                 .requires("planner-every")
@@ -323,6 +331,61 @@ fn check(label: &str, frame: usize, expected: &Summary, actual: &Summary) -> App
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct Horizon {
+    hold: u32,
+    probes: Option<[Gesture; 2]>,
+}
+
+impl Horizon {
+    fn new(args: &ArgMatches, actions: &[(&str, Gesture)], hold: u32) -> AppResult<Self> {
+        let Some(mut names) = args.get_many::<String>("probe-control") else {
+            return Ok(Self { hold, probes: None });
+        };
+        let mut lookup = || {
+            let name = names.next().unwrap();
+            actions
+                .iter()
+                .find(|(label, _)| label == name)
+                .map(|(_, input)| *input)
+                .ok_or("--probe-control requires two available choices")
+        };
+        let probes = [lookup()?, lookup()?];
+        if probes[0] == probes[1] {
+            return Err("--probe-control requires two different choices".into());
+        }
+        Ok(Self {
+            hold,
+            probes: Some(probes),
+        })
+    }
+
+    // Only speculative workers run the second hold. Compare late video,
+    // not transient button effects, audio or internal emulator state.
+    fn probe(
+        self,
+        route: &Route,
+        peer: &mut Peer,
+        gesture: Gesture,
+        follow: Gesture,
+    ) -> AppResult<Option<Vec<[u8; 32]>>> {
+        let previous = route.steps.last().map_or(Frame::default(), |step| step.0);
+        let end = gesture.frames(previous, self.hold).last().unwrap();
+        let mut views = Vec::new();
+        for (i, input) in follow.frames(end, self.hold).enumerate() {
+            let step =
+                route.advance(peer, route.steps.len() + self.hold as usize + i + 1, input)?;
+            if step.shutdown {
+                return Ok(None);
+            }
+            if i >= self.hold as usize / 2 {
+                views.push(step.hashes[0]);
+            }
+        }
+        Ok(Some(views))
+    }
+}
+
 fn preview(
     route: &Route,
     branch: &mut Peer,
@@ -347,16 +410,31 @@ fn replay_choices<'a>(
     route: &Route,
     args: &ArgMatches,
     actions: &[(&'a str, Gesture)],
-    hold: u32,
+    horizon: Horizon,
     player: &Player,
     seen: &HashSet<[u8; 32]>,
 ) -> AppResult<Vec<Choice<'a>>> {
+    let hold = horizon.hold;
     let jobs = usize::from(*args.get_one::<u8>("preview-jobs").unwrap());
     let simulate = |(buttons, input)| -> AppResult<Choice<'a>> {
         let mut worker = route.replay(args, None)?;
         let (steps, picture) = preview(route, &mut worker, input, hold, player)?;
+        let mut choice = Choice::observe(buttons, steps, seen, picture);
+        if let Some([a, b]) = horizon.probes
+            && !choice.shutdown
+        {
+            let first = horizon.probe(route, &mut worker, input, a)?;
+            worker.close()?;
+            worker = route.replay(args, None)?;
+            let (repeat, _) = preview(route, &mut worker, input, hold, player)?;
+            for (i, (expected, actual)) in choice.steps.iter().zip(&repeat).enumerate() {
+                check("control probe", route.steps.len() + i + 1, expected, actual)?;
+            }
+            let second = horizon.probe(route, &mut worker, input, b)?;
+            choice.responsive = first.zip(second).map(|(x, y)| x != y);
+        }
         worker.close()?;
-        Ok(Choice::observe(buttons, steps, seen, picture))
+        Ok(choice)
     };
     if jobs == 1 {
         return actions.iter().copied().map(simulate).collect();
@@ -400,10 +478,11 @@ impl Checkpoints {
         &mut self,
         route: &Route,
         actions: &[(&'a str, Gesture)],
-        hold: u32,
+        horizon: Horizon,
         player: &Player,
         seen: &HashSet<[u8; 32]>,
     ) -> AppResult<Option<Vec<Choice<'a>>>> {
+        let hold = horizon.hold;
         if !self.branch.checkpoint()? {
             return Ok(None);
         }
@@ -412,10 +491,32 @@ impl Checkpoints {
             let (steps, picture) = preview(route, &mut self.branch, input, hold, player)?;
             // Shutdown is terminal for this worker. Never mix restored and
             // replay-only outcomes if any branch can't be rewound.
-            if steps.last().unwrap().shutdown || !self.branch.restore()? {
+            let mut choice = Choice::observe(buttons, steps, seen, picture);
+            if choice.shutdown {
                 return Ok(None);
             }
-            choices.push(Choice::observe(buttons, steps, seen, picture));
+            if let Some([a, b]) = horizon.probes {
+                let Some(first) = horizon.probe(route, &mut self.branch, input, a)? else {
+                    return Ok(None);
+                };
+                if !self.branch.restore()? {
+                    return Ok(None);
+                }
+                let (repeat, _) = preview(route, &mut self.branch, input, hold, player)?;
+                if repeat.last().unwrap().shutdown
+                    || repeat.last().unwrap().hashes[0] != choice.steps.last().unwrap().hashes[0]
+                {
+                    return Ok(None);
+                }
+                let Some(second) = horizon.probe(route, &mut self.branch, input, b)? else {
+                    return Ok(None);
+                };
+                choice.responsive = Some(first != second);
+            }
+            if !self.branch.restore()? {
+                return Ok(None);
+            }
+            choices.push(choice);
         }
         Ok(Some(choices))
     }
@@ -478,6 +579,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
     };
     let path = args.get_one::<PathBuf>("record-input").unwrap();
     let hold = *args.get_one::<u32>("hold").unwrap();
+    let horizon = Horizon::new(args, &actions, hold)?;
     let decisions = args.get_one::<u32>("decisions").copied();
     let stop_file = args.get_one::<PathBuf>("until-goal");
     if let Some(stop) = stop_file
@@ -604,7 +706,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             &actions
         };
         let choices = if let Some(workers) = &mut checkpoints
-            && let Some(choices) = workers.choices(&route, actions, hold, &player, &seen)?
+            && let Some(choices) = workers.choices(&route, actions, horizon, &player, &seen)?
         {
             if decision == 1 {
                 eprintln!("Using checkpoint previews");
@@ -615,7 +717,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
                 workers.close()?;
                 eprintln!("Checkpoint unavailable or branch ended; using replay previews");
             }
-            replay_choices(&route, args, actions, hold, &player, &seen)?
+            replay_choices(&route, args, actions, horizon, &player, &seen)?
         };
         let previous = route.steps.last().map(|step| step.0);
         let held =
@@ -626,11 +728,11 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             filmstrip: &filmstrip,
             choices,
         };
-        if let Some(coach) = &mut planner {
-            coach.mark_fork(&turn);
-        }
         let advice = planner.as_ref().map(planner::Planner::advice);
         let selected = player.choose(&turn, &counts, advice, route.deadline)?;
+        if let Some(coach) = &mut planner {
+            coach.mark_fork(&turn, selected);
+        }
         let (buttons, gesture) = actions[selected];
         let outcome = turn.choices.swap_remove(selected);
         let inputs = gesture.frames(previous.unwrap_or_default(), hold);
