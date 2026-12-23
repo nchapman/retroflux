@@ -126,7 +126,7 @@ pub(super) fn ask(endpoint: &str, request: &Value, deadline: Instant) -> AppResu
         .saturating_duration_since(Instant::now())
         .min(Duration::from_secs(60));
     if timeout.is_zero() {
-        return Err("playtest exceeded ten minutes".into());
+        return Err("playtest exceeded its session time budget".into());
     }
     // Images belong only at the selected endpoint. Never follow a
     // redirect or route them through a proxy from the environment.

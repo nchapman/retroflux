@@ -17,6 +17,32 @@ use super::{AppResult, Frame, Replay, recording::Recording};
 use crate::firmware::Firmware;
 use player::{Choice, Decision, Filmstrip, Player, Screen};
 
+pub(super) const MAX_DECISIONS: u32 = 256;
+// Allow a full run at the longest hold to seed a continuation.
+const MAX_PREFIX_FRAMES: u64 = MAX_DECISIONS as u64 * 60;
+
+fn session_budget(
+    decisions: u32,
+    prefix_frames: u64,
+    hold: u32,
+    replays_per_turn: usize,
+) -> Duration {
+    // Allow for checkpoint fallback: each choice can replay the prefix and
+    // then 1, 2, ... turns of holds. An undo rebuilds at most one such path.
+    let turns = u64::from(decisions);
+    let path_frames = turns * prefix_frames + u64::from(hold) * turns * (turns + 1) / 2;
+    const OLD_MAX_PATH_FRAMES: u64 = 128 * 10_000 + 60 * 128 * 129 / 2;
+    let replay_seconds = match replays_per_turn {
+        0 => 0, // Direct controls without undo.
+        1 => 600 * path_frames / OLD_MAX_PATH_FRAMES,
+        choices => 600 * path_frames * choices as u64 / (8 * OLD_MAX_PATH_FRAMES),
+    };
+    let seconds = (600 * turns / 128)
+        .max(600 * prefix_frames / 10_000)
+        .max(replay_seconds);
+    Duration::from_secs(seconds.max(600))
+}
+
 pub(super) fn endpoint_args() -> [Arg; 2] {
     [
         Arg::new("endpoint")
@@ -85,8 +111,8 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
             Arg::new("decisions")
                 .long("decisions")
                 .required(true)
-                .value_parser(value_parser!(u32).range(1..=128))
-                .help("Maximum decisions (1–128)"),
+                .value_parser(value_parser!(u32).range(1..=i64::from(MAX_DECISIONS)))
+                .help("Maximum decisions (1–256)"),
         )
         .arg(
             Arg::new("hold")
@@ -167,7 +193,7 @@ struct Route<'a> {
 impl Route<'_> {
     fn advance(&self, core: &mut Peer, frame: usize, input: Frame) -> AppResult<Summary> {
         if Instant::now() >= self.deadline {
-            return Err("playtest exceeded ten minutes".into());
+            return Err("playtest exceeded its session time budget".into());
         }
         core.step(input)?;
         core.receive(frame as u64)
@@ -176,17 +202,12 @@ impl Route<'_> {
     fn extend_from_recording(
         &mut self,
         live: &mut Peer,
-        path: &Path,
+        mut prefix: Replay,
         recording: &mut Recording,
         seen: &mut HashSet<[u8; 32]>,
     ) -> AppResult<()> {
-        let mut prefix = Replay::open(path)?;
         prefix.check_layout(self.single_pad, &self.layout)?;
         prefix.check_content(self.start.content.unwrap())?;
-        // Retain a summary per step, including during replay fallback.
-        if prefix.frames > 10_000 {
-            return Err("playtest prefix exceeds 10000 frames".into());
-        }
         for frame in 1..=prefix.frames {
             let input = Frame(prefix.read_frame()?);
             let actual = self.advance(live, frame as usize, input)?;
@@ -425,6 +446,19 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         return Err("--experiment requires --player model and --hold of at least 3".into());
     }
     let started = Instant::now();
+    let prefix = args
+        .get_one::<PathBuf>("prefix-input")
+        .map(|path| Replay::open(path))
+        .transpose()?;
+    let prefix_frames = prefix.as_ref().map_or(0, |p| p.frames);
+    if prefix_frames > MAX_PREFIX_FRAMES {
+        return Err(format!("playtest prefix exceeds {MAX_PREFIX_FRAMES} frames").into());
+    }
+    let replays_per_turn = match experiment.map(String::as_str) {
+        Some("direct") => 0,
+        Some(_) => 1,
+        None => actions.len(),
+    };
     let mut live = Peer::oracle(args, "live", firmware, &layout.reference)?;
     let mut route = Route {
         layout,
@@ -432,7 +466,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         firmware,
         start: live.receive(0)?,
         steps: Vec::new(),
-        deadline: started + Duration::from_secs(600),
+        deadline: started + session_budget(decisions, prefix_frames, hold, replays_per_turn),
     };
     if args.get_flag("rumble") && route.start.unavailable != 0 {
         return Err("rumble unavailable on reference at frame 0".into());
@@ -444,7 +478,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         &route.layout,
     )?;
     let mut seen = HashSet::new();
-    if let Some(prefix) = args.get_one::<PathBuf>("prefix-input") {
+    if let Some(prefix) = prefix {
         route.extend_from_recording(&mut live, prefix, &mut recording, &mut seen)?;
     }
     if let Some(mode) = experiment {
@@ -545,6 +579,33 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_longer_sessions_get_more_wall_time() {
+        for (turns, prefix, seconds) in [
+            (1, 0, 600),
+            (128, 10_000, 600),
+            (192, 0, 900),
+            (1, 15_360, 921),
+            (256, 0, 1200),
+            (256, 15_360, 1995),
+        ] {
+            assert_eq!(
+                session_budget(turns, prefix, 60, 8),
+                Duration::from_secs(seconds)
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_previews_of_a_long_prefix_get_extra_time() {
+        assert_eq!(session_budget(160, 15_000, 60, 2), Duration::from_secs(900));
+        let budget = session_budget(160, 15_000, 60, 8);
+        assert!(budget > Duration::from_secs(900));
+        assert!(budget <= Duration::from_secs(1200));
+        // Rewind can rebuild the route once per turn, not once per choice.
+        assert_eq!(session_budget(160, 15_000, 60, 1), budget);
+    }
 
     #[test]
     fn unstable_preview_names_only_the_diverging_channels() {

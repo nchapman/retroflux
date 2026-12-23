@@ -501,7 +501,20 @@ fn lock_rejects_a_different_valid_recording_of_the_same_length_and_corrupt_bytes
 }
 
 #[test]
+fn suite_generation_accepts_the_full_playtest_budget() {
+    let mut plan = plan();
+    plan["cases"][0]["decisions"] = json!(256);
+    plan["cases"][0]["hold"] = json!(1);
+    let dir = setup(&plan);
+    check(&mut suite(&dir.0, "generate", pulse()), 0);
+    let route = retroflux_recording::Replay::open(&dir.0.join("routes/pulse.rfr")).unwrap();
+    assert_eq!(route.frames, 256);
+}
+
+#[test]
 fn invalid_plans_cannot_generate_recordings() {
+    let mut over_budget = plan();
+    over_budget["cases"][0]["decisions"] = json!(257);
     let mut version = plan();
     version["version"] = json!(99);
     let mut duplicate = plan();
@@ -509,6 +522,7 @@ fn invalid_plans_cannot_generate_recordings() {
     let mut ambiguous = plan();
     ambiguous["cases"][0]["movie"] = json!("other.rfm");
     for invalid in [
+        over_budget,
         version,
         json!({"version": 1, "cases": []}),
         duplicate,

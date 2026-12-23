@@ -119,6 +119,38 @@ and a few game rules, not a route through a level. A repeated chord keeps its
 buttons down. To press a button again, release it first. Keep system-specific
 presets and review targets with the emulator's [suite plans](suites.md).
 
+### Run a longer session
+
+Keep the hold fixed and increase `decisions` to get more model turns, not
+longer button presses. For example, 256 decisions at 30 frames per turn
+produce 7,680 frames unless the core stops early. That's twice the previous
+limit at the same cadence.
+
+For an NES pilot, we used one `tetris` case with `suite generate --player
+model --env-file .env`, FCEUmm `fb919fb`, `fceumm_up_down_allowed=enabled`,
+checkpoint previews, no prefix and these generation fields:
+
+```json
+{
+  "decisions": 256,
+  "hold": 30,
+  "choices": ["idle", "start", "a", "b", "down", "right", "left", "right+a"],
+  "goal": "Play NES Tetris. Tap Start and release between menus to start A-type at level 0. During play, never pause. Keep the stack low by filling gaps, rotating with A or B and moving left or right, then Down to drop. Aim to clear lines and stay alive. Start a new game if you lose."
+}
+```
+
+The model made 256 decisions in about 306 seconds. The first board appeared
+by frame 480. At frames 2,490–2,520, `right+a` turned a horizontal bar
+vertical and moved it to the right wall. The board topped out by frame
+6,540. The model used Start to enter a second game by frame 6,660 and
+rotated another bar at the right wall by frame 6,720. It cleared no lines.
+This measured session length across two games, not survival on one board.
+
+[Inspect, freeze and replay](suites.md) the reviewed inputs offline. The
+pilot matched the same reference on video, audio and AV metadata through
+frame 7,680. That verifies reproducibility, not candidate parity. A fresh
+model run can take a different route.
+
 ### Experiment with direct NES controls
 
 Standalone `playtest --player model` can replace **all** `--choice` flags
@@ -163,8 +195,9 @@ To extend the Pulse recording above by four decisions:
 ```
 
 `--prefix-input` works with any player. It replays a complete recording of up to
-10,000 frames before the first decision, checks the checksum and content,
-and rejects shutdown during setup. The new recording includes the prefix, so
+15,360 frames (256 decisions at the longest hold) before the first decision,
+checks the checksum and content, and rejects shutdown during setup.
+The new recording includes the prefix, so
 replay still starts at power-on. The decision budget counts only new moves.
 The filmstrip starts at the last prefix screen; a matching final input still
 counts as held. The offline novelty player counts prefix video observations
@@ -219,8 +252,9 @@ An invalid reply or request failure aborts the run; there's no fallback move.
 
 ## What a verified recording means
 
-- For preview-based play, supply 2–8 distinct choices (`idle` releases everything; `right+a` holds
-  both), 1–128 decisions and 1–60 steps per hold (default 3). The core can
+- For preview-based play, supply 2–8 distinct choices (`idle` releases
+  everything; `right+a` holds both), 1–256 decisions and 1–60 steps per hold
+  (default 3). The core can
   stop early. Pass content as a positional path and repeat
   `--set-option KEY=VALUE` as needed. Keep core, options and content fixed for replay.
 - Repeat `--firmware NAME=FILE` to supply trusted firmware to every worker,
@@ -234,7 +268,14 @@ An invalid reply or request failure aborts the run; there's no fallback move.
   discards the batch and switches to fresh power-on previews for the rest of
   the run. Force this slower path with `--preview replay`. It checks the whole
   prefix for each choice, so work grows quadratically with decisions. Both
-  modes check a ten-minute budget between steps.
+  modes check a wall-clock budget between steps, including during final verification.
+  The budget is ten minutes for up to 128 decisions and a prefix of up to
+  10,000 frames. A 256-turn run from power-on gets twenty minutes. Lab
+  scales by the largest increase over the previous limits in decisions,
+  prefix length or estimated frames replayed (up to eight previews or one
+  undo per turn). With a long prefix the budget can reach 33 minutes and
+  15 seconds. Slow cores can still time out. Each model request is limited
+  to 60 seconds.
 - `--preview-jobs N` (1–8, default 1) lets a single playtest simulate up to
   N power-on alternatives concurrently in isolated workers. Use it with
   `--preview replay` for expensive resets. Each alternative still replays

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-use super::super::{AppResult, channels};
+use super::super::{AppResult, channels, playtest::MAX_DECISIONS};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -130,11 +130,12 @@ impl Plan {
             channels(&case.compare).map_err(|e| format!("{id}: {e}"))?;
             match (case.decisions, case.hold) {
                 (None, None) if case.choices.is_empty() => (),
-                (Some(1..=128), Some(1..=60)) => (),
+                (Some(1..=MAX_DECISIONS), Some(1..=60)) => (),
                 _ => {
-                    return Err(
-                        format!("{id}: specify both decisions (1–128) and hold (1–60)").into(),
-                    );
+                    return Err(format!(
+                        "{id}: specify both decisions (1–{MAX_DECISIONS}) and hold (1–60)"
+                    )
+                    .into());
                 }
             }
             if case.tags.iter().any(|tag| tag.trim().is_empty())

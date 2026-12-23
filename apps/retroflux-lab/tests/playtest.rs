@@ -219,21 +219,13 @@ fn invalid_controller_reply_cannot_publish_a_partial_route() {
 #[test]
 fn maximum_decision_budget_records_every_turn() {
     let dir = support::TestDir::new("max-decisions");
-    let out = play(&dir.0, pulse())
-        .args([
-            "--choice",
-            "b",
-            "--decisions",
-            "128",
-            "--hold",
-            "1",
-            "--player",
-            "first",
-        ])
-        .output()
-        .unwrap();
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args(["--choice", "b", "--decisions", "256", "--hold", "1"]);
+    let mut replies = [A; 256];
+    replies[128..].fill(B);
+    let out = model(cmd, &replies, |_| {});
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(masks(&dir.0), [0; 128]);
+    assert_eq!(masks(&dir.0), [[0; 128], [1; 128]].concat());
 }
 
 #[test]
@@ -969,7 +961,7 @@ fn reject_invalid_controls_and_budgets_before_loading_the_oracle() {
         ["--choice", "b+B", "--decisions", "1"],
         ["--choice", "bad", "--decisions", "1"],
         ["--choice", "idle", "--decisions", "1"],
-        ["--choice", "b", "--decisions", "129"],
+        ["--choice", "b", "--decisions", "257"],
         ["--choice", "b", "--decisions", "0"],
     ] {
         let out = play(&dir.0, Path::new("missing"))
