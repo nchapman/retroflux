@@ -20,7 +20,8 @@ const RETRY: &str = "You coach a game player. Your job is to finish the original
 4. progress: Keep a short record of completed milestones and remaining targets, including their positions if relevant. On opening inspect visible markers. Return an empty string if unchanged or rewinding. Replace the entire record only on clear new evidence, preserving earlier achievements unless visibly reset. Do not count attempts, transient movement or predictions. Under 50 words.\n\
 5. instructions: Advise the first move only, from the restored picture if rewinding. Keep it brief.\n\
 6. lookahead: Your MAIN job. The player sees only one move ahead. Give a short plan for the next several moves toward one milestone. Explain what to set up now, what visible cue should trigger the next action, and what to do if blocked. Use available controls. If waiting, say when to stop. If completing the milestone requires losing control temporarily, say when to take that risk. Adapt to failed attempts. No fixed input scripts. This plan stays with the player after first-move advice expires.\n\
-7. review_after: allow several moves to execute the plan. Review after one move only if it determines the next plan.";
+7. review_after: allow several moves to execute the plan. Review after one move only if it determines the next plan.\n\
+8. inspect: If tiny details are hard to see, request up to 8 patches on the NEXT review picture. Use x percent from left, y percent from top. Compare their colors to distinguish blank space from patterned icons. Otherwise use [].";
 
 pub(super) enum Directive {
     Continue,
@@ -35,7 +36,15 @@ pub(super) enum Directive {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SamplePoint {
+    x: u8,
+    y: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Review {
+    inspect: Option<Vec<SamplePoint>>,
     #[serde(alias = "assessment")]
     observation: String,
     #[serde(alias = "evidence_frame")]
@@ -160,7 +169,7 @@ impl<'a> Planner<'a> {
     ) -> AppResult<()> {
         self.window
             .push(Boundary::new(frame, time, "opening", opening));
-        self.review(false, deadline)?;
+        self.review(false, deadline, opening)?;
         Ok(())
     }
 
@@ -261,7 +270,7 @@ impl<'a> Planner<'a> {
         if !last && !lost_control && !revisit_wait && self.pending < next as usize {
             return Ok(Directive::Continue);
         }
-        let directive = self.review(last, deadline)?;
+        let directive = self.review(last, deadline, screen)?;
         if last && matches!(directive, Directive::Continue) {
             eprintln!("Planner: goal not confirmed by frame {frame}");
         }
@@ -272,7 +281,7 @@ impl<'a> Planner<'a> {
         !last && self.has_active_choices && self.repeated_wait()
     }
 
-    fn request(&self, last: bool) -> (Value, Vec<usize>, Vec<(String, usize)>) {
+    fn request(&self, last: bool, screen: &Screen) -> (Value, Vec<usize>, Vec<(String, usize)>) {
         let mut prompt = self.context.clone();
         let progress = &self.window.last().unwrap().progress;
         if !progress.is_empty() {
@@ -283,6 +292,19 @@ impl<'a> Planner<'a> {
         if let Some(last) = &self.previous {
             if !self.adaptive {
                 prompt.push_str(&format!("\nPrior observation: {}", last.observation));
+            }
+            if let Some(picture) = screen
+                && let Some(points) = &last.inspect
+                && !points.is_empty()
+            {
+                let frame = self.window.last().unwrap().frame;
+                let samples = points
+                    .iter()
+                    .map(|p| picture.sample(p.x, p.y))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                eprintln!("Screen samples at frame {frame}: {samples}");
+                prompt.push_str(&format!("\nScreen samples at frame {frame} (newest, patches about 5% wide and high, 0–255, equal endpoints mean constant brightness): {samples}. Compare these with the actual picture; correct earlier assumptions."));
             }
             prompt.push_str(&format!("\nPrevious advice: {}", last.instructions));
             if let Some(plan) = &last.lookahead {
@@ -414,7 +436,12 @@ impl<'a> Planner<'a> {
                 self.interval
             );
             content.push(json!({"type":"text","text":reminder}));
+            let coordinate = json!({"type":"integer","minimum":0,"maximum":100});
             let fields = json!({
+                "inspect":{"type":"array","maxItems":8,"items":{
+                    "type":"object","properties":{"x":coordinate,"y":coordinate},
+                    "required":["x","y"],"additionalProperties":false
+                }},
                 "assessment":{"type":"string"},
                 "branch":{"type":"string", "enum":options},
                 "evidence_frame":{"type":"integer", "enum":allowed},
@@ -434,6 +461,7 @@ impl<'a> Planner<'a> {
                     "instructions",
                     "lookahead",
                     "review_after",
+                    "inspect",
                 ],
             )
         } else {
@@ -459,10 +487,16 @@ impl<'a> Planner<'a> {
         (request, allowed, targets)
     }
 
-    fn review(&mut self, last: bool, deadline: Instant) -> AppResult<Directive> {
-        let (request, allowed, targets) = self.request(last);
+    fn review(&mut self, last: bool, deadline: Instant, screen: &Screen) -> AppResult<Directive> {
+        let (request, allowed, targets) = self.request(last, screen);
         let reply = ask(&self.chat, &request, deadline)?;
         let review = parse(&reply, &allowed)?;
+        match (self.adaptive, &review.inspect) {
+            (true, Some(points))
+                if points.len() <= 8 && points.iter().all(|p| p.x <= 100 && p.y <= 100) => {}
+            (false, None) => {}
+            _ => return Err("invalid planner inspection points".into()),
+        }
         match (self.adaptive, &review.lookahead) {
             (true, Some(plan)) if !plan.trim().is_empty() && plan.len() <= 2048 => {
                 eprintln!("Planner lookahead: {plan:?}")
@@ -616,7 +650,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        let (request, _, targets) = planner.request(false);
+        let (request, _, targets) = planner.request(false, &None);
         assert!(targets.contains(&("rewind 2.00s".into(), 1)));
         assert!(targets.contains(&("rewind 0.60s".into(), 8)));
         assert!(
@@ -634,16 +668,19 @@ mod tests {
             point.responsive = Some(false);
         }
         // Menus can be interactive even when neither probe works.
-        assert_eq!(planner.request(false).2.len(), 3);
+        assert_eq!(planner.request(false, &None).2.len(), 3);
         planner.window[0].responsive_choices.push("right".into());
-        assert_eq!(planner.request(false).2, [("rewind 3.00s".to_string(), 0)]);
+        assert_eq!(
+            planner.request(false, &None).2,
+            [("rewind 3.00s".to_string(), 0)]
+        );
         planner.window[1].responsive = None;
-        assert_eq!(planner.request(false).2.len(), 1);
+        assert_eq!(planner.request(false, &None).2.len(), 1);
         // An inconclusive selection isn't evidence that all options failed.
         planner.window[2].responsive = None;
-        assert_eq!(planner.request(false).2.len(), 1);
+        assert_eq!(planner.request(false, &None).2.len(), 1);
         planner.window[2].responsive_choices.push("left".into());
-        let (request, _, targets) = planner.request(false);
+        let (request, _, targets) = planner.request(false, &None);
         assert_eq!(
             targets,
             [

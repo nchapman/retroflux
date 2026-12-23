@@ -564,6 +564,7 @@ fn coach_with_progress(after: usize, rewind: &str, achieved: usize, progress: &s
         "assessment": "Observed the bar", "evidence_frame":achieved, "instructions":"Change color",
         "lookahead":"When the bar turns red, keep it red. Otherwise switch sides.",
         "progress":progress, "review_after":after, "branch":rewind,
+        "inspect":[{"x":0,"y":0},{"x":100,"y":100}],
     });
     serde_json::json!({"choices":[{"finish_reason":"stop", "message":{"content":message.to_string()}}]}).to_string()
 }
@@ -618,6 +619,11 @@ fn coach_can_retry_three_game_seconds_across_reviews_then_stop_on_new_evidence()
                 .iter()
                 .any(|field| field == "progress")
         );
+        let opening = requests[0]["messages"][1]["content"].to_string();
+        assert!(!opening.contains("Screen samples"));
+        let samples = requests[2]["messages"][1]["content"].to_string();
+        assert!(samples.contains("Screen samples at frame 30"), "{samples}");
+        assert!(samples.contains("(0%,0%)") && samples.contains("(100%,100%)"));
         let labels = requests[10]["messages"][1]["content"].to_string();
         assert!(labels.contains("0.50s") && labels.contains("rewind 3.00s"));
         assert!(labels.contains("both markers"));

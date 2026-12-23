@@ -247,6 +247,14 @@ from the selected boundary, not the discarded attempt. The note is model
 advice, not verified evidence. It isn't stored in the recording: when
 resuming, the planner must reassess the opening picture.
 
+For small details the adaptive planner can ask to **inspect** up to eight
+points in the next review's newest picture. Coordinates are percentages
+from the left and top. Lab reports mean RGB and the range of the brightest
+channel in a patch about 5% of the picture's width and height, clipped at
+the edges. For example, the planner can compare repeated icons against a
+solid background. The numbers describe the displayed pixels, not object
+identities. They neither select a move nor confirm the goal.
+
 If the player chooses `idle` three times during a review window while probes
 still respond and previews differ, Lab requests an early review. It asks the
 planner to reconsider the wait or give a clear cue to end it. If at least

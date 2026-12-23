@@ -19,6 +19,36 @@ pub(super) struct Picture {
 }
 
 impl Picture {
+    // Sample the same scaled RGB picture the planner sees. A small patch
+    // distinguishes a solid field from an icon even if their centers match.
+    pub(super) fn sample(&self, x: u8, y: u8) -> String {
+        let bounds = |percent: u8, size: usize| {
+            let center = (usize::from(percent) * size / 100).min(size - 1);
+            let radius = size / 40;
+            center.saturating_sub(radius)..(center + radius + 1).min(size)
+        };
+        let mut sum = [0usize; 3];
+        let mut count = 0;
+        let mut low = u8::MAX;
+        let mut high = 0;
+        let height = self.rgb.len() / (3 * self.width);
+        for row in bounds(y, height) {
+            for col in bounds(x, self.width) {
+                let i = (row * self.width + col) * 3;
+                let rgb = &self.rgb[i..i + 3];
+                for (total, &value) in sum.iter_mut().zip(rgb) {
+                    *total += usize::from(value);
+                }
+                let brightness = *rgb.iter().max().unwrap();
+                low = low.min(brightness);
+                high = high.max(brightness);
+                count += 1;
+            }
+        }
+        let mean = sum.map(|v| v / count);
+        format!("({x}%,{y}%) mean RGB {mean:?}, brightest channel range {low}..{high}")
+    }
+
     // Pixels unique to one outcome can locate a small moving object even on
     // a busy background. Ignore broad changes (camera moves, menus, etc.).
     fn focus(&self, views: &[&Picture]) -> Option<(usize, usize)> {
@@ -527,6 +557,26 @@ mod tests {
         assert!(instructions.contains("response: left."));
         assert!(instructions.contains("Find the exit"));
         assert_eq!(decision["options"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn sample_clips_at_edges_and_distinguishes_pattern_from_solid() {
+        let mut picture = Picture {
+            url: String::new(),
+            width: 40,
+            rgb: vec![100; 40 * 40 * 3],
+        };
+        picture.rgb[..3].fill(0);
+        assert!(
+            picture
+                .sample(0, 0)
+                .contains("[75, 75, 75], brightest channel range 0..100")
+        );
+        assert!(
+            picture
+                .sample(100, 100)
+                .contains("[100, 100, 100], brightest channel range 100..100")
+        );
     }
 
     #[test]
