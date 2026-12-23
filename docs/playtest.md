@@ -475,6 +475,40 @@ or candidate parity. Timing, tips and the starting traffic pattern all
 matter. Count safe landings on one life: 40 points could mean four failed
 first hops or a much deeper crossing.
 
+### Verify a full Frogger crossing campaign
+
+A later Game Boy run reached **LEVEL 2** using the same adaptive planner
+and preview player as Mario. We used `--until-goal`, 12-frame fresh presses,
+replay previews and `--probe-control 'left!' 'right!'`. We resumed whole
+verified recordings at frames 3,588, 4,848, 6,504 and 7,176. The final
+extension used `--planner-every 6`. We clarified the visible mechanics
+between attempts: a normal hop can score even on a miss, a TIME bonus
+confirms a home, and a temporary hazard can obscure an opening. The model
+requested samples of the home row and chose the moves. Lab didn't interpret
+the samples as a game state.
+
+| Frame | Evidence from the final power-on replay |
+| ---: | --- |
+| 1,824 | Center home occupied |
+| 4,056 | Center and center-right occupied |
+| 5,424 | Rightmost home also occupied |
+| 7,176 | Leftmost home bonus; one opening remains |
+| 7,332 | Four markers and a fresh frog |
+| 9,264 | Frog under the remaining opening |
+| 9,276 | Final entry, TIME 01 and score 3,660 |
+| 9,468 | Five occupied homes |
+| 9,600 | Level Two introduction |
+| 9,780 | LEVEL 2 on the gameplay screen |
+
+The planner had incorrectly reported success at frame 7,176. We continued
+from that recording rather than accepting the verdict. In the last extension
+it discarded 93 moves across 38 rewinds, including a failed hop at frame
+9,192. The winning route matched the same reference offline on video, audio,
+AV metadata and system RAM through frame 9,780. We also checked the recorded
+buttons against the surviving model choices in both games. Including retries,
+the contributing sessions used 1,040 decisions for Frogger and 538 for Mario.
+These are observed counts, not turn budgets or estimates of success rates.
+
 ### Experiment with direct NES controls
 
 Standalone `playtest --player model` can replace **all** `--choice` flags
