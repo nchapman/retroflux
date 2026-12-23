@@ -316,6 +316,13 @@ pub(super) fn key(index: usize) -> String {
 }
 
 impl Decision<'_> {
+    pub(super) fn responsive_choices(&self) -> impl Iterator<Item = &str> {
+        self.choices
+            .iter()
+            .filter(|c| c.responsive == Some(true))
+            .map(|c| c.buttons)
+    }
+
     pub(super) fn control_effect(&self, selected: usize) -> (usize, Option<(usize, usize)>) {
         let selected = self.choices[selected].screen.as_ref();
         let mut seen = HashSet::new();
@@ -407,13 +414,7 @@ impl Decision<'_> {
         let mixed = self.choices.iter().any(|c| c.responsive == Some(true))
             && self.choices.iter().any(|c| c.responsive == Some(false));
         let instructions = if mixed {
-            let responsive = self
-                .choices
-                .iter()
-                .filter(|choice| choice.responsive == Some(true))
-                .map(|choice| choice.buttons)
-                .collect::<Vec<_>>();
-            let list = responsive.join(", ");
+            let list = self.responsive_choices().collect::<Vec<_>>().join(", ");
             format!(
                 "{goal}\nThese moves retained a visible response: {list}. Prefer them for safety, but follow the plan through an intended transition even if it temporarily stops responding. Avoid waiting indefinitely."
             )

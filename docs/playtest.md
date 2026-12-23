@@ -299,7 +299,10 @@ instructions name the moves that preserved control. When the selected move
 loses response but another option retained it, Lab asks the planner to review
 immediately. Once a responsive fork is available, Lab skips later rewind
 points where no tested move preserved control. This avoids retrying a death
-animation merely because a pause button still works. The planner can keep a desired transition or rewind a mistake.
+animation merely because a pause button still works. A rewind restores the
+screen **before** the chosen move. If that move lost control or its probe
+was inconclusive, the planner sees which alternatives responded at that
+screen and can plan the retry around them. The planner can keep a desired transition or rewind a mistake.
 This is a hint, not a death detector: a menu can respond to input and a
 successful finish can disable input. The model still chooses every move.
 

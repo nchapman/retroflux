@@ -64,7 +64,9 @@ struct Boundary {
     sampled_out: bool,
     outcomes: usize,
     responsive: Option<bool>,
-    alternative_control: bool,
+    // A rewind restores the state BEFORE the selected input. A different
+    // option may preserve control even if that input's probe was inconclusive.
+    responsive_choices: Vec<String>,
     focus: Option<(usize, usize)>,
     failed: Vec<String>,
     retries: usize,
@@ -81,7 +83,7 @@ impl Boundary {
             sampled_out: false,
             outcomes: 0,
             responsive: None,
-            alternative_control: false,
+            responsive_choices: Vec::new(),
             focus: None,
             failed: Vec::new(),
             retries: 0,
@@ -187,20 +189,11 @@ impl<'a> Planner<'a> {
         let fork = self.window.last_mut().unwrap();
         (fork.outcomes, fork.focus) = turn.control_effect(selected);
         fork.responsive = turn.choices[selected].responsive;
-        fork.alternative_control = turn
-            .choices
-            .iter()
-            .any(|choice| choice.responsive == Some(true));
+        fork.responsive_choices = turn.responsive_choices().map(str::to_owned).collect();
         if let Some(response) = fork.responsive {
             eprintln!(
                 "Control at {}: selected {}, responsive options: {:?}",
-                fork.frame,
-                response,
-                turn.choices
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, c)| (c.responsive == Some(true)).then_some(i))
-                    .collect::<Vec<_>>()
+                fork.frame, response, fork.responsive_choices
             );
         }
     }
@@ -241,7 +234,8 @@ impl<'a> Planner<'a> {
             .and_then(|p| p.review_after)
             .unwrap_or(self.interval);
         let before = &self.window[self.window.len() - 2];
-        let lost_control = before.responsive == Some(false) && before.alternative_control;
+        let lost_control =
+            before.responsive == Some(false) && !before.responsive_choices.is_empty();
         let revisit_wait = self.pending >= 3 && self.repeated_wait();
         if !last && !lost_control && !revisit_wait && self.pending < next as usize {
             return Ok(Directive::Continue);
@@ -311,7 +305,7 @@ impl<'a> Planner<'a> {
                 // A pause button or a ticking scene can create distinct views
                 // after losing movement. Prefer an earlier responsive fork,
                 // but keep menu navigation possible before play starts.
-                && (!responsive_fork || item.alternative_control)
+                && (!responsive_fork || !item.responsive_choices.is_empty())
                 && item.outcomes > 1
                 && item.time < now
                 && now - item.time <= 10.0
@@ -320,7 +314,13 @@ impl<'a> Planner<'a> {
                 if back != "rewind 0.00s" && targets.last().is_none_or(|(t, _)| t != &back) {
                     label.push_str(&format!(" — {back}"));
                     targets.push((back, i));
-                    responsive_fork |= item.alternative_control;
+                    responsive_fork |= !item.responsive_choices.is_empty();
+                    if item.responsive != Some(true) && !item.responsive_choices.is_empty() {
+                        label.push_str(&format!(
+                            " (responsive alternatives here: {})",
+                            item.responsive_choices.join(", ")
+                        ));
+                    }
                     if !item.failed.is_empty() {
                         label.push_str(&format!(
                             " (previous failed starts: {})",
@@ -338,7 +338,7 @@ impl<'a> Planner<'a> {
                 if i > 0 {
                     let before = &self.window[i - 1];
                     match before.responsive {
-                        Some(false) if before.alternative_control => label.push_str(" — CONTROL LOST here. Other choices retained control. Unless this is desired (e.g. level transition), rewind BEFORE this move."),
+                        Some(false) if !before.responsive_choices.is_empty() => label.push_str(" — CONTROL LOST here. Other choices retained control. Unless this is desired (e.g. level transition), rewind BEFORE this move."),
                         Some(false) => label.push_str(" — follow-up controls had no visible effect"),
                         Some(true) => label.push_str(" — follow-up controls still affect play"),
                         None => {}
@@ -539,11 +539,26 @@ mod tests {
         }
         // Menus can be interactive even when neither probe works.
         assert_eq!(planner.request(false).2.len(), 3);
-        planner.window[0].alternative_control = true;
+        planner.window[0].responsive_choices.push("right".into());
         assert_eq!(planner.request(false).2, [("rewind 3.00s".to_string(), 0)]);
         planner.window[1].responsive = None;
         assert_eq!(planner.request(false).2.len(), 1);
-        planner.window[2].alternative_control = true;
-        assert_eq!(planner.request(false).2.last().unwrap().1, 2);
+        // An inconclusive selection isn't evidence that all options failed.
+        planner.window[2].responsive = None;
+        assert_eq!(planner.request(false).2.len(), 1);
+        planner.window[2].responsive_choices.push("left".into());
+        let (request, _, targets) = planner.request(false);
+        assert_eq!(
+            targets,
+            [
+                ("rewind 3.00s".to_string(), 0),
+                ("rewind 1.00s".to_string(), 2)
+            ]
+        );
+        assert!(
+            request["messages"][1]["content"]
+                .to_string()
+                .contains("responsive alternatives here: left")
+        );
     }
 }
