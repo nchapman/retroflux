@@ -17,9 +17,10 @@ const RETRY: &str = "You coach a game player. Your job is to finish the original
 1. assessment: Look at the NEWEST picture first. Report the visible change in player position, HUD or lives. Check for a death, restart, pause or stall. Inputs alone are not proof of movement. Prior advice can be wrong.\n\
 2. branch: Keep progress. If unsure, KEEP and observe longer. Loss of control alone is not failure: after a possible milestone, wait for the outcome before judging. A changing scene, one missed action or a moving player is not a stall. Input response counts show how many different next pictures controls produced, not how many were safe. On confirmed death, restart or sustained stall, REWIND before the mistake, even if the failure only just became apparent. Use the duration on the safe picture, not the death picture. Earlier views can be sampled. Your choice actually moves the game back that many seconds. On retry the player cannot repeat recent failed first moves if two other choices remain. Prefer an earlier fork if retries keep failing.\n\
 3. evidence_frame: 0 unless a NEW picture clearly proves the original goal was achieved. If so keep the branch and cite that frame. Never count partial progress, demos or predictions.\n\
-4. instructions: Advise the first move only, from the restored picture if rewinding. Keep it brief.\n\
-5. lookahead: Your MAIN job. The player sees only one move ahead. Give a short plan for the next several moves toward one milestone. Explain what to set up now, what visible cue should trigger the next action, and what to do if blocked. Use available controls. If waiting, say when to stop. If completing the milestone requires losing control temporarily, say when to take that risk. Adapt to failed attempts. No fixed input scripts. This plan stays with the player after first-move advice expires.\n\
-6. review_after: allow several moves to execute the plan. Review after one move only if it determines the next plan.";
+4. progress: Keep a short record of completed milestones and remaining targets, including their positions if relevant. On opening inspect visible markers. Return an empty string if unchanged or rewinding. Replace the entire record only on clear new evidence, preserving earlier achievements unless visibly reset. Do not count attempts, transient movement or predictions. Under 50 words.\n\
+5. instructions: Advise the first move only, from the restored picture if rewinding. Keep it brief.\n\
+6. lookahead: Your MAIN job. The player sees only one move ahead. Give a short plan for the next several moves toward one milestone. Explain what to set up now, what visible cue should trigger the next action, and what to do if blocked. Use available controls. If waiting, say when to stop. If completing the milestone requires losing control temporarily, say when to take that risk. Adapt to failed attempts. No fixed input scripts. This plan stays with the player after first-move advice expires.\n\
+7. review_after: allow several moves to execute the plan. Review after one move only if it determines the next plan.";
 
 pub(super) enum Directive {
     Continue,
@@ -43,6 +44,7 @@ struct Review {
     review_after: Option<u32>,
     instructions: String,
     lookahead: Option<String>,
+    progress: Option<String>,
 }
 
 pub(super) struct Planner<'a> {
@@ -64,6 +66,7 @@ struct Boundary {
     buttons: String,
     image: Option<String>,
     sampled_out: bool,
+    progress: String,
     outcomes: usize,
     responsive: Option<bool>,
     // A rewind restores the state BEFORE the selected input. A different
@@ -83,6 +86,7 @@ impl Boundary {
             buttons: buttons.to_owned(),
             image: screen.as_ref().map(|p| p.url.clone()),
             sampled_out: false,
+            progress: String::new(),
             outcomes: 0,
             responsive: None,
             responsive_choices: Vec::new(),
@@ -166,6 +170,10 @@ impl<'a> Planner<'a> {
             self.pending + 1,
             review.review_after.unwrap()
         );
+        let progress = &self.window.last().unwrap().progress;
+        if !progress.is_empty() {
+            advice.push_str(&format!("\nProgress: {progress}"));
+        }
         if self.pending == 0 {
             advice.push_str(&format!("\nNow: {}", review.instructions));
         }
@@ -213,8 +221,13 @@ impl<'a> Planner<'a> {
         if time <= self.window.last().unwrap().time {
             return Err("planner game clock did not advance".into());
         }
-        self.window
-            .push(Boundary::new(frame, time, buttons, screen));
+        // Carry the last review forward so even a rewind between reviews
+        // restores only what was known at that decision boundary.
+        let mut boundary = Boundary::new(frame, time, buttons, screen);
+        boundary
+            .progress
+            .clone_from(&self.window.last().unwrap().progress);
+        self.window.push(boundary);
         self.pending += 1;
         // Retain every new view, plus older anchors across reviews. Thin old
         // pictures to one per half-second, keeping the first action after each
@@ -256,6 +269,12 @@ impl<'a> Planner<'a> {
 
     fn request(&self, last: bool) -> (Value, Vec<usize>, Vec<(String, usize)>) {
         let mut prompt = self.context.clone();
+        let progress = &self.window.last().unwrap().progress;
+        if !progress.is_empty() {
+            prompt.push_str(&format!(
+                "\nProgress from earlier reviews (check against play): {progress}"
+            ));
+        }
         if let Some(last) = &self.previous {
             if !self.adaptive {
                 prompt.push_str(&format!("\nPrior observation: {}", last.observation));
@@ -390,6 +409,7 @@ impl<'a> Planner<'a> {
                 "assessment":{"type":"string"},
                 "branch":{"type":"string", "enum":options},
                 "evidence_frame":{"type":"integer", "enum":allowed},
+                "progress":{"type":"string"},
                 "instructions":{"type":"string"},
                 "lookahead":{"type":"string"},
                 "review_after":{"type":"integer", "enum":(1..=self.interval).collect::<Vec<_>>()}
@@ -401,6 +421,7 @@ impl<'a> Planner<'a> {
                     "assessment",
                     "branch",
                     "evidence_frame",
+                    "progress",
                     "instructions",
                     "lookahead",
                     "review_after",
@@ -419,7 +440,7 @@ impl<'a> Planner<'a> {
             )
         };
         let request = json!({
-            "model":self.model, "temperature":0.2, "max_tokens":if self.adaptive { 512 } else { 384 },
+            "model":self.model, "temperature":0.2, "max_tokens":if self.adaptive { 640 } else { 384 },
             "chat_template_kwargs":{"enable_thinking":false},
             "messages":[{"role":"system", "content":role}, {"role":"user", "content":content}],
             "response_format":{"type":"json_schema", "json_schema":{"name":"review", "strict":true, "schema":{
@@ -457,6 +478,17 @@ impl<'a> Planner<'a> {
             }
             _ => return Err("invalid planner timeline or review interval".into()),
         };
+        match (self.adaptive, review.progress.as_deref()) {
+            (true, Some(note)) if note.len() <= 1024 => {
+                let note = note.trim();
+                if rewind.is_none() && !note.is_empty() {
+                    self.window.last_mut().unwrap().progress = note.to_owned();
+                    eprintln!("Planner progress: {note:?}");
+                }
+            }
+            (false, None) => {}
+            _ => return Err("invalid planner progress".into()),
+        }
         let frame = self.window.last().unwrap().frame;
         eprintln!(
             "Planner at {frame}: {:?} Advice: {:?}",

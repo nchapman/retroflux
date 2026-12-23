@@ -556,10 +556,14 @@ fn review(frame: usize, advice: &str) -> String {
 }
 
 fn coach(after: usize, rewind: &str, achieved: usize) -> String {
+    coach_with_progress(after, rewind, achieved, "")
+}
+
+fn coach_with_progress(after: usize, rewind: &str, achieved: usize, progress: &str) -> String {
     let message = serde_json::json!({
         "assessment": "Observed the bar", "evidence_frame":achieved, "instructions":"Change color",
         "lookahead":"When the bar turns red, keep it red. Otherwise switch sides.",
-        "review_after":after, "branch":rewind,
+        "progress":progress, "review_after":after, "branch":rewind,
     });
     serde_json::json!({"choices":[{"finish_reason":"stop", "message":{"content":message.to_string()}}]}).to_string()
 }
@@ -589,11 +593,11 @@ fn coach_can_retry_three_game_seconds_across_reviews_then_stop_on_new_evidence()
             &[
                 &coach(1, "keep", 0),
                 A,
-                &coach(3, "keep", 0),
+                &coach_with_progress(3, "keep", 0, "first marker"),
                 B,
                 B,
                 B,
-                &coach(3, "keep", 0),
+                &coach_with_progress(3, "keep", 0, "both markers"),
                 A,
                 A,
                 A,
@@ -607,9 +611,26 @@ fn coach_can_retry_three_game_seconds_across_reviews_then_stop_on_new_evidence()
         let log = String::from_utf8_lossy(&out.stderr);
         assert!(log.contains("discard 6 moves → frame 30"), "{log}");
         assert!(log.contains("goal achieved at frame 60"));
+        assert!(
+            requests[0]["response_format"]["json_schema"]["schema"]["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|field| field == "progress")
+        );
         let labels = requests[10]["messages"][1]["content"].to_string();
         assert!(labels.contains("0.50s") && labels.contains("rewind 3.00s"));
+        assert!(labels.contains("both markers"));
         let retry = &requests[11];
+        let advice = retry["decisions"][0]["instructions"].as_str().unwrap();
+        assert!(advice.contains("first marker"));
+        assert!(!advice.contains("both markers"));
+        assert!(
+            requests[12]["messages"][1]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("first marker")
+        );
         assert!(!retry["state"].as_str().unwrap().contains("Played:"));
         assert_eq!(retry["images"][0], requests[1]["images"][0]);
         let options = retry["decisions"][0]["options"].as_array().unwrap();

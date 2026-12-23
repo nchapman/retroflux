@@ -240,6 +240,13 @@ For example, “Back up now” expires after one turn, while “Build speed towa
 the obstacle, jump before the edge and watch for a safe landing” stays until
 the next review. The player uses live previews rather than following a script.
 
+The adaptive planner can also keep a short **Progress** note about completed
+milestones and remaining targets. Both models see it across reviews, even
+after the original pictures leave the window. A rewind restores the note
+from the selected boundary, not the discarded attempt. The note is model
+advice, not verified evidence. It isn't stored in the recording: when
+resuming, the planner must reassess the opening picture.
+
 If the player chooses `idle` three times during a review window while probes
 still respond and previews differ, Lab requests an early review. It asks the
 planner to reconsider the wait or give a clear cue to end it. If at least
