@@ -114,6 +114,7 @@ pub(super) enum Player<'a> {
     Model {
         endpoint: String,
         goal: &'a str,
+        player_tip: Option<&'a str>,
         prefer_new_views: bool,
         preview_grid: bool,
     },
@@ -139,9 +140,14 @@ impl<'a> Player<'a> {
                 if goal.is_empty() {
                     return Err("expected a nonempty goal".into());
                 }
+                let player_tip = args.get_one::<String>("player-tip").map(|tip| tip.trim());
+                if player_tip == Some("") {
+                    return Err("expected a nonempty --player-tip".into());
+                }
                 Ok(Self::Model {
                     endpoint: endpoint.expect("model endpoint validated"),
                     goal,
+                    player_tip,
                     prefer_new_views,
                     preview_grid,
                 })
@@ -185,13 +191,18 @@ impl<'a> Player<'a> {
             Self::Model {
                 endpoint,
                 goal,
+                player_tip,
                 prefer_new_views,
                 preview_grid,
             } => {
                 let started = Instant::now();
+                let combined = player_tip
+                    .zip(advice)
+                    .map(|(tip, plan)| format!("{tip}\n{plan}"));
+                let instructions = combined.as_deref().or(advice).unwrap_or(goal);
                 let answer = ask(
                     endpoint,
-                    &turn.request(advice.unwrap_or(goal), *prefer_new_views, *preview_grid)?,
+                    &turn.request(instructions, *prefer_new_views, *preview_grid)?,
                     deadline,
                 )?;
                 let selected = selection(&answer, turn.choices.len())?;

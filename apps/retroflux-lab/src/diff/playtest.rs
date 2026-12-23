@@ -169,6 +169,14 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .help("Ask the same llama-swap model via chat for advice and goal review every 1–8 turns; stop on reported success (model only)"),
         )
         .arg(
+            Arg::new("player-tip")
+                .long("player-tip")
+                .value_name("TEXT")
+                .requires("planner-every")
+                .conflicts_with("experiment")
+                .help("Prepend a brief controls tip to planner advice on every move (model only)"),
+        )
+        .arg(
             Arg::new("probe-control")
                 .long("probe-control")
                 .value_names(["FIRST", "SECOND"])

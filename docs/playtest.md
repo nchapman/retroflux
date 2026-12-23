@@ -212,7 +212,11 @@ It doesn't enable a different model or work with the direct pad experiments.
   sees unchosen previews. Lab also reviews a short final window.
 - **Player:** the usual decision endpoint gets the planner's instructions
   instead of the original goal. It still selects every move from previews.
-  Chat calls take time but don't spend turns or add input frames.
+  Use `--player-tip 'Tap to steer; hold to travel. Start pauses during play.'`
+  to put a short reminder before the current advice on every move. This
+  optional tip goes only to the player. Keep the objective and any mechanics
+  the planner needs in `--goal`. Chat calls take time but don't spend turns
+  or add input frames.
 - **Verdict:** the planner must cite a newly played, pictured frame for the
   original goal, or return zero. On a positive report Lab stops at the end
   of that window and verifies the whole recording, including any moves after

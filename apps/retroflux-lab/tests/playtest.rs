@@ -1233,6 +1233,81 @@ fn planner_updates_advice_from_played_views_and_stops_on_a_cited_frame() {
 }
 
 #[test]
+fn player_tip_stays_with_each_move_but_not_planner_reviews() {
+    let dir = support::TestDir::new("player-tip");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "b",
+        "--decisions",
+        "2",
+        "--planner-every",
+        "1",
+        "--player-tip",
+        "  B changes color.  ",
+    ]);
+    let mut requests = Vec::new();
+    let out = model(
+        cmd,
+        &[
+            &review(0, "Find the bar"),
+            A,
+            &review(0, "Turn it red"),
+            B,
+            &review(0, "Keep going"),
+        ],
+        |request| requests.push(request),
+    );
+    assert!(out.status.success(), "{out:?}");
+    for i in [0, 2, 4] {
+        assert!(!requests[i].to_string().contains("B changes color."));
+    }
+    for (i, advice) in [(1, "Find the bar"), (3, "Turn it red")] {
+        assert_eq!(
+            requests[i]["decisions"][0]["instructions"],
+            format!("B changes color.\n{advice}")
+        );
+    }
+}
+
+#[test]
+fn player_tip_requires_nonempty_text_and_planned_previews() {
+    for (tip, args, error) in [
+        ("", vec!["--planner-every", "1"], "nonempty --player-tip"),
+        (" \t", vec!["--planner-every", "1"], "nonempty --player-tip"),
+        ("Press B", vec![], "--planner-every"),
+        ("Press B", vec!["--experiment", "direct"], "--experiment"),
+    ] {
+        let dir = support::TestDir::new("invalid-player-tip");
+        let mut cmd = base_play(&dir.0, Path::new("missing"));
+        if !args.contains(&"--experiment") {
+            cmd.args(["--choice", "idle", "--choice", "b"]);
+        }
+        let out = cmd
+            .args([
+                "--player",
+                "model",
+                "--goal",
+                "red",
+                "--endpoint",
+                "http://localhost/upstream/test/v1/decisions",
+                "--decisions",
+                "1",
+                "--player-tip",
+                tip,
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(error),
+            "{out:?}"
+        );
+    }
+}
+
+#[test]
 fn planner_reviews_a_short_final_window_and_rejects_unseen_evidence() {
     for (frame, success) in [(0, true), (1, false)] {
         let dir = support::TestDir::new("final-review");
@@ -1286,6 +1361,7 @@ fn planner_rejects_truncation_blank_advice_and_success_before_play() {
 fn planner_requires_explicit_model_and_llama_swap_route() {
     for (args, error) in [
         (vec![], "requires --player model"),
+        (vec!["--player-tip", "Press B"], "requires --player model"),
         (
             vec![
                 "--player",
