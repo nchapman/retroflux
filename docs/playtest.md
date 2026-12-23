@@ -123,9 +123,11 @@ presets and review targets with the emulator's [suite plans](suites.md).
 
 Standalone `playtest --player model` can replace **all** `--choice` flags
 with `--experiment direct`, `--experiment rewind` or `--experiment memory`.
-Use a trusted NES reference with its default digital P1 layout. Start from
-power-on and set `--hold` to 3–60. These experiments don't accept prefixes,
-controller overrides, rumble or preview options. They do not change suite
+Use a trusted NES reference with its default digital P1 layout and set
+`--hold` to 3–60. To compare modes from the same gameplay screen, pass the
+same reviewed model-played `--prefix-input` to each. The player sees the last
+screen and held P1 buttons but cannot undo into the prefix. These experiments
+don't accept controller overrides, rumble or preview options. They do not change suite
 generation or existing recordings.
 
 Each turn costs one request. The service must support multiple `choice`

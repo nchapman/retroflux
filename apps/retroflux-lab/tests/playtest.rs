@@ -115,6 +115,47 @@ fn undo_replays_the_retained_prefix_and_only_memory_reports_discarded_moves() {
 }
 
 #[test]
+fn undo_stops_at_the_prefix_and_restores_its_held_buttons() {
+    let dir = support::TestDir::new("pad-prefix");
+    let mut setup = base_play(&dir.0, pulse());
+    setup.args(["--experiment", "direct", "--decisions", "1"]);
+    let out = model(setup, &[&pad_reply("ACAAA")], |_| {});
+    assert!(out.status.success(), "{out:?}");
+    fs::rename(dir.0.join("route.rfr"), dir.0.join("prefix.rfr")).unwrap();
+
+    let mut cmd = base_play(&dir.0, pulse());
+    cmd.args([
+        "--experiment",
+        "rewind",
+        "--prefix-input",
+        "prefix.rfr",
+        "--decisions",
+        "3",
+    ]);
+    let mut turns = Vec::new();
+    let out = model(
+        cmd,
+        &[
+            &pad_reply("AAAAA"),
+            &pad_reply("AAAAAB"),
+            &pad_reply("ABAAA"),
+        ],
+        |body| turns.push(body),
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(turns[0], turns[2]);
+    assert!(turns[0]["state"].as_str().unwrap().contains("held: [A]"));
+    assert_eq!(
+        turns[1]["decisions"][5]["options"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(masks(&dir.0), [256, 256, 256, 0, 256, 0]);
+}
+
+#[test]
 fn direct_shutdown_publishes_only_executed_frames() {
     let dir = support::TestDir::new("direct-shutdown");
     let core = support::build_core("retroflux-test-core");

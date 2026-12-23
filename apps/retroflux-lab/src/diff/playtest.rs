@@ -70,7 +70,7 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
             Arg::new("experiment")
                 .long("experiment")
                 .value_parser(["direct", "rewind", "memory"])
-                .conflicts_with_all(["choice", "prefer-new-views", "preview", "preview-jobs", "prefix-input", "reference-controller", "candidate-controller", "single-pad", "rumble"])
+                .conflicts_with_all(["choice", "prefer-new-views", "preview", "preview-jobs", "reference-controller", "candidate-controller", "single-pad", "rumble"])
                 .help("Model-only NES pad instead of previews: direct, visual undo, or undo with discarded-branch memory (hold >= 3)"),
         )
         .arg(
@@ -443,10 +443,15 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         route.single_pad,
         &route.layout,
     )?;
+    let mut seen = HashSet::new();
+    if let Some(prefix) = args.get_one::<PathBuf>("prefix-input") {
+        route.extend_from_recording(&mut live, prefix, &mut recording, &mut seen)?;
+    }
     if let Some(mode) = experiment {
+        let prefix_len = route.steps.len();
         direct::play(args, mode, &player, &mut route, live)?;
-        // Only the surviving branch belongs in the append-only recording.
-        for (input, _) in &route.steps {
+        // Prefix inputs are already recorded. Append only the surviving branch.
+        for (input, _) in &route.steps[prefix_len..] {
             recording.push(*input)?;
         }
         let steps = route.steps.len();
@@ -456,10 +461,6 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             started.elapsed().as_secs_f64()
         );
         return Ok(());
-    }
-    let mut seen = HashSet::new();
-    if let Some(prefix) = args.get_one::<PathBuf>("prefix-input") {
-        route.extend_from_recording(&mut live, prefix, &mut recording, &mut seen)?;
     }
     let mut filmstrip = Filmstrip::new(player.screen(&mut live)?);
     let mut counts = vec![0; actions.len()];

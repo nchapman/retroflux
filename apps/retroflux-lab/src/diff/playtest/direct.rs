@@ -1,6 +1,7 @@
 //! A bounded NES controller experiment. Rebuild the surviving prefix from
 //! power-on on undo; no save-state assumptions or discarded inputs on disk.
 use clap::ArgMatches;
+use retroflux_core::{Button, InputSource};
 use serde_json::{Value, json};
 
 use super::player::{ask, key};
@@ -91,7 +92,14 @@ fn question(id: &str, instructions: &str, descriptions: &[&str]) -> Value {
 }
 
 impl Timeline {
-    fn request(&self, current: &Screen, goal: &str, hold: usize, allow_undo: bool) -> Value {
+    fn request(
+        &self,
+        current: &Screen,
+        previous: Frame,
+        goal: &str,
+        hold: usize,
+        allow_undo: bool,
+    ) -> Value {
         let mut images = Vec::new();
         let mut label = |screen: &Screen| {
             let Some(pic) = screen else {
@@ -118,7 +126,12 @@ impl Timeline {
             ));
             undo.push(format!("Undo to frame {} ({before})", turn.frame));
         }
-        state.push_str(&format!("Now: {}.", label(current)));
+        let pad = previous.joypad(0);
+        let held: Vec<_> = Button::ALL
+            .into_iter()
+            .filter(|&b| pad.pressed(b))
+            .collect();
+        state.push_str(&format!("Now: {}. P1 held: {held:?}.", label(current)));
         if let Some(attempt) = &self.attempt {
             state.push_str(&format!(
                 "\nDiscarded attempt from frame {}: {} led to {}. Try a different approach.",
@@ -215,7 +228,14 @@ pub(super) fn play(
     let mut timeline = Timeline::default();
     for i in 1..=decisions {
         let current = player.screen(&mut live)?;
-        let request = timeline.request(&current, goal, hold, mode != "direct" && i < decisions);
+        let previous = route.steps.last().map(|s| s.0).unwrap_or_default();
+        let request = timeline.request(
+            &current,
+            previous,
+            goal,
+            hold,
+            mode != "direct" && i < decisions,
+        );
         let answer = ask(endpoint, &request, route.deadline)?;
         let [direction, a, b, start, select, undo] = selections(&request, &answer)?;
         if undo != 0 {
@@ -226,7 +246,6 @@ pub(super) fn play(
             eprintln!("Decision {i}: undo {undo} → frame {frame}");
             continue;
         }
-        let previous = route.steps.last().map(|s| s.0).unwrap_or_default();
         let next = Move::new(direction, [a, b, start, select], previous, hold)?;
         let frame = route.steps.len();
         for input in next.frames {
