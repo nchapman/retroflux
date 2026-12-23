@@ -818,6 +818,58 @@ fn responsive_waiting_prompts_a_new_plan_and_advances_the_coaching_horizon() {
 }
 
 #[test]
+fn planner_can_end_an_unproductive_wait_without_picking_the_next_input() {
+    let dir = support::TestDir::new("coach-break-wait");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "b",
+        "--choice",
+        "right",
+        "--planner-every",
+        "8",
+        "--until-goal",
+        "stop",
+        "--probe-control",
+        "idle",
+        "b",
+    ]);
+    let mut requests = Vec::new();
+    let out = model(
+        cmd,
+        &[
+            &coach(8, "keep", 0),
+            A,
+            A,
+            A,
+            &coach(2, "break wait", 0),
+            A,
+            A,
+            &coach(1, "keep", 15),
+        ],
+        |r| {
+            if r.get("messages").is_some() {
+                let branches =
+                    &r["response_format"]["json_schema"]["schema"]["properties"]["branch"]["enum"];
+                assert_eq!(
+                    branches
+                        .as_array()
+                        .unwrap()
+                        .contains(&serde_json::json!("break wait")),
+                    requests.len() == 4
+                );
+            }
+            requests.push(r);
+        },
+    );
+    assert!(out.status.success(), "{out:?}");
+    let options = |i: usize| requests[i]["decisions"][0]["options"].as_array().unwrap();
+    assert_eq!(options(5).len(), 2);
+    assert_eq!(options(6).len(), 3);
+    assert_eq!(masks(&dir.0), [vec![0; 9], vec![1; 3], vec![0; 3]].concat());
+}
+
+#[test]
 fn unresponsive_waits_do_not_interrupt_the_plan() {
     let dir = support::TestDir::new("coach-wait");
     let mut cmd = play(&dir.0, pulse());

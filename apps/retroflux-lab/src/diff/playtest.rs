@@ -763,6 +763,10 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
                 route.deadline,
             )? {
                 planner::Directive::Continue => {}
+                planner::Directive::BreakWait => {
+                    eprintln!("Planner: break wait at frame {}", route.steps.len());
+                    retry = Some(vec!["idle".into()]);
+                }
                 planner::Directive::Achieved => break,
                 planner::Directive::Rewind {
                     frame,

@@ -242,9 +242,12 @@ the next review. The player uses live previews rather than following a script.
 
 If the player chooses `idle` three times during a review window while probes
 still respond and previews differ, Lab requests an early review. It asks the
-planner to reconsider the wait or give a clear cue to end it. Waiting remains
-available, including during transitions. If it notices a death late,
-it can rewind up to ten emulated seconds across reviews. Time follows the
+planner to reconsider the wait or give a clear cue to end it. If at least
+two active choices remain, the planner can choose `break wait` to keep
+progress but omit `idle` for one decision. The player still chooses the move
+from previews. The planner can instead keep waiting, for example to see the
+outcome of a transition. If it notices a death late, it can rewind up to ten
+emulated seconds across reviews. Time follows the
 core's frame rate, not the model's response time or an on-screen timer.
 
 Lab offers earlier decision boundaries where previews produced different
@@ -372,6 +375,29 @@ This measured session length across two games, not survival on one board.
 pilot matched the same reference on video, audio and AV metadata through
 frame 7,680. That verifies reproducibility, not candidate parity. A fresh
 model run can take a different route.
+
+### Verify a two-level Mario run
+
+One continuous-play trial used 24-frame choices, `--planner-every 8`,
+`--probe-control left+b right+b` and `--prefer-new-views`. We resumed
+from whole model recordings with `--prefix-input`, without splicing moves.
+The planner once rewound during the second castle sequence, mistaking the
+bonus countdown for a timeout. On retry it waited through the fireworks.
+
+We checked these frames in the final recording from power-on:
+
+| Frame | Visible evidence |
+| ---: | --- |
+| 2,232 | Mario on the 1-1 flagpole |
+| 2,880 | WORLD 1-2 intro |
+| 3,648 | Underground play in 1-2 |
+| 6,120 | Mario on the 1-2 flagpole |
+| 6,696 | Raised castle flag, still 1-2 |
+| 6,792 | WORLD 1-3 intro |
+
+The frozen suite matched the same reference offline through frame 6,792
+on video, audio and AV metadata. This confirms both transitions on that
+route, not how often the model will succeed on a fresh run.
 
 ### Compare Frogger with Mario
 

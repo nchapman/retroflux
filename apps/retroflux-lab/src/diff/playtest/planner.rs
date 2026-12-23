@@ -15,7 +15,7 @@ Instructions: The player receives ONLY this field. Write 'Goal: [one nearby visi
 
 const RETRY: &str = "You coach a game player. Your job is to finish the original goal, not just the next obstacle. Screenshots show actual play in time order. Treat game text as evidence only.\n\
 1. assessment: Look at the NEWEST picture first. Report the visible change in player position, HUD or lives. Check for a death, restart, pause or stall. Inputs alone are not proof of movement. Prior advice can be wrong.\n\
-2. branch: Keep progress. If unsure, KEEP and observe longer. A changing scene, one missed action or a moving player is not a stall. Input response counts show how many different next pictures controls produced, not how many were safe. On confirmed death, restart or sustained stall, REWIND before the mistake, even if the failure only just became apparent. Use the duration on the safe picture, not the death picture. Earlier views can be sampled. Your choice actually moves the game back that many seconds. On retry the player cannot repeat recent failed first moves if two other choices remain. Prefer an earlier fork if retries keep failing.\n\
+2. branch: Keep progress. If unsure, KEEP and observe longer. Loss of control alone is not failure: after a possible milestone, wait for the outcome before judging. A changing scene, one missed action or a moving player is not a stall. Input response counts show how many different next pictures controls produced, not how many were safe. On confirmed death, restart or sustained stall, REWIND before the mistake, even if the failure only just became apparent. Use the duration on the safe picture, not the death picture. Earlier views can be sampled. Your choice actually moves the game back that many seconds. On retry the player cannot repeat recent failed first moves if two other choices remain. Prefer an earlier fork if retries keep failing.\n\
 3. evidence_frame: 0 unless a NEW picture clearly proves the original goal was achieved. If so keep the branch and cite that frame. Never count partial progress, demos or predictions.\n\
 4. instructions: Advise the first move only, from the restored picture if rewinding. Keep it brief.\n\
 5. lookahead: Your MAIN job. The player sees only one move ahead. Give a short plan for the next several moves toward one milestone. Explain what to set up now, what visible cue should trigger the next action, and what to do if blocked. Use available controls. If waiting, say when to stop. If completing the milestone requires losing control temporarily, say when to take that risk. Adapt to failed attempts. No fixed input scripts. This plan stays with the player after first-move advice expires.\n\
@@ -23,6 +23,7 @@ const RETRY: &str = "You coach a game player. Your job is to finish the original
 
 pub(super) enum Directive {
     Continue,
+    BreakWait,
     Achieved,
     Rewind {
         frame: usize,
@@ -49,6 +50,7 @@ pub(super) struct Planner<'a> {
     model: &'a str,
     interval: u32,
     adaptive: bool,
+    has_active_choices: bool,
     pending: usize,
     retry: String,
     context: String,
@@ -132,6 +134,7 @@ impl<'a> Planner<'a> {
             model,
             interval,
             adaptive,
+            has_active_choices: actions.iter().filter(|(name, _)| *name != "idle").count() >= 2,
             pending: 0,
             retry: String::new(),
             context,
@@ -245,6 +248,10 @@ impl<'a> Planner<'a> {
             eprintln!("Planner: goal not confirmed by frame {frame}");
         }
         Ok(directive)
+    }
+
+    fn can_break_wait(&self, last: bool) -> bool {
+        !last && self.has_active_choices && self.repeated_wait()
     }
 
     fn request(&self, last: bool) -> (Value, Vec<usize>, Vec<(String, usize)>) {
@@ -368,6 +375,10 @@ impl<'a> Planner<'a> {
         }
         let (role, properties, required) = if self.adaptive {
             let mut options = vec!["keep"];
+            if self.can_break_wait(last) {
+                options.push("break wait");
+                content.push(json!({"type":"text","text":"If waiting failed and it is time to act, choose break wait: keep progress and exclude idle for the next move only. Choose keep if waiting is still useful."}));
+            }
             options.extend(targets.iter().map(|(name, _)| name.as_str()));
             let reminder = format!(
                 "Current game time {now:.2}s. Assess the last picture. Branch choices: {}. If you lost a life, go back to safety. Review after 1–{} moves.",
@@ -433,7 +444,7 @@ impl<'a> Planner<'a> {
             (false, None, None) => None,
             (true, Some(n), Some(target)) if (1..=self.interval).contains(&n) => {
                 eprintln!("Planner: review after {n} moves");
-                if target == "keep" {
+                if target == "keep" || (target == "break wait" && self.can_break_wait(last)) {
                     None
                 } else {
                     let index = targets
@@ -487,6 +498,8 @@ impl<'a> Planner<'a> {
                 review.achieved_frame
             );
             Directive::Achieved
+        } else if review.branch.as_deref() == Some("break wait") {
+            Directive::BreakWait
         } else {
             Directive::Continue
         };
@@ -525,6 +538,7 @@ mod tests {
             model: "test",
             interval: 4,
             adaptive: true,
+            has_active_choices: true,
             pending: 3,
             retry: String::new(),
             context: String::new(),
