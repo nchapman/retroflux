@@ -229,8 +229,21 @@ Keep the opening, choices, timing and goal fixed for a comparison without
 
 Add `--planner-rewind` to a planned run to make `--planner-every` a maximum.
 The planner can ask to see the next move immediately or give the player
-several turns. It sees the last advice, new views and sampled older screens
-with game times, not the previous assessment. If it notices a death late,
+several turns. It sees the previous plan and advice, new views and sampled
+older screens with game times, not the previous assessment.
+
+The planner writes two pieces of guidance. **Now** applies only to the first
+move after a review or rewind. **Plan** tells the player how to set up the
+next few moves, what visible change to watch for and what to try if blocked.
+The player gets this plan and its place in the review window on every turn.
+For example, “Back up now” expires after one turn, while “Build speed toward
+the obstacle, jump before the edge and watch for a safe landing” stays until
+the next review. The player uses live previews rather than following a script.
+
+If the player chooses `idle` three times during a review window while probes
+still respond and previews differ, Lab requests an early review. It asks the
+planner to reconsider the wait or give a clear cue to end it. Waiting remains
+available, including during transitions. If it notices a death late,
 it can rewind up to ten emulated seconds across reviews. Time follows the
 core's frame rate, not the model's response time or an on-screen timer.
 

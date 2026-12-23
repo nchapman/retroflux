@@ -558,6 +558,7 @@ fn review(frame: usize, advice: &str) -> String {
 fn coach(after: usize, rewind: &str, achieved: usize) -> String {
     let message = serde_json::json!({
         "assessment": "Observed the bar", "evidence_frame":achieved, "instructions":"Change color",
+        "lookahead":"When the bar turns red, keep it red. Otherwise switch sides.",
         "review_after":after, "branch":rewind,
     });
     serde_json::json!({"choices":[{"finish_reason":"stop", "message":{"content":message.to_string()}}]}).to_string()
@@ -769,6 +770,80 @@ fn rewind_skips_choices_with_identical_visible_outcomes() {
 }
 
 #[test]
+fn responsive_waiting_prompts_a_new_plan_and_advances_the_coaching_horizon() {
+    let dir = support::TestDir::new("coach-horizon");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "b",
+        "--planner-every",
+        "8",
+        "--until-goal",
+        "stop",
+        "--probe-control",
+        "idle",
+        "b",
+    ]);
+    let mut requests = Vec::new();
+    let out = model(
+        cmd,
+        &[
+            &coach(8, "keep", 0),
+            A,
+            A,
+            A,
+            &coach(1, "keep", 0),
+            B,
+            &coach(1, "keep", 12),
+        ],
+        |r| requests.push(r),
+    );
+    assert!(out.status.success(), "{out:?}");
+    let instructions = |i: usize| {
+        requests[i]["decisions"][0]["instructions"]
+            .as_str()
+            .unwrap()
+    };
+    assert!(instructions(1).contains("Change color"));
+    assert!(instructions(2).contains("Move 2 of 8"));
+    assert!(instructions(2).contains("When the bar turns red"));
+    assert!(!instructions(2).contains("Change color"));
+    let prompt = requests[4]["messages"][1]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(prompt.contains("When the bar turns red"));
+    assert!(prompt.contains("repeated idle"));
+    assert!(instructions(5).contains("Move 1 of 1"));
+    assert_eq!(masks(&dir.0), [vec![0; 9], vec![1; 3]].concat());
+}
+
+#[test]
+fn unresponsive_waits_do_not_interrupt_the_plan() {
+    let dir = support::TestDir::new("coach-wait");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "b",
+        "--choice",
+        "right",
+        "--planner-every",
+        "4",
+        "--until-goal",
+        "stop",
+        "--probe-control",
+        "idle",
+        "right",
+    ]);
+    let out = model(
+        cmd,
+        &[&coach(4, "keep", 0), A, A, A, A, &coach(1, "keep", 12)],
+        |_| {},
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(masks(&dir.0), [0; 12]);
+}
+
+#[test]
 fn follow_up_probes_report_video_response_without_committing_extra_frames() {
     for mode in ["auto", "replay"] {
         for (probe, response) in [("b", "retains control"), ("right", "no control response")] {
@@ -835,6 +910,11 @@ fn rewind_rejects_out_of_history_and_overlong_advice() {
         coach(0, "keep", 0),
         coach(4, "keep", 0),
         coach(1, "rewind 3.00s", 0),
+        coach(1, "keep", 0).replace(
+            "When the bar turns red, keep it red. Otherwise switch sides.",
+            " ",
+        ),
+        coach(1, "keep", 0).replace("When the bar turns red", &"x".repeat(2049)),
     ] {
         let dir = support::TestDir::new("invalid-coach");
         let mut cmd = play(&dir.0, pulse());

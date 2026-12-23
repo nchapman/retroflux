@@ -729,7 +729,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             choices,
         };
         let advice = planner.as_ref().map(planner::Planner::advice);
-        let selected = player.choose(&turn, &counts, advice, route.deadline)?;
+        let selected = player.choose(&turn, &counts, advice.as_deref(), route.deadline)?;
         if let Some(coach) = &mut planner {
             coach.mark_fork(&turn, selected);
         }

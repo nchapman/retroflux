@@ -415,7 +415,7 @@ impl Decision<'_> {
                 .collect::<Vec<_>>();
             let list = responsive.join(", ");
             format!(
-                "Priority: keep control unless intentionally finishing or changing scenes. These moves retained a visible response: {list}. Moves labeled no control response risk death or pause. Even a temporary retreat is fine.\n{goal}"
+                "{goal}\nThese moves retained a visible response: {list}. Prefer them for safety, but follow the plan through an intended transition even if it temporarily stops responding. Avoid waiting indefinitely."
             )
         } else {
             goal.to_owned()
