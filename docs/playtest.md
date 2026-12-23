@@ -225,6 +225,42 @@ an event between decisions. Watch the replay before recording a milestone.
 Keep the opening, choices, timing and goal fixed for a comparison without
 `--planner-every`.
 
+### Retry from an earlier screen
+
+Add `--planner-rewind` to a planned run to make `--planner-every` a maximum.
+The planner can ask to see the next move immediately or give the player
+several turns. It sees the last advice, new views and sampled older screens
+with game times, not the previous assessment. If it notices a death late,
+it can rewind up to ten emulated seconds across reviews. Time follows the
+core's frame rate, not the model's response time or an on-screen timer.
+
+Lab offers earlier decision boundaries where previews produced different
+pictures. This skips many death animations, but a changed picture doesn't
+prove that the player can still escape. Lab replays the retained inputs from
+power-on, checks them, and resets the player's history. The planner sees the
+discarded sequence at the next review. When retrying the same boundary, Lab
+excludes recent failed first choices for one turn, leaving at least two
+options. The model still chooses every move. Retries count against a fixed
+budget; the final review can judge but not rewind.
+
+For continuous play, **replace** `--decisions N` with, for example:
+
+```sh
+--planner-every 6 --until-goal target/stop-playtest
+```
+
+This enables rewind automatically. Use a new stop path. To save without a
+win, run `touch target/stop-playtest` in another terminal. Lab checks between
+turns and verifies the surviving branch before publishing. Resume with
+`--prefix-input` and new recording and stop paths. The prefix is protected;
+planner memory doesn't persist. This isn't crash recovery: interruption or
+an invalid response can lose the run. Recording capacity, core shutdown and
+a ten-minute watchdog per move still apply. Replay costs grow with the route.
+Monitor the log: repeated rewinds can make unbounded model calls without
+filling the recording. Use `--decisions` instead if you need a hard limit.
+
+### Planner observations
+
 In [World 1-1](#compare-progress-at-different-timings) we asked for just
 one pipe: Mario had to land with the pipe behind him. With 30-frame holds
 and four turns per review, the planner cited frame 570. The replay shows
@@ -390,9 +426,10 @@ To extend the Pulse recording above by four decisions:
   --choice b --choice idle --hold 3 --decisions 4
 ```
 
-`--prefix-input` works with any player. It replays a complete recording of up to
-15,360 frames (256 decisions at the longest hold) before the first decision,
-checks the checksum and content, and rejects shutdown during setup.
+`--prefix-input` works with any player. It replays a complete recording before
+the first decision, checks the checksum and content, and rejects shutdown
+during setup. The 15,360-frame prefix limit (256 decisions at the longest
+hold) applies unless you use `--until-goal`.
 The new recording includes the prefix, so
 replay still starts at power-on. The decision budget counts only new moves.
 The filmstrip starts at the last prefix screen; a matching final input still
@@ -450,7 +487,7 @@ An invalid reply or request failure aborts the run; there's no fallback move.
 ## What a verified recording means
 
 - For preview-based play, supply 2–8 distinct choices (`idle` releases
-  everything; `right+a` holds both), 1–256 decisions and 1–60 steps per hold
+  everything; `right+a` holds both), 1–256 decisions or `--until-goal`, and 1–60 steps per hold
   (default 3). The core can
   stop early. Pass content as a positional path and repeat
   `--set-option KEY=VALUE` as needed. Keep core, options and content fixed for replay.
@@ -469,9 +506,9 @@ An invalid reply or request failure aborts the run; there's no fallback move.
   The budget is ten minutes for up to 128 decisions and a prefix of up to
   10,000 frames. A 256-turn run from power-on gets twenty minutes. Lab
   scales by the largest increase over the previous limits in decisions,
-  prefix length or estimated frames replayed (up to eight previews or one
-  undo per turn). With a long prefix the budget can reach 33 minutes and
-  15 seconds before planning. `--planner-every` adds five seconds to the
+  prefix length or estimated frames replayed (up to eight previews plus
+  three worker rebuilds per turn with planner rewind). Adaptive budgets
+  allow a review every turn. `--planner-every` adds five seconds to the
   session budget per scheduled chat request (opening plus one per window,
   up to 257 calls). Slow sessions can still time out. Each model request
   is limited to 60 seconds.

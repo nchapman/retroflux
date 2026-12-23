@@ -116,9 +116,18 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
         .arg(
             Arg::new("decisions")
                 .long("decisions")
-                .required(true)
+                .required_unless_present("until-goal")
                 .value_parser(value_parser!(u32).range(1..=i64::from(MAX_DECISIONS)))
                 .help("Maximum decisions (1–256)"),
+        )
+        .arg(
+            Arg::new("until-goal")
+                .long("until-goal")
+                .value_name("STOP_FILE")
+                .value_parser(value_parser!(PathBuf))
+                .requires("planner-every")
+                .conflicts_with("decisions")
+                .help("Play until the planner reports success or you create STOP_FILE to save progress; enables planner rewind"),
         )
         .arg(
             Arg::new("hold")
@@ -158,6 +167,13 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .value_parser(value_parser!(u32).range(1..=8))
                 .conflicts_with("experiment")
                 .help("Ask the same llama-swap model via chat for advice and goal review every 1–8 turns; stop on reported success (model only)"),
+        )
+        .arg(
+            Arg::new("planner-rewind")
+                .long("planner-rewind")
+                .requires("planner-every")
+                .action(ArgAction::SetTrue)
+                .help("Let the planner expire advice early and go back up to ten game seconds; discarded moves still count"),
         )
         .arg(
             Arg::new("prefer-new-views")
@@ -373,6 +389,13 @@ struct Checkpoints {
 }
 
 impl Checkpoints {
+    fn new(route: &Route, args: &ArgMatches) -> AppResult<Self> {
+        Ok(Self {
+            branch: route.replay(args, None)?,
+            witness: route.replay(args, None)?,
+        })
+    }
+
     fn choices<'a>(
         &mut self,
         route: &Route,
@@ -455,12 +478,19 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
     };
     let path = args.get_one::<PathBuf>("record-input").unwrap();
     let hold = *args.get_one::<u32>("hold").unwrap();
-    let decisions = *args.get_one::<u32>("decisions").unwrap();
+    let decisions = args.get_one::<u32>("decisions").copied();
+    let stop_file = args.get_one::<PathBuf>("until-goal");
+    if let Some(stop) = stop_file
+        && (stop == path || stop.try_exists()?)
+    {
+        return Err("--until-goal needs a new stop file distinct from --record-input".into());
+    }
     let layout = super::controllers::from_args(args)?;
     let player = Player::new(args)?;
     let planner_every = args.get_one::<u32>("planner-every").copied();
+    let adaptive = args.get_flag("planner-rewind") || stop_file.is_some();
     let mut planner = planner_every
-        .map(|interval| planner::Planner::new(&player, interval, &actions, hold))
+        .map(|interval| planner::Planner::new(&player, interval, adaptive, &actions, hold))
         .transpose()?;
     if experiment.is_some() && (!matches!(player, Player::Model { .. }) || hold < 3) {
         return Err("--experiment requires --player model and --hold of at least 3".into());
@@ -471,12 +501,14 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         .map(|path| Replay::open(path))
         .transpose()?;
     let prefix_frames = prefix.as_ref().map_or(0, |p| p.frames);
-    if prefix_frames > MAX_PREFIX_FRAMES {
+    if prefix_frames > MAX_PREFIX_FRAMES && stop_file.is_none() {
         return Err(format!("playtest prefix exceeds {MAX_PREFIX_FRAMES} frames").into());
     }
     let replays_per_turn = match experiment.map(String::as_str) {
         Some("direct") => 0,
         Some(_) => 1,
+        // Rewind can rebuild live, branch and witness on every move.
+        None if adaptive => actions.len() + 3,
         None => actions.len(),
     };
     let mut live = Peer::oracle(args, "live", firmware, &layout.reference)?;
@@ -488,11 +520,11 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         steps: Vec::new(),
         deadline: started
             + session_budget(
-                decisions,
-                prefix_frames,
+                decisions.unwrap_or(1),
+                prefix_frames.min(MAX_PREFIX_FRAMES),
                 hold,
                 replays_per_turn,
-                planner_every,
+                if adaptive { Some(1) } else { planner_every },
             ),
     };
     if args.get_flag("rumble") && route.start.unavailable != 0 {
@@ -508,8 +540,8 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
     if let Some(prefix) = prefix {
         route.extend_from_recording(&mut live, prefix, &mut recording, &mut seen)?;
     }
+    let prefix_len = route.steps.len();
     if let Some(mode) = experiment {
-        let prefix_len = route.steps.len();
         direct::play(args, mode, &player, &mut route, live)?;
         // Prefix inputs are already recorded. Append only the surviving branch.
         for (input, _) in &route.steps[prefix_len..] {
@@ -525,21 +557,54 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
     }
     let opening = player.screen(&mut live)?;
     if let Some(coach) = &mut planner {
-        coach.start(route.steps.len(), &opening, route.deadline)?;
+        coach.start(
+            route.steps.len(),
+            live.game_seconds()?,
+            &opening,
+            route.deadline,
+        )?;
     }
     let mut filmstrip = Filmstrip::new(opening);
     let mut counts = vec![0; actions.len()];
     let mut checkpoints = if args.get_one::<String>("preview").unwrap() == "auto" {
-        Some(Checkpoints {
-            branch: route.replay(args, None)?,
-            witness: route.replay(args, None)?,
-        })
+        Some(Checkpoints::new(&route, args)?)
     } else {
         None
     };
-    for decision in 1..=decisions {
+    let mut retry: Option<Vec<String>> = None;
+    let mut discarded = 0;
+    for decision in 1u64.. {
+        if let Some(stop) = stop_file {
+            // Continuous play has a watchdog per move, not a deadline for winning.
+            route.deadline = Instant::now() + Duration::from_secs(600);
+            if stop.try_exists()? {
+                eprintln!("Stop requested; saving progress without a goal verdict");
+                break;
+            }
+            if route.steps.len() as u64 + u64::from(hold) > retroflux_recording::MAX_STEPS {
+                eprintln!("Recording capacity reached without a goal verdict");
+                break;
+            }
+        }
+        let last = decisions.map(u64::from) == Some(decision);
+        // Branch at the exact decision chosen by the planner. Never reduce
+        // the player's options to a single forced input.
+        let alternatives;
+        let actions = if let Some(failed) = retry.take()
+            && actions.len() >= 3
+        {
+            let excluded = &failed[..failed.len().min(actions.len() - 2)];
+            alternatives = actions
+                .iter()
+                .copied()
+                .filter(|(name, _)| !excluded.iter().any(|previous| previous == name))
+                .collect::<Vec<_>>();
+            &alternatives
+        } else {
+            &actions
+        };
         let choices = if let Some(workers) = &mut checkpoints
-            && let Some(choices) = workers.choices(&route, &actions, hold, &player, &seen)?
+            && let Some(choices) = workers.choices(&route, actions, hold, &player, &seen)?
         {
             if decision == 1 {
                 eprintln!("Using checkpoint previews");
@@ -550,7 +615,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
                 workers.close()?;
                 eprintln!("Checkpoint unavailable or branch ended; using replay previews");
             }
-            replay_choices(&route, args, &actions, hold, &player, &seen)?
+            replay_choices(&route, args, actions, hold, &player, &seen)?
         };
         let previous = route.steps.last().map(|step| step.0);
         let held =
@@ -561,6 +626,9 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             filmstrip: &filmstrip,
             choices,
         };
+        if let Some(coach) = &mut planner {
+            coach.mark_fork(&turn);
+        }
         let advice = planner.as_ref().map(planner::Planner::advice);
         let selected = player.choose(&turn, &counts, advice, route.deadline)?;
         let (buttons, gesture) = actions[selected];
@@ -574,7 +642,6 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             } else {
                 check("selected preview", frame, expected, &actual)?;
             }
-            recording.push(input)?;
             seen.insert(actual.hashes[0]);
             route.steps.push((input, actual));
         }
@@ -584,19 +651,49 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             outcome.steps.len(),
             route.steps.len()
         );
-        if let Some(coach) = &mut planner
-            && coach.observe(
+        if let Some(coach) = &mut planner {
+            match coach.observe(
                 route.steps.len(),
+                live.game_seconds()?,
                 buttons,
                 &outcome.screen,
-                outcome.shutdown || decision == decisions,
+                outcome.shutdown || last,
                 route.deadline,
-            )?
-        {
-            break;
+            )? {
+                planner::Directive::Continue => {}
+                planner::Directive::Achieved => break,
+                planner::Directive::Rewind {
+                    frame,
+                    seconds,
+                    failed,
+                } => {
+                    let removed = (route.steps.len() - frame) / hold as usize;
+                    discarded += removed;
+                    eprintln!(
+                        "Planner rewind: discard {removed} moves → frame {frame} (total discarded: {discarded})"
+                    );
+                    live.close()?;
+                    route.steps.truncate(frame);
+                    if let Some(workers) = checkpoints.take() {
+                        workers.close()?;
+                        checkpoints = Some(Checkpoints::new(&route, args)?);
+                    }
+                    live = route.replay(args, None)?;
+                    if live.game_seconds()? != seconds {
+                        return Err("game time diverged on planner rewind".into());
+                    }
+                    filmstrip = Filmstrip::new(player.screen(&mut live)?);
+                    seen = route.steps.iter().map(|(_, step)| step.hashes[0]).collect();
+                    retry = Some(failed);
+                    continue;
+                }
+            }
         }
         if outcome.shutdown {
             eprintln!("Core requested shutdown");
+            break;
+        }
+        if last {
             break;
         }
         if matches!(player, Player::Model { .. }) {
@@ -607,6 +704,13 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         workers.close()?;
     }
     live.close()?;
+    if stop_file.is_some() {
+        route.deadline = Instant::now() + Duration::from_secs(600);
+    }
+    // Prefix frames have already been written; discarded branches must never reach disk.
+    for (input, _) in &route.steps[prefix_len..] {
+        recording.push(*input)?;
+    }
     seen.remove(blake3::hash(&[]).as_bytes());
     let steps = route.steps.len();
     recording.publish(steps, |path| route.verify(args, path))?;

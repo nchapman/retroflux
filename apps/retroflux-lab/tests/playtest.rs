@@ -555,6 +555,235 @@ fn review(frame: usize, advice: &str) -> String {
     .to_string()
 }
 
+fn coach(after: usize, rewind: &str, achieved: usize) -> String {
+    let message = serde_json::json!({
+        "assessment": "Observed the bar", "evidence_frame":achieved, "instructions":"Change color",
+        "review_after":after, "branch":rewind,
+    });
+    serde_json::json!({"choices":[{"finish_reason":"stop", "message":{"content":message.to_string()}}]}).to_string()
+}
+
+#[test]
+fn coach_can_retry_three_game_seconds_across_reviews_then_stop_on_new_evidence() {
+    for mode in ["auto", "replay"] {
+        let dir = support::TestDir::new("planner-retry");
+        let mut cmd = play(&dir.0, pulse());
+        cmd.args([
+            "--choice",
+            "b",
+            "--choice",
+            "right",
+            "--hold",
+            "30",
+            "--preview",
+            mode,
+            "--planner-every",
+            "4",
+            "--until-goal",
+            "stop",
+        ]);
+        let mut requests = Vec::new();
+        let out = model(
+            cmd,
+            &[
+                &coach(1, "keep", 0),
+                A,
+                &coach(3, "keep", 0),
+                B,
+                B,
+                B,
+                &coach(3, "keep", 0),
+                A,
+                A,
+                A,
+                &coach(1, "rewind 3.00s", 0),
+                B,
+                &coach(1, "keep", 60),
+            ],
+            |req| requests.push(req),
+        );
+        assert!(out.status.success(), "{out:?}");
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(log.contains("discard 6 moves → frame 30"), "{log}");
+        assert!(log.contains("goal achieved at frame 60"));
+        let labels = requests[10]["messages"][1]["content"].to_string();
+        assert!(labels.contains("0.50s") && labels.contains("rewind 3.00s"));
+        let retry = &requests[11];
+        assert!(!retry["state"].as_str().unwrap().contains("Played:"));
+        assert_eq!(retry["images"][0], requests[1]["images"][0]);
+        let options = retry["decisions"][0]["options"].as_array().unwrap();
+        assert_eq!(options.len(), 2);
+        assert!(
+            options[1]["description"]
+                .as_str()
+                .unwrap()
+                .starts_with("right")
+        );
+        assert!(
+            requests[12]["messages"][1]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Discarded attempt")
+        );
+        assert_eq!(masks(&dir.0), [vec![0; 30], vec![128; 30]].concat());
+    }
+}
+
+#[test]
+fn repeated_retries_remember_more_than_the_last_failed_move() {
+    let dir = support::TestDir::new("planner-repeat");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "right",
+        "--choice",
+        "left",
+        "--choice",
+        "b",
+        "--hold",
+        "30",
+        "--planner-every",
+        "1",
+        "--planner-rewind",
+        "--decisions",
+        "3",
+    ]);
+    let retry = coach(1, "rewind 0.50s", 0);
+    let mut requests = Vec::new();
+    let out = model(
+        cmd,
+        &[
+            &coach(1, "keep", 0),
+            A,
+            &retry,
+            A,
+            &retry,
+            A,
+            &coach(1, "keep", 0),
+        ],
+        |r| requests.push(r),
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        requests[5]["decisions"][0]["options"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(masks(&dir.0), vec![64; 30]);
+}
+
+#[test]
+fn continuous_play_can_pass_the_fixed_session_limit() {
+    let dir = support::TestDir::new("planner-continuous");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "b",
+        "--hold",
+        "1",
+        "--planner-every",
+        "8",
+        "--until-goal",
+        "stop",
+    ]);
+    let keep = coach(8, "keep", 0);
+    let finish = coach(8, "keep", 264);
+    let mut replies = vec![keep.as_str()];
+    for window in 1..=33 {
+        replies.extend([B; 8]);
+        replies.push(if window == 33 { &finish } else { &keep });
+    }
+    let out = model(cmd, &replies, |_| {});
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(masks(&dir.0), vec![1; 264]);
+}
+
+#[test]
+fn rewind_skips_choices_with_identical_visible_outcomes() {
+    let dir = support::TestDir::new("planner-no-fork");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "right",
+        "--hold",
+        "30",
+        "--planner-every",
+        "1",
+        "--planner-rewind",
+        "--decisions",
+        "2",
+    ]);
+    let mut requests = Vec::new();
+    let out = model(
+        cmd,
+        &[
+            &coach(1, "keep", 0),
+            A,
+            &coach(1, "keep", 0),
+            B,
+            &coach(1, "keep", 0),
+        ],
+        |r| requests.push(r),
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        requests[2]["response_format"]["json_schema"]["schema"]["properties"]["branch"]["enum"],
+        serde_json::json!(["keep"])
+    );
+}
+
+#[test]
+fn continuous_play_saves_a_verified_prefix_on_stop() {
+    let dir = support::TestDir::new("planner-stop");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "b",
+        "--planner-every",
+        "4",
+        "--until-goal",
+        "stop",
+    ]);
+    let out = model(cmd, &[&coach(4, "keep", 0), B], |req| {
+        if req.get("decisions").is_some() {
+            fs::write(dir.0.join("stop"), []).unwrap();
+        }
+    });
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Stop requested"));
+    assert_eq!(masks(&dir.0), [1; 3]);
+}
+
+#[test]
+fn rewind_rejects_out_of_history_and_overlong_advice() {
+    for reply in [
+        coach(0, "keep", 0),
+        coach(4, "keep", 0),
+        coach(1, "rewind 3.00s", 0),
+    ] {
+        let dir = support::TestDir::new("invalid-coach");
+        let mut cmd = play(&dir.0, pulse());
+        cmd.args([
+            "--choice",
+            "b",
+            "--planner-every",
+            "3",
+            "--planner-rewind",
+            "--decisions",
+            "1",
+        ]);
+        let out = model(cmd, &[&reply], |_| {});
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("invalid planner"),
+            "{out:?}"
+        );
+        assert!(!dir.0.join("route.rfr").exists());
+    }
+}
+
 #[test]
 fn planner_updates_advice_from_played_views_and_stops_on_a_cited_frame() {
     let dir = support::TestDir::new("planner");
