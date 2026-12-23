@@ -348,6 +348,14 @@ filling the recording. Use `--decisions` instead if you need a hard limit.
 
 ### Check whether a move leaves the controls responsive
 
+With `--player model`, use `--preview-after CHOICE` to compare delayed
+outcomes. For example, if `a!` is among your choices, `--preview-after 'a!'`
+shows each immediate preview and what pressing A for the next turn would do.
+Only the first turn is played and recorded. The player decides again from
+that point. The extra previews cost simulation time and may add images to
+each request. A follow-up that shuts down the core has no second picture.
+This option cannot be combined with `--probe-control` or direct control.
+
 With `--until-goal`, add `--probe-control 'left!' 'right!'` if both are
 listed as choices. Pick two different controls that usually have visibly
 different effects during play. For each preview Lab tries **both** follow-ups

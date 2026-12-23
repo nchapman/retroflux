@@ -1463,6 +1463,51 @@ fn filmstrip_pairs_only_the_last_three_played_inputs_with_their_screens() {
 }
 
 #[test]
+fn hypothetical_follow_up_matches_next_preview_but_is_not_recorded() {
+    for preview in ["auto", "replay"] {
+        let dir = support::TestDir::new("preview-after");
+        let mut cmd = play(&dir.0, pulse());
+        cmd.args([
+            "--choice",
+            "b",
+            "--hold",
+            "2",
+            "--decisions",
+            "3",
+            "--preview",
+            preview,
+            "--preview-after",
+            "b",
+        ]);
+        let mut turns = Vec::new();
+        let out = model(cmd, &[B, A, A], |body| turns.push(body));
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(masks(&dir.0), [1, 1, 0, 0, 0, 0]);
+        for (i, selected) in [1, 0].into_iter().enumerate() {
+            let option = |turn: usize, index: usize| {
+                turns[turn]["decisions"][0]["options"][index]["description"]
+                    .as_str()
+                    .unwrap()
+                    .split_once(" then b → image ")
+                    .unwrap()
+            };
+            let future = option(i, selected).1.parse::<usize>().unwrap();
+            let actual = option(i + 1, 1)
+                .0
+                .split_once(" → image ")
+                .unwrap()
+                .1
+                .parse::<usize>()
+                .unwrap();
+            assert_eq!(
+                turns[i]["images"][future - 1],
+                turns[i + 1]["images"][actual - 1]
+            );
+        }
+    }
+}
+
+#[test]
 fn preview_grid_preserves_pixels_and_maps_shared_choices_to_the_same_cell() {
     let run = |grid| {
         let dir = support::TestDir::new("preview-grid");
@@ -1699,6 +1744,35 @@ fn shutdown_mid_hold_keeps_only_executed_steps() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("shut down during prefix at frame 3"));
     assert!(!dir.0.join("route.rfr").exists());
+}
+
+#[test]
+fn terminal_follow_up_is_reported_but_does_not_end_the_first_turn() {
+    let core = support::build_core("retroflux-test-core");
+    for preview in ["auto", "replay"] {
+        let dir = support::TestDir::new("terminal-follow-up");
+        let mut cmd = play(&dir.0, &core);
+        cmd.env("RETROFLUX_SCENARIO", "observe").args([
+            "--choice",
+            "start",
+            "--hold",
+            "2",
+            "--decisions",
+            "1",
+            "--preview",
+            preview,
+            "--preview-after",
+            "idle",
+        ]);
+        let mut turns = Vec::new();
+        let out = model(cmd, &[A], |request| turns.push(request));
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(masks(&dir.0), [0, 0]);
+        assert_eq!(
+            turns[0]["decisions"][0]["options"][0]["description"],
+            "idle → image 1 (then idle ends play)"
+        );
+    }
 }
 
 #[test]

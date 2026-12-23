@@ -177,6 +177,13 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .help("Prepend a brief controls tip to planner advice on every move (model only)"),
         )
         .arg(
+            Arg::new("preview-after")
+                .long("preview-after")
+                .value_name("CHOICE")
+                .conflicts_with_all(["probe-control", "experiment"])
+                .help("Show the model each preview followed by this speculative choice; play only the first turn"),
+        )
+        .arg(
             Arg::new("probe-control")
                 .long("probe-control")
                 .value_names(["FIRST", "SECOND"])
@@ -356,12 +363,29 @@ fn check(label: &str, frame: usize, expected: &Summary, actual: &Summary) -> App
 struct Horizon {
     hold: u32,
     probes: Option<[Gesture; 2]>,
+    after: Option<usize>,
 }
 
 impl Horizon {
     fn new(args: &ArgMatches, actions: &[(&str, Gesture)], hold: u32) -> AppResult<Self> {
         let Some(mut names) = args.get_many::<String>("probe-control") else {
-            return Ok(Self { hold, probes: None });
+            let after = args
+                .get_one::<String>("preview-after")
+                .map(|name| {
+                    if args.get_one::<String>("player").map(String::as_str) != Some("model") {
+                        return Err("--preview-after requires --player model");
+                    }
+                    actions
+                        .iter()
+                        .position(|(label, _)| label == name)
+                        .ok_or("--preview-after requires an available choice")
+                })
+                .transpose()?;
+            return Ok(Self {
+                hold,
+                probes: None,
+                after,
+            });
         };
         let mut lookup = || {
             let name = names.next().unwrap();
@@ -378,7 +402,28 @@ impl Horizon {
         Ok(Self {
             hold,
             probes: Some(probes),
+            after: None,
         })
+    }
+
+    fn look_ahead<'a>(
+        self,
+        route: &Route,
+        worker: &mut Peer,
+        input: Gesture,
+        player: &Player,
+        actions: &[(&'a str, Gesture)],
+        choice: &mut Choice<'a>,
+    ) -> AppResult<bool> {
+        if let Some(index) = self.after {
+            let (name, follow) = actions[index];
+            if self.probe(route, worker, input, follow)?.is_none() {
+                choice.after = Some(player::FollowUp::Shutdown(name));
+                return Ok(false);
+            }
+            choice.after = Some(player::FollowUp::Preview(name, player.screen(worker)?));
+        }
+        Ok(true)
     }
 
     // Only speculative workers run the second hold. Compare late video,
@@ -441,6 +486,10 @@ fn replay_choices<'a>(
         let mut worker = route.replay(args, None)?;
         let (steps, picture) = preview(route, &mut worker, input, hold, player)?;
         let mut choice = Choice::observe(buttons, steps, seen, picture);
+        if !choice.shutdown {
+            // A terminal speculative follow-up has no picture to offer.
+            horizon.look_ahead(route, &mut worker, input, player, actions, &mut choice)?;
+        }
         if let Some([a, b]) = horizon.probes
             && !choice.shutdown
         {
@@ -513,7 +562,16 @@ impl Checkpoints {
             // Shutdown is terminal for this worker. Never mix restored and
             // replay-only outcomes if any branch can't be rewound.
             let mut choice = Choice::observe(buttons, steps, seen, picture);
-            if choice.shutdown {
+            if choice.shutdown
+                || !horizon.look_ahead(
+                    route,
+                    &mut self.branch,
+                    input,
+                    player,
+                    actions,
+                    &mut choice,
+                )?
+            {
                 return Ok(None);
             }
             if let Some([a, b]) = horizon.probes {

@@ -308,6 +308,11 @@ fn grid_url(views: &[&Picture]) -> AppResult<String> {
     png_url(side, side, &pixels)
 }
 
+pub(super) enum FollowUp<'a> {
+    Preview(&'a str, Screen),
+    Shutdown(&'a str),
+}
+
 pub(super) struct Choice<'a> {
     buttons: &'a str,
     pub steps: Vec<Summary>,
@@ -316,6 +321,7 @@ pub(super) struct Choice<'a> {
     pub shutdown: bool,
     pub screen: Screen,
     pub responsive: Option<bool>,
+    pub after: Option<FollowUp<'a>>,
 }
 
 impl<'a> Choice<'a> {
@@ -347,6 +353,7 @@ impl<'a> Choice<'a> {
             changes,
             shutdown: steps.last().unwrap().shutdown,
             responsive: None,
+            after: None,
             steps,
             screen,
         }
@@ -444,6 +451,10 @@ impl Decision<'_> {
             .map(|(s, _, _)| s)
             .chain([&self.filmstrip.current])
             .chain(self.choices.iter().map(|c| &c.screen))
+            .chain(self.choices.iter().filter_map(|c| match &c.after {
+                Some(FollowUp::Preview(_, screen)) => Some(screen),
+                _ => None,
+            }))
             .flatten()
             .filter(|v| seen.insert(&v.url))
             .collect();
@@ -506,6 +517,9 @@ impl Decision<'_> {
             state.push_str(" lx/ly and rx/ry are left and right stick axes (-32768 to 32767; negative is left/up).");
         }
 
+        if self.choices.iter().any(|c| c.after.is_some()) {
+            state.push_str(" 'then' shows one additional hypothetical turn. Compare delayed outcomes, but only the first action is played. Choose again next turn.");
+        }
         let hints = if prefer_new_views {
             self.view_hints()
         } else {
@@ -532,6 +546,15 @@ impl Decision<'_> {
                 let held = c.buttons != "idle" && self.held == Some(i);
                 let prefix = if held { "hold " } else { "" };
                 let mut description = format!("{prefix}{} → {}", c.buttons, label(&c.screen));
+                match &c.after {
+                    Some(FollowUp::Preview(follow, screen)) => {
+                        description.push_str(&format!(" then {follow} → {}", label(screen)))
+                    }
+                    Some(FollowUp::Shutdown(follow)) => {
+                        description.push_str(&format!(" (then {follow} ends play)"))
+                    }
+                    None => {}
+                }
                 if let Some(hints) = &hints {
                     description.push_str(&format!(" ({})", hints[i]));
                 }
@@ -588,6 +611,7 @@ mod tests {
             changes: 0,
             shutdown: false,
             responsive: None,
+            after: None,
             screen: None,
         };
         let turn = Decision {
@@ -617,6 +641,7 @@ mod tests {
             shutdown: false,
             screen: None,
             responsive: Some(response),
+            after: None,
         };
         let turn = Decision {
             held: None,
@@ -648,6 +673,7 @@ mod tests {
                     changes: 0,
                     shutdown: false,
                     responsive: None,
+                    after: None,
                     screen: Some(Picture {
                         url: format!("picture {color}"),
                         width: 1,
