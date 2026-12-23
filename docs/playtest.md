@@ -258,7 +258,11 @@ emulated seconds across reviews. Time follows the
 core's frame rate, not the model's response time or an on-screen timer.
 
 Lab offers earlier decision boundaries where previews produced different
-pictures. This skips many death animations, but a changed picture doesn't
+pictures. When probes show a loss of control with responsive alternatives,
+Lab keeps the latest such fork visible even as it thins older pictures.
+It can offer this fork even if the initial previews looked identical.
+This lets the planner retry before a death it only recognizes at respawn.
+A changed picture doesn't
 prove that the player can still escape. The planner sees the number of
 distinct results and exact screen repeats. When at least three views differ,
 Lab looks for a small patch of pixels unique to the selected result. It

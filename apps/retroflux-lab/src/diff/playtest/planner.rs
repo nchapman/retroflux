@@ -79,6 +79,10 @@ struct Boundary {
 }
 
 impl Boundary {
+    fn lost_control(&self) -> bool {
+        self.responsive == Some(false) && !self.responsive_choices.is_empty()
+    }
+
     fn new(frame: usize, time: f64, buttons: &str, screen: &Screen) -> Self {
         Self {
             frame,
@@ -234,7 +238,9 @@ impl<'a> Planner<'a> {
         // anchor so retrying a sparse interval still branches at the right move.
         if self.window.len() > 9 {
             let old = self.window.len() - 9;
-            if let Some(anchor) = self.window[..old].iter().rev().find(|b| !b.sampled_out)
+            // A respawn can reveal the mistake just as this picture ages out.
+            if !self.window[old].lost_control()
+                && let Some(anchor) = self.window[..old].iter().rev().find(|b| !b.sampled_out)
                 && self.window[old].time - anchor.time < 0.5
             {
                 self.window[old].sampled_out = true;
@@ -250,8 +256,7 @@ impl<'a> Planner<'a> {
             .and_then(|p| p.review_after)
             .unwrap_or(self.interval);
         let before = &self.window[self.window.len() - 2];
-        let lost_control =
-            before.responsive == Some(false) && !before.responsive_choices.is_empty();
+        let lost_control = before.lost_control();
         let revisit_wait = self.pending >= 3 && self.repeated_wait();
         if !last && !lost_control && !revisit_wait && self.pending < next as usize {
             return Ok(Directive::Continue);
@@ -298,12 +303,13 @@ impl<'a> Planner<'a> {
         let mut backtrack = false;
         let mut responsive_fork = false;
         let mut older = 0.0;
+        let last_loss = self.window.iter().rposition(Boundary::lost_control);
         for (i, item) in self.window.iter().enumerate() {
             if item.sampled_out {
                 continue;
             }
             if i + 9 < self.window.len() {
-                if older > 0.0 && item.time < older + 2.0 {
+                if Some(i) != last_loss && older > 0.0 && item.time < older + 2.0 {
                     continue;
                 }
                 older = item.time;
@@ -332,7 +338,7 @@ impl<'a> Planner<'a> {
                 // after losing movement. Prefer an earlier responsive fork,
                 // but keep menu navigation possible before play starts.
                 && (!responsive_fork || !item.responsive_choices.is_empty())
-                && item.outcomes > 1
+                && (item.outcomes > 1 || Some(i) == last_loss)
                 && item.time < now
                 && now - item.time <= 10.0
             {
@@ -399,6 +405,9 @@ impl<'a> Planner<'a> {
                 content.push(json!({"type":"text","text":"If waiting failed and it is time to act, choose break wait: keep progress and exclude idle for the next move only. Choose keep if waiting is still useful."}));
             }
             options.extend(targets.iter().map(|(name, _)| name.as_str()));
+            if let Some((back, _)) = targets.iter().find(|(_, i)| Some(*i) == last_loss) {
+                content.push(json!({"type":"text","text":format!("Last fork before control loss: {back}. If that caused a death, rewind there or earlier, not to the respawn. Keep successful transitions.")}));
+            }
             let reminder = format!(
                 "Current game time {now:.2}s. Assess the last picture. Branch choices: {}. If you lost a life, go back to safety. Review after 1–{} moves.",
                 options.join(", "),
@@ -563,9 +572,8 @@ fn parse(reply: &Value, allowed: &[usize]) -> AppResult<Review> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn rewind_before_unresponsive_animation_even_when_pause_changes_the_picture() {
-        let mut planner = Planner {
+    fn test_planner() -> Planner<'static> {
+        Planner {
             chat: String::new(),
             model: "test",
             interval: 4,
@@ -578,7 +586,49 @@ mod tests {
             window: (0..4)
                 .map(|n| Boundary::new(n, n as f64, "idle", &None))
                 .collect(),
-        };
+        }
+    }
+
+    #[test]
+    fn delayed_respawn_keeps_the_last_fork_before_control_loss() {
+        let mut planner = test_planner();
+        planner.pending = 0;
+        planner.window = (0..9)
+            .map(|n| Boundary::new(n, 1.0 + n as f64 * 0.2, "up", &None))
+            .collect();
+        let fork = &mut planner.window[1];
+        // Only the follow-up probe distinguishes these actions.
+        fork.outcomes = 1;
+        fork.responsive = Some(false);
+        fork.responsive_choices.push("left".into());
+        planner.window[8].outcomes = 2;
+        planner.window[8].responsive = Some(true);
+        planner.window[8].responsive_choices.push("right".into());
+        for n in 9..=11 {
+            planner
+                .observe(
+                    n,
+                    1.0 + n as f64 * 0.2,
+                    "idle",
+                    &None,
+                    false,
+                    Instant::now(),
+                )
+                .unwrap();
+        }
+        let (request, _, targets) = planner.request(false);
+        assert!(targets.contains(&("rewind 2.00s".into(), 1)));
+        assert!(targets.contains(&("rewind 0.60s".into(), 8)));
+        assert!(
+            request["messages"][1]["content"]
+                .to_string()
+                .contains("before control loss: rewind 2.00s")
+        );
+    }
+
+    #[test]
+    fn rewind_before_unresponsive_animation_even_when_pause_changes_the_picture() {
+        let mut planner = test_planner();
         for point in &mut planner.window[..3] {
             point.outcomes = 2;
             point.responsive = Some(false);
