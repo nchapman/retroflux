@@ -491,6 +491,11 @@ impl Decision<'_> {
         if self.choices.iter().any(|c| c.buttons.contains([':', '='])) {
             state.push_str(" + combines simultaneous inputs. Each term targets P1 unless prefixed (e.g. p2:b targets P2). Unlisted controls are neutral.");
         }
+        if self.choices.iter().any(|c| c.buttons.contains('~')) {
+            state.push_str(
+                " ~ means tap for one frame only (second frame of the turn), then release.",
+            );
+        }
         if self.choices.iter().any(|c| c.buttons.contains('!')) {
             state.push_str(" ! means a fresh press: release first if held, press, then release on the last frame. Plain buttons stay down.");
         }

@@ -111,7 +111,7 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .required_unless_present("experiment")
                 .action(ArgAction::Append)
                 .value_name("ACTION")
-                .help("idle or simultaneous inputs such as right+a or p1:lx=-123+p2:b (p1–p4, default p1; lx/ly/rx/ry: -32768..32767; suffix a button with ! for a fresh press; repeat for 2–8 choices)"),
+                .help("idle or simultaneous inputs such as right+a or p1:lx=-123+p2:b (p1–p4, default p1; lx/ly/rx/ry: -32768..32767; suffix a button with ! for a fresh press or ~ for a one-frame tap; repeat for 2–8 choices)"),
         )
         .arg(
             Arg::new("decisions")

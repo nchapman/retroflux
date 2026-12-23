@@ -9,6 +9,7 @@ mod tests;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Gesture {
     down: Frame,
+    sustained: Frame,
     end: Frame,
 }
 
@@ -25,11 +26,19 @@ impl Gesture {
                 *axis = value.unwrap_or_default().to_le_bytes();
             }
         }
+        let mut sustained = down;
+        for (pad, bytes) in pads.iter().zip(sustained.0.as_chunks_mut::<10>().0) {
+            bytes[..2].copy_from_slice(&(pad.buttons & !pad.tap).to_le_bytes());
+        }
         let mut end = down;
         for (pad, bytes) in pads.iter().zip(end.0.as_chunks_mut::<10>().0) {
             bytes[..2].copy_from_slice(&(pad.buttons & !pad.fresh).to_le_bytes());
         }
-        Ok(Self { down, end })
+        Ok(Self {
+            down,
+            sustained,
+            end,
+        })
     }
 
     pub fn held(self, previous: Frame) -> bool {
@@ -37,7 +46,8 @@ impl Gesture {
     }
 
     pub fn frames(self, previous: Frame, hold: u32) -> impl Iterator<Item = Frame> {
-        let mut first = self.down;
+        // Taps are always up on frame one, even if previously released.
+        let mut first = self.sustained;
         // Release only marked buttons that were already down, including at
         // the end of a prefix. Unmarked buttons and stick axes never flicker.
         if self.down != self.end {
@@ -48,7 +58,8 @@ impl Gesture {
         (0..hold).map(move |i| match i {
             0 => first,
             _ if i == hold - 1 => self.end,
-            _ => self.down,
+            1 => self.down,
+            _ => self.sustained,
         })
     }
 }
@@ -57,6 +68,7 @@ impl Gesture {
 struct Pad {
     buttons: u16,
     fresh: u16,
+    tap: u16,
     // Explicit zero still counts as an assignment.
     axes: [Option<i16>; 4],
 }
@@ -81,7 +93,7 @@ impl Pad {
             }
             self.axes[index] = Some(value);
         } else {
-            let button = control.strip_suffix('!').unwrap_or(control);
+            let button = control.strip_suffix(['!', '~']).unwrap_or(control);
             let bit = 1 << button.parse::<Button>()? as usize;
             if self.buttons & bit != 0 {
                 return Err(format!("duplicate button {control}").into());
@@ -89,6 +101,9 @@ impl Pad {
             self.buttons |= bit;
             if button != control {
                 self.fresh |= bit;
+                if control.ends_with('~') {
+                    self.tap |= bit;
+                }
             }
         }
         Ok(())

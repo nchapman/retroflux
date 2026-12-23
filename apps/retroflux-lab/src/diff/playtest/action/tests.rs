@@ -49,6 +49,27 @@ fn fresh_buttons_rearm_independently_and_preserve_axes() {
 }
 
 #[test]
+fn one_frame_taps_rearm_without_shortening_other_presses() {
+    let action = Gesture::new("right~+a!+p2:b~+p2:rx=-32", 5).unwrap();
+    let held = parse("right+p2:b").unwrap();
+    let a = parse("a+p2:rx=-32").unwrap();
+    for previous in [Frame::default(), held] {
+        assert_eq!(
+            action.frames(previous, 5).collect::<Vec<_>>(),
+            [
+                a,
+                parse("right+a+p2:b+p2:rx=-32").unwrap(),
+                a,
+                a,
+                parse("p2:rx=-32").unwrap()
+            ]
+        );
+    }
+    assert!(Gesture::new("right~", 2).is_err());
+    assert!(Gesture::new("right~+right!", 5).is_err());
+}
+
+#[test]
 fn fresh_presses_require_digital_buttons_and_room_to_release() {
     for label in ["a!!", "idle!", "!", "lx=1!", "a+p1:a!", "p2:b!+p2:B!"] {
         assert!(Gesture::new(label, 3).is_err(), "{label}");

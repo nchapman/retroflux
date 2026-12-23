@@ -217,6 +217,34 @@ fn invalid_controller_reply_cannot_publish_a_partial_route() {
 }
 
 #[test]
+fn tap_preview_records_one_pressed_frame_even_after_a_hold() {
+    for preview in ["auto", "replay"] {
+        let dir = support::TestDir::new("tap");
+        let mut cmd = base_play(&dir.0, pulse());
+        cmd.args([
+            "--choice",
+            "right",
+            "--choice",
+            "right~",
+            "--decisions",
+            "3",
+            "--hold",
+            "4",
+            "--preview",
+            preview,
+        ]);
+        let out = model(cmd, &[A, B, B], |body| {
+            assert!(body["state"].as_str().unwrap().contains("~ means tap"));
+        });
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            masks(&dir.0),
+            [128, 128, 128, 128, 0, 128, 0, 0, 0, 128, 0, 0]
+        );
+    }
+}
+
+#[test]
 fn fresh_presses_rearm_without_interrupting_other_buttons() {
     for preview in ["auto", "replay"] {
         let dir = support::TestDir::new("press");

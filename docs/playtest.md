@@ -59,8 +59,15 @@ repeating `right+a!+b` after `right+a+b` produces four frames of Right+B
 with A **off, on, on, off**. Repeating the fresh press again gives **on, on,
 on, off**. No extra frames or model decisions are added.
 
-Use a hold of at least three frames. Mark buttons independently, including
-on different ports, e.g. `'p1:a!+p2:b!'`. Axes and `idle` cannot take `!`.
+Use `~` for a **one-frame tap** instead. For example, `--choice 'left~'`
+can nudge a piece while `--choice left` slides it across the board. The
+turn lasts the same number of frames either way. A tapped button is up on
+frame one, down on frame two, and up for the rest of the turn. This also
+rearms a held button. With `--hold 4`, `right+a~` produces Right, Right+A,
+Right, Right. Very short taps can be missed by games that sample less often.
+
+For either suffix, use a hold of at least three frames. Mark buttons independently, including
+on different ports, e.g. `'p1:a!+p2:b!'`. Axes and `idle` cannot take either suffix.
 The same syntax works in suite choices. Lab previews the actual inputs and
 verifies the selected frames from power-on, not just the button names.
 

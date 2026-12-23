@@ -154,8 +154,13 @@ impl<'a> Planner<'a> {
         let hold = horizon.hold;
         let probes = horizon.probes.is_some();
         let horizon = if adaptive { "up to " } else { "" };
+        let tap = if buttons.contains('~') {
+            "; ~ means one-frame tap"
+        } else {
+            ""
+        };
         let context = format!(
-            "Original goal and tips: {goal}\nAvailable controls ({hold} frames per turn; ! means fresh press): {buttons}. Coach the next {horizon}{interval} turns."
+            "Original goal and tips: {goal}\nAvailable controls ({hold} frames per turn; ! means fresh press{tap}): {buttons}. Coach the next {horizon}{interval} turns."
         );
         Ok(Self {
             chat: format!("http://{origin}/v1/chat/completions"),
