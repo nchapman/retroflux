@@ -102,7 +102,7 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
             Arg::new("experiment")
                 .long("experiment")
                 .value_parser(["direct", "rewind", "memory"])
-                .conflicts_with_all(["choice", "prefer-new-views", "preview", "preview-jobs", "reference-controller", "candidate-controller", "single-pad", "rumble"])
+                .conflicts_with_all(["choice", "prefer-new-views", "preview-grid", "preview", "preview-jobs", "reference-controller", "candidate-controller", "single-pad", "rumble"])
                 .help("Model-only NES pad instead of previews: direct, visual undo, or undo with discarded-branch memory (hold >= 3)"),
         )
         .arg(
@@ -189,6 +189,12 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .requires("planner-every")
                 .action(ArgAction::SetTrue)
                 .help("Let the planner expire advice early and go back up to ten game seconds; discarded moves still count"),
+        )
+        .arg(
+            Arg::new("preview-grid")
+                .long("preview-grid")
+                .action(ArgAction::SetTrue)
+                .help("Pack small decision views into labeled 2×2 grids without resizing (model only)"),
         )
         .arg(
             Arg::new("prefer-new-views")

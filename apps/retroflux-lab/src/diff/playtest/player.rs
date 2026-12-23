@@ -115,6 +115,7 @@ pub(super) enum Player<'a> {
         endpoint: String,
         goal: &'a str,
         prefer_new_views: bool,
+        preview_grid: bool,
     },
 }
 
@@ -123,6 +124,10 @@ impl<'a> Player<'a> {
         let name = args.get_one::<String>("player").unwrap().as_str();
         let endpoint = super::decision_url(args)?;
         let prefer_new_views = args.get_flag("prefer-new-views");
+        let preview_grid = args.get_flag("preview-grid");
+        if preview_grid && name != "model" {
+            return Err("--preview-grid requires --player model".into());
+        }
         if name != "model" && (args.contains_id("goal") || prefer_new_views) {
             return Err("--goal and --prefer-new-views require --player model".into());
         }
@@ -138,6 +143,7 @@ impl<'a> Player<'a> {
                     endpoint: endpoint.expect("model endpoint validated"),
                     goal,
                     prefer_new_views,
+                    preview_grid,
                 })
             }
             _ => unreachable!("validated by clap"),
@@ -180,11 +186,12 @@ impl<'a> Player<'a> {
                 endpoint,
                 goal,
                 prefer_new_views,
+                preview_grid,
             } => {
                 let started = Instant::now();
                 let answer = ask(
                     endpoint,
-                    &turn.request(advice.unwrap_or(goal), *prefer_new_views),
+                    &turn.request(advice.unwrap_or(goal), *prefer_new_views, *preview_grid)?,
                     deadline,
                 )?;
                 let selected = selection(&answer, turn.choices.len())?;
@@ -254,15 +261,40 @@ fn picture(video: &[u8]) -> AppResult<Picture> {
             rgb.extend_from_slice(&pixels[i..i + 3]);
         }
     }
-    let mut png = Vec::new();
-    let mut encoder = png::Encoder::new(&mut png, w as u32, h as u32);
-    encoder.set_color(png::ColorType::Rgb);
-    encoder.write_header()?.write_image_data(&rgb)?;
     Ok(Picture {
-        url: format!("data:image/png;base64,{}", BASE64_STANDARD.encode(png)),
+        url: png_url(w, h, &rgb)?,
         width: w,
         rgb,
     })
+}
+
+fn png_url(w: usize, h: usize, rgb: &[u8]) -> AppResult<String> {
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, w as u32, h as u32);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.write_header()?.write_image_data(rgb)?;
+    Ok(format!(
+        "data:image/png;base64,{}",
+        BASE64_STANDARD.encode(png)
+    ))
+}
+
+const CELL: usize = 256;
+const POSITIONS: [&str; 4] = ["top left", "top right", "bottom left", "bottom right"];
+
+fn grid_url(views: &[&Picture]) -> AppResult<String> {
+    let side = 2 * CELL;
+    let mut pixels = vec![0; side * side * 3];
+    for (i, view) in views.iter().enumerate() {
+        let height = view.rgb.len() / (3 * view.width);
+        let x = i % 2 * CELL + (CELL - view.width) / 2;
+        let y = i / 2 * CELL + (CELL - height) / 2;
+        for (row, rgb) in view.rgb.chunks_exact(3 * view.width).enumerate() {
+            let start = ((y + row) * side + x) * 3;
+            pixels[start..start + rgb.len()].copy_from_slice(rgb);
+        }
+    }
+    png_url(side, side, &pixels)
 }
 
 pub(super) struct Choice<'a> {
@@ -391,21 +423,43 @@ impl Decision<'_> {
         (hints.contains(&"new view") && hints.iter().any(|&h| h != "new view")).then_some(hints)
     }
 
-    fn request(&self, goal: &str, prefer_new_views: bool) -> Value {
-        // Number identical PNGs once, even when several buttons yield the
-        // same picture. Keep each option: future states can still differ.
-        let mut images = Vec::new();
-        let mut label = |screen: &Screen| {
-            let Some(Picture { url, .. }) = screen else {
+    fn request(&self, goal: &str, prefer_new_views: bool, preview_grid: bool) -> AppResult<Value> {
+        // Number identical PNGs once, but keep every move. Use one layout
+        // throughout the request, even if the core changes resolution.
+        let past = &self.filmstrip.past;
+        let mut seen = HashSet::new();
+        let views: Vec<_> = past
+            .iter()
+            .map(|(s, _, _)| s)
+            .chain([&self.filmstrip.current])
+            .chain(self.choices.iter().map(|c| &c.screen))
+            .flatten()
+            .filter(|v| seen.insert(&v.url))
+            .collect();
+        let grid = preview_grid
+            && views.len() > 1
+            && views
+                .iter()
+                .all(|v| v.width <= CELL && v.rgb.len() <= CELL * v.width * 3);
+        let images = if grid {
+            views
+                .chunks(4)
+                .map(grid_url)
+                .collect::<AppResult<Vec<_>>>()?
+        } else {
+            views.iter().map(|v| v.url.clone()).collect()
+        };
+        let label = |screen: &Screen| {
+            let Some(view) = screen else {
                 return "no image".to_owned();
             };
-            if let Some(i) = images.iter().position(|seen| seen == url) {
-                return format!("image {}", i + 1);
+            let i = views.iter().position(|v| v.url == view.url).unwrap();
+            if grid {
+                format!("image {} {}", i / 4 + 1, POSITIONS[i % 4])
+            } else {
+                format!("image {}", i + 1)
             }
-            images.push(url.clone());
-            format!("image {}", images.len())
         };
-        let past = &self.filmstrip.past;
         let mut state = String::new();
         if !past.is_empty() {
             state.push_str("Played: ");
@@ -475,7 +529,7 @@ impl Decision<'_> {
                 json!({ "key": key(i), "description": description })
             })
             .collect::<Vec<_>>();
-        json!({
+        Ok(json!({
             "state": state,
             "images": images,
             "order_passes": 2,
@@ -484,7 +538,7 @@ impl Decision<'_> {
                 "instructions": instructions,
                 "options": options
             }]
-        })
+        }))
     }
 }
 
@@ -523,7 +577,7 @@ mod tests {
             filmstrip: &filmstrip,
             choices: vec![choice("idle"), choice(label)],
         };
-        let request = turn.request("goal", false);
+        let request = turn.request("goal", false, false).unwrap();
         let state = request["state"].as_str().unwrap();
         assert!(state.contains(label));
         assert!(state.contains("P1"));
@@ -551,12 +605,52 @@ mod tests {
             filmstrip: &Filmstrip::new(None),
             choices: vec![choice("right", false), choice("left", true)],
         };
-        let request = turn.request("Find the exit", false);
+        let request = turn.request("Find the exit", false, false).unwrap();
         let decision = &request["decisions"][0];
         let instructions = decision["instructions"].as_str().unwrap();
         assert!(instructions.contains("response: left."));
         assert!(instructions.contains("Find the exit"));
         assert_eq!(decision["options"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn grid_uses_partial_sheets_and_falls_back_for_large_views() {
+        let mut turn = Decision {
+            held: None,
+            hold: 3,
+            filmstrip: &Filmstrip::new(None),
+            choices: ["idle", "a", "b", "left", "right", "up"]
+                .into_iter()
+                .zip([1, 2, 3, 4, 5, 1])
+                .map(|(buttons, color)| Choice {
+                    buttons,
+                    steps: Vec::new(),
+                    new_images: 0,
+                    changes: 0,
+                    shutdown: false,
+                    responsive: None,
+                    screen: Some(Picture {
+                        url: format!("picture {color}"),
+                        width: 1,
+                        rgb: vec![color; 3],
+                    }),
+                })
+                .collect(),
+        };
+        let grid = turn.request("goal", false, true).unwrap();
+        assert_eq!(grid["images"].as_array().unwrap().len(), 2);
+        let options = &grid["decisions"][0]["options"];
+        assert_eq!(options[4]["description"], "right → image 2 top left");
+        assert_eq!(options[5]["description"], "up → image 1 top left");
+        for (width, height) in [(257, 1), (1, 257)] {
+            let last = turn.choices[4].screen.as_mut().unwrap();
+            last.width = width;
+            last.rgb = vec![5; width * height * 3];
+            assert_eq!(
+                turn.request("goal", false, true).unwrap(),
+                turn.request("goal", false, false).unwrap()
+            );
+        }
     }
 
     #[test]

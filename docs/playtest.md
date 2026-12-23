@@ -385,6 +385,54 @@ backed up 22 moves at once; another stopped just short of the pole at frame
 attempts would have put the experiment at $0.036866 per clear. We kept the
 same-fork policy. This small comparison covers one level, not other games.
 
+### Which inputs cost the most?
+
+In one additional World 1-1 clear, the adapter enlarged each 256×224 view
+2× on a black 512×512 canvas for Jev. The 143 decisions used 1,082 images
+and 928,323 input tokens. Jev accounted for $0.01949 of the $0.03508 total;
+its 10,243 output tokens carried no separate charge. DeepSeek input cost
+$0.01239 and output $0.00320. Only 16 of its 564 pictures were exact
+within-request duplicates. These are provider usage figures, not estimates
+from PNG bytes. Neither the bills nor the model replies tell us which
+pixels the model attended to.
+
+We resubmitted the same 34 decisions (every fourth turn starting at turn 11)
+with identical controls, history, advice and preview pixels. Only layout
+and image references changed. The grid used the original 256×224 pictures,
+not smaller renditions. Shared views occupied one slot at the larger size
+if needed. Agreement means choosing the original move, **not** correctness.
+
+| Jev layout | Input tokens | Agreement |
+| --- | ---: | ---: |
+| Separate enlarged views, repeated | 235,854 | 32/34 |
+| Pack history only; enlarge current and alternatives | 196,057 | 29/34 |
+| Enlarge current only; pack history and alternatives | 105,488 | 27/34 |
+| Pack all views (`--preview-grid`) | 88,791 | 28/34 |
+
+With the [same setup and stop threshold](#cost-per-verified-clear), the
+five `--preview-grid` runs all cleared 1-1. They cost $0.106182 together,
+**$0.021236 per verified clear** versus $0.035505 for separate views.
+Jev spending fell from $0.099685 to $0.037163, while DeepSeek went from
+$0.077838 to $0.069018. Both groups used the same planner; route and pricing
+variation also affect totals. The grid group had 702 decisions and 246
+planner requests versus 718 and 244. All reported clears showed the flag
+bonus and matched offline from power-on. Keep the grid optional: this is
+one level, one decision model and one image billing scheme.
+
+Enlarging only the current view in the adapter also cleared 5/5, at
+$0.125642 total or **$0.025128 per clear**. It took 744 decisions, 273
+planner requests and 70 rewinds versus 44 rewinds for the all-grid runs.
+Packing history alone cleared once for $0.025995; that was a single pilot,
+not another five-run comparison. These adapter variants aren't CLI modes.
+
+The planner sees played frames, not alternatives. On 11 paired reviews,
+halving the dimensions of only the earlier frames while keeping new frames
+intact gave 41,783 reported input tokens versus 41,781 at full size. Provider
+counts varied even for identical requests. We saw no reason to sacrifice
+that detail. A separate shorter prompt reduced output from 2,521 to 2,102
+tokens on 12 reviews, but five replies in its live trial needed another
+call for invalid instructions. We kept the original planner prompt.
+
 ### Planner observations
 
 In [World 1-1](#compare-progress-at-different-timings) we asked for just
@@ -650,6 +698,19 @@ picture visible. Only selected, verified outcomes enter the filmstrip.
 It needs no game-specific memory map. At 60 steps per second, `--hold 6`
 spaces the pictures 100 ms apart **in the game**. Wall-clock time between
 decisions depends on preview work and model latency.
+
+Standalone `playtest --player model --preview-grid` can reduce the number
+of images sent to a scorer that charges per image or pads each to 512×512.
+It packs up to four distinct pictures into one 512×512 RGB PNG, centered
+on black in reading order. For example, `Now: image 1 bottom right` and
+`right → image 2 top left` identify the fourth and fifth distinct views.
+Empty cells have no labels. If any view exceeds 256 pixels in either
+dimension or fewer than two distinct pictures exist, the whole turn uses
+the usual individual PNGs. The grid copies the existing preview pixels
+without scaling. It doesn't change the planner's images, actions, control
+probes or review schedule. Check how your endpoint resizes inputs: a model
+may have more difficulty reading a quadrant than a full image, and grids
+can cost more on endpoints that already accept small pictures cheaply.
 
 The single
 `decisions` entry has ID `move`, type `choice`, the goal in its instructions

@@ -475,6 +475,11 @@ const A: &str = r#"{"decisions":[{"id":"move","type":"choice","choice":"A"}]}"#;
 const B: &str = r#"{"decisions":[{"id":"move","type":"choice","choice":"B","probabilities":{"B":0.9,"A":0.1}}]}"#;
 
 fn first_row(image: &Value) -> Vec<u8> {
+    let (rgb, stride) = decode_rgb(image);
+    rgb[..stride].to_vec()
+}
+
+fn decode_rgb(image: &Value) -> (Vec<u8>, usize) {
     let url = image
         .as_str()
         .unwrap()
@@ -485,7 +490,7 @@ fn first_row(image: &Value) -> Vec<u8> {
     let mut rgb = vec![0; reader.output_buffer_size().unwrap()];
     let info = reader.next_frame(&mut rgb).unwrap();
     assert_eq!(info.color_type, png::ColorType::Rgb);
-    rgb[..info.line_size].to_vec()
+    (rgb, info.line_size)
 }
 
 #[test]
@@ -1351,6 +1356,47 @@ fn filmstrip_pairs_only_the_last_three_played_inputs_with_their_screens() {
     {
         assert_eq!(option["description"], label);
     }
+}
+
+#[test]
+fn preview_grid_preserves_pixels_and_maps_shared_choices_to_the_same_cell() {
+    let run = |grid| {
+        let dir = support::TestDir::new("preview-grid");
+        let mut cmd = play(&dir.0, pulse());
+        cmd.args(["--choice", "b", "--hold", "2", "--decisions", "6"]);
+        if grid {
+            cmd.arg("--preview-grid");
+        }
+        let mut turns = Vec::new();
+        let out = model(cmd, &[B, A, B, B, A, A], |request| turns.push(request));
+        assert!(out.status.success(), "{out:?}");
+        turns.pop().unwrap()
+    };
+    let plain = run(false);
+    let grid = run(true);
+    let originals = plain["images"].as_array().unwrap();
+    assert_eq!(originals.len(), 4);
+    assert_eq!(grid["images"].as_array().unwrap().len(), 1);
+    let (pixels, stride) = decode_rgb(&grid["images"][0]);
+    assert_eq!((stride, pixels.len()), (512 * 3, 512 * 512 * 3));
+    for (i, original) in originals.iter().enumerate() {
+        let (rgb, row) = decode_rgb(original);
+        let x = (i % 2 * 256 + (256 - row / 3) / 2) * 3;
+        let y = i / 2 * 256 + (256 - rgb.len() / row) / 2;
+        for (j, expected) in rgb.chunks_exact(row).enumerate() {
+            let start = (y + j) * stride + x;
+            assert_eq!(&pixels[start..start + row], expected);
+        }
+    }
+    assert!(
+        grid["state"]
+            .as_str()
+            .unwrap()
+            .contains("Now: image 1 bottom right")
+    );
+    let options = &grid["decisions"][0]["options"];
+    assert_eq!(options[0]["description"], "idle → image 1 top left");
+    assert_eq!(options[1]["description"], "b → image 1 bottom left");
 }
 
 #[test]
