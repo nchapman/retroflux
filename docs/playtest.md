@@ -66,6 +66,13 @@ frame one, down on frame two, and up for the rest of the turn. This also
 rearms a held button. With `--hold 4`, `right+a~` produces Right, Right+A,
 Right, Right. Very short taps can be missed by games that sample less often.
 
+To preview a short adjustment and its result together, use a **tap burst**
+like `--choice 'left*2>down!'`. The part before `>` is one digital button
+and a positive tap count. Two taps take five frames: neutral, Left, neutral,
+Left, neutral. The final chord uses the remaining frames of the same turn.
+Leave at least one frame for it, or three if it contains `!` or `~`.
+The model sees and selects the whole gesture as one choice.
+
 For either suffix, use a hold of at least three frames. Mark buttons independently, including
 on different ports, e.g. `'p1:a!+p2:b!'`. Axes and `idle` cannot take either suffix.
 The same syntax works in suite choices. Lab previews the actual inputs and

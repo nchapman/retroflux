@@ -491,6 +491,9 @@ impl Decision<'_> {
         if self.choices.iter().any(|c| c.buttons.contains([':', '='])) {
             state.push_str(" + combines simultaneous inputs. Each term targets P1 unless prefixed (e.g. p2:b targets P2). Unlisted controls are neutral.");
         }
+        if self.choices.iter().any(|c| c.buttons.contains('>')) {
+            state.push_str(" button*N>chord taps the button N times, then plays the chord for the rest of the turn.");
+        }
         if self.choices.iter().any(|c| c.buttons.contains('~')) {
             state.push_str(
                 " ~ means tap for one frame only (second frame of the turn), then release.",

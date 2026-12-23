@@ -8,6 +8,8 @@ mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Gesture {
+    lead: Frame,
+    lead_frames: u32,
     down: Frame,
     sustained: Frame,
     end: Frame,
@@ -15,7 +17,24 @@ pub(super) struct Gesture {
 
 impl Gesture {
     pub fn new(name: &str, hold: u32) -> AppResult<Self> {
-        let pads = parse_pads(name)?;
+        // An optional burst of taps shares the same turn as the final chord.
+        let (lead, lead_frames, chord) = if let Some((prefix, chord)) = name.split_once('>') {
+            let (button, count) = prefix.split_once('*').ok_or("expected button*N>chord")?;
+            if button.contains(['+', '=', '!', '~']) || button == "idle" {
+                return Err("tap burst requires one digital button".into());
+            }
+            let count = count
+                .parse::<u32>()
+                .map_err(|_| "expected a positive tap count")?;
+            if count == 0 || count > hold.saturating_sub(2) / 2 {
+                return Err("tap burst must leave room for a release and final chord".into());
+            }
+            (parse(button)?, 2 * count + 1, chord)
+        } else {
+            (Frame::default(), 0, name)
+        };
+        let hold = hold - lead_frames;
+        let pads = parse_pads(chord)?;
         let mut down = Frame::default();
         for (pad, bytes) in pads.iter().zip(down.0.as_chunks_mut::<10>().0) {
             if pad.fresh != 0 && hold < 3 {
@@ -34,7 +53,19 @@ impl Gesture {
         for (pad, bytes) in pads.iter().zip(end.0.as_chunks_mut::<10>().0) {
             bytes[..2].copy_from_slice(&(pad.buttons & !pad.fresh).to_le_bytes());
         }
+        // A single tap followed by neutral is also spelled button~.
+        if lead_frames == 3 && down == Frame::default() {
+            return Ok(Self {
+                lead: Frame::default(),
+                lead_frames: 0,
+                down: lead,
+                sustained,
+                end,
+            });
+        }
         Ok(Self {
+            lead,
+            lead_frames,
             down,
             sustained,
             end,
@@ -42,11 +73,17 @@ impl Gesture {
     }
 
     pub fn held(self, previous: Frame) -> bool {
-        self.down == self.end && self.down == previous
+        self.lead_frames == 0 && self.down == self.end && self.down == previous
     }
 
     pub fn frames(self, previous: Frame, hold: u32) -> impl Iterator<Item = Frame> {
         // Taps are always up on frame one, even if previously released.
+        let hold = hold - self.lead_frames;
+        let previous = if self.lead_frames == 0 {
+            previous
+        } else {
+            Frame::default()
+        };
         let mut first = self.sustained;
         // Release only marked buttons that were already down, including at
         // the end of a prefix. Unmarked buttons and stick axes never flicker.
@@ -55,12 +92,19 @@ impl Gesture {
                 *byte &= !previous.0[i] | self.end.0[i];
             }
         }
-        (0..hold).map(move |i| match i {
+        let burst = (0..self.lead_frames).map(move |i| {
+            if i % 2 == 1 {
+                self.lead
+            } else {
+                Frame::default()
+            }
+        });
+        burst.chain((0..hold).map(move |i| match i {
             0 => first,
             _ if i == hold - 1 => self.end,
             1 => self.down,
             _ => self.sustained,
-        })
+        }))
     }
 }
 

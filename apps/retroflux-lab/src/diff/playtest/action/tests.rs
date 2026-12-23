@@ -70,6 +70,36 @@ fn one_frame_taps_rearm_without_shortening_other_presses() {
 }
 
 #[test]
+fn tap_burst_releases_before_the_final_chord() {
+    let gesture = Gesture::new("p2:left*2>down!", 8).unwrap();
+    let left = parse("p2:left").unwrap();
+    let up = Frame::default();
+    let down = parse("down").unwrap();
+    assert_eq!(
+        gesture
+            .frames(parse("p2:left+down").unwrap(), 8)
+            .collect::<Vec<_>>(),
+        [up, left, up, left, up, down, down, up]
+    );
+    assert!(!Gesture::new("a*1>idle", 4).unwrap().held(up));
+    assert_eq!(
+        Gesture::new("a*1>idle", 4).unwrap(),
+        Gesture::new("a~", 4).unwrap()
+    );
+    for bad in [
+        "a*0>b",
+        "a*4>b",
+        "a*3>b!",
+        "a*1>b*1>c",
+        "a+b*1>b",
+        "lx=1*1>b",
+        "a*4294967295>b",
+    ] {
+        assert!(Gesture::new(bad, 8).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn fresh_presses_require_digital_buttons_and_room_to_release() {
     for label in ["a!!", "idle!", "!", "lx=1!", "a+p1:a!", "p2:b!+p2:B!"] {
         assert!(Gesture::new(label, 3).is_err(), "{label}");
