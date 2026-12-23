@@ -901,6 +901,54 @@ fn rewind_skips_choices_with_identical_visible_outcomes() {
 }
 
 #[test]
+fn routine_four_move_guidance_requires_probes_and_a_long_enough_interval() {
+    for (probes, interval, routine) in [
+        (false, "4", false),
+        (true, "3", false),
+        (true, "4", true),
+        (true, "8", true),
+    ] {
+        let dir = support::TestDir::new("coach-routine");
+        let mut cmd = play(&dir.0, pulse());
+        cmd.args([
+            "--choice",
+            "b",
+            "--planner-every",
+            interval,
+            "--until-goal",
+            "stop",
+        ]);
+        if probes {
+            cmd.args(["--probe-control", "idle", "b"]);
+        }
+        let mut requests = Vec::new();
+        let out = model(cmd, &[&coach(1, "keep", 0), B, &coach(1, "keep", 3)], |r| {
+            requests.push(r)
+        });
+        assert!(out.status.success(), "{out:?}");
+        for i in [0, 2] {
+            let content = requests[i]["messages"][1]["content"].to_string();
+            assert_eq!(content.contains("review_after = 4"), routine);
+            let intervals = &requests[i]["response_format"]["json_schema"]["schema"]["properties"]
+                ["review_after"]["enum"];
+            assert_eq!(intervals[0], 1);
+            assert_eq!(
+                intervals.as_array().unwrap().last().unwrap(),
+                interval.parse::<u32>().unwrap()
+            );
+            if probes {
+                assert!(requests[i].get("max_tokens").is_none());
+            }
+        }
+        assert!(
+            !requests[1]["decisions"][0]["instructions"]
+                .to_string()
+                .contains("review_after")
+        );
+    }
+}
+
+#[test]
 fn responsive_waiting_prompts_a_new_plan_and_advances_the_coaching_horizon() {
     let dir = support::TestDir::new("coach-horizon");
     let mut cmd = play(&dir.0, pulse());

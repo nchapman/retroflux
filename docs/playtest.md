@@ -338,6 +338,14 @@ of that hold's video suggest continued control. In replay mode this costs
 two power-on replays per option rather than one. Neither probe adds any
 recorded input or supplies a picture for the goal verdict.
 
+With probes and `--planner-every 4` or higher, the single-review planner
+asks for four moves of routine play per review. The player still sees fresh
+previews on every move. The planner can shorten the plan for retries or
+when a new observation will change its advice. This is a preference, not a
+minimum: the full interval range and automatic early reviews remain available.
+Smaller intervals and `--planner-recovery` retain their usual guidance.
+Probed runs don't set an explicit output token limit on planner requests.
+
 The player gets a response label per choice. If results differ, the
 instructions name the moves that preserved control. When the selected move
 loses response but another option retained it, Lab asks the planner to review

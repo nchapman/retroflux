@@ -606,7 +606,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
                 adaptive,
                 args.get_flag("planner-recovery"),
                 &actions,
-                hold,
+                horizon,
             )
         })
         .transpose()?;
