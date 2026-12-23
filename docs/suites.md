@@ -231,8 +231,10 @@ For a tool-assisted speedrun (TAS) converted outside Lab:
 ### Generation fields
 
 Skip generation for existing recordings. Otherwise supply `decisions` (1–256),
-`hold` (1–60 steps per decision) and `choices` (2–8 distinct snapshots, e.g.
-`["idle", "start", "right", "right+a"]`). Create the parent directories.
+`hold` (1–60 steps per decision) and `choices` (2–8 distinct inputs, e.g.
+`["idle", "start", "right", "right+a"]`). With a hold of at least three,
+`"right+a!"` gives a [fresh press](playtest.md#fresh-button-presses) of A
+without releasing Right. Create the parent directories.
 Leave milestones out until review. A declared budget must match the recording
 length exactly. For a manual recording, omit all three generation fields.
 

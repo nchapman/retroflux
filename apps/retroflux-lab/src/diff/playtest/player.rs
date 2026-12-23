@@ -325,6 +325,9 @@ impl Decision<'_> {
         if self.choices.iter().any(|c| c.buttons.contains([':', '='])) {
             state.push_str(" + combines simultaneous inputs. Each term targets P1 unless prefixed (e.g. p2:b targets P2). Unlisted controls are neutral.");
         }
+        if self.choices.iter().any(|c| c.buttons.contains('!')) {
+            state.push_str(" ! means a fresh press: release first if held, press, then release on the last frame. Plain buttons stay down.");
+        }
         if self.choices.iter().any(|c| c.buttons.contains('=')) {
             state.push_str(" lx/ly and rx/ry are left and right stick axes (-32768 to 32767; negative is left/up).");
         }

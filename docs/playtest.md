@@ -42,9 +42,31 @@ prefers nonterminal branches, then more unseen video observations, more
 changes, less-used actions and finally earlier options. Compare `--player first`
 to always take the first choice. Both stay offline.
 
+## Fresh button presses
+
+By default, repeating `right+a` keeps A down. In a game that checks for
+new presses, that may mean one jump and then a long run into an enemy.
+Offer both a hold and a fresh press so the model can preview the difference:
+
+```sh
+--choice right --choice right+b --choice right+a+b --choice 'right+a!+b'
+```
+
+A `!` after a digital button means press it anew. If it was already down
+(including at the end of a prefix), release it for the first frame. Hold it
+through the penultimate frame and release it on the last. With `--hold 4`,
+repeating `right+a!+b` after `right+a+b` produces four frames of Right+B
+with A **off, on, on, off**. Repeating the fresh press again gives **on, on,
+on, off**. No extra frames or model decisions are added.
+
+Use a hold of at least three frames. Mark buttons independently, including
+on different ports, e.g. `'p1:a!+p2:b!'`. Axes and `idle` cannot take `!`.
+The same syntax works in suite choices. Lab previews the actual inputs and
+verifies the selected frames from power-on, not just the button names.
+
 ## Two controllers
 
-Each choice is a complete snapshot. Join simultaneous terms with `+`. Prefix
+Each choice specifies all controls. Join simultaneous terms with `+`. Prefix
 **each** term with `p1:` through `p4:` (default P1). Use button names or
 `lx`, `ly`, `rx`, `ry` for left/right stick X/Y with signed decimal values
 from -32768 to 32767. Negative X is left; negative Y is up. Omitted controls
@@ -115,8 +137,8 @@ to workers. No file or variable activates a model on its own.
 ### Keep the prompt short
 
 The model gets the trimmed `--goal` on every turn. Start with the controls
-and a few game rules, not a route through a level. A repeated chord keeps its
-buttons down. To press a button again, release it first. Keep system-specific
+and a few game rules, not a route through a level. To press a button again,
+release it first or offer a [fresh press](#fresh-button-presses). Keep system-specific
 presets and review targets with the emulator's [suite plans](suites.md).
 
 ### Run a longer session

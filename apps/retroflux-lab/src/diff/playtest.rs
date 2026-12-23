@@ -15,6 +15,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use super::peer::{Peer, Summary};
 use super::{AppResult, Frame, Replay, recording::Recording};
 use crate::firmware::Firmware;
+use action::Gesture;
 use player::{Choice, Decision, Filmstrip, Player, Screen};
 
 pub(super) const MAX_DECISIONS: u32 = 256;
@@ -105,7 +106,7 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .required_unless_present("experiment")
                 .action(ArgAction::Append)
                 .value_name("ACTION")
-                .help("idle or simultaneous inputs such as right+a or p1:lx=-123+p2:b (p1–p4, default p1; lx/ly/rx/ry: -32768..32767; repeat for 2–8 choices)"),
+                .help("idle or simultaneous inputs such as right+a or p1:lx=-123+p2:b (p1–p4, default p1; lx/ly/rx/ry: -32768..32767; suffix a button with ! for a fresh press; repeat for 2–8 choices)"),
         )
         .arg(
             Arg::new("decisions")
@@ -166,10 +167,11 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
         )
 }
 
-fn actions(args: &ArgMatches) -> AppResult<Vec<(&str, Frame)>> {
+fn actions(args: &ArgMatches) -> AppResult<Vec<(&str, Gesture)>> {
+    let hold = *args.get_one::<u32>("hold").unwrap();
     let mut actions = Vec::new();
     for name in args.get_many::<String>("choice").unwrap() {
-        let input = action::parse(name)?;
+        let input = Gesture::new(name, hold)?;
         if actions.iter().any(|&(_, other)| other == input) {
             return Err(format!("duplicate choice {name}").into());
         }
@@ -295,12 +297,13 @@ fn check(label: &str, frame: usize, expected: &Summary, actual: &Summary) -> App
 fn preview(
     route: &Route,
     branch: &mut Peer,
-    input: Frame,
+    gesture: Gesture,
     hold: u32,
     player: &Player,
 ) -> AppResult<(Vec<Summary>, Screen)> {
     let mut steps = Vec::new();
-    for _ in 0..hold {
+    let previous = route.steps.last().map_or(Frame::default(), |step| step.0);
+    for input in gesture.frames(previous, hold) {
         let result = route.advance(branch, route.steps.len() + steps.len() + 1, input)?;
         let shutdown = result.shutdown;
         steps.push(result);
@@ -314,7 +317,7 @@ fn preview(
 fn replay_choices<'a>(
     route: &Route,
     args: &ArgMatches,
-    actions: &[(&'a str, Frame)],
+    actions: &[(&'a str, Gesture)],
     hold: u32,
     player: &Player,
     seen: &HashSet<[u8; 32]>,
@@ -360,7 +363,7 @@ impl Checkpoints {
     fn choices<'a>(
         &mut self,
         route: &Route,
-        actions: &[(&'a str, Frame)],
+        actions: &[(&'a str, Gesture)],
         hold: u32,
         player: &Player,
         seen: &HashSet<[u8; 32]>,
@@ -521,10 +524,9 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             }
             replay_choices(&route, args, &actions, hold, &player, &seen)?
         };
-        let held = route
-            .steps
-            .last()
-            .and_then(|(input, _)| actions.iter().position(|(_, action)| action == input));
+        let previous = route.steps.last().map(|step| step.0);
+        let held =
+            previous.and_then(|last| actions.iter().position(|(_, action)| action.held(last)));
         let mut turn = Decision {
             held,
             hold,
@@ -532,9 +534,10 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             choices,
         };
         let selected = player.choose(&turn, &counts, route.deadline)?;
-        let (buttons, input) = actions[selected];
+        let (buttons, gesture) = actions[selected];
         let outcome = turn.choices.swap_remove(selected);
-        for expected in &outcome.steps {
+        let inputs = gesture.frames(previous.unwrap_or_default(), hold);
+        for (expected, input) in outcome.steps.iter().zip(inputs) {
             let frame = route.steps.len() + 1;
             let actual = route.advance(&mut live, frame, input)?;
             if let Some(workers) = &mut checkpoints {

@@ -217,6 +217,56 @@ fn invalid_controller_reply_cannot_publish_a_partial_route() {
 }
 
 #[test]
+fn fresh_presses_rearm_without_interrupting_other_buttons() {
+    for preview in ["auto", "replay"] {
+        let dir = support::TestDir::new("press");
+        let mut cmd = base_play(&dir.0, pulse());
+        cmd.args([
+            "--choice",
+            "right+b+a",
+            "--choice",
+            "right+b+a!",
+            "--decisions",
+            "3",
+            "--hold",
+            "4",
+            "--preview",
+            preview,
+        ]);
+        let mut turn = 0;
+        let out = model(cmd, &[A, B, B], |body| {
+            assert!(body["state"].as_str().unwrap().contains("fresh press"));
+            let options = &body["decisions"][0]["options"];
+            assert_eq!(
+                options[0]["description"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("hold "),
+                turn == 1
+            );
+            assert!(
+                options[1]["description"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("right+b+a! →")
+            );
+            turn += 1;
+        });
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr).contains("Using checkpoint previews"),
+            preview == "auto"
+        );
+        assert_eq!(
+            masks(&dir.0),
+            [
+                0x181, 0x181, 0x181, 0x181, 0x81, 0x181, 0x181, 0x81, 0x181, 0x181, 0x181, 0x81,
+            ]
+        );
+    }
+}
+
+#[test]
 fn maximum_decision_budget_records_every_turn() {
     let dir = support::TestDir::new("max-decisions");
     let mut cmd = play(&dir.0, pulse());

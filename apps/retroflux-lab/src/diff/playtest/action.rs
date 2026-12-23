@@ -1,4 +1,4 @@
-//! A choice describes one complete snapshot, not changes to the previous input.
+//! Complete controller snapshots with optional fresh button presses.
 use retroflux_core::Button;
 
 use super::{AppResult, Frame};
@@ -6,9 +6,57 @@ use super::{AppResult, Frame};
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Gesture {
+    down: Frame,
+    end: Frame,
+}
+
+impl Gesture {
+    pub fn new(name: &str, hold: u32) -> AppResult<Self> {
+        let pads = parse_pads(name)?;
+        let mut down = Frame::default();
+        for (pad, bytes) in pads.iter().zip(down.0.as_chunks_mut::<10>().0) {
+            if pad.fresh != 0 && hold < 3 {
+                return Err("fresh presses require --hold of at least 3".into());
+            }
+            bytes[..2].copy_from_slice(&pad.buttons.to_le_bytes());
+            for (value, axis) in pad.axes.iter().zip(bytes[2..].as_chunks_mut::<2>().0) {
+                *axis = value.unwrap_or_default().to_le_bytes();
+            }
+        }
+        let mut end = down;
+        for (pad, bytes) in pads.iter().zip(end.0.as_chunks_mut::<10>().0) {
+            bytes[..2].copy_from_slice(&(pad.buttons & !pad.fresh).to_le_bytes());
+        }
+        Ok(Self { down, end })
+    }
+
+    pub fn held(self, previous: Frame) -> bool {
+        self.down == self.end && self.down == previous
+    }
+
+    pub fn frames(self, previous: Frame, hold: u32) -> impl Iterator<Item = Frame> {
+        let mut first = self.down;
+        // Release only marked buttons that were already down, including at
+        // the end of a prefix. Unmarked buttons and stick axes never flicker.
+        if self.down != self.end {
+            for (i, byte) in first.0.iter_mut().enumerate() {
+                *byte &= !previous.0[i] | self.end.0[i];
+            }
+        }
+        (0..hold).map(move |i| match i {
+            0 => first,
+            _ if i == hold - 1 => self.end,
+            _ => self.down,
+        })
+    }
+}
+
 #[derive(Default)]
 struct Pad {
     buttons: u16,
+    fresh: u16,
     // Explicit zero still counts as an assignment.
     axes: [Option<i16>; 4],
 }
@@ -33,22 +81,29 @@ impl Pad {
             }
             self.axes[index] = Some(value);
         } else {
-            let bit = 1 << control.parse::<Button>()? as usize;
+            let button = control.strip_suffix('!').unwrap_or(control);
+            let bit = 1 << button.parse::<Button>()? as usize;
             if self.buttons & bit != 0 {
                 return Err(format!("duplicate button {control}").into());
             }
             self.buttons |= bit;
+            if button != control {
+                self.fresh |= bit;
+            }
         }
         Ok(())
     }
 }
 
 pub(super) fn parse(name: &str) -> AppResult<Frame> {
-    let mut frame = Frame::default();
-    if name == "idle" {
-        return Ok(frame);
-    }
+    Ok(Gesture::new(name, 1)?.down)
+}
+
+fn parse_pads(name: &str) -> AppResult<[Pad; 4]> {
     let mut pads: [Pad; 4] = Default::default();
+    if name == "idle" {
+        return Ok(pads);
+    }
     for term in name.split('+') {
         let (port, control) = term.split_once(':').unwrap_or(("p1", term));
         let index = match port.as_bytes() {
@@ -59,11 +114,5 @@ pub(super) fn parse(name: &str) -> AppResult<Frame> {
             .assign(control)
             .map_err(|err| format!("{err} in choice {name:?}"))?;
     }
-    for (pad, bytes) in pads.iter().zip(frame.0.as_chunks_mut::<10>().0) {
-        bytes[..2].copy_from_slice(&pad.buttons.to_le_bytes());
-        for (value, axis) in pad.axes.iter().zip(bytes[2..].as_chunks_mut::<2>().0) {
-            *axis = value.unwrap_or_default().to_le_bytes();
-        }
-    }
-    Ok(frame)
+    Ok(pads)
 }
