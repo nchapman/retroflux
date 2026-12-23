@@ -429,10 +429,7 @@ fn with_server(
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(&stream);
                 let mut lines = reader.by_ref().lines().map(Result::unwrap);
-                assert_eq!(
-                    lines.next().as_deref(),
-                    Some("POST /upstream/test/v1/decisions HTTP/1.1")
-                );
+                let request_line = lines.next().unwrap();
                 let headers = lines
                     .take_while(|line| !line.is_empty())
                     .map(|line| line.to_ascii_lowercase())
@@ -450,7 +447,14 @@ fn with_server(
                     .unwrap();
                 let mut body = vec![0; size];
                 reader.read_exact(&mut body).unwrap();
-                observe(serde_json::from_slice(&body).unwrap());
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                if request.get("messages").is_some() {
+                    assert_eq!(request_line, "POST /v1/chat/completions HTTP/1.1");
+                    assert_eq!(request["model"], "test");
+                } else {
+                    assert_eq!(request_line, "POST /upstream/test/v1/decisions HTTP/1.1");
+                }
+                observe(request);
                 write!(
                     stream,
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
@@ -539,6 +543,157 @@ fn decisions_see_simulated_outcomes_but_only_chosen_chords_reach_the_next_turn()
         "hold right+b → image 3"
     );
     assert_eq!(masks(&dir.0), [0x81, 0x81, 0, 0]);
+}
+
+fn review(frame: usize, advice: &str) -> String {
+    let message = serde_json::json!({
+        "observation": "Bar color checked", "achieved_frame": frame, "instructions": advice
+    });
+    serde_json::json!({"choices":[{
+        "finish_reason":"stop", "message":{"content":message.to_string()}
+    }]})
+    .to_string()
+}
+
+#[test]
+fn planner_updates_advice_from_played_views_and_stops_on_a_cited_frame() {
+    let dir = support::TestDir::new("planner");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "right+b",
+        "--hold",
+        "2",
+        "--decisions",
+        "6",
+        "--planner-every",
+        "2",
+    ]);
+    let mut requests = Vec::new();
+    let out = model(
+        cmd,
+        &[
+            &review(0, "Find the bar"),
+            A,
+            A,
+            &review(0, "Change its color"),
+            B,
+            A,
+            &review(6, "Done"),
+        ],
+        |request| requests.push(request),
+    );
+    assert!(out.status.success(), "{out:?}");
+    let prompt = |i: usize| {
+        requests[i]["messages"][1]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+    };
+    assert!(prompt(0).contains("Keep the bar red"));
+    assert!(prompt(3).contains("Find the bar"));
+    assert!(prompt(3).contains("Bar color checked"));
+    assert!(prompt(6).contains("Keep the bar red"));
+    for (i, advice) in [
+        (1, "Find the bar"),
+        (2, "Find the bar"),
+        (4, "Change its color"),
+        (5, "Change its color"),
+    ] {
+        assert_eq!(requests[i]["decisions"][0]["instructions"], advice);
+    }
+    let images: Vec<_> = requests[3]["messages"][1]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item.get("image_url").map(|image| &image["url"]))
+        .collect();
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0], &requests[1]["images"][0]);
+    assert_ne!(images[0], &requests[1]["images"][1]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("reports goal achieved at frame 6"));
+    assert_eq!(masks(&dir.0), [0, 0, 0, 0, 0x81, 0x81, 0, 0]);
+}
+
+#[test]
+fn planner_reviews_a_short_final_window_and_rejects_unseen_evidence() {
+    for (frame, success) in [(0, true), (1, false)] {
+        let dir = support::TestDir::new("final-review");
+        let mut cmd = play(&dir.0, pulse());
+        cmd.args(["--choice", "b", "--decisions", "1", "--planner-every", "8"]);
+        let out = model(
+            cmd,
+            &[
+                &review(0, "Find the bar"),
+                A,
+                &review(frame, "Keep looking"),
+            ],
+            |_| {},
+        );
+        assert_eq!(out.status.success(), success, "{out:?}");
+        assert_eq!(dir.0.join("route.rfr").exists(), success);
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            log.contains(if success {
+                "goal not confirmed by frame 3"
+            } else {
+                "invalid planner review"
+            }),
+            "{log}"
+        );
+    }
+}
+
+#[test]
+fn planner_rejects_truncation_blank_advice_and_success_before_play() {
+    for reply in [
+        review(0, "try again").replace("\"stop\"", "\"length\""),
+        review(0, "   "),
+        review(3, "already won"),
+        A.to_owned(),
+    ] {
+        let dir = support::TestDir::new("bad-review");
+        let mut cmd = play(&dir.0, pulse());
+        cmd.args(["--choice", "b", "--decisions", "1", "--planner-every", "1"]);
+        let out = model(cmd, &[&reply], |_| {});
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("invalid planner review"),
+            "{out:?}"
+        );
+        assert!(!dir.0.join("route.rfr").exists());
+    }
+}
+
+#[test]
+fn planner_requires_explicit_model_and_llama_swap_route() {
+    for (args, error) in [
+        (vec![], "requires --player model"),
+        (
+            vec![
+                "--player",
+                "model",
+                "--goal",
+                "red",
+                "--endpoint",
+                "http://localhost/v1/decisions",
+            ],
+            "expects http://HOST",
+        ),
+    ] {
+        let dir = support::TestDir::new("planner-opt-in");
+        let mut cmd = play(&dir.0, pulse());
+        let out = cmd
+            .args(["--choice", "b", "--decisions", "1", "--planner-every", "2"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(error),
+            "{out:?}"
+        );
+        assert!(!dir.0.join("route.rfr").exists());
+    }
 }
 
 #[test]

@@ -86,7 +86,13 @@ impl<'a> Player<'a> {
         Ok(Some(picture(&video)?))
     }
 
-    pub fn choose(&self, turn: &Decision, counts: &[usize], deadline: Instant) -> AppResult<usize> {
+    pub fn choose(
+        &self,
+        turn: &Decision,
+        counts: &[usize],
+        advice: Option<&str>,
+        deadline: Instant,
+    ) -> AppResult<usize> {
         match self {
             Self::First => Ok(0),
             Self::Novelty => Ok((0..turn.choices.len())
@@ -107,7 +113,11 @@ impl<'a> Player<'a> {
                 prefer_new_views,
             } => {
                 let started = Instant::now();
-                let answer = ask(endpoint, &turn.request(goal, *prefer_new_views), deadline)?;
+                let answer = ask(
+                    endpoint,
+                    &turn.request(advice.unwrap_or(goal), *prefer_new_views),
+                    deadline,
+                )?;
                 let selected = selection(&answer, turn.choices.len())?;
                 eprintln!(
                     "Model: {} ({:.2}s)",

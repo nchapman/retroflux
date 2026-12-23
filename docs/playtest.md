@@ -171,7 +171,7 @@ to workers. No file or variable activates a model on its own.
 
 ### Give each game a finish line
 
-The model gets the trimmed `--goal` on every turn. Lead with **one result
+By default the model gets the trimmed `--goal` on every turn. Lead with **one result
 visible in the replay**, then give tips about controls, hazards and recovery.
 Explain how to recognize a good move, not which buttons to play in sequence.
 For repeated buttons, explain when to release or offer a [fresh press](#fresh-button-presses).
@@ -195,6 +195,68 @@ before adding a milestone; never relabel a near miss as a win.
 Match tips to the offered controls. For example, `up!` in the road prompt
 assumes a fresh press; change it to `up` for a hold-only comparison. The
 [Game Boy example](#compare-frogger-with-mario) loads the prompt from disk.
+
+### Let a planner coach the player
+
+For standalone preview play, add `--planner-every 4` to a `--player model`
+command such as the [Frogger example](#compare-frogger-with-mario). Choose
+1–8 turns between reviews. This requires a trusted llama-swap URL of the form
+`http://HOST/upstream/MODEL/v1/decisions`. The flag also authorizes sending
+screens to **the same host's** `/v1/chat/completions` with that model ID.
+It doesn't enable a different model or work with the direct pad experiments.
+
+- **Planner:** before the first move, chat gets the opening view, original
+  goal, controls and timing. It writes a nearby objective and tips. At each
+  review it sees the previous observation and advice, the starting view and
+  every played button choice and resulting screen in this window. It never
+  sees unchosen previews. Lab also reviews a short final window.
+- **Player:** the usual decision endpoint gets the planner's instructions
+  instead of the original goal. It still selects every move from previews.
+  Chat calls take time but don't spend turns or add input frames.
+- **Verdict:** the planner must cite a newly played, pictured frame for the
+  original goal, or return zero. On a positive report Lab stops at the end
+  of that window and verifies the whole recording, including any moves after
+  the cited frame. An invalid reply aborts without publishing. A negative
+  verdict still permits a verified recording. Read stderr for advice and
+  verdicts; keep these logs private.
+
+A planner report is **not** proof of a win. It can misread a sprite or miss
+an event between decisions. Watch the replay before recording a milestone.
+Keep the opening, choices, timing and goal fixed for a comparison without
+`--planner-every`.
+
+In [World 1-1](#compare-progress-at-different-timings) we asked for just
+one pipe: Mario had to land with the pipe behind him. With 30-frame holds
+and four turns per review, the planner cited frame 570. The replay shows
+Mario on the ground between the first two pipes. Lab stopped at frame 600
+after eight moves and verified all 600 frames. In a separate coin trial the
+planner correctly withheld success after Mario died without collecting one.
+
+**The longer Mario trial regressed.** We repeated the 256-turn, 30-frame
+flagpole experiment above with `--planner-every 8`. Mario got between the
+second and third pipes at frame 5,700, short of the reactive player's second
+pit. The planner identified a likely pause and advised pressing Start once.
+That advice stayed in effect for eight turns; the player pressed Start all
+eight times (decisions 241–248). The run ended without the flag. The 33 chat
+calls and 256 moves took 329 seconds including verification, versus 261 for
+the reactive run. Both 8,040-frame recordings matched offline. A correct
+short-term verdict doesn't imply better long-term play.
+
+In [Game Boy Frogger](#compare-frogger-with-mario), the result depended on
+what we asked the planner to track:
+
+- From the curb with the home goal, the reactive player never moved forward
+  in 24 turns. With six turns per review, the planner set a nearer road goal.
+  The player entered traffic but crashed. No home was filled.
+- From the median, the reactive player waited all 14 turns. With four turns
+  per review, the coached player reached a log by frame 1,152. The planner
+  mistook the subsequent death for a log ride. Neither player reached home.
+- With the road goal and seven turns per review, the planner **missed** a
+  successful crossing at frame 1,128. The screenshot showed the frog on
+  the median, while the planner described the starting strip.
+
+These are individual runs with the same 12-frame controls, not win rates.
+The frozen recordings matched their references offline.
 
 ### Run a longer session
 
@@ -348,7 +410,8 @@ so try without it too. It never changes verification or drops a choice.
 
 ### What the model sees
 
-Only `--player model` sends observations. Each turn sends one JSON POST.
+Only `--player model` sends observations. Each preview turn sends one JSON
+POST for the move, separate from any [planner](#let-a-planner-coach-the-player) calls.
 The `state` links the last three played inputs (oldest first) to their
 screens, with the number of steps in parentheses. For example:
 
@@ -372,7 +435,7 @@ The single
 `decisions` entry has ID `move`, type `choice`, the goal in its instructions
 and keys `A` onward in command-line order. Retroflux sends `"order_passes": 2`
 so the scorer evaluates two option orders to reduce position bias. Both passes
-happen in one request. The URL selects the lane; no `model` field is sent.
+happen in one request. The URL selects the lane; move requests have no `model` field.
 An example response:
 
 ```json
@@ -408,8 +471,10 @@ An invalid reply or request failure aborts the run; there's no fallback move.
   scales by the largest increase over the previous limits in decisions,
   prefix length or estimated frames replayed (up to eight previews or one
   undo per turn). With a long prefix the budget can reach 33 minutes and
-  15 seconds. Slow cores can still time out. Each model request is limited
-  to 60 seconds.
+  15 seconds before planning. `--planner-every` adds five seconds to the
+  session budget per scheduled chat request (opening plus one per window,
+  up to 257 calls). Slow sessions can still time out. Each model request
+  is limited to 60 seconds.
 - `--preview-jobs N` (1–8, default 1) lets a single playtest simulate up to
   N power-on alternatives concurrently in isolated workers. Use it with
   `--preview replay` for expensive resets. Each alternative still replays

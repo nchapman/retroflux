@@ -3,6 +3,7 @@
 mod action;
 mod direct;
 mod endpoint;
+mod planner;
 mod player;
 pub(super) use endpoint::decision_url;
 
@@ -27,6 +28,7 @@ fn session_budget(
     prefix_frames: u64,
     hold: u32,
     replays_per_turn: usize,
+    planner_every: Option<u32>,
 ) -> Duration {
     // Allow for checkpoint fallback: each choice can replay the prefix and
     // then 1, 2, ... turns of holds. An undo rebuilds at most one such path.
@@ -41,7 +43,10 @@ fn session_budget(
     let seconds = (600 * turns / 128)
         .max(600 * prefix_frames / 10_000)
         .max(replay_seconds);
-    Duration::from_secs(seconds.max(600))
+    // Budget a chat call like a move (600 / 128 seconds, rounded up).
+    // Review the opening and every window, including a partial final one.
+    let reviews = planner_every.map_or(0, |n| 1 + decisions.div_ceil(n));
+    Duration::from_secs(seconds.max(600) + 5 * u64::from(reviews))
 }
 
 pub(super) fn endpoint_args() -> [Arg; 2] {
@@ -146,6 +151,14 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .help("Explore unseen images, always take choice zero, or use a decision endpoint"),
         )
         .args(endpoint_args())
+        .arg(
+            Arg::new("planner-every")
+                .long("planner-every")
+                .value_name("TURNS")
+                .value_parser(value_parser!(u32).range(1..=8))
+                .conflicts_with("experiment")
+                .help("Ask the same llama-swap model via chat for advice and goal review every 1–8 turns; stop on reported success (model only)"),
+        )
         .arg(
             Arg::new("prefer-new-views")
                 .long("prefer-new-views")
@@ -445,6 +458,10 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
     let decisions = *args.get_one::<u32>("decisions").unwrap();
     let layout = super::controllers::from_args(args)?;
     let player = Player::new(args)?;
+    let planner_every = args.get_one::<u32>("planner-every").copied();
+    let mut planner = planner_every
+        .map(|interval| planner::Planner::new(&player, interval, &actions, hold))
+        .transpose()?;
     if experiment.is_some() && (!matches!(player, Player::Model { .. }) || hold < 3) {
         return Err("--experiment requires --player model and --hold of at least 3".into());
     }
@@ -469,7 +486,14 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         firmware,
         start: live.receive(0)?,
         steps: Vec::new(),
-        deadline: started + session_budget(decisions, prefix_frames, hold, replays_per_turn),
+        deadline: started
+            + session_budget(
+                decisions,
+                prefix_frames,
+                hold,
+                replays_per_turn,
+                planner_every,
+            ),
     };
     if args.get_flag("rumble") && route.start.unavailable != 0 {
         return Err("rumble unavailable on reference at frame 0".into());
@@ -499,7 +523,11 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         );
         return Ok(());
     }
-    let mut filmstrip = Filmstrip::new(player.screen(&mut live)?);
+    let opening = player.screen(&mut live)?;
+    if let Some(coach) = &mut planner {
+        coach.start(route.steps.len(), &opening, route.deadline)?;
+    }
+    let mut filmstrip = Filmstrip::new(opening);
     let mut counts = vec![0; actions.len()];
     let mut checkpoints = if args.get_one::<String>("preview").unwrap() == "auto" {
         Some(Checkpoints {
@@ -533,7 +561,8 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             filmstrip: &filmstrip,
             choices,
         };
-        let selected = player.choose(&turn, &counts, route.deadline)?;
+        let advice = planner.as_ref().map(planner::Planner::advice);
+        let selected = player.choose(&turn, &counts, advice, route.deadline)?;
         let (buttons, gesture) = actions[selected];
         let outcome = turn.choices.swap_remove(selected);
         let inputs = gesture.frames(previous.unwrap_or_default(), hold);
@@ -555,6 +584,17 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             outcome.steps.len(),
             route.steps.len()
         );
+        if let Some(coach) = &mut planner
+            && coach.observe(
+                route.steps.len(),
+                buttons,
+                &outcome.screen,
+                outcome.shutdown || decision == decisions,
+                route.deadline,
+            )?
+        {
+            break;
+        }
         if outcome.shutdown {
             eprintln!("Core requested shutdown");
             break;
@@ -594,20 +634,34 @@ mod tests {
             (256, 15_360, 1995),
         ] {
             assert_eq!(
-                session_budget(turns, prefix, 60, 8),
+                session_budget(turns, prefix, 60, 8, None),
                 Duration::from_secs(seconds)
             );
         }
     }
 
     #[test]
+    fn planner_budget_counts_opening_and_partial_final_review() {
+        for (turns, interval, calls) in [(9, 4, 4), (16, 8, 3), (256, 1, 257)] {
+            let budget = |every| session_budget(turns, 0, 30, 4, every);
+            assert_eq!(
+                budget(Some(interval)) - budget(None),
+                Duration::from_secs(5 * calls)
+            );
+        }
+    }
+
+    #[test]
     fn repeated_previews_of_a_long_prefix_get_extra_time() {
-        assert_eq!(session_budget(160, 15_000, 60, 2), Duration::from_secs(900));
-        let budget = session_budget(160, 15_000, 60, 8);
+        assert_eq!(
+            session_budget(160, 15_000, 60, 2, None),
+            Duration::from_secs(900)
+        );
+        let budget = session_budget(160, 15_000, 60, 8, None);
         assert!(budget > Duration::from_secs(900));
         assert!(budget <= Duration::from_secs(1200));
         // Rewind can rebuild the route once per turn, not once per choice.
-        assert_eq!(session_budget(160, 15_000, 60, 1), budget);
+        assert_eq!(session_budget(160, 15_000, 60, 1, None), budget);
     }
 
     #[test]
