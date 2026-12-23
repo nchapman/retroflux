@@ -169,12 +169,32 @@ to workers. No file or variable activates a model on its own.
 "$lab" diff --reference "$pulse" --candidate "$pulse" --replay-input target/red.rfr
 ```
 
-### Keep the prompt short
+### Give each game a finish line
 
-The model gets the trimmed `--goal` on every turn. Start with the controls
-and a few game rules, not a route through a level. To press a button again,
-release it first or offer a [fresh press](#fresh-button-presses). Keep system-specific
-presets and review targets with the emulator's [suite plans](suites.md).
+The model gets the trimmed `--goal` on every turn. Lead with **one result
+visible in the replay**, then give tips about controls, hazards and recovery.
+Explain how to recognize a good move, not which buttons to play in sequence.
+For repeated buttons, explain when to release or offer a [fresh press](#fresh-button-presses).
+
+| Game | Goal and tips to pass to the model | Evidence to look for |
+| --- | --- | --- |
+| NES Super Mario Bros. | [Finish World 1-1](playtest-goals/nes-super-mario-bros.txt) | Mario touches the flagpole. Clearing a pit is partial progress. |
+| NES Tetris | [Clear one line](playtest-goals/nes-tetris.txt) | The line counter increases, not just the score. |
+| Game Boy Frogger | [Cross the road](playtest-goals/gb-frogger-road.txt) | A live frog lands on the safe strip above all five lanes. |
+| Game Boy Frogger, from the median | [Reach the last log](playtest-goals/gb-frogger-river.txt) | The frog lands on a log directly below the homes. |
+| Game Boy Frogger, full crossing | [Reach a home](playtest-goals/gb-frogger-home.txt) | A previously empty home fills. |
+| Pico Frogger | [Reach a home](playtest-goals/pico-frogger.txt) | A home fills at the top, not just a hop onto a log. Use the PICO-8 port's official visual adapter. |
+
+These are reusable prompts, not automatic win detectors. Read the appropriate
+one-line file from the repository root and pass `--goal "$goal"` to the
+player, or copy its text into the case's `goal` in a new [suite plan](suites.md).
+Keep the target fixed when comparing controls. If you shorten it for a new
+experiment, report that as a different task. Review the event and frame
+before adding a milestone; never relabel a near miss as a win.
+
+Match tips to the offered controls. For example, `up!` in the road prompt
+assumes a fresh press; change it to `up` for a hold-only comparison. The
+[Game Boy example](#compare-frogger-with-mario) loads the prompt from disk.
 
 ### Run a longer session
 
@@ -207,6 +227,63 @@ This measured session length across two games, not survival on one board.
 pilot matched the same reference on video, audio and AV metadata through
 frame 7,680. That verifies reproducibility, not candidate parity. A fresh
 model run can take a different route.
+
+### Compare Frogger with Mario
+
+In [Mario](#compare-progress-at-different-timings), 30-frame running jumps
+cleared obstacles that stopped the player at 20 frames. In Frogger, traffic
+can hit the frog between decisions. We tested two versions separately.
+
+**Pico Frogger (official PICO-8 0.2.7).** At 12 turns of 30 frames, the
+first pilot started Level 1 but stayed at the curb. With a stronger prompt
+to advance, the frog reached traffic. `SPLAT!` appeared at frame 128,
+even though the model chose idle for frames 121–150. A second collision
+was visible by frame 252. Independent official visual replays matched all
+360 observations in each trial. This adapter uses held directions, not
+Lab's `!` syntax. No audio or SDK comparison was made.
+
+**Frogger (Game Boy, Gambatte `c0d68b5`).** We froze a 960-frame
+model-played opening at the Level 1 curb with one player. Use the GB port's
+DMG reference options and `--preview replay --preview-jobs 4`: a checkpoint
+preview diverged on video at frame 931 during setup. We discarded that
+attempt. To try the crossing from the reviewed opening:
+
+```sh
+IFS= read -r goal < docs/playtest-goals/gb-frogger-road.txt
+"$lab" playtest --core "$REFERENCE" --player model --env-file .env \
+  --prefix-input "$OPENING" --record-input "$OUTPUT" --goal "$goal" \
+  --preview replay --preview-jobs 4 --decisions 14 --hold 12 \
+  --set-option gambatte_gb_colorization=internal \
+  --set-option 'gambatte_gb_internal_palette=GB - DMG' \
+  --set-option gambatte_gbc_color_correction=disabled \
+  --set-option gambatte_audio_resampler=sinc \
+  --choice idle --choice 'up!' --choice 'left!' --choice 'right!' --choice 'down!' "$GAME"
+```
+
+**Two separate model runs reached the median at frame 1,128** (decision 14)
+on the second life. Both used the road goal and fresh presses at 12 frames
+per turn. The longer run continued onto a log by frame 1,152 and lost the
+frog in the river by frame 1,200. Neither filled a home.
+
+| Goal from the same curb | Controls | Frames per turn | Result |
+| --- | --- | ---: | --- |
+| Cross the road | Fresh | 8 or 10 | Reached the third lane, then died in each trial. |
+| Cross the road | Fresh | 12 | Reached the median in both the 14- and 48-turn trials. |
+| Cross the road | Plain | 12 | Two collisions and still in traffic after 24 turns. |
+| Cross the road | Fresh | 15 | Repeated first-lane collisions. |
+| Fill a home | Fresh | 12 | Stayed at the curb for 24 turns. |
+
+For plain directions we removed `!` from both choices and tips. The two
+successful runs went straight up through a gap after respawning. Neither
+showed the model could sidestep. From the frozen median, a home prompt
+produced 14 idle turns. The last-log prompt got the frog onto a log at
+frame 1,164, but it died before reaching the last row.
+
+The frozen Game Boy runs matched offline on the same reference (video,
+audio, AV metadata and system RAM). That verifies replay, not a win rate
+or candidate parity. Timing, tips and the starting traffic pattern all
+matter. Count safe landings on one life: 40 points could mean four failed
+first hops or a much deeper crossing.
 
 ### Experiment with direct NES controls
 
