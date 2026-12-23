@@ -119,6 +119,36 @@ and a few game rules, not a route through a level. A repeated chord keeps its
 buttons down. To press a button again, release it first. Keep system-specific
 presets and review targets with the emulator's [suite plans](suites.md).
 
+### Experiment with direct NES controls
+
+Standalone `playtest --player model` can replace **all** `--choice` flags
+with `--experiment direct`, `--experiment rewind` or `--experiment memory`.
+Use a trusted NES reference with its default digital P1 layout. Start from
+power-on and set `--hold` to 3–60. These experiments don't accept prefixes,
+controller overrides, rumble or preview options. They do not change suite
+generation or existing recordings.
+
+Each turn costs one request. The service must support multiple `choice`
+decisions in one response. It sees the goal, current screen and up to four
+recent moves and their starting screens, **not** simulated futures. It picks
+one of nine D-pad states (neutral, four directions or four diagonals) plus
+independent Release, Tap or Hold for A, B, Start and Select. A tap lasts up
+to four steps, releasing first if already held and always ending released.
+All controls act together for the same turn length.
+
+- `direct`: execute the chosen controls.
+- `rewind`: the model can instead undo up to four recent moves. Undo spends
+  the turn and ignores that turn's controls. Lab restarts from power-on and
+  checks every retained step. The last turn always plays forward.
+- `memory`: also show the most recently abandoned actions and their final
+  screen until their branch point leaves the recent history.
+
+Only the surviving route is written and verified from power-on. Compare
+runs with equal goals and decision budgets; report retained frames, undo
+counts, elapsed time and observed gameplay separately. A shorter recording
+can reflect retries rather than a failed run. As with normal previews, keep
+screens, logs and input files private and review one pilot before batching.
+
 ### Continue from a verified recording
 
 To extend the Pulse recording above by four decisions:
@@ -187,7 +217,7 @@ An invalid reply or request failure aborts the run; there's no fallback move.
 
 ## What a verified recording means
 
-- Supply 2–8 distinct choices (`idle` releases everything; `right+a` holds
+- For preview-based play, supply 2–8 distinct choices (`idle` releases everything; `right+a` holds
   both), 1–128 decisions and 1–60 steps per hold (default 3). The core can
   stop early. Pass content as a positional path and repeat
   `--set-option KEY=VALUE` as needed. Keep core, options and content fixed for replay.

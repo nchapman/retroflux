@@ -1,4 +1,4 @@
-//! Rank simulated outcomes, never generate inputs. Only the explicit model
+//! Rank simulated outcomes and handle model transport. Only the explicit model
 //! player receives images; verification always uses the full diff observations.
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -13,7 +13,7 @@ use super::{AppResult, Peer, Summary};
 pub(super) type Screen = Option<Picture>;
 
 pub(super) struct Picture {
-    url: String,
+    pub(super) url: String,
     width: usize,
     rgb: Vec<u8>,
 }
@@ -106,34 +106,8 @@ impl<'a> Player<'a> {
                 goal,
                 prefer_new_views,
             } => {
-                let body = serde_json::to_vec(&turn.request(goal, *prefer_new_views))?;
-                let timeout = deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(Duration::from_secs(60));
-                if timeout.is_zero() {
-                    return Err("playtest exceeded ten minutes".into());
-                }
-                // Images belong only at the selected endpoint. Never follow a
-                // redirect or route them through a proxy from the environment.
-                let config = ureq::Agent::config_builder()
-                    .proxy(None)
-                    .max_redirects(0)
-                    .timeout_global(Some(timeout))
-                    .build();
                 let started = Instant::now();
-                let mut response = ureq::Agent::new_with_config(config)
-                    .post(endpoint.as_str())
-                    .header("Content-Type", "application/json")
-                    .send(body.as_slice())?;
-                if response.status() != 200 {
-                    return Err(format!("decision endpoint returned {}", response.status()).into());
-                }
-                let data = response
-                    .body_mut()
-                    .with_config()
-                    .limit(65536)
-                    .read_to_vec()?;
-                let answer: Value = serde_json::from_slice(&data)?;
+                let answer = ask(endpoint, &turn.request(goal, *prefer_new_views), deadline)?;
                 let selected = selection(&answer, turn.choices.len())?;
                 eprintln!(
                     "Model: {} ({:.2}s)",
@@ -144,6 +118,38 @@ impl<'a> Player<'a> {
             }
         }
     }
+}
+
+pub(super) fn ask(endpoint: &str, request: &Value, deadline: Instant) -> AppResult<Value> {
+    let body = serde_json::to_vec(request)?;
+    let timeout = deadline
+        .saturating_duration_since(Instant::now())
+        .min(Duration::from_secs(60));
+    if timeout.is_zero() {
+        return Err("playtest exceeded ten minutes".into());
+    }
+    // Images belong only at the selected endpoint. Never follow a
+    // redirect or route them through a proxy from the environment.
+    let config = ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .timeout_global(Some(timeout))
+        .build();
+    let mut response = ureq::Agent::new_with_config(config)
+        .post(endpoint)
+        .header("Content-Type", "application/json")
+        .send(body.as_slice())?;
+    if response.status() != 200 {
+        return Err(format!("decision endpoint returned {}", response.status()).into());
+    }
+    let data = response
+        .body_mut()
+        .with_config()
+        .limit(65536)
+        .read_to_vec()?;
+    let answer: Value = serde_json::from_slice(&data)?;
+
+    Ok(answer)
 }
 
 // The diff image has a little-endian width, height and presentation count,
@@ -254,7 +260,7 @@ pub(super) struct Decision<'a> {
     pub choices: Vec<Choice<'a>>,
 }
 
-fn key(index: usize) -> String {
+pub(super) fn key(index: usize) -> String {
     char::from(b'A' + index as u8).to_string()
 }
 

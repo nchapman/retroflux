@@ -1,6 +1,7 @@
 //! Keep checkpoints in a separate preview worker. The live core and the
 //! independent power-on verifier never load or capture state.
 mod action;
+mod direct;
 mod endpoint;
 mod player;
 pub(super) use endpoint::decision_url;
@@ -66,9 +67,16 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 ),
         )
         .arg(
+            Arg::new("experiment")
+                .long("experiment")
+                .value_parser(["direct", "rewind", "memory"])
+                .conflicts_with_all(["choice", "prefer-new-views", "preview", "preview-jobs", "prefix-input", "reference-controller", "candidate-controller", "single-pad", "rumble"])
+                .help("Model-only NES pad instead of previews: direct, visual undo, or undo with discarded-branch memory (hold >= 3)"),
+        )
+        .arg(
             Arg::new("choice")
                 .long("choice")
-                .required(true)
+                .required_unless_present("experiment")
                 .action(ArgAction::Append)
                 .value_name("ACTION")
                 .help("idle or simultaneous inputs such as right+a or p1:lx=-123+p2:b (p1–p4, default p1; lx/ly/rx/ry: -32768..32767; repeat for 2–8 choices)"),
@@ -402,12 +410,20 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
 }
 
 pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppResult<()> {
-    let actions = actions(args)?;
+    let experiment = args.get_one::<String>("experiment");
+    let actions = if experiment.is_none() {
+        actions(args)?
+    } else {
+        Vec::new()
+    };
     let path = args.get_one::<PathBuf>("record-input").unwrap();
     let hold = *args.get_one::<u32>("hold").unwrap();
     let decisions = *args.get_one::<u32>("decisions").unwrap();
     let layout = super::controllers::from_args(args)?;
     let player = Player::new(args)?;
+    if experiment.is_some() && (!matches!(player, Player::Model { .. }) || hold < 3) {
+        return Err("--experiment requires --player model and --hold of at least 3".into());
+    }
     let started = Instant::now();
     let mut live = Peer::oracle(args, "live", firmware, &layout.reference)?;
     let mut route = Route {
@@ -427,6 +443,20 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         route.single_pad,
         &route.layout,
     )?;
+    if let Some(mode) = experiment {
+        direct::play(args, mode, &player, &mut route, live)?;
+        // Only the surviving branch belongs in the append-only recording.
+        for (input, _) in &route.steps {
+            recording.push(*input)?;
+        }
+        let steps = route.steps.len();
+        recording.publish(steps, |path| route.verify(args, path))?;
+        eprintln!(
+            "Verified {steps} frames from power-on in {:.2}s",
+            started.elapsed().as_secs_f64()
+        );
+        return Ok(());
+    }
     let mut seen = HashSet::new();
     if let Some(prefix) = args.get_one::<PathBuf>("prefix-input") {
         route.extend_from_recording(&mut live, prefix, &mut recording, &mut seen)?;

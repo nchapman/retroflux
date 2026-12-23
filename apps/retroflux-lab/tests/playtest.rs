@@ -20,13 +20,19 @@ fn pulse() -> &'static Path {
 }
 
 fn play(dir: &Path, core: &Path) -> Command {
+    let mut cmd = base_play(dir, core);
+    cmd.args(["--choice", "idle"]);
+    cmd
+}
+
+fn base_play(dir: &Path, core: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"));
     cmd.env_remove("RETROFLUX_DECISION_URL")
         .env_remove("DECISION_URL")
         .current_dir(dir)
         .args(["playtest", "--core"])
         .arg(core)
-        .args(["--record-input", "route.rfr", "--choice", "idle"]);
+        .args(["--record-input", "route.rfr"]);
     cmd
 }
 
@@ -39,6 +45,134 @@ fn masks(dir: &Path) -> Vec<u16> {
             u16::from_le_bytes([bytes[0], bytes[1]])
         })
         .collect()
+}
+
+// Exercise the protocol with the synthetic Pulse core only, not game content.
+fn pad_reply(choices: &str) -> String {
+    let answers = ["direction", "a", "b", "start", "select", "timeline"]
+        .into_iter()
+        .zip(choices.bytes().map(char::from))
+        .rev()
+        .map(|(id, key)| serde_json::json!({"id": id, "type": "choice", "choice": key}))
+        .collect::<Vec<_>>();
+    serde_json::json!({"decisions": answers}).to_string()
+}
+
+#[test]
+fn direct_control_taps_a_held_button_without_releasing_other_controls() {
+    let dir = support::TestDir::new("direct");
+    let mut cmd = base_play(&dir.0, pulse());
+    cmd.args(["--experiment", "direct", "--decisions", "2", "--hold", "6"]);
+    let result = model(cmd, &[&pad_reply("ICCAA"), &pad_reply("IBCAA")], |body| {
+        assert_eq!(body["decisions"].as_array().unwrap().len(), 5);
+        assert_eq!(
+            body["decisions"][0]["options"][8]["description"],
+            "down+right"
+        );
+    });
+    assert!(result.status.success(), "{result:?}");
+    // Down, Right and B throughout. Release A for one step before the tap.
+    assert_eq!(
+        masks(&dir.0),
+        [
+            0x1a1, 0x1a1, 0x1a1, 0x1a1, 0x1a1, 0x1a1, 0xa1, 0x1a1, 0x1a1, 0x1a1, 0x1a1, 0xa1
+        ]
+    );
+}
+
+#[test]
+fn undo_replays_the_retained_prefix_and_only_memory_reports_discarded_moves() {
+    for mode in ["rewind", "memory"] {
+        let dir = support::TestDir::new(mode);
+        let mut cmd = base_play(&dir.0, pulse());
+        cmd.args(["--experiment", mode, "--decisions", "5", "--hold", "3"]);
+        let mut turns = Vec::new();
+        let result = model(
+            cmd,
+            &[
+                &pad_reply("DAAAA"),
+                &pad_reply("EAAAAA"),
+                &pad_reply("AACAAA"),
+                &pad_reply("AAAAAC"),
+                &pad_reply("ABAAA"),
+            ],
+            |body| turns.push(body),
+        );
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(masks(&dir.0), [64, 64, 64, 256, 256, 0]);
+        assert_eq!(
+            turns[3]["decisions"][5]["options"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+        let after = turns[4]["state"].as_str().unwrap();
+        assert!(after.contains("left"));
+        assert_eq!(after.contains("right, then hold b"), mode == "memory");
+        assert_eq!(turns[4]["decisions"].as_array().unwrap().len(), 5);
+    }
+}
+
+#[test]
+fn direct_shutdown_publishes_only_executed_frames() {
+    let dir = support::TestDir::new("direct-shutdown");
+    let core = support::build_core("retroflux-test-core");
+    let mut cmd = base_play(&dir.0, &core);
+    cmd.env("RETROFLUX_SCENARIO", "observe").args([
+        "--experiment",
+        "rewind",
+        "--decisions",
+        "3",
+        "--hold",
+        "5",
+    ]);
+    let out = model(cmd, &[&pad_reply("AAAAA")], |_| {});
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(masks(&dir.0), [0, 0, 0]);
+}
+
+#[test]
+fn experiments_require_an_explicit_model_and_room_for_a_tap() {
+    for extra in [
+        &[][..],
+        &[
+            "--player",
+            "model",
+            "--goal",
+            "test",
+            "--endpoint",
+            "http://localhost",
+            "--hold",
+            "2",
+        ],
+    ] {
+        let dir = support::TestDir::new("pad-guard");
+        let out = base_play(&dir.0, Path::new("not-a-core"))
+            .args(["--experiment", "direct", "--decisions", "2"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--experiment requires"));
+        assert!(!dir.0.join("route.rfr").exists());
+    }
+}
+
+#[test]
+fn invalid_controller_reply_cannot_publish_a_partial_route() {
+    for reply in [
+        pad_reply("AAAA"),
+        pad_reply("ZAAAA"),
+        pad_reply("AAAAA").replace("select", "start"),
+    ] {
+        let dir = support::TestDir::new("invalid-pad");
+        let mut cmd = base_play(&dir.0, pulse());
+        cmd.args(["--experiment", "direct", "--decisions", "2"]);
+        let out = model(cmd, &[&pad_reply("AAAAA"), &reply], |_| {});
+        assert!(!out.status.success());
+        assert!(!dir.0.join("route.rfr").exists());
+    }
 }
 
 #[test]
