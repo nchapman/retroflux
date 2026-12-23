@@ -281,9 +281,12 @@ of that hold's video suggest continued control. In replay mode this costs
 two power-on replays per option rather than one. Neither probe adds any
 recorded input or supplies a picture for the goal verdict.
 
-The player gets a response label per choice. When the selected move loses
-response but another option retained it, Lab asks the planner to review
-immediately. The planner can keep a desired transition or rewind a mistake.
+The player gets a response label per choice. If results differ, the
+instructions name the moves that preserved control. When the selected move
+loses response but another option retained it, Lab asks the planner to review
+immediately. Once a responsive fork is available, Lab skips later rewind
+points where no tested move preserved control. This avoids retrying a death
+animation merely because a pause button still works. The planner can keep a desired transition or rewind a mistake.
 This is a hint, not a death detector: a menu can respond to input and a
 successful finish can disable input. The model still chooses every move.
 

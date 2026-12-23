@@ -248,6 +248,7 @@ impl<'a> Planner<'a> {
         // When repeated retries fail within the same stretch of play, branch
         // earlier. Never remove the only way back or fence off later progress.
         let mut backtrack = false;
+        let mut responsive_fork = false;
         let mut older = 0.0;
         for (i, item) in self.window.iter().enumerate() {
             if item.sampled_out {
@@ -279,6 +280,10 @@ impl<'a> Planner<'a> {
             if self.adaptive
                 && !last
                 && !backtrack
+                // A pause button or a ticking scene can create distinct views
+                // after losing movement. Prefer an earlier responsive fork,
+                // but keep menu navigation possible before play starts.
+                && (!responsive_fork || item.alternative_control)
                 && item.outcomes > 1
                 && item.time < now
                 && now - item.time <= 10.0
@@ -287,6 +292,7 @@ impl<'a> Planner<'a> {
                 if back != "rewind 0.00s" && targets.last().is_none_or(|(t, _)| t != &back) {
                     label.push_str(&format!(" — {back}"));
                     targets.push((back, i));
+                    responsive_fork |= item.alternative_control;
                     if !item.failed.is_empty() {
                         label.push_str(&format!(
                             " (previous failed starts: {})",
@@ -469,4 +475,38 @@ fn parse(reply: &Value, allowed: &[usize]) -> AppResult<Review> {
         })
         .ok_or("invalid planner review or unsupported evidence frame")?;
     Ok(review)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewind_before_unresponsive_animation_even_when_pause_changes_the_picture() {
+        let mut planner = Planner {
+            chat: String::new(),
+            model: "test",
+            interval: 4,
+            adaptive: true,
+            pending: 3,
+            retry: String::new(),
+            context: String::new(),
+            previous: None,
+            window: (0..4)
+                .map(|n| Boundary::new(n, n as f64, "idle", &None))
+                .collect(),
+        };
+        for point in &mut planner.window[..3] {
+            point.outcomes = 2;
+            point.responsive = Some(false);
+        }
+        // Menus can be interactive even when neither probe works.
+        assert_eq!(planner.request(false).2.len(), 3);
+        planner.window[0].alternative_control = true;
+        assert_eq!(planner.request(false).2, [("rewind 3.00s".to_string(), 0)]);
+        planner.window[1].responsive = None;
+        assert_eq!(planner.request(false).2.len(), 1);
+        planner.window[2].alternative_control = true;
+        assert_eq!(planner.request(false).2.last().unwrap().1, 2);
+    }
 }

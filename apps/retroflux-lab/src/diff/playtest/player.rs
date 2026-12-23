@@ -406,9 +406,20 @@ impl Decision<'_> {
         }
         let mixed = self.choices.iter().any(|c| c.responsive == Some(true))
             && self.choices.iter().any(|c| c.responsive == Some(false));
-        if mixed {
-            state.push_str(" Prefer moves that retain control. No response to follow-up inputs may mean death or pause, but can also be a desired transition.");
-        }
+        let instructions = if mixed {
+            let responsive = self
+                .choices
+                .iter()
+                .filter(|choice| choice.responsive == Some(true))
+                .map(|choice| choice.buttons)
+                .collect::<Vec<_>>();
+            let list = responsive.join(", ");
+            format!(
+                "Priority: keep control unless intentionally finishing or changing scenes. These moves retained a visible response: {list}. Moves labeled no control response risk death or pause. Even a temporary retreat is fine.\n{goal}"
+            )
+        } else {
+            goal.to_owned()
+        };
         let options = self
             .choices
             .iter()
@@ -439,7 +450,7 @@ impl Decision<'_> {
             "order_passes": 2,
             "decisions": [{
                 "id": "move", "type": "choice",
-                "instructions": goal,
+                "instructions": instructions,
                 "options": options
             }]
         })
@@ -490,6 +501,31 @@ mod tests {
             request["decisions"][0]["options"][1]["description"],
             format!("hold {label} → no image")
         );
+    }
+
+    #[test]
+    fn mixed_control_hints_name_the_escape_without_forcing_a_choice() {
+        let choice = |buttons, response| Choice {
+            buttons,
+            steps: Vec::new(),
+            new_images: 0,
+            changes: 0,
+            shutdown: false,
+            screen: None,
+            responsive: Some(response),
+        };
+        let turn = Decision {
+            held: None,
+            hold: 3,
+            filmstrip: &Filmstrip::new(None),
+            choices: vec![choice("right", false), choice("left", true)],
+        };
+        let request = turn.request("Find the exit", false);
+        let decision = &request["decisions"][0];
+        let instructions = decision["instructions"].as_str().unwrap();
+        assert!(instructions.contains("response: left."));
+        assert!(instructions.contains("Find the exit"));
+        assert_eq!(decision["options"].as_array().unwrap().len(), 2);
     }
 
     #[test]
