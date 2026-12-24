@@ -12,7 +12,7 @@ enum Destination {
     External {
         image: vk::Image,
         family: u32,
-        flip_y: bool,
+        scratch: Option<vk::Image>,
     },
 }
 
@@ -199,7 +199,7 @@ impl Readback {
         ctx: &Context,
         shared: &Shared,
         target: &super::gpu::Target,
-        flip_y: bool,
+        scratch: Option<vk::Image>,
         consumed: &mut bool,
     ) -> Result<retroflux_gpu::ChannelOrder, &'static str> {
         shared.refresh_checked(
@@ -214,7 +214,7 @@ impl Readback {
                     Destination::External {
                         image: target.image,
                         family: ctx.family,
-                        flip_y,
+                        scratch,
                     },
                 )?;
                 *consumed = true;
@@ -264,6 +264,8 @@ impl Readback {
             shared
                 .with_queue(|| self.device.queue_submit(ctx.queue, &[submit], self.fence))
                 .map_err(|_| "submitting Vulkan frame")?;
+            #[cfg(all(test, feature = "gpu"))]
+            let start = std::time::Instant::now();
             if self
                 .device
                 .wait_for_fences(&[self.fence], true, u64::MAX)
@@ -274,6 +276,8 @@ impl Readback {
                 let _ = shared.with_queue(|| self.device.queue_wait_idle(ctx.queue));
                 return Err("waiting for Vulkan frame");
             }
+            #[cfg(all(test, feature = "gpu"))]
+            super::bench::FENCE_WAIT.set(start.elapsed());
         }
         Ok(())
     }
@@ -355,7 +359,7 @@ impl Readback {
                 Destination::External {
                     image,
                     family,
-                    flip_y,
+                    scratch,
                 } => {
                     super::gpu::copy_to_mailbox(
                         device,
@@ -364,7 +368,7 @@ impl Readback {
                         copy,
                         image,
                         family,
-                        flip_y,
+                        scratch,
                     );
                 }
             }

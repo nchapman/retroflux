@@ -271,6 +271,13 @@ run = 'cargo test --locked --release -p retroflux-video --no-default-features be
 description = "Measure release CLI GL readback and windowed CPU/GPU transfer (Linux)"
 run = 'cargo test --locked --release -p retroflux --test hardware_bench -- --ignored --nocapture'
 
+[tasks."vulkan:bench"]
+description = "Measure Vulkan core-to-display transfers and fence waits (Linux)"
+run = """
+test "$(uname -s)" = Linux || { echo 'vulkan:bench requires Linux' >&2; exit 1; }
+WGPU_BACKEND=vulkan cargo test --locked --release -p retroflux-libretro --features gpu --lib loader::vulkan::bench:: -- --ignored --nocapture --test-threads=1
+"""
+
 [tasks."audio:bench"]
 description = "Measure streaming resampler and stereo queue throughput without an audio device"
 run = 'cargo test --locked --release -p retroflux-audio benchmark_stereo_pipeline -- --ignored --nocapture'

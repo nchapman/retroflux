@@ -307,6 +307,13 @@ comparison. See [hardware transfer](architecture.md#hardware-transfer-and-effect
   Our display device can't sample that view directly. A format-converting
   blit uses the image, not the view, and can decode sRGB midtones. We copy
   compatible 32-bit color texels and interpret channel order per refresh.
+  For bottom-up images, we copy into a reusable private image first and flip
+  with one nearest blit between matching optimal RGBA8 UNORM images. This
+  avoids per-row copies without blitting from a core-defined format.
+  RetroArch [rotates frame fences](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L1306-L1333);
+  our single producer command pool and flip image are reused only after
+  completion. The [Vulkan benchmark](hardware-bench.md#vulkan-transfer-benchmark)
+  reports that wait separately.
   [Device tests](../crates/retroflux-libretro/src/loader/vulkan/tests.rs)
   change views on one image; [presentation tests](../crates/retroflux-video/src/presenter/tests.rs)
   check midtones and shader input for linear and sRGB targets.

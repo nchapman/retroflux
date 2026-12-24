@@ -9,6 +9,8 @@ use std::sync::{Arc, LazyLock};
 use ash::Entry;
 
 mod abi;
+#[cfg(all(test, feature = "gpu"))]
+mod bench;
 mod context;
 mod frame;
 #[cfg(feature = "gpu")]

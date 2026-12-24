@@ -70,11 +70,20 @@ impl State {
             Some(target) => target,
             None => Box::new(Target::new(ctx, &output, width, height)?),
         };
+        let scratch = if flip_y && height > 1 {
+            Some(
+                target
+                    .flip_image(ctx)
+                    .map_err(|e| format!("allocating Vulkan flip image: {e}"))?,
+            )
+        } else {
+            None
+        };
         let order = session.readback.borrow().copy_to_mailbox(
             ctx,
             &session.shared,
             &target,
-            flip_y,
+            scratch,
             &mut self.consumed,
         )?;
         // SAFETY: The fenced submission waited ready, released in GENERAL and
@@ -91,6 +100,8 @@ pub(super) struct Target {
     device: Device,
     bridge: Bridge,
     memory: vk::DeviceMemory,
+    scratch: vk::Image,
+    scratch_memory: vk::DeviceMemory,
     pub image: vk::Image,
     pub ready: vk::Semaphore,
     pub done: vk::Semaphore,
@@ -105,6 +116,8 @@ impl Drop for Target {
         unsafe {
             self.device.destroy_semaphore(self.ready, None);
             self.device.destroy_semaphore(self.done, None);
+            self.device.destroy_image(self.scratch, None);
+            self.device.free_memory(self.scratch_memory, None);
             self.device.destroy_image(self.image, None);
             self.device.free_memory(self.memory, None);
         }
@@ -145,6 +158,8 @@ impl Target {
             height,
             image: vk::Image::null(),
             memory: vk::DeviceMemory::null(),
+            scratch: vk::Image::null(),
+            scratch_memory: vk::DeviceMemory::null(),
             ready: vk::Semaphore::null(),
             done: vk::Semaphore::null(),
         };
@@ -154,11 +169,43 @@ impl Target {
         Ok(target)
     }
 
-    fn import(&mut self, ctx: &Context, handles: Handles) -> Result<(), vk::Result> {
-        let instance = ctx.instance();
+    // Only bottom-up sources need an intermediate. The previous submission
+    // is fenced, so one private image suffices for the lifetime of this size.
+    fn flip_image(&mut self, ctx: &Context) -> Result<vk::Image, vk::Result> {
+        if self.scratch != vk::Image::null() {
+            return Ok(self.scratch);
+        }
+        let info = self
+            .image_info()
+            .usage(vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST);
         let device = &self.device;
-        let mut external = vk::ExternalMemoryImageCreateInfo::default().handle_types(MEMORY);
-        let info = vk::ImageCreateInfo::default()
+        // SAFETY: Both handles belong to Target immediately, including on
+        // partial failure (which retires the target before any submission).
+        unsafe {
+            self.scratch = device.create_image(&info, None)?;
+            let req = device.get_image_memory_requirements(self.scratch);
+            let memory = ctx
+                .instance()
+                .get_physical_device_memory_properties(ctx.gpu);
+            let index = (0..memory.memory_type_count)
+                .find(|&i| {
+                    req.memory_type_bits & (1 << i) != 0
+                        && memory.memory_types[i as usize]
+                            .property_flags
+                            .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                })
+                .ok_or(vk::Result::ERROR_FEATURE_NOT_PRESENT)?;
+            let allocation = vk::MemoryAllocateInfo::default()
+                .allocation_size(req.size)
+                .memory_type_index(index);
+            self.scratch_memory = device.allocate_memory(&allocation, None)?;
+            device.bind_image_memory(self.scratch, self.scratch_memory, 0)?;
+        }
+        Ok(self.scratch)
+    }
+
+    fn image_info(&self) -> vk::ImageCreateInfo<'static> {
+        vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .format(FORMAT)
             .extent(vk::Extent3D {
@@ -170,6 +217,14 @@ impl Target {
             .array_layers(1)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
+    }
+
+    fn import(&mut self, ctx: &Context, handles: Handles) -> Result<(), vk::Result> {
+        let instance = ctx.instance();
+        let device = &self.device;
+        let mut external = vk::ExternalMemoryImageCreateInfo::default().handle_types(MEMORY);
+        let info = self
+            .image_info()
             .usage(
                 vk::ImageUsageFlags::TRANSFER_SRC
                     | vk::ImageUsageFlags::TRANSFER_DST
@@ -259,75 +314,92 @@ pub(super) unsafe fn copy_to_mailbox(
     copy: vk::BufferImageCopy,
     image: vk::Image,
     family: u32,
-    flip_y: bool,
+    scratch: Option<vk::Image>,
 ) {
     let [acquire, release] =
         retroflux_gpu::mailbox_barriers(image, family, vk::AccessFlags::TRANSFER_WRITE);
     // SAFETY: The caller records the source transitions and submits with the
-    // matching ready wait and done signal. Both images cover this exact region.
+    // matching ready wait and done signal. All images cover this exact region.
     unsafe {
-        device.cmd_pipeline_barrier(
-            command,
-            vk::PipelineStageFlags::TOP_OF_PIPE,
-            vk::PipelineStageFlags::TRANSFER,
-            vk::DependencyFlags::empty(),
-            &[],
-            &[],
-            &[acquire],
-        );
-        copy_regions(copy, flip_y, |regions| {
-            device.cmd_copy_image(
+        let transfer = vk::PipelineStageFlags::TRANSFER;
+        let barrier = |from, to, images: &[vk::ImageMemoryBarrier<'_>]| {
+            device.cmd_pipeline_barrier(
                 command,
-                source.0,
-                source.1,
+                from,
+                to,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                images,
+            );
+        };
+        // The creation format of the core image may differ from its view.
+        // Never blit from it: copy the encoded 32-bit texels verbatim first.
+        let region = copy_region(copy);
+        let copy_to = |target, layout| {
+            device.cmd_copy_image(command, source.0, source.1, target, layout, &[region]);
+        };
+        let start = vk::PipelineStageFlags::TOP_OF_PIPE;
+        if let Some(scratch) = scratch {
+            let dst = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+            let src = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+            let prepare = vk::ImageMemoryBarrier::default()
+                .image(scratch)
+                .subresource_range(acquire.subresource_range)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(dst)
+                .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+            barrier(start, transfer, &[acquire, prepare]);
+            copy_to(scratch, dst);
+            let readable = prepare
+                .old_layout(dst)
+                .new_layout(src)
+                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .dst_access_mask(vk::AccessFlags::TRANSFER_READ);
+            barrier(transfer, transfer, &[readable]);
+            // Both images are optimal RGBA8_UNORM. A 1:1 nearest blit
+            // reverses Y without sRGB conversion or channel reinterpretation.
+            device.cmd_blit_image(
+                command,
+                scratch,
+                src,
                 image,
                 acquire.new_layout,
-                regions,
+                &[flip_region(region)],
+                vk::Filter::NEAREST,
             );
-        });
-        device.cmd_pipeline_barrier(
-            command,
-            vk::PipelineStageFlags::TRANSFER,
-            vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-            vk::DependencyFlags::empty(),
-            &[],
-            &[],
-            &[release],
-        );
+        } else {
+            barrier(start, transfer, &[acquire]);
+            copy_to(image, acquire.new_layout);
+        }
+        barrier(transfer, vk::PipelineStageFlags::BOTTOM_OF_PIPE, &[release]);
     }
 }
 
-// A blit can decode sRGB or convert components using the image's creation
-// format, which need not be the core's view format. Copy the 32-bit texels
-// verbatim and interpret them only when sampling the display lease.
-fn copy_regions(copy: vk::BufferImageCopy, flip_y: bool, mut record: impl FnMut(&[vk::ImageCopy])) {
-    let region = vk::ImageCopy::default()
+fn copy_region(copy: vk::BufferImageCopy) -> vk::ImageCopy {
+    vk::ImageCopy::default()
         .src_subresource(copy.image_subresource)
         .dst_subresource(
             vk::ImageSubresourceLayers::default()
                 .aspect_mask(vk::ImageAspectFlags::COLOR)
                 .layer_count(1),
         )
-        .extent(copy.image_extent);
-    let height = region.extent.height;
-    if !flip_y || height == 1 {
-        record(&[region]);
-        return;
-    }
+        .extent(copy.image_extent)
+}
 
-    // Vulkan copies cannot use negative strides. Batch bottom-up sources
-    // without allocating a command description per scanline on the heap.
-    let mut rows = [region; 64];
-    for start in (0..height).step_by(rows.len()) {
-        let count = rows.len().min((height - start) as usize);
-        for (offset, row) in rows[..count].iter_mut().enumerate() {
-            let y = start + offset as u32;
-            row.extent.height = 1;
-            row.src_offset.y = y as i32;
-            row.dst_offset.y = (height - 1 - y) as i32;
-        }
-        record(&rows[..count]);
-    }
+fn flip_region(copy: vk::ImageCopy) -> vk::ImageBlit {
+    let end = vk::Offset3D {
+        x: copy.extent.width as i32,
+        y: copy.extent.height as i32,
+        z: 1,
+    };
+    vk::ImageBlit::default()
+        .src_subresource(copy.dst_subresource)
+        .dst_subresource(copy.dst_subresource)
+        .src_offsets([vk::Offset3D::default(), end])
+        .dst_offsets([vk::Offset3D::default().y(end.y), end.y(0)])
 }
 
 #[cfg(test)]
@@ -345,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn flip_only_reverses_destination_rows() {
+    fn flip_copies_the_source_in_one_region() {
         let copy = vk::BufferImageCopy::default()
             .image_extent(vk::Extent3D {
                 width: 7,
@@ -357,22 +429,21 @@ mod tests {
                     .mip_level(2)
                     .base_array_layer(4),
             );
-        copy_regions(copy, false, |regions| {
-            assert_eq!(regions.len(), 1);
-            assert_eq!(regions[0].extent, copy.image_extent);
-            assert_eq!(regions[0].src_offset, regions[0].dst_offset);
-        });
-        let mut y = 0;
-        copy_regions(copy, true, |regions| {
-            for row in regions {
-                assert_eq!(row.src_subresource.mip_level, 2);
-                assert_eq!(row.src_subresource.base_array_layer, 4);
-                assert_eq!(row.dst_subresource.base_array_layer, 0);
-                assert_eq!((row.extent.width, row.extent.height), (7, 1));
-                assert_eq!((row.src_offset.y, row.dst_offset.y), (y, 130 - y));
-                y += 1;
-            }
-        });
-        assert_eq!(y, 131);
+        let region = copy_region(copy);
+        assert_eq!(region.extent, copy.image_extent);
+        assert_eq!(region.src_subresource.mip_level, 2);
+        assert_eq!(region.src_subresource.base_array_layer, 4);
+        assert_eq!(region.dst_subresource.base_array_layer, 0);
+        let flip = flip_region(region);
+        assert_eq!(flip.src_subresource.mip_level, 0);
+        assert_eq!(flip.src_subresource.base_array_layer, 0);
+        assert_eq!(
+            flip.src_offsets.map(|p| (p.x, p.y, p.z)),
+            [(0, 0, 0), (7, 131, 1)]
+        );
+        assert_eq!(
+            flip.dst_offsets.map(|p| (p.x, p.y, p.z)),
+            [(0, 131, 0), (7, 0, 1)]
+        );
     }
 }

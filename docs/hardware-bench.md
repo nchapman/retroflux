@@ -66,3 +66,27 @@ For comparisons, warm up once, then repeat the whole task several times and
 report the median and spread per case. Record the revision, GPU, driver,
 display refresh and scale, and whether a software renderer was used. Don't
 include private paths or raw system logs.
+
+## Vulkan transfer benchmark
+
+On Linux, run `mise run vulkan:bench` with a Vulkan GPU that supports external
+memory and semaphore FDs. The producer and wgpu must select the same GPU and
+driver. No window, ROM or installed core is needed. An unavailable sharing
+path fails the test rather than falling back to CPU transfer.
+
+The [fixture](../crates/retroflux-libretro/src/loader/vulkan/bench.rs) reuses
+a two-color Vulkan image, warming up for 30 transfers and measuring 180
+unpaced transfers per size and orientation. It drops each display lease
+immediately and checks a separate capture outside the timed loop. The test
+also checks that three retained BGRA frames keep their orientation when the
+flip setting changes. Timings are in microseconds:
+
+- **transfer** (p50/p95/p99) measures the host call through display submission,
+  including the producer fence and any backpressure from prior frames.
+- **fence** (p50/p95) measures just the wait after producer submission. It
+  includes queue dependencies, not just time executing the copy. These
+  percentiles are computed separately; don't subtract them.
+
+This isolates steady-state transport, not emulation, rendering, presentation
+or GPU timestamps. For comparisons, use the same power source and profile,
+warm up both builds, alternate their order and compare multiple trials.
