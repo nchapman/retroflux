@@ -9,6 +9,33 @@ use super::Bar;
 // Two scissored clears require no persistent GPU resources or shader program.
 pub(super) struct PulseGl;
 
+impl PulseGl {
+    pub(super) fn probe(&mut self, context: &GlContext, word: u32) -> Result<u32, GraphicsError> {
+        let gl = context.gl();
+        let target = glow::COPY_WRITE_BUFFER;
+        let mut data = [0; 8];
+        data[..4].copy_from_slice(&word.to_ne_bytes());
+        let mut result = [0; 4];
+        // SAFETY: Current GL 3.3 context. Copy between disjoint halves of our
+        // buffer, then synchronously read the destination before releasing it.
+        unsafe {
+            let previous = gl.get_parameter_buffer(glow::COPY_WRITE_BUFFER_BINDING);
+            let buffer = gl.create_buffer()?;
+            gl.bind_buffer(target, Some(buffer));
+            gl.buffer_data_u8_slice(target, &data, glow::STREAM_READ);
+            gl.copy_buffer_sub_data(target, target, 0, 4, 4);
+            gl.get_buffer_sub_data(target, 4, &mut result);
+            gl.bind_buffer(target, previous);
+            gl.delete_buffer(buffer);
+            let error = gl.get_error();
+            if error != glow::NO_ERROR {
+                return Err(format!("Pulse GL probe failed: {error:#x}").into());
+            }
+        }
+        Ok(u32::from_ne_bytes(result))
+    }
+}
+
 impl Renderer<GlContext, Bar> for PulseGl {
     const REQUIREMENTS: GlRequirements = GlRequirements::core(3, 3);
 

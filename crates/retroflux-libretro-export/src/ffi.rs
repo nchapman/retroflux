@@ -323,13 +323,16 @@ impl<E: Emulator> Export<E> {
         // during SET_SYSTEM_AV_INFO. Answer only its static no-content query;
         // never borrow the live state or retain the temporary callback.
         if let Callback::Environment(Some(env)) = callback
-            && std::ptr::eq(callbacks::AV_UPDATE.get(), &self.failed)
+            && self.during_update(|update| {
+                if !update.probe {
+                    return false;
+                }
+                if E::INFO.supports_no_content {
+                    Callbacks::support_no_game(Some(env));
+                }
+                true
+            })
         {
-            let owner = callbacks::AV_UPDATE.take();
-            if E::INFO.supports_no_content {
-                Callbacks::support_no_game(Some(env));
-            }
-            callbacks::AV_UPDATE.set(owner);
             return;
         }
         self.call(Operation::Register, |state| {
@@ -507,42 +510,72 @@ impl<E: Emulator> Export<E> {
         });
     }
 
+    fn during_update(&self, f: impl FnOnce(&mut callbacks::AvUpdate) -> bool) -> bool {
+        // Only this export on the calling thread may use the borrowed binding.
+        // Close the exception during the probe or device callback itself.
+        callbacks::AV_UPDATE
+            .try_with(|slot| {
+                let Some(mut update) = slot.take() else {
+                    return false;
+                };
+                let handled = std::ptr::eq(update.owner, &self.failed)
+                    && self.contain(|| f(&mut update)).unwrap_or(true);
+                slot.set(Some(update));
+                handled
+            })
+            .unwrap_or(false)
+    }
+
+    fn reset_hardware(&self, hw: &mut hardware::Hardware, cb: &Callbacks) {
+        hw.abandon();
+        if self.failed.load(Relaxed) {
+            return;
+        }
+        self.revoked.store(false, Relaxed);
+        if let Err(error) = hw.reset(E::VIDEO, cb) {
+            self.failed.store(true, Relaxed);
+            eprintln!("video: {:?} context reset failed: {error}", hw.api);
+        }
+    }
+
     pub fn context_reset(&self) {
         // Invalidate even on a rejected reentrant or wrong-thread notification:
         // a later destroy must never free old names on a replacement context.
         self.revoked.store(true, Relaxed);
+        if self.during_update(|update| update.context(|hw, cb| self.reset_hardware(hw, cb))) {
+            return;
+        }
         self.call(Operation::Context, |state| {
             let Some(hw) = state.hardware.as_mut() else {
                 return;
             };
-            hw.abandon();
             let Some(machine) = state.machine.as_ref() else {
+                hw.abandon();
                 return;
             };
             machine.last_pitch.set(None);
-            if self.failed.load(Relaxed) {
-                return;
-            }
-            self.revoked.store(false, Relaxed);
-            if let Err(error) = hw.reset(E::VIDEO, &state.callbacks) {
-                self.failed.store(true, Relaxed);
-                eprintln!("video: {:?} context reset failed: {error}", hw.api);
-            }
+            self.reset_hardware(hw, &state.callbacks);
         });
     }
 
     pub fn context_destroy(&self) {
         let revoked = self.revoked.swap(true, Relaxed);
-        self.call(Operation::Context, |state| {
-            let Some(hw) = state.hardware.as_mut() else {
-                return;
-            };
+        let destroy = |hw: &mut hardware::Hardware| {
             if revoked {
                 hw.abandon();
             } else if let Err(error) = hw.destroy() {
                 self.failed.store(true, Relaxed);
                 eprintln!("video: {:?} context destroy failed: {error}", hw.api);
             }
+        };
+        if self.during_update(|update| update.context(|hw, _| destroy(hw))) {
+            return;
+        }
+        self.call(Operation::Context, |state| {
+            let Some(hw) = state.hardware.as_mut() else {
+                return;
+            };
+            destroy(hw);
             if let Some(machine) = &state.machine {
                 machine.last_pitch.set(None);
             } else {
@@ -742,6 +775,8 @@ impl<E: Emulator> Export<E> {
             }
             let bridge = callbacks::Bridge {
                 cb: &state.callbacks,
+                hardware: RefCell::new(&mut state.hardware),
+                interrupted: Cell::new(false),
                 av: &machine.av,
                 geometry: machine.geometry,
                 last_pitch: &machine.last_pitch,
@@ -754,7 +789,6 @@ impl<E: Emulator> Export<E> {
                 input: &mut &bridge,
                 video: &mut callbacks::VideoBridge {
                     bridge: &bridge,
-                    hardware: state.hardware.as_mut(),
                     pending: None,
                 },
                 audio: &mut &bridge,

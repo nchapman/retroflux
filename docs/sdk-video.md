@@ -61,7 +61,7 @@ working [GL renderer](../cores/pulse/src/gl.rs) and [Vulkan renderer](../cores/p
 
 | Hook | GL Core | Vulkan |
 | --- | --- | --- |
-| `REQUIREMENTS` | `GlRequirements::core(3, 3)`, depth/stencil and origin | `()`: Vulkan 1.0 graphics queue, no optional device features assumed |
+| `REQUIREMENTS` | `GlRequirements::core(3, 3)`, depth/stencil and origin | `VkRequirements::GRAPHICS` or `GRAPHICS_COMPUTE` on one Vulkan 1.0 queue; no optional device features assumed |
 | `create` | Current context and resolved `glow` entry points | Borrowed `ash` instance, physical device, device and graphics family |
 | `render` | Bind the current `GlFrame` framebuffer and draw its active extent | Record directly in the primary command buffer supplied by `VkFrame` |
 | `destroy` | Release owned resources with the original context current | Release renderer-owned resources after retirement |
@@ -71,7 +71,7 @@ top-down RGBA8 UNORM image per sync slot. Enter and return outside a render
 pass with the image in `COLOR_ATTACHMENT_OPTIMAL`. Synchronize your own draws.
 Don't submit the buffer yourself. Key framebuffer caches by `slot()` and
 `target_id()`; a resize can replace the image in a slot. Arbitrary output
-images, private submissions and custom extension negotiation aren't supported.
+images and custom extension negotiation aren't supported.
 
 The [GL adapter](../crates/retroflux-graphics/src/gl.rs) supplies a borrowed
 draw FBO per fresh frame. Never cache it or swap the host window. Both
@@ -79,6 +79,56 @@ adapters scope the target to the owner thread and draw call. Raw driver
 calls are still unsafe: don't retain borrowed handles beyond their lifetime,
 delete host objects or bypass queue rules. The SDK can't validate arbitrary
 driver commands after the fact.
+
+### Work before presentation
+
+If the guest needs GPU results **during** a step, use `with_renderer` before
+`render` or `repeat_frame`. Skip this entirely for simple display renderers.
+For example, a Vulkan-only implementation can resolve a texture into emulated
+memory, resume the CPU, then draw:
+
+```rust
+let pixels = frame.with_renderer(&DISPLAY, |mut access| {
+    let rebuild = access.invalidated();
+    let (gpu, context) = access.get::<VkContext, PvrVk>()
+        .ok_or("expected the registered PVR renderer")?;
+    if rebuild {
+        gpu.reload(context, &self.vram)?;
+    }
+    gpu.resolve_texture(context, &self.scene)
+})?;
+self.vram.write_texture(&pixels);
+self.resume_cpu();
+frame.render(&DISPLAY, &self.scene)?;
+```
+
+`PvrVk`, its methods and the guest data are core-defined, not SDK commands.
+For multiple backends, branch on the matching `get` once per batch, as in
+[Pulse](../cores/pulse/src/lib.rs). The borrow can't escape the callback.
+Make as many visits as needed, even in steps with no new display image.
+The same renderer handles the final draw. A work visit neither consumes a
+display slot nor makes a previous picture repeatable.
+
+- `access.invalidated()` marks the **first work visit** on a device or after
+  reset, restore, a live option or accepted AV change. This is independent of
+  the draw target's `invalidated()`, which stays true until a fresh picture.
+  Don't overwrite the results of intermediate work when redrawing.
+- GL runs with the owning context current. Use private buffers or attachments
+  and restore changed state. Don't draw to the frontend framebuffer here.
+- On Vulkan, allocate your own command pool for `context.family()`. Use
+  `unsafe { context.submit(&submits, fence)? }` to enqueue work immediately.
+  The host locks the shared queue for submission only. The renderer supplies
+  barriers, keeps resources alive and waits on its own fence if the guest
+  needs the result now. Never submit the final `VkFrame` buffer yourself.
+- Keep guest-visible state recoverable outside the renderer. Save operations
+  don't acquire a graphics context. Return results to the machine before a
+  step ends if they cannot be reconstructed. Discarding a display image does
+  **not** undo submitted commands, VRAM writes or guest execution.
+
+This distinction follows Flycast's [render-to-texture and optional VRAM
+writeback](https://github.com/flyinghead/flycast/blob/6c97987589022eb883dcdc02c02ed69f1c44d247/core/rend/vulkan/drawer.cpp#L529-L578)
+and Beetle PSX's [conditional guest readback](https://github.com/libretro/beetle-psx-libretro/blob/0e58788ab10521f18a96c5b0a956589044a7c6c1/mednafen/psx/gpu_raster.h#L597-L646).
+Neither policy belongs in the frontend.
 
 ### Initialization and management
 
@@ -132,10 +182,14 @@ host composes. Existing imported C cores keep issuing their own commands.
 `None`. Hosts that return a provider keep it alive across frames.
 [`NativeSession::step_with`](../crates/retroflux-sdk/src/session.rs) checks the
 binding and generation before polling input in normal, observed and exported
-execution. For a fresh hardware frame, the provider renders first, then
-publishes only after the emulator, observer and AV checks succeed. Errors
-discard unpublished work. Software submissions keep their existing synchronous
-behavior. A wrong output or format is terminal, even if the core ignores it.
+execution. Forward `Graphics::work` synchronously to `Driver::work` with
+the device current. Pass the active queue requirements and a serialized
+submission callback to `VkContext::new`. The provider publishes a fresh
+hardware image or repeat only after the emulator, observer and AV checks
+succeed. Errors suppress publication, not GPU writes: GL may already have
+modified the frontend's framebuffer. Software submissions keep their existing
+synchronous behavior. A wrong output or format is terminal, even if the core
+ignores it.
 
 Native hosts can pass an owned GPU lease to
 [`FramePublisher`](../crates/retroflux-video/src/software/channel.rs) via
@@ -197,11 +251,19 @@ hooks. Keep callback storage alive independently of a stack load request.
   descriptors and backing objects alive through their required lifetime.
   Supply the image and commands before the hardware refresh. Respect layout,
   queue ownership and the frontend's lock. Do not present its swapchain.
+  [Vulkan v5](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/libretro-common/include/libretro_vulkan.h#L442-L480)
+  allows both modes: submit intermediate work under the queue lock; defer
+  the final buffer to the frontend via `set_command_buffers`.
 - **Both:** integrate callbacks into the [exporter's owner and reentry
   checks](../crates/retroflux-libretro-export/src/ffi.rs). A reset callback
   cannot return a Rust error: latch it, issue a diagnostic and request shutdown
   at a legal boundary. Separate the graphics lifetime from the loaded machine
   so cleanup is safe even if the frontend unloads content first.
+  During an AV update the frontend may synchronously destroy and reset the
+  context. Only the owner's device callbacks can borrow the binding, not
+  the running machine. As in [Beetle PSX](https://github.com/libretro/beetle-psx-libretro/blob/0e58788ab10521f18a96c5b0a956589044a7c6c1/rhi/rhi_lib_vulkan.c#L25214-L25232),
+  skip the interrupted presentation and start fresh at the next step,
+  even if the frontend rejected the mode change.
 
 Source decisions: RetroArch 1.22.2, revision
 `69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576`, [acceptance and callback
@@ -223,7 +285,10 @@ Use the [pinned Vulkan ABI and independent probes](clean-room.md#linux-hardware-
   [compares 20 frames](../cores/pulse-libretro/tests/graphics.rs) per API:
   software, native device and compiled export in Retroflux. It compares
   active pixels, audio, save RAM and state across input changes, reset and
-  restore. Linux also [checks GPU delivery and snapshot capture](../crates/retroflux-window/tests/sdk_graphics.rs).
+  restore. On the first work visit after invalidation Pulse also verifies
+  a four-byte GPU readback before drawing (GL buffer copy or Vulkan fill,
+  barrier and fence). This probe is separate from display transport.
+  Linux also [checks GPU delivery and snapshot capture](../crates/retroflux-window/tests/sdk_graphics.rs).
   Use a trusted build and matching devices. A missing device is not a pass.
 - Keep the independent [GL](../tools/hardware-bench.c) and [Vulkan](../tools/vulkan-bench.c)
   C fixtures and [presentation gate](hardware-bench.md#presentation-gate).

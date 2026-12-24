@@ -2,7 +2,9 @@ use std::any::Any;
 use std::ffi::CString;
 use std::ptr;
 
-use retroflux_core::graphics::{Api, Driver, Generation, GlRequirements, GraphicsError, Video};
+use retroflux_core::graphics::{
+    Api, Driver, Generation, GlRequirements, GraphicsError, RendererWork, Video,
+};
 use retroflux_graphics::gl::{
     GlContext,
     glow::{self, HasContext},
@@ -50,6 +52,10 @@ impl Device for Gl {
         self.driver.generation()
     }
 
+    fn work(&mut self, work: &mut RendererWork<'_>) -> Result<(), GraphicsError> {
+        self.driver.work(work)
+    }
+
     fn render(
         &mut self,
         picture: &dyn Any,
@@ -58,7 +64,6 @@ impl Device for Gl {
     ) -> Result<(), GraphicsError> {
         // SAFETY: acquired for this fresh frame only; zero is the default FBO.
         let fbo = u32::try_from(unsafe { (self.framebuffer)() })?;
-        self.driver.context_mut().set_framebuffer(fbo);
         if self.requirements.depth || self.requirements.stencil {
             let gl = self.driver.context().gl();
             // SAFETY: the supplied framebuffer is live in this current context.
@@ -82,6 +87,7 @@ impl Device for Gl {
                 }
             }
         }
+        self.driver.context_mut().set_framebuffer(fbo);
         self.driver.render(picture, extent, invalidated)
     }
 

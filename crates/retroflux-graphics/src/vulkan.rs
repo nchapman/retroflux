@@ -1,17 +1,18 @@
 //! Vulkan 1.0 graphics queue, top-down RGBA8 output. The host owns the device,
-//! waits for sync slots and submits commands. Renderers record into a borrowed
+//! waits for sync slots and submits the final picture. Renderers record into a borrowed
 //! primary command buffer, outside a render pass on entry and return. They must
 //! draw the entire image, synchronize their own draws and return the image in
 //! `COLOR_ATTACHMENT_OPTIMAL`. Only use raw commands in the owning thread's
 //! hooks. Never submit or reset the buffer, destroy host resources, or access
 //! borrowed handles after their lease. A cached framebuffer may only be used
-//! with the same [`VkFrame::target_id`].
+//! with the same [`VkFrame::target_id`]. Use [`VkContext::submit`] for
+//! independent work with renderer-owned command buffers before presentation.
 
 use std::{collections::BTreeMap, marker::PhantomData, rc::Rc};
 
 pub use ash;
 use ash::{Device, Instance, vk};
-use retroflux_core::graphics::{Api, Backend, Generation, GraphicsError};
+use retroflux_core::graphics::{Api, Backend, Generation, GraphicsError, VkRequirements};
 
 pub const FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
@@ -26,6 +27,34 @@ pub struct OutputImage {
     pub format: vk::Format,
 }
 
+type Submit = dyn Fn(&Device, &[vk::SubmitInfo<'_>], vk::Fence) -> Result<(), vk::Result>;
+
+fn supports(family: &vk::QueueFamilyProperties, requirements: VkRequirements) -> bool {
+    let mut required = vk::QueueFlags::GRAPHICS;
+    if requirements.compute {
+        required |= vk::QueueFlags::COMPUTE;
+    }
+    family.queue_count > 0 && family.queue_flags.contains(required)
+}
+
+#[cfg(test)]
+#[test]
+fn compute_requires_a_combined_family_with_a_live_queue() {
+    let mut family = vk::QueueFamilyProperties {
+        queue_flags: vk::QueueFlags::GRAPHICS,
+        queue_count: 1,
+        ..Default::default()
+    };
+    assert!(supports(&family, VkRequirements::GRAPHICS));
+    assert!(!supports(&family, VkRequirements::GRAPHICS_COMPUTE));
+    family.queue_flags = vk::QueueFlags::COMPUTE;
+    assert!(!supports(&family, VkRequirements::GRAPHICS_COMPUTE));
+    family.queue_flags |= vk::QueueFlags::GRAPHICS;
+    assert!(supports(&family, VkRequirements::GRAPHICS_COMPUTE));
+    family.queue_count = 0;
+    assert!(!supports(&family, VkRequirements::GRAPHICS_COMPUTE));
+}
+
 /// One borrowed device generation. Dropping it abandons handles without making
 /// driver calls; use [`Self::release`] for orderly teardown.
 pub struct VkContext {
@@ -33,6 +62,7 @@ pub struct VkContext {
     physical: vk::PhysicalDevice,
     device: Device,
     family: u32,
+    submit: Box<Submit>,
     slots: BTreeMap<u32, Slot>,
     recording: Option<u32>,
     _owner: PhantomData<Rc<()>>,
@@ -41,25 +71,56 @@ pub struct VkContext {
 impl VkContext {
     /// # Safety
     /// Supply matching live Vulkan objects and an enabled graphics queue family.
+    /// `submit` must serialize a synchronous vkQueueSubmit with all other
+    /// access to the presentation queue, releasing the queue before returning.
     /// Keep the device, instance and dispatch tables valid for all calls including
     /// renderer teardown. Never replace the context under a live renderer, or
-    /// destroy the renderer while submissions are pending. On revocation abandon
-    /// the entire driver instead.
+    /// destroy the renderer while submissions (including intermediate work)
+    /// are pending. On revocation abandon the entire driver instead.
     pub unsafe fn new(
         instance: Instance,
         physical: vk::PhysicalDevice,
         device: Device,
         family: u32,
-    ) -> Self {
-        Self {
+        requirements: VkRequirements,
+        submit: impl Fn(&Device, &[vk::SubmitInfo<'_>], vk::Fence) -> Result<(), vk::Result> + 'static,
+    ) -> Result<Self, GraphicsError> {
+        // SAFETY: the physical device belongs to this live instance.
+        let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
+        if !families
+            .get(family as usize)
+            .is_some_and(|f| supports(f, requirements))
+        {
+            return Err(
+                format!("Vulkan queue family {family} does not meet {requirements:?}").into(),
+            );
+        }
+        Ok(Self {
             instance,
             physical,
             device,
             family,
+            submit: Box::new(submit),
             slots: BTreeMap::new(),
             recording: None,
             _owner: PhantomData,
-        }
+        })
+    }
+
+    /// Submit intermediate work on the host's graphics queue without presenting.
+    /// The queue lock covers only submission, never a subsequent fence wait.
+    ///
+    /// # Safety
+    /// Call only during an intermediate renderer visit. Meet vkQueueSubmit's
+    /// requirements, use only renderer-owned resources, and keep them alive
+    /// until retired. Synchronize dependencies (including with the final draw)
+    /// yourself. Never submit a borrowed [`VkFrame`] command buffer.
+    pub unsafe fn submit(
+        &self,
+        submissions: &[vk::SubmitInfo<'_>],
+        fence: vk::Fence,
+    ) -> Result<(), vk::Result> {
+        (self.submit)(&self.device, submissions, fence)
     }
 
     pub fn device(&self) -> &Device {
@@ -157,11 +218,11 @@ impl VkContext {
 }
 
 impl Backend for VkContext {
-    type Requirements = ();
+    type Requirements = VkRequirements;
     type Frame<'a> = VkFrame<'a>;
 
-    fn api((): ()) -> Api {
-        Api::Vulkan
+    fn api(requirements: VkRequirements) -> Api {
+        Api::Vulkan(requirements)
     }
 
     fn frame(&self, extent: (u32, u32), invalidated: bool) -> VkFrame<'_> {

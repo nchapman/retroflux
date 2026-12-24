@@ -13,7 +13,10 @@ use retroflux_sdk::{
     GraphicsError, Output, PixelFormat, Renderer, Renderers, Step, Video,
 };
 
-struct Machine;
+struct Machine {
+    width: u32,
+    fps: f64,
+}
 struct Draw;
 const DISPLAY: Renderers<()> = Renderers::new()
     .with::<GlContext, Draw>()
@@ -22,6 +25,9 @@ const DISPLAY: Renderers<()> = Renderers::new()
 #[derive(Debug, PartialEq)]
 enum Event {
     Register,
+    Work(bool),
+    Update(u32),
+    Updated,
     Pixels(u32),
     Create,
     Poll,
@@ -42,6 +48,8 @@ thread_local! {
     static FAIL_CREATE: Cell<bool> = const { Cell::new(false) };
     static FAIL_STEP: Cell<bool> = const { Cell::new(false) };
     static REPEAT: Cell<bool> = const { Cell::new(false) };
+    static CHANGE: Cell<Option<f64>> = const { Cell::new(None) };
+    static WRONG_THREAD: Cell<bool> = const { Cell::new(false) };
     static REENTER: Cell<bool> = const { Cell::new(false) };
 }
 fn log(event: Event) {
@@ -78,21 +86,41 @@ impl Emulator for Machine {
     };
     const VIDEO: Video = DISPLAY.video();
     fn load(_: Content<'_>) -> Result<Self, CoreError> {
-        Ok(Self)
+        Ok(Self { width: 2, fps: 60. })
     }
     fn av_info(&self) -> AvInfo {
         AvInfo {
             geometry: Geometry {
-                width: 2,
+                width: self.width,
                 height: 1,
                 aspect_ratio: None,
             },
-            frames_per_second: 60.,
+            frames_per_second: self.fps,
             sample_rate_hz: 48000.,
         }
     }
     fn reset(&mut self) {}
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        if let Some(fps) = CHANGE.take() {
+            let work = |frame: &mut FrameContext<'_>| {
+                frame.with_renderer(&DISPLAY, |mut access| {
+                    access
+                        .get::<GlContext, Draw>()
+                        .ok_or("missing GL renderer")?;
+                    log(Work(access.invalidated()));
+                    Ok(())
+                })
+            };
+            work(frame)?;
+            let next = Self {
+                width: self.width + 1,
+                fps,
+            };
+            if frame.configure(next.av_info()) {
+                *self = next;
+            }
+            work(frame)?;
+        }
         match frame.output() {
             Output::Pixels => frame.present_rgb565(&[0; 2], 2, 1, 2)?,
             Output::Hardware if REPEAT.get() && frame.repeat_frame() => (),
@@ -191,6 +219,20 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
                 REQUEST.set(Some(*request));
                 true
             }
+            sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO | sys::RETRO_ENVIRONMENT_SET_GEOMETRY => {
+                log(Update(command));
+                let request = REQUEST.get().unwrap();
+                if WRONG_THREAD.get() {
+                    let reset = request.context_reset.unwrap();
+                    std::thread::spawn(move || reset()).join().unwrap();
+                    log(Updated);
+                    return true;
+                }
+                request.context_destroy.unwrap()();
+                request.context_reset.unwrap()();
+                log(Updated);
+                !REJECT.get()
+            }
             sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT => {
                 log(Pixels(data.cast::<u32>().read()));
                 true
@@ -220,7 +262,7 @@ fn start() {
 fn negotiation_generation_and_commit_through_foreign_callbacks() {
     let fresh = || Refresh(usize::MAX, 2, 1, 0);
     // SAFETY: one owner, explicit mock GL lifetime and static callbacks. The
-    // two guard probes intentionally make rejected calls without any payload.
+    // guard probes intentionally make rejected calls without any payload.
     unsafe {
         PREFERRED.set(sys::RETRO_HW_CONTEXT_VULKAN);
         start();
@@ -341,6 +383,76 @@ fn negotiation_generation_and_commit_through_foreign_callbacks() {
         retro_unload_game();
         retro_deinit();
         REENTER.set(false);
+
+        start();
+        reset();
+        retro_run();
+        assert_eq!(
+            LOG.take(),
+            [Register, Create, Poll, Render(6, true), fresh()]
+        );
+        // Repeat stays enabled throughout. Even a rejected mode change can
+        // retire the old picture, independently of SDK mode invalidation.
+        for (reject, command, width, target, first_visit) in [
+            (false, sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, 3, 7, true),
+            (false, sys::RETRO_ENVIRONMENT_SET_GEOMETRY, 4, 8, false),
+            (true, sys::RETRO_ENVIRONMENT_SET_GEOMETRY, 4, 9, false),
+        ] {
+            REJECT.set(reject);
+            CHANGE.set(Some(59.));
+            retro_run();
+            assert_eq!(
+                LOG.take(),
+                [
+                    Poll,
+                    Work(first_visit),
+                    Update(command),
+                    Destroy,
+                    Create,
+                    Updated,
+                    Work(true)
+                ]
+            );
+            retro_run();
+            retro_run();
+            assert_eq!(
+                LOG.take(),
+                [
+                    Poll,
+                    Render(target, true),
+                    Refresh(usize::MAX, width, 1, 0),
+                    Poll,
+                    Refresh(0, width, 1, 0)
+                ]
+            );
+        }
+        destroy();
+        retro_unload_game();
+        retro_deinit();
+        assert_eq!(LOG.take(), [Destroy]);
+        REJECT.set(false);
+
+        start();
+        reset();
+        CHANGE.set(Some(59.));
+        WRONG_THREAD.set(true);
+        retro_run();
+        destroy(); // The rejected reset revoked the old handles.
+        assert_eq!(
+            LOG.take(),
+            [
+                Register,
+                Create,
+                Poll,
+                Work(true),
+                Update(sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO),
+                Updated,
+                Shutdown
+            ]
+        );
+        retro_unload_game();
+        retro_deinit();
+        WRONG_THREAD.set(false);
 
         start();
         std::thread::spawn(move || reset()).join().unwrap();

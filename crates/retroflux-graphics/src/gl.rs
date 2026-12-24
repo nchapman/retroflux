@@ -3,7 +3,7 @@
 //! owner thread. Never retain or delete borrowed names, swap buffers, or
 //! perform driver cleanup from `Drop` (the context may already be lost).
 
-use std::{ffi::c_void, marker::PhantomData, num::NonZeroU32, rc::Rc};
+use std::{cell::Cell, ffi::c_void, marker::PhantomData, num::NonZeroU32, rc::Rc};
 
 pub use glow;
 use glow::HasContext;
@@ -12,7 +12,7 @@ use retroflux_core::graphics::{Api, Backend, GlRequirements, GraphicsError};
 /// Dispatch table for one live context generation, not a window or device owner.
 pub struct GlContext {
     gl: glow::Context,
-    framebuffer: Option<glow::NativeFramebuffer>,
+    next_framebuffer: Cell<Option<u32>>,
     _owner_thread: PhantomData<Rc<()>>,
 }
 
@@ -50,7 +50,7 @@ impl GlContext {
         }
         Ok(Self {
             gl,
-            framebuffer: None,
+            next_framebuffer: Cell::new(None),
             _owner_thread: PhantomData,
         })
     }
@@ -59,10 +59,10 @@ impl GlContext {
         &self.gl
     }
 
-    /// Host: set the borrowed draw target for this frame, not the generation.
+    /// Host: install a one-shot target immediately before calling `Driver::render`.
     /// Zero denotes the context's default framebuffer.
     pub fn set_framebuffer(&mut self, fbo: u32) {
-        self.framebuffer = NonZeroU32::new(fbo).map(glow::NativeFramebuffer);
+        self.next_framebuffer.set(Some(fbo));
     }
 }
 
@@ -75,8 +75,14 @@ impl Backend for GlContext {
     }
 
     fn frame(&self, extent: (u32, u32), invalidated: bool) -> GlFrame<'_> {
+        // Intermediate work can borrow this context, but not a past target.
+        let fbo = self
+            .next_framebuffer
+            .take()
+            .expect("no active GL draw target");
         GlFrame {
             context: self,
+            framebuffer: NonZeroU32::new(fbo).map(glow::NativeFramebuffer),
             extent,
             invalidated,
         }
@@ -98,6 +104,7 @@ impl Backend for GlContext {
 /// ```
 pub struct GlFrame<'a> {
     context: &'a GlContext,
+    framebuffer: Option<glow::NativeFramebuffer>,
     extent: (u32, u32),
     invalidated: bool,
 }
@@ -108,7 +115,7 @@ impl GlFrame<'_> {
     }
 
     pub fn framebuffer(&self) -> Option<glow::NativeFramebuffer> {
-        self.context.framebuffer
+        self.framebuffer
     }
 
     pub fn extent(&self) -> (u32, u32) {
@@ -163,6 +170,19 @@ mod tests {
         assert_eq!(next.framebuffer(), None);
         assert_eq!(next.extent(), (8, 4));
         assert!(!next.invalidated());
+    }
+
+    #[test]
+    #[should_panic(expected = "no active GL draw target")]
+    fn intermediate_work_cannot_recover_the_previous_draw_target() {
+        // SAFETY: The mock provides the typed GL queries used by load.
+        let mut context = unsafe { GlContext::load(loader) }.unwrap();
+        context.set_framebuffer(42);
+        assert_eq!(
+            context.frame((16, 8), true).framebuffer().unwrap().0.get(),
+            42
+        );
+        let _stale = context.frame((16, 8), false);
     }
 
     #[test]

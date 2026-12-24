@@ -51,6 +51,37 @@ const DISPLAY: Renderers<Bar> = {
     display.or_pixels(PixelFormat::Rgb565)
 };
 
+// Exercise synchronous GPU work independently of the final picture. Only a
+// discontinuity warrants stalling the CPU for the result.
+#[cfg(any(feature = "gl", feature = "vulkan"))]
+fn probe(frame: &mut FrameContext<'_>, column: usize) -> Result<(), CoreError> {
+    let word = 0x5055_4c00 | column as u32;
+    let result = frame.with_renderer(&DISPLAY, |mut access| {
+        if !access.invalidated() {
+            return Ok(None);
+        }
+        #[cfg(feature = "gl")]
+        if let Some((renderer, context)) =
+            access.get::<retroflux_graphics::gl::GlContext, gl::PulseGl>()
+        {
+            return renderer.probe(context, word).map(Some);
+        }
+        #[cfg(feature = "vulkan")]
+        if let Some((renderer, context)) =
+            access.get::<retroflux_graphics::vulkan::VkContext, vk::PulseVk>()
+        {
+            return renderer.probe(context, word).map(Some);
+        }
+        Err("unknown Pulse renderer".into())
+    })?;
+    if let Some(actual) = result
+        && actual != word
+    {
+        return Err(format!("Pulse GPU probe: expected {word:#x}, got {actual:#x}").into());
+    }
+    Ok(())
+}
+
 pub struct Pulse {
     start: usize,
     column: usize,
@@ -138,7 +169,11 @@ impl Emulator for Pulse {
             reverse,
         };
         match frame.output() {
-            Output::Hardware => frame.render(&DISPLAY, &bar)?,
+            Output::Hardware => {
+                #[cfg(any(feature = "gl", feature = "vulkan"))]
+                probe(frame, bar.column)?;
+                frame.render(&DISPLAY, &bar)?;
+            }
             Output::Pixels => bar.present_rgb565(frame),
         }
 

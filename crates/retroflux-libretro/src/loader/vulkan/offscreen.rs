@@ -1,7 +1,9 @@
 use std::any::Any;
 
 use ash::vk;
-use retroflux_core::graphics::{Api, Driver, Generation, GraphicsError, Video};
+use retroflux_core::graphics::{
+    Api, Driver, Generation, GraphicsError, RendererWork, Video, VkRequirements,
+};
 use retroflux_graphics::vulkan::VkContext;
 
 use super::frame::Source;
@@ -15,11 +17,15 @@ struct Offscreen {
 
 pub(in crate::loader) fn create(
     video: Video,
+    requirements: VkRequirements,
     extent: (u32, u32),
 ) -> Result<(Box<dyn Device>, Generation), GraphicsError> {
     let mut backend = Vulkan::new()?;
     backend.prepare(Negotiation::default())?;
-    let context = &backend.active.as_ref().unwrap().context;
+    let session = backend.active.as_ref().unwrap();
+    let context = &session.context;
+    let shared = session.shared.clone();
+    let queue = context.queue;
     // SAFETY: These objects belong to the same live device and graphics queue.
     // Offscreen retains the owner through renderer and slot teardown.
     let vk = unsafe {
@@ -28,9 +34,13 @@ pub(in crate::loader) fn create(
             context.gpu,
             context.device.clone(),
             context.family,
-        )
+            requirements,
+            move |device, submits, fence| {
+                shared.with_queue(|| device.queue_submit(queue, submits, fence))
+            },
+        )?
     };
-    let driver = Driver::create(video, vk, Api::Vulkan)?;
+    let driver = Driver::create(video, vk, Api::Vulkan(requirements))?;
     let generation = driver.generation();
     let mut device = Box::new(Offscreen {
         driver: Some(driver),
@@ -56,6 +66,10 @@ impl Offscreen {
 impl Device for Offscreen {
     fn prepare(&mut self, _extent: (u32, u32)) -> Result<Generation, GraphicsError> {
         Ok(self.driver.as_ref().unwrap().generation())
+    }
+
+    fn work(&mut self, work: &mut RendererWork<'_>) -> Result<(), GraphicsError> {
+        self.driver.as_mut().unwrap().work(work)
     }
 
     fn render(

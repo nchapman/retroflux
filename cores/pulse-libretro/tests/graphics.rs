@@ -111,7 +111,8 @@ fn compare(api: HardwareApi) {
         assert!(
             matches!(
                 (api, native.video.backend()),
-                (HardwareApi::GlCore, Some(Api::Gl(_))) | (HardwareApi::Vulkan, Some(Api::Vulkan))
+                (HardwareApi::GlCore, Some(Api::Gl(_)))
+                    | (HardwareApi::Vulkan, Some(Api::Vulkan(_)))
             ),
             "requested {api:?}, got {:?}",
             native.video.backend()

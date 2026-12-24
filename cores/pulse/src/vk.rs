@@ -2,17 +2,127 @@
 
 use std::collections::BTreeMap;
 
-use retroflux_graphics::vulkan::{FORMAT, VkContext, VkFrame, ash::vk};
-use retroflux_sdk::{Generation, GraphicsError, Renderer};
+use retroflux_graphics::vulkan::{
+    FORMAT, VkContext, VkFrame,
+    ash::{self, vk},
+};
+use retroflux_sdk::{Generation, GraphicsError, Renderer, VkRequirements};
 
 use super::Bar;
 
 pub(super) struct PulseVk {
     pass: vk::RenderPass,
+    probe: Probe,
     buffers: BTreeMap<u32, (Generation, vk::Framebuffer)>,
 }
 
+#[derive(Default)]
+struct Probe {
+    buffer: vk::Buffer,
+    memory: vk::DeviceMemory,
+    pool: vk::CommandPool,
+    fence: vk::Fence,
+    pending: bool,
+}
+
+impl Probe {
+    fn wait(&mut self, device: &ash::Device) -> Result<(), GraphicsError> {
+        // SAFETY: This probe has just submitted work to this device with its own fence.
+        unsafe { device.wait_for_fences(&[self.fence], true, 10_000_000_000)? };
+        self.pending = false;
+        Ok(())
+    }
+
+    fn run(&mut self, context: &VkContext, word: u32) -> Result<u32, GraphicsError> {
+        let device = context.device();
+        let info = vk::BufferCreateInfo::default()
+            .size(4)
+            .usage(vk::BufferUsageFlags::TRANSFER_DST);
+        // SAFETY: Private resources on the context's device and queue family.
+        // Bind compatible memory at offset zero and record only the four-byte
+        // fill. The barrier and fence make its result visible to the CPU.
+        unsafe {
+            self.buffer = device.create_buffer(&info, None)?;
+            let req = device.get_buffer_memory_requirements(self.buffer);
+            let props = context
+                .instance()
+                .get_physical_device_memory_properties(context.physical());
+            let flags =
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+            let index = (0..props.memory_type_count)
+                .find(|&i| {
+                    req.memory_type_bits & (1 << i) != 0
+                        && props.memory_types[i as usize]
+                            .property_flags
+                            .contains(flags)
+                })
+                .ok_or("no coherent Vulkan probe memory")?;
+            let alloc = vk::MemoryAllocateInfo::default()
+                .allocation_size(req.size)
+                .memory_type_index(index);
+            self.memory = device.allocate_memory(&alloc, None)?;
+            device.bind_buffer_memory(self.buffer, self.memory, 0)?;
+
+            let pool = vk::CommandPoolCreateInfo::default().queue_family_index(context.family());
+            self.pool = device.create_command_pool(&pool, None)?;
+            let commands = vk::CommandBufferAllocateInfo::default()
+                .command_pool(self.pool)
+                .level(vk::CommandBufferLevel::PRIMARY)
+                .command_buffer_count(1);
+            let command = device.allocate_command_buffers(&commands)?[0];
+            device.begin_command_buffer(command, &vk::CommandBufferBeginInfo::default())?;
+            device.cmd_fill_buffer(command, self.buffer, 0, 4, word);
+            let barrier = vk::MemoryBarrier::default()
+                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .dst_access_mask(vk::AccessFlags::HOST_READ);
+            device.cmd_pipeline_barrier(
+                command,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::HOST,
+                vk::DependencyFlags::empty(),
+                &[barrier],
+                &[],
+                &[],
+            );
+            device.end_command_buffer(command)?;
+            self.fence = device.create_fence(&vk::FenceCreateInfo::default(), None)?;
+            let submit = vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&command));
+            context.submit(&[submit], self.fence)?;
+            self.pending = true;
+            self.wait(device)?;
+            let ptr = device.map_memory(self.memory, 0, 4, vk::MemoryMapFlags::empty())?;
+            let result = ptr.cast::<u32>().read();
+            device.unmap_memory(self.memory);
+            Ok(result)
+        }
+    }
+
+    fn release(self, context: &VkContext) {
+        let device = context.device();
+        // SAFETY: Never submitted or retired. Null handles are valid on partial
+        // creation and destroying the pool frees its command buffer.
+        unsafe {
+            device.destroy_fence(self.fence, None);
+            device.destroy_command_pool(self.pool, None);
+            device.destroy_buffer(self.buffer, None);
+            device.free_memory(self.memory, None);
+        }
+    }
+}
+
 impl PulseVk {
+    pub(super) fn probe(&mut self, context: &VkContext, word: u32) -> Result<u32, GraphicsError> {
+        if self.probe.pending {
+            return Err("previous Vulkan probe still pending".into());
+        }
+        let result = self.probe.run(context, word);
+        // A failed wait doesn't guarantee retirement. Leave cleanup to destroy.
+        if !self.probe.pending {
+            std::mem::take(&mut self.probe).release(context);
+        }
+        result
+    }
+
     fn framebuffer(&mut self, frame: &VkFrame<'_>) -> Result<vk::Framebuffer, GraphicsError> {
         if let Some(&(id, buffer)) = self.buffers.get(&frame.slot())
             && id == frame.target_id()
@@ -43,7 +153,7 @@ impl PulseVk {
 }
 
 impl Renderer<VkContext, Bar> for PulseVk {
-    const REQUIREMENTS: () = ();
+    const REQUIREMENTS: VkRequirements = VkRequirements::GRAPHICS_COMPUTE;
 
     fn create(context: &VkContext) -> Result<Self, GraphicsError> {
         let layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
@@ -67,6 +177,7 @@ impl Renderer<VkContext, Bar> for PulseVk {
         let pass = unsafe { context.device().create_render_pass(&info, None)? };
         Ok(Self {
             pass,
+            probe: Probe::default(),
             buffers: BTreeMap::new(),
         })
     }
@@ -109,6 +220,9 @@ impl Renderer<VkContext, Bar> for PulseVk {
     }
 
     fn destroy(self, context: &VkContext) {
+        // Even on a probe timeout the owner retires the entire submission
+        // queue (not just the presentation slots) before calling destroy.
+        self.probe.release(context);
         // SAFETY: Host has retired all submissions on the original device.
         unsafe {
             for (_, buffer) in self.buffers.into_values() {
@@ -117,6 +231,50 @@ impl Renderer<VkContext, Bar> for PulseVk {
             context.device().destroy_render_pass(self.pass, None);
         }
     }
+}
+
+#[test]
+fn probe_wait_is_bounded_and_failure_keeps_resources_until_retirement() {
+    use vk::Handle;
+
+    extern "system" fn wait(
+        _: vk::Device,
+        _: u32,
+        _: *const vk::Fence,
+        _: vk::Bool32,
+        timeout: u64,
+    ) -> vk::Result {
+        if timeout == u64::MAX {
+            vk::Result::SUCCESS
+        } else {
+            vk::Result::TIMEOUT
+        }
+    }
+
+    // SAFETY: Only the typed vkWaitForFences stub is called; no real device.
+    let device = unsafe {
+        ash::Device::load_with(
+            |name| {
+                if name == c"vkWaitForFences" {
+                    wait as vk::PFN_vkWaitForFences as *const _
+                } else {
+                    std::ptr::null()
+                }
+            },
+            vk::Device::from_raw(1),
+        )
+    };
+    let mut probe = Probe {
+        fence: vk::Fence::from_raw(1),
+        pending: true,
+        ..Default::default()
+    };
+    let error = probe.wait(&device).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<vk::Result>(),
+        Some(&vk::Result::TIMEOUT)
+    );
+    assert!(probe.pending);
 }
 
 fn color(float32: [f32; 4]) -> vk::ClearValue {

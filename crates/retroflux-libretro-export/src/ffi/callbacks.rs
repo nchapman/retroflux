@@ -10,12 +10,37 @@ use retroflux_core::{
 };
 use retroflux_sdk::{CoreError, CoreOption, Emulator};
 
+use super::hardware::Hardware;
 use crate::{VideoGeometry, sys};
 
+// RetroArch 69a4f0e runloop.c:2704 can synchronously restart video drivers.
+// Lend the binding, never the borrowed machine, to this thread's callbacks.
+pub(super) struct AvUpdate {
+    pub owner: *const AtomicBool, // identity only, never dereferenced
+    pub probe: bool,
+    hardware: Option<Hardware>,
+    environment: sys::retro_environment_t,
+    changed: bool,
+}
+
 thread_local! {
-    // Identity only, never dereferenced. Only the owner making a full AV
-    // change may service a nested metadata probe for this export.
-    pub(super) static AV_UPDATE: Cell<*const AtomicBool> = const { Cell::new(ptr::null()) };
+    pub(super) static AV_UPDATE: Cell<Option<AvUpdate>> = const { Cell::new(None) };
+}
+
+impl AvUpdate {
+    pub fn context(&mut self, f: impl FnOnce(&mut Hardware, &Callbacks)) -> bool {
+        let Some(hw) = &mut self.hardware else {
+            return false;
+        };
+        self.changed = true;
+        // Reset needs only the live environment for GET_HW_RENDER_INTERFACE.
+        let cb = Callbacks {
+            environment: self.environment,
+            ..Default::default()
+        };
+        f(hw, &cb);
+        true
+    }
 }
 
 // Populated during registration and load. All calls below are synchronous on
@@ -209,6 +234,8 @@ impl Callbacks {
 
 pub(super) struct Bridge<'a> {
     pub cb: &'a Callbacks,
+    pub hardware: RefCell<&'a mut Option<Hardware>>,
+    pub interrupted: Cell<bool>,
     pub format: Option<PixelFormat>,
     pub av: &'a Cell<AvInfo>,
     pub geometry: VideoGeometry,
@@ -285,14 +312,22 @@ impl AvSink for &Bridge<'_> {
                     ptr::from_mut(&mut mode).cast(),
                 )
             };
-            let previous = AV_UPDATE.replace(if viewport_only {
-                ptr::null()
-            } else {
-                self.failed
-            });
+            let previous = AV_UPDATE.replace(Some(AvUpdate {
+                owner: self.failed,
+                probe: !viewport_only,
+                hardware: self.hardware.borrow_mut().take(),
+                environment: Some(env),
+                changed: false,
+            }));
             // SAFETY: each command reads its corresponding live struct synchronously.
             let accepted = unsafe { env(command, payload) };
-            AV_UPDATE.set(previous);
+            let update = AV_UPDATE.replace(previous).expect("active AV update");
+            **self.hardware.borrow_mut() = update.hardware;
+            if update.changed {
+                self.interrupted.set(true);
+                // Even a rejected AV change can have replaced the device.
+                self.last_pitch.set(None);
+            }
             if !accepted || self.failed.load(Relaxed) {
                 return false;
             }
@@ -389,13 +424,12 @@ impl InputSource for &Bridge<'_> {
 
 pub(super) struct VideoBridge<'a> {
     pub bridge: &'a Bridge<'a>,
-    pub hardware: Option<&'a mut super::hardware::Hardware>,
     pub pending: Option<(u32, u32)>,
 }
 
 impl VideoSink for VideoBridge<'_> {
     fn graphics(&mut self) -> Option<&mut dyn retroflux_core::graphics::Graphics> {
-        self.hardware.as_ref()?;
+        self.bridge.hardware.borrow().as_ref()?;
         Some(self)
     }
 
@@ -404,7 +438,7 @@ impl VideoSink for VideoBridge<'_> {
             return;
         }
         if let Some(video) = self.bridge.cb.video
-            && self.hardware.is_none()
+            && self.bridge.hardware.borrow().is_none()
             && Some(frame.format) == self.bridge.format
             && frame.width == self.bridge.av.get().geometry.width
             && frame.height == self.bridge.av.get().geometry.height
@@ -464,14 +498,14 @@ impl VideoSink for VideoBridge<'_> {
             return false;
         };
         let g = self.bridge.av.get().geometry;
-        if let Some(hw) = &mut self.hardware {
+        if let Some(hw) = self.bridge.hardware.borrow_mut().as_mut() {
             hw.repeated();
         }
         // SAFETY: frontend accepts null to repeat the preceding frame.
         unsafe { video(ptr::null(), g.width, g.height, pitch) };
         trace!(
             "video format={} width={} height={} pitch={pitch} duplicate=true",
-            if self.hardware.is_some() {
+            if self.bridge.hardware.borrow().is_some() {
                 "hardware"
             } else {
                 super::oracle::format_name(self.bridge.format.unwrap())
@@ -512,5 +546,47 @@ impl AudioSink for &Bridge<'_> {
             return samples.len();
         }
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use retroflux_core::{Geometry, graphics::Graphics};
+
+    use super::*;
+
+    #[test]
+    fn an_interrupted_pending_target_needs_no_device_or_refresh_to_finish() {
+        // FrameContext currently prevents configure after render. Exercise
+        // the host boundary directly with a target drawn before teardown.
+        let mut hardware = None;
+        let bridge = Bridge {
+            cb: &Callbacks::default(),
+            hardware: RefCell::new(&mut hardware),
+            interrupted: Cell::new(true),
+            format: None,
+            av: &Cell::new(AvInfo {
+                geometry: Geometry {
+                    width: 2,
+                    height: 1,
+                    aspect_ratio: None,
+                },
+                frames_per_second: 60.,
+                sample_rate_hz: 0.,
+            }),
+            geometry: VideoGeometry::EXACT,
+            last_pitch: &Cell::new(None),
+            can_dupe: OnceCell::new(),
+            disconnected: &HashSet::new(),
+            failed: &AtomicBool::new(false),
+        };
+        let mut video = VideoBridge {
+            bridge: &bridge,
+            pending: Some((2, 1)),
+        };
+        video.finish().unwrap();
+        assert!(video.pending.is_none());
+        assert_eq!(bridge.last_pitch.get(), None);
+        assert!(!video.repeat_frame());
     }
 }

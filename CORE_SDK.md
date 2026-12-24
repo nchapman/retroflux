@@ -20,7 +20,9 @@ and inverts the tone. A one-byte `.pulse` file can specify a starting column
 check pixels, samples, polling, reset and invalid content, not just frame counts.
 
 **Need hardware rendering?** Register direct GL Core or Vulkan renderers
-alongside the machine. See [hardware video](docs/sdk-video.md) for Pulse's
+alongside the machine. Use `frame.render` for display, and optionally
+`frame.with_renderer` for GPU work the guest needs before presentation.
+See [hardware video](docs/sdk-video.md) for Pulse's
 renderer lifecycle, optional software fallback, native host and export.
 Run `mise run sdk:graphics` on macOS or Linux with matching devices.
 

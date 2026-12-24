@@ -35,10 +35,21 @@ impl GlRequirements {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VkRequirements {
+    /// Require compute commands on the same queue used for graphics.
+    pub compute: bool,
+}
+
+impl VkRequirements {
+    pub const GRAPHICS: Self = Self { compute: false };
+    pub const GRAPHICS_COMPUTE: Self = Self { compute: true };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Api {
     Gl(GlRequirements),
     /// Vulkan 1.0 graphics queue. No optional extensions or features assumed.
-    Vulkan,
+    Vulkan(VkRequirements),
 }
 
 /// Implemented by the device bindings. The target borrows this generation.
@@ -107,6 +118,11 @@ impl Default for Generation {
     }
 }
 
+/// One synchronous, owner-thread visit to the live renderer and its context.
+/// Hosts forward this to [`Driver::work`] without acquiring a display target.
+pub type RendererWork<'a> =
+    dyn FnMut(Generation, &mut dyn Any, &dyn Any) -> Result<(), GraphicsError> + 'a;
+
 /// Host half of the frame transaction. Never publish in `render`: the guest
 /// or an observer can still fail after drawing. Keep the context alive until
 /// the renderer is destroyed, independently of the borrowed session services.
@@ -119,6 +135,8 @@ pub trait Graphics {
         video: Video,
         extent: (u32, u32),
     ) -> Result<Option<Generation>, GraphicsError>;
+    /// Invoke once with the context current. Submitted work is not rolled back by discard.
+    fn work(&mut self, work: &mut RendererWork<'_>) -> Result<(), GraphicsError>;
     fn render(
         &mut self,
         picture: &dyn Any,
@@ -217,6 +235,7 @@ impl<P: 'static> Default for Renderers<P> {
 }
 
 trait Instance {
+    fn renderer(&mut self) -> &mut dyn Any;
     fn render(
         &mut self,
         context: &dyn Any,
@@ -230,6 +249,9 @@ trait Instance {
 struct Typed<B, P, R>(R, PhantomData<fn(&B, &P)>);
 
 impl<B: Backend, P: 'static, R: Renderer<B, P>> Instance for Typed<B, P, R> {
+    fn renderer(&mut self) -> &mut dyn Any {
+        &mut self.0
+    }
     fn render(
         &mut self,
         context: &dyn Any,
@@ -280,6 +302,10 @@ impl<B: Backend> Driver<B> {
     pub fn generation(&self) -> Generation {
         self.generation
     }
+    /// Borrow the same renderer that will later draw the display image.
+    pub fn work(&mut self, work: &mut RendererWork<'_>) -> Result<(), GraphicsError> {
+        work(self.generation, self.renderer.renderer(), &self.context)
+    }
     pub fn render(
         &mut self,
         picture: &dyn Any,
@@ -289,6 +315,8 @@ impl<B: Backend> Driver<B> {
         self.renderer
             .render(&self.context, picture, extent, invalidated)
     }
+    /// Retire all work, including independent submissions, before calling.
+    /// If the host cannot establish retirement, abandon the driver instead.
     pub fn destroy(self) {
         self.renderer.destroy(&self.context);
     }

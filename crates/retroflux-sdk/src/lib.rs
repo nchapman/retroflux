@@ -12,7 +12,7 @@ mod session;
 
 pub use content::PathContent;
 pub use firmware::{Firmware, FirmwareRequirement, MAX_FIRMWARE_BYTES, valid_firmware_name};
-pub use frame::{FrameContext, Pixels};
+pub use frame::{FrameContext, Pixels, RendererAccess};
 pub use memory::{BankWindow, InspectMemory, LogicalAddress, MemoryRegion};
 pub use options::{CoreOption, InputDescriptor, OptionCategory, OptionMetadata};
 pub use retroflux_core::{

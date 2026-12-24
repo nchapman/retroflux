@@ -4,8 +4,9 @@
 //! frontend must supply a current matching context during reset, frame and
 //! destroy, valid GL entry points or a complete Vulkan v5 interface, and
 //! retire all uses of a sync index before its wait returns. Invoke context
-//! callbacks on the owner thread between core calls, before deinit. A reset
-//! without destroy revokes the previous generation without driver cleanup.
+//! callbacks on the owner thread before deinit, between core calls or during
+//! the AV updates described below. A reset without destroy revokes the previous
+//! generation without driver cleanup.
 //!
 //! At load and on option updates, a `GET_VARIABLE` value outside the declared
 //! choices (including invalid UTF-8) selects the declared default. An unsupported
@@ -26,7 +27,10 @@
 //!
 //! # Safety contract for the frontend
 //! Follow the pinned libretro ABI. Make stateful calls serially on one thread
-//! from callback registration through deinit, without reentry. During
+//! from callback registration through deinit, without unrelated reentry.
+//! During `SET_SYSTEM_AV_INFO` or `SET_GEOMETRY`, the frontend may synchronously
+//! destroy and reset a negotiated context. An interrupted draw is skipped until
+//! the session prepares the new generation. During
 //! `SET_SYSTEM_AV_INFO` only, a nested `retro_set_environment` with a non-null
 //! callback may probe no-content support without replacing the live callback.
 //! Registered callbacks must remain callable through deinit, not unwind, and

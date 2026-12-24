@@ -19,6 +19,7 @@ pub struct NativeSession<E> {
     mode: AvInfo,
     video_scale: u32,
     can_repeat: bool,
+    work_generation: Option<Generation>,
     graphics_id: SessionId,
     selection: Selection,
     state: State,
@@ -197,6 +198,7 @@ impl<E: Emulator> NativeSession<E> {
             mode,
             video_scale,
             can_repeat: false,
+            work_generation: None,
             graphics_id: SessionId::new(),
             selection: Selection::Unselected,
             battery,
@@ -335,6 +337,7 @@ impl<E: Emulator> NativeSession<E> {
         // Reset, restore and live options can all change what the next image
         // means, even if the host still has pixels of the right dimensions.
         self.can_repeat = false;
+        self.work_generation = None;
         self.state = previous;
         Ok(())
     }
@@ -454,6 +457,7 @@ impl<E: Emulator> NativeSession<E> {
         let mut frame = FrameContext {
             mode: &mut self.mode,
             can_repeat: &mut self.can_repeat,
+            work_generation: &mut self.work_generation,
             av: host.av,
             battery: &self.battery,
             rtc: &self.rtc,

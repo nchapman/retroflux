@@ -1,8 +1,8 @@
-use std::cell::Cell;
+use std::{any::Any, cell::Cell, marker::PhantomData};
 
 use retroflux_core::{AudioSink, AvInfo, AvSink, InputSource, PixelFormat, VideoFrame, VideoSink};
 
-use crate::{Control, CoreError, Output, Renderers, StereoSample};
+use crate::{Backend, Control, CoreError, Generation, Output, Renderer, Renderers, StereoSample};
 
 pub(crate) enum Submission {
     Pixels(Option<PixelFormat>),
@@ -20,9 +20,33 @@ pub enum Pixels<'a, const W: usize, const H: usize> {
     Xrgb8888(&'a [[u32; W]; H]),
 }
 
+/// A scoped borrow of the active implementation, without a presentation target.
+/// Only available on the session thread during [`FrameContext::with_renderer`].
+pub struct RendererAccess<'a, P> {
+    renderer: &'a mut dyn Any,
+    context: &'a dyn Any,
+    invalidated: bool,
+    picture: PhantomData<fn(&P)>,
+}
+
+impl<P: 'static> RendererAccess<'_, P> {
+    /// First visit on this generation or after reset, restore, a live option
+    /// change or accepted AV configuration. Rebuild from guest state here.
+    pub fn invalidated(&self) -> bool {
+        self.invalidated
+    }
+
+    /// Borrow the selected renderer and its live backend, or None if another
+    /// registered implementation was selected. Dispatch once per batch, not per draw.
+    pub fn get<B: Backend, R: Renderer<B, P>>(&mut self) -> Option<(&mut R, &B)> {
+        Some((self.renderer.downcast_mut()?, self.context.downcast_ref()?))
+    }
+}
+
 /// Frame-scoped services. Input is already polled and stays stable for this call.
 pub struct FrameContext<'a> {
     pub(crate) mode: &'a mut AvInfo,
+    pub(crate) work_generation: &'a mut Option<Generation>,
     pub(crate) can_repeat: &'a mut bool,
     pub(crate) av: &'a mut dyn AvSink,
     pub(crate) rtc: &'a [Cell<u8>],
@@ -40,6 +64,41 @@ impl FrameContext<'_> {
             Submission::Pixels(_) => Output::Pixels,
             _ => Output::Hardware,
         }
+    }
+
+    /// Run intermediate GPU work and return its result before continuing the
+    /// guest. May be called repeatedly before drawing or repeating. No display
+    /// target is acquired; successful submissions survive a discarded picture.
+    /// Propagate errors: a failed visit terminates the step even if ignored.
+    pub fn with_renderer<P: 'static, T>(
+        &mut self,
+        _display: &Renderers<P>,
+        visit: impl FnOnce(RendererAccess<'_, P>) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        if !matches!(self.submission, Submission::Idle) {
+            return self.reject("renderer work requires hardware before presentation");
+        }
+        self.submission = Submission::Drawing;
+        let mut visit = Some(visit);
+        let mut output = None;
+        let graphics = self
+            .video
+            .graphics()
+            .ok_or("graphics provider disappeared")?;
+        graphics.work(&mut |generation, renderer, context| {
+            let run = visit.take().ok_or("renderer visited twice")?;
+            output = Some(run(RendererAccess {
+                renderer,
+                context,
+                invalidated: *self.work_generation != Some(generation),
+                picture: PhantomData,
+            })?);
+            *self.work_generation = Some(generation);
+            Ok(())
+        })?;
+        let value = output.ok_or("graphics provider skipped renderer work")?;
+        self.submission = Submission::Idle;
+        Ok(value)
     }
 
     /// Draw with the selected renderer, borrowing the picture only until return.
@@ -62,7 +121,7 @@ impl FrameContext<'_> {
         Ok(())
     }
 
-    fn reject(&mut self, message: &'static str) -> Result<(), CoreError> {
+    fn reject<T>(&mut self, message: &'static str) -> Result<T, CoreError> {
         self.submission = match self.submission {
             Submission::Drawing | Submission::Ready => Submission::Drawing,
             _ => Submission::Failed,
@@ -87,6 +146,9 @@ impl FrameContext<'_> {
                 self.submission = Submission::Idle;
                 *self.can_repeat = true;
                 Ok(())
+            }
+            Submission::Repeated if !self.video.repeat_frame() => {
+                Err("host rejected an advertised hardware repeat".into())
             }
             Submission::Drawing | Submission::Failed => {
                 Err("invalid or failed graphics submission".into())
@@ -135,6 +197,7 @@ impl FrameContext<'_> {
             return false;
         }
         *self.mode = info;
+        *self.work_generation = None;
         *self.can_repeat = false;
         true
     }
@@ -159,7 +222,7 @@ impl FrameContext<'_> {
         if !matches!(self.submission, Submission::Idle | Submission::Pixels(_))
             || !*self.can_repeat
             || !self.video.supports_repeat()
-            || !self.video.repeat_frame()
+            || (matches!(self.submission, Submission::Pixels(_)) && !self.video.repeat_frame())
         {
             return false;
         }

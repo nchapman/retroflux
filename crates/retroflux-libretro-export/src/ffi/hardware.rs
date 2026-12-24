@@ -1,10 +1,13 @@
 //! Frontend-owned device, export-owned renderer. SET_HW_RENDER installs the
 //! callbacks, not a device (RetroArch 69a4f0e, runloop.c:2274-2336).
 use std::any::Any;
+use std::cell::RefMut;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use retroflux_core::graphics::{Api, Generation, Graphics, GraphicsError, SessionId, Video};
+use retroflux_core::graphics::{
+    Api, Generation, Graphics, GraphicsError, RendererWork, SessionId, Video,
+};
 
 use super::{Callbacks, callbacks::VideoBridge};
 use crate::sys;
@@ -15,6 +18,7 @@ mod gl;
 mod vulkan;
 
 trait Device {
+    fn work(&mut self, work: &mut RendererWork<'_>) -> Result<(), GraphicsError>;
     fn generation(&self) -> Generation;
     fn render(
         &mut self,
@@ -40,7 +44,7 @@ pub(super) struct Hardware {
 fn kind(api: Api) -> u32 {
     match api {
         Api::Gl(_) => sys::RETRO_HW_CONTEXT_OPENGL_CORE,
-        Api::Vulkan => sys::RETRO_HW_CONTEXT_VULKAN,
+        Api::Vulkan(_) => sys::RETRO_HW_CONTEXT_VULKAN,
     }
 }
 
@@ -50,7 +54,7 @@ fn supported(api: Api) -> bool {
             feature = "gl",
             any(target_os = "linux", target_os = "macos")
         )),
-        Api::Vulkan => cfg!(all(feature = "vulkan", target_os = "linux")),
+        Api::Vulkan(_) => cfg!(all(feature = "vulkan", target_os = "linux")),
     }
 }
 
@@ -143,7 +147,7 @@ impl Hardware {
             #[cfg(feature = "gl")]
             Api::Gl(req) => gl::create(_video, req, &self.request),
             #[cfg(feature = "vulkan")]
-            Api::Vulkan => vulkan::create(_video, _cb),
+            Api::Vulkan(req) => vulkan::create(_video, req, _cb),
             #[cfg(not(all(feature = "gl", feature = "vulkan")))]
             _ => Err("unsupported hardware context".into()),
         }
@@ -172,13 +176,14 @@ impl Hardware {
 }
 
 impl VideoBridge<'_> {
-    fn device(&mut self) -> Result<&mut dyn Device, GraphicsError> {
+    fn device(&self) -> Result<RefMut<'_, Box<dyn Device>>, GraphicsError> {
         if self.bridge.failed.load(Relaxed) {
             return Err("frontend callback failed".into());
         }
-        let hw = self.hardware.as_mut().ok_or("hardware not negotiated")?;
-        let device = hw.device.as_mut().ok_or("hardware context not reset")?;
-        Ok(device.as_mut())
+        RefMut::filter_map(self.bridge.hardware.borrow_mut(), |hw| {
+            hw.as_mut()?.device.as_mut()
+        })
+        .map_err(|_| "hardware context not reset".into())
     }
 }
 
@@ -190,7 +195,9 @@ impl Graphics for VideoBridge<'_> {
         _: (u32, u32),
     ) -> Result<Option<Generation>, GraphicsError> {
         if self
+            .bridge
             .hardware
+            .borrow()
             .as_ref()
             .is_none_or(|hw| hw.session != session)
         {
@@ -199,7 +206,9 @@ impl Graphics for VideoBridge<'_> {
         if self.bridge.cb.video.is_none() {
             return Err("missing video refresh callback".into());
         }
-        Ok(Some(self.device()?.generation()))
+        let generation = self.device()?.generation();
+        self.bridge.interrupted.set(false);
+        Ok(Some(generation))
     }
 
     fn render(
@@ -212,13 +221,28 @@ impl Graphics for VideoBridge<'_> {
         if self.pending.is_some() || extent != (geometry.width, geometry.height) {
             return Err("invalid hardware submission".into());
         }
-        self.device()?.render(picture, extent, invalidated)?;
+        // The SDK learns the replacement generation only at prepare. Consume
+        // the interrupted submission without drawing on an unreported device.
+        if !self.bridge.interrupted.get() {
+            self.device()?.render(picture, extent, invalidated)?;
+        }
         self.pending = Some(extent);
         Ok(())
     }
 
+    fn work(&mut self, work: &mut RendererWork<'_>) -> Result<(), GraphicsError> {
+        if self.pending.is_some() {
+            return Err("renderer work after draw".into());
+        }
+        self.device()?.work(work)
+    }
+
     fn finish(&mut self) -> Result<(), GraphicsError> {
         let (width, height) = self.pending.take().ok_or("missing hardware submission")?;
+        // A reset can also retire an already drawn target before publication.
+        if self.bridge.interrupted.get() {
+            return Ok(());
+        }
         let refresh = self
             .bridge
             .cb
@@ -241,7 +265,9 @@ impl Graphics for VideoBridge<'_> {
 
     fn discard(&mut self) {
         self.pending = None;
-        if let Ok(device) = self.device() {
+        if !self.bridge.interrupted.get()
+            && let Ok(mut device) = self.device()
+        {
             device.discard();
         }
     }

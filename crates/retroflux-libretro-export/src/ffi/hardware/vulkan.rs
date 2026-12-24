@@ -1,10 +1,12 @@
 //! libretro_vulkan.h v5. Like RetroArch 69a4f0e (vulkan.c:3358-3434,
-//! 5153-5235), the frontend submits our commands on its graphics queue. No
-//! private queue, semaphores, ownership transfer or swapchain presentation.
+//! 5153-5235), the frontend submits the final picture. Intermediate work
+//! uses the same queue under the frontend lock (libretro_vulkan.h:470-480).
 use std::any::Any;
 use std::ptr;
 
-use retroflux_core::graphics::{Api, Driver, Generation, GraphicsError, Video};
+use retroflux_core::graphics::{
+    Api, Driver, Generation, GraphicsError, RendererWork, Video, VkRequirements,
+};
 use retroflux_graphics::vulkan::{
     FORMAT, OutputImage, VkContext,
     ash::{self, vk},
@@ -78,7 +80,11 @@ fn interface(cb: &Callbacks) -> Result<Interface, GraphicsError> {
     Ok(unsafe { raw.read() })
 }
 
-pub(super) fn create(video: Video, cb: &Callbacks) -> Result<Box<dyn Device>, GraphicsError> {
+pub(super) fn create(
+    video: Video,
+    requirements: VkRequirements,
+    cb: &Callbacks,
+) -> Result<Box<dyn Device>, GraphicsError> {
     let api = interface(cb)?;
     // SAFETY: reset supplies a live matching instance, device and Vulkan
     // dispatch functions. ash borrows the driver, it does not destroy it.
@@ -93,8 +99,10 @@ pub(super) fn create(video: Video, cb: &Callbacks) -> Result<Box<dyn Device>, Gr
                 return Err(format!("missing Vulkan command {name:?}").into());
             }
         }
-        if (api.device_proc)(api.device, c"vkQueueWaitIdle".as_ptr()).is_none() {
-            return Err("missing Vulkan command vkQueueWaitIdle".into());
+        for name in [c"vkQueueWaitIdle", c"vkQueueSubmit"] {
+            if (api.device_proc)(api.device, name.as_ptr()).is_none() {
+                return Err(format!("missing Vulkan command {name:?}").into());
+            }
         }
         let instance = ash::Instance::load_with(
             |name| {
@@ -103,13 +111,6 @@ pub(super) fn create(video: Video, cb: &Callbacks) -> Result<Box<dyn Device>, Gr
             },
             api.instance,
         );
-        let families = instance.get_physical_device_queue_family_properties(api.gpu);
-        if !families
-            .get(api.family as usize)
-            .is_some_and(|f| f.queue_count > 0 && f.queue_flags.contains(vk::QueueFlags::GRAPHICS))
-        {
-            return Err(format!("no graphics queue in Vulkan family {}", api.family).into());
-        }
         let format = instance.get_physical_device_format_properties(api.gpu, FORMAT);
         if !format.optimal_tiling_features.contains(
             vk::FormatFeatureFlags::COLOR_ATTACHMENT
@@ -124,11 +125,23 @@ pub(super) fn create(video: Video, cb: &Callbacks) -> Result<Box<dyn Device>, Gr
             },
             api.device,
         );
-        VkContext::new(instance, api.gpu, device, api.family)
+        VkContext::new(
+            instance,
+            api.gpu,
+            device,
+            api.family,
+            requirements,
+            move |device, submits, fence| {
+                (api.lock_queue)(api.handle);
+                let result = device.queue_submit(api.queue, submits, fence);
+                (api.unlock_queue)(api.handle);
+                result
+            },
+        )?
     };
     Ok(Box::new(Vulkan {
         api,
-        driver: Driver::create(video, context, Api::Vulkan)?,
+        driver: Driver::create(video, context, Api::Vulkan(requirements))?,
         images: [const { None }; 32],
         slot: 0,
         repeated: 0,
@@ -205,6 +218,10 @@ impl Vulkan {
 impl Device for Vulkan {
     fn generation(&self) -> Generation {
         self.driver.generation()
+    }
+
+    fn work(&mut self, work: &mut RendererWork<'_>) -> Result<(), GraphicsError> {
+        self.driver.work(work)
     }
 
     fn render(
@@ -340,7 +357,7 @@ mod tests {
         RAW.set(&api);
         let api = interface(&cb).unwrap();
         assert!(
-            create(Video::SOFTWARE, &cb)
+            create(Video::SOFTWARE, VkRequirements::GRAPHICS, &cb)
                 .err()
                 .unwrap()
                 .to_string()

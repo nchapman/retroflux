@@ -2,7 +2,9 @@
 
 use std::any::Any;
 
-use retroflux_core::graphics::{Api, Generation, Graphics, GraphicsError, SessionId, Video};
+use retroflux_core::graphics::{
+    Api, Generation, Graphics, GraphicsError, RendererWork, SessionId, Video,
+};
 use retroflux_core::{PixelFormat, VideoFrame, VideoSink};
 
 use super::HardwareApi;
@@ -29,6 +31,7 @@ struct Active {
 }
 
 pub(super) trait Device {
+    fn work(&mut self, work: &mut RendererWork<'_>) -> Result<(), GraphicsError>;
     fn prepare(&mut self, extent: (u32, u32)) -> Result<Generation, GraphicsError>;
     fn render(
         &mut self,
@@ -181,8 +184,8 @@ impl<S: VideoSink> Graphics for OffscreenVideo<S> {
                     super::hardware::offscreen::create(video, req, extent)
                 }
                 #[cfg(all(target_os = "linux", feature = "vulkan"))]
-                (Api::Vulkan, HardwareApi::Auto | HardwareApi::Vulkan) => {
-                    super::vulkan::offscreen::create(video, extent)
+                (Api::Vulkan(req), HardwareApi::Auto | HardwareApi::Vulkan) => {
+                    super::vulkan::offscreen::create(video, req, extent)
                 }
                 _ => Err("not enabled for this host".into()),
             };
@@ -244,6 +247,17 @@ impl<S: VideoSink> Graphics for OffscreenVideo<S> {
         active.device.render(picture, extent, invalidated)?;
         self.pending = Some(extent);
         Ok(())
+    }
+
+    fn work(&mut self, work: &mut RendererWork<'_>) -> Result<(), GraphicsError> {
+        if self.pending.is_some() {
+            return Err("offscreen work after draw".into());
+        }
+        self.active
+            .as_mut()
+            .ok_or("offscreen work before prepare")?
+            .device
+            .work(work)
     }
 
     fn finish(&mut self) -> Result<(), GraphicsError> {

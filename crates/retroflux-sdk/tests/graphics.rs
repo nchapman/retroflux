@@ -12,7 +12,7 @@ impl Backend for Device {
     type Requirements = ();
     type Frame<'a> = (&'a Events, bool);
     fn api(_: ()) -> Api {
-        Api::Vulkan
+        Api::Vulkan(VkRequirements::GRAPHICS)
     }
     fn frame(&self, size: (u32, u32), invalidated: bool) -> Self::Frame<'_> {
         assert_eq!(size, (1, 1));
@@ -20,17 +20,22 @@ impl Backend for Device {
     }
 }
 
-struct Draw;
+struct Draw {
+    next: u32,
+}
 impl Renderer<Device, u32> for Draw {
     const REQUIREMENTS: () = ();
     fn create(device: &Device) -> Result<Self, CoreError> {
         device.0.borrow_mut().push("create");
-        Ok(Self)
+        Ok(Self { next: 0 })
     }
     fn render(&mut self, (events, fresh): (&Events, bool), picture: &u32) -> Result<(), CoreError> {
         events
             .borrow_mut()
             .push(if fresh { "rebuild" } else { "draw" });
+        if *picture == 8 {
+            assert_eq!(self.next, 2, "work and presentation share one renderer");
+        }
         if *picture == 9 {
             return Err("draw failed".into());
         }
@@ -80,6 +85,52 @@ impl<const FALLBACK: bool> Emulator for Machine<FALLBACK> {
             }
             Output::Pixels => frame.present(Pixels::Rgb565(&[[1]])),
             Output::Hardware if self.0 == 1 && frame.repeat_frame() => (),
+            Output::Hardware if self.0 == 8 => {
+                for expected in 1..=2 {
+                    let readback = frame.with_renderer(&DISPLAY, |mut access| {
+                        let rebuild = access.invalidated();
+                        let (draw, device) = access.get::<Device, Draw>().unwrap();
+                        if rebuild {
+                            draw.next = 0;
+                            device.0.borrow_mut().push("sync");
+                        }
+                        draw.next += 1;
+                        device.0.borrow_mut().push("work");
+                        Ok(draw.next)
+                    })?;
+                    assert_eq!(readback, expected);
+                }
+                frame.render(&DISPLAY, &self.0)?;
+            }
+            Output::Hardware if self.0 == 6 => {
+                let _ = frame.with_renderer(&DISPLAY, |_| Err::<(), _>("work failed".into()));
+            }
+            Output::Hardware if self.0 == 7 => {
+                frame.render(&DISPLAY, &self.0)?;
+                let _: Result<(), _> =
+                    frame.with_renderer(&DISPLAY, |_| panic!("work after presentation"));
+            }
+            Output::Hardware if self.0 == 10 => {
+                frame.with_renderer(&DISPLAY, |mut access| {
+                    let rebuild = access.invalidated();
+                    let (_, device) = access.get::<Device, Draw>().unwrap();
+                    device
+                        .0
+                        .borrow_mut()
+                        .push(if rebuild { "sync" } else { "work" });
+                    Ok(())
+                })?;
+                self.0 += 1;
+            }
+            Output::Hardware if self.0 == 11 => {
+                frame.with_renderer(&DISPLAY, |access| {
+                    assert!(!access.invalidated());
+                    Ok(())
+                })?;
+                if !frame.repeat_frame() {
+                    frame.render(&DISPLAY, &self.0)?;
+                }
+            }
             Output::Hardware => {
                 let _ = frame.render(&DISPLAY, &self.0);
                 if self.0 == 2 {
@@ -125,10 +176,13 @@ impl Graphics for Display {
             self.driver = Some(Driver::create(
                 video,
                 Device(self.events.clone()),
-                Api::Vulkan,
+                Api::Vulkan(VkRequirements::GRAPHICS),
             )?);
         }
         Ok(self.driver.as_ref().map(Driver::generation))
+    }
+    fn work(&mut self, work: &mut RendererWork<'_>) -> Result<(), CoreError> {
+        self.driver.as_mut().unwrap().work(work)
     }
     fn render(
         &mut self,
@@ -268,6 +322,67 @@ fn invalid_slice_cannot_hide_an_output_or_format_violation() {
     display.unavailable = true;
     let mut pixels = load::<true>(5);
     assert!(display.step(&mut pixels).is_err());
+    display.expect(&["poll"]);
+}
+
+#[test]
+fn intermediate_work_returns_results_and_shares_the_renderer_until_loss() {
+    let mut session = load::<false>(8);
+    let mut display = Display::default();
+    display.step(&mut session).unwrap();
+    display.expect(&[
+        "create", "poll", "sync", "work", "work", "rebuild", "publish",
+    ]);
+    session.reset().unwrap();
+    display.step(&mut session).unwrap();
+    display.expect(&["poll", "sync", "work", "work", "rebuild", "publish"]);
+    display.driver = None;
+    display.step(&mut session).unwrap();
+    display.expect(&[
+        "create", "poll", "sync", "work", "work", "rebuild", "publish",
+    ]);
+}
+
+#[test]
+fn work_without_a_draw_does_not_publish_or_enable_repeat() {
+    let mut session = load::<false>(10);
+    let mut display = Display::default();
+    display.step(&mut session).unwrap();
+    display.expect(&["create", "poll", "sync"]);
+    display.step(&mut session).unwrap();
+    display.expect(&["poll", "rebuild", "publish"]);
+    display.step(&mut session).unwrap();
+    display.expect(&["poll", "repeat"]);
+}
+
+#[test]
+fn failed_or_late_work_poison_the_step_even_if_ignored() {
+    for (n, expected) in [
+        (6, &["create", "poll", "discard"][..]),
+        (7, &["create", "poll", "rebuild", "discard"][..]),
+    ] {
+        let mut session = load::<false>(n);
+        let mut display = Display::default();
+        assert!(display.step(&mut session).is_err());
+        assert!(session.is_failed());
+        display.expect(expected);
+    }
+}
+
+#[test]
+fn observer_failure_does_not_publish_a_hardware_repeat() {
+    let mut session = load::<false>(1);
+    let mut display = Display::default();
+    display.step(&mut session).unwrap();
+    display.expect(&["create", "poll", "rebuild", "publish"]);
+    let mut input = Inputs(display.events.clone());
+    let mut host = Host {
+        video: &mut display,
+        input: &mut input,
+        av: &mut Sink,
+        audio: &mut Sink,
+    };
+    assert!(session.step_observed(&mut host, &mut ()).is_err());
     display.expect(&["poll"]);
 }
 

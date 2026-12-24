@@ -2,7 +2,9 @@ use std::any::Any;
 use std::ffi::CString;
 
 use glow::HasContext;
-use retroflux_core::graphics::{Api, Driver, Generation, GlRequirements, GraphicsError, Video};
+use retroflux_core::graphics::{
+    Api, Driver, Generation, GlRequirements, GraphicsError, RendererWork, Video,
+};
 use retroflux_graphics::gl::GlContext;
 use retroflux_libretro_sys::{RETRO_HW_CONTEXT_OPENGL_CORE, retro_hw_render_callback};
 
@@ -37,7 +39,7 @@ pub(in crate::loader) fn create(
     let _current = hardware.bind()?;
     // SAFETY: The owner keeps this desktop context and its GL implementation
     // alive, with a current-context guard around every renderer call.
-    let mut context = unsafe {
+    let context = unsafe {
         GlContext::load(|name| {
             let name = CString::new(name).expect("GL symbol");
             hardware
@@ -50,7 +52,6 @@ pub(in crate::loader) fn create(
         return Err(format!("insufficient GL version {version:?}").into());
     }
     resize(&mut hardware, extent)?;
-    context.set_framebuffer(hardware.framebuffer() as u32);
     let driver = Driver::create(video, context, Api::Gl(req))?;
     let generation = driver.generation();
     Ok((
@@ -91,6 +92,11 @@ impl Device for Desktop {
         let _current = self.hardware.bind()?;
         resize(&mut self.hardware, extent)?;
         Ok(self.driver.as_ref().unwrap().generation())
+    }
+
+    fn work(&mut self, work: &mut RendererWork<'_>) -> Result<(), GraphicsError> {
+        let _current = self.hardware.bind()?;
+        self.driver.as_mut().unwrap().work(work)
     }
 
     fn render(
