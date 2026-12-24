@@ -2017,3 +2017,172 @@ fn reject_invalid_controls_and_budgets_before_loading_the_oracle() {
         );
     }
 }
+
+#[test]
+fn live_uses_only_played_screens_and_records_selected_gestures() {
+    let dir = support::TestDir::new("live");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--live",
+        "--choice",
+        "b!",
+        "--decisions",
+        "3",
+        "--set-option",
+        "pulse_stride=2",
+        "--divergent-input",
+        "unstable.rfr",
+    ]);
+    let mut turns = Vec::new();
+    let out = model(cmd, &[B, A, B], |request| turns.push(request));
+    assert!(out.status.success(), "{out:?}");
+    for (i, turn) in turns.iter().enumerate() {
+        assert_eq!(turn["images"].as_array().unwrap().len(), i);
+        assert!(!turn["state"].as_str().unwrap().contains("preview"));
+        let question = &turn["decisions"][0];
+        assert_eq!(question["instructions"], "Keep the bar red");
+        assert_eq!(question["options"][0]["description"], "idle");
+        assert_eq!(question["options"][1]["description"], "b!");
+    }
+    assert!(
+        turns[2]["state"]
+            .as_str()
+            .unwrap()
+            .contains("no image --b! (3)--> image 1 --idle (3)--> image 2")
+    );
+    assert_eq!(masks(&dir.0), [1, 1, 0, 0, 0, 0, 1, 1, 0]);
+    assert!(!dir.0.join("unstable.rfr").exists());
+}
+
+#[test]
+fn live_runs_one_session_then_one_fresh_replay_even_on_shutdown() {
+    let dir = support::TestDir::new("live-shutdown");
+    let core = support::build_core("retroflux-test-core");
+    let trace = dir.0.join("trace");
+    let mut cmd = play(&dir.0, &core);
+    cmd.env("RETROFLUX_SCENARIO", "observe")
+        .env("RETROFLUX_TRACE", &trace)
+        .args(["--live", "--choice", "b", "--decisions", "3", "--hold", "5"]);
+    let out = model(cmd, &[B], |_| {});
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(masks(&dir.0), [1, 1, 1]);
+    let log = fs::read_to_string(trace).unwrap();
+    assert_eq!(
+        log.lines().filter(|&line| line == "init").count(),
+        2,
+        "{log}"
+    );
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.starts_with("run frame="))
+            .count(),
+        6
+    );
+}
+
+#[test]
+fn live_planner_reviews_played_frames_without_promising_lookahead() {
+    let dir = support::TestDir::new("live-planner");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--live",
+        "--choice",
+        "b",
+        "--decisions",
+        "3",
+        "--planner-every",
+        "1",
+    ]);
+    let out = model(
+        cmd,
+        &[&review(0, "Find the bar"), B, &review(3, "Done")],
+        |request| {
+            if let Some(messages) = request.get("messages") {
+                assert!(
+                    messages[0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("only played screens")
+                );
+            } else {
+                assert_eq!(request["decisions"][0]["instructions"], "Find the bar");
+            }
+        },
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(masks(&dir.0), [1, 1, 1]);
+}
+
+#[test]
+fn live_replay_mismatch_fails_and_only_retains_explicit_diagnostic_input() {
+    for retain in [false, true] {
+        let dir = support::TestDir::new("live-mismatch");
+        let content = dir.0.join("start.pulse");
+        fs::write(&content, [1]).unwrap();
+        let mut cmd = play(&dir.0, pulse());
+        cmd.args(["--live", "--choice", "b", "--decisions", "1"])
+            .arg(&content);
+        if retain {
+            cmd.args(["--divergent-input", "unstable.rfr"]);
+        }
+        let out = model(cmd, &[B], |_| fs::write(&content, [2]).unwrap());
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success());
+        assert!(
+            log.contains("replay diverged at frame 0 (content"),
+            "{out:?}"
+        );
+        assert!(!log.contains("Verified"));
+        assert!(!dir.0.join("route.rfr").exists());
+        assert_eq!(
+            fs::read_dir(&dir.0).unwrap().count(),
+            1 + usize::from(retain)
+        );
+        if retain {
+            assert!(log.contains("UNVERIFIED"));
+            let mut input = Replay::open(&dir.0.join("unstable.rfr")).unwrap();
+            assert_eq!(input.frames, 3);
+            for _ in 0..3 {
+                assert_eq!(input.read_frame().unwrap()[0], 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn live_rejects_offline_previews_and_aliased_or_existing_outputs() {
+    let dir = support::TestDir::new("live-invalid");
+    fs::write(dir.0.join("existing.rfr"), b"keep").unwrap();
+    for (extra, expected) in [
+        (&[][..], "--live requires --player model"),
+        (&["--preview", "auto"], "cannot be used"),
+        (
+            &["--planner-rewind", "--planner-every", "1"],
+            "cannot be used",
+        ),
+        (&["--divergent-input", "./route.rfr"], "distinct"),
+        (&["--divergent-input", "existing.rfr"], "already exists"),
+    ] {
+        let mut cmd = play(&dir.0, pulse());
+        cmd.args(["--live", "--choice", "b", "--decisions", "1"])
+            .args(extra);
+        if !extra.is_empty() {
+            cmd.args([
+                "--player",
+                "model",
+                "--goal",
+                "test",
+                "--endpoint",
+                "http://127.0.0.1:1/v1/decisions",
+            ]);
+        }
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(expected),
+            "{out:?}"
+        );
+    }
+    assert_eq!(fs::read(dir.0.join("existing.rfr")).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+}

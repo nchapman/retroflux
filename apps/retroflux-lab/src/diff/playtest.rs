@@ -73,7 +73,7 @@ pub(super) fn single_pad_arg() -> Arg {
 
 pub(super) fn command(core: Arg, content: Arg) -> Command {
     Command::new("playtest")
-        .about("Prototype: choose among simulated inputs and verify a new recording from power-on")
+        .about("Prototype: choose inputs and verify a new recording from power-on")
         .arg(core)
         .arg(single_pad_arg().conflicts_with_all(["reference-controller", "candidate-controller"]))
         .args(super::controllers::arguments())
@@ -89,6 +89,12 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .value_parser(value_parser!(PathBuf))
                 .help("New recording; published only after successful replay"),
         )
+        .arg(Arg::new("live").long("live").action(ArgAction::SetTrue)
+            .conflicts_with_all(["experiment", "preview", "preview-jobs", "preview-grid", "preview-after", "prefer-new-views", "probe-control", "until-goal", "planner-rewind", "planner-recovery"])
+            .help("Choose from played screens only, without simulating alternatives (--player model)"))
+        .arg(Arg::new("divergent-input").long("divergent-input").value_name("PATH")
+            .value_parser(value_parser!(PathBuf)).requires("live")
+            .help("Save unverified inputs separately on live replay divergence (still fails)"))
         .arg(
             Arg::new("prefix-input")
                 .long("prefix-input")
@@ -310,16 +316,47 @@ impl Route<'_> {
         Ok(core)
     }
 
-    fn verify(&self, args: &ArgMatches, path: &Path) -> AppResult<()> {
+    fn open_recording(&self, path: &Path) -> AppResult<Replay> {
         let recording = Replay::open(path)?;
         recording.check_layout(self.single_pad, &self.layout)?;
         recording.check_content(self.start.content.unwrap())?;
         if recording.frames != self.steps.len() as u64 {
             return Err("recording length differs from route".into());
         }
-        self.replay(args, Some(recording))?.close()
+        Ok(recording)
+    }
+
+    fn verify(&self, args: &ArgMatches, path: &Path) -> AppResult<()> {
+        self.replay(args, Some(self.open_recording(path)?))?.close()
+    }
+
+    // A diagnostic recording must match the inputs, not the divergent observations.
+    fn retain_divergent(&self, mut output: Recording) -> AppResult<()> {
+        for &(input, _) in &self.steps {
+            output.push(input)?;
+        }
+        output.publish(self.steps.len(), |path| {
+            let mut replay = self.open_recording(path)?;
+            for &(input, _) in &self.steps {
+                if Frame(replay.read_frame()?) != input {
+                    return Err("diagnostic input differs from route".into());
+                }
+            }
+            Ok(())
+        })
     }
 }
+
+#[derive(Debug)]
+struct Divergence(String);
+
+impl std::fmt::Display for Divergence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Divergence {}
 
 fn check(label: &str, frame: usize, expected: &Summary, actual: &Summary) -> AppResult<()> {
     if actual != expected {
@@ -351,9 +388,9 @@ fn check(label: &str, frame: usize, expected: &Summary, actual: &Summary) -> App
             }
         }
         let channels = differences.join(", ");
-        return Err(format!(
+        return Err(Divergence(format!(
             "{label} diverged at frame {frame} ({channels}); refusing unstable route"
-        )
+        ))
         .into());
     }
     Ok(())
@@ -361,6 +398,7 @@ fn check(label: &str, frame: usize, expected: &Summary, actual: &Summary) -> App
 
 #[derive(Clone, Copy)]
 struct Horizon {
+    live: bool,
     hold: u32,
     probes: Option<[Gesture; 2]>,
     after: Option<usize>,
@@ -382,6 +420,7 @@ impl Horizon {
                 })
                 .transpose()?;
             return Ok(Self {
+                live: args.get_flag("live"),
                 hold,
                 probes: None,
                 after,
@@ -400,6 +439,7 @@ impl Horizon {
             return Err("--probe-control requires two different choices".into());
         }
         Ok(Self {
+            live: false,
             hold,
             probes: Some(probes),
             after: None,
@@ -659,6 +699,27 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
     let path = args.get_one::<PathBuf>("record-input").unwrap();
     let hold = *args.get_one::<u32>("hold").unwrap();
     let horizon = Horizon::new(args, &actions, hold)?;
+    if horizon.live && args.get_one::<String>("player").unwrap() != "model" {
+        return Err("--live requires --player model".into());
+    }
+    let divergent = args.get_one::<PathBuf>("divergent-input");
+    if let Some(other) = divergent {
+        // Resolve aliases through relative paths and symlinked directories before play.
+        let destination = |path: &Path| -> AppResult<_> {
+            let path = std::path::absolute(path)?;
+            if path.is_symlink() {
+                return Err(format!("{} already exists", path.display()).into());
+            }
+            let name = path.file_name().ok_or("expected a recording filename")?;
+            Ok((
+                path.parent().unwrap().canonicalize()?,
+                name.to_ascii_lowercase(),
+            ))
+        };
+        if destination(other)? == destination(path)? {
+            return Err("--divergent-input must be distinct from --record-input".into());
+        }
+    }
     let decisions = args.get_one::<u32>("decisions").copied();
     let stop_file = args.get_one::<PathBuf>("until-goal");
     if let Some(stop) = stop_file
@@ -695,6 +756,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         return Err(format!("playtest prefix exceeds {MAX_PREFIX_FRAMES} frames").into());
     }
     let replays_per_turn = match experiment.map(String::as_str) {
+        None if horizon.live => 0,
         Some("direct") => 0,
         Some(_) => 1,
         // Rewind can rebuild live, branch and witness on every move.
@@ -720,12 +782,16 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
     if args.get_flag("rumble") && route.start.unavailable != 0 {
         return Err("rumble unavailable on reference at frame 0".into());
     }
-    let mut recording = Recording::create_with_layout(
-        path,
-        route.start.content.unwrap(),
-        route.single_pad,
-        &route.layout,
-    )?;
+    let create = |path: &Path| {
+        Recording::create_with_layout(
+            path,
+            route.start.content.unwrap(),
+            route.single_pad,
+            &route.layout,
+        )
+    };
+    let mut recording = create(path)?;
+    let diagnostic = divergent.map(|other| create(other)).transpose()?;
     let mut seen = HashSet::new();
     if let Some(prefix) = prefix {
         route.extend_from_recording(&mut live, prefix, &mut recording, &mut seen)?;
@@ -756,7 +822,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
     }
     let mut filmstrip = Filmstrip::new(opening);
     let mut counts = vec![0; actions.len()];
-    let mut checkpoints = if args.get_one::<String>("preview").unwrap() == "auto" {
+    let mut checkpoints = if !horizon.live && args.get_one::<String>("preview").unwrap() == "auto" {
         Some(Checkpoints::new(&route, args)?)
     } else {
         None
@@ -793,7 +859,12 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         } else {
             &actions
         };
-        let choices = if let Some(workers) = &mut checkpoints
+        let choices = if horizon.live {
+            actions
+                .iter()
+                .map(|&(buttons, _)| Choice::unplayed(buttons))
+                .collect()
+        } else if let Some(workers) = &mut checkpoints
             && let Some(choices) = workers.choices(&route, actions, horizon, &player, &seen)?
         {
             if decision == 1 {
@@ -811,6 +882,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         let held =
             previous.and_then(|last| actions.iter().position(|(_, action)| action.held(last)));
         let mut turn = Decision {
+            live: horizon.live,
             held,
             hold,
             filmstrip: &filmstrip,
@@ -822,23 +894,35 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             coach.mark_fork(&turn, selected);
         }
         let (buttons, gesture) = actions[selected];
-        let outcome = turn.choices.swap_remove(selected);
+        let mut outcome = turn.choices.swap_remove(selected);
+        let before = route.steps.len();
         let inputs = gesture.frames(previous.unwrap_or_default(), hold);
-        for (expected, input) in outcome.steps.iter().zip(inputs) {
+        for (i, input) in inputs.enumerate() {
             let frame = route.steps.len() + 1;
             let actual = route.advance(&mut live, frame, input)?;
-            if let Some(workers) = &mut checkpoints {
-                workers.commit_step(&route, input, expected, &actual)?;
-            } else {
-                check("selected preview", frame, expected, &actual)?;
+            if !horizon.live {
+                let expected = &outcome.steps[i];
+                if let Some(workers) = &mut checkpoints {
+                    workers.commit_step(&route, input, expected, &actual)?;
+                } else {
+                    check("selected preview", frame, expected, &actual)?;
+                }
             }
+            outcome.shutdown = actual.shutdown;
             seen.insert(actual.hashes[0]);
             route.steps.push((input, actual));
+            if outcome.shutdown {
+                break;
+            }
         }
+        if horizon.live {
+            outcome.screen = player.screen(&mut live)?;
+        }
+        let played = route.steps.len() - before;
         counts[selected] += 1;
         eprintln!(
             "Decision {decision}: {buttons} × {} → frame {}",
-            outcome.steps.len(),
+            played,
             route.steps.len()
         );
         if let Some(coach) = &mut planner {
@@ -891,7 +975,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             break;
         }
         if matches!(player, Player::Model { .. }) {
-            filmstrip.advance(buttons, outcome.steps.len(), outcome.screen);
+            filmstrip.advance(buttons, played, outcome.screen);
         }
     }
     if let Some(workers) = checkpoints {
@@ -907,7 +991,20 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
     }
     seen.remove(blake3::hash(&[]).as_bytes());
     let steps = route.steps.len();
-    recording.publish(steps, |path| route.verify(args, path))?;
+    if let Err(err) = recording.publish(steps, |path| route.verify(args, path)) {
+        // Never redirect the verified recording. Only an observation mismatch
+        // permits writing a separate, explicitly unverified diagnostic route.
+        if err.is::<Divergence>()
+            && let Some(output) = diagnostic
+        {
+            let destination = output.path().to_owned();
+            route
+                .retain_divergent(output)
+                .map_err(|failure| format!("{err}; failed to save divergent input: {failure}"))?;
+            return Err(format!("{err}; saved UNVERIFIED input: {}", destination.display()).into());
+        }
+        return Err(err);
+    }
     eprintln!(
         "Verified {steps} frames from power-on (video,audio,av,shutdown); {} distinct video observations in {:.2}s: {}",
         seen.len(),

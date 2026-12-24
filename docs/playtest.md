@@ -1,6 +1,6 @@
 # Decision playtester (Unix prototype)
 
-`retroflux-lab playtest` simulates each controller choice on one trusted core,
+By default, `retroflux-lab playtest` simulates each controller choice on one trusted core,
 asks a player to pick an outcome and records only the chosen inputs. The
 result is a normal [input recording](recordings.md). Neither replay nor [diff](diff.md)
 needs a model, a network connection or a save state. Use [gameplay suites](suites.md)
@@ -183,6 +183,87 @@ to workers. No file or variable activates a model on its own.
 "$lab" diff --reference "$pulse" --candidate "$pulse" --replay-input target/red.rfr
 ```
 
+### Play live without previews
+
+Use `--live` with `--player model` and `--decisions` to run **one** playing
+session. The model chooses from the usual gestures using the current screen
+and up to three recent moves and their starting pictures. It sees no future
+outcomes. If power-on has no picture, the first request says `no image`;
+use `--prefix-input` to start from a reviewed screen. The core waits while
+the model decides. Lab runs only the chosen gesture, without checkpoints,
+probes, rewinds or speculative workers.
+
+```sh
+"$lab" playtest --live --core "$REFERENCE" --player model --env-file .env \
+  --goal 'Reach the far side of the road. Wait for gaps before hopping.' \
+  --choice idle --choice 'up!' --choice 'left!' --choice 'right!' \
+  --hold 12 --decisions 24 --record-input target/live.rfr "$GAME"
+```
+
+Controller assignments, core options, firmware and `--rumble` work as usual.
+Fixed `--planner-every` reviews and `--player-tip` are optional. Omit preview
+flags, `--prefer-new-views`, `--experiment`, `--until-goal` and adaptive
+planner options.
+
+After play, a fresh process still checks the entire recording from power-on.
+On the first mismatch Lab reports the frame and channels, exits nonzero and
+leaves `--record-input` unpublished. To retain the **unverified** inputs for
+diagnosis only, add `--divergent-input target/live-divergent.rfr`. Use two
+new, distinct filenames. This second file is written only on replay observation
+divergence, never on a match or model error. It is a normal input file with
+no embedded failure marker; keep it separate from verified routes.
+
+### Run a private campaign
+
+On Unix with Python 3.11+, create `.retroflux/games.json` with public titles,
+unique lowercase IDs and content paths relative to the manifest:
+
+```json
+[
+  {"id":"first", "game":"First Game (USA)", "content":"roms/first.zip"},
+  {"id":"second", "game":"Second Game (USA)", "content":"roms/second.zip"}
+]
+```
+
+Use an explicitly trusted core and its independently pinned digest. Supply the
+approved decision URL in `.env` as above. **`--research` authorizes paid
+requests** using `OPENROUTER_API_KEY` from the process environment. OpenRouter
+receives the public title, system and guide prompt, not the game or screenshots.
+The decision service receives screenshots and guide text. Keep the manifest,
+cache and output private. Do not put credentials in the manifest.
+
+```sh
+mise run lab:campaign -- .retroflux/games.json --system nes \
+  --core "$REFERENCE" --core-sha256 "$PIN" --env-file .env \
+  --output .retroflux/trial --research
+```
+
+The first run plays only the pilot (96 decisions × 30 frames by default).
+Watch `cases/first/route.rfr` on the reference and inspect `review.png`, a
+sampled fresh replay with one-based frame numbers. If you see interactive
+play, repeat the command with `--approve-pilot FRAME 'visible event'` and
+optionally `--jobs 4`. Use the actual frame and event. If not, keep the miss
+and start a fresh trial. Later runs resume automatically. Use `--retry-failed`
+for failed steps only; it may incur another research charge. Never combine
+attempts. Use a new output directory for changed builds, settings or inputs.
+
+- `--system` accepts `nes`, `snes`, `gba`, `genesis` or `dc`. Repeat `--option`
+  and `--controller` for core settings and controller assignments. `--mode`
+  defaults to `live`; `auto` and `replay` use previews instead.
+- A manifest row can supply `"guide":"guides/first.json"` (the guide object
+  defined by `guide_schema()` in `tools/playtest_controls.py`). Otherwise the
+  runner uses `.retroflux/guides` or `--cache`. Only authorized cache misses
+  call DeepSeek Flash with Parallel Fast search and Response Healing. Require
+  one reported search and a complete schema-valid JSON answer. Reject invalid
+  responses without extracting Markdown. Reported guide costs exclude failed
+  requests. Inspect guides: valid JSON does not imply accurate advice.
+- `results.json` summarizes completed cases after batching. A nonzero exit
+  means the campaign is incomplete or a replay or review step failed. Check
+  private `play.log` files. A replay match is **not** evidence of gameplay or
+  candidate parity. Review each route for visible player control and survival;
+  reject menus and demos. `divergent.rfr` and its replay sheet are diagnostic
+  only. The sheet may not show what the player saw.
+
 ### Give each game a finish line
 
 By default the model gets the trimmed `--goal` on every turn. Lead with **one result
@@ -212,7 +293,7 @@ assumes a fresh press; change it to `up` for a hold-only comparison. The
 
 ### Let a planner coach the player
 
-For standalone preview play, add `--planner-every 4` to a `--player model`
+For standalone preview or live play, add `--planner-every 4` to a `--player model`
 command such as the [Frogger example](#compare-frogger-with-mario). Choose
 1–8 turns between reviews. This requires a trusted llama-swap URL of the form
 `http://HOST/upstream/MODEL/v1/decisions`. The flag also authorizes sending
@@ -225,7 +306,7 @@ It doesn't enable a different model or work with the direct pad experiments.
   every played button choice and resulting screen in this window. It never
   sees unchosen previews. Lab also reviews a short final window.
 - **Player:** the usual decision endpoint gets the planner's instructions
-  instead of the original goal. It still selects every move from previews.
+  instead of the original goal. It still selects every move, without previews in `--live` mode.
   Use `--player-tip 'Tap to steer; hold to travel. Start pauses during play.'`
   to put a short reminder before the current advice on every move. This
   optional tip goes only to the player. Keep the objective and any mechanics
@@ -764,7 +845,7 @@ An invalid reply or request failure aborts the run; there's no fallback move.
 - Repeat `--firmware NAME=FILE` to supply trusted firmware to every worker,
   including previews and the final verifier. Keep these files fixed separately
   or [pin them in a suite](suites.md#pin-firmware).
-- The live core pauses during scoring. By default (`--preview auto`), a
+- The live core pauses during scoring. Outside `--live`, by default (`--preview auto`), a
   separate worker checkpoints the core and visible screen once per decision,
   tries each hold and restores after each one. It then follows the selected
   inputs. Only this worker uses save states; they never leave its process.

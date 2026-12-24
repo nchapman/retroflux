@@ -325,6 +325,19 @@ pub(super) struct Choice<'a> {
 }
 
 impl<'a> Choice<'a> {
+    pub fn unplayed(buttons: &'a str) -> Self {
+        Self {
+            buttons,
+            steps: Vec::new(),
+            new_images: 0,
+            changes: 0,
+            shutdown: false,
+            screen: None,
+            responsive: None,
+            after: None,
+        }
+    }
+
     pub fn observe(
         buttons: &'a str,
         steps: Vec<Summary>,
@@ -385,6 +398,7 @@ impl<'a> Filmstrip<'a> {
 }
 
 pub(super) struct Decision<'a> {
+    pub live: bool,
     pub held: Option<usize>,
     pub hold: u32,
     pub filmstrip: &'a Filmstrip<'a>,
@@ -494,10 +508,17 @@ impl Decision<'_> {
             state.push_str(&current);
             state.push('\n');
         }
-        state.push_str(&format!(
-            "Now: {current}. Choices preview {} frames.",
-            self.hold
-        ));
+        if self.live {
+            state.push_str(&format!(
+                "Now: {current}. Choose the next {} frames based on played screens only.",
+                self.hold
+            ));
+        } else {
+            state.push_str(&format!(
+                "Now: {current}. Choices preview {} frames.",
+                self.hold
+            ));
+        }
 
         if self.choices.iter().any(|c| c.buttons.contains([':', '='])) {
             state.push_str(" + combines simultaneous inputs. Each term targets P1 unless prefixed (e.g. p2:b targets P2). Unlisted controls are neutral.");
@@ -545,7 +566,10 @@ impl Decision<'_> {
             .map(|(i, c)| {
                 let held = c.buttons != "idle" && self.held == Some(i);
                 let prefix = if held { "hold " } else { "" };
-                let mut description = format!("{prefix}{} → {}", c.buttons, label(&c.screen));
+                let mut description = format!("{prefix}{}", c.buttons);
+                if !self.live {
+                    description.push_str(&format!(" → {}", label(&c.screen)));
+                }
                 match &c.after {
                     Some(FollowUp::Preview(follow, screen)) => {
                         description.push_str(&format!(" then {follow} → {}", label(screen)))
@@ -615,6 +639,7 @@ mod tests {
             screen: None,
         };
         let turn = Decision {
+            live: false,
             held: Some(1),
             hold: 3,
             filmstrip: &filmstrip,
@@ -644,6 +669,7 @@ mod tests {
             after: None,
         };
         let turn = Decision {
+            live: false,
             held: None,
             hold: 3,
             filmstrip: &Filmstrip::new(None),
@@ -660,6 +686,7 @@ mod tests {
     #[test]
     fn grid_uses_partial_sheets_and_falls_back_for_large_views() {
         let mut turn = Decision {
+            live: false,
             held: None,
             hold: 3,
             filmstrip: &Filmstrip::new(None),
