@@ -230,19 +230,23 @@ For a tool-assisted speedrun (TAS) converted outside Lab:
 
 ### Generation fields
 
-Skip generation for existing recordings. Otherwise supply `decisions` (1–128),
-`hold` (1–60 steps per decision) and `choices` (2–8 distinct snapshots, e.g.
-`["idle", "start", "right", "right+a"]`). Create the parent directories.
+Skip generation for existing recordings. Otherwise supply `decisions` (1–256),
+`hold` (1–60 steps per decision) and `choices` (2–8 distinct inputs, e.g.
+`["idle", "start", "right", "right+a"]`). With a hold of at least three,
+`"right+a!"` gives a [fresh press](playtest.md#fresh-button-presses) of A
+without releasing Right. Create the parent directories.
 Leave milestones out until review. A declared budget must match the recording
 length exactly. For a manual recording, omit all three generation fields.
 
 `generate` uses the [playtester](playtest.md), verifies the selected inputs
 from power-on and never replaces a file. Default `novelty` and `--player first`
 are offline. Only `generate --player model` sends
-instructions and screen previews to a trusted decision server. Include game
-controls and rules in `goal` for that mode. Each case gets its own playtest
-budget. Successful files survive other cases failing. To retry one case use
-`--case ID` with a fresh output path.
+instructions and screen previews to a trusted decision server. Start each
+case's `goal` with [one observable objective](playtest.md#give-each-game-a-finish-line),
+then give short tips about controls and hazards. Keep `milestones` for what
+the replay actually shows, not what you hope the player will do. Each case
+gets its own playtest budget. Successful files survive other cases failing.
+To retry one case use `--case ID` with a fresh output path.
 
 ### Review, then freeze
 

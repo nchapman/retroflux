@@ -1,0 +1,1 @@
+Goal: clear a line in A-Type at Level 0. Tips: press and release Start between menus. Fill every square in one row. Rotate with A or B, move left or right to fit pieces into gaps, and use Down to lower a piece once aligned. Keep the stack low and avoid covering empty squares. Do not pause.

@@ -49,6 +49,7 @@ pub(super) struct Capture {
     input: Pad,
     recording: Option<Frame>,
     output: OutputCapture,
+    pub game_seconds: f64,
     feedback: Option<rumble::Feedback>,
     probe: Option<super::audio_probe::Clock>,
 }
@@ -82,6 +83,8 @@ impl Capture {
         } else {
             self.input.0 = input.joypad(0).0;
         }
+        // A mode change during this step sets the cadence for the next step.
+        self.game_seconds += self.output.frame_seconds();
         self.output.begin();
     }
 
@@ -176,6 +179,26 @@ pub(super) fn difference(channel: Channel, a: &[u8], b: &[u8]) -> Difference {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_time_follows_the_current_mode_across_rate_changes() {
+        let mut capture = Capture::default();
+        for fps in [50.0, 60.0] {
+            assert!(capture.host().av.configure(retroflux_core::AvInfo {
+                geometry: retroflux_core::Geometry {
+                    width: 1,
+                    height: 1,
+                    aspect_ratio: None
+                },
+                frames_per_second: fps,
+                sample_rate_hz: 48000.0,
+            }));
+            for _ in 0..fps as usize {
+                capture.begin(Frame::default());
+            }
+        }
+        assert!((capture.game_seconds - 2.0).abs() < 1e-10);
+    }
 
     #[test]
     fn memory_length_alone_has_no_changed_byte() {

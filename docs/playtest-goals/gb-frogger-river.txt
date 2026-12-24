@@ -1,0 +1,1 @@
+Goal: reach the last log directly below the row of homes at the top of Level 1. Tips: the frog starts on the safe center strip. Use up! to advance one row. Prefer up! whenever it lands on a log or turtle. Watch where the platforms move. Use left! or right! to stay on a platform. Open water kills the frog.

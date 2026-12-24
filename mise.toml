@@ -85,6 +85,7 @@ run = [
     "python3 -B tools/test_build_binaries.py",
     "python3 -B -m unittest discover -s tools -p 'test_release_*.py'",
     "python3 -B tools/playtest_tests.py",
+    "python3 -B -m unittest discover -s tools -p 'test_playtest_*.py'",
     "python3 -B tools/native_parity_tests.py",
     "cargo test --locked -p retroflux-native --features nintendo --lib --example native_parity",
     "sh tools/test-fetch-core.sh",
@@ -224,6 +225,13 @@ run = "cargo run --locked --release -p retroflux -- ui"
 
 [tasks.lab]
 run = "cargo run --locked --release -p retroflux-lab --"
+
+[tasks."lab:campaign"]
+description = "Run a private model-play pilot or resume a reviewed campaign (Unix, Python 3.11+)"
+run = [
+    "cargo build --locked --release -p retroflux-lab",
+    "python3 -B tools/playtest_campaign.py",
+]
 
 [tasks."scaffold:check"]
 description = "Check a fresh emulator workspace against the published Git pin"
