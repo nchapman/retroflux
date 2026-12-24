@@ -130,6 +130,11 @@ impl Vulkan {
         })
     }
 
+    #[cfg(feature = "gpu")]
+    pub(super) fn drain(&self) -> Result<(), &'static str> {
+        self.output.borrow().drain()
+    }
+
     pub(super) fn repeat(&self) -> Result<(), &'static str> {
         #[cfg(feature = "gpu")]
         self.output.borrow().check()?;
@@ -141,7 +146,11 @@ impl Vulkan {
             active
                 .readback
                 .borrow()
-                .submit(&active.context, &active.shared, frame)
+                .submit(&active.context, &active.shared, frame)?;
+            // Even a duplicate with no commands advances the sync index.
+            #[cfg(feature = "gpu")]
+            self.output.borrow().retire_next(&active.shared)?;
+            Ok(())
         })
     }
 }

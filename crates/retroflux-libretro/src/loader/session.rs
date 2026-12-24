@@ -615,10 +615,21 @@ impl LibretroSession {
         Ok(supported)
     }
 
+    // An operation that replaces core state can free images and command
+    // buffers without advancing through the remaining frame indices.
+    fn drain_video(&self) -> Result<(), CoreError> {
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        if let Some(hw) = &self.env.hardware {
+            hw.drain()?;
+        }
+        Ok(())
+    }
+
     /// Reset without unloading content, then refresh the host's AV configuration.
     pub fn reset(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
         self.begin_operation()?;
         self.env.has_video = false;
+        self.drain_video()?;
         invoke(&mut self.env, Some(host), false, || {
             // SAFETY: An active session owns an initialized core with content loaded.
             unsafe { (self.core.exports.retro_reset)() }
@@ -635,7 +646,7 @@ impl LibretroSession {
     }
 
     fn teardown(&mut self, mut host: Option<&mut Host<'_>>) -> Result<(), CoreError> {
-        let mut result = callbacks::check_thread();
+        let mut result = callbacks::check_thread().and(self.drain_video());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             if let Some(destroy) = self
@@ -863,6 +874,7 @@ impl SaveState for LibretroSession {
             ));
         }
         self.env.has_video = false;
+        self.drain_video()?;
         let restored = invoke(&mut self.env, Some(host), false, || {
             // SAFETY: Input remains readable for the call. Pass its actual length,
             // not the current capture size. The core validates the saved format.

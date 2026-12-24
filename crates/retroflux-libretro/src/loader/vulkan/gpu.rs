@@ -1,10 +1,12 @@
 //! Import the display's dedicated Vulkan mailbox on the core's logical device.
 use std::os::fd::{AsRawFd, IntoRawFd};
+use std::sync::Arc;
 
 use ash::{Device, khr, vk};
 use retroflux_gpu::{Bridge, Frame, Handles, Output};
 
-use super::{Context, Session, check_dimensions};
+use super::frame::{SLOTS, Shared};
+use super::{Context, Readback, Session, check_dimensions};
 
 const MEMORY: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD;
 const SEMAPHORE: vk::ExternalSemaphoreHandleTypeFlags =
@@ -26,10 +28,24 @@ impl State {
         Ok(())
     }
 
+    pub fn drain(&self) -> Result<(), &'static str> {
+        if let Some(target) = &self.target {
+            target.drain()?;
+        }
+        Ok(())
+    }
+
+    pub fn retire_next(&self, shared: &Shared) -> Result<(), &'static str> {
+        if let Some(target) = &self.target {
+            target.retire_next(shared)?;
+        }
+        Ok(())
+    }
+
     pub fn check_read(&self) -> Result<(), &'static str> {
         self.check()?;
         // A sink may reject even a successfully delivered GPU frame. Its core
-        // semaphore has already been signaled, so the source may be in reuse.
+        // semaphore signal is already queued, so the source may be in reuse.
         if self.target.is_some() {
             return Err("Vulkan frame already transferred to GPU");
         }
@@ -68,7 +84,7 @@ impl State {
         let ctx = &session.context;
         let mut target = match target {
             Some(target) => target,
-            None => Box::new(Target::new(ctx, &output, width, height)?),
+            None => Box::new(Target::new(session, &output, width, height)?),
         };
         let scratch = if flip_y && height > 1 {
             Some(
@@ -79,15 +95,11 @@ impl State {
         } else {
             None
         };
-        let order = session.readback.borrow().copy_to_mailbox(
-            ctx,
-            &session.shared,
-            &target,
-            scratch,
-            &mut self.consumed,
-        )?;
-        // SAFETY: The fenced submission waited ready, released in GENERAL and
-        // signaled done. No subsequent transfer can start during this call.
+        let slot = &target.slots[session.shared.index() as usize];
+        let order =
+            slot.copy_to_mailbox(ctx, &session.shared, &target, scratch, &mut self.consumed)?;
+        // SAFETY: Producer submission queues the ready wait, GENERAL release
+        // and done signal. The display queue waits on done before acquiring.
         let frame = unsafe { target.bridge.receive(order) }?;
         self.consumed = false;
         self.target = Some(target);
@@ -99,6 +111,8 @@ impl State {
 pub(super) struct Target {
     device: Device,
     bridge: Bridge,
+    slots: Vec<Readback>,
+    shared: Arc<Shared>,
     memory: vk::DeviceMemory,
     scratch: vk::Image,
     scratch_memory: vk::DeviceMemory,
@@ -111,7 +125,10 @@ pub(super) struct Target {
 
 impl Drop for Target {
     fn drop(&mut self) {
-        // SAFETY: Our submission waits its fence before returning. The bridge
+        // Resizes, failed receives and disconnects can all retire a target.
+        // Even an error retires every slot before returning.
+        let _ = self.drain();
+        // SAFETY: Producer work is complete. The bridge
         // owns separate handles for the display queue. Nulls cover partial import.
         unsafe {
             self.device.destroy_semaphore(self.ready, None);
@@ -125,7 +142,20 @@ impl Drop for Target {
 }
 
 impl Target {
-    fn new(ctx: &Context, output: &Output, width: u32, height: u32) -> Result<Self, String> {
+    pub fn retire_next(&self, shared: &Shared) -> Result<(), &'static str> {
+        self.slots[shared.next_index() as usize].wait(shared)
+    }
+
+    fn drain(&self) -> Result<(), &'static str> {
+        let mut result = Ok(());
+        for slot in &self.slots {
+            result = result.and(slot.wait(&self.shared));
+        }
+        result
+    }
+
+    fn new(session: &Session, output: &Output, width: u32, height: u32) -> Result<Self, String> {
+        let ctx = &session.context;
         let instance = ctx.instance();
         let mut id = vk::PhysicalDeviceIDProperties::default();
         // SAFETY: Use the negotiated device's own dispatch table. A v1 core
@@ -154,6 +184,10 @@ impl Target {
         let mut target = Self {
             device: ctx.device.clone(),
             bridge,
+            shared: session.shared.clone(),
+            slots: (0..SLOTS)
+                .map(|_| Readback::new(ctx))
+                .collect::<Result<_, _>>()?,
             width,
             height,
             image: vk::Image::null(),
@@ -169,8 +203,8 @@ impl Target {
         Ok(target)
     }
 
-    // Only bottom-up sources need an intermediate. The previous submission
-    // is fenced, so one private image suffices for the lifetime of this size.
+    // Only bottom-up sources need an intermediate. Each submission waits
+    // for the display to return this mailbox before it can touch scratch.
     fn flip_image(&mut self, ctx: &Context) -> Result<vk::Image, vk::Result> {
         if self.scratch != vk::Image::null() {
             return Ok(self.scratch);
@@ -322,6 +356,23 @@ pub(super) unsafe fn copy_to_mailbox(
     // matching ready wait and done signal. All images cover this exact region.
     unsafe {
         let transfer = vk::PipelineStageFlags::TRANSFER;
+        // Slots share one mailbox and scratch image. Order consecutive
+        // producer accesses explicitly on this queue as well as waiting for
+        // the external display (whose submissions are on another device).
+        let reuse = vk::MemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::TRANSFER_WRITE)
+            .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+        let acquire_images = |images: &[vk::ImageMemoryBarrier<'_>]| {
+            device.cmd_pipeline_barrier(
+                command,
+                transfer,
+                transfer,
+                vk::DependencyFlags::empty(),
+                &[reuse],
+                &[],
+                images,
+            );
+        };
         let barrier = |from, to, images: &[vk::ImageMemoryBarrier<'_>]| {
             device.cmd_pipeline_barrier(
                 command,
@@ -339,7 +390,6 @@ pub(super) unsafe fn copy_to_mailbox(
         let copy_to = |target, layout| {
             device.cmd_copy_image(command, source.0, source.1, target, layout, &[region]);
         };
-        let start = vk::PipelineStageFlags::TOP_OF_PIPE;
         if let Some(scratch) = scratch {
             let dst = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
             let src = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
@@ -351,7 +401,7 @@ pub(super) unsafe fn copy_to_mailbox(
                 .old_layout(vk::ImageLayout::UNDEFINED)
                 .new_layout(dst)
                 .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
-            barrier(start, transfer, &[acquire, prepare]);
+            acquire_images(&[acquire, prepare]);
             copy_to(scratch, dst);
             let readable = prepare
                 .old_layout(dst)
@@ -371,7 +421,7 @@ pub(super) unsafe fn copy_to_mailbox(
                 vk::Filter::NEAREST,
             );
         } else {
-            barrier(start, transfer, &[acquire]);
+            acquire_images(&[acquire]);
             copy_to(image, acquire.new_layout);
         }
         barrier(transfer, vk::PipelineStageFlags::BOTTOM_OF_PIPE, &[release]);

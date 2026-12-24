@@ -11,8 +11,8 @@ use super::abi::{self, Image, Interface};
 use super::context::Context;
 
 // A small virtual swapchain keeps per-index resources distinct even for cores
-// preparing the next frame on a worker. Only one frontend job is ever in flight.
-const SLOTS: u32 = 3;
+// preparing the next frame on a worker. Retire a slot before publishing it.
+pub(super) const SLOTS: u32 = 3;
 
 #[derive(Clone, Copy)]
 pub(super) struct Source {
@@ -48,6 +48,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    pub fn index(&self) -> u32 {
+        self.index.load(Ordering::Acquire)
+    }
+
+    pub fn next_index(&self) -> u32 {
+        (self.index() + 1) % SLOTS
+    }
+
     // A rejected refresh stays rejected across transfer retries. Only new
     // setup from the core starts a clean frame, with no stale sync handles.
     fn setup(&self) -> MutexGuard<'_, Frame> {
@@ -95,10 +103,7 @@ impl Shared {
             frame.source = None;
         }
         submit(frame)?;
-        self.index.store(
-            (self.index.load(Ordering::Relaxed) + 1) % SLOTS,
-            Ordering::Release,
-        );
+        self.index.store(self.next_index(), Ordering::Release);
         Ok(prepared)
     }
 
@@ -192,7 +197,7 @@ unsafe extern "C" fn set_signal_semaphore(handle: *mut c_void, signal: vk::Semap
 unsafe extern "C" fn get_sync_index(handle: *mut c_void) -> u32 {
     // SAFETY: Callback handle as described above.
     let shared = unsafe { &*handle.cast::<Shared>() };
-    shared.index.load(Ordering::Acquire)
+    shared.index()
 }
 
 unsafe extern "C" fn get_sync_index_mask(_: *mut c_void) -> u32 {
@@ -201,7 +206,7 @@ unsafe extern "C" fn get_sync_index_mask(_: *mut c_void) -> u32 {
 
 unsafe extern "C" fn wait_sync_index(handle: *mut c_void) {
     // SAFETY: Callback handle as described above. Refresh holds this lock
-    // through fence completion, a stronger guarantee than per-slot waiting.
+    // through retirement of the next slot and publication of its index.
     let shared = unsafe { &*handle.cast::<Shared>() };
     drop(lock(&shared.in_flight));
 }

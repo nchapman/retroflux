@@ -301,6 +301,9 @@ comparison. See [hardware transfer](architecture.md#hardware-transfer-and-effect
   checks that [Apple byte stride](https://registry.khronos.org/OpenGL/extensions/APPLE/APPLE_row_bytes.txt)
   can't override tight rows, [Mesa inversion](https://registry.khronos.org/OpenGL/extensions/MESA/MESA_pack_invert.txt)
   can't reverse them unexpectedly, and core state is restored.
+  On Linux the interop blit leaves an already correct read FBO and color
+  attachment alone. [SignalSemaphoreEXT](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_external_objects.txt)
+  (§4.2.4) flushes the GL stream itself.
 - **Vulkan.** The [interface](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro_vulkan.h#L314-L343)
   requires a transfer source and supplies the image view description.
   RetroArch [passes the current view and format to its filter chain](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/vulkan.c#L4844-L4863).
@@ -311,12 +314,53 @@ comparison. See [hardware transfer](architecture.md#hardware-transfer-and-effect
   with one nearest blit between matching optimal RGBA8 UNORM images. This
   avoids per-row copies without blitting from a core-defined format.
   RetroArch [rotates frame fences](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L1306-L1333);
-  our single producer command pool and flip image are reused only after
-  completion. The [Vulkan benchmark](hardware-bench.md#vulkan-transfer-benchmark)
-  reports that wait separately.
+  libretro requires [safe sync-index reuse](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro_vulkan.h#L400-L451),
+  not a CPU stall on every new frame. We rotate three producer slots and
+  wait before publishing the next index. A transfer barrier orders reuse
+  of the shared mailbox and scratch image on the producer queue; external
+  semaphores order access by the two devices. The [Vulkan benchmark](hardware-bench.md#vulkan-transfer-benchmark)
+  reports the slot wait separately.
   [Device tests](../crates/retroflux-libretro/src/loader/vulkan/tests.rs)
   change views on one image; [presentation tests](../crates/retroflux-video/src/presenter/tests.rs)
   check midtones and shader input for linear and sRGB targets.
+
+### Direct presentation on Linux
+
+At the [1.22.2 pin](#linux-hardware-playback), RetroArch
+[selects the GL hardware attachment](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl3.c#L3788-L3827)
+as filter input, accounting for the allocated size separately from the active
+region. The [GL driver](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl3.c#L3204-L3245)
+handles resize and destroys GL resources before the context. Vulkan creates
+[the surface before the device](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L1710-L1719),
+[recreates the swapchain when needed](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L1761-L1805),
+[combines core commands and drawing under one fence](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/vulkan.c#L5153-L5235)
+and [waits idle before swapchain teardown](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L2581-L2615).
+Neither API requires a separate full-frame transport copy in that path.
+
+Retroflux [loads before opening the window](../apps/retroflux/src/windowed.rs).
+The [negotiated Vulkan device](../crates/retroflux-libretro/src/loader/vulkan/context.rs)
+has no presentation surface. The GL context is offscreen and the presenter
+may retain a texture across steps. Normal GPU transfer costs one producer
+copy or blit, one display copy, and a separate ready signal submission after
+release. Bottom-up Vulkan adds the scratch copy. The mailbox, scratch and
+up to five display textures are reused at stable dimensions. External FD
+support and matching device and driver IDs are prerequisites, not libretro
+requirements.
+
+A direct path needs a window-aware startup option **before** negotiation.
+Adopting an arbitrary core-created device after the fact does not meet
+[wgpu-hal 31.0.1's device contract](https://docs.rs/wgpu-hal/31.0.1/wgpu_hal/vulkan/struct.Adapter.html#method.device_from_raw):
+queue family, enabled extensions and features must be known and compatible.
+A core can also submit through its own queue lock. The presenter would have
+to participate in that lock and finish all uses of a borrowed image before
+its sync index returns. A freely retained wgpu texture is not such a borrow.
+
+For a first native path, keep the window on the event thread but submit the
+core image and final draw together on the session thread. Handle skipped
+draws, redraws after resize, duplicates, pause, capture and context loss
+explicitly. Test real core negotiation and shader/overlay parity before
+selecting it by default. Keep the current transfer path available when
+direct presentation cannot be negotiated.
 
 ### RetroArch 1.22.2, macOS ARM64
 

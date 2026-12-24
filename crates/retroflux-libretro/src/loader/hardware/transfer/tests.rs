@@ -38,10 +38,31 @@ fn gl_mailbox_preserves_leases_and_orientation_across_resizes() {
             gl.scissor(0, 1, width as i32 / 2 + 1, height as i32 - 1);
             gl.clear_color(1., i as f32 / 255., 0., 1.);
             gl.clear(glow::COLOR_BUFFER_BIT);
+            if i == 2 {
+                gl.read_buffer(glow::NONE);
+                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
+            }
             // A core may leave a stale GL error pending at refresh.
             gl.enable(u32::MAX);
         }
         let frame = hw.render(width, height).unwrap().unwrap();
+        if i == 2 {
+            let Hardware::Gl(ctx) = &hw else {
+                unreachable!()
+            };
+            let target = ctx.target.as_ref().unwrap();
+            let gl = &target.gl;
+            // SAFETY: The core context is current and still owns this FBO.
+            unsafe {
+                assert_eq!(
+                    gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING),
+                    None
+                );
+                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target.framebuffer));
+                assert_eq!(gl.get_parameter_i32(glow::READ_BUFFER), glow::NONE as i32);
+                gl.read_buffer(glow::COLOR_ATTACHMENT0);
+            }
+        }
         if i == 0 {
             first = Some(frame);
             continue;

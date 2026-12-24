@@ -238,6 +238,14 @@ impl Hardware {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn drain(&self) -> Result<(), CoreError> {
+        if let Self::Vulkan { backend, .. } = self {
+            backend.drain().map_err(|e| CoreError::Hardware(e.into()))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn destroy_callback(&self) -> retro_hw_context_reset_t {
         match self {
             Self::Gl(gl) => gl.target.as_ref().and(gl.request.context_destroy),

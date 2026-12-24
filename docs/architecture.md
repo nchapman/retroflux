@@ -335,11 +335,17 @@ The Linux [Vulkan backend](../crates/retroflux-libretro/src/loader/vulkan.rs)
 supports v1/v2 device negotiation and render interface v5. The core and
 display have separate logical devices. The frontend owns the negotiated
 instance and device; the interface and worker handle stay stable through
-cleanup. A queue lock serializes core and frontend submits. One fenced
-transfer completes before returning the image to the core. This conservative
-wait also makes sync-index reuse safe. Only supported 8-bit color views on
-the same queue family are accepted. Legacy device dispatch adds advertised
-FD extensions during creation if a v1 core omits the requested names.
+cleanup. A queue lock serializes core and frontend submits. GPU output rotates
+three command pools and fences. Before publishing the next sync index, the
+frontend waits for any previous submission at **that index**, including on
+duplicates. Reset, restore, target replacement and teardown drain outstanding
+transfers. CPU readback still waits for the current submission. If a fence
+wait fails, the backend checks for device loss or queue completion before
+returning an error. If even the fallback queue wait and fence status cannot
+establish safe retirement, the process aborts rather than freeing live GPU
+resources. Only supported 8-bit color views on the same queue family are
+accepted. Legacy device dispatch adds advertised FD extensions during creation
+if a v1 core omits the requested names.
 
 Hardware negotiation enables repeats on capable sinks, since Flycast sends
 null frames without asking `GET_CAN_DUPE` first. Headless hosts and unsupported
@@ -660,7 +666,7 @@ release. Both devices keep that layout for ownership transfers, blits and
 copies. GL blits to linear storage because matching UUIDs didn't guarantee
 matching optimal tiling. Vulkan uses optimal tiling on both sides and copies
 stored bytes without decoding sRGB. Top-down images need one region;
-bottom-up images use bounded batches of reversed rows. The core view's
+bottom-up images use one private UNORM scratch copy and a nearest Y-flip blit. The core view's
 format and red/blue mapping select an RGBA or BGRA display texture with the
 same transfer function as a software upload. Copy into that pooled,
 independently leased texture before returning ownership. This is GPU-resident, **not**

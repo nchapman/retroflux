@@ -9,7 +9,7 @@ use retroflux_gpu::Output;
 use super::{Negotiation, Vulkan, abi::Image};
 
 thread_local! {
-    pub(super) static FENCE_WAIT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    pub(super) static FENCE_WAIT: Cell<Option<Duration>> = const { Cell::new(None) };
 }
 
 #[test]
@@ -29,6 +29,39 @@ fn benchmark_vulkan_transfer() {
             },
         );
     }
+}
+
+#[test]
+#[ignore = "requires Vulkan external FDs on the first enumerated device"]
+fn producer_waits_for_slot_reuse_not_the_just_submitted_frame() {
+    with_source(output(), 7, 131, vk::Format::R8G8B8A8_UNORM, |backend| {
+        for n in 1..=6 {
+            FENCE_WAIT.set(None);
+            let frame = backend.render(7, 131, false).unwrap().unwrap();
+            let waited = FENCE_WAIT.get().is_some();
+            // Check pixels before asserting so even a failing implementation
+            // has finished reading the fixture's source before teardown.
+            check_pixels(&frame, 7, 131, false);
+            assert_eq!(waited, n >= 3, "submission {n}");
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires Vulkan external FDs on the first enumerated device"]
+fn duplicates_retire_only_the_slot_about_to_be_reused() {
+    with_source(output(), 7, 131, vk::Format::R8G8B8A8_UNORM, |backend| {
+        let frame = backend.render(7, 131, false).unwrap().unwrap();
+        FENCE_WAIT.set(None);
+        backend.repeat().unwrap();
+        assert!(FENCE_WAIT.get().is_none());
+        backend.repeat().unwrap();
+        assert!(FENCE_WAIT.get().is_some());
+        FENCE_WAIT.set(None);
+        backend.drain().unwrap();
+        assert!(FENCE_WAIT.get().is_none());
+        check_pixels(&frame, 7, 131, false);
+    });
 }
 
 #[test]
@@ -196,6 +229,7 @@ fn with_source(
         // Release the producer before propagating a failed pixel assertion.
         // The backend is never used for another frame after a panic.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&backend)));
+        backend.drain().unwrap();
         (api.wait_sync_index)(api.handle);
         device.destroy_command_pool(pool, None);
         device.destroy_image_view(source.view, None);
@@ -220,11 +254,11 @@ fn sample(backend: &Vulkan, width: u32, height: u32, flip: bool) {
     let mut frames = Vec::with_capacity(180);
     let mut waits = Vec::with_capacity(180);
     for _ in 0..180 {
-        FENCE_WAIT.set(Duration::ZERO);
+        FENCE_WAIT.set(None);
         let start = Instant::now();
         render();
         frames.push(start.elapsed());
-        waits.push(FENCE_WAIT.get());
+        waits.push(FENCE_WAIT.get().unwrap_or_default());
     }
     // Mapping is deliberately outside the timed interval. Check every pixel,
     // including the split, to catch broken flips and accidental sRGB conversion.

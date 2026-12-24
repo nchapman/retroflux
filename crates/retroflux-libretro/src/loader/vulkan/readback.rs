@@ -1,4 +1,4 @@
-//! One bounded, reusable transfer target. The source stays core-owned; only
+//! One bounded, reusable transfer slot. The source stays core-owned; only
 //! the selected mip and array layer are touched, and its layout is preserved.
 
 use ash::{Device, vk};
@@ -21,6 +21,8 @@ pub(super) struct Readback {
     pool: vk::CommandPool,
     command: vk::CommandBuffer,
     fence: vk::Fence,
+    queue: vk::Queue,
+    pending: std::cell::Cell<bool>,
     staging: Option<Staging>,
 }
 
@@ -32,10 +34,41 @@ struct Staging {
     mapped: *mut u8,
 }
 
+// Never clear pending solely because a wait failed. Vulkan's Lost Device
+// rules count DEVICE_LOST as completion for resource lifetime, not success.
+fn finish_submission(
+    wait: Result<(), vk::Result>,
+    idle: impl FnOnce() -> Result<(), vk::Result>,
+    signaled: impl FnOnce() -> Result<bool, vk::Result>,
+) -> Result<(), &'static str> {
+    match wait {
+        Ok(()) => return Ok(()),
+        Err(vk::Result::ERROR_DEVICE_LOST) => return Err("Vulkan device lost"),
+        Err(_) => {}
+    }
+    match idle() {
+        Ok(()) => Err("waiting for Vulkan frame"),
+        Err(vk::Result::ERROR_DEVICE_LOST) => Err("Vulkan device lost"),
+        Err(_) => match signaled() {
+            Ok(true) => Err("waiting for Vulkan queue"),
+            Err(vk::Result::ERROR_DEVICE_LOST) => Err("Vulkan device lost"),
+            // Returning to native code or unwinding through Drop could free
+            // live core resources. Neither device loss nor completion is known.
+            _ => {
+                eprintln!(
+                    "cannot safely retire a Vulkan submission after fence and queue failures"
+                );
+                std::process::abort();
+            }
+        },
+    }
+}
+
 impl Drop for Readback {
     fn drop(&mut self) {
-        // SAFETY: All submissions finish synchronously. The pool owns our
-        // command buffer. Vulkan permits null handles on partial construction.
+        // SAFETY: The GPU target drains its slots before drop; host transfers
+        // complete synchronously. The pool owns our command buffer. Null
+        // handles are valid during cleanup after partial construction.
         unsafe {
             self.device.destroy_fence(self.fence, None);
             self.device.destroy_command_pool(self.pool, None);
@@ -130,6 +163,8 @@ impl Readback {
                     .map_err(|e| format!("creating Vulkan command pool: {e}"))?,
                 command: vk::CommandBuffer::null(),
                 fence: vk::Fence::null(),
+                queue: ctx.queue,
+                pending: std::cell::Cell::new(false),
                 staging: None,
             };
             let alloc = vk::CommandBufferAllocateInfo::default()
@@ -226,7 +261,8 @@ impl Readback {
             |mut frame| {
                 frame.commands.push(self.command);
                 frame.waits.push(target.ready);
-                self.submit_signaling(ctx, shared, frame, Some(target.done))
+                self.submit_signaling(ctx, shared, frame, Some(target.done))?;
+                target.retire_next(shared)
             },
         )
     }
@@ -238,6 +274,7 @@ impl Readback {
         frame: Frame,
         done: Option<vk::Semaphore>,
     ) -> Result<(), &'static str> {
+        debug_assert!(!self.pending.get());
         let signals = [frame.signal, done.unwrap_or_default()];
         let signals = match (frame.signal == vk::Semaphore::null(), done.is_some()) {
             (false, true) => &signals[..],
@@ -264,22 +301,35 @@ impl Readback {
             shared
                 .with_queue(|| self.device.queue_submit(ctx.queue, &[submit], self.fence))
                 .map_err(|_| "submitting Vulkan frame")?;
-            #[cfg(all(test, feature = "gpu"))]
-            let start = std::time::Instant::now();
-            if self
-                .device
-                .wait_for_fences(&[self.fence], true, u64::MAX)
-                .is_err()
-            {
-                // Never return a submitted image to the core while it may be
-                // in use, even if the host-side fence wait itself failed.
-                let _ = shared.with_queue(|| self.device.queue_wait_idle(ctx.queue));
-                return Err("waiting for Vulkan frame");
-            }
-            #[cfg(all(test, feature = "gpu"))]
-            super::bench::FENCE_WAIT.set(start.elapsed());
+        }
+        self.pending.set(true);
+        // Only external transfers have a matching display-side semaphore
+        // wait. CPU reads and core-only submissions still finish here.
+        if done.is_none() {
+            self.wait(shared)?;
         }
         Ok(())
+    }
+
+    pub fn wait(&self, shared: &Shared) -> Result<(), &'static str> {
+        if !self.pending.get() {
+            return Ok(());
+        }
+        #[cfg(all(test, feature = "gpu"))]
+        let start = std::time::Instant::now();
+        // SAFETY: This slot owns a submitted fence. The queue belongs to
+        // this session and the fallback idle wait takes the core's queue lock.
+        let result = unsafe {
+            finish_submission(
+                self.device.wait_for_fences(&[self.fence], true, u64::MAX),
+                || shared.with_queue(|| self.device.queue_wait_idle(self.queue)),
+                || self.device.get_fence_status(self.fence),
+            )
+        };
+        self.pending.set(false);
+        #[cfg(all(test, feature = "gpu"))]
+        super::bench::FENCE_WAIT.set(Some(start.elapsed()));
+        result
     }
 
     fn record(
@@ -458,6 +508,27 @@ impl Order {
 mod tests {
     use super::*;
     use ash::vk::Handle;
+
+    #[test]
+    fn failed_wait_still_retires_the_submission() {
+        let oom = Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+        assert_eq!(
+            finish_submission(oom, || oom, || Ok(true)),
+            Err("waiting for Vulkan queue")
+        );
+        assert_eq!(
+            finish_submission(oom, || Ok(()), || unreachable!()),
+            Err("waiting for Vulkan frame")
+        );
+        assert_eq!(
+            finish_submission(
+                Err(vk::Result::ERROR_DEVICE_LOST),
+                || unreachable!(),
+                || unreachable!()
+            ),
+            Err("Vulkan device lost")
+        );
+    }
 
     #[test]
     fn readback_validates_source_and_produces_native_xrgb() {
