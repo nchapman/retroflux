@@ -497,6 +497,23 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
         assert_eq!(pixels, 0xffff8000_u32.to_ne_bytes().repeat(2));
         backend.read(2, 1, &mut pixels).unwrap();
 
+        // A mutable image may be presented through a different view on
+        // each refresh. Preserve the encoded midtone and honor the view.
+        let swapped_info = info.format(vk::Format::R8G8B8A8_SRGB).components(
+            vk::ComponentMapping::default()
+                .r(vk::ComponentSwizzle::B)
+                .b(vk::ComponentSwizzle::R),
+        );
+        let swapped = Image {
+            view: device.create_image_view(&swapped_info, None).unwrap(),
+            layout,
+            info: swapped_info,
+        };
+        (api.set_image)(api.handle, &swapped, 0, ptr::null(), api.family);
+        backend.read(2, 1, &mut pixels).unwrap();
+        assert_eq!(pixels, 0xff0080ff_u32.to_ne_bytes().repeat(2));
+        (api.set_image)(api.handle, &descriptor, 0, ptr::null(), api.family);
+
         #[cfg(feature = "gpu")]
         if _external {
             for width in [2, 2, 2, 1] {
@@ -505,6 +522,13 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
                     frame.pixels().unwrap(),
                     [255, 128, 0, 255].repeat(width as usize)
                 );
+                (api.set_image)(api.handle, &swapped, 0, ptr::null(), api.family);
+                let other = backend.render(width, 1, false).unwrap().unwrap();
+                assert_eq!(
+                    other.pixels().unwrap(),
+                    [0, 128, 255, 255].repeat(width as usize)
+                );
+                (api.set_image)(api.handle, &descriptor, 0, ptr::null(), api.family);
             }
         }
 
@@ -531,6 +555,7 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
         (api.wait_sync_index)(api.handle);
         device.destroy_semaphore(signal, None);
         device.destroy_command_pool(pool, None);
+        device.destroy_image_view(swapped.view, None);
         device.destroy_image_view(view, None);
         device.destroy_image(image, None);
         device.free_memory(memory, None);

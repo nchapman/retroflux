@@ -194,39 +194,19 @@ impl Readback {
     }
 
     #[cfg(feature = "gpu")]
-    pub fn blit(
+    pub fn copy_to_mailbox(
         &self,
         ctx: &Context,
         shared: &Shared,
         target: &super::gpu::Target,
         flip_y: bool,
         consumed: &mut bool,
-    ) -> Result<(), &'static str> {
+    ) -> Result<retroflux_gpu::ChannelOrder, &'static str> {
         shared.refresh_checked(
             false,
             |source| {
                 let source = source.ok_or("Vulkan frame without set_image")?;
-                source.validate(ctx.family)?;
-                // Blitting sRGB into UNORM would decode the core's stored bytes.
-                if !matches!(
-                    source.format,
-                    vk::Format::R8G8B8A8_UNORM
-                        | vk::Format::B8G8R8A8_UNORM
-                        | vk::Format::A8B8G8R8_UNORM_PACK32
-                ) {
-                    return Err("Vulkan blit requires a linear UNORM source");
-                }
-                // SAFETY: The core supplies an optimal-tiling image on this GPU.
-                let properties = unsafe {
-                    ctx.instance()
-                        .get_physical_device_format_properties(ctx.gpu, source.format)
-                };
-                if !properties
-                    .optimal_tiling_features
-                    .contains(vk::FormatFeatureFlags::BLIT_SRC)
-                {
-                    return Err("Vulkan image cannot be a blit source");
-                }
+                let order = source.validate(ctx.family)?;
                 self.record(
                     source,
                     target.width,
@@ -238,7 +218,10 @@ impl Readback {
                     },
                 )?;
                 *consumed = true;
-                Ok(())
+                Ok(match order {
+                    Order::Rgba => retroflux_gpu::ChannelOrder::Rgba,
+                    Order::Bgra => retroflux_gpu::ChannelOrder::Bgra,
+                })
             },
             |mut frame| {
                 frame.commands.push(self.command);
@@ -374,7 +357,7 @@ impl Readback {
                     family,
                     flip_y,
                 } => {
-                    super::gpu::blit(
+                    super::gpu::copy_to_mailbox(
                         device,
                         command,
                         (source.image, layout),
@@ -430,19 +413,27 @@ impl Source {
         }
         let map = self.components;
         use vk::ComponentSwizzle as Swizzle;
-        if !matches!(map.r, Swizzle::IDENTITY | Swizzle::R)
-            || !matches!(map.g, Swizzle::IDENTITY | Swizzle::G)
-            || !matches!(map.b, Swizzle::IDENTITY | Swizzle::B)
-        {
-            return Err("unsupported Vulkan image component swizzle");
-        }
-        match self.format {
-            vk::Format::R8G8B8A8_UNORM | vk::Format::R8G8B8A8_SRGB => Ok(Order::Rgba),
-            vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB => Ok(Order::Bgra),
+        let swapped = match (map.r, map.g, map.b) {
+            (
+                Swizzle::IDENTITY | Swizzle::R,
+                Swizzle::IDENTITY | Swizzle::G,
+                Swizzle::IDENTITY | Swizzle::B,
+            ) => false,
+            (Swizzle::B, Swizzle::IDENTITY | Swizzle::G, Swizzle::R) => true,
+            _ => return Err("unsupported Vulkan image component swizzle"),
+        };
+        let bgra = match self.format {
+            vk::Format::R8G8B8A8_UNORM | vk::Format::R8G8B8A8_SRGB => false,
+            vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB => true,
             #[cfg(target_endian = "little")]
-            vk::Format::A8B8G8R8_UNORM_PACK32 | vk::Format::A8B8G8R8_SRGB_PACK32 => Ok(Order::Rgba),
-            _ => Err("unsupported Vulkan image format"),
-        }
+            vk::Format::A8B8G8R8_UNORM_PACK32 | vk::Format::A8B8G8R8_SRGB_PACK32 => false,
+            _ => return Err("unsupported Vulkan image format"),
+        };
+        Ok(if bgra ^ swapped {
+            Order::Bgra
+        } else {
+            Order::Rgba
+        })
     }
 }
 
@@ -486,6 +477,12 @@ mod tests {
         let mut pixel = [1, 2, 3, 4];
         source.validate(1).unwrap().convert(&mut pixel);
         assert_eq!(pixel, 0xff030201_u32.to_ne_bytes());
+        source.components.r = vk::ComponentSwizzle::B;
+        assert!(source.validate(1).is_err(), "replicated blue isn't a swap");
+        source.components.b = vk::ComponentSwizzle::R;
+        let mut pixel = [1, 2, 3, 4];
+        source.validate(1).unwrap().convert(&mut pixel);
+        assert_eq!(pixel, 0xff010203_u32.to_ne_bytes());
         assert!(source.validate(2).is_err());
         source.layout = vk::ImageLayout::UNDEFINED;
         assert!(source.validate(1).is_err());

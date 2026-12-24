@@ -145,6 +145,12 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   GL Core in automatic mode. A forced API reports its type but returns
   false to disallow switching. Revisit with a new backend or driver fallback;
   a core may try a different API anyway. See the [Flycast probe](clean-room.md#linux-hardware-playback).
+- **Hardware images.** RetroArch can sample the core's GL texture or Vulkan
+  view. We transfer pixels to independent display leases so that a held or
+  skipped frame doesn't keep core resources busy. Vulkan supports same-family
+  8-bit RGBA/BGRA views with identity or swapped red and blue, not arbitrary
+  component mappings or cross-family ownership transfers. Revisit for a core
+  requiring those features. See the [source comparison and tests](clean-room.md#hardware-frame-transfer-cross-check).
 - **AV changes.** RetroArch can reinitialize drivers and probe setup again.
   We accept geometry and AV changes only during `retro_run`, validate against
   the active sink and retain the old mode on rejection. Revisit with a driver

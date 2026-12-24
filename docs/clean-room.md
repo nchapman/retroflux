@@ -287,6 +287,30 @@ cover the negotiation prefixes and render interface. A temporary C layout
 probe used the public header with LP64 Vulkan handle/structure stand-ins,
 not an installed Vulkan SDK. No frontend implementation code was imported.
 
+### Hardware frame transfer cross-check
+
+Source comparison against RetroArch 1.22.2 (`69a4f0e`), not a new binary
+comparison. See [hardware transfer](architecture.md#hardware-transfer-and-effects).
+
+- **OpenGL.** The [callback](../crates/retroflux-libretro-sys/libretro.h#L7178-L7193)
+  specifies attachments and origin, not initial pixel values. RetroArch
+  [clears its target](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl3.c#L1732-L1779)
+  and [samples its texture](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl3.c#L3804-L3846).
+  We also clear, but our CPU path reads the core's framebuffer in its context.
+  The [packing test](../crates/retroflux-libretro/src/loader/hardware/tests.rs)
+  checks that [Apple byte stride](https://registry.khronos.org/OpenGL/extensions/APPLE/APPLE_row_bytes.txt)
+  can't override tight rows, [Mesa inversion](https://registry.khronos.org/OpenGL/extensions/MESA/MESA_pack_invert.txt)
+  can't reverse them unexpectedly, and core state is restored.
+- **Vulkan.** The [interface](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro_vulkan.h#L314-L343)
+  requires a transfer source and supplies the image view description.
+  RetroArch [passes the current view and format to its filter chain](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/vulkan.c#L4844-L4863).
+  Our display device can't sample that view directly. A format-converting
+  blit uses the image, not the view, and can decode sRGB midtones. We copy
+  compatible 32-bit color texels and interpret channel order per refresh.
+  [Device tests](../crates/retroflux-libretro/src/loader/vulkan/tests.rs)
+  change views on one image; [presentation tests](../crates/retroflux-video/src/presenter/tests.rs)
+  check midtones and shader input for linear and sRGB targets.
+
 ### RetroArch 1.22.2, macOS ARM64
 
 The [release pin and commands](compatibility.md#phase-3-retroarch-oracle) and

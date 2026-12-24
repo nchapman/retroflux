@@ -22,6 +22,8 @@ use macos::Current;
 pub(crate) mod gles;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod interop;
+#[cfg(test)]
+mod tests;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod transfer;
 
@@ -63,11 +65,17 @@ pub(super) struct Gl {
     transfer: Option<transfer::Transfer>,
 }
 
+// Optional desktop pixel-store state not exposed by glow.
+const PACK_ROW_BYTES_APPLE: u32 = 0x8a15;
+const PACK_INVERT_MESA: u32 = 0x8758;
+
 struct Target {
     gl: glow::Context,
     framebuffer: glow::Framebuffer,
     // Renderbuffers outlive the context in a GLES share group.
     attachments: Vec<glow::Renderbuffer>,
+    pack_row_bytes: bool,
+    pack_invert: bool,
     width: u32,
     height: u32,
 }
@@ -293,8 +301,9 @@ impl Hardware {
                 if gl.pbuffer().is_some() {
                     return Err("GLES requires shared texture presentation");
                 }
-                target.read(width, height, pixels)?;
-                gl.request.bottom_left_origin
+                let flip = gl.request.bottom_left_origin;
+                target.read(width, height, pixels, flip)?;
+                flip && !target.pack_invert
             }
             #[cfg(target_os = "linux")]
             Self::Vulkan {
@@ -491,6 +500,8 @@ impl Target {
             }
             let framebuffer = gl.create_framebuffer()?;
             let mut target = Self {
+                pack_row_bytes: gl.supported_extensions().contains("GL_APPLE_row_bytes"),
+                pack_invert: gl.supported_extensions().contains("GL_MESA_pack_invert"),
                 gl,
                 framebuffer,
                 width,
@@ -563,6 +574,9 @@ impl Target {
             {
                 return Err("incomplete GL framebuffer".into());
             }
+            // Renderbuffer storage starts undefined. A core may draw just a
+            // subrectangle or depth-test its first frame without clearing.
+            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
             gl.bind_renderbuffer(glow::RENDERBUFFER, None);
             gl.viewport(0, 0, self.width as i32, self.height as i32);
         }
@@ -591,7 +605,13 @@ impl Target {
         Err("persistent GL error before frame transfer")
     }
 
-    fn read(&self, width: u32, height: u32, pixels: &mut [u8]) -> Result<(), &'static str> {
+    fn read(
+        &self,
+        width: u32,
+        height: u32,
+        pixels: &mut [u8],
+        flip: bool,
+    ) -> Result<(), &'static str> {
         self.clear_errors()?;
         let gl = &self.gl;
         // SAFETY: The context and dimensions were checked by read(). Unbind
@@ -600,37 +620,47 @@ impl Target {
         unsafe {
             let fbo = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
             let pack = gl.get_parameter_buffer(glow::PIXEL_PACK_BUFFER_BINDING);
+            // APPLE byte stride overrides both alignment and row length.
+            // MESA can reverse the rows directly during readback.
             let fields = [
-                glow::PACK_ALIGNMENT,
-                glow::PACK_ROW_LENGTH,
-                glow::PACK_SKIP_PIXELS,
-                glow::PACK_SKIP_ROWS,
-                glow::PACK_SWAP_BYTES,
+                Some((glow::PACK_ALIGNMENT, 4)),
+                Some((glow::PACK_ROW_LENGTH, 0)),
+                Some((glow::PACK_SKIP_PIXELS, 0)),
+                Some((glow::PACK_SKIP_ROWS, 0)),
+                Some((glow::PACK_SWAP_BYTES, 0)),
+                self.pack_row_bytes.then_some((PACK_ROW_BYTES_APPLE, 0)),
+                self.pack_invert
+                    .then_some((PACK_INVERT_MESA, i32::from(flip))),
             ];
-            let saved = fields.map(|field| gl.get_parameter_i32(field));
+            let saved =
+                fields.map(|entry| entry.map(|(field, _)| (field, gl.get_parameter_i32(field))));
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.framebuffer));
             gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
-            for (field, value) in fields.into_iter().zip([4, 0, 0, 0, 0]) {
+            for (field, value) in fields.into_iter().flatten() {
                 gl.pixel_store_i32(field, value);
             }
             let read = gl.get_parameter_i32(glow::READ_BUFFER);
             gl.read_buffer(glow::COLOR_ATTACHMENT0);
-            gl.read_pixels(
-                0,
-                0,
-                width as i32,
-                height as i32,
-                glow::BGRA,
-                glow::UNSIGNED_INT_8_8_8_8_REV,
-                glow::PixelPackData::Slice(Some(pixels)),
-            );
+            // Never hand a host pointer to GL if tight packing failed.
+            let ready = gl.get_error() == glow::NO_ERROR;
+            if ready {
+                gl.read_pixels(
+                    0,
+                    0,
+                    width as i32,
+                    height as i32,
+                    glow::BGRA,
+                    glow::UNSIGNED_INT_8_8_8_8_REV,
+                    glow::PixelPackData::Slice(Some(pixels)),
+                );
+            }
             gl.read_buffer(read as u32);
-            for (field, value) in fields.into_iter().zip(saved) {
+            for (field, value) in saved.into_iter().flatten() {
                 gl.pixel_store_i32(field, value);
             }
             gl.bind_buffer(glow::PIXEL_PACK_BUFFER, pack);
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, fbo);
-            if gl.get_error() != glow::NO_ERROR {
+            if gl.get_error() != glow::NO_ERROR || !ready {
                 return Err("GL frame readback failed");
             }
         }

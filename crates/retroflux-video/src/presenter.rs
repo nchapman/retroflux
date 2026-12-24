@@ -337,7 +337,14 @@ impl Renderer {
     }
 
     fn set_texture(&mut self, texture: Arc<wgpu::Texture>) -> Result<()> {
-        if texture.format() != self.source_format
+        // Both channel orders sample as RGBA, but the transfer function
+        // must still match the software upload and effect chain.
+        let bgra = if self.source_format.has_srgb_suffix() {
+            wgpu::TextureFormat::Bgra8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Bgra8Unorm
+        };
+        if (texture.format() != self.source_format && texture.format() != bgra)
             || !texture
                 .usage()
                 .contains(wgpu::TextureUsages::TEXTURE_BINDING)

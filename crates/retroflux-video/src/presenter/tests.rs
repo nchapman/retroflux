@@ -332,6 +332,38 @@ fn gpu_pooled_frames_keep_only_the_current_lease_and_never_receive_uploads() -> 
 
 #[test]
 #[ignore = "requires a GPU; run mise run video:check"]
+fn gpu_bgra_leases_match_rgba_uploads_with_and_without_srgb() -> Result<()> {
+    use wgpu::TextureFormat::*;
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    for (output, input) in [(Rgba8Unorm, Bgra8Unorm), (Rgba8UnormSrgb, Bgra8UnormSrgb)] {
+        let mut renderer = Renderer::new(&adapter, output)?;
+        let image = Image::new(
+            &renderer.device,
+            &renderer.image_layout,
+            input,
+            (1, 1),
+            "BGRA slot",
+            wgpu::TextureUsages::COPY_DST,
+        );
+        image.write(&renderer.queue, &[0, 128, 255, 255]);
+        renderer.set_texture(Arc::new(image.view.texture().clone()))?;
+        assert_eq!(
+            draw_row(&mut renderer, 1)?,
+            [BLACK, [255, 128, 0, 255], BLACK]
+        );
+        renderer.set_shader_passes(&[SWAP])?;
+        assert_eq!(
+            draw_row(&mut renderer, 1)?,
+            [BLACK, [0, 128, 255, 255], BLACK]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU; run mise run video:check"]
 fn gpu_rejected_shaders_leave_the_active_chain_usable() -> Result<()> {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let adapter =

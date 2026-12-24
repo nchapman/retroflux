@@ -12,6 +12,13 @@ const MEMORY: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFl
 const SEMAPHORE: vk::ExternalSemaphoreHandleTypeFlags =
     vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_FD;
 
+/// Byte order in the mailbox. Sampling the lease always yields RGBA.
+#[derive(Clone, Copy)]
+pub enum ChannelOrder {
+    Rgba,
+    Bgra,
+}
+
 pub struct Handles {
     pub memory: OwnedFd,
     pub allocation_size: u64,
@@ -293,12 +300,22 @@ impl Bridge {
     /// The matching producer must have waited `ready`, released the image
     /// to EXTERNAL in GENERAL and submitted a signal of `done` exactly once.
     /// Retire this bridge on error; never reuse an unbalanced semaphore pair.
-    pub unsafe fn receive(&mut self) -> Result<Frame, String> {
+    pub unsafe fn receive(&mut self, order: ChannelOrder) -> Result<Frame, String> {
         let mut prepare = self
             .output
             .device
             .create_command_encoder(&Default::default());
-        let texture = self.texture(&mut prepare)?;
+        // Raw Vulkan copies between size-compatible color formats preserve
+        // every byte. Let the sampled texture interpret channel order and
+        // match the presenter's transfer function, even for sRGB core views.
+        let format = match order {
+            ChannelOrder::Rgba => self.output.format,
+            ChannelOrder::Bgra if self.output.format.has_srgb_suffix() => {
+                wgpu::TextureFormat::Bgra8UnormSrgb
+            }
+            ChannelOrder::Bgra => wgpu::TextureFormat::Bgra8Unorm,
+        };
+        let texture = self.texture(&mut prepare, format)?;
         prepare.transition_resources(
             std::iter::empty(),
             std::iter::once(wgpu::TextureTransition {
@@ -334,13 +351,24 @@ impl Bridge {
     fn texture(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
+        format: wgpu::TextureFormat,
     ) -> Result<Arc<wgpu::Texture>, String> {
-        if let Some(t) = self.pool.iter().find(|t| Arc::strong_count(t) == 1) {
+        if let Some(t) = self
+            .pool
+            .iter()
+            .find(|t| Arc::strong_count(t) == 1 && t.format() == format)
+        {
             return Ok(t.clone());
         }
         // Latest, queued, consumer and renderer can each pin a distinct image.
         if self.pool.len() >= 5 {
-            return Err("all hardware frame slots held".into());
+            // A format switch may need to replace a free, incompatible slot.
+            let free = self
+                .pool
+                .iter()
+                .position(|t| Arc::strong_count(t) == 1)
+                .ok_or("all hardware frame slots held")?;
+            self.pool.swap_remove(free);
         }
         let texture = Arc::new(self.output.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Hardware frame"),
@@ -352,7 +380,7 @@ impl Bridge {
             dimension: wgpu::TextureDimension::D2,
             mip_level_count: 1,
             sample_count: 1,
-            format: self.output.format,
+            format,
             texture_binding_view_dimension: None,
             view_formats: &[],
             usage: wgpu::TextureUsages::TEXTURE_BINDING

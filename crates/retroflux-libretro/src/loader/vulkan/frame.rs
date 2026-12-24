@@ -66,14 +66,14 @@ impl Shared {
         self.refresh_checked(repeat, |_| Ok(()), submit)
     }
 
-    pub fn refresh_checked(
+    pub fn refresh_checked<T>(
         &self,
         repeat: bool,
-        prepare: impl FnOnce(Option<Source>) -> Result<(), &'static str>,
+        prepare: impl FnOnce(Option<Source>) -> Result<T, &'static str>,
         submit: impl FnOnce(Frame) -> Result<(), &'static str>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<T, &'static str> {
         let _flight = lock(&self.in_flight);
-        let mut frame = {
+        let (mut frame, prepared) = {
             let mut pending = lock(&self.pending);
             // Keep the source and its synchronization together until the
             // selected transfer path is ready. Setup failures can retry on CPU.
@@ -81,12 +81,12 @@ impl Shared {
                 pending.rejected = true;
                 return Err(error);
             }
-            prepare(pending.source)?;
+            let prepared = prepare(pending.source)?;
             let frame = std::mem::take(&mut *pending);
             // A second hardware refresh can reference the same image, but
             // commands and binary semaphores must never be consumed twice.
             pending.source = frame.source;
-            frame
+            (frame, prepared)
         };
         if repeat || !frame.commands.is_empty() {
             frame.waits.clear();
@@ -99,7 +99,7 @@ impl Shared {
             (self.index.load(Ordering::Relaxed) + 1) % SLOTS,
             Ordering::Release,
         );
-        Ok(())
+        Ok(prepared)
     }
 
     // A core may submit on any thread. A condition variable bridges separate
@@ -312,7 +312,7 @@ mod tests {
         let wait = vk::Semaphore::from_raw(3);
         lock(&shared.pending).waits.push(wait);
         assert_eq!(
-            shared.refresh_checked(false, |_| Err("no blit"), |_| unreachable!()),
+            shared.refresh_checked::<()>(false, |_| Err("no blit"), |_| unreachable!()),
             Err("no blit")
         );
         assert_eq!(shared.index.load(Ordering::Relaxed), 0);

@@ -70,7 +70,7 @@ impl State {
             Some(target) => target,
             None => Box::new(Target::new(ctx, &output, width, height)?),
         };
-        session.readback.borrow().blit(
+        let order = session.readback.borrow().copy_to_mailbox(
             ctx,
             &session.shared,
             &target,
@@ -79,7 +79,7 @@ impl State {
         )?;
         // SAFETY: The fenced submission waited ready, released in GENERAL and
         // signaled done. No subsequent transfer can start during this call.
-        let frame = unsafe { target.bridge.receive() }?;
+        let frame = unsafe { target.bridge.receive(order) }?;
         self.consumed = false;
         self.target = Some(target);
         self.output = Some(output);
@@ -133,13 +133,6 @@ impl Target {
                 ctx.gpu,
                 &mut vk::PhysicalDeviceProperties2::default().push_next(&mut id),
             );
-            if !instance
-                .get_physical_device_format_properties(ctx.gpu, FORMAT)
-                .optimal_tiling_features
-                .contains(vk::FormatFeatureFlags::BLIT_DST)
-            {
-                return Err("Vulkan device cannot blit to RGBA8".into());
-            }
         }
         let (bridge, handles) = output.export(width, height)?;
         if handles.device_uuid != id.device_uuid || handles.driver_uuid != id.driver_uuid {
@@ -259,7 +252,7 @@ impl Target {
     }
 }
 
-pub(super) unsafe fn blit(
+pub(super) unsafe fn copy_to_mailbox(
     device: &Device,
     command: vk::CommandBuffer,
     source: (vk::Image, vk::ImageLayout),
@@ -270,7 +263,6 @@ pub(super) unsafe fn blit(
 ) {
     let [acquire, release] =
         retroflux_gpu::mailbox_barriers(image, family, vk::AccessFlags::TRANSFER_WRITE);
-    let region = blit_region(copy, flip_y);
     // SAFETY: The caller records the source transitions and submits with the
     // matching ready wait and done signal. Both images cover this exact region.
     unsafe {
@@ -283,15 +275,16 @@ pub(super) unsafe fn blit(
             &[],
             &[acquire],
         );
-        device.cmd_blit_image(
-            command,
-            source.0,
-            source.1,
-            image,
-            acquire.new_layout,
-            &[region],
-            vk::Filter::NEAREST,
-        );
+        copy_regions(copy, flip_y, |regions| {
+            device.cmd_copy_image(
+                command,
+                source.0,
+                source.1,
+                image,
+                acquire.new_layout,
+                regions,
+            );
+        });
         device.cmd_pipeline_barrier(
             command,
             vk::PipelineStageFlags::TRANSFER,
@@ -304,28 +297,37 @@ pub(super) unsafe fn blit(
     }
 }
 
-fn blit_region(copy: vk::BufferImageCopy, flip_y: bool) -> vk::ImageBlit {
-    let mut offsets = [
-        vk::Offset3D::default(),
-        vk::Offset3D {
-            x: copy.image_extent.width as i32,
-            y: copy.image_extent.height as i32,
-            z: 1,
-        },
-    ];
-    let region = vk::ImageBlit::default()
+// A blit can decode sRGB or convert components using the image's creation
+// format, which need not be the core's view format. Copy the 32-bit texels
+// verbatim and interpret them only when sampling the display lease.
+fn copy_regions(copy: vk::BufferImageCopy, flip_y: bool, mut record: impl FnMut(&[vk::ImageCopy])) {
+    let region = vk::ImageCopy::default()
         .src_subresource(copy.image_subresource)
-        .src_offsets(offsets)
         .dst_subresource(
             vk::ImageSubresourceLayers::default()
                 .aspect_mask(vk::ImageAspectFlags::COLOR)
                 .layer_count(1),
-        );
-    if flip_y {
-        offsets[0].y = offsets[1].y;
-        offsets[1].y = 0;
+        )
+        .extent(copy.image_extent);
+    let height = region.extent.height;
+    if !flip_y || height == 1 {
+        record(&[region]);
+        return;
     }
-    region.dst_offsets(offsets)
+
+    // Vulkan copies cannot use negative strides. Batch bottom-up sources
+    // without allocating a command description per scanline on the heap.
+    let mut rows = [region; 64];
+    for start in (0..height).step_by(rows.len()) {
+        let count = rows.len().min((height - start) as usize);
+        for (offset, row) in rows[..count].iter_mut().enumerate() {
+            let y = start + offset as u32;
+            row.extent.height = 1;
+            row.src_offset.y = y as i32;
+            row.dst_offset.y = (height - 1 - y) as i32;
+        }
+        record(&rows[..count]);
+    }
 }
 
 #[cfg(test)]
@@ -347,7 +349,7 @@ mod tests {
         let copy = vk::BufferImageCopy::default()
             .image_extent(vk::Extent3D {
                 width: 7,
-                height: 3,
+                height: 131,
                 depth: 1,
             })
             .image_subresource(
@@ -355,16 +357,22 @@ mod tests {
                     .mip_level(2)
                     .base_array_layer(4),
             );
-        let plain = blit_region(copy, false);
-        let flipped = blit_region(copy, true);
-        assert_eq!(plain.src_offsets, plain.dst_offsets);
-        assert_eq!(plain.src_offsets, flipped.src_offsets);
-        assert_eq!(flipped.src_subresource.mip_level, 2);
-        assert_eq!(flipped.src_subresource.base_array_layer, 4);
-        assert_eq!(flipped.dst_subresource.base_array_layer, 0);
-        assert_eq!(
-            flipped.dst_offsets.map(|p| (p.x, p.y, p.z)),
-            [(0, 3, 0), (7, 0, 1)]
-        );
+        copy_regions(copy, false, |regions| {
+            assert_eq!(regions.len(), 1);
+            assert_eq!(regions[0].extent, copy.image_extent);
+            assert_eq!(regions[0].src_offset, regions[0].dst_offset);
+        });
+        let mut y = 0;
+        copy_regions(copy, true, |regions| {
+            for row in regions {
+                assert_eq!(row.src_subresource.mip_level, 2);
+                assert_eq!(row.src_subresource.base_array_layer, 4);
+                assert_eq!(row.dst_subresource.base_array_layer, 0);
+                assert_eq!((row.extent.width, row.extent.height), (7, 1));
+                assert_eq!((row.src_offset.y, row.dst_offset.y), (y, 130 - y));
+                y += 1;
+            }
+        });
+        assert_eq!(y, 131);
     }
 }

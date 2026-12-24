@@ -325,8 +325,11 @@ with Mesa's surfaceless platform and a GL 3.3 or newer context.
 offscreen CGL 4.1 Core context with no window or AppKit dependency. Each core
 call binds the session context on the owner thread and releases it on return.
 On macOS this restores any previously current context. After AV configuration the frontend allocates a framebuffer at the
-maximum geometry, then calls the core's context reset. Larger maxima require
-a new session. Context destruction precedes unload.
+maximum geometry and clears its attachments before calling the core's context
+reset. Larger maxima require a new session. Context destruction precedes unload.
+Desktop readback temporarily overrides core pixel packing, including Apple byte
+strides and Mesa row inversion when available. Only one of the driver and the
+host reverses rows for bottom-left sources.
 
 The Linux [Vulkan backend](../crates/retroflux-libretro/src/loader/vulkan.rs)
 supports v1/v2 device negotiation and render interface v5. The core and
@@ -651,12 +654,16 @@ The window hands its device, queue and source format to the loaded session
 before the first step. On matching Linux Vulkan and GL/Vulkan drivers,
 [a dedicated image](../crates/retroflux-gpu/src/bridge.rs) and two binary
 semaphores cross the API/device boundary using opaque FDs. Verify device and
-driver UUIDs, wait for ownership, blit, then signal completion. The display
-transitions the shared image to `GENERAL` before the initial release. Both
-devices keep that layout for ownership transfers, blits and copies. GL uses
-linear tiling because matching UUIDs didn't guarantee matching optimal tiling.
-Vulkan uses optimal tiling on both sides. Copy into a pooled, independently leased
-display texture before returning ownership. This is GPU-resident, **not**
+driver UUIDs, wait for ownership, transfer the frame, then signal completion.
+The display transitions the shared image to `GENERAL` before the initial
+release. Both devices keep that layout for ownership transfers, blits and
+copies. GL blits to linear storage because matching UUIDs didn't guarantee
+matching optimal tiling. Vulkan uses optimal tiling on both sides and copies
+stored bytes without decoding sRGB. Top-down images need one region;
+bottom-up images use bounded batches of reversed rows. The core view's
+format and red/blue mapping select an RGBA or BGRA display texture with the
+same transfer function as a software upload. Copy into that pooled,
+independently leased texture before returning ownership. This is GPU-resident, **not**
 zero-copy. The extra copy decouples core reuse from a skipped or held display
 frame. The publisher, receiver and presenter retain leases, not raw core
 handles. Explicit preview capture maps unfiltered pixels once per lease.

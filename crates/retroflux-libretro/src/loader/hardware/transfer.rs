@@ -124,7 +124,7 @@ impl Transfer {
         // matches exactly. Only wait for done after a successful flushed blit.
         unsafe {
             mailbox.blitter.blit(&target.gl, target.framebuffer, flip)?;
-            mailbox.bridge.receive()
+            mailbox.bridge.receive(retroflux_gpu::ChannelOrder::Rgba)
         }
     }
 }
