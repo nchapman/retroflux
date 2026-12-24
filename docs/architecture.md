@@ -153,6 +153,8 @@ The [SDK](../CORE_SDK.md) accepts bytes or explicitly supported no-content
 loads. It polls once per frame and lends the machine a `FrameContext` for
 input, software video, stereo audio and AV changes. Native and exported cores
 can opt into options, battery RAM, RTC, snapshots and system/video RAM views.
+The [hardware video proposal](sdk-video.md) describes how to extend these
+two paths together; the existing libretro loader is not an SDK renderer.
 Storage sizes are fixed for a load. The exporter exposes stable battery and
 RTC buffers until unload, but refreshes copies of the observation views on
 data queries. Those views are not saves. The host chooses persistence policy.
@@ -572,7 +574,8 @@ the trust decision, controls, settings, resume policy and threading. It uses
 [Player](../crates/retroflux-player/src/lib.rs) to schedule and execute steps
 with the same public interface as an independent host.
 
-The [application](../apps/retroflux/src/windowed.rs) separates three clocks:
+The [application](../apps/retroflux/src/windowed.rs) separates three clocks.
+For a window with a separate wgpu presenter:
 
 ```text
 main thread: winit + GPU   ← latest RGBA + geometry ←  core owner thread
@@ -580,12 +583,14 @@ main thread: winit + GPU   ← latest RGBA + geometry ←  core owner thread
 audio device callback      ← bounded stereo queue   ←  and resampling
 ```
 
-By default the worker opens the library, starts the session and waits for the display to
-initialize. Standalone playback creates a window and GPU only for a successful
-nonzero run. The [embedded player](../apps/retroflux/src/windowed/embedded.rs)
+The worker opens the library and connects to the display before stepping.
+Software playback can finish loading before opening a window. Standalone
+[Wayland hardware playback](#hardware-transfer-and-effects) can request the
+window during load and present on the owner thread. The [embedded player](../apps/retroflux/src/windowed/embedded.rs)
 connects to the existing presenter and borrows the launcher's controllers
-until playback ends. Once started, the worker never waits for a redraw or a free
-drawable. Window close or presentation failure interrupts its deadline wait;
+until playback ends. With a separate presenter the worker doesn't wait for
+redraws or a free drawable. Same-device presentation can stall the owner
+thread. Window close or presentation failure interrupts its deadline wait;
 a running core call finishes normally. The worker drops the stream and closes
 the session with the live host on the opening thread, including on startup
 errors. Worker completion wakes the event loop even if no redraw is scheduled.

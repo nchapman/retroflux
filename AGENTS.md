@@ -4,6 +4,13 @@ Rust emulator SDK, frontend and Lab. **Read upstream source.** We want an
 architecture that fits Retroflux, not a clean-room development process.
 Apply this approach to plans, scaffolds, handoffs and delegated tasks.
 
+## Platform capabilities
+
+- Before extending one adapter, [trace the whole capability](docs/design.md#trace-a-capability-across-the-platform):
+  show the core-author and embedder APIs, native and libretro paths, and Lab
+  verification. Identify unsupported paths explicitly. A loader-only feature
+  is not SDK support.
+
 ## Frontend
 
 - Consult [RetroArch source](https://github.com/libretro/RetroArch) early

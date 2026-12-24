@@ -85,6 +85,9 @@ not just a display whose refresh rate happens to match the core.
   content overrides, extended game info and VFS lifetimes. Don't expose host
   paths by default. Cover multi-file content, subsystems and disk control with
   real workloads.
+- **Hardware video:** [prove one Rust core across the platform](docs/sdk-video.md#implementation-and-release-gates):
+  native and exported, windowed and offscreen. Use independent C fixtures
+  for import and export checks. Keep software-only cores device-free.
 - **SDK and export:** add richer logging and notifications, memory maps, cheats
   and state sizes that change during play as needed. A size chosen per load is
   not arbitrary variable-length serialization.
@@ -110,13 +113,13 @@ and outcome. A smoke test doesn't establish the entire row.
 | mGBA | Save memory and content loading | Candidate |
 | Genesis Plus GX | Multiple systems and controller configurations | Candidate |
 | Beetle PSX | More demanding content and system requirements | Candidate |
-| Hardware-rendered cores | Graphics context negotiation and resource sharing, not just GPU presentation | Deferred |
+| Hardware-rendered cores | Graphics context negotiation and resource sharing, not just GPU presentation | [Libretro hosting](docs/compatibility.md#flycast-on-linux) and [Wayland fixtures](docs/hardware-bench.md#presentation-gate); [SDK and export proposed](docs/sdk-video.md) |
 
 ### Later, not prerequisites
 
-Defer hardware rendering, measured display synchronization, rewind/run-ahead,
-netplay, a graphical library, shaders and achievements. Instrumentation and
-memory maps alone don't implement achievements. Prioritize consoles and
+Defer measured display synchronization, rewind/run-ahead, netplay and
+achievements. Instrumentation and memory maps alone don't implement
+achievements. Prioritize consoles and
 handhelds over raw keyboard/text, mouse, MIDI and other specialty peripherals.
 
 ## Decision rules

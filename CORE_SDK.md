@@ -19,6 +19,11 @@ and inverts the tone. A one-byte `.pulse` file can specify a starting column
 (0–15); no content starts at zero. The [tests](cores/pulse/tests/headless.rs)
 check pixels, samples, polling, reset and invalid content, not just frame counts.
 
+**Need hardware rendering?** The SDK and exporter currently accept software
+pixels. The frontend can host hardware-rendered libretro cores, but that
+doesn't expose a GPU to a Rust core. See the [hardware video proposal](docs/sdk-video.md)
+for the proposed author API and how native, exported and offscreen runs fit together.
+
 ## Add a core
 
 1. Add a Rust library under `cores/` (already a workspace glob). Start with
