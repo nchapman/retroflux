@@ -1,4 +1,4 @@
-//! Offscreen hardware contexts for Linux and macOS. The core owns GL state, not the window.
+//! Hardware contexts for Linux and macOS. The core owns GL state, not the window.
 
 use std::ffi::{CStr, c_void};
 #[cfg(target_os = "linux")]
@@ -22,6 +22,8 @@ use macos::Current;
 pub(crate) mod gles;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod interop;
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+mod native;
 #[cfg(test)]
 mod tests;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -63,6 +65,8 @@ pub(super) struct Gl {
     target: Option<Box<Target>>,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     transfer: Option<transfer::Transfer>,
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    native: Option<native::Surface>,
 }
 
 // Optional desktop pixel-store state not exposed by glow.
@@ -85,6 +89,7 @@ pub(super) unsafe fn negotiate(
     slot: &mut Option<Hardware>,
     api: HardwareApi,
     data: *mut c_void,
+    #[cfg(all(target_os = "linux", feature = "gpu"))] native: Option<&super::native::NativeWindow>,
 ) -> bool {
     let descriptor = data.cast::<retro_hw_render_callback>();
     // SAFETY: A non-null descriptor has initialized input fields. The two
@@ -110,7 +115,14 @@ pub(super) unsafe fn negotiate(
             output.create(request).map(|gl| Hardware::Gl(Box::new(gl)))
         }
         RETRO_HW_CONTEXT_OPENGL_CORE if matches!(api, HardwareApi::Auto | HardwareApi::GlCore) => {
-            Gl::create(request).map(|gl| Hardware::Gl(Box::new(gl)))
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            let gl = match native {
+                Some(window) => native::create(request, window),
+                None => Gl::create(request),
+            };
+            #[cfg(not(all(target_os = "linux", feature = "gpu")))]
+            let gl = Gl::create(request);
+            gl.map(|gl| Hardware::Gl(Box::new(gl)))
         }
         #[cfg(target_os = "linux")]
         RETRO_HW_CONTEXT_VULKAN if api.allows_vulkan() => Vulkan::new().map(|v| Hardware::Vulkan {
@@ -123,6 +135,10 @@ pub(super) unsafe fn negotiate(
     match result {
         Ok(hw) => {
             *slot = Some(hw);
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            if let (Some(window), Some(Hardware::Vulkan { backend, .. })) = (native, slot) {
+                backend.set_native(window.clone());
+            }
             // SAFETY: Only return the completed descriptor on success.
             unsafe { descriptor.write(request) };
             true
@@ -174,6 +190,10 @@ impl Drop for Gl {
         if let Some(surface) = &self.gles {
             let _ = self.egl.destroy_surface(self.display, surface.pbuffer);
         }
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        if let Some(native) = &self.native {
+            let _ = self.egl.destroy_surface(self.display, native.surface);
+        }
         #[cfg(target_os = "linux")]
         let _ = self.egl.destroy_context(self.display, self.context);
     }
@@ -192,6 +212,27 @@ impl Hardware {
                 unsafe { backend.interface(data) }
             }
             _ => false,
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn present_native(
+        &mut self,
+        width: u32,
+        height: u32,
+        aspect: Option<f32>,
+    ) -> Result<(), String> {
+        if !self.fits(width, height) {
+            return Err("invalid hardware frame dimensions".into());
+        }
+        match self {
+            Self::Gl(gl) => gl.present_native((width, height), aspect),
+            Self::Vulkan {
+                backend,
+                request,
+                ready: true,
+            } => backend.present_native(width, height, request.bottom_left_origin, aspect),
+            Self::Vulkan { .. } => Err("hardware frame before reset".into()),
         }
     }
 
@@ -340,12 +381,16 @@ impl Hardware {
 
 impl Gl {
     #[cfg(target_os = "linux")]
-    fn create(request: retro_hw_render_callback) -> Result<Self, String> {
-        let egl = EGL
-            .as_ref()
+    fn desktop_egl() -> Result<&'static egl::DynamicInstance, String> {
+        EGL.as_ref()
             .map_err(Clone::clone)?
             .upcast::<egl::EGL1_5>()
-            .ok_or("desktop GL requires EGL 1.5")?;
+            .ok_or_else(|| "desktop GL requires EGL 1.5".into())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn create(request: retro_hw_render_callback) -> Result<Self, String> {
+        let egl = Self::desktop_egl()?;
         let extensions = egl
             .query_string(None, egl::EXTENSIONS)
             .map_err(|e| e.to_string())?;
@@ -377,6 +422,16 @@ impl Gl {
             )
             .map_err(|e| e.to_string())?
             .ok_or("no desktop GL config")?;
+        Self::desktop(request, egl, display, config)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn desktop(
+        request: retro_hw_render_callback,
+        egl: &'static egl::DynamicInstance,
+        display: egl::Display,
+        config: egl::Config,
+    ) -> Result<Self, String> {
         let (major, minor) = (request.version_major, request.version_minor).max((3, 3));
         let attrs = [
             egl::CONTEXT_MAJOR_VERSION,
@@ -403,6 +458,8 @@ impl Gl {
             target: None,
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             transfer: None,
+            #[cfg(feature = "gpu")]
+            native: None,
         })
     }
 
@@ -429,6 +486,8 @@ impl Gl {
         } else {
             egl::OPENGL_API
         };
+        #[cfg(feature = "gpu")]
+        let surface = surface.or_else(|| self.native.as_ref().map(|s| s.surface));
         self.egl
             .bind_api(api)
             .map_err(|e| CoreError::Hardware(e.to_string()))?;
@@ -459,6 +518,13 @@ impl Gl {
             ));
         }
         let _current = self.bind()?;
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        if self.native.is_some() {
+            // A hidden Wayland surface may never receive a frame callback.
+            self.egl
+                .swap_interval(self.display, 0)
+                .map_err(|e| CoreError::Hardware(format!("cannot disable EGL vsync: {e}")))?;
+        }
         // SAFETY: The session's GL or GLES context is current. The driver
         // dispatch table stays loaded for the lifetime of all GL calls.
         let gl = unsafe {

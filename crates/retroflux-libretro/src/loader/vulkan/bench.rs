@@ -96,6 +96,24 @@ fn with_source(
     let mut backend = Vulkan::new().unwrap();
     backend.prepare(Negotiation::default()).unwrap();
     backend.connect(output).unwrap();
+    with_image(
+        &backend,
+        width,
+        height,
+        format,
+        vk::ImageUsageFlags::empty(),
+        |_| run(&backend),
+    );
+}
+
+pub(super) fn with_image(
+    backend: &Vulkan,
+    width: u32,
+    height: u32,
+    format: vk::Format,
+    usage: vk::ImageUsageFlags,
+    run: impl FnOnce(&Image<'_>),
+) {
     let session = backend.active.as_ref().unwrap();
     let api = &session.interface;
     let device = &session.context.device;
@@ -115,7 +133,8 @@ fn with_source(
         .usage(
             vk::ImageUsageFlags::TRANSFER_SRC
                 | vk::ImageUsageFlags::TRANSFER_DST
-                | vk::ImageUsageFlags::SAMPLED,
+                | vk::ImageUsageFlags::SAMPLED
+                | usage,
         );
     // SAFETY: One producer on the negotiated device. The two image layers
     // are disjoint and all producer resources survive through the last sync.
@@ -228,7 +247,7 @@ fn with_source(
         (api.set_image)(api.handle, &source, 0, ptr::null(), api.family);
         // Release the producer before propagating a failed pixel assertion.
         // The backend is never used for another frame after a panic.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&backend)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&source)));
         backend.drain().unwrap();
         (api.wait_sync_index)(api.handle);
         device.destroy_command_pool(pool, None);

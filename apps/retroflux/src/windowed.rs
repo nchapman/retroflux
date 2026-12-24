@@ -1,5 +1,6 @@
 //! The owner thread creates, steps and closes the native session. The main
-//! thread owns the window and GPU; neither ever borrows the other's services.
+//! thread handles window events. Native playback presents from the core thread;
+//! the composited path sends publications to the main thread's GPU.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -26,6 +27,8 @@ use super::sound::{Prepared, Sound};
 use super::{AppResult, AudioCount, describe, finish, options, summary};
 
 mod embedded;
+#[cfg(target_os = "linux")]
+mod native;
 pub(super) use embedded::{Game, Notice};
 use retroflux_frontend::{Command, GameScreen, Platform, Status, pad as menu, preview};
 mod settings;
@@ -43,7 +46,7 @@ pub(super) type SharedPads = Arc<Mutex<Option<Gamepads>>>;
 type GpuContext = (wgpu::Device, wgpu::Queue, wgpu::TextureFormat);
 
 struct Connection {
-    gpu: GpuContext,
+    gpu: Option<GpuContext>,
     warmup: Option<Prepared>,
     notify: Box<dyn Fn() + Send>,
     pads: Option<SharedPads>,
@@ -66,12 +69,18 @@ struct DisplayPort {
 struct Report {
     stats: Stats,
     presentations: usize,
+    #[cfg(target_os = "linux")]
+    direct: timing::Presentation,
     audio: AudioCount,
     mode: Option<AvInfo>,
     pending: Pending,
 }
 
 pub(super) fn run(args: &LaunchConfig) -> AppResult<()> {
+    #[cfg(target_os = "linux")]
+    if args.transfer == VideoTransfer::Native {
+        return native::run(args);
+    }
     let (stop, pacing) = command_loop();
     let (ready, startup) = mpsc::channel();
     let mut presentation = timing::Presentation::default();
@@ -203,8 +212,36 @@ impl Playback {
         pacing: PlaybackLoop<Command>,
         ready: impl FnOnce(DisplayPort) -> bool,
     ) -> AppResult<Report> {
+        Self::run_window(args, pacing, ready, None)
+    }
+
+    fn run_window(
+        args: &LaunchConfig,
+        pacing: PlaybackLoop<Command>,
+        ready: impl FnOnce(DisplayPort) -> bool,
+        window: Option<Arc<Window>>,
+    ) -> AppResult<Report> {
         let (mut playback, frames, keys) = Self::new(args);
-        let (mut session, mut prefs) = options::start(&mut playback.host(), args)?;
+        #[cfg(target_os = "linux")]
+        let native = window
+            .map(|window| retroflux_libretro::NativeWindow::new(window, args.scale))
+            .transpose()?;
+        #[cfg(not(target_os = "linux"))]
+        let _ = window;
+        let (mut session, mut prefs) =
+            options::start_configured(&mut playback.host(), args, |core| {
+                #[cfg(target_os = "linux")]
+                if let Some(window) = &native {
+                    #[allow(unsafe_code)]
+                    // SAFETY: Only the standalone native loop supplies this window,
+                    // and it never creates another surface or renderer for it.
+                    unsafe {
+                        core.set_native_window(window.clone())
+                    };
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = core;
+            })?;
         playback.settings = prefs
             .menu
             .take()
@@ -248,8 +285,11 @@ impl Playback {
                 } = connection;
                 let transfer = args.transfer;
                 #[cfg(target_os = "linux")]
-                if transfer != VideoTransfer::Cpu {
-                    session.connect_gpu(gpu, transfer == VideoTransfer::Gpu)?;
+                if matches!(transfer, VideoTransfer::Auto | VideoTransfer::Gpu) {
+                    session.connect_gpu(
+                        gpu.ok_or("missing display GPU")?,
+                        transfer == VideoTransfer::Gpu,
+                    )?;
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
@@ -298,7 +338,9 @@ impl Playback {
         finish(result, session.close(&mut playback.host()))?;
         playback.report.stats = playback.player.stats();
         playback.recording.finish(playback.report.stats.steps)?;
-        playback.report.presentations = playback.player.video().presentations();
+        if args.transfer != VideoTransfer::Native {
+            playback.report.presentations = playback.player.video().presentations();
+        }
         playback.report.mode = playback.player.mode();
         Ok(playback.report)
     }
@@ -565,6 +607,17 @@ impl Playback {
             } else {
                 self.advance(session, &mut sound, budget, now)?
             };
+            #[cfg(target_os = "linux")]
+            if args.transfer == VideoTransfer::Native
+                && let Some(core) = session.core()
+                && let Some(activity) = core.take_native_presentation()
+            {
+                self.report.presentations += activity.submissions;
+                self.report.direct.draws += activity.draws;
+                if let Some(call) = activity.last_call {
+                    self.report.direct.record_native(now, call);
+                }
+            }
             // Audio pressure can wake the loop without advancing a step.
             if tick.stepped
                 && !manual
@@ -738,7 +791,7 @@ fn show(
             window,
             control,
             Connection {
-                gpu: presenter.gpu_context(),
+                gpu: Some(presenter.gpu_context()),
                 warmup: None,
                 notify: Box::new(move || wake.frame_ready()),
                 pads: None,

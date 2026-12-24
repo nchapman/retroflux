@@ -67,9 +67,14 @@ fn hardware_pipeline() {
         Err(std::env::VarError::NotPresent) | Ok("all") => &["headless", "cpu", "gpu"],
         Ok("cpu") => &["headless", "cpu"],
         Ok("headless") => &["headless"],
-        _ => panic!("RETROFLUX_BENCH_MODE must be all, cpu or headless"),
+        Ok("native") => &["native"],
+        _ => panic!("RETROFLUX_BENCH_MODE must be all, cpu, native or headless"),
     };
     let shader = std::env::var_os("RETROFLUX_BENCH_SHADER");
+    assert!(
+        !(modes.contains(&"native") && shader.is_some()),
+        "native presentation does not support shaders"
+    );
     for (width, height) in [(640, 480), (1280, 960)] {
         let build = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let core = build.path().join("bench.so");
@@ -119,7 +124,7 @@ fn measure(command: &mut Command, case: &str, windowed: bool) {
         complete(&summary, report, windowed),
         "incomplete {case}: {summary}{report}"
     );
-    let counts = if case.contains(" gpu") {
+    let counts = if case.contains(" gpu") || case.contains(" native") {
         format!("Transfer: {FRAMES} GPU frames, 0 readbacks,")
     } else {
         format!("Transfer: 0 GPU frames, {FRAMES} readbacks,")

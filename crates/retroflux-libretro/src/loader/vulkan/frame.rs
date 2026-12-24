@@ -16,6 +16,10 @@ pub(super) const SLOTS: u32 = 3;
 
 #[derive(Clone, Copy)]
 pub(super) struct Source {
+    #[cfg(feature = "gpu")]
+    pub view: vk::ImageView,
+    #[cfg(feature = "gpu")]
+    pub view_type: vk::ImageViewType,
     pub image: vk::Image,
     pub layout: vk::ImageLayout,
     pub format: vk::Format,
@@ -144,6 +148,10 @@ unsafe extern "C" fn set_image(
     let (shared, image) = unsafe { (&*handle.cast::<Shared>(), image.as_ref()) };
     let mut frame = shared.setup();
     frame.source = image.map(|image| Source {
+        #[cfg(feature = "gpu")]
+        view: image.view,
+        #[cfg(feature = "gpu")]
+        view_type: image.info.view_type,
         image: image.info.image,
         layout: image.layout,
         format: image.info.format,

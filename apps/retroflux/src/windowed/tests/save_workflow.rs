@@ -66,7 +66,7 @@ fn connected_worker(args: &LaunchConfig) -> AppResult<()> {
         let (device, queue) = wgpu::Device::noop(&Default::default());
         port.begin
             .send(Connection {
-                gpu: (device, queue, wgpu::TextureFormat::Rgba8Unorm),
+                gpu: Some((device, queue, wgpu::TextureFormat::Rgba8Unorm)),
                 warmup: None,
                 notify: Box::new(|| {}),
                 pads: None,

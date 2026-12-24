@@ -580,7 +580,7 @@ main thread: winit + GPU   ← latest RGBA + geometry ←  core owner thread
 audio device callback      ← bounded stereo queue   ←  and resampling
 ```
 
-The worker opens the library, starts the session and waits for the display to
+By default the worker opens the library, starts the session and waits for the display to
 initialize. Standalone playback creates a window and GPU only for a successful
 nonzero run. The [embedded player](../apps/retroflux/src/windowed/embedded.rs)
 connects to the existing presenter and borrows the launcher's controllers
@@ -656,7 +656,27 @@ run.
 
 ### Hardware transfer and effects
 
-The window hands its device, queue and source format to the loaded session
+On Linux Wayland, standalone [native playback](../apps/retroflux/src/windowed/native.rs)
+creates a dedicated window **before** core initialization. The event thread
+handles input and lifetime; the owner thread presents during the hardware
+refresh callback. This bypasses wgpu, the frame channel, the effects chain
+and overlays. Unlike the default path, driver stalls can delay the next
+step. No core image is retained for redraw, capture or save previews.
+
+- [Desktop GL](../crates/retroflux-libretro/src/loader/hardware/native.rs)
+  blits from the core FBO to the EGL back buffer, restoring the core's state.
+  Swap interval zero avoids a second clock on top of playback pacing.
+- [Vulkan](../crates/retroflux-libretro/src/loader/vulkan/native.rs) negotiates
+  one graphics/compute/present queue. The same submission runs the core's
+  commands and samples its view into the acquired image. Acquire semaphores,
+  command buffers, descriptors and fences rotate by libretro sync index;
+  present wait semaphores belong to swapchain images. Retire the next slot
+  before exposing its index, including on duplicates. A bounded acquire can
+  skip a draw but must still submit the core's work. Prefer mailbox over FIFO.
+  Drain before replacing the swapchain or returning resources to the core
+  on reset, restore or shutdown.
+
+The default window hands its device, queue and source format to the loaded session
 before the first step. On matching Linux Vulkan and GL/Vulkan drivers,
 [a dedicated image](../crates/retroflux-gpu/src/bridge.rs) and two binary
 semaphores cross the API/device boundary using opaque FDs. Verify device and

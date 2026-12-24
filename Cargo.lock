@@ -2391,6 +2391,7 @@ dependencies = [
  "glow",
  "khronos-egl",
  "libloading 0.9.1",
+ "naga",
  "pollster",
  "retroflux-core",
  "retroflux-gpu",
@@ -2398,6 +2399,7 @@ dependencies = [
  "retroflux-video",
  "thiserror 2.0.21",
  "wgpu",
+ "winit",
  "zip",
 ]
 

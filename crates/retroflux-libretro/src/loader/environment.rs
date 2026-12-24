@@ -76,6 +76,8 @@ pub(super) struct Environment {
     pub(super) hardware: Option<super::hardware::Hardware>,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub(super) require_gpu: bool,
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) native: Option<super::NativeWindow>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) api: super::HardwareApi,
     #[cfg(target_os = "linux")]
@@ -104,6 +106,8 @@ impl Environment {
             hardware: None,
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             require_gpu: false,
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            native: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             api: super::HardwareApi::Auto,
             #[cfg(target_os = "linux")]
@@ -252,7 +256,13 @@ impl Environment {
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 RETRO_ENVIRONMENT_SET_HW_RENDER if self.loading && self.hardware.is_none() => {
-                    let accepted = super::hardware::negotiate(&mut self.hardware, self.api, data);
+                    let accepted = super::hardware::negotiate(
+                        &mut self.hardware,
+                        self.api,
+                        data,
+                        #[cfg(all(target_os = "linux", feature = "gpu"))]
+                        self.native.as_ref(),
+                    );
                     if accepted {
                         // Flycast sends null between hardware frames without first
                         // querying GET_CAN_DUPE. Still require a repeat-capable sink.

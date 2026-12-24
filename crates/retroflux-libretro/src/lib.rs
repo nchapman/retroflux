@@ -32,6 +32,8 @@ pub use loader::{
     DiscStatus, FastForwardOverride, HardwareApi, InputDescriptor, LibretroCore, LibretroSession,
     MemoryRegion, Pacing,
 };
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+pub use loader::{NativePresentation, NativeWindow};
 
 /// An owned snapshot; no strings or slices borrow memory from the core.
 #[derive(Debug, Clone, PartialEq, Eq)]

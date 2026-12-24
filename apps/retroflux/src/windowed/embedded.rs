@@ -87,7 +87,7 @@ impl Game {
             window,
             stop,
             Connection {
-                gpu,
+                gpu: Some(gpu),
                 notify: Box::new(move || {
                     if pending.try_queue_notice() {
                         let _ = proxy.send_event(Notice::Frame);

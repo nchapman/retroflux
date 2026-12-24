@@ -16,6 +16,8 @@ that supports GPU sharing with the window presenter. To run fewer cases:
 RETROFLUX_BENCH_MODE=headless mise run hardware:bench
 # Headless plus CPU transfer in a window, without requiring GPU sharing.
 RETROFLUX_BENCH_MODE=cpu mise run hardware:bench
+# Direct GL to Wayland, without the shared-device bridge or shaders.
+RETROFLUX_BENCH_MODE=native mise run hardware:bench
 ```
 
 Set `RETROFLUX_BENCH_SHADER` to an absolute [effect](cli.md#video-output) path,
@@ -35,14 +37,16 @@ or press shortcuts, and keep the same display settings between trials.
 ## Read the results
 
 Each case runs `retroflux run --hw-render glcore --frames 180` with a
-compatibility report. The three modes measure different workloads:
+compatibility report. The modes measure different workloads:
 
 - **headless:** unpaced GL rendering and CPU readback, no display upload.
 - **cpu:** `--video-transfer cpu` forces readback before window presentation.
 - **gpu:** `--video-transfer gpu` requires GPU sharing. An unsupported path is
   a failed case, not a CPU timing labeled as GPU.
+- **native** (opt-in only): `--video-transfer native` presents directly in
+  the GL context. Do not set `RETROFLUX_BENCH_SHADER` in this mode.
 
-Both windows use `--mute --no-gamepads` and normal 60 Hz core pacing. The
+The windows use `--mute --no-gamepads` and normal 60 Hz core pacing. The
 runner checks the frame budget, presentation count, fresh output count and
 at least one window draw. `Display` can differ from `Video`: the window can
 skip intermediate images or redraw the same one. Counts don't prove pixel
@@ -51,7 +55,8 @@ identity. Inspect the moving bar as a visual sanity check.
 The runner also verifies the transfer counts. `ms/callback` measures mean
 elapsed time spent handling a new hardware frame, including first-use setup,
 synchronous waits, readback/conversion or GPU submission. It excludes emulation,
-later asynchronous GPU work, frame pacing, presentation and shader execution.
+later asynchronous GPU work and frame pacing. It includes the swap or present
+call **only for native**, so don't use it to compare total CPU costs.
 Use a GPU profiler to attribute actual shader cost.
 
 Wall time starts just before launching each CLI process and ends after it
@@ -100,6 +105,10 @@ WGPU_BACKEND=vulkan retroflux run --core "$core" --hw-render "$api" \
     --video-transfer gpu --no-save-ram --compatibility-report --mute \
     --no-gamepads --frames 210
 ```
+
+Repeat with `--video-transfer native` for direct GL or Vulkan presentation
+on Wayland. It doesn't use `WGPU_BACKEND`. Compare process CPU per frame and
+host sample-to-call timing, not the callback durations alone.
 
 The [timer](../tools/hardware-timing.h) samples at return from each video
 callback. The `hardware-bench:` line covers 180 intervals after 30 warmup
@@ -157,6 +166,39 @@ on the same Vulkan device. Median CPU/frame was 0.315 ms (GL) and 0.440 ms
 (Vulkan). These are feasibility probes, **not** timings for a Retroflux
 backend. They don't isolate the cost of the copies. See the
 [direct presentation investigation](clean-room.md#direct-presentation-on-linux).
+
+### Direct presentation on Wayland
+
+Repeated the 1280×960 comparison on the same system, six runs per case,
+using all six orderings of RetroArch 1.22.2, the Retroflux GPU bridge at
+`e440f9a` and native Retroflux. Wayland traces outside the timed runs confirmed
+1000×750 XRGB8888 buffers for all three. Values are medians across runs in
+milliseconds. The CPU range is min–max. The final column is Retroflux's
+host sample-to-present-call p50/p95 over 210 steps, **not** scanout.
+
+| API and frontend | Process CPU/frame (range) | p95 interval | Sample to call |
+| --- | ---: | ---: | ---: |
+| GL RetroArch | 0.486 (0.449–0.593) | 17.74 | — |
+| GL bridge | 1.101 (0.678–1.676) | 17.10 | 5.897 / 7.669 |
+| GL native | 0.412 (0.359–0.645) | 17.00 | 0.067 / 0.177 |
+| Vulkan RetroArch | 0.424 (0.382–0.577) | 16.97 | — |
+| Vulkan bridge | 0.982 (0.841–1.357) | 17.00 | 6.525 / 7.514 |
+| Vulkan native | 0.503 (0.336–0.598) | 16.99 | 0.359 / 0.558 |
+
+All ran at 59.6–60.1 FPS. Every native run presented 210 frames without
+readback. Compared with the bridge, median process CPU fell 63% on GL and
+49% on Vulkan. GL was below RetroArch's median, Vulkan was 0.079 ms above.
+The ranges overlap; this doesn't establish a consistent win on either API.
+An earlier batch with redundant Wayland frame callbacks and a Vulkan memory
+barrier also put native GL below RetroArch (0.448 vs 0.533) and Vulkan above
+(0.541 vs 0.483).
+
+A separate Vulkan check interleaved six runs each of native, native with
+Mesa's `MESA_VK_WSI_PRESENT_MODE=fifo` override, and RetroArch. Median
+CPU/frame was 0.513, 0.527 and 0.529 ms respectively. Changing present
+mode didn't reliably recover the gap, and the ordering against RetroArch
+reversed. These synthetic cores test the presentation path, not emulator
+performance, shader chains, audio or real game compatibility.
 
 ## Vulkan transfer benchmark
 

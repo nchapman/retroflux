@@ -267,7 +267,7 @@ impl Readback {
         )
     }
 
-    fn submit_signaling(
+    pub(super) fn submit_signaling(
         &self,
         ctx: &Context,
         shared: &Shared,
@@ -332,6 +332,22 @@ impl Readback {
         result
     }
 
+    pub(super) fn begin(&self) -> Result<vk::CommandBuffer, &'static str> {
+        debug_assert!(!self.pending.get());
+        // SAFETY: The slot is retired before its dedicated pool is reused.
+        unsafe {
+            self.device
+                .reset_command_pool(self.pool, vk::CommandPoolResetFlags::empty())
+                .map_err(|_| "resetting Vulkan command pool")?;
+            let begin = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            self.device
+                .begin_command_buffer(self.command, &begin)
+                .map_err(|_| "beginning Vulkan command buffer")?;
+        }
+        Ok(self.command)
+    }
+
     fn record(
         &self,
         source: Source,
@@ -384,14 +400,7 @@ impl Readback {
         // the reported dimensions and retains it through sync. We validated the
         // format, family and layout, and allocated enough tightly packed storage.
         unsafe {
-            device
-                .reset_command_pool(self.pool, vk::CommandPoolResetFlags::empty())
-                .map_err(|_| "resetting Vulkan command pool")?;
-            let begin = vk::CommandBufferBeginInfo::default()
-                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-            device
-                .begin_command_buffer(command, &begin)
-                .map_err(|_| "beginning Vulkan readback")?;
+            self.begin()?;
             device.cmd_pipeline_barrier(
                 command,
                 vk::PipelineStageFlags::ALL_COMMANDS,
@@ -450,7 +459,7 @@ enum Order {
 }
 
 impl Source {
-    fn validate(self, family: u32) -> Result<Order, &'static str> {
+    pub(super) fn validate_image(self, family: u32) -> Result<(), &'static str> {
         if self.family != vk::QUEUE_FAMILY_IGNORED && self.family != family {
             return Err("Vulkan queue family ownership transfer unsupported");
         }
@@ -465,6 +474,11 @@ impl Source {
         {
             return Err("invalid Vulkan image or layout");
         }
+        Ok(())
+    }
+
+    fn validate(self, family: u32) -> Result<Order, &'static str> {
+        self.validate_image(family)?;
         let map = self.components;
         use vk::ComponentSwizzle as Swizzle;
         let swapped = match (map.r, map.g, map.b) {
@@ -533,6 +547,10 @@ mod tests {
     #[test]
     fn readback_validates_source_and_produces_native_xrgb() {
         let mut source = Source {
+            #[cfg(feature = "gpu")]
+            view: vk::ImageView::from_raw(2),
+            #[cfg(feature = "gpu")]
+            view_type: vk::ImageViewType::TYPE_2D,
             image: vk::Image::from_raw(1),
             layout: vk::ImageLayout::GENERAL,
             format: vk::Format::R8G8B8A8_SRGB,

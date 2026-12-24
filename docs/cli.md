@@ -219,7 +219,25 @@ unavailable. Use `--compatibility-report` to check the actual transfer counts.
 See [requirements](compatibility.md#flycast-on-linux) and the
 [hardware benchmark](hardware-bench.md).
 
-For windowed runs, compare `Presentation` and `Present call` with `Pacing`:
+On Linux Wayland, try direct presentation with a trusted hardware core:
+
+```sh
+retroflux run --core "$CORE" --hw-render vulkan --video-transfer native -- "$GAME"
+```
+
+Use `glcore` for desktop GL. This opt-in mode requires hardware frames and
+fails instead of falling back. It supports fullscreen and integer scaling,
+but not `--game-menu`, `--shader`, overlays or state thumbnails. During
+pause or duplicates the compositor keeps the last buffer; resizing takes
+effect on the next fresh frame. Use the default `auto` for software video,
+the launcher, compositing or display-independent pacing.
+
+`Native present call` measures from input sampling to the last successful
+swap/present call in a step, without a publication handoff. `Video` includes
+repeats; `Display` counts actual successful calls. Native callback times
+include presentation, unlike the separate display thread below.
+
+For composited windowed runs, compare `Presentation` and `Present call` with `Pacing`:
 
 - Distinct publications count new images or geometry changes submitted to
   the window. Bypassed publications were superseded before the last such

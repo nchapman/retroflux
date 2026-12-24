@@ -18,6 +18,10 @@ mod environment;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod hardware;
 mod input;
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+mod native;
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+pub use native::{NativePresentation, NativeWindow};
 mod options;
 mod perf;
 mod report;
@@ -92,12 +96,23 @@ pub struct LibretroCore {
     pacing: Pacing,
     log_level: CoreLogLevel,
     api: HardwareApi,
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    native: Option<NativeWindow>,
     observer: Option<fn(&CompatibilityReport)>,
     _lease: MutexGuard<'static, Libraries>,
     _owner_thread: PhantomData<Rc<()>>,
 }
 
 impl LibretroCore {
+    /// Present hardware frames directly on a dedicated Wayland window.
+    ///
+    /// # Safety
+    /// No other surface or renderer may use the window until session teardown.
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub unsafe fn set_native_window(&mut self, window: NativeWindow) {
+        self.native = Some(window);
+    }
+
     /// Select the callback before the core can cache it during startup.
     pub fn set_log_level(&mut self, level: CoreLogLevel) {
         self.log_level = level;
@@ -195,6 +210,8 @@ impl LibretroCore {
             pacing: Pacing::Unblocked,
             log_level: CoreLogLevel::default(),
             api: HardwareApi::Auto,
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            native: None,
             observer: None,
             _lease: lease,
             _owner_thread: PhantomData,

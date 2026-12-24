@@ -6,8 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-gles = ["dep:retroflux-video"]
-gpu = ["dep:retroflux-gpu", "dep:wgpu"]
+gles = ["dep:retroflux-video", "retroflux-video/gles"]
+gpu = ["dep:retroflux-gpu", "dep:wgpu", "dep:naga", "dep:winit", "dep:retroflux-video"]
 
 [dependencies]
 libloading.workspace = true
@@ -19,7 +19,9 @@ retroflux-libretro-sys.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 retroflux-gpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
-retroflux-video = { workspace = true, optional = true, features = ["gles"] }
+retroflux-video = { workspace = true, optional = true }
+naga = { version = "31", optional = true, features = ["wgsl-in", "spv-out"] }
+winit = { workspace = true, optional = true }
 ash.workspace = true
 khronos-egl.workspace = true
 

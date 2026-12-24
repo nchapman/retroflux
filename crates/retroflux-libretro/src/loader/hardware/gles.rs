@@ -103,6 +103,8 @@ impl GlesOutput {
             target: None,
             #[cfg(feature = "gpu")]
             transfer: None,
+            #[cfg(feature = "gpu")]
+            native: None,
         })
     }
 }

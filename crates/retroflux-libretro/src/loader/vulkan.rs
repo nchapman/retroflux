@@ -1,5 +1,5 @@
 //! Linux libretro Vulkan backend. The context and interface outlive the core's
-//! reset/destroy pair. Rendering is offscreen, with optional external GPU output.
+//! reset/destroy pair. Offscreen transfer and direct WSI share core synchronization.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -15,6 +15,8 @@ mod context;
 mod frame;
 #[cfg(feature = "gpu")]
 mod gpu;
+#[cfg(feature = "gpu")]
+mod native;
 mod readback;
 #[cfg(test)]
 mod tests;
@@ -36,12 +38,16 @@ pub(super) struct Vulkan {
     // Imported device children must drop before the session's device.
     #[cfg(feature = "gpu")]
     output: RefCell<gpu::State>,
+    #[cfg(feature = "gpu")]
+    window: Option<super::NativeWindow>,
     active: Option<Rc<Session>>,
 }
 
 struct Session {
     // Drop the frontend's device children first. Keep both addresses exposed
     // to C stable and live through negotiated device/instance cleanup.
+    #[cfg(feature = "gpu")]
+    native: Option<RefCell<native::Presenter>>,
     readback: RefCell<Readback>,
     context: Context,
     interface: Interface,
@@ -54,6 +60,8 @@ impl Vulkan {
             entry: ENTRY.as_ref().map_err(Clone::clone)?,
             #[cfg(feature = "gpu")]
             output: RefCell::default(),
+            #[cfg(feature = "gpu")]
+            window: None,
             active: None,
         })
     }
@@ -62,6 +70,12 @@ impl Vulkan {
         if self.active.is_some() {
             return Err("Vulkan context already prepared".into());
         }
+        #[cfg(feature = "gpu")]
+        let context = match &self.window {
+            Some(window) => Context::new_native(self.entry, hooks, window)?,
+            None => Context::new(self.entry, hooks)?,
+        };
+        #[cfg(not(feature = "gpu"))]
         let context = Context::new(self.entry, hooks)?;
         let readback = Readback::new(&context)?;
         let shared = Arc::new(Shared::default());
@@ -71,12 +85,48 @@ impl Vulkan {
             &shared,
         );
         self.active = Some(Rc::new(Session {
+            #[cfg(feature = "gpu")]
+            native: self
+                .window
+                .clone()
+                .map(|window| {
+                    native::Presenter::new(self.entry, &context, window, shared.clone())
+                        .map(RefCell::new)
+                })
+                .transpose()?,
             readback: RefCell::new(readback),
             context,
             interface,
             shared,
         }));
         Ok(())
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(super) fn set_native(&mut self, window: super::NativeWindow) {
+        self.window = Some(window);
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(super) fn present_native(
+        &self,
+        width: u32,
+        height: u32,
+        flip: bool,
+        aspect: Option<f32>,
+    ) -> Result<(), String> {
+        let active = self.active.as_ref().ok_or("Vulkan frame before reset")?;
+        let mut presenter = active
+            .native
+            .as_ref()
+            .ok_or("no native Vulkan window")?
+            .borrow_mut();
+        active
+            .shared
+            .refresh(false, |frame| {
+                presenter.present(&active.context, frame, (width, height), flip, aspect)
+            })
+            .map_err(String::from)
     }
 
     pub(super) unsafe fn interface(&self, data: *mut c_void) -> bool {
@@ -132,6 +182,9 @@ impl Vulkan {
 
     #[cfg(feature = "gpu")]
     pub(super) fn drain(&self) -> Result<(), &'static str> {
+        if let Some(target) = self.active.as_ref().and_then(|s| s.native.as_ref()) {
+            target.borrow().drain()?;
+        }
         self.output.borrow().drain()
     }
 
@@ -149,7 +202,11 @@ impl Vulkan {
                 .submit(&active.context, &active.shared, frame)?;
             // Even a duplicate with no commands advances the sync index.
             #[cfg(feature = "gpu")]
-            self.output.borrow().retire_next(&active.shared)?;
+            if let Some(target) = &active.native {
+                target.borrow().retire_next()?;
+            } else {
+                self.output.borrow().retire_next(&active.shared)?;
+            }
             Ok(())
         })
     }

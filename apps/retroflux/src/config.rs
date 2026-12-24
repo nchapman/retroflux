@@ -46,6 +46,7 @@ pub enum VideoTransfer {
     Auto,
     Cpu,
     Gpu,
+    Native,
 }
 
 #[derive(Debug)]
@@ -168,6 +169,7 @@ impl LaunchConfig {
         config.transfer = match args.get_one::<String>("video-transfer").map(String::as_str) {
             Some("cpu") => VideoTransfer::Cpu,
             Some("gpu") => VideoTransfer::Gpu,
+            Some("native") => VideoTransfer::Native,
             _ => VideoTransfer::Auto,
         };
         config.audio.mute = args.get_flag("mute");
@@ -184,6 +186,18 @@ impl LaunchConfig {
             .is_some_and(|path| path.as_os_str().is_empty())
         {
             return Err("content path cannot be empty".into());
+        }
+        if self.transfer == VideoTransfer::Native {
+            if !cfg!(target_os = "linux")
+                || self.mode != Mode::Windowed
+                || self.game_menu
+                || !self.shaders.is_empty()
+            {
+                return Err("native presentation requires Linux Wayland windowed playback without --game-menu or --shader".into());
+            }
+            if self.frames == Some(0) {
+                return Err("native presentation requires a nonzero frame budget".into());
+            }
         }
         if self.frames == Some(0) && (self.save_state.is_some() || self.load_state.is_some()) {
             return Err("state slots require a nonzero frame budget".into());
@@ -211,6 +225,29 @@ pub fn test_config(flags: &[&str]) -> LaunchConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_transfer_rejects_composited_features_before_loading_a_core() {
+        for flags in [vec!["--shader", "effect.wgsl"], vec!["--game-menu"]] {
+            let args = crate::cli()
+                .try_get_matches_from(
+                    [
+                        "retroflux",
+                        "run",
+                        "--core",
+                        "unused",
+                        "--video-transfer",
+                        "native",
+                    ]
+                    .into_iter()
+                    .chain(flags),
+                )
+                .unwrap();
+            let error =
+                LaunchConfig::from_cli(args.subcommand_matches("run").unwrap()).unwrap_err();
+            assert!(error.to_string().contains("native presentation"));
+        }
+    }
 
     #[test]
     fn game_menu_shares_launcher_defaults_but_not_resume_or_reusable_core_trust() {

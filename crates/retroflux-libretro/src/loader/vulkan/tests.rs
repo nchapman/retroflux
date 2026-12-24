@@ -123,12 +123,14 @@ unsafe extern "C" fn create_device(
     out: *mut DeviceContext,
     instance: vk::Instance,
     gpu: vk::PhysicalDevice,
-    _: vk::SurfaceKHR,
+    surface: vk::SurfaceKHR,
     get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
     wrapper: DeviceWrapper,
     opaque: *mut c_void,
 ) -> bool {
-    CALLS.fetch_add(10, Ordering::Relaxed);
+    if surface == vk::SurfaceKHR::null() {
+        CALLS.fetch_add(10, Ordering::Relaxed);
+    }
     if gpu != vk::PhysicalDevice::null() {
         return false; // Exercise fallback to core selection.
     }
@@ -167,7 +169,8 @@ unsafe extern "C" fn create_device(
                 device,
                 queue,
                 family,
-                ..Default::default()
+                presentation_queue: queue,
+                presentation_family: family,
             });
             return true;
         }
@@ -343,7 +346,8 @@ unsafe extern "C" fn legacy_device(
             device: device.handle(),
             queue: device.get_device_queue(family, 0),
             family,
-            ..Default::default()
+            presentation_queue: device.get_device_queue(family, 0),
+            presentation_family: family,
         });
     }
     true
@@ -375,6 +379,72 @@ fn legacy_vulkan_mailbox() {
             .is_err()
     );
     round_trip(&backend, &backend.active.as_ref().unwrap().interface, true);
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires a single-GPU Wayland desktop; serialize with flock /tmp/retroflux-gpu.lock"]
+fn native_wayland_negotiation_resize_and_duplicate_retirement() {
+    use crate::NativeWindow;
+    use winit::event_loop::EventLoop;
+    use winit::platform::wayland::EventLoopBuilderExtWayland;
+    use winit::window::Window;
+    let events = EventLoop::builder()
+        .with_wayland()
+        .with_any_thread(true)
+        .build()
+        .unwrap();
+    for version in [1, 2] {
+        #[allow(deprecated, reason = "synchronous test on the Wayland thread")]
+        let window = Arc::new(
+            events
+                .create_window(
+                    Window::default_attributes()
+                        .with_inner_size(winit::dpi::LogicalSize::new(320, 240)),
+                )
+                .unwrap(),
+        );
+        let target = NativeWindow::new(window.clone(), retroflux_video::Scale::Fit).unwrap();
+        let mut backend = Vulkan::new().unwrap();
+        backend.set_native(target.clone());
+        let mut hooks = Negotiation::default();
+        hooks.base.version = version;
+        if version == 1 {
+            hooks.base.create_device = Some(legacy_device);
+        } else {
+            hooks.base.application = Some(application);
+            hooks.create_device2 = Some(create_device);
+        }
+        backend.prepare(hooks).unwrap();
+        let session = backend.active.as_ref().unwrap();
+        assert_ne!(session.context.surface(), vk::SurfaceKHR::null());
+        bench::with_image(
+            &backend,
+            8,
+            6,
+            vk::Format::R8G8B8A8_UNORM,
+            vk::ImageUsageFlags::empty(),
+            |_| {
+                backend.present_native(8, 6, false, None).unwrap();
+                assert_eq!(target.take_feedback().draws, 1);
+                bench::FENCE_WAIT.set(None);
+                backend.repeat().unwrap();
+                assert!(bench::FENCE_WAIT.get().is_none());
+                backend.repeat().unwrap();
+                assert!(bench::FENCE_WAIT.get().is_some());
+                assert_eq!(target.take_feedback().draws, 0);
+                let old = target.size();
+                // winit 0.30 Wayland applies this request synchronously.
+                let applied = window
+                    .request_inner_size(winit::dpi::LogicalSize::new(480, 270))
+                    .expect("expected synchronous Wayland resize");
+                assert_eq!(target.size(), (applied.width, applied.height));
+                assert_ne!(target.size(), old);
+                backend.present_native(8, 6, true, None).unwrap();
+                assert_eq!(target.take_feedback().draws, 1);
+            },
+        );
+    }
 }
 
 fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {

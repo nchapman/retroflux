@@ -102,6 +102,24 @@ pub(super) struct Presentation {
 }
 
 impl Presentation {
+    #[cfg(target_os = "linux")]
+    pub(super) fn record_native(&mut self, sampled: Instant, present: Instant) {
+        if let Some((_, previous)) = self.last {
+            self.interval.push(present.duration_since(previous));
+        }
+        self.last = Some((self.draws as u64, present));
+        self.sample.push(present.duration_since(sampled));
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn report_native(&self) {
+        println!(
+            "Native present call (recent p50/p95/p99 ms): sample to call {}, interval {}",
+            self.sample.summary(),
+            self.interval.summary()
+        );
+    }
+
     pub(super) fn record(&mut self, frame: FrameTiming, present: Instant) {
         self.draws += 1;
         // An exposure or final redraw is not a new image or a new input sample.

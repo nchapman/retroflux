@@ -84,6 +84,10 @@ impl LibretroCore {
     ) -> Result<LibretroSession, CoreError> {
         let mut env = Environment::new(directories, options)?;
         env.path = self.path.clone();
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        {
+            env.native = self.native.clone();
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             env.api = self.api;
@@ -112,6 +116,12 @@ impl LibretroCore {
 }
 
 impl LibretroSession {
+    /// Consume counts and host timing for direct presentation since the last sample.
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn take_native_presentation(&mut self) -> Option<super::NativePresentation> {
+        Some(self.env.native.as_ref()?.take_feedback())
+    }
+
     /// Attach the presentation device after window creation, before stepping.
     /// A required transfer fails rather than silently benchmarking readback.
     #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -205,6 +215,12 @@ impl LibretroSession {
         self.check_shutdown()?;
         if !self.loaded {
             return Err(CoreError::LoadRejected);
+        }
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        if self.env.native.is_some() && self.env.hardware.is_none() {
+            return Err(CoreError::Hardware(
+                "native presentation requires a GL Core or Vulkan core".into(),
+            ));
         }
         self.configure(host)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]

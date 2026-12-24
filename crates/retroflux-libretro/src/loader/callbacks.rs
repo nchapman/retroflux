@@ -179,6 +179,19 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             if !r.env.has_video && r.running {
                 return Ok(());
             }
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            if let Some(window) = &r.env.native
+                && r.env.has_video
+                && r.env.can_dupe
+            {
+                window.submitted();
+                // Wayland retains the last committed buffer. The Vulkan repeat
+                // above still consumes commands and signals the core semaphore.
+                if let Some(report) = &mut r.env.report {
+                    report.repeats += 1;
+                }
+                return Ok(());
+            }
             return if r.env.has_video && r.env.can_dupe && host.video.repeat_frame() {
                 if let Some(report) = &mut r.env.report {
                     report.repeats += 1;
@@ -205,6 +218,28 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
                 if !host.video.submit_external(&frame) {
                     return Err("sink rejected shared GLES texture");
                 }
+                if let Some(report) = &mut r.env.report {
+                    report.transfer_time += start.expect("timed hardware frame").elapsed();
+                    report.gpu_frames += 1;
+                    report.video += 1;
+                }
+                r.env.has_video = true;
+                return Ok(());
+            }
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            if let Some(window) = &r.env.native {
+                let geometry = r.env.av.expect("checked hardware geometry").geometry;
+                let aspect = if geometry.aspect_ratio > 0.0 {
+                    geometry.aspect_ratio
+                } else {
+                    geometry.base_width as f32 / geometry.base_height as f32
+                };
+                hw.present_native(width, height, Some(aspect))
+                    .map_err(|error| {
+                        eprintln!("Hardware video: {error}");
+                        "native presentation failed"
+                    })?;
+                window.submitted();
                 if let Some(report) = &mut r.env.report {
                     report.transfer_time += start.expect("timed hardware frame").elapsed();
                     report.gpu_frames += 1;
@@ -261,6 +296,10 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             }
             r.env.has_video = true;
             return Ok(());
+        }
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        if r.env.native.is_some() {
+            return Err("native presentation requires hardware frames");
         }
         if data.addr() == usize::MAX
             || width == 0

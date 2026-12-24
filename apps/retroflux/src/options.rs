@@ -33,9 +33,9 @@ pub(super) fn arguments(run: Command) -> Command {
     .arg(
         Arg::new("video-transfer")
             .long("video-transfer")
-            .value_parser(["auto", "cpu", "gpu"])
+            .value_parser(["auto", "cpu", "gpu", "native"])
             .conflicts_with("headless")
-            .help("Windowed hardware frame transfer: auto, force readback, or require GPU sharing"),
+            .help("Hardware video: auto, CPU readback, GPU sharing, or direct native presentation (Linux Wayland, no overlays)"),
     )
     .arg(
         Arg::new("list-options")
@@ -78,6 +78,14 @@ pub(super) fn start(
     host: &mut Host<'_>,
     args: &LaunchConfig,
 ) -> AppResult<(LibretroSession, Preferences)> {
+    start_configured(host, args, |_| {})
+}
+
+pub(super) fn start_configured(
+    host: &mut Host<'_>,
+    args: &LaunchConfig,
+    configure: impl FnOnce(&mut retroflux_libretro::LibretroCore),
+) -> AppResult<(LibretroSession, Preferences)> {
     let mut controllers = args.controllers.clone();
     let (path, mut core) = match &args.core {
         CorePath::Single(path) => (path, open(path)?),
@@ -90,6 +98,7 @@ pub(super) fn start(
         }
     };
     core.set_hardware_api(args.hardware_api);
+    configure(&mut core);
     let (pacing, realtime) = timing(args);
     core.set_pacing(pacing);
     core.set_realtime(realtime);
