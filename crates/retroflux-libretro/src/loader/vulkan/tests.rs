@@ -382,89 +382,84 @@ fn legacy_vulkan_mailbox() {
 }
 
 #[cfg(feature = "gpu")]
-#[test]
-#[ignore = "requires a single-GPU Wayland desktop; serialize with flock /tmp/retroflux-gpu.lock"]
-fn native_wayland_negotiation_resize_and_duplicate_retirement() {
-    use crate::NativeWindow;
-    use winit::event_loop::EventLoop;
-    use winit::platform::wayland::EventLoopBuilderExtWayland;
-    use winit::window::Window;
-    let events = EventLoop::builder()
-        .with_wayland()
-        .with_any_thread(true)
-        .build()
-        .unwrap();
-    for version in [1, 2] {
-        #[allow(deprecated, reason = "synchronous test on the Wayland thread")]
-        let window = Arc::new(
-            events
-                .create_window(
-                    Window::default_attributes()
-                        .with_inner_size(winit::dpi::LogicalSize::new(320, 240)),
-                )
-                .unwrap(),
-        );
-        let target = NativeWindow::new(window.clone(), retroflux_video::Scale::Fit).unwrap();
-        let mut backend = Vulkan::new().unwrap();
-        backend.set_native(target.clone());
-        let mut hooks = Negotiation::default();
-        hooks.base.version = version;
-        if version == 1 {
-            hooks.base.create_device = Some(legacy_device);
-        } else {
-            hooks.base.application = Some(application);
-            hooks.create_device2 = Some(create_device);
-        }
-        backend.prepare(hooks).unwrap();
-        let session = backend.active.as_ref().unwrap();
-        assert_ne!(session.context.surface(), vk::SurfaceKHR::null());
-        bench::with_image(
-            &backend,
-            8,
-            6,
-            vk::Format::R8G8B8A8_UNORM,
-            vk::ImageUsageFlags::empty(),
-            |_| {
-                backend.present_native(8, 6, false, None).unwrap();
-                assert_eq!(target.take_feedback().draws, 1);
-                bench::FENCE_WAIT.set(None);
-                backend.repeat().unwrap();
-                assert!(bench::FENCE_WAIT.get().is_none());
-                backend.repeat().unwrap();
-                assert!(bench::FENCE_WAIT.get().is_some());
-                assert_eq!(target.take_feedback().draws, 0);
-                let old = target.size();
-                // winit 0.30 Wayland applies this request synchronously.
-                let applied = window
-                    .request_inner_size(winit::dpi::LogicalSize::new(480, 270))
-                    .expect("expected synchronous Wayland resize");
-                assert_eq!(target.size(), (applied.width, applied.height));
-                assert_ne!(target.size(), old);
-                // A paused menu redraw must use the retained game, not the
-                // next core sync slot. Neither effects nor UI enter previews.
-                let before = backend.capture_native().unwrap().unwrap();
-                let slot = session.shared.index();
-                target.update(
-                    retroflux_video::Scale::Integer,
-                    crate::NativeComposition {
-                        effects: Arc::from([include_str!(
-                            "../../../../../examples/shaders/scanlines.wgsl"
-                        )
-                        .to_owned()]),
-                        overlay: Some(Arc::new(
-                            crate::NativeOverlay::new((1, 2, 4, 4), vec![128; 64]).unwrap(),
-                        )),
-                    },
-                );
-                backend.redraw_native().unwrap();
-                assert_eq!(target.take_feedback().draws, 1);
-                assert_eq!(session.shared.index(), slot);
-                assert_eq!(backend.capture_native().unwrap().unwrap(), before);
-                backend.present_native(8, 6, true, None).unwrap();
-                assert_eq!(target.take_feedback().draws, 1);
-            },
-        );
+pub(in crate::loader) fn wayland_frame(
+    version: u32,
+    window: &winit::window::Window,
+    target: &crate::NativeWindow,
+) {
+    let suspended = target.suspended.get();
+    let mut backend = Vulkan::new().unwrap();
+    backend.set_native(target.clone());
+    let mut hooks = Negotiation::default();
+    hooks.base.version = version;
+    if version == 1 {
+        hooks.base.create_device = Some(legacy_device);
+    } else {
+        hooks.base.application = Some(application);
+        hooks.create_device2 = Some(create_device);
     }
+    backend.prepare(hooks).unwrap();
+    let session = backend.active.as_ref().unwrap();
+    assert_ne!(session.context.surface(), vk::SurfaceKHR::null());
+    bench::with_image(
+        &backend,
+        8,
+        6,
+        vk::Format::R8G8B8A8_UNORM,
+        vk::ImageUsageFlags::empty(),
+        |_| {
+            bench::FENCE_WAIT.set(None);
+            backend.present_native(8, 6, false, None).unwrap();
+            // Without a present semaphore, core-only submissions retire
+            // immediately rather than waiting for reuse of the sync index.
+            assert_eq!(bench::FENCE_WAIT.get().is_some(), suspended);
+            if suspended {
+                backend.redraw_native().unwrap();
+                assert_eq!(target.take_feedback().draws, 0);
+                let retained = backend.capture_native().unwrap().unwrap();
+                target.suspended.set(false);
+                backend.redraw_native().unwrap();
+                assert_eq!(backend.capture_native().unwrap().unwrap(), retained);
+            }
+            assert_eq!(target.take_feedback().draws, 1);
+            bench::FENCE_WAIT.set(None);
+            backend.repeat().unwrap();
+            assert!(bench::FENCE_WAIT.get().is_none());
+            backend.repeat().unwrap();
+            assert_eq!(bench::FENCE_WAIT.get().is_some(), !suspended);
+            assert_eq!(target.take_feedback().draws, 0);
+            let old = target.drawable_size().unwrap();
+            // winit 0.30 Wayland applies this request synchronously.
+            let applied = window
+                .request_inner_size(winit::dpi::LogicalSize::new(480, 270))
+                .expect("expected synchronous Wayland resize");
+            let new = target.drawable_size().unwrap();
+            assert_eq!(new, (applied.width, applied.height));
+            assert_ne!(new, old);
+            // A paused menu redraw must use the retained game, not the
+            // next core sync slot. Neither effects nor UI enter previews.
+            let before = backend.capture_native().unwrap().unwrap();
+            let slot = session.shared.index();
+            target.update(
+                retroflux_video::Scale::Integer,
+                crate::NativeComposition {
+                    effects: Arc::from([include_str!(
+                        "../../../../../examples/shaders/scanlines.wgsl"
+                    )
+                    .to_owned()]),
+                    overlay: Some(Arc::new(
+                        crate::NativeOverlay::new((1, 2, 4, 4), vec![128; 64]).unwrap(),
+                    )),
+                },
+            );
+            backend.redraw_native().unwrap();
+            assert_eq!(target.take_feedback().draws, 1);
+            assert_eq!(session.shared.index(), slot);
+            assert_eq!(backend.capture_native().unwrap().unwrap(), before);
+            backend.present_native(8, 6, true, None).unwrap();
+            assert_eq!(target.take_feedback().draws, 1);
+        },
+    );
 }
 
 fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {

@@ -75,7 +75,10 @@ impl Presenter {
             device: ctx.device.clone(),
             queue: ctx.queue,
             shared,
-            chain: Some(Swapchain::new(entry, ctx, window.size())?),
+            chain: window
+                .drawable_size()
+                .map(|size| Swapchain::new(entry, ctx, size))
+                .transpose()?,
             window,
             scene: Scene::default(),
             normalize: Pipeline::normalize(&ctx.device)?,
@@ -126,7 +129,10 @@ impl Presenter {
     }
 
     fn acquire(&mut self, ctx: &Context, slot: usize) -> Result<Option<u32>, &'static str> {
-        let size = self.window.size();
+        let Some(size) = self.window.drawable_size() else {
+            // Still submit core work and retain the frame for restoration.
+            return Ok(None);
+        };
         if self.outdated || self.chain.as_ref().is_none_or(|chain| chain.size != size) {
             self.drain()?;
             // A resize can happen while paused. Don't keep superseded targets

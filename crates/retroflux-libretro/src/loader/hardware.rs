@@ -25,7 +25,7 @@ mod interop;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod native;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod transfer;
 

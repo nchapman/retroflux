@@ -1,5 +1,32 @@
 use super::*;
 
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+pub(in crate::loader) fn suspended_wayland_frame(window: crate::NativeWindow) {
+    unsafe extern "C" fn reset() {}
+    // SAFETY: Only integers, bools and optional callbacks.
+    let mut request: retro_hw_render_callback = unsafe { std::mem::zeroed() };
+    request.context_reset = Some(reset);
+    window.suspended.set(true);
+    let mut core = native::create(request, &window).unwrap();
+    let _ = core.prepare(3, 2).unwrap();
+    let _current = core.bind().unwrap();
+    let gl = &core.target.as_ref().unwrap().gl;
+    // SAFETY: The prepared core framebuffer is bound in the current context.
+    unsafe {
+        gl.clear_color(1., 0., 0., 1.);
+        gl.clear(glow::COLOR_BUFFER_BIT);
+    }
+    core.present_native((3, 2), None).unwrap();
+    core.redraw_native().unwrap();
+    assert_eq!(window.take_feedback().draws, 0);
+    let frame = core.capture_native().unwrap().unwrap();
+    assert_eq!(frame, (3, 2, [255, 0, 0, 255].repeat(6)));
+    window.suspended.set(false);
+    core.redraw_native().unwrap();
+    assert_eq!(window.take_feedback().draws, 1);
+    assert_eq!(core.capture_native().unwrap().unwrap(), frame);
+}
+
 #[test]
 #[cfg_attr(target_os = "linux", ignore = "requires desktop EGL")]
 fn readback_is_tightly_packed_and_restores_core_state() {

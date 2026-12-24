@@ -61,6 +61,10 @@ pub struct NativeWindow {
     scale: Rc<Cell<Scale>>,
     composition: Rc<RefCell<NativeComposition>>,
     feedback: Rc<Cell<NativePresentation>>,
+    // Wayland forbids requesting zero geometry. Inject just the reported
+    // size in tests, keeping real WSI surfaces, devices and submissions.
+    #[cfg(test)]
+    pub(super) suspended: Rc<Cell<bool>>,
 }
 
 /// Native video activity since the previous sample. A step may have
@@ -72,6 +76,10 @@ pub struct NativePresentation {
     pub last_call: Option<Instant>,
 }
 
+fn drawable_size((width, height): (u32, u32)) -> Option<(u32, u32)> {
+    (width != 0 && height != 0).then_some((width, height))
+}
+
 impl NativeWindow {
     pub fn new(window: Arc<Window>, scale: Scale) -> Result<Self, String> {
         let target = Self {
@@ -79,6 +87,8 @@ impl NativeWindow {
             scale: Rc::new(Cell::new(scale)),
             composition: Rc::default(),
             feedback: Rc::default(),
+            #[cfg(test)]
+            suspended: Rc::default(),
         };
         target.handles()?;
         Ok(target)
@@ -104,9 +114,12 @@ impl NativeWindow {
         }
     }
 
-    pub(super) fn size(&self) -> (u32, u32) {
-        let size = self.window.inner_size();
-        (size.width.max(1), size.height.max(1))
+    pub(super) fn drawable_size(&self) -> Option<(u32, u32)> {
+        #[cfg(test)]
+        if self.suspended.get() {
+            return drawable_size((0, 0));
+        }
+        drawable_size(self.window.inner_size().into())
     }
 
     pub(super) fn viewport(
@@ -120,13 +133,15 @@ impl NativeWindow {
             height: source.1,
             aspect_ratio: aspect,
         };
+        // Both backends validate frame dimensions. The video callback uses
+        // the validated base dimensions for nonpositive core aspect ratios.
         let v = Viewport::fit(output, source, geometry, self.scale.get())
             .expect("nonempty native frame");
         (v.x, v.y, v.width, v.height)
     }
 
     // No pre_present_notify: on Wayland it schedules a compositor frame
-    // callback to pace RedrawRequested. Native video has no redraw consumer.
+    // callback to pace RedrawRequested. Core frames use the playback clock.
     pub(super) fn presented(&self, call: Instant) {
         let mut feedback = self.feedback.get();
         feedback.draws += 1;
@@ -142,5 +157,45 @@ impl NativeWindow {
 
     pub(super) fn take_feedback(&self) -> NativePresentation {
         self.feedback.take()
+    }
+}
+
+#[test]
+#[ignore = "requires desktop GL and Vulkan on Wayland; run mise run hardware:check"]
+fn native_wayland_negotiation_resize_and_duplicate_retirement() {
+    use winit::event_loop::EventLoop;
+    use winit::platform::wayland::EventLoopBuilderExtWayland;
+
+    // winit permits only one event loop per process.
+    let events = EventLoop::builder()
+        .with_wayland()
+        .with_any_thread(true)
+        .build()
+        .unwrap();
+    let window = || {
+        #[allow(deprecated, reason = "synchronous test on the Wayland thread")]
+        let window = events
+            .create_window(
+                Window::default_attributes()
+                    .with_inner_size(winit::dpi::LogicalSize::new(320, 240)),
+            )
+            .unwrap();
+        NativeWindow::new(Arc::new(window), Scale::Fit).unwrap()
+    };
+    super::hardware::tests::suspended_wayland_frame(window());
+    for (version, suspended) in [(1, false), (2, false), (2, true)] {
+        let target = window();
+        target.suspended.set(suspended);
+        super::vulkan::tests::wayland_frame(version, &target.window, &target);
+    }
+}
+
+#[test]
+fn zero_extent_suspends_presentation_but_a_single_pixel_is_drawable() {
+    for size in [(0, 0), (640, 0), (0, 480)] {
+        assert_eq!(drawable_size(size), None);
+    }
+    for size in [(1, 1), (1, 480), (640, 1), (640, 480)] {
+        assert_eq!(drawable_size(size), Some(size));
     }
 }

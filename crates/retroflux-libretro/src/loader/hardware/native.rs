@@ -66,7 +66,8 @@ pub(super) fn create(
     let config = window_config(egl, display)?;
     let mut gl = Gl::desktop(request, egl, display, config)?;
     let compositor = Compositor::new(&gl, config)?;
-    let size = window.size();
+    // EGL needs a nonempty wrapper even before the window is drawable.
+    let size = window.drawable_size().unwrap_or((1, 1));
     let (width, height) = dimensions(size)?;
     // SAFETY: System wayland-egl ABI. Resolve every function before creating
     // the wrapper and keep the library mapped through wl_egl_window_destroy.
@@ -198,9 +199,10 @@ impl Gl {
     fn draw_native(&mut self, frame: Option<Frame>) -> Result<(), String> {
         let (egl, display) = (self.egl, self.display);
         let (target, native) = self.native_target()?;
-        let size = native.window.size();
-        let visible = size.0 != 0 && size.1 != 0;
-        if visible && size != native.size {
+        let drawable = native.window.drawable_size();
+        if let Some(size) = drawable
+            && size != native.size
+        {
             let (width, height) = dimensions(size)?;
             // SAFETY: Only the owner thread resizes this live wl_egl_window.
             unsafe { (native.resize)(native.handle, width, height, 0, 0) };
@@ -209,9 +211,10 @@ impl Gl {
         native
             .compositor
             .run(target, native.surface, frame, |renderer| {
-                if !visible {
+                // Retain the core frame even when there is nothing to swap.
+                let Some(size) = drawable else {
                     return Ok(());
-                }
+                };
                 let window = &native.window;
                 let viewport = renderer
                     .frame

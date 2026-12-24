@@ -19,7 +19,7 @@ mod gpu;
 mod native;
 mod readback;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use abi::Interface;
 pub(super) use abi::Negotiation;
