@@ -246,12 +246,18 @@ optionally `--jobs 4`. Use the actual frame and event. If not, keep the miss
 and start a fresh trial. Later runs resume automatically. Use `--retry-failed`
 for failed steps only; it may incur another research charge. Never combine
 attempts. Use a new output directory for changed builds, settings or inputs.
+The campaign pins a digest of the entire `--env-file` so a resumed run cannot
+silently switch decision services. Even unrelated edits to that file require a
+new trial. Prefer a dedicated file containing only the decision URL.
 
 - `--system` accepts `nes`, `snes`, `gba`, `genesis` or `dc`. Repeat `--option`
   and `--controller` for core settings and controller assignments. `--mode`
-  defaults to `live`; `auto` and `replay` use previews instead.
+  defaults to `live`; `auto` and `replay` use previews instead. Set `--hold`
+  to 3–60 frames; campaigns always offer fresh button presses.
 - A manifest row can supply `"guide":"guides/first.json"` (the guide object
-  defined by `guide_schema()` in `tools/playtest_controls.py`). Otherwise the
+  defined by `guide_schema()` in `tools/playtest_controls.py`). Its `game` and
+  `system` must match the manifest title and `--system` exactly. Otherwise, omit
+  the override and use the cache. The
   runner uses `.retroflux/guides` or `--cache`. Only authorized cache misses
   call DeepSeek Flash with Parallel Fast search and Response Healing. Require
   one reported search and a complete schema-valid JSON answer. Reject invalid

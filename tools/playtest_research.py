@@ -1,5 +1,6 @@
 """One metered search per new game guide; never send game files or screenshots."""
 
+import fcntl
 import hashlib
 import http.client
 import json
@@ -83,16 +84,21 @@ def get_guide(cache: Path, game: str, system: str, research: bool, key: str | No
     digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = cache / f"{digest}.json"
-    cached = path.exists()
-    if cached:
-        entry = json.loads(path.read_text())
-    elif research:
-        entry = parse_response(fetch(request, key))
-    else:
-        raise ValueError("guide not cached; supply a guide or authorize --research")
-    guide = validate_guide(entry["guide"])
-    if (guide["game"], guide["system"]) != (game, system):
-        raise ValueError("guide identifiers do not match the request")
-    if not cached:
-        write_json(path, entry)
-    return entry, cached
+
+    def checked(entry):
+        guide = validate_guide(entry["guide"])
+        if (guide["game"], guide["system"]) != (game, system):
+            raise ValueError("guide identifiers do not match the request")
+        return entry
+
+    if not path.exists():
+        if not research:
+            raise ValueError("guide not cached; supply a guide or authorize --research")
+        # Keep the lock inode stable: another caller may already be waiting on it.
+        with path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not path.exists():
+                entry = checked(parse_response(fetch(request, key)))
+                write_json(path, entry)
+                return entry, False
+    return checked(json.loads(path.read_text())), True

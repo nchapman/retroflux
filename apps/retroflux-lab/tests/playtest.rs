@@ -795,6 +795,55 @@ fn coach_can_retry_three_game_seconds_across_reviews_then_stop_on_new_evidence()
 }
 
 #[test]
+fn rewind_preserves_preview_follow_up_when_choices_shrink() {
+    for (preview, follow) in [("auto", "b"), ("replay", "right")] {
+        let dir = support::TestDir::new("planner-follow-up");
+        let mut cmd = play(&dir.0, pulse());
+        cmd.args([
+            "--choice",
+            "b",
+            "--choice",
+            "right",
+            "--hold",
+            "30",
+            "--planner-every",
+            "1",
+            "--planner-rewind",
+            "--decisions",
+            "2",
+            "--preview",
+            preview,
+            "--preview-after",
+            follow,
+        ]);
+        let mut turns = Vec::new();
+        let keep = coach(1, "keep", 0);
+        let out = model(
+            cmd,
+            &[&keep, A, &coach(1, "rewind 0.50s", 0), A, &keep],
+            |r| {
+                if r.get("decisions").is_some() {
+                    turns.push(r);
+                }
+            },
+        );
+        assert!(out.status.success(), "{out:?}");
+        let future = |turn: usize, option: usize| {
+            let description = turns[turn]["decisions"][0]["options"][option]["description"]
+                .as_str()
+                .unwrap();
+            let (_, image) = description
+                .split_once(&format!(" then {follow} → image "))
+                .expect(description);
+            &turns[turn]["images"][image.parse::<usize>().unwrap() - 1]
+        };
+        // The same b preview moves from second to first when idle is excluded.
+        assert_eq!(future(0, 1), future(1, 0));
+        assert_eq!(masks(&dir.0), [1; 30]);
+    }
+}
+
+#[test]
 fn repeated_retries_remember_more_than_the_last_failed_move() {
     let dir = support::TestDir::new("planner-repeat");
     let mut cmd = play(&dir.0, pulse());
@@ -1143,6 +1192,25 @@ fn follow_up_probes_report_video_response_without_committing_extra_frames() {
             }
             assert_eq!(masks(&dir.0), [1; 3]);
         }
+    }
+}
+
+#[test]
+fn continuous_play_rejects_stop_file_aliases_before_play() {
+    let dir = support::TestDir::new("planner-stop-alias");
+    std::os::unix::fs::symlink(".", dir.0.join("alias")).unwrap();
+    for stop in [dir.0.join("route.rfr"), PathBuf::from("alias/route.rfr")] {
+        let out = play(&dir.0, pulse())
+            .args(["--choice", "b", "--planner-every", "4", "--until-goal"])
+            .arg(stop)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("distinct from --record-input"),
+            "{out:?}"
+        );
+        assert!(!dir.0.join("route.rfr").exists());
     }
 }
 

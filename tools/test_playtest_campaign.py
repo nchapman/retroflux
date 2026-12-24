@@ -2,6 +2,10 @@
 
 import json
 import os
+import signal
+import sys
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -47,7 +51,7 @@ class ResearchTests(unittest.TestCase):
             reply.read.return_value = json.dumps(response()).encode()
             with self.assertRaisesRegex(ValueError, 'identifiers'):
                 get_guide(Path(tmp), 'Different', 'nes', True, 'test')
-            self.assertFalse(list(Path(tmp).iterdir()))
+            self.assertFalse(list(Path(tmp).glob('*.json')))
 
     def test_explicit_authorization_then_offline_cache_hit(self):
         with TemporaryDirectory() as tmp, patch('playtest_research.http.client.HTTPSConnection') as conn:
@@ -85,6 +89,7 @@ class CampaignTests(unittest.TestCase):
                                     system='nes', option=[], controller=[], hold=30, decisions=96,
                                     env_file=root / '.env', mode='live', retry_failed=False,
                                     approve_pilot=None)
+        self.args.env_file.write_text('DECISION_URL=http://first.invalid\n')
         env = patch.dict(os.environ, OPENROUTER_API_KEY='test')
         env.start()
         self.addCleanup(env.stop)
@@ -116,19 +121,76 @@ class CampaignTests(unittest.TestCase):
         self.assertNotIn('--divergent-input', preview)
 
     def test_timeout_stops_new_work_and_records_failure(self):
-        def stalled(cmd, **kwargs):
-            raise campaign.subprocess.TimeoutExpired(cmd, kwargs['timeout'])
-
-        with patch('playtest_campaign.subprocess.run', side_effect=stalled):
+        with patch('subprocess.Popen') as lab, patch('os.killpg') as kill_group:
+            child = lab.return_value.__enter__.return_value
+            child.pid = 123
+            child.wait.side_effect = campaign.subprocess.TimeoutExpired('lab', 3600)
             with self.assertRaisesRegex(ValueError, 'pilot'):
                 campaign.run(self.args)
+            self.assertTrue(lab.call_args.kwargs.get('start_new_session'))
+            kill_group.assert_called_once_with(123, signal.SIGKILL)
         result = json.loads((self.output / 'cases/pilot/result.json').read_text())
         self.assertEqual(result['error'], 'TimeoutExpired')
         self.assertTrue(self.args.stop.is_set())
 
+    def test_changed_decision_file_blocks_resume_without_storing_url(self):
+        with patch('subprocess.Popen') as lab:
+            with self.assertRaisesRegex(ValueError, 'pilot'):
+                campaign.run(self.args)
+            self.assertNotIn('first.invalid', (self.output / 'campaign.json').read_text())
+            self.args.env_file.write_text('DECISION_URL=http://second.invalid\n')
+            with self.assertRaisesRegex(ValueError, 'configuration changed'):
+                campaign.run(self.args)
+            lab.assert_called_once()
+
+    def test_mismatched_override_is_not_saved_or_played(self):
+        for field, value in [('game', 'Other'), ('system', 'snes')]:
+            with self.subTest(field=field), patch('subprocess.Popen') as lab:
+                folder = self.output / field
+                folder.mkdir()
+                override = self.manifest.parent / 'override.json'
+                override.write_text(json.dumps(dict(guide(), **{field: value})))
+                with self.assertRaisesRegex(ValueError, 'identifiers'):
+                    campaign.guide_for(self.args, dict(self.rows[0], guide=override), folder)
+                self.assertFalse((folder / 'guide.json').exists())
+                lab.assert_not_called()
+
+    def test_short_hold_rejected_before_research(self):
+        for hold in ('1', '2'):
+            argv = ['campaign', str(self.manifest), '--system', 'nes', '--hold', hold,
+                    '--core', str(self.args.core), '--core-sha256', self.args.core_sha256,
+                    '--env-file', str(self.args.env_file), '--output', str(self.output),
+                    '--lab', str(self.args.lab), '--research']
+            with patch.object(sys, 'argv', argv), redirect_stderr(StringIO()), patch('subprocess.Popen') as lab:
+                with self.assertRaises(SystemExit):
+                    campaign.main()
+                lab.assert_not_called()
+                self.assertFalse((self.output / 'campaign.json').exists())
+
+    def test_stop_during_research_leaves_case_pending(self):
+        self.args.cache = self.output / 'cache'
+        self.args.research = True
+        self.args.stop = campaign.threading.Event()
+        self.args.key = 'test'
+        row = dict(self.rows[0], content=self.args.core)
+        del row['guide']
+
+        def finish_reading(limit):
+            self.args.stop.set()
+            return json.dumps(response()).encode()
+
+        with patch('playtest_research.http.client.HTTPSConnection') as conn, patch('subprocess.Popen') as lab:
+            reply = conn.return_value.getresponse.return_value
+            reply.status = 200
+            reply.read.side_effect = finish_reading
+            result = campaign.run_case(self.args, row)
+            lab.assert_not_called()
+            self.assertIsNone(result)
+            self.assertFalse((self.output / 'cases/pilot/result.json').exists())
+
     def test_pilot_gate_and_pinned_resume(self):
-        with patch('playtest_campaign.subprocess.run') as lab:
-            lab.return_value.returncode = 1
+        with patch('subprocess.Popen') as lab:
+            lab.return_value.__enter__.return_value.wait.return_value = 1
             with self.assertRaisesRegex(ValueError, 'pilot'):
                 campaign.run(self.args)
             self.assertNotIn('OPENROUTER_API_KEY', os.environ)

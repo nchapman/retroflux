@@ -397,15 +397,15 @@ fn check(label: &str, frame: usize, expected: &Summary, actual: &Summary) -> App
 }
 
 #[derive(Clone, Copy)]
-struct Horizon {
+struct Horizon<'a> {
     live: bool,
     hold: u32,
     probes: Option<[Gesture; 2]>,
-    after: Option<usize>,
+    after: Option<(&'a str, Gesture)>,
 }
 
-impl Horizon {
-    fn new(args: &ArgMatches, actions: &[(&str, Gesture)], hold: u32) -> AppResult<Self> {
+impl<'a> Horizon<'a> {
+    fn new(args: &ArgMatches, actions: &[(&'a str, Gesture)], hold: u32) -> AppResult<Self> {
         let Some(mut names) = args.get_many::<String>("probe-control") else {
             let after = args
                 .get_one::<String>("preview-after")
@@ -415,7 +415,8 @@ impl Horizon {
                     }
                     actions
                         .iter()
-                        .position(|(label, _)| label == name)
+                        .find(|(label, _)| label == name)
+                        .copied()
                         .ok_or("--preview-after requires an available choice")
                 })
                 .transpose()?;
@@ -446,17 +447,15 @@ impl Horizon {
         })
     }
 
-    fn look_ahead<'a>(
+    fn look_ahead(
         self,
         route: &Route,
         worker: &mut Peer,
         input: Gesture,
         player: &Player,
-        actions: &[(&'a str, Gesture)],
         choice: &mut Choice<'a>,
     ) -> AppResult<bool> {
-        if let Some(index) = self.after {
-            let (name, follow) = actions[index];
+        if let Some((name, follow)) = self.after {
             if self.probe(route, worker, input, follow)?.is_none() {
                 choice.after = Some(player::FollowUp::Shutdown(name));
                 return Ok(false);
@@ -516,7 +515,7 @@ fn replay_choices<'a>(
     route: &Route,
     args: &ArgMatches,
     actions: &[(&'a str, Gesture)],
-    horizon: Horizon,
+    horizon: Horizon<'a>,
     player: &Player,
     seen: &HashSet<[u8; 32]>,
 ) -> AppResult<Vec<Choice<'a>>> {
@@ -528,7 +527,7 @@ fn replay_choices<'a>(
         let mut choice = Choice::observe(buttons, steps, seen, picture);
         if !choice.shutdown {
             // A terminal speculative follow-up has no picture to offer.
-            horizon.look_ahead(route, &mut worker, input, player, actions, &mut choice)?;
+            horizon.look_ahead(route, &mut worker, input, player, &mut choice)?;
         }
         if let Some([a, b]) = horizon.probes
             && !choice.shutdown
@@ -588,7 +587,7 @@ impl Checkpoints {
         &mut self,
         route: &Route,
         actions: &[(&'a str, Gesture)],
-        horizon: Horizon,
+        horizon: Horizon<'a>,
         player: &Player,
         seen: &HashSet<[u8; 32]>,
     ) -> AppResult<Option<Vec<Choice<'a>>>> {
@@ -603,14 +602,7 @@ impl Checkpoints {
             // replay-only outcomes if any branch can't be rewound.
             let mut choice = Choice::observe(buttons, steps, seen, picture);
             if choice.shutdown
-                || !horizon.look_ahead(
-                    route,
-                    &mut self.branch,
-                    input,
-                    player,
-                    actions,
-                    &mut choice,
-                )?
+                || !horizon.look_ahead(route, &mut self.branch, input, player, &mut choice)?
             {
                 return Ok(None);
             }
@@ -703,27 +695,27 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         return Err("--live requires --player model".into());
     }
     let divergent = args.get_one::<PathBuf>("divergent-input");
-    if let Some(other) = divergent {
-        // Resolve aliases through relative paths and symlinked directories before play.
-        let destination = |path: &Path| -> AppResult<_> {
-            let path = std::path::absolute(path)?;
-            if path.is_symlink() {
-                return Err(format!("{} already exists", path.display()).into());
-            }
-            let name = path.file_name().ok_or("expected a recording filename")?;
-            Ok((
-                path.parent().unwrap().canonicalize()?,
-                name.to_ascii_lowercase(),
-            ))
-        };
-        if destination(other)? == destination(path)? {
-            return Err("--divergent-input must be distinct from --record-input".into());
+    // Resolve aliases through relative paths and symlinked directories before play.
+    let destination = |path: &Path| -> AppResult<_> {
+        let path = std::path::absolute(path)?;
+        if path.is_symlink() {
+            return Err(format!("{} already exists", path.display()).into());
         }
+        let name = path.file_name().ok_or("expected a recording filename")?;
+        Ok((
+            path.parent().unwrap().canonicalize()?,
+            name.to_ascii_lowercase(),
+        ))
+    };
+    if let Some(other) = divergent
+        && destination(other)? == destination(path)?
+    {
+        return Err("--divergent-input must be distinct from --record-input".into());
     }
     let decisions = args.get_one::<u32>("decisions").copied();
     let stop_file = args.get_one::<PathBuf>("until-goal");
     if let Some(stop) = stop_file
-        && (stop == path || stop.try_exists()?)
+        && (stop.try_exists()? || destination(stop)? == destination(path)?)
     {
         return Err("--until-goal needs a new stop file distinct from --record-input".into());
     }

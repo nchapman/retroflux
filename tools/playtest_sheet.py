@@ -59,10 +59,10 @@ def _read(stream, size):
     return data
 
 
-def _summary(stream, frame):
+def _summary(stream, frame, *, final=False):
     # diff/peer.rs: status and unavailable mask, then one digest per channel.
     status, unavailable = _read(stream, 2)
-    if status or unavailable:
+    if unavailable or (status and not (final and status == 1)):
         raise RuntimeError(f'Lab worker at frame {frame}: status {status}, unavailable {unavailable}')
     _read(stream, 3 * 32)
 
@@ -174,7 +174,7 @@ def make_sheet(lab: Path, core: Path, content: Path, recording: Path, options: l
         visible = False
         for frame, step in _steps(lab, recording, last):
             local.sendall(step)
-            _summary(stream, frame)
+            _summary(stream, frame, final=frame == last)
             if frame % stride == 0 or frame == last:
                 local.sendall(b'\x04\0\0')
                 visible |= _tile(rows, (frame - 1) // stride, frame, stream)

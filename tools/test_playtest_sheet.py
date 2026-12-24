@@ -51,7 +51,15 @@ with sock.makefile('rb') as f, (root / 'steps').open('wb') as steps, (root / 'sa
             if mode == 'short':
                 sock.sendall(bytes(90))
                 break
-            sock.sendall(bytes([int(mode == 'shutdown')]) + bytes(97))
+            status = int(mode == 'shutdown')
+            unavailable = 0
+            if frame == 3:
+                if mode in ('final', 'unavailable'):
+                    status = 1
+                    unavailable = int(mode == 'unavailable')
+                elif mode == 'invalid':
+                    status = 2
+            sock.sendall(bytes([status, unavailable]) + bytes(96))
         elif request == bytes([4,0,0]):
             print(frame, file=samples)
             if mode == 'oversize':
@@ -125,11 +133,17 @@ class SheetTests(unittest.TestCase):
             self.render(reference_controllers=['2=257'])
         self.assertFalse((self.root / 'args').exists())
 
+    def test_final_shutdown_still_samples_last_screen(self):
+        self.render('final')
+        self.assertTrue(self.output.exists())
+        self.assertEqual((self.root / 'samples').read_text().splitlines(), ['1', '2', '3'])
+
     def test_replay_errors_do_not_publish(self):
         for mode, reason in [('reject', 'controller'), ('wrong', 'content ID'),
                              ('oversize', 'screen size'), ('bad', 'dimensions'),
                              ('empty', 'no visible'), ('short', 'truncated'),
-                             ('shutdown', 'frame 1'), ('exit', 'teardown')]:
+                             ('shutdown', 'frame 1'), ('invalid', 'frame 3'),
+                             ('unavailable', 'frame 3'), ('exit', 'teardown')]:
             with self.subTest(mode=mode), self.assertRaisesRegex((RuntimeError, ValueError), reason):
                 self.render(mode, controllers=['1=1'])
             self.assertFalse(self.output.exists())

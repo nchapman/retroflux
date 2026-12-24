@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -64,37 +65,48 @@ def play_command(args, case, directory, guide):
 
 def guide_for(args, case, directory):
     saved = directory / 'guide.json'
-    if saved.exists():
+    existing = saved.exists()
+    if existing:
         entry = json.loads(saved.read_text())
     elif 'guide' in case:
-        entry = {'guide': validate_guide(json.loads(case['guide'].read_text())), 'override': True}
-        write_json(saved, entry)
+        entry = {'guide': json.loads(case['guide'].read_text()), 'override': True}
     else:
         entry, cached = get_guide(args.cache, case['game'], args.system, args.research, args.key)
         entry = dict(entry, cached=cached)
+    guide = validate_guide(entry['guide'])
+    if (guide['game'], guide['system']) != (case['game'], args.system):
+        raise ValueError('guide identifiers do not match the campaign case')
+    if not existing:
         write_json(saved, entry)
     return entry
 
 
-def capture(args, case, directory, result):
-    entry = guide_for(args, case, directory)
+def capture(args, case, directory, entry, result):
     result['research_cost'] = 0 if entry.get('cached') else entry.get('cost', 0)
-    cmd = play_command(args, case, directory, validate_guide(entry['guide']))
+    cmd = play_command(args, case, directory, entry['guide'])
     route = directory / 'route.rfr'
     divergent = directory / 'divergent.rfr'
     receipt = directory / 'capture.json'
     if not receipt.exists():
         if route.exists() or divergent.exists():
             raise ValueError('recording without a capture receipt; inspect and use a new output directory')
-        with (directory / 'play.log').open('ab') as log:
-            # Bound the entire session, including slow replay previews. run()
-            # kills and reaps Lab on timeout; stop scheduling more model work.
+        if checksum(args.env_file) != args.env_digest:
+            args.stop.set()
+            raise ValueError('decision configuration changed during campaign')
+        with (directory / 'play.log').open('ab') as log, subprocess.Popen(
+                cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True) as child:
             try:
-                child = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, timeout=3600)
-            except subprocess.TimeoutExpired:
+                code = child.wait(timeout=3600)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                # Lab may have children blocked inside native cores. Kill the
+                # isolated group before Popen's context manager reaps Lab.
                 args.stop.set()
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 raise
-        expected = divergent if child.returncode else route
+        expected = divergent if code else route
         if not expected.is_file():
             # Stop issuing work on model, configuration or verification failures.
             args.stop.set()
@@ -145,7 +157,12 @@ def run_case(args, case):
             return previous
     result = {'id': name, 'status': 'failed'}
     try:
-        capture(args, case, directory, result)
+        entry = guide_for(args, case, directory)
+        # Another worker may have stopped the campaign during paid research.
+        # Keep the guide, but leave the unplayed case pending for resume.
+        if args.stop.is_set():
+            return None
+        capture(args, case, directory, entry, result)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
         result['error'] = str(error) if isinstance(error, ValueError) else type(error).__name__
     write_json(status, result)
@@ -178,7 +195,9 @@ def run(args):
         raise ValueError('trusted core SHA-256 mismatch')
     args.key = os.environ.pop('OPENROUTER_API_KEY', None)
     args.stop = threading.Event()
+    args.env_digest = checksum(args.env_file)
     config = dict(system=args.system, mode=args.mode, options=args.option,
+                  decision_env=args.env_digest,
                   controllers=args.controller, decisions=args.decisions, hold=args.hold,
                   core=args.core_sha256, lab=checksum(args.lab), manifest=checksum(args.manifest),
                   overrides={r['id']: checksum(r['guide']) for r in rows if 'guide' in r})
@@ -226,8 +245,8 @@ def main():
     parser.add_argument('--approve-pilot', nargs=2, metavar=('FRAME', 'EVENT'))
     parser.add_argument('--retry-failed', action='store_true', help='retry failed steps, never replace a recording')
     args = parser.parse_args()
-    if not 1 <= args.decisions <= 256 or not 1 <= args.hold <= 60:
-        parser.error('expected 1–256 decisions and 1–60 frames per move')
+    if not 1 <= args.decisions <= 256 or not 3 <= args.hold <= 60:
+        parser.error('expected 1–256 decisions and 3–60 frames per move')
     os.umask(0o077)
     try:
         args.output.mkdir(parents=True, exist_ok=True)
