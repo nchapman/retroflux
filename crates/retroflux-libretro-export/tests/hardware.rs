@@ -50,6 +50,7 @@ thread_local! {
     static REPEAT: Cell<bool> = const { Cell::new(false) };
     static CHANGE: Cell<Option<f64>> = const { Cell::new(None) };
     static WRONG_THREAD: Cell<bool> = const { Cell::new(false) };
+    static DECLINE: Cell<bool> = const { Cell::new(false) };
     static REENTER: Cell<bool> = const { Cell::new(false) };
 }
 fn log(event: Event) {
@@ -87,6 +88,9 @@ impl Emulator for Machine {
     const VIDEO: Video = DISPLAY.video();
     fn load(_: Content<'_>) -> Result<Self, CoreError> {
         Ok(Self { width: 2, fps: 60. })
+    }
+    fn wants_hardware(&self) -> bool {
+        !DECLINE.get()
     }
     fn av_info(&self) -> AvInfo {
         AvInfo {
@@ -274,7 +278,19 @@ fn negotiation_generation_and_commit_through_foreign_callbacks() {
         retro_unload_game();
         retro_deinit();
 
+        // A core that declines hardware never asks for a context.
         PREFERRED.set(sys::RETRO_HW_CONTEXT_OPENGL_CORE);
+        DECLINE.set(true);
+        start();
+        retro_run();
+        assert_eq!(
+            LOG.take(),
+            [Pixels(sys::RETRO_PIXEL_FORMAT_RGB565), Poll, Software]
+        );
+        retro_unload_game();
+        retro_deinit();
+        DECLINE.set(false);
+
         REJECT.set(true);
         start();
         retro_run();

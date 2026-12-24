@@ -8,7 +8,7 @@ use super::frame::{Frame, Shared, Source};
 
 enum Destination {
     Host(vk::Buffer),
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     External {
         image: vk::Image,
         family: u32,
@@ -228,7 +228,7 @@ impl Readback {
         self.submit_signaling(ctx, shared, frame, None)
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub fn copy_to_mailbox(
         &self,
         ctx: &Context,
@@ -315,7 +315,7 @@ impl Readback {
         if !self.pending.get() {
             return Ok(());
         }
-        #[cfg(all(test, feature = "gpu"))]
+        #[cfg(all(test, target_os = "linux", feature = "gpu"))]
         let start = std::time::Instant::now();
         // SAFETY: This slot owns a submitted fence. The queue belongs to
         // this session and the fallback idle wait takes the core's queue lock.
@@ -327,7 +327,7 @@ impl Readback {
             )
         };
         self.pending.set(false);
-        #[cfg(all(test, feature = "gpu"))]
+        #[cfg(all(test, target_os = "linux", feature = "gpu"))]
         super::bench::FENCE_WAIT.set(Some(start.elapsed()));
         result
     }
@@ -414,7 +414,7 @@ impl Readback {
                 Destination::Host(buffer) => {
                     device.cmd_copy_image_to_buffer(command, source.image, layout, buffer, &[copy])
                 }
-                #[cfg(feature = "gpu")]
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
                 Destination::External {
                     image,
                     family,
@@ -547,9 +547,9 @@ mod tests {
     #[test]
     fn readback_validates_source_and_produces_native_xrgb() {
         let mut source = Source {
-            #[cfg(feature = "gpu")]
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
             view: vk::ImageView::from_raw(2),
-            #[cfg(feature = "gpu")]
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
             view_type: vk::ImageViewType::TYPE_2D,
             image: vk::Image::from_raw(1),
             layout: vk::ImageLayout::GENERAL,

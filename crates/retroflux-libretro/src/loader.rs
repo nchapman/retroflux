@@ -22,9 +22,9 @@ mod input;
 mod native;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use native::{NativeComposition, NativeOverlay, NativePresentation, NativeWindow};
-#[cfg(any(
-    all(feature = "gl", any(target_os = "linux", target_os = "macos")),
-    all(feature = "vulkan", target_os = "linux")
+#[cfg(all(
+    any(feature = "gl", feature = "vulkan"),
+    any(target_os = "linux", target_os = "macos")
 ))]
 pub(crate) mod offscreen;
 mod options;
@@ -32,7 +32,13 @@ mod perf;
 mod report;
 mod rumble;
 mod session;
-#[cfg(target_os = "linux")]
+// On macOS only for the offscreen SDK host. We do not lend devices to libretro
+// cores there.
+#[cfg(any(target_os = "linux", all(target_os = "macos", feature = "vulkan")))]
+#[cfg_attr(
+    target_os = "macos",
+    allow(dead_code, reason = "hosting libretro cores needs more of it")
+)]
 mod vulkan;
 
 pub use disc::DiscStatus;

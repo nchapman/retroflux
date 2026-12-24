@@ -430,7 +430,8 @@ impl<E: Emulator> Export<E> {
             let Some(mut machine) = Machine::load(content, &state.callbacks, self.geometry) else {
                 return false;
             };
-            if !E::VIDEO.hardware() && !self.format.is_some_and(|f| state.callbacks.negotiate(f)) {
+            let hardware = machine.session.wants_hardware();
+            if !hardware && !self.format.is_some_and(|f| state.callbacks.negotiate(f)) {
                 return false;
             }
             if self.failed.load(Relaxed) {
@@ -459,7 +460,7 @@ impl<E: Emulator> Export<E> {
                 return false;
             }
             // Commit last: a successful SET_HW_RENDER cannot be rolled back.
-            if E::VIDEO.hardware() {
+            if hardware {
                 state.hardware = hardware::Hardware::negotiate(
                     E::VIDEO,
                     machine.session.graphics_id(),

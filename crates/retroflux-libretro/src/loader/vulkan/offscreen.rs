@@ -113,9 +113,9 @@ impl Device for Offscreen {
         let session = self.backend.active.as_ref().unwrap();
         let mut frame = session.shared.setup();
         frame.source = Some(Source {
-            #[cfg(feature = "gpu")]
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
             view: output.view,
-            #[cfg(feature = "gpu")]
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
             view_type: vk::ImageViewType::TYPE_2D,
             image: output.image,
             layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
@@ -132,12 +132,12 @@ impl Device for Offscreen {
         Ok(())
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     fn connect(&mut self, output: retroflux_gpu::Output) -> Result<(), String> {
         self.backend.connect(output)
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     fn transfer(
         &mut self,
         (width, height): (u32, u32),

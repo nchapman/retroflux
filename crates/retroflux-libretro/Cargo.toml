@@ -24,13 +24,13 @@ wgpu = { workspace = true, optional = true }
 retroflux-video = { workspace = true, optional = true }
 naga = { version = "31", optional = true, features = ["wgsl-in", "spv-out", "glsl-out"] }
 winit = { workspace = true, optional = true }
-ash.workspace = true
-retroflux-libretro-sys = { workspace = true, features = ["vulkan"] }
 khronos-egl.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 retroflux-graphics = { workspace = true, optional = true }
 glow.workspace = true
+ash.workspace = true
+retroflux-libretro-sys = { workspace = true, features = ["vulkan"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 pollster.workspace = true

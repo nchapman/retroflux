@@ -66,6 +66,9 @@ impl<const FALLBACK: bool> Emulator for Machine<FALLBACK> {
         };
         Ok(Self((*n).into()))
     }
+    fn wants_hardware(&self) -> bool {
+        self.0 != 12
+    }
     fn av_info(&self) -> AvInfo {
         AvInfo {
             geometry: Geometry {
@@ -266,7 +269,9 @@ fn no_device_before_poll_and_no_late_switch_in_either_direction() {
     assert!(display.step(&mut required).is_err());
     display.expect(&[]);
     let mut software = load::<true>(0);
+    assert!(software.wants_hardware());
     display.step(&mut software).unwrap();
+    assert!(!software.wants_hardware());
     display.unavailable = false;
     software.reset().unwrap();
     display.step(&mut software).unwrap();
@@ -280,6 +285,17 @@ fn no_device_before_poll_and_no_late_switch_in_either_direction() {
     display.unavailable = true;
     assert!(display.step(&mut accelerated).is_err());
     display.expect(&[]);
+}
+
+#[test]
+fn a_load_can_decline_hardware_only_with_a_pixel_fallback() {
+    let mut display = Display::default();
+    let mut software = load::<true>(12);
+    assert!(!software.wants_hardware());
+    display.step(&mut software).unwrap();
+    display.expect(&["poll", "pixels"]);
+    assert!(load::<true>(0).wants_hardware());
+    assert!(NativeSession::<Machine<false>>::load(Content::Bytes(&[12])).is_err());
 }
 
 #[test]

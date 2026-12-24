@@ -183,7 +183,7 @@ impl<S: VideoSink> Graphics for OffscreenVideo<S> {
                 (Api::Gl(req), HardwareApi::Auto | HardwareApi::GlCore) => {
                     super::hardware::offscreen::create(video, req, extent)
                 }
-                #[cfg(all(target_os = "linux", feature = "vulkan"))]
+                #[cfg(feature = "vulkan")]
                 (Api::Vulkan(req), HardwareApi::Auto | HardwareApi::Vulkan) => {
                     super::vulkan::offscreen::create(video, req, extent)
                 }

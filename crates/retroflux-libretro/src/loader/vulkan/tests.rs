@@ -85,7 +85,7 @@ unsafe extern "C" fn create_instance(
     }
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(all(target_os = "linux", feature = "gpu"))]
 static LEGACY_FDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 unsafe extern "C" fn decline_device(
@@ -100,7 +100,7 @@ unsafe extern "C" fn decline_device(
     _: u32,
     _: *const vk::PhysicalDeviceFeatures,
 ) -> bool {
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     if _count == 2 {
         // SAFETY: The callback lists two valid extension names.
         let names = unsafe {
@@ -178,6 +178,7 @@ unsafe extern "C" fn create_device(
     false
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn negotiation_can_precede_hardware_selection() {
     use crate::loader::{Directories, environment::Environment};
@@ -243,7 +244,7 @@ fn vulkan_negotiation_and_gpu_round_trip() {
             .prepare(Negotiation::read((&raw mut legacy).cast()).unwrap())
             .unwrap();
     }
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     {
         let ctx = &backend.active.as_ref().unwrap().context;
         // SAFETY: Only require FD requests on a device which supports both.
@@ -298,7 +299,7 @@ fn vulkan_negotiation_and_gpu_round_trip() {
 
 // Models a v1 core which uses the supplied dispatch but neglects to
 // propagate the requested FD extensions to vkCreateDevice.
-#[cfg(feature = "gpu")]
+#[cfg(all(target_os = "linux", feature = "gpu"))]
 unsafe extern "C" fn legacy_device(
     out: *mut DeviceContext,
     handle: vk::Instance,
@@ -353,7 +354,7 @@ unsafe extern "C" fn legacy_device(
     true
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(all(target_os = "linux", feature = "gpu"))]
 #[test]
 #[ignore = "requires Vulkan external FDs on the first enumerated device"]
 fn legacy_vulkan_mailbox() {
@@ -381,7 +382,7 @@ fn legacy_vulkan_mailbox() {
     round_trip(&backend, &backend.active.as_ref().unwrap().interface, true);
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(all(target_os = "linux", feature = "gpu"))]
 pub(in crate::loader) fn wayland_frame(
     version: u32,
     window: &winit::window::Window,
@@ -606,7 +607,7 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
         assert_eq!(pixels, 0xff0080ff_u32.to_ne_bytes().repeat(2));
         (api.set_image)(api.handle, &descriptor, 0, ptr::null(), api.family);
 
-        #[cfg(feature = "gpu")]
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
         if _external {
             for width in [2, 2, 2, 1] {
                 let frame = backend.render(width, 1, false).unwrap().unwrap();
@@ -632,7 +633,7 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
             info: info.format(vk::Format::UNDEFINED),
         };
         (api.set_image)(api.handle, &bad, 0, ptr::null(), api.family);
-        #[cfg(feature = "gpu")]
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
         if _external {
             // Pre-submit validation must leave the source available for CPU fallback.
             assert!(backend.render(2, 1, false).is_err());

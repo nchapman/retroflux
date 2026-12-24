@@ -1,7 +1,7 @@
 //! `mise run sdk:graphics` builds this checkout's trusted Pulse cdylib first.
-#![cfg(any(
-    all(feature = "gl", any(target_os = "macos", target_os = "linux")),
-    all(feature = "vulkan", target_os = "linux")
+#![cfg(all(
+    any(feature = "gl", feature = "vulkan"),
+    any(target_os = "macos", target_os = "linux")
 ))]
 #![allow(unsafe_code)]
 
@@ -44,6 +44,38 @@ fn colors(frame: VideoFrame<'_>) -> Vec<u32> {
     colors
 }
 
+// Our macOS host lends no Vulkan device to libretro cores, only to SDK sessions.
+#[cfg(all(feature = "vulkan", target_os = "macos"))]
+#[test]
+#[ignore = "requires a Vulkan loader or MoltenVK as libvulkan.dylib"]
+fn native_vulkan_matches_software_on_macos() {
+    let mut software = TestHost::<Pulse>::load(Content::None).unwrap();
+    let mut native = TestHost::<Pulse>::load_streaming(
+        Content::None,
+        OffscreenVideo::with_api(FrameRecorder::default(), HardwareApi::Vulkan),
+        AudioRecorder::default(),
+    )
+    .unwrap();
+    for index in 0..20 {
+        if index == 14 {
+            software.reset().unwrap();
+            native.reset().unwrap();
+        }
+        for pad in [&mut software.input, &mut native.input] {
+            pad.push([((0, REVERSE), i16::from(index % 3 == 1))].into());
+        }
+        software.run_frames(1).unwrap();
+        native.run_frames(1).unwrap();
+        assert!(matches!(native.video.backend(), Some(Api::Vulkan(_))));
+        assert_eq!(
+            colors(native.video.inner().last_frame().unwrap()),
+            colors(software.video.last_frame().unwrap()),
+            "frame {index}"
+        );
+    }
+}
+
+#[cfg(any(feature = "gl", target_os = "linux"))]
 fn compare(api: HardwareApi) {
     let mut software = TestHost::<Pulse>::load(Content::None).unwrap();
     let mut native = TestHost::<Pulse>::load_streaming(
@@ -140,6 +172,7 @@ fn compare(api: HardwareApi) {
     exported.close(host!()).unwrap();
 }
 
+#[cfg(any(feature = "gl", target_os = "linux"))]
 #[test]
 #[ignore = "requires the matching Pulse library and hardware devices"]
 fn native_and_exported_match_software() {
