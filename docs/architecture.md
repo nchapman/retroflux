@@ -656,19 +656,33 @@ run.
 
 ### Hardware transfer and effects
 
-On Linux Wayland, standalone [native playback](../apps/retroflux/src/windowed/native.rs)
-creates a dedicated window **before** core initialization. The event thread
-handles input and lifetime; the owner thread presents during the hardware
-refresh callback. This bypasses wgpu, the frame channel, the effects chain
-and overlays. Unlike the default path, driver stalls can delay the next
-step. No core image is retained for redraw, capture or save previews.
+Standalone playback has one [window loop](../apps/retroflux/src/windowed.rs)
+and one [GameScreen](../crates/retroflux-frontend/src/game.rs). During
+`SET_HW_RENDER` on Linux the session can request a dedicated window before
+device creation. If Wayland is available the session thread presents on
+the core device. Software cores never request a surface during load.
+The launcher already owns a renderer and doesn't lend its surface.
+If Wayland GL setup fails, or frontend-owned Vulkan setup fails before
+reset, use offscreen rendering. Never replay a core's device negotiation
+hooks to recover from failure. Surface loss after startup is terminal.
+
+The [native display adapter](../apps/retroflux/src/windowed/native.rs)
+sends only changes to scale, WGSL effects and a premultiplied UI layer.
+The event thread handles input, layout, notifications and menu rasterization.
+The session keeps one unfiltered, top-down RGBA8 image on the device.
+This extra GPU pass is deliberate: redrawing while paused, changing effects,
+resizing and taking a save preview must work even after the core overwrites
+or destroys its source. Only an explicit capture reads pixels back. Redraws
+wake the owner without running a core step or advancing a sync index.
+The final viewport pass precedes overlays. Driver stalls during presentation
+can delay the next step; there is no separate display submission thread.
 
 - [Desktop GL](../crates/retroflux-libretro/src/loader/hardware/native.rs)
-  blits from the core FBO to the EGL back buffer, restoring the core's state.
-  Swap interval zero avoids a second clock on top of playback pacing.
+  shares the core color renderbuffer with an isolated compositor context.
+  GPU fences order reuse. Swap interval zero avoids a second playback clock.
 - [Vulkan](../crates/retroflux-libretro/src/loader/vulkan/native.rs) negotiates
   one graphics/compute/present queue. The same submission runs the core's
-  commands and samples its view into the acquired image. Acquire semaphores,
+  commands, samples its view into retained storage and composes the output. Acquire semaphores,
   command buffers, descriptors and fences rotate by libretro sync index;
   present wait semaphores belong to swapchain images. Retire the next slot
   before exposing its index, including on duplicates. A bounded acquire can
@@ -676,7 +690,7 @@ step. No core image is retained for redraw, capture or save previews.
   Drain before replacing the swapchain or returning resources to the core
   on reset, restore or shutdown.
 
-The default window hands its device, queue and source format to the loaded session
+The wgpu window renderer hands its device, queue and source format to the loaded session
 before the first step. On matching Linux Vulkan and GL/Vulkan drivers,
 [a dedicated image](../crates/retroflux-gpu/src/bridge.rs) and two binary
 semaphores cross the API/device boundary using opaque FDs. Verify device and
@@ -696,7 +710,7 @@ handles. Explicit preview capture maps unfiltered pixels once per lease.
 A failed import can fall back before consuming a frame; a submitted Vulkan
 frame must never be consumed twice.
 
-Both software uploads and hardware textures enter the same
+In wgpu, software uploads and imported hardware textures enter the same
 [effect chain](../crates/retroflux-video/src/presenter/shader.rs).
 `Presenter::set_shader_passes` accepts stateless WGSL effects at source size
 followed by viewport size. Each stage reuses at most two intermediate images

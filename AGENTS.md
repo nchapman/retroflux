@@ -14,6 +14,12 @@ Apply this approach to plans, scaffolds, handoffs and delegated tasks.
   ownership and crate boundaries. Don't copy or mechanically translate code.
 - Cite the revision for decisions that depend on upstream behavior. Test the
   result. See [frontend research and provenance](docs/clean-room.md).
+- Optimize the [normal player experience](docs/design.md#make-the-engineering-decisions),
+  not a benchmark-only path. Pick the implementation automatically. Menus,
+  shaders, paused redraws and save previews are requirements, not tradeoffs.
+- For renderer changes, follow the [presentation gate](docs/hardware-bench.md#presentation-gate).
+  Verify behavior before comparing speed. Report missing coverage explicitly;
+  a faster run with features disabled is not a replacement.
 
 ## Emulator ports
 

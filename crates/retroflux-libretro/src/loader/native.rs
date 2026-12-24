@@ -1,6 +1,6 @@
 //! Session-thread access to a dedicated surface. No raw handle crosses threads.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,10 +13,53 @@ use winit::raw_window_handle::{
 };
 use winit::window::Window;
 
+pub type Capture = (u32, u32, Vec<u8>);
+pub(super) type RequestWindow = Box<dyn FnOnce() -> Option<NativeWindow>>;
+
+/// Immutable UI snapshot for the session thread. Only changes to the menu,
+/// notification or effects need to cross threads, never a borrowed core image.
+#[derive(Clone, Default)]
+pub struct NativeComposition {
+    pub effects: Arc<[String]>,
+    pub overlay: Option<Arc<NativeOverlay>>,
+}
+
+/// A top-down, premultiplied UNORM layer in physical window coordinates.
+pub struct NativeOverlay {
+    pub(super) rect: (u32, u32, u32, u32),
+    pub(super) rgba: Vec<u8>,
+}
+
+impl NativeOverlay {
+    pub fn new(rect: (u32, u32, u32, u32), rgba: Vec<u8>) -> Result<Self, String> {
+        let (x, y, width, height) = rect;
+        if width == 0
+            || height == 0
+            || x.checked_add(width).is_none()
+            || y.checked_add(height).is_none()
+            || (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|n| n.checked_mul(4))
+                != Some(rgba.len())
+        {
+            return Err("invalid native overlay bounds or byte count".into());
+        }
+        Ok(Self { rect, rgba })
+    }
+}
+
+pub(super) fn shader(effect: &str) -> String {
+    format!(
+        "{}\n{effect}",
+        include_str!("../../../retroflux-video/src/frame.wgsl")
+    )
+}
+
 #[derive(Clone)]
 pub struct NativeWindow {
     window: Arc<Window>,
-    scale: Scale,
+    scale: Rc<Cell<Scale>>,
+    composition: Rc<RefCell<NativeComposition>>,
     feedback: Rc<Cell<NativePresentation>>,
 }
 
@@ -33,11 +76,21 @@ impl NativeWindow {
     pub fn new(window: Arc<Window>, scale: Scale) -> Result<Self, String> {
         let target = Self {
             window,
-            scale,
+            scale: Rc::new(Cell::new(scale)),
+            composition: Rc::default(),
             feedback: Rc::default(),
         };
         target.handles()?;
         Ok(target)
+    }
+
+    pub(super) fn composition(&self) -> NativeComposition {
+        self.composition.borrow().clone()
+    }
+
+    pub(super) fn update(&self, scale: Scale, composition: NativeComposition) {
+        self.scale.set(scale);
+        self.composition.replace(composition);
     }
 
     pub(super) fn handles(&self) -> Result<(*mut c_void, *mut c_void), String> {
@@ -67,7 +120,8 @@ impl NativeWindow {
             height: source.1,
             aspect_ratio: aspect,
         };
-        let v = Viewport::fit(output, source, geometry, self.scale).expect("nonempty native frame");
+        let v = Viewport::fit(output, source, geometry, self.scale.get())
+            .expect("nonempty native frame");
         (v.x, v.y, v.width, v.height)
     }
 

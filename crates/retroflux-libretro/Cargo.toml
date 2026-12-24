@@ -20,7 +20,7 @@ retroflux-libretro-sys.workspace = true
 retroflux-gpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 retroflux-video = { workspace = true, optional = true }
-naga = { version = "31", optional = true, features = ["wgsl-in", "spv-out"] }
+naga = { version = "31", optional = true, features = ["wgsl-in", "spv-out", "glsl-out"] }
 winit = { workspace = true, optional = true }
 ash.workspace = true
 khronos-egl.workspace = true

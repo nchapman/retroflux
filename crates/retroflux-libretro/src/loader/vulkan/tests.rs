@@ -440,6 +440,26 @@ fn native_wayland_negotiation_resize_and_duplicate_retirement() {
                     .expect("expected synchronous Wayland resize");
                 assert_eq!(target.size(), (applied.width, applied.height));
                 assert_ne!(target.size(), old);
+                // A paused menu redraw must use the retained game, not the
+                // next core sync slot. Neither effects nor UI enter previews.
+                let before = backend.capture_native().unwrap().unwrap();
+                let slot = session.shared.index();
+                target.update(
+                    retroflux_video::Scale::Integer,
+                    crate::NativeComposition {
+                        effects: Arc::from([include_str!(
+                            "../../../../../examples/shaders/scanlines.wgsl"
+                        )
+                        .to_owned()]),
+                        overlay: Some(Arc::new(
+                            crate::NativeOverlay::new((1, 2, 4, 4), vec![128; 64]).unwrap(),
+                        )),
+                    },
+                );
+                backend.redraw_native().unwrap();
+                assert_eq!(target.take_feedback().draws, 1);
+                assert_eq!(session.shared.index(), slot);
+                assert_eq!(backend.capture_native().unwrap().unwrap(), before);
                 backend.present_native(8, 6, true, None).unwrap();
                 assert_eq!(target.take_feedback().draws, 1);
             },

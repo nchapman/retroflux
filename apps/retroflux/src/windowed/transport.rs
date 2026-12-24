@@ -192,10 +192,22 @@ impl Transport {
             let bytes = session
                 .capture_state(&mut playback.host())
                 .map_err(S::command_error)?;
-            let thumbnail = playback
-                .menu_pad
-                .as_ref()
-                .and_then(|_| preview::capture(playback.player.video()));
+            let thumbnail = playback.menu_pad.as_ref().and_then(|_| {
+                #[cfg(target_os = "linux")]
+                if let Some(core) = session.core().filter(|core| core.presents_natively()) {
+                    let (width, height, rgba) = core
+                        .capture_native()
+                        .inspect_err(|e| eprintln!("capturing state preview: {e}"))
+                        .ok()??;
+                    return preview::capture_rgba(
+                        width,
+                        height,
+                        &rgba,
+                        playback.player.mode()?.geometry,
+                    );
+                }
+                preview::capture(playback.player.video())
+            });
             let result = match &thumbnail {
                 Some(image) => slots.save_with_preview(slot, &bytes, image),
                 None => slots.save(slot, &bytes),

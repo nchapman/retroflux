@@ -36,3 +36,9 @@ var<immediate> frame: Frame;
     }
     return vec4f(rgb, 1.);
 }
+
+// Physical coordinates rather than UVs: clipping a stale menu on resize
+// must not scale its remaining pixels. The first two words hold its origin.
+@fragment fn overlay(input: Vertex) -> @location(0) vec4f {
+    return textureLoad(pixels, vec2u(input.position.xy) - frame.size, 0);
+}

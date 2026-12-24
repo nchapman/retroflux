@@ -21,7 +21,8 @@ pub(super) struct Swapchain {
     pub extent: vk::Extent2D,
     pub size: (u32, u32),
     pub targets: Vec<Target>,
-    pub pipeline: Pipeline,
+    pub overlay: Pipeline,
+    pub format: vk::Format,
 }
 
 impl Drop for Swapchain {
@@ -114,7 +115,8 @@ impl Swapchain {
             .composite_alpha(alpha)
             .present_mode(mode)
             .clipped(true);
-        let pipeline = Pipeline::new(&ctx.device, format.format, SLOTS as usize)?;
+        let overlay =
+            Pipeline::overlay(&ctx.device, format.format, vk::ImageLayout::PRESENT_SRC_KHR)?;
         let loader = khr::swapchain::Device::new(ctx.instance(), &ctx.device);
         // SAFETY: No previous chain remains on this dedicated surface. All
         // capabilities above were queried for the selected physical device.
@@ -126,7 +128,8 @@ impl Swapchain {
             handle,
             size,
             extent,
-            pipeline,
+            overlay,
+            format: format.format,
             targets: Vec::new(),
         };
         chain
@@ -154,7 +157,7 @@ impl Swapchain {
                 target.view = self.device.create_image_view(&view, None)?;
                 let views = [target.view];
                 let info = vk::FramebufferCreateInfo::default()
-                    .render_pass(self.pipeline.render_pass())
+                    .render_pass(self.overlay.render_pass())
                     .attachments(&views)
                     .width(self.extent.width)
                     .height(self.extent.height)

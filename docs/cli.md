@@ -219,25 +219,24 @@ unavailable. Use `--compatibility-report` to check the actual transfer counts.
 See [requirements](compatibility.md#flycast-on-linux) and the
 [hardware benchmark](hardware-bench.md).
 
-On Linux Wayland, try direct presentation with a trusted hardware core:
+On Linux Wayland, ordinary standalone playback uses the core's graphics
+device for presentation when available. No extra flag is needed, including
+with the game menu and multiple shaders:
 
 ```sh
-retroflux run --core "$CORE" --hw-render vulkan --video-transfer native -- "$GAME"
+retroflux run --core "$CORE" --game-menu --shader examples/shaders/scanlines.wgsl -- "$GAME"
 ```
 
-Use `glcore` for desktop GL. This opt-in mode requires hardware frames and
-fails instead of falling back. It supports fullscreen and integer scaling,
-but not `--game-menu`, `--shader`, overlays or state thumbnails. During
-pause or duplicates the compositor keeps the last buffer; resizing takes
-effect on the next fresh frame. Use the default `auto` for software video,
-the launcher, compositing or display-independent pacing.
+The launcher keeps its existing window renderer. Software cores, other
+window systems and offscreen fallback use the same controls, shader files
+and menu layout. The transfer overrides above are for diagnostics.
 
 `Native present call` measures from input sampling to the last successful
 swap/present call in a step, without a publication handoff. `Video` includes
-repeats; `Display` counts actual successful calls. Native callback times
+repeats; `Display` counts actual successful calls. Same-device callback times
 include presentation, unlike the separate display thread below.
 
-For composited windowed runs, compare `Presentation` and `Present call` with `Pacing`:
+For runs with a separate display renderer, compare `Presentation` and `Present call` with `Pacing`:
 
 - Distinct publications count new images or geometry changes submitted to
   the window. Bypassed publications were superseded before the last such

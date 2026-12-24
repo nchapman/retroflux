@@ -163,7 +163,7 @@ time was 4.63 ms on GL and 4.55 ms on Vulkan; p99 start lateness was under
 0.24 ms on both. These are local observations with neutral input, not
 measurements of GPU time or tests of gameplay, physical input or in-game saves.
 
-The default [Linux GL path](architecture.md) requires EGL 1.5 with
+The offscreen [Linux GL path](architecture.md) requires EGL 1.5 with
 `EGL_MESA_platform_surfaceless` and desktop GL 3.3 or newer, even headless.
 Linux also supports native libretro Vulkan with a graphics/compute queue.
 The desktop host offers neither GLES nor compatibility profiles. The separate
@@ -172,8 +172,8 @@ prefers GL Core. For [GPU transfer](architecture.md#hardware-transfer-and-effect
 the display must use Vulkan 1.1+ with external memory and semaphore FD
 extensions on the same device and driver as the core. GL also requires the
 corresponding EXT memory object and semaphore extensions, including FD import,
-and a renderable linear RGBA8 image. Otherwise use CPU readback or, for a
-standalone Wayland window, try [native presentation](cli.md#video-output).
+and a renderable linear RGBA8 image. Otherwise offscreen rendering uses CPU readback.
+Standalone Wayland playback first tries [same-device composition](cli.md#video-output).
 Native GL needs desktop EGL 1.5, Wayland EGL and an opaque RGB8 window
 config supporting interval zero. Native Vulkan needs a single
 graphics/compute/presentation queue, KHR swapchain and sampled 2D RGBA8

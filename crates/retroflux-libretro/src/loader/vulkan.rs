@@ -66,10 +66,31 @@ impl Vulkan {
         })
     }
 
+    #[cfg(feature = "gpu")]
+    pub(super) fn presents_natively(&self) -> bool {
+        self.window.is_some()
+    }
+
     pub(super) fn prepare(&mut self, hooks: Negotiation) -> Result<(), String> {
         if self.active.is_some() {
             return Err("Vulkan context already prepared".into());
         }
+        let result = self.create_session(hooks);
+        // Before context_reset the frontend may retry its own initialization,
+        // never a core's possibly stateful instance/device callbacks.
+        #[cfg(feature = "gpu")]
+        if let Err(error) = &result
+            && self.window.is_some()
+            && hooks.base.version == 0
+        {
+            eprintln!("Wayland Vulkan unavailable: {error}; using offscreen Vulkan");
+            self.window = None;
+            return self.create_session(hooks);
+        }
+        result
+    }
+
+    fn create_session(&mut self, hooks: Negotiation) -> Result<(), String> {
         #[cfg(feature = "gpu")]
         let context = match &self.window {
             Some(window) => Context::new_native(self.entry, hooks, window)?,
@@ -126,6 +147,32 @@ impl Vulkan {
             .refresh(false, |frame| {
                 presenter.present(&active.context, frame, (width, height), flip, aspect)
             })
+            .map_err(String::from)
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(super) fn redraw_native(&self) -> Result<(), String> {
+        let active = self.active.as_ref().ok_or("Vulkan redraw before reset")?;
+        active
+            .native
+            .as_ref()
+            .ok_or("no native Vulkan window")?
+            .borrow_mut()
+            .redraw(&active.context)
+            .map_err(String::from)
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(super) fn capture_native(&self) -> Result<Option<super::native::Capture>, String> {
+        let Some(active) = &self.active else {
+            return Ok(None);
+        };
+        active
+            .native
+            .as_ref()
+            .ok_or("no native Vulkan window")?
+            .borrow()
+            .capture(&active.context, &mut active.readback.borrow_mut())
             .map_err(String::from)
     }
 

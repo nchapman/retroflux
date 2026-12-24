@@ -89,7 +89,9 @@ pub(super) unsafe fn negotiate(
     slot: &mut Option<Hardware>,
     api: HardwareApi,
     data: *mut c_void,
-    #[cfg(all(target_os = "linux", feature = "gpu"))] native: Option<&super::native::NativeWindow>,
+    #[cfg(all(target_os = "linux", feature = "gpu"))] native: &mut Option<
+        super::native::NativeWindow,
+    >,
 ) -> bool {
     let descriptor = data.cast::<retro_hw_render_callback>();
     // SAFETY: A non-null descriptor has initialized input fields. The two
@@ -117,7 +119,11 @@ pub(super) unsafe fn negotiate(
         RETRO_HW_CONTEXT_OPENGL_CORE if matches!(api, HardwareApi::Auto | HardwareApi::GlCore) => {
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             let gl = match native {
-                Some(window) => native::create(request, window),
+                Some(window) => native::create(request, window).or_else(|error| {
+                    eprintln!("Wayland GL unavailable: {error}; using offscreen GL");
+                    *native = None;
+                    Gl::create(request)
+                }),
                 None => Gl::create(request),
             };
             #[cfg(not(all(target_os = "linux", feature = "gpu")))]
@@ -136,8 +142,14 @@ pub(super) unsafe fn negotiate(
         Ok(hw) => {
             *slot = Some(hw);
             #[cfg(all(target_os = "linux", feature = "gpu"))]
-            if let (Some(window), Some(Hardware::Vulkan { backend, .. })) = (native, slot) {
-                backend.set_native(window.clone());
+            match slot {
+                Some(Hardware::Vulkan { backend, .. }) => {
+                    if let Some(window) = native {
+                        backend.set_native(window.clone());
+                    }
+                }
+                Some(Hardware::Gl(gl)) if gl.native.is_none() => *native = None,
+                _ => {}
             }
             // SAFETY: Only return the completed descriptor on success.
             unsafe { descriptor.write(request) };
@@ -213,6 +225,26 @@ impl Hardware {
             }
             _ => false,
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn redraw_native(&mut self) -> Result<(), CoreError> {
+        let _current = self.bind()?;
+        match self {
+            Self::Gl(gl) => gl.redraw_native(),
+            Self::Vulkan { backend, .. } => backend.redraw_native(),
+        }
+        .map_err(CoreError::Hardware)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn capture_native(&mut self) -> Result<Option<super::native::Capture>, CoreError> {
+        let _current = self.bind()?;
+        match self {
+            Self::Gl(gl) => gl.capture_native(),
+            Self::Vulkan { backend, .. } => backend.capture_native(),
+        }
+        .map_err(CoreError::Hardware)
     }
 
     #[cfg(all(target_os = "linux", feature = "gpu"))]

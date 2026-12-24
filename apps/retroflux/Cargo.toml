@@ -33,6 +33,9 @@ retroflux-recording.workspace = true
 retroflux-video = { workspace = true, features = ["gpu"] }
 retroflux-window.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+retroflux-ui = { workspace = true, features = ["software"] }
+
 [dev-dependencies]
 wgpu = { workspace = true, features = ["noop"] }
 retroflux-runtime = { workspace = true, features = ["storage-simulation"] }

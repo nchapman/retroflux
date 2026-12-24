@@ -11,7 +11,7 @@ fn draw_active_rows_through_srgb_swizzle_to_unorm() {
     let api = &session.interface;
     let format = vk::Format::R8G8B8A8_UNORM;
     let layout = vk::ImageLayout::GENERAL;
-    let pipeline = Pipeline::with_layout(device, format, 1, layout).unwrap();
+    let pipeline = Pipeline::new(device, format, layout, BLIT, false).unwrap();
     let commands = Readback::new(&session.context).unwrap();
     bench::with_image(
         &backend,
@@ -69,7 +69,20 @@ fn draw_active_rows_through_srgb_swizzle_to_unorm() {
                 let framebuffer = device.create_framebuffer(&fb, None).unwrap();
                 for flip in [false, true] {
                     let cmd = commands.begin().unwrap();
-                    pipeline.draw(cmd, 0, framebuffer, extent, area, &source, 1, 4, flip);
+                    pipeline.begin(cmd, framebuffer, extent);
+                    pipeline.draw(
+                        cmd,
+                        0,
+                        area,
+                        &source,
+                        [
+                            1,
+                            4,
+                            u32::from(flip),
+                            encode_mask(source.format, source.components),
+                        ],
+                    );
+                    device.cmd_end_render_pass(cmd);
                     device.end_command_buffer(cmd).unwrap();
                     (api.set_command_buffers)(api.handle, 1, &cmd);
                     (api.set_image)(api.handle, &target, 0, std::ptr::null(), api.family);

@@ -4,20 +4,50 @@
 
 use ash::{Device, vk};
 use naga::back::spv;
+use naga::proc::{BoundsCheckPolicies, BoundsCheckPolicy};
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 
 use super::super::frame::Source;
+use super::{RGBA, SLOT_COUNT};
 
-fn shader() -> Result<Vec<u32>, String> {
-    let text = include_str!("pipeline.wgsl");
+const BLIT: &str = include_str!("pipeline.wgsl");
+
+fn shader(text: &str) -> Result<Vec<u32>, String> {
     let module = naga::front::wgsl::parse_str(text).map_err(|e| e.emit_to_string(text))?;
-    let info = Validator::new(ValidationFlags::all(), Capabilities::IMMEDIATES)
-        .validate(&module)
-        .map_err(|e| e.emit_to_string(text))?;
+    // Validation is per entry point: an effect that never reads `pixels`
+    // could otherwise redeclare binding zero as an incompatible descriptor.
+    if module
+        .global_variables
+        .iter()
+        .filter(|(_, var)| var.binding.is_some())
+        .count()
+        != 1
+    {
+        return Err("Vulkan frame effects cannot declare additional resources".into());
+    }
+    let info = Validator::new(
+        ValidationFlags::all(),
+        if text == BLIT {
+            Capabilities::IMMEDIATES
+        } else {
+            Capabilities::empty()
+        },
+    )
+    .validate(&module)
+    .map_err(|e| e.emit_to_string(text))?;
     let mut options = spv::Options {
         lang_version: (1, 0), // Also valid on a Vulkan 1.0 device.
         flags: spv::WriterFlags::ADJUST_COORDINATE_SPACE,
-        capabilities: Some([spv::Capability::Shader].into_iter().collect()),
+        capabilities: Some(
+            [spv::Capability::Shader, spv::Capability::ImageQuery]
+                .into_iter()
+                .collect(),
+        ),
+        bounds_check_policies: BoundsCheckPolicies {
+            index: BoundsCheckPolicy::Restrict,
+            image_load: BoundsCheckPolicy::ReadZeroSkipWrite,
+            ..Default::default()
+        },
         fake_missing_bindings: false,
         ..Default::default()
     };
@@ -28,12 +58,13 @@ fn shader() -> Result<Vec<u32>, String> {
         },
         spv::BindingInfo::default(),
     );
-    spv::write_vec(&module, &info, &options, None).map_err(|e| format!("Vulkan blit shader: {e}"))
+    spv::write_vec(&module, &info, &options, None)
+        .map_err(|e| format!("Vulkan presentation shader: {e}"))
 }
 
 // The view applies its swizzle *after* sRGB decoding. An output sourced
 // from alpha or a constant needs no inverse conversion.
-fn encode_mask(format: vk::Format, map: vk::ComponentMapping) -> u32 {
+pub(super) fn encode_mask(format: vk::Format, map: vk::ComponentMapping) -> u32 {
     use vk::ComponentSwizzle as S;
     if !matches!(
         format,
@@ -72,21 +103,47 @@ impl Drop for Pipeline {
 }
 
 impl Pipeline {
-    pub(super) fn new(device: &Device, format: vk::Format, slots: usize) -> Result<Self, String> {
-        Self::with_layout(device, format, slots, vk::ImageLayout::PRESENT_SRC_KHR)
+    pub(super) fn normalize(device: &Device) -> Result<Self, String> {
+        Self::new(
+            device,
+            RGBA,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            BLIT,
+            false,
+        )
     }
 
-    fn with_layout(
+    pub(super) fn overlay(
         device: &Device,
         format: vk::Format,
-        slots: usize,
         layout: vk::ImageLayout,
     ) -> Result<Self, String> {
-        let count = u32::try_from(slots)
-            .ok()
-            .filter(|&n| n != 0)
-            .ok_or("invalid Vulkan slot count")?;
-        let code = shader()?;
+        Self::new(device, format, layout, BLIT, true)
+    }
+
+    pub(super) fn effect(
+        device: &Device,
+        format: vk::Format,
+        layout: vk::ImageLayout,
+        effect: &str,
+    ) -> Result<Self, String> {
+        Self::new(
+            device,
+            format,
+            layout,
+            &crate::loader::native::shader(effect),
+            false,
+        )
+    }
+
+    fn new(
+        device: &Device,
+        format: vk::Format,
+        layout: vk::ImageLayout,
+        text: &str,
+        overlay: bool,
+    ) -> Result<Self, String> {
+        let code = shader(text)?;
         let mut result = Self {
             device: device.clone(),
             pass: vk::RenderPass::null(),
@@ -97,7 +154,7 @@ impl Pipeline {
             pipeline: vk::Pipeline::null(),
         };
         result
-            .create(format, count, &code, layout)
+            .create(format, SLOT_COUNT as u32, &code, layout, overlay)
             .map_err(|e| format!("creating Vulkan presentation pipeline: {e}"))?;
         Ok(result)
     }
@@ -108,6 +165,7 @@ impl Pipeline {
         count: u32,
         code: &[u32],
         layout: vk::ImageLayout,
+        overlay: bool,
     ) -> Result<(), vk::Result> {
         let device = &self.device;
         let attachments = [vk::AttachmentDescription::default()
@@ -125,7 +183,34 @@ impl Pipeline {
         let subpasses = [vk::SubpassDescription::default()
             .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
             .color_attachments(&colors)];
+        // The retained frame and the two ping-pong targets are shared across
+        // submissions on this queue. Order even the discard transition after
+        // prior sampling/writes, and publish each finished pass to the next.
+        let color = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
+        let fragment = vk::PipelineStageFlags::FRAGMENT_SHADER;
+        let write = vk::AccessFlags::COLOR_ATTACHMENT_WRITE;
+        let dependencies = [
+            vk::SubpassDependency::default()
+                .src_subpass(vk::SUBPASS_EXTERNAL)
+                .dst_subpass(0)
+                .src_stage_mask(color | fragment)
+                .src_access_mask(write | vk::AccessFlags::SHADER_READ)
+                .dst_stage_mask(color)
+                .dst_access_mask(write),
+            vk::SubpassDependency::default()
+                .src_subpass(0)
+                .dst_subpass(vk::SUBPASS_EXTERNAL)
+                .src_stage_mask(color)
+                .src_access_mask(write)
+                .dst_stage_mask(fragment)
+                .dst_access_mask(vk::AccessFlags::SHADER_READ),
+        ];
         let pass = vk::RenderPassCreateInfo::default()
+            .dependencies(if layout == vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL {
+                &dependencies
+            } else {
+                &[]
+            })
             .attachments(&attachments)
             .subpasses(&subpasses);
         // SAFETY: The selected swapchain format supports color attachment use.
@@ -165,18 +250,22 @@ impl Pipeline {
         }
 
         let module = vk::ShaderModuleCreateInfo::default().code(code);
-        // SAFETY: Naga emitted a validated two-entry shader for Vulkan 1.1.
+        // SAFETY: Naga emitted SPIR-V 1.0 for the validated module.
         // Pipeline creation borrows the module only for the duration of the call.
         unsafe {
             let module = device.create_shader_module(&module, None)?;
-            let pipeline = self.graphics(module);
+            let pipeline = self.graphics(module, overlay);
             device.destroy_shader_module(module, None);
             self.pipeline = pipeline?;
         }
         Ok(())
     }
 
-    fn graphics(&self, module: vk::ShaderModule) -> Result<vk::Pipeline, vk::Result> {
+    fn graphics(
+        &self,
+        module: vk::ShaderModule,
+        overlay: bool,
+    ) -> Result<vk::Pipeline, vk::Result> {
         let stages = [
             vk::PipelineShaderStageCreateInfo::default()
                 .module(module)
@@ -184,7 +273,7 @@ impl Pipeline {
                 .stage(vk::ShaderStageFlags::VERTEX),
             vk::PipelineShaderStageCreateInfo::default()
                 .module(module)
-                .name(c"fragment")
+                .name(if overlay { c"overlay" } else { c"fragment" })
                 .stage(vk::ShaderStageFlags::FRAGMENT),
         ];
         let vertex = vk::PipelineVertexInputStateCreateInfo::default();
@@ -199,6 +288,11 @@ impl Pipeline {
         let samples = vk::PipelineMultisampleStateCreateInfo::default()
             .rasterization_samples(vk::SampleCountFlags::TYPE_1);
         let writes = [vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(overlay)
+            .src_color_blend_factor(vk::BlendFactor::ONE)
+            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .src_alpha_blend_factor(vk::BlendFactor::ONE)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .color_write_mask(vk::ColorComponentFlags::RGBA)];
         let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&writes);
         let info = vk::GraphicsPipelineCreateInfo::default()
@@ -233,36 +327,14 @@ impl Pipeline {
     }
 
     /// # Safety
-    /// `cmd` is recording outside a pass on this device. The slot is idle
-    /// and exclusive until completion. The acquired framebuffer matches the
-    /// pass and extent and contains the nonempty viewport. Keep both images
-    /// and views live through completion. The core's sampled 2D view contains
-    /// the nonempty active rectangle; synchronize fragment reads in its
-    /// declared layout, including any queue ownership transfers, externally.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "record one draw from the caller's swapchain and core frame state"
-    )]
-    pub(super) unsafe fn draw(
+    /// `cmd` records outside a pass on this device. The framebuffer matches
+    /// the pass and extent, and stays live through completion.
+    pub(super) unsafe fn begin(
         &self,
         cmd: vk::CommandBuffer,
-        slot: usize,
         framebuffer: vk::Framebuffer,
         extent: vk::Extent2D,
-        viewport: vk::Rect2D,
-        source: &Source,
-        width: u32,
-        height: u32,
-        flip: bool,
     ) {
-        let set = self.sets[slot];
-        let image = [vk::DescriptorImageInfo::default()
-            .image_view(source.view)
-            .image_layout(source.layout)];
-        let write = vk::WriteDescriptorSet::default()
-            .dst_set(set)
-            .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
-            .image_info(&image);
         let clear = [vk::ClearValue {
             color: vk::ClearColorValue {
                 float32: [0., 0., 0., 1.],
@@ -273,19 +345,40 @@ impl Pipeline {
             .framebuffer(framebuffer)
             .render_area(vk::Rect2D::default().extent(extent))
             .clear_values(&clear);
+        // SAFETY: The caller supplies a compatible target and recording state.
+        unsafe {
+            self.device
+                .cmd_begin_render_pass(cmd, &pass, vk::SubpassContents::INLINE)
+        };
+    }
+
+    /// # Safety
+    /// Record in a compatible pass with a contained nonempty viewport. Use
+    /// this pipeline's idle descriptor slot only once per submission. Keep
+    /// the sampled view live and synchronized through fragment reads.
+    pub(super) unsafe fn draw(
+        &self,
+        cmd: vk::CommandBuffer,
+        slot: usize,
+        viewport: vk::Rect2D,
+        source: &Source,
+        constants: [u32; 4],
+    ) {
+        let set = self.sets[slot];
+        let image = [vk::DescriptorImageInfo::default()
+            .image_view(source.view)
+            .image_layout(source.layout)];
+        let write = vk::WriteDescriptorSet::default()
+            .dst_set(set)
+            .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+            .image_info(&image);
         let area = vk::Viewport::default()
             .x(viewport.offset.x as f32)
             .y(viewport.offset.y as f32)
             .width(viewport.extent.width as f32)
             .height(viewport.extent.height as f32)
             .max_depth(1.0);
-        let frame = [
-            width,
-            height,
-            u32::from(flip),
-            encode_mask(source.format, source.components),
-        ]
-        .map(u32::to_ne_bytes);
+        let frame = constants.map(u32::to_ne_bytes);
         let device = &self.device;
         let graphics = vk::PipelineBindPoint::GRAPHICS;
         // SAFETY: The caller guarantees exclusive descriptor reuse, compatible
@@ -293,7 +386,6 @@ impl Pipeline {
         // constants match our layout; both dynamic states precede the draw.
         unsafe {
             device.update_descriptor_sets(&[write], &[]);
-            device.cmd_begin_render_pass(cmd, &pass, vk::SubpassContents::INLINE);
             device.cmd_bind_pipeline(cmd, graphics, self.pipeline);
             device.cmd_set_viewport(cmd, 0, &[area]);
             device.cmd_set_scissor(cmd, 0, &[viewport]);
@@ -306,7 +398,6 @@ impl Pipeline {
                 frame.as_flattened(),
             );
             device.cmd_draw(cmd, 3, 1, 0, 0);
-            device.cmd_end_render_pass(cmd);
         }
     }
 }
@@ -320,8 +411,26 @@ mod tests {
 
     #[test]
     fn compile_presentation_shader() {
-        let words = shader().unwrap();
+        let words = shader(BLIT).unwrap();
+        shader(&crate::loader::native::shader(
+            "fn effect(uv: vec2f) -> vec4f { return nearest(uv); }",
+        ))
+        .unwrap();
         assert_eq!(words[1], 0x0001_0000);
+    }
+
+    #[test]
+    fn effects_cannot_alias_the_image_descriptor_or_add_bindings() {
+        for binding in [0, 1] {
+            let effect = format!(
+                "@group(0) @binding({binding}) var<uniform> extra: vec4f;
+             fn effect(uv: vec2f) -> vec4f {{ return extra; }}"
+            );
+            assert!(
+                shader(&crate::loader::native::shader(&effect)).is_err(),
+                "binding {binding}"
+            );
+        }
     }
 
     #[test]

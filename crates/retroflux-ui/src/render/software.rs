@@ -1,9 +1,9 @@
 use cosmic_text::SwashCache;
 
-use super::{Atlas, Quad, SIDE, prepare};
+use super::{Atlas, Prepared, Quad, SIDE, prepare};
 use crate::{Frame, Ui};
 
-/// Composites UI directly over a host-owned RGB565 surface.
+/// Renders UI onto an RGB565 surface or a transparent RGBA8 overlay.
 pub struct SoftwareRenderer {
     swash: SwashCache,
 }
@@ -41,21 +41,62 @@ impl SoftwareRenderer {
         if required.is_none_or(|n| n > pixels.len()) {
             return Err("RGB565 surface is too small for the UI viewport and stride".into());
         }
+        rasterize(self.prepare(ui, frame)?, pixels, stride, blend);
+        Ok(())
+    }
+
+    /// Render the physical viewport as tightly packed, top-down premultiplied
+    /// RGBA8 UNORM. Composite over video with ONE, ONE_MINUS_SRC_ALPHA.
+    /// Untouched pixels are transparent black. The output is limited to 256 MiB
+    /// in addition to the primitive and atlas limits of [`Self::draw`].
+    pub fn draw_overlay<M>(&mut self, ui: &mut Ui, frame: &Frame<M>) -> Result<Vec<u8>, String> {
+        let width = frame.viewport.width as usize;
+        let height = frame.viewport.height as usize;
+        let bytes = width
+            .checked_mul(height)
+            .and_then(|n| n.checked_mul(4))
+            .filter(|&n| n <= 256 * 1024 * 1024)
+            .ok_or("UI overlay exceeds 256 MiB")?;
+        let prepared = self.prepare(ui, frame)?;
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(bytes)
+            .map_err(|e| format!("Cannot allocate UI overlay: {e}"))?;
+        pixels.resize(bytes, 0);
+        rasterize(prepared, pixels.as_chunks_mut::<4>().0, width, blend_rgba);
+        Ok(pixels)
+    }
+
+    fn prepare<M>(&mut self, ui: &mut Ui, frame: &Frame<M>) -> Result<Prepared, String> {
         // Bound instance storage as well as texture data on memory-limited hosts.
         if frame.paint.len() > 16_384 {
             return Err("UI exceeds software primitive budget".into());
         }
-        let prepared = prepare(&mut self.swash, ui, frame, 2)?;
-        for (atlas, range) in prepared.batches {
-            for quad in &prepared.quads[range] {
-                draw_quad(pixels, stride, prepared.viewport, quad, &atlas);
-            }
-        }
-        Ok(())
+        prepare(&mut self.swash, ui, frame, 2)
     }
 }
 
-fn draw_quad(pixels: &mut [u16], stride: usize, viewport: [u32; 2], quad: &Quad, atlas: &Atlas) {
+fn rasterize<P: Copy + Default>(
+    prepared: Prepared,
+    pixels: &mut [P],
+    stride: usize,
+    blend: impl Fn(P, [u8; 4]) -> P + Copy,
+) {
+    for (atlas, range) in prepared.batches {
+        for quad in &prepared.quads[range] {
+            draw_quad(pixels, stride, prepared.viewport, quad, &atlas, blend);
+        }
+    }
+}
+
+fn draw_quad<P: Copy + Default>(
+    pixels: &mut [P],
+    stride: usize,
+    viewport: [u32; 2],
+    quad: &Quad,
+    atlas: &Atlas,
+    blend: impl Fn(P, [u8; 4]) -> P,
+) {
     let [x0, y0, x1, y1] = quad.visible;
     let [left, top, width, height] = quad.bounds;
     let start = x0.floor() as usize;
@@ -70,7 +111,7 @@ fn draw_quad(pixels: &mut [u16], stride: usize, viewport: [u32; 2], quad: &Quad,
         // Most backgrounds and full-screen dimmers need no coverage math.
         if solid {
             if quad.color[3] == 255 {
-                row.fill(blend(0, quad.color));
+                row.fill(blend(P::default(), quad.color));
             } else {
                 for pixel in row {
                     *pixel = blend(*pixel, quad.color);
@@ -122,6 +163,21 @@ fn blend(dst: u16, [r, g, b, a]: [u8; 4]) -> u16 {
         ((sum + SCALE / 2) / SCALE) as u16
     };
     channel(r, 11, 31) << 11 | channel(g, 5, 63) << 5 | channel(b, 0, 31)
+}
+
+fn blend_rgba(dst: [u8; 4], [r, g, b, a]: [u8; 4]) -> [u8; 4] {
+    // Straight source over premultiplied destination. For the alpha channel
+    // the source contribution is simply a, not a squared.
+    let alpha = u16::from(a);
+    let channel = |src: u8, old: u8| {
+        ((u16::from(src) * alpha + u16::from(old) * (255 - alpha) + 127) / 255) as u8
+    };
+    [
+        channel(r, dst[0]),
+        channel(g, dst[1]),
+        channel(b, dst[2]),
+        channel(255, dst[3]),
+    ]
 }
 
 #[cfg(test)]

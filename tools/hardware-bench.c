@@ -4,6 +4,7 @@
 #include "hardware-timing.h"
 #include <GL/glcorearb.h>
 #include <assert.h>
+#include <string.h>
 
 static retro_environment_t environment;
 static retro_video_refresh_t video;
@@ -93,9 +94,20 @@ void retro_set_controller_port_device(unsigned port, unsigned device) { (void)po
 unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 void *retro_get_memory_data(unsigned id) { (void)id; return NULL; }
 size_t retro_get_memory_size(unsigned id) { (void)id; return 0; }
-size_t retro_serialize_size(void) { return 0; }
-bool retro_serialize(void *data, size_t len) { (void)data; (void)len; return false; }
-bool retro_unserialize(const void *data, size_t len) { (void)data; (void)len; return false; }
+/* A save captures the moving bar's next position, not any display state. */
+size_t retro_serialize_size(void) { return sizeof(frame); }
+bool retro_serialize(void *data, size_t len)
+{
+    if (!data || len < sizeof(frame)) return false;
+    memcpy(data, &frame, sizeof(frame));
+    return true;
+}
+bool retro_unserialize(const void *data, size_t len)
+{
+    if (!data || len != sizeof(frame)) return false;
+    memcpy(&frame, data, sizeof(frame));
+    return true;
+}
 void retro_cheat_reset(void) {}
 void retro_cheat_set(unsigned i, bool enabled, const char *code) { (void)i; (void)enabled; (void)code; }
 bool retro_load_game_special(unsigned type, const struct retro_game_info *info, size_t count)

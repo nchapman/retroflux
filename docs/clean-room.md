@@ -337,7 +337,7 @@ handles resize and destroys GL resources before the context. Vulkan creates
 and [waits idle before swapchain teardown](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L2581-L2615).
 Neither API requires a separate full-frame transport copy in that path.
 
-By default Retroflux [loads before opening the window](../apps/retroflux/src/windowed.rs).
+For offscreen rendering Retroflux normally [loads before opening the window](../apps/retroflux/src/windowed.rs).
 The [negotiated Vulkan device](../crates/retroflux-libretro/src/loader/vulkan/context.rs)
 has no presentation surface. The GL context is offscreen and the presenter
 may retain a texture across steps. Normal GPU transfer costs one producer
@@ -355,14 +355,16 @@ A core can also submit through its own queue lock. The presenter would have
 to participate in that lock and finish all uses of a borrowed image before
 its sync index returns. A freely retained wgpu texture is not such a borrow.
 
-The opt-in [Linux Wayland path](architecture.md#hardware-transfer-and-effects)
-opens the window first. It uses a direct GL framebuffer blit rather than
-RetroArch's filter chain. Vulkan samples the borrowed view on the session
-thread and tracks submission fences separately from WSI presentation waits.
-The compositor holds the last buffer through duplicates and pause; only the
-next fresh image triggers a resized draw. Surface loss ends the session.
-Keep the composited path as the default pending real-core negotiation,
-capture, shader and overlay coverage.
+RetroArch's [GL3 driver](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl3.c#L4096-L4135)
+and [Vulkan driver](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/vulkan.c#L4839-L5019)
+run intermediate effects and the viewport pass before drawing the menu.
+This ordering is a frontend choice, not a requirement of libretro.
+The [Wayland renderer](architecture.md#hardware-transfer-and-effects)
+follows it with Retroflux's WGSL effects and GameScreen. A retained,
+unfiltered image on the same device lets the session redraw or capture
+after the core reuses its source. The GL implementation isolates drawing
+state in a sharing EGL context. Vulkan retains submission resources by
+sync index, separately from presentation waits and paused redraws.
 
 ### RetroArch 1.22.2, macOS ARM64
 

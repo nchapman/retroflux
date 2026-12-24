@@ -21,7 +21,7 @@ mod input;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod native;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
-pub use native::{NativePresentation, NativeWindow};
+pub use native::{NativeComposition, NativeOverlay, NativePresentation, NativeWindow};
 mod options;
 mod perf;
 mod report;
@@ -97,20 +97,26 @@ pub struct LibretroCore {
     log_level: CoreLogLevel,
     api: HardwareApi,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
-    native: Option<NativeWindow>,
+    request_window: Option<native::RequestWindow>,
     observer: Option<fn(&CompatibilityReport)>,
     _lease: MutexGuard<'static, Libraries>,
     _owner_thread: PhantomData<Rc<()>>,
 }
 
 impl LibretroCore {
-    /// Present hardware frames directly on a dedicated Wayland window.
+    /// Request a surface only if the core negotiates hardware rendering.
+    /// Returning None leaves presentation to the ordinary video sink.
     ///
     /// # Safety
-    /// No other surface or renderer may use the window until session teardown.
+    /// The returned window must be dedicated to this session. Do not create
+    /// another renderer until startup reports no native presenter or teardown
+    /// has finished.
     #[cfg(all(target_os = "linux", feature = "gpu"))]
-    pub unsafe fn set_native_window(&mut self, window: NativeWindow) {
-        self.native = Some(window);
+    pub unsafe fn request_native_window(
+        &mut self,
+        request: impl FnOnce() -> Option<NativeWindow> + 'static,
+    ) {
+        self.request_window = Some(Box::new(request));
     }
 
     /// Select the callback before the core can cache it during startup.
@@ -211,7 +217,7 @@ impl LibretroCore {
             log_level: CoreLogLevel::default(),
             api: HardwareApi::Auto,
             #[cfg(all(target_os = "linux", feature = "gpu"))]
-            native: None,
+            request_window: None,
             observer: None,
             _lease: lease,
             _owner_thread: PhantomData,

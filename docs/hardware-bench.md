@@ -1,5 +1,30 @@
 # Hardware frame benchmark
 
+## Presentation gate
+
+Test the path a player gets **without a transfer override**. A direct blit
+that omits composition can measure a lower bound, not a replacement renderer.
+Before accepting a renderer optimization:
+
+1. Run `mise run check`. On Linux Wayland with desktop GL, EGL, Vulkan,
+   `cc` and GL headers, run `mise run hardware:check`. This opens real windows.
+   The GL CLI case requires same-device playback with the menu enabled and
+   two shader passes. A second GL test opens F1 while paused and checks a
+   save preview against the original pixels under an all-black shader.
+2. Check both GL and Vulkan pixel results, not just frame counters. The gate
+   exercises retained frames, orientation, multipass effects, overlay order,
+   resize, redraw and unfiltered capture. For each changed backend, also
+   run the matching fixture below with and without `--game-menu --shader
+   examples/shaders/scanlines.wgsl` (use an absolute shader path outside
+   the checkout). Confirm same-device presentation and no steady-state
+   readbacks. Enabling the menu is not proof that opening it works.
+3. Compare matched workloads. Keep setup, active features, output dimensions
+   and pacing fixed. Report the tested paths and remaining gaps. Synthetic
+   fixtures do not establish real-core compatibility. If hardware is missing,
+   mark that gate unverified; don't substitute a forced transfer path.
+
+## GL benchmark
+
 On Linux, from the checkout:
 
 ```sh
@@ -16,8 +41,8 @@ that supports GPU sharing with the window presenter. To run fewer cases:
 RETROFLUX_BENCH_MODE=headless mise run hardware:bench
 # Headless plus CPU transfer in a window, without requiring GPU sharing.
 RETROFLUX_BENCH_MODE=cpu mise run hardware:bench
-# Direct GL to Wayland, without the shared-device bridge or shaders.
-RETROFLUX_BENCH_MODE=native mise run hardware:bench
+# Ordinary Wayland playback; require the same-device presenter.
+RETROFLUX_BENCH_MODE=auto mise run hardware:bench
 ```
 
 Set `RETROFLUX_BENCH_SHADER` to an absolute [effect](cli.md#video-output) path,
@@ -43,8 +68,7 @@ compatibility report. The modes measure different workloads:
 - **cpu:** `--video-transfer cpu` forces readback before window presentation.
 - **gpu:** `--video-transfer gpu` requires GPU sharing. An unsupported path is
   a failed case, not a CPU timing labeled as GPU.
-- **native** (opt-in only): `--video-transfer native` presents directly in
-  the GL context. Do not set `RETROFLUX_BENCH_SHADER` in this mode.
+- **auto** (separate run): no transfer flag; require same-device composition.
 
 The windows use `--mute --no-gamepads` and normal 60 Hz core pacing. The
 runner checks the frame budget, presentation count, fresh output count and
@@ -56,7 +80,7 @@ The runner also verifies the transfer counts. `ms/callback` measures mean
 elapsed time spent handling a new hardware frame, including first-use setup,
 synchronous waits, readback/conversion or GPU submission. It excludes emulation,
 later asynchronous GPU work and frame pacing. It includes the swap or present
-call **only for native**, so don't use it to compare total CPU costs.
+call **only for same-device presentation**, so don't use it to compare total CPU costs.
 Use a GPU profiler to attribute actual shader cost.
 
 Wall time starts just before launching each CLI process and ends after it
@@ -101,13 +125,12 @@ actual surface sizes before timing. From the profile directory, run:
 ```sh
 core="$OUT/${api}_libretro.so"
 retroarch -v -c "$PWD/$api.cfg" -L "$core" --max-frames=210
-WGPU_BACKEND=vulkan retroflux run --core "$core" --hw-render "$api" \
-    --video-transfer gpu --no-save-ram --compatibility-report --mute \
+retroflux run --core "$core" --no-save-ram --compatibility-report --mute \
     --no-gamepads --frames 210
 ```
 
-Repeat with `--video-transfer native` for direct GL or Vulkan presentation
-on Wayland. It doesn't use `WGPU_BACKEND`. Compare process CPU per frame and
+Check for `Native present call` on Wayland. To isolate the cost of the
+wgpu bridge, repeat with `WGPU_BACKEND=vulkan` and `--video-transfer gpu`. Compare process CPU per frame and
 host sample-to-call timing, not the callback durations alone.
 
 The [timer](../tools/hardware-timing.h) samples at return from each video
@@ -169,6 +192,9 @@ backend. They don't isolate the cost of the copies. See the
 
 ### Direct presentation on Wayland
 
+**Historical experiment at 6ca0ec6.** The native column bypassed menus,
+shaders and retained-frame redraws. It is not the cost of normal playback.
+
 Repeated the 1280×960 comparison on the same system, six runs per case,
 using all six orderings of RetroArch 1.22.2, the Retroflux GPU bridge at
 `e440f9a` and native Retroflux. Wayland traces outside the timed runs confirmed
@@ -199,6 +225,25 @@ CPU/frame was 0.513, 0.527 and 0.529 ms respectively. Changing present
 mode didn't reliably recover the gap, and the ordering against RetroArch
 reversed. These synthetic cores test the presentation path, not emulator
 performance, shader chains, audio or real game compatibility.
+
+### Default Wayland composition
+
+Three interleaved runs per case against ordinary playback at `6ca0ec6`
+on the same Intel Wayland system, 1280×960 fixture, 210 steps, AC power.
+The effects case enables the game menu and one scanlines pass; the menu
+is closed during timing. Both builds reported 210 GPU frames and zero
+readbacks. Values are median process CPU ms/frame (range) and median
+per-run sample-to-present-call p50 in ms, not GPU or display latency.
+
+| Workload | Previous default | Same device | Sample to call, before → after |
+| --- | ---: | ---: | ---: |
+| GL | 1.158 (1.150–1.261) | 0.611 (0.586–0.651) | 8.475 → 0.333 |
+| GL + effects | 0.869 (0.562–1.209) | 0.534 (0.422–0.994) | 2.589 → 0.232 |
+| Vulkan | 0.875 (0.847–1.299) | 0.605 (0.533–0.742) | 2.523 → 0.465 |
+| Vulkan + effects | 0.886 (0.774–1.373) | 0.503 (0.489–0.517) | 12.190 → 0.342 |
+
+Compare within rows. The small samples and overlapping GL effects ranges
+don't support claims about shader cost or parity with RetroArch.
 
 ## Vulkan transfer benchmark
 

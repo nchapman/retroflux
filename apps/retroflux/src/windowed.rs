@@ -55,6 +55,8 @@ struct Connection {
 /// Sent only after successful core initialization. Dropping `begin` cancels
 /// startup if the window or GPU cannot be created.
 struct DisplayPort {
+    #[cfg(target_os = "linux")]
+    native: Option<native::Changes>,
     game_title: String,
     menu_keys: Option<mpsc::Receiver<menu::Input>>,
     video_settings: Option<settings::Video>,
@@ -76,11 +78,33 @@ struct Report {
     pending: Pending,
 }
 
-pub(super) fn run(args: &LaunchConfig) -> AppResult<()> {
-    #[cfg(target_os = "linux")]
-    if args.transfer == VideoTransfer::Native {
-        return native::run(args);
+#[cfg(target_os = "linux")]
+impl Report {
+    fn finish_redraw(
+        &mut self,
+        activity: retroflux_libretro::NativePresentation,
+        notify: impl FnOnce(),
+    ) {
+        // A timed-out acquire or stale swapchain can leave a paused menu
+        // without another wake. Retry through the coalescing window loop so
+        // newer UI wins and the session stays interruptible while occluded.
+        if activity.draws == 0 {
+            notify();
+        }
+        // Redraws are not new game frames or input samples.
+        self.direct.draws += activity.draws;
     }
+}
+
+// A hardware request needs the real surface before device negotiation.
+// Software cores can finish loading (or fail) without opening a window.
+enum Startup {
+    #[cfg(target_os = "linux")]
+    Window(Sender<Arc<Window>>),
+    Ready(Box<DisplayPort>),
+}
+
+pub(super) fn run(args: &LaunchConfig) -> AppResult<()> {
     let (stop, pacing) = command_loop();
     let (ready, startup) = mpsc::channel();
     let mut presentation = timing::Presentation::default();
@@ -88,17 +112,31 @@ pub(super) fn run(args: &LaunchConfig) -> AppResult<()> {
         let worker = thread::Builder::new()
             .name("retroflux-core".into())
             .spawn_scoped(scope, move || {
-                Playback::run(args, pacing, |port| ready.send(port).is_ok())
-                    .map_err(|error| describe(error.as_ref()))
+                let request = (args.transfer == VideoTransfer::Auto && args.frames != Some(0))
+                    .then(|| ready.clone());
+                Playback::run_window(
+                    args,
+                    pacing,
+                    |port| ready.send(Startup::Ready(Box::new(port))).is_ok(),
+                    request,
+                )
+                .map_err(|error| describe(error.as_ref()))
             })?;
-        // Failed loads and zero-step runs never need a window or audio device.
         let display = match startup.recv() {
-            Ok(port) => show(port, args, &mut presentation, stop),
+            Ok(first) => show(first, startup, args, &mut presentation, stop),
             Err(_) => Ok(()),
         };
         let result = worker
             .join()
             .unwrap_or_else(|_| Err("emulation thread panicked".into()));
+        #[cfg(target_os = "linux")]
+        if let Ok(report) = &result
+            && report.direct.draws != 0
+        {
+            report.direct.report_native();
+            let draws = report.direct.draws;
+            return finish_window(display, result, draws);
+        }
         presentation.report();
         finish_window(display, result, presentation.draws)
     })
@@ -166,6 +204,8 @@ impl AvSink for WindowAv {
 }
 
 struct Playback {
+    #[cfg(target_os = "linux")]
+    native: Option<native::Changes>,
     prepared: Option<Prepared>,
     menu_pad: Option<menu::MenuPad>,
     settings: Option<settings::Settings>,
@@ -193,6 +233,8 @@ impl Playback {
         );
         let (keys, receiver) = TripleBuffer::default().split();
         let playback = Self {
+            #[cfg(target_os = "linux")]
+            native: None,
             prepared: None,
             menu_pad: None,
             settings: None,
@@ -219,29 +261,32 @@ impl Playback {
         args: &LaunchConfig,
         pacing: PlaybackLoop<Command>,
         ready: impl FnOnce(DisplayPort) -> bool,
-        window: Option<Arc<Window>>,
+        request: Option<Sender<Startup>>,
     ) -> AppResult<Report> {
         let (mut playback, frames, keys) = Self::new(args);
-        #[cfg(target_os = "linux")]
-        let native = window
-            .map(|window| retroflux_libretro::NativeWindow::new(window, args.scale))
-            .transpose()?;
-        #[cfg(not(target_os = "linux"))]
-        let _ = window;
         let (mut session, mut prefs) =
             options::start_configured(&mut playback.host(), args, |core| {
                 #[cfg(target_os = "linux")]
-                if let Some(window) = &native {
+                if let Some(request) = request {
+                    let scale = args.scale;
                     #[allow(unsafe_code)]
-                    // SAFETY: Only the standalone native loop supplies this window,
-                    // and it never creates another surface or renderer for it.
+                    // SAFETY: Only standalone playback lends an unclaimed window.
+                    // show() creates a wgpu surface only if negotiation declined it.
                     unsafe {
-                        core.set_native_window(window.clone())
+                        core.request_native_window(move || {
+                            let (send, receive) = mpsc::channel();
+                            request.send(Startup::Window(send)).ok()?;
+                            retroflux_libretro::NativeWindow::new(receive.recv().ok()?, scale).ok()
+                        })
                     };
                 }
                 #[cfg(not(target_os = "linux"))]
-                let _ = core;
+                let _ = (core, request);
             })?;
+        #[cfg(target_os = "linux")]
+        if session.presents_natively() {
+            playback.native = Some(native::Changes::default());
+        }
         playback.settings = prefs
             .menu
             .take()
@@ -260,6 +305,8 @@ impl Playback {
             playback.recording = recording;
             if budget != Some(0)
                 && ready(DisplayPort {
+                    #[cfg(target_os = "linux")]
+                    native: playback.native.clone(),
                     game_title: args
                         .content
                         .as_deref()
@@ -285,7 +332,9 @@ impl Playback {
                 } = connection;
                 let transfer = args.transfer;
                 #[cfg(target_os = "linux")]
-                if matches!(transfer, VideoTransfer::Auto | VideoTransfer::Gpu) {
+                if let Some(native) = &playback.native {
+                    native.apply(&mut session, false)?;
+                } else if transfer != VideoTransfer::Cpu {
                     session.connect_gpu(
                         gpu.ok_or("missing display GPU")?,
                         transfer == VideoTransfer::Gpu,
@@ -338,9 +387,7 @@ impl Playback {
         finish(result, session.close(&mut playback.host()))?;
         playback.report.stats = playback.player.stats();
         playback.recording.finish(playback.report.stats.steps)?;
-        if args.transfer != VideoTransfer::Native {
-            playback.report.presentations = playback.player.video().presentations();
-        }
+        playback.report.presentations += playback.player.video().presentations();
         playback.report.mode = playback.player.mode();
         Ok(playback.report)
     }
@@ -393,6 +440,16 @@ impl Playback {
                     .then(|| Instant::now() + Duration::from_millis(16))
             });
             let Some(event) = pacing.wait(due) else { break };
+            if event == PlaybackEvent::Redraw {
+                #[cfg(target_os = "linux")]
+                if let (Some(native), Some(core)) = (&self.native, session.core()) {
+                    native.apply(core, true)?;
+                    if let Some(activity) = core.take_native_presentation() {
+                        self.report.finish_redraw(activity, &mut notify);
+                    }
+                }
+                continue;
+            }
             // While paused, a timeout polls only menu input, never the core.
             if event == PlaybackEvent::Due && self.player.state() == State::Paused {
                 if let (Some(menu), Some(pads)) =
@@ -504,7 +561,7 @@ impl Playback {
                         }
                     }
                 }
-                PlaybackEvent::Due => {}
+                PlaybackEvent::Due | PlaybackEvent::Redraw => {}
             }
             let paused = self.player.state() != State::Playing;
             if let Some(pads) = &mut self.player.feedback_mut().pads {
@@ -608,7 +665,7 @@ impl Playback {
                 self.advance(session, &mut sound, budget, now)?
             };
             #[cfg(target_os = "linux")]
-            if args.transfer == VideoTransfer::Native
+            if self.native.is_some()
                 && let Some(core) = session.core()
                 && let Some(activity) = core.take_native_presentation()
             {
@@ -764,7 +821,8 @@ impl DisplayPort {
 }
 
 fn show(
-    port: DisplayPort,
+    first: Startup,
+    startup: mpsc::Receiver<Startup>,
     args: &LaunchConfig,
     presentation: &mut timing::Presentation,
     control: StopPlayback<Command>,
@@ -775,7 +833,70 @@ fn show(
         .map(std::fs::read_to_string)
         .collect::<Result<Vec<_>, _>>()?;
     retroflux_window::run(args.fullscreen, move |window, wake| {
-        let mut presenter = Presenter::new(window.clone(), args.scale)?;
+        #[cfg(not(target_os = "linux"))]
+        let _ = startup;
+        let port = match first {
+            Startup::Ready(port) => *port,
+            #[cfg(target_os = "linux")]
+            Startup::Window(send) => {
+                send.send(window.clone())
+                    .map_err(|_| "window request cancelled")?;
+                // The reply above releases the worker before we wait. On
+                // window setup failure dropping the reply cancels its wait;
+                // on load failure dropping the startup sender cancels ours.
+                match startup.recv() {
+                    Ok(Startup::Ready(port)) => *port,
+                    Ok(Startup::Window(_)) => {
+                        return Err("duplicate hardware window request".into());
+                    }
+                    // A failed load or empty replay has no display to attach.
+                    // Dropping Wake exits the event loop and join reports the outcome.
+                    Err(_) => return Ok(Standalone(None)),
+                }
+            }
+        };
+        let (presenter, gpu) = Renderer::new(&port, window.clone(), args.scale, shaders)?;
+        let display = port.connect(
+            Platform::Desktop,
+            window,
+            control,
+            Connection {
+                gpu,
+                warmup: None,
+                notify: Box::new(move || wake.frame_ready()),
+                pads: None,
+            },
+        )?;
+        Ok(Standalone(Some(Active {
+            display,
+            presenter,
+            presentation,
+        })))
+    })
+}
+
+enum Renderer {
+    Wgpu(Box<WgpuDisplay>),
+    #[cfg(target_os = "linux")]
+    Native(Box<native::Display>),
+}
+
+impl Renderer {
+    fn new(
+        port: &DisplayPort,
+        window: Arc<Window>,
+        scale: retroflux_video::Scale,
+        shaders: Vec<String>,
+    ) -> AppResult<(Self, Option<GpuContext>)> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = port;
+        #[cfg(target_os = "linux")]
+        if let Some(changes) = &port.native {
+            let display =
+                native::Display::new(changes.clone(), scale, shaders, port.video_settings)?;
+            return Ok((Self::Native(Box::new(display)), None));
+        }
+        let mut presenter = Presenter::new(window, scale)?;
         if !shaders.is_empty() {
             let passes = shaders
                 .iter()
@@ -786,55 +907,65 @@ fn show(
                 .collect::<Vec<_>>();
             presenter.set_shader_passes(&passes)?;
         }
-        let display = port.connect(
-            Platform::Desktop,
-            window,
-            control,
-            Connection {
-                gpu: Some(presenter.gpu_context()),
-                warmup: None,
-                notify: Box::new(move || wake.frame_ready()),
-                pads: None,
-            },
-        )?;
-        Ok(Standalone {
-            display,
-            presenter: WgpuDisplay::new(presenter),
-            presentation,
-        })
-    })
+        let gpu = presenter.gpu_context();
+        Ok((Self::Wgpu(Box::new(WgpuDisplay::new(presenter))), Some(gpu)))
+    }
 }
 
-struct Standalone<'a> {
+struct Standalone<'a>(Option<Active<'a>>);
+
+struct Active<'a> {
     display: Display,
-    presenter: WgpuDisplay,
+    presenter: Renderer,
     presentation: &'a mut timing::Presentation,
 }
 
 impl Application for Standalone<'_> {
     fn key(&mut self, code: KeyCode, pressed: bool) {
-        self.display.key(code, pressed);
+        if let Some(active) = &mut self.0 {
+            active.display.key(code, pressed);
+        }
     }
+
     fn focus(&mut self, focused: bool) {
-        self.display.focus(focused);
+        if let Some(active) = &mut self.0 {
+            active.display.focus(focused);
+        }
     }
+
     fn redraw_deadline(&self) -> Option<Instant> {
-        self.display.screen.deadline()
+        self.0.as_ref()?.display.screen.deadline()
     }
+
     fn draw(&mut self, window: &Window) -> AppResult<()> {
-        let mut present = None;
-        let draw =
-            self.display
-                .screen
-                .draw(&mut self.presenter, window.inner_size().into(), || {
+        let Some(active) = &mut self.0 else {
+            return Ok(());
+        };
+        let screen = &mut active.display.screen;
+        let size = window.inner_size().into();
+        let draw = match &mut active.presenter {
+            Renderer::Wgpu(display) => {
+                let mut present = None;
+                let draw = screen.draw(display.as_mut(), size, || {
                     window.pre_present_notify();
                     present = Some(Instant::now());
                 })?;
+                if let (Some(frame), Some(call)) = (draw.presented, present) {
+                    active.presentation.record(frame, call);
+                }
+                draw
+            }
+            #[cfg(target_os = "linux")]
+            Renderer::Native(display) => {
+                let draw = screen.draw(display.as_mut(), size, || {})?;
+                if display.take_wake() {
+                    screen.control.control.redraw();
+                }
+                draw
+            }
+        };
         if draw.retry {
             window.request_redraw();
-        }
-        if let (Some(frame), Some(call)) = (draw.presented, present) {
-            self.presentation.record(frame, call);
         }
         Ok(())
     }

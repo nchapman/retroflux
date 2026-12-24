@@ -1,16 +1,32 @@
-//! Direct Wayland presentation in the core's desktop GL context. As in
-//! RetroArch 69a4f0e gl3.c, the core renders to a stable FBO and only the
-//! final viewport pass targets framebuffer zero. Here that pass is one blit.
+//! Native Wayland GL. As in RetroArch 69a4f0e (gl3.c:3788–4181), draw
+//! the filter chain before the menu and notifications. Our independent
+//! retained frame also permits redraw after the core reuses its target.
 
 use std::ffi::c_void;
 
-use glow::HasContext;
 use khronos_egl as egl;
 use libloading::Library;
 use retroflux_libretro_sys::retro_hw_render_callback;
 
 use super::{Gl, Target};
-use crate::loader::native::NativeWindow;
+use crate::loader::native::{Capture, NativeWindow};
+use context::Compositor;
+
+mod context;
+mod renderer;
+mod shader;
+#[cfg(test)]
+mod tests;
+
+type Size = (u32, u32);
+type Rect = (u32, u32, u32, u32);
+
+#[derive(Clone, Copy)]
+struct Frame {
+    size: Size,
+    bottom_left: bool,
+    aspect: Option<f32>,
+}
 
 const PLATFORM_WAYLAND_KHR: egl::Enum = 0x31d8;
 type Create = unsafe extern "C" fn(*mut c_void, i32, i32) -> *mut c_void;
@@ -19,6 +35,7 @@ type Destroy = unsafe extern "C" fn(*mut c_void);
 
 pub(super) struct Surface {
     pub(super) surface: egl::Surface,
+    compositor: Compositor,
     window: NativeWindow,
     size: (u32, u32),
     handle: *mut c_void,
@@ -48,6 +65,7 @@ pub(super) fn create(
     egl.initialize(display).map_err(|e| e.to_string())?;
     let config = window_config(egl, display)?;
     let mut gl = Gl::desktop(request, egl, display, config)?;
+    let compositor = Compositor::new(&gl, config)?;
     let size = window.size();
     let (width, height) = dimensions(size)?;
     // SAFETY: System wayland-egl ABI. Resolve every function before creating
@@ -80,6 +98,7 @@ pub(super) fn create(
             })?;
     gl.native = Some(Surface {
         surface,
+        compositor,
         window: window.clone(),
         size,
         handle,
@@ -138,269 +157,71 @@ fn dimensions((width, height): (u32, u32)) -> Result<(i32, i32), &'static str> {
 }
 
 impl Gl {
-    pub(super) fn present_native(
-        &mut self,
-        source: (u32, u32),
-        aspect: Option<f32>,
-    ) -> Result<(), String> {
+    pub(super) fn present_native(&mut self, size: Size, aspect: Option<f32>) -> Result<(), String> {
+        self.draw_native(Some(Frame {
+            size,
+            bottom_left: self.request.bottom_left_origin,
+            aspect,
+        }))
+    }
+
+    pub(super) fn redraw_native(&mut self) -> Result<(), String> {
+        self.draw_native(None)
+    }
+
+    pub(super) fn capture_native(&mut self) -> Result<Option<Capture>, String> {
+        let (target, native) = self.native_target()?;
+        native
+            .compositor
+            .run(target, native.surface, None, |renderer| {
+                renderer.capture(&target.gl)
+            })
+    }
+
+    fn native_target(&mut self) -> Result<(&Target, &mut Surface), String> {
         if !self.is_current() {
             return Err("invalid GL context".into());
         }
-        let target = self.target.as_ref().ok_or("hardware frame before reset")?;
+        let target = self
+            .target
+            .as_deref()
+            .ok_or("hardware frame before reset")?;
         let native = self.native.as_mut().ok_or("no native GL window")?;
-        if self.egl.get_current_surface(egl::DRAW) != Some(native.surface) {
-            return Err("invalid EGL draw surface".into());
+        if self.egl.get_current_surface(egl::DRAW) != Some(native.surface)
+            || self.egl.get_current_surface(egl::READ) != Some(native.surface)
+        {
+            return Err("invalid EGL window surface".into());
         }
+        Ok((target, native))
+    }
+
+    fn draw_native(&mut self, frame: Option<Frame>) -> Result<(), String> {
+        let (egl, display) = (self.egl, self.display);
+        let (target, native) = self.native_target()?;
         let size = native.window.size();
-        if size.0 == 0 || size.1 == 0 {
-            return Ok(());
-        }
-        if size != native.size {
+        let visible = size.0 != 0 && size.1 != 0;
+        if visible && size != native.size {
             let (width, height) = dimensions(size)?;
             // SAFETY: Only the owner thread resizes this live wl_egl_window.
             unsafe { (native.resize)(native.handle, width, height, 0, 0) };
             native.size = size;
         }
-        let viewport = native.window.viewport(size, source, aspect);
-        target.blit_native(
-            source,
-            self.request.bottom_left_origin,
-            size,
-            viewport,
-            glow::BACK,
-        )?;
-        let call = std::time::Instant::now();
-        self.egl
-            .swap_buffers(self.display, native.surface)
-            .map_err(|e| format!("Wayland EGL swap: {e}"))?;
-        native.window.presented(call);
-        Ok(())
-    }
-}
-
-impl Target {
-    fn blit_native(
-        &self,
-        (width, height): (u32, u32),
-        bottom_left: bool,
-        output: (u32, u32),
-        (x, y, w, h): (u32, u32, u32, u32),
-        destination: u32,
-    ) -> Result<(), &'static str> {
-        self.clear_errors()?;
-        let gl = &self.gl;
-        let (y0, y1) = if bottom_left {
-            (0, height)
-        } else {
-            (height, 0)
-        };
-        let top = output.1 - y;
-        // SAFETY: The owning desktop GL context and window are current, and
-        // the source fits the core FBO. Buffer selectors belong to the FBOs,
-        // so save and restore them while their respective FBO is bound.
-        unsafe {
-            let read = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
-            let draw = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.framebuffer));
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
-            let read_buffer = gl.get_parameter_i32(glow::READ_BUFFER) as u32;
-            let draw_buffer = gl.get_parameter_i32(glow::DRAW_BUFFER) as u32;
-            if read_buffer != glow::COLOR_ATTACHMENT0 {
-                gl.read_buffer(glow::COLOR_ATTACHMENT0);
-            }
-            // DrawBuffer resets all remaining slots. Only DrawBuffers can
-            // populate them, and it cannot select BACK or FRONT as a group.
-            let mut selectors = Vec::new();
-            if draw_buffer != destination {
-                if matches!(
-                    draw_buffer,
-                    glow::NONE
-                        | glow::FRONT_LEFT
-                        | glow::BACK_LEFT
-                        | glow::FRONT_RIGHT
-                        | glow::BACK_RIGHT
-                ) {
-                    let count = gl.get_parameter_i32(glow::MAX_DRAW_BUFFERS) as u32;
-                    selectors.push(draw_buffer);
-                    for i in 1..count {
-                        selectors.push(gl.get_parameter_i32(glow::DRAW_BUFFER0 + i) as u32);
-                    }
+        native
+            .compositor
+            .run(target, native.surface, frame, |renderer| {
+                if !visible {
+                    return Ok(());
                 }
-                gl.draw_buffer(destination);
-            }
-            let srgb = gl.is_enabled(glow::FRAMEBUFFER_SRGB);
-            let scissor = gl.is_enabled(glow::SCISSOR_TEST);
-            // Non-indexed changes would overwrite the other viewport enables.
-            let indexed = (gl.version().major, gl.version().minor) >= (4, 1)
-                || gl.supported_extensions().contains("GL_ARB_viewport_array");
-            if scissor {
-                if indexed {
-                    gl.disable_draw_buffer(glow::SCISSOR_TEST, 0);
-                } else {
-                    gl.disable(glow::SCISSOR_TEST);
-                }
-            }
-            if srgb {
-                gl.disable(glow::FRAMEBUFFER_SRGB);
-            }
-            let discard = gl.is_enabled(glow::RASTERIZER_DISCARD);
-            if discard {
-                gl.disable(glow::RASTERIZER_DISCARD);
-            }
-            if (w, h) != output {
-                let [r, g, b, a] = gl.get_parameter_bool_array::<4>(glow::COLOR_WRITEMASK);
-                gl.color_mask_draw_buffer(0, true, true, true, true);
-                gl.clear_buffer_f32_slice(glow::COLOR, 0, &[0., 0., 0., 1.]);
-                gl.color_mask_draw_buffer(0, r, g, b, a);
-            }
-            gl.blit_framebuffer(
-                0,
-                y0 as i32,
-                width as i32,
-                y1 as i32,
-                x as i32,
-                (top - h) as i32,
-                (x + w) as i32,
-                top as i32,
-                glow::COLOR_BUFFER_BIT,
-                glow::NEAREST,
-            );
-            if discard {
-                gl.enable(glow::RASTERIZER_DISCARD);
-            }
-            if srgb {
-                gl.enable(glow::FRAMEBUFFER_SRGB);
-            }
-            if scissor {
-                if indexed {
-                    gl.enable_draw_buffer(glow::SCISSOR_TEST, 0);
-                } else {
-                    gl.enable(glow::SCISSOR_TEST);
-                }
-            }
-            if read_buffer != glow::COLOR_ATTACHMENT0 {
-                gl.read_buffer(read_buffer);
-            }
-            if !selectors.is_empty() {
-                gl.draw_buffers(&selectors);
-            } else if draw_buffer != destination {
-                gl.draw_buffer(draw_buffer);
-            }
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read);
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw);
-            if gl.get_error() != glow::NO_ERROR {
-                return Err("native GL framebuffer blit failed");
-            }
-        }
-        Ok(())
+                let window = &native.window;
+                let viewport = renderer
+                    .frame
+                    .map(|f| window.viewport(size, f.size, f.aspect));
+                renderer.draw(&target.gl, size, viewport, &window.composition())?;
+                let call = std::time::Instant::now();
+                egl.swap_buffers(display, native.surface)
+                    .map_err(|e| format!("Wayland EGL swap: {e}"))?;
+                window.presented(call);
+                Ok(())
+            })
     }
-}
-
-#[test]
-#[ignore = "requires desktop EGL"]
-fn native_blit_scales_flips_and_restores_core_state() {
-    unsafe extern "C" fn reset() {}
-    // SAFETY: Only integers, bools and optional callbacks.
-    let mut request: retro_hw_render_callback = unsafe { std::mem::zeroed() };
-    request.context_reset = Some(reset);
-    let mut core = Gl::create(request).unwrap();
-    let _ = core.prepare(3, 3).unwrap();
-    // A single-buffer pbuffer exercises framebuffer zero without a compositor.
-    let (egl, display) = (core.egl, core.display);
-    let id = egl
-        .query_context(display, core.context, egl::CONFIG_ID)
-        .unwrap();
-    let config = egl
-        .choose_first_config(display, &[egl::CONFIG_ID, id, egl::NONE])
-        .unwrap()
-        .unwrap();
-    let surface = egl
-        .create_pbuffer_surface(display, config, &[egl::WIDTH, 4, egl::HEIGHT, 7, egl::NONE])
-        .unwrap();
-    let current = core.bind().unwrap();
-    egl.make_current(display, Some(surface), Some(surface), Some(core.context))
-        .unwrap();
-    let target = core.target.as_ref().unwrap();
-    let gl = &target.gl;
-    // SAFETY: Our GL context and pbuffer remain current throughout the test.
-    unsafe {
-        gl.enable(glow::SCISSOR_TEST);
-        for (y, red) in [(0, 1.), (1, 0.)] {
-            gl.scissor(0, y, 1, 1);
-            gl.clear_color(red, 0., 1. - red, 0.);
-            gl.clear(glow::COLOR_BUFFER_BIT);
-        }
-        gl.read_buffer(glow::NONE);
-        let other = gl.create_framebuffer().unwrap();
-        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(other));
-        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
-        gl.disable(glow::SCISSOR_TEST);
-        gl.draw_buffer(glow::FRONT);
-        gl.clear_color(1., 1., 1., 1.);
-        gl.clear(glow::COLOR_BUFFER_BIT);
-        gl.enable(glow::SCISSOR_TEST);
-        gl.draw_buffers(&[glow::NONE, glow::FRONT_LEFT]);
-        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(target.framebuffer));
-        gl.color_mask_draw_buffer(0, false, true, false, true);
-        gl.enable(glow::FRAMEBUFFER_SRGB);
-        gl.enable(glow::RASTERIZER_DISCARD);
-        assert_eq!(gl.get_error(), glow::NO_ERROR);
-        for bottom_left in [true, false] {
-            gl.enable(u32::MAX); // stale error
-            target
-                .blit_native((1, 2), bottom_left, (4, 7), (1, 1, 2, 4), glow::FRONT)
-                .unwrap();
-            assert_eq!(
-                gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING),
-                Some(other)
-            );
-            assert_eq!(
-                gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING),
-                Some(target.framebuffer)
-            );
-            assert!(gl.is_enabled(glow::SCISSOR_TEST));
-            assert!(gl.is_enabled(glow::FRAMEBUFFER_SRGB));
-            assert!(gl.is_enabled(glow::RASTERIZER_DISCARD));
-            assert_eq!(
-                gl.get_parameter_bool_array::<4>(glow::COLOR_WRITEMASK),
-                [false, true, false, true]
-            );
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target.framebuffer));
-            assert_eq!(gl.get_parameter_i32(glow::READ_BUFFER), glow::NONE as i32);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-            assert_eq!(gl.get_parameter_i32(glow::DRAW_BUFFER), glow::NONE as i32);
-            assert_eq!(
-                gl.get_parameter_i32(glow::DRAW_BUFFER1),
-                glow::FRONT_LEFT as i32
-            );
-            gl.read_buffer(glow::FRONT);
-            let mut pixels = [0; 4 * 7 * 4];
-            gl.read_pixels(
-                0,
-                0,
-                4,
-                7,
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelPackData::Slice(Some(&mut pixels)),
-            );
-            assert_eq!(gl.get_error(), glow::NO_ERROR);
-            for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
-                let (x, y) = (i % 4, i / 4);
-                let expected = if !(1..3).contains(&x) || !(2..6).contains(&y) {
-                    [0, 0, 0]
-                } else if (y < 4) == bottom_left {
-                    [255, 0, 0]
-                } else {
-                    [0, 0, 255]
-                };
-                assert_eq!(pixel[..3], expected, "{x}, {y}");
-            }
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(other));
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(target.framebuffer));
-        }
-        gl.delete_framebuffer(other);
-    }
-    drop(current);
-    egl.destroy_surface(display, surface).unwrap();
 }

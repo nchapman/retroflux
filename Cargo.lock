@@ -2185,6 +2185,7 @@ dependencies = [
  "retroflux-recording",
  "retroflux-runtime",
  "retroflux-sdk",
+ "retroflux-ui",
  "retroflux-video",
  "retroflux-window",
  "tempfile",

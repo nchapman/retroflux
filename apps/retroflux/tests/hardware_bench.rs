@@ -61,20 +61,55 @@ fn require_full_budget_and_live_window_but_not_one_draw_per_step() {
 }
 
 #[test]
+#[ignore = "requires a Wayland desktop and desktop EGL; run mise run hardware:check"]
+fn ordinary_playback_keeps_hardware_composition_with_menu_and_shaders() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let core = dir.path().join("bench.so");
+    build_fixture(&core, 640, 480);
+    let effect =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shaders/scanlines.wgsl");
+    let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
+        .current_dir(dir.path())
+        .args(["run", "--core"])
+        .arg(core)
+        .args(["--game-menu", "--shader"])
+        .arg(&effect)
+        .arg("--shader")
+        .arg(&effect)
+        .args([
+            "--no-save-ram",
+            "--no-gamepads",
+            "--mute",
+            "--frames",
+            "12",
+            "--compatibility-report",
+        ])
+        .output()
+        .unwrap();
+    let summary = String::from_utf8_lossy(&output.stdout);
+    let report = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{summary} {report}");
+    assert!(
+        summary.contains("Native present call") && !summary.contains("Display: 0 frames"),
+        "{summary}"
+    );
+    assert!(
+        report.contains("Transfer: 12 GPU frames, 0 readbacks"),
+        "{report}"
+    );
+}
+
+#[test]
 #[ignore = "requires Linux EGL and opens native windows; run mise run hardware:bench"]
 fn hardware_pipeline() {
     let modes: &[&str] = match std::env::var("RETROFLUX_BENCH_MODE").as_deref() {
         Err(std::env::VarError::NotPresent) | Ok("all") => &["headless", "cpu", "gpu"],
         Ok("cpu") => &["headless", "cpu"],
         Ok("headless") => &["headless"],
-        Ok("native") => &["native"],
-        _ => panic!("RETROFLUX_BENCH_MODE must be all, cpu, native or headless"),
+        Ok("auto") => &["auto"],
+        _ => panic!("RETROFLUX_BENCH_MODE must be all, cpu, auto or headless"),
     };
     let shader = std::env::var_os("RETROFLUX_BENCH_SHADER");
-    assert!(
-        !(modes.contains(&"native") && shader.is_some()),
-        "native presentation does not support shaders"
-    );
     for (width, height) in [(640, 480), (1280, 960)] {
         let build = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let core = build.path().join("bench.so");
@@ -97,7 +132,10 @@ fn hardware_pipeline() {
                 command.arg("--headless");
                 measure(&mut command, &case, false);
             } else {
-                command.args(["--mute", "--no-gamepads", "--video-transfer", mode]);
+                command.args(["--mute", "--no-gamepads"]);
+                if mode != "auto" {
+                    command.args(["--video-transfer", mode]);
+                }
                 measure(&mut command, &case, true);
                 if let Some(shader) = &shader {
                     command.arg("--shader").arg(shader);
@@ -124,7 +162,13 @@ fn measure(command: &mut Command, case: &str, windowed: bool) {
         complete(&summary, report, windowed),
         "incomplete {case}: {summary}{report}"
     );
-    let counts = if case.contains(" gpu") || case.contains(" native") {
+    if case.contains(" auto") {
+        assert!(
+            summary.contains("Native present call"),
+            "not a same-device run: {summary}"
+        );
+    }
+    let counts = if case.contains(" gpu") || case.contains(" auto") {
         format!("Transfer: {FRAMES} GPU frames, 0 readbacks,")
     } else {
         format!("Transfer: 0 GPU frames, {FRAMES} readbacks,")

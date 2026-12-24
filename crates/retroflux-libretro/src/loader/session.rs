@@ -84,10 +84,6 @@ impl LibretroCore {
     ) -> Result<LibretroSession, CoreError> {
         let mut env = Environment::new(directories, options)?;
         env.path = self.path.clone();
-        #[cfg(all(target_os = "linux", feature = "gpu"))]
-        {
-            env.native = self.native.clone();
-        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             env.api = self.api;
@@ -106,6 +102,10 @@ impl LibretroCore {
             core_name: String::new(),
             core_version: String::new(),
         };
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        {
+            session.env.request_window = session.core.request_window.take();
+        }
         if let Err(error) = session.initialize(host, content) {
             // Preserve the original failure even if cleanup also fails.
             let _ = session.teardown(Some(host));
@@ -116,6 +116,43 @@ impl LibretroCore {
 }
 
 impl LibretroSession {
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn presents_natively(&self) -> bool {
+        self.env.native.is_some()
+    }
+
+    /// Install display state on the session owner without stepping the core.
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn compose_native(
+        &mut self,
+        scale: retroflux_video::Scale,
+        composition: super::NativeComposition,
+        redraw: bool,
+    ) -> Result<(), CoreError> {
+        let window = self
+            .env
+            .native
+            .as_ref()
+            .ok_or_else(|| CoreError::Hardware("no native window".into()))?;
+        window.update(scale, composition);
+        if redraw && let Some(hw) = &mut self.env.hardware {
+            hw.redraw_native()?;
+        }
+        Ok(())
+    }
+
+    /// Capture the unfiltered, top-down game image, never UI or black bars.
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn capture_native(&mut self) -> Result<Option<super::native::Capture>, CoreError> {
+        if self.env.native.is_some()
+            && self.env.has_video
+            && let Some(hw) = &mut self.env.hardware
+        {
+            return hw.capture_native();
+        }
+        Ok(None)
+    }
+
     /// Consume counts and host timing for direct presentation since the last sample.
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub fn take_native_presentation(&mut self) -> Option<super::NativePresentation> {
@@ -217,10 +254,13 @@ impl LibretroSession {
             return Err(CoreError::LoadRejected);
         }
         #[cfg(all(target_os = "linux", feature = "gpu"))]
-        if self.env.native.is_some() && self.env.hardware.is_none() {
-            return Err(CoreError::Hardware(
-                "native presentation requires a GL Core or Vulkan core".into(),
-            ));
+        {
+            // No more SET_HW_RENDER requests after loading. Release any
+            // unused startup sender, including on a software fallback.
+            self.env.request_window = None;
+            if self.env.hardware.is_none() {
+                self.env.native = None;
+            }
         }
         self.configure(host)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -232,6 +272,12 @@ impl LibretroSession {
                 #[cfg(target_os = "linux")]
                 self.env.negotiation,
             )?;
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            if let super::hardware::Hardware::Vulkan { backend, .. } = hardware
+                && !backend.presents_natively()
+            {
+                self.env.native = None;
+            }
             invoke(&mut self.env, Some(host), false, || {
                 // SAFETY: The loaded core supplied this callback, and invoke
                 // binds its context with a complete framebuffer.

@@ -33,9 +33,9 @@ pub(super) fn arguments(run: Command) -> Command {
     .arg(
         Arg::new("video-transfer")
             .long("video-transfer")
-            .value_parser(["auto", "cpu", "gpu", "native"])
+            .value_parser(["auto", "cpu", "gpu"])
             .conflicts_with("headless")
-            .help("Hardware video: auto, CPU readback, GPU sharing, or direct native presentation (Linux Wayland, no overlays)"),
+            .help("Hardware transfer diagnostics: force CPU readback or GPU sharing (default: auto)"),
     )
     .arg(
         Arg::new("list-options")
