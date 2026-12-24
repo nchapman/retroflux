@@ -168,6 +168,14 @@ pub trait Emulator: Sized {
         &[]
     }
 
+    /// How much larger than the core's ordinary frames this load may present,
+    /// per axis. Sampled once after configured load, and always positive.
+    /// Override when an option raises the internal resolution; the libretro
+    /// exporter then reserves correspondingly larger bounds for this load only.
+    fn video_scale(&self) -> u32 {
+        1
+    }
+
     /// Sampled once after configured load. Override for content-dependent RAM.
     fn save_ram_bytes(&self) -> usize {
         Self::SAVE_RAM_BYTES

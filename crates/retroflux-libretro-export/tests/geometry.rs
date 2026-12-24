@@ -39,6 +39,10 @@ impl Emulator for Raster {
         self.0
     }
 
+    fn video_scale(&self) -> u32 {
+        SCALE.get()
+    }
+
     fn reset(&mut self) {}
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
@@ -82,6 +86,7 @@ unsafe extern "C" {
 static SERIAL: Mutex<()> = Mutex::new(());
 thread_local! {
     static INITIAL: Cell<AvInfo> = const { Cell::new(mode(256, 224)) };
+    static SCALE: Cell<u32> = const { Cell::new(1) };
     static REQUESTS: Cell<Vec<AvInfo>> = const { Cell::new(Vec::new()) };
     static OVERRIDE: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
     static RESULTS: RefCell<Vec<bool>> = RefCell::default();
@@ -146,6 +151,7 @@ extern "C" fn video(data: *const c_void, width: u32, height: u32, pitch: usize) 
 
 fn init() {
     INITIAL.set(mode(256, 224));
+    SCALE.set(1);
     ACCEPT.set(false);
     SHUTDOWN.set(false);
     UPDATES.take();
@@ -310,6 +316,31 @@ fn bounds_apply_at_load_and_before_local_or_frontend_negotiation() {
         VIDEO.take(),
         [(false, 512, 239, 1032), (false, 256, 224, 520)]
     );
+}
+
+#[test]
+fn a_scaled_load_enlarges_only_its_own_maxima() {
+    let _guard = SERIAL.lock().unwrap();
+    init();
+    SCALE.set(2);
+    assert!(load());
+    ACCEPT.set(true);
+    run(&[mode(1024, 478), mode(1025, 478)], &[true, false]);
+    let g = current().geometry;
+    assert_eq!((g.base_width, g.max_width, g.max_height), (256, 1024, 478));
+    // SAFETY: unload the first session on the owner thread before loading again.
+    unsafe { retro_unload_game() };
+    SCALE.set(1);
+    assert!(load());
+    check_av(current(), mode(256, 224));
+    run(&[mode(1024, 478)], &[false]);
+    // SAFETY: as above.
+    unsafe { retro_unload_game() };
+    for invalid in [0, u32::MAX] {
+        SCALE.set(invalid);
+        assert!(!load());
+    }
+    stop();
 }
 
 #[test]

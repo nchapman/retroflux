@@ -87,6 +87,10 @@ impl<E: Emulator> Emulator for Probe<E> {
         self.0.reset();
     }
 
+    fn video_scale(&self) -> u32 {
+        self.0.video_scale()
+    }
+
     fn save_ram_bytes(&self) -> usize {
         self.0.save_ram_bytes()
     }

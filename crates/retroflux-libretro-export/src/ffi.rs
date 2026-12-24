@@ -70,6 +70,7 @@ struct Machine<E> {
     system: Observation,
     video: Observation,
     av: Cell<AvInfo>,
+    geometry: VideoGeometry,
     last_pitch: Cell<Option<usize>>,
     session: NativeSession<E>,
     #[cfg(feature = "oracle")]
@@ -87,6 +88,7 @@ impl<E: Emulator> Machine<E> {
             .ok()?;
         let session = callbacks.load_session::<E>(content, &choices)?;
         let av = session.av_info();
+        let geometry = geometry.scaled(session.video_scale())?;
         if !geometry.accepts(av) {
             return None;
         }
@@ -94,6 +96,7 @@ impl<E: Emulator> Machine<E> {
             system: Observation::new(session.system_ram().len())?,
             video: Observation::new(session.video_ram().len())?,
             av: Cell::new(av),
+            geometry,
             last_pitch: Cell::new(None),
             session,
             #[cfg(feature = "oracle")]
@@ -256,15 +259,12 @@ impl<E: Emulator> Export<E> {
             return;
         }
         let av = self.call(Operation::Active, |state| {
-            state.machine.as_ref().map(|machine| machine.av.get())
+            let machine = state.machine.as_ref()?;
+            Some(machine.geometry.system_av_info(machine.av.get()))
         });
-        let info = if let Some(av) = av {
-            self.geometry.system_av_info(av)
-        } else {
-            // SAFETY: all fields are integer or floating point. Zero dimensions
-            // signal failure rather than leaving caller memory uninitialized.
-            unsafe { std::mem::zeroed() }
-        };
+        // SAFETY: all fields are integer or floating point. Zero dimensions
+        // signal failure rather than leaving caller memory uninitialized.
+        let info = av.unwrap_or_else(|| unsafe { std::mem::zeroed() });
         trace!(
             "av width={} height={} max_width={} max_height={} aspect={} fps={} rate={}",
             info.geometry.base_width,
@@ -633,7 +633,7 @@ impl<E: Emulator> Export<E> {
             let bridge = callbacks::Bridge {
                 cb: &state.callbacks,
                 av: &machine.av,
-                geometry: self.geometry,
+                geometry: machine.geometry,
                 last_pitch: &machine.last_pitch,
                 can_dupe: Default::default(),
                 format: self.format,

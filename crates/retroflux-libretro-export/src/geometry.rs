@@ -22,6 +22,7 @@ impl VideoGeometry {
 
     /// Reserve fixed maximum dimensions. Both base dimensions still follow
     /// the SDK mode. Load or configuration fails if the mode exceeds the bounds.
+    /// A core can scale both maxima at load with `Emulator::video_scale`.
     /// Panics if either maximum is zero.
     pub const fn bounded(max_width: u32, max_height: u32) -> Self {
         assert!(max_width > 0 && max_height > 0, "empty video bounds");
@@ -51,6 +52,16 @@ impl VideoGeometry {
         );
         self.base_height = Some(height);
         self
+    }
+
+    /// Enlarge declared maxima for a load at higher resolution. The nominal
+    /// size stays, since the picture covers the same display.
+    pub(crate) fn scaled(mut self, scale: u32) -> Option<Self> {
+        if let Some((width, height)) = &mut self.max_size {
+            *width = width.checked_mul(scale)?;
+            *height = height.checked_mul(scale)?;
+        }
+        Some(self)
     }
 
     pub(crate) fn accepts(self, av: AvInfo) -> bool {

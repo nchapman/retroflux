@@ -353,6 +353,11 @@ frontend can adjust its viewport without restarting its drivers during
 `SET_SYSTEM_AV_INFO`. Rejection leaves the whole previous mode in force;
 the exporter does not retry a rejected viewport as a full driver reset.
 
+If a startup option raises the internal resolution, declare bounds for the
+ordinary resolution and return the multiple from `Emulator::video_scale`. The
+exporter samples it once after a configured load and multiplies both maxima
+for that load. Base dimensions stay nominal, and other loads are unaffected.
+
 `with_base_height` fixes the other axis when needed. Bounds must be nonzero
 and cover the base dimensions. An oversized initial mode fails load; an
 oversized `configure` returns false. Every frame must match the accepted

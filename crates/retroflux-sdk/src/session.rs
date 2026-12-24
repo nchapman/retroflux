@@ -15,6 +15,7 @@ pub struct NativeSession<E> {
     rtc: Box<[Cell<u8>]>,
     state_bytes: usize,
     mode: AvInfo,
+    video_scale: u32,
     can_repeat: bool,
     state: State,
 }
@@ -162,6 +163,10 @@ impl<E: Emulator> NativeSession<E> {
         let firmware = Firmware::validate(E::FIRMWARE, E::FIRMWARE_BLAKE3, files)?;
         let emulator = load(&options, firmware)?;
         let mode = emulator.av_info();
+        let video_scale = emulator.video_scale();
+        if video_scale == 0 {
+            return Err("video scale must be positive".into());
+        }
         let save_ram_bytes = emulator.save_ram_bytes();
         let rtc_bytes = emulator.rtc_bytes();
         let state_bytes = emulator.state_bytes();
@@ -179,6 +184,7 @@ impl<E: Emulator> NativeSession<E> {
         Ok(Self {
             emulator,
             mode,
+            video_scale,
             can_repeat: false,
             battery,
             rtc,
@@ -190,6 +196,11 @@ impl<E: Emulator> NativeSession<E> {
     /// Query the loaded machine without advancing it or configuring a host.
     pub fn av_info(&self) -> AvInfo {
         self.mode
+    }
+
+    /// Largest frame scale the core chose at load.
+    pub fn video_scale(&self) -> u32 {
+        self.video_scale
     }
 
     pub fn region(&self) -> Region {
