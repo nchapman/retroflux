@@ -5,7 +5,9 @@ struct Vertex {
 
 // Cover the viewport with a single triangle. Row zero belongs at the top.
 @vertex fn vertex(@builtin(vertex_index) index: u32) -> Vertex {
-    let uv = array(vec2f(0, 0), vec2f(2, 0), vec2f(0, 2))[index];
+    // Avoid a dynamically indexed local array: Naga 31 emits ArrayStride
+    // on the function-local SPIR-V variable, invalid on Vulkan.
+    let uv = vec2f(select(0., 2., index == 1u), select(0., 2., index == 2u));
     return Vertex(vec4f(uv * vec2f(2, -2) + vec2f(-1, 1), 0, 1), uv);
 }
 
