@@ -2,7 +2,7 @@ use retroflux_core::AvInfo;
 
 use crate::sys;
 
-/// How [`export_core!`](crate::export_core) advertises software video to libretro.
+/// How [`export_core!`](crate::export_core) advertises video to libretro.
 /// By default both base and maximum dimensions track the exact SDK mode.
 /// A bounded display can fix either base dimension independently, without
 /// changing which pixels the emulator must submit.

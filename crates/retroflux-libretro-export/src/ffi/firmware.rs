@@ -94,7 +94,7 @@ impl Callbacks {
         Ok(Some(root))
     }
 
-    fn report(&self, message: &str) {
+    pub(super) fn report(&self, message: &str) {
         if let Some(env) = self.environment {
             let mut logger = sys::retro_log_callback { log: None };
             // SAFETY: GET_LOG_INTERFACE fills the callback structure synchronously.

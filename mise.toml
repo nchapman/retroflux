@@ -52,6 +52,22 @@ run = "python3 -B -m tools.cpu_gate bench"
 description = "Check all repinned guests and replay explicitly authorized frozen inputs"
 run = "python3 -B -m tools.cpu_gate verify"
 
+[tasks."sdk:graphics"]
+description = "Compare software, direct and exported Pulse on GL Core (macOS/Linux) and Vulkan (Linux)"
+run = '''
+set -eu
+case "$(uname -s)" in
+    Linux) apis=gl,vulkan ;;
+    Darwin) apis=gl ;;
+    *) echo 'SDK device checks require Linux or macOS' >&2; exit 1 ;;
+esac
+cargo build --release --locked -p retroflux-pulse-libretro --features "$apis"
+cargo test --release --locked -p retroflux-pulse-libretro --features "$apis" --test graphics -- --ignored --nocapture --test-threads=1
+if test "$(uname -s)" = Linux; then
+    WGPU_BACKEND=vulkan cargo test --release --locked -p retroflux-window --features sdk-graphics --test sdk_graphics -- --ignored --nocapture
+fi
+'''
+
 [tasks.check]
 run = [
     { task = "docs:check" },

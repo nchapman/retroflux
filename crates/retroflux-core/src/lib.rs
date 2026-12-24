@@ -1,6 +1,7 @@
 //! Platform-independent contracts between a running session and its host.
 
 mod audio;
+pub mod graphics;
 mod input;
 mod video;
 

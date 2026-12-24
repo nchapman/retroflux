@@ -1,0 +1,287 @@
+//! Device-free tests of the host protocol. The driver-facing checks live with Pulse.
+use std::any::Any;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use retroflux_core::{AudioSink, AvSink, Host, InputSource, Session, VideoFrame, VideoSink};
+use retroflux_sdk::*;
+
+type Events = Rc<RefCell<Vec<&'static str>>>;
+struct Device(Events);
+impl Backend for Device {
+    type Requirements = ();
+    type Frame<'a> = (&'a Events, bool);
+    fn api(_: ()) -> Api {
+        Api::Vulkan
+    }
+    fn frame(&self, size: (u32, u32), invalidated: bool) -> Self::Frame<'_> {
+        assert_eq!(size, (1, 1));
+        (&self.0, invalidated)
+    }
+}
+
+struct Draw;
+impl Renderer<Device, u32> for Draw {
+    const REQUIREMENTS: () = ();
+    fn create(device: &Device) -> Result<Self, CoreError> {
+        device.0.borrow_mut().push("create");
+        Ok(Self)
+    }
+    fn render(&mut self, (events, fresh): (&Events, bool), picture: &u32) -> Result<(), CoreError> {
+        events
+            .borrow_mut()
+            .push(if fresh { "rebuild" } else { "draw" });
+        if *picture == 9 {
+            return Err("draw failed".into());
+        }
+        Ok(())
+    }
+    fn destroy(self, device: &Device) {
+        device.0.borrow_mut().push("destroy");
+    }
+}
+
+const DISPLAY: Renderers<u32> = Renderers::new().with::<Device, Draw>();
+struct Machine<const FALLBACK: bool>(u32);
+impl<const FALLBACK: bool> Emulator for Machine<FALLBACK> {
+    const INFO: CoreInfo = CoreInfo {
+        name: "test",
+        version: "1",
+        extensions: &[],
+        supports_no_content: true,
+    };
+    const VIDEO: Video = if FALLBACK {
+        DISPLAY.or_pixels(PixelFormat::Rgb565).video()
+    } else {
+        DISPLAY.video()
+    };
+    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+        let Content::Bytes([n]) = content else {
+            return Err("one byte required".into());
+        };
+        Ok(Self((*n).into()))
+    }
+    fn av_info(&self) -> AvInfo {
+        AvInfo {
+            geometry: Geometry {
+                width: 1,
+                height: 1,
+                aspect_ratio: None,
+            },
+            frames_per_second: 60.,
+            sample_rate_hz: 0.,
+        }
+    }
+    fn reset(&mut self) {}
+    fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        match frame.output() {
+            Output::Pixels if self.0 == 5 => {
+                let _ = frame.present_xrgb8888(&[], 1, 1, 1);
+            }
+            Output::Pixels => frame.present(Pixels::Rgb565(&[[1]])),
+            Output::Hardware if self.0 == 1 && frame.repeat_frame() => (),
+            Output::Hardware => {
+                let _ = frame.render(&DISPLAY, &self.0);
+                if self.0 == 2 {
+                    let _ = frame.render(&DISPLAY, &self.0);
+                }
+                if self.0 == 3 {
+                    frame.present(Pixels::Rgb565(&[[1]]));
+                }
+                if self.0 == 4 {
+                    let _ = frame.present_rgb565(&[], 1, 1, 1);
+                }
+            }
+        }
+        Ok(Step::Continue)
+    }
+}
+impl ObservedEmulator<()> for Machine<false> {
+    fn run_observed(
+        &mut self,
+        frame: &mut FrameContext<'_>,
+        _: &mut (),
+    ) -> Result<Step, CoreError> {
+        self.run_frame(frame)?;
+        Err("observer failed".into())
+    }
+}
+
+#[derive(Default)]
+struct Display {
+    driver: Option<Driver<Device>>,
+    events: Events,
+    unavailable: bool,
+    fail_publish: bool,
+}
+impl Graphics for Display {
+    fn prepare(
+        &mut self,
+        _: SessionId,
+        video: Video,
+        _: (u32, u32),
+    ) -> Result<Option<Generation>, CoreError> {
+        if self.driver.is_none() {
+            self.driver = Some(Driver::create(
+                video,
+                Device(self.events.clone()),
+                Api::Vulkan,
+            )?);
+        }
+        Ok(self.driver.as_ref().map(Driver::generation))
+    }
+    fn render(
+        &mut self,
+        p: &dyn Any,
+        extent: (u32, u32),
+        invalidated: bool,
+    ) -> Result<(), CoreError> {
+        self.driver.as_mut().unwrap().render(p, extent, invalidated)
+    }
+    fn finish(&mut self) -> Result<(), CoreError> {
+        if self.fail_publish {
+            return Err("publish failed".into());
+        }
+        self.events.borrow_mut().push("publish");
+        Ok(())
+    }
+    fn discard(&mut self) {
+        self.events.borrow_mut().push("discard");
+    }
+}
+impl VideoSink for Display {
+    fn graphics(&mut self) -> Option<&mut dyn Graphics> {
+        if self.unavailable { None } else { Some(self) }
+    }
+    fn submit_frame(&mut self, _: VideoFrame<'_>) {
+        self.events.borrow_mut().push("pixels");
+    }
+    fn supports_repeat(&self) -> bool {
+        true
+    }
+    fn repeat_frame(&mut self) -> bool {
+        self.events.borrow_mut().push("repeat");
+        true
+    }
+}
+struct Inputs(Events);
+impl InputSource for Inputs {
+    fn poll(&mut self) {
+        self.0.borrow_mut().push("poll");
+    }
+    fn state(&self, _: u32, _: Control) -> i16 {
+        0
+    }
+}
+struct Sink;
+impl AvSink for Sink {
+    fn configure(&mut self, _: AvInfo) -> bool {
+        true
+    }
+}
+impl AudioSink for Sink {
+    fn write_samples(&mut self, samples: &[StereoSample]) -> usize {
+        samples.len()
+    }
+}
+impl Display {
+    fn step(&mut self, machine: &mut NativeSession<impl Emulator>) -> Result<Step, CoreError> {
+        let mut input = Inputs(self.events.clone());
+        machine.step(&mut Host {
+            input: &mut input,
+            video: self,
+            av: &mut Sink,
+            audio: &mut Sink,
+        })
+    }
+    fn expect(&mut self, events: &[&str]) {
+        assert_eq!(self.events.take(), events);
+    }
+}
+fn load<const FALLBACK: bool>(n: u8) -> NativeSession<Machine<FALLBACK>> {
+    NativeSession::load(Content::Bytes(&[n])).unwrap()
+}
+
+#[test]
+fn no_device_before_poll_and_no_late_switch_in_either_direction() {
+    let mut display = Display {
+        unavailable: true,
+        ..Default::default()
+    };
+    let mut required = load::<false>(0);
+    assert!(display.step(&mut required).is_err());
+    display.expect(&[]);
+    let mut software = load::<true>(0);
+    display.step(&mut software).unwrap();
+    display.unavailable = false;
+    software.reset().unwrap();
+    display.step(&mut software).unwrap();
+    display.expect(&["poll", "pixels", "poll", "pixels"]);
+    let mut accelerated = load::<true>(0);
+    display.step(&mut accelerated).unwrap();
+    display.step(&mut accelerated).unwrap();
+    display.expect(&[
+        "create", "poll", "rebuild", "publish", "poll", "draw", "publish",
+    ]);
+    display.unavailable = true;
+    assert!(display.step(&mut accelerated).is_err());
+    display.expect(&[]);
+}
+
+#[test]
+fn repeat_history_belongs_to_the_device_generation_and_guest_timeline() {
+    let mut session = load::<false>(1);
+    let mut display = Display::default();
+    display.step(&mut session).unwrap();
+    display.step(&mut session).unwrap();
+    display.expect(&["create", "poll", "rebuild", "publish", "poll", "repeat"]);
+    session.reset().unwrap();
+    display.step(&mut session).unwrap();
+    display.expect(&["poll", "rebuild", "publish"]);
+    display.driver = None; // unexpected loss: no calls into the old context
+    display.step(&mut session).unwrap();
+    display.driver.take().unwrap().destroy();
+    display.expect(&["create", "poll", "rebuild", "publish", "destroy"]);
+}
+
+#[test]
+fn ignored_render_errors_double_submission_and_publication_failure_are_terminal() {
+    for n in [9, 2, 3, 0] {
+        let mut session = load::<true>(n);
+        let mut display = Display {
+            fail_publish: n == 0,
+            ..Default::default()
+        };
+        assert!(display.step(&mut session).is_err());
+        assert!(display.step(&mut session).is_err());
+        display.expect(&["create", "poll", "rebuild", "discard"]);
+    }
+}
+
+#[test]
+fn invalid_slice_cannot_hide_an_output_or_format_violation() {
+    let mut display = Display::default();
+    let mut hardware = load::<true>(4);
+    assert!(display.step(&mut hardware).is_err());
+    display.expect(&["create", "poll", "rebuild", "discard"]);
+
+    display.unavailable = true;
+    let mut pixels = load::<true>(5);
+    assert!(display.step(&mut pixels).is_err());
+    display.expect(&["poll"]);
+}
+
+#[test]
+fn observer_failure_discards_the_frame() {
+    let mut session = load::<false>(0);
+    let mut display = Display::default();
+    let mut input = Inputs(display.events.clone());
+    let mut host = Host {
+        video: &mut display,
+        input: &mut input,
+        av: &mut Sink,
+        audio: &mut Sink,
+    };
+    assert!(session.step_observed(&mut host, &mut ()).is_err());
+    display.expect(&["create", "poll", "rebuild", "discard"]);
+}

@@ -1,0 +1,264 @@
+use std::any::Any;
+use std::ffi::CString;
+
+use glow::HasContext;
+use retroflux_core::graphics::{Api, Driver, Generation, GlRequirements, GraphicsError, Video};
+use retroflux_graphics::gl::GlContext;
+use retroflux_libretro_sys::{RETRO_HW_CONTEXT_OPENGL_CORE, retro_hw_render_callback};
+
+use super::{Gl, Hardware};
+use crate::loader::offscreen::Device;
+
+struct Desktop {
+    hardware: Hardware,
+    driver: Option<Driver<GlContext>>,
+}
+
+pub(in crate::loader) fn create(
+    video: Video,
+    req: GlRequirements,
+    extent: (u32, u32),
+) -> Result<(Box<dyn Device>, Generation), GraphicsError> {
+    let gl = Gl::create(retro_hw_render_callback {
+        context_type: RETRO_HW_CONTEXT_OPENGL_CORE,
+        version_major: req.major.into(),
+        version_minor: req.minor.into(),
+        depth: req.depth || req.stencil,
+        stencil: req.stencil,
+        bottom_left_origin: req.bottom_left,
+        context_reset: None,
+        context_destroy: None,
+        get_current_framebuffer: None,
+        get_proc_address: None,
+        cache_context: false,
+        debug_context: false,
+    })?;
+    let mut hardware = Hardware::Gl(Box::new(gl));
+    let _current = hardware.bind()?;
+    // SAFETY: The owner keeps this desktop context and its GL implementation
+    // alive, with a current-context guard around every renderer call.
+    let mut context = unsafe {
+        GlContext::load(|name| {
+            let name = CString::new(name).expect("GL symbol");
+            hardware
+                .proc_address(&name)
+                .map_or(std::ptr::null(), |f| f as *const _)
+        })?
+    };
+    let version = context.gl().version();
+    if (version.major, version.minor) < (req.major.into(), req.minor.into()) {
+        return Err(format!("insufficient GL version {version:?}").into());
+    }
+    resize(&mut hardware, extent)?;
+    context.set_framebuffer(hardware.framebuffer() as u32);
+    let driver = Driver::create(video, context, Api::Gl(req))?;
+    let generation = driver.generation();
+    Ok((
+        Box::new(Desktop {
+            hardware,
+            driver: Some(driver),
+        }),
+        generation,
+    ))
+}
+
+// Requires the owning context to be current. Never retire the previous FBO
+// until the replacement and all its attachments are complete.
+fn resize(hardware: &mut Hardware, (width, height): (u32, u32)) -> Result<(), GraphicsError> {
+    #[cfg(target_os = "macos")]
+    let Hardware::Gl(gl) = hardware;
+    #[cfg(target_os = "linux")]
+    let Hardware::Gl(gl) = hardware else {
+        unreachable!()
+    };
+    if gl
+        .target
+        .as_ref()
+        .is_some_and(|t| (t.width, t.height) == (width, height))
+    {
+        return Ok(());
+    }
+    let target = gl.create_target(width, height)?;
+    if let Some(old) = gl.target.replace(target) {
+        // SAFETY: Both targets belong to this current GL context.
+        unsafe { old.destroy() };
+    }
+    Ok(())
+}
+
+impl Device for Desktop {
+    fn prepare(&mut self, extent: (u32, u32)) -> Result<Generation, GraphicsError> {
+        let _current = self.hardware.bind()?;
+        resize(&mut self.hardware, extent)?;
+        Ok(self.driver.as_ref().unwrap().generation())
+    }
+
+    fn render(
+        &mut self,
+        picture: &dyn Any,
+        extent: (u32, u32),
+        invalidated: bool,
+    ) -> Result<(), GraphicsError> {
+        let _current = self.hardware.bind()?;
+        // The guest can reconfigure AV after prepare, before its first draw.
+        resize(&mut self.hardware, extent)?;
+        let driver = self.driver.as_mut().unwrap();
+        driver
+            .context_mut()
+            .set_framebuffer(self.hardware.framebuffer() as u32);
+        driver.render(picture, extent, invalidated)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    fn connect(&mut self, output: retroflux_gpu::Output) -> Result<(), String> {
+        self.hardware.connect(output)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    fn transfer(
+        &mut self,
+        (width, height): (u32, u32),
+    ) -> Result<Option<retroflux_gpu::Frame>, GraphicsError> {
+        let _current = self.hardware.bind()?;
+        Ok(self.hardware.render(width, height)?)
+    }
+
+    fn read(
+        &mut self,
+        (width, height): (u32, u32),
+        pixels: &mut Vec<u8>,
+    ) -> Result<(), GraphicsError> {
+        let _current = self.hardware.bind()?;
+        self.hardware.read(width, height, pixels)?;
+        Ok(())
+    }
+}
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        if let Ok(_current) = self.hardware.bind() {
+            self.driver.take().unwrap().destroy();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::OffscreenVideo;
+    use retroflux_core::graphics::{Graphics, Renderer, Renderers, SessionId};
+    use retroflux_core::{PixelFormat, VideoFrame, VideoSink};
+    use retroflux_graphics::gl::GlFrame;
+
+    struct Clear;
+    impl Renderer<GlContext, ()> for Clear {
+        const REQUIREMENTS: GlRequirements = GlRequirements::core(3, 3);
+
+        fn create(_: &GlContext) -> Result<Self, GraphicsError> {
+            Ok(Self)
+        }
+
+        fn render(&mut self, frame: GlFrame<'_>, _: &()) -> Result<(), GraphicsError> {
+            let gl = frame.gl();
+            // SAFETY: The host supplies a live FBO in the current context.
+            unsafe {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, frame.framebuffer());
+                gl.clear_color(1., 0., 0., 1.);
+                gl.clear(glow::COLOR_BUFFER_BIT);
+            }
+            Ok(())
+        }
+    }
+
+    struct Capture(Vec<u8>);
+    impl VideoSink for Capture {
+        fn submit_frame(&mut self, frame: VideoFrame<'_>) {
+            assert_eq!(frame.format, PixelFormat::Xrgb8888);
+            assert_eq!((frame.width, frame.height, frame.pitch), (3, 2, 12));
+            self.0.extend_from_slice(frame.data);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "linux", ignore = "requires desktop EGL")]
+    fn resized_frames_publish_only_on_finish_and_sessions_get_distinct_devices() {
+        let video = Renderers::new().with::<GlContext, Clear>().video();
+        let mut host = OffscreenVideo::new(Capture(Vec::new()));
+        let id = SessionId::new();
+        assert_eq!(host.backend(), None);
+        let first = host.prepare(id, video, (1, 1)).unwrap().unwrap();
+        host.render(&(), (1, 1), true).unwrap();
+        host.discard();
+        assert!(host.finish().is_err());
+        assert_eq!(host.prepare(id, video, (1, 1)).unwrap(), Some(first));
+        host.render(&(), (3, 2), false).unwrap();
+        assert!(host.inner().0.is_empty());
+        assert_eq!(host.readbacks(), 0);
+        host.finish().unwrap();
+        assert_eq!(host.inner().0, 0xffff0000u32.to_ne_bytes().repeat(6));
+        assert_eq!(host.readbacks(), 1);
+        let second = host
+            .prepare(SessionId::new(), video, (3, 2))
+            .unwrap()
+            .unwrap();
+        assert_ne!(first, second);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[test]
+    #[ignore = "requires matching Vulkan and desktop GL devices with external FD support"]
+    fn display_lease_survives_resize_and_declining_sink_obeys_required() {
+        #[derive(Default)]
+        struct Sink {
+            first: Option<retroflux_gpu::Frame>,
+            pixels: Vec<u8>,
+        }
+        impl VideoSink for Sink {
+            fn submit_external(&mut self, resource: &dyn Any) -> bool {
+                let frame = resource.downcast_ref::<retroflux_gpu::Frame>().unwrap();
+                if self.first.is_some() {
+                    return false;
+                }
+                self.first = Some(frame.clone());
+                true
+            }
+            fn submit_frame(&mut self, frame: VideoFrame<'_>) {
+                self.pixels.extend_from_slice(frame.data);
+            }
+        }
+
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) = retroflux_gpu::open_device(&adapter, &Default::default()).unwrap();
+        let video = Renderers::new().with::<GlContext, Clear>().video();
+        for required in [true, false] {
+            let mut host = OffscreenVideo::new(Sink::default());
+            host.connect_gpu(
+                (
+                    device.clone(),
+                    queue.clone(),
+                    wgpu::TextureFormat::Rgba8UnormSrgb,
+                ),
+                required,
+            )
+            .unwrap();
+            let id = SessionId::new();
+            host.prepare(id, video, (1, 1)).unwrap().unwrap();
+            host.render(&(), (1, 1), true).unwrap();
+            host.finish().unwrap();
+            assert_eq!(host.readbacks(), 0);
+            host.prepare(id, video, (3, 2)).unwrap().unwrap();
+            host.render(&(), (3, 2), false).unwrap();
+            assert_eq!(host.finish().is_err(), required);
+            assert_eq!(host.readbacks(), u64::from(!required));
+            let sink = host.into_inner();
+            assert_eq!(sink.first.unwrap().pixels().unwrap(), [255, 0, 0, 255]);
+            assert_eq!(
+                sink.pixels,
+                0xffff0000u32
+                    .to_ne_bytes()
+                    .repeat(if required { 0 } else { 6 })
+            );
+        }
+    }
+}

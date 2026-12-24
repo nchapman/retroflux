@@ -10,10 +10,22 @@ crate-type = ["cdylib"]
 
 [features]
 oracle = ["retroflux-libretro-export/oracle"]
+gl = ["retroflux-pulse/gl", "retroflux-libretro-export/gl", "retroflux-libretro/gl"]
+vulkan = ["retroflux-pulse/vulkan", "retroflux-libretro-export/vulkan", "retroflux-libretro/vulkan"]
 
 [dependencies]
 retroflux-libretro-export = { path = "../../crates/retroflux-libretro-export" }
 retroflux-pulse = { path = "../pulse" }
+
+[dev-dependencies]
+retroflux-core.workspace = true
+retroflux-audio.workspace = true
+retroflux-input.workspace = true
+retroflux-libretro.workspace = true
+retroflux-sdk.workspace = true
+retroflux-test-host.workspace = true
+retroflux-video.workspace = true
+tempfile.workspace = true
 
 [lints.rust]
 unsafe_code = "deny"

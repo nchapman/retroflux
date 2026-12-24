@@ -1,5 +1,6 @@
 //! A single-threaded, silent Pulse viewer with its own controls and overlay.
-//! No launcher, plugin, CLI parser, device backend or shared application code.
+//! No launcher, plugin, CLI parser or shared application code. With
+//! `--features sdk-graphics`, use a direct renderer without changing the loop.
 use std::error::Error;
 use std::time::Instant;
 
@@ -19,9 +20,20 @@ impl AudioSink for Silent {
     }
 }
 
+#[cfg(all(
+    feature = "sdk-graphics",
+    any(target_os = "linux", target_os = "macos")
+))]
+type Video = retroflux_libretro::OffscreenVideo<retroflux_video::FramePublisher>;
+#[cfg(not(all(
+    feature = "sdk-graphics",
+    any(target_os = "linux", target_os = "macos")
+)))]
+type Video = retroflux_video::FramePublisher;
+
 struct Viewer<'a> {
     session: NativeSession<Pulse>,
-    player: Player,
+    player: Player<retroflux_player::NoFeedback, Video>,
     input: LiveInput<KeyCode>,
     frames: FrameReceiver,
     presenter: Presenter,
@@ -41,13 +53,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         Window::default_attributes().with_title("Pulse lab"),
         |window| {
             let session = NativeSession::<Pulse>::load(Content::None).map_err(|e| e.to_string())?;
-            let (mut player, frames) = Player::new(Instant::now());
+            let presenter = Presenter::new(window, Scale::Fit)?;
+            let (player, frames) = Player::new(Instant::now());
+            #[cfg(all(
+                feature = "sdk-graphics",
+                any(target_os = "linux", target_os = "macos")
+            ))]
+            let player = player.map_video(Video::new);
+            let mut player = player;
+            #[cfg(all(feature = "sdk-graphics", target_os = "linux"))]
+            player
+                .video_sink_mut()
+                .connect_gpu(presenter.gpu_context(), smoke)
+                .map_err(|e| e.to_string())?;
             if !player.configure(session.av_info()) {
                 return Err("invalid Pulse mode".into());
             }
             let mut bindings: [Bindings<KeyCode>; PLAYERS] = Default::default();
             bindings[0].bind_key(Button::B, Some(KeyCode::ArrowLeft));
-            let presenter = Presenter::new(window, Scale::Fit)?;
             Ok(Viewer {
                 session,
                 player,
@@ -131,6 +154,16 @@ impl Application for Viewer<'_> {
             &mut Silent,
             &mut self.input,
         )?;
+        #[cfg(all(
+            feature = "sdk-graphics",
+            any(target_os = "linux", target_os = "macos")
+        ))]
+        if self.timeout.is_some()
+            && tick.stepped
+            && self.player.video_sink_mut().backend().is_none()
+        {
+            return Err("SDK smoke test fell back to software".into());
+        }
         let panel: retroflux_ui::Element<'_, ()> = column([
             spacer(),
             text(

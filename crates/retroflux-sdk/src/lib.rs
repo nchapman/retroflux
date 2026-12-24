@@ -18,6 +18,7 @@ pub use options::{CoreOption, InputDescriptor, OptionCategory, OptionMetadata};
 pub use retroflux_core::{
     AvInfo, Button, Control, Device, Geometry, Joypad, Location, RumbleMotor, Step, StereoSample,
 };
+pub use retroflux_core::{PixelFormat, graphics::*};
 pub use session::NativeSession;
 
 /// Core-specific errors can be propagated with `?` without a shared error enum.
@@ -60,6 +61,8 @@ pub trait ObservedEmulator<O: ?Sized>: Emulator {
 /// One loaded machine. The SDK owns polling and host negotiation, not the machine state.
 pub trait Emulator: Sized {
     const INFO: CoreInfo;
+    /// Optional direct renderers. Existing software cores need not declare a format.
+    const VIDEO: Video = Video::SOFTWARE;
     /// Fixed battery storage exposed through [`FrameContext::save_ram`], at most 16 MiB.
     const SAVE_RAM_BYTES: usize = 0;
     /// Independent real-time clock storage exposed through [`FrameContext::rtc`], at most 16 MiB.

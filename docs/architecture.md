@@ -27,6 +27,7 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-signal](signal.md) | Emulator-side level integration |
 | [retroflux-dsp](dsp.md) | Fixed-point audio arithmetic, Q16 low-pass filtering and bounded stereo staging |
 | [retroflux-sdk](../crates/retroflux-sdk/src/lib.rs) | Safe `Emulator` API and `NativeSession` |
+| [retroflux-graphics](../crates/retroflux-graphics/src/lib.rs) | Optional GL Core and Vulkan context and frame bindings for [direct renderers](sdk-video.md) |
 | [retroflux-libretro-export](../crates/retroflux-libretro-export/src/lib.rs) | SDK-to-C bridge and `export_core!` macro, independent of the loader |
 | [retroflux-test-host](../crates/retroflux-test-host/src/lib.rs) | Bounded native SDK harness with scripted input and capture |
 | [retroflux-video](../crates/retroflux-video/src/lib.rs) | Capture, software conversion, latest-frame exchange and optional GPU presentation |
@@ -151,10 +152,12 @@ The same `Emulator` implementation takes two paths:
 
 The [SDK](../CORE_SDK.md) accepts bytes or explicitly supported no-content
 loads. It polls once per frame and lends the machine a `FrameContext` for
-input, software video, stereo audio and AV changes. Native and exported cores
+input, video, stereo audio and AV changes. Native and exported cores
 can opt into options, battery RAM, RTC, snapshots and system/video RAM views.
-The [hardware video proposal](sdk-video.md) describes how to extend these
-two paths together; the existing libretro loader is not an SDK renderer.
+For [hardware video](sdk-video.md) the host owns the graphics device and
+a renderer instance per generation. A core records direct GL Core or Vulkan
+commands; the SDK manages selection and frame publication, not drawing.
+The offscreen provider reuses the loader's device code without loading a C core.
 Storage sizes are fixed for a load. The exporter exposes stable battery and
 RTC buffers until unload, but refreshes copies of the observation views on
 data queries. Those views are not saves. The host chooses persistence policy.

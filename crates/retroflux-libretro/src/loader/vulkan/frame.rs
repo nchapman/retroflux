@@ -62,7 +62,7 @@ impl Shared {
 
     // A rejected refresh stays rejected across transfer retries. Only new
     // setup from the core starts a clean frame, with no stale sync handles.
-    fn setup(&self) -> MutexGuard<'_, Frame> {
+    pub(super) fn setup(&self) -> MutexGuard<'_, Frame> {
         let mut pending = lock(&self.pending);
         if pending.rejected {
             *pending = Frame::default();
@@ -229,32 +229,30 @@ unsafe extern "C" fn unlock_queue(handle: *mut c_void) {
     unsafe { &*handle.cast::<Shared>() }.release();
 }
 
-impl Interface {
-    pub fn new(
-        context: &Context,
-        proc: vk::PFN_vkGetInstanceProcAddr,
-        shared: &Arc<Shared>,
-    ) -> Self {
-        Self {
-            kind: abi::VULKAN,
-            version: 5,
-            handle: Arc::as_ptr(shared).cast_mut().cast(),
-            instance: context.instance().handle(),
-            gpu: context.gpu,
-            device: context.device.handle(),
-            device_proc: context.instance().fp_v1_0().get_device_proc_addr,
-            instance_proc: proc,
-            queue: context.queue,
-            family: context.family,
-            set_image,
-            get_sync_index,
-            get_sync_index_mask,
-            set_command_buffers,
-            wait_sync_index,
-            lock_queue,
-            unlock_queue,
-            set_signal_semaphore,
-        }
+pub(super) fn interface(
+    context: &Context,
+    proc: vk::PFN_vkGetInstanceProcAddr,
+    shared: &Arc<Shared>,
+) -> Interface {
+    Interface {
+        kind: abi::VULKAN,
+        version: 5,
+        handle: Arc::as_ptr(shared).cast_mut().cast(),
+        instance: context.instance().handle(),
+        gpu: context.gpu,
+        device: context.device.handle(),
+        device_proc: context.instance().fp_v1_0().get_device_proc_addr,
+        instance_proc: proc,
+        queue: context.queue,
+        family: context.family,
+        set_image,
+        get_sync_index,
+        get_sync_index_mask,
+        set_command_buffers,
+        wait_sync_index,
+        lock_queue,
+        unlock_queue,
+        set_signal_semaphore,
     }
 }
 

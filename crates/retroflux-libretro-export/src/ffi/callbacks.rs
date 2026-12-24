@@ -209,7 +209,7 @@ impl Callbacks {
 
 pub(super) struct Bridge<'a> {
     pub cb: &'a Callbacks,
-    pub format: PixelFormat,
+    pub format: Option<PixelFormat>,
     pub av: &'a Cell<AvInfo>,
     pub geometry: VideoGeometry,
     pub last_pitch: &'a Cell<Option<usize>>,
@@ -387,15 +387,27 @@ impl InputSource for &Bridge<'_> {
     }
 }
 
-impl VideoSink for &Bridge<'_> {
+pub(super) struct VideoBridge<'a> {
+    pub bridge: &'a Bridge<'a>,
+    pub hardware: Option<&'a mut super::hardware::Hardware>,
+    pub pending: Option<(u32, u32)>,
+}
+
+impl VideoSink for VideoBridge<'_> {
+    fn graphics(&mut self) -> Option<&mut dyn retroflux_core::graphics::Graphics> {
+        self.hardware.as_ref()?;
+        Some(self)
+    }
+
     fn submit_frame(&mut self, frame: VideoFrame<'_>) {
-        if self.failed.load(Relaxed) {
+        if self.bridge.failed.load(Relaxed) {
             return;
         }
-        if let Some(video) = self.cb.video
-            && frame.format == self.format
-            && frame.width == self.av.get().geometry.width
-            && frame.height == self.av.get().geometry.height
+        if let Some(video) = self.bridge.cb.video
+            && self.hardware.is_none()
+            && Some(frame.format) == self.bridge.format
+            && frame.width == self.bridge.av.get().geometry.width
+            && frame.height == self.bridge.av.get().geometry.height
         {
             // SAFETY: SDK pixel rows remain borrowed through this synchronous call.
             unsafe {
@@ -406,7 +418,7 @@ impl VideoSink for &Bridge<'_> {
                     frame.pitch,
                 )
             };
-            self.last_pitch.set(Some(frame.pitch));
+            self.bridge.last_pitch.set(Some(frame.pitch));
             trace!(
                 "video format={} width={} height={} pitch={} duplicate=false",
                 super::oracle::format_name(frame.format),
@@ -415,17 +427,20 @@ impl VideoSink for &Bridge<'_> {
                 frame.pitch
             );
         } else {
-            self.failed.store(true, Relaxed);
+            self.bridge.failed.store(true, Relaxed);
         }
     }
 
     fn supports_repeat(&self) -> bool {
-        if self.failed.load(Relaxed) || self.last_pitch.get().is_none() || self.cb.video.is_none() {
+        if self.bridge.failed.load(Relaxed)
+            || self.bridge.last_pitch.get().is_none()
+            || self.bridge.cb.video.is_none()
+        {
             return false;
         }
         // Probe only on demand, once even if the SDK checks before repeating.
-        *self.can_dupe.get_or_init(|| {
-            let Some(env) = self.cb.environment else {
+        *self.bridge.can_dupe.get_or_init(|| {
+            let Some(env) = self.bridge.cb.environment else {
                 return false;
             };
             let mut supported = false;
@@ -436,7 +451,7 @@ impl VideoSink for &Bridge<'_> {
                     ptr::from_mut(&mut supported).cast(),
                 )
             };
-            available && supported && !self.failed.load(Relaxed)
+            available && supported && !self.bridge.failed.load(Relaxed)
         })
     }
 
@@ -444,19 +459,27 @@ impl VideoSink for &Bridge<'_> {
         if !self.supports_repeat() {
             return false;
         }
-        let (Some(video), Some(pitch)) = (self.cb.video, self.last_pitch.get()) else {
+        let (Some(video), Some(pitch)) = (self.bridge.cb.video, self.bridge.last_pitch.get())
+        else {
             return false;
         };
-        let g = self.av.get().geometry;
-        // SAFETY: frontend accepts null to repeat the preceding software frame.
+        let g = self.bridge.av.get().geometry;
+        if let Some(hw) = &mut self.hardware {
+            hw.repeated();
+        }
+        // SAFETY: frontend accepts null to repeat the preceding frame.
         unsafe { video(ptr::null(), g.width, g.height, pitch) };
         trace!(
             "video format={} width={} height={} pitch={pitch} duplicate=true",
-            super::oracle::format_name(self.format),
+            if self.hardware.is_some() {
+                "hardware"
+            } else {
+                super::oracle::format_name(self.bridge.format.unwrap())
+            },
             g.width,
             g.height
         );
-        !self.failed.load(Relaxed)
+        !self.bridge.failed.load(Relaxed)
     }
 }
 

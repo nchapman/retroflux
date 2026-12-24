@@ -1,4 +1,11 @@
-//! Export a synchronous SDK emulator as a software libretro core.
+//! Export a synchronous SDK emulator as a libretro core.
+//!
+//! Enable `gl` or `vulkan` to export the corresponding SDK renderers. The
+//! frontend must supply a current matching context during reset, frame and
+//! destroy, valid GL entry points or a complete Vulkan v5 interface, and
+//! retire all uses of a sync index before its wait returns. Invoke context
+//! callbacks on the owner thread between core calls, before deinit. A reset
+//! without destroy revokes the previous generation without driver cleanup.
 //!
 //! At load and on option updates, a `GET_VARIABLE` value outside the declared
 //! choices (including invalid UTF-8) selects the declared default. An unsupported
@@ -59,6 +66,10 @@ pub use retroflux_libretro_sys as sys;
 /// of `retro_*` symbols. The format must match every frame submitted by the
 /// emulator (`Rgb565`, `Xrgb1555` or `Xrgb8888`). See the crate safety contract.
 ///
+/// For cores with `Emulator::VIDEO`, use `export_core!(MyCore)` to inherit
+/// the declared backends and optional pixel fallback. An explicit format
+/// cannot add or change a declared fallback.
+///
 /// Optionally pass a constant [`VideoGeometry`] to reserve a larger framebuffer:
 /// `export_core!(MyCore, Rgb565, geometry = VideoGeometry::bounded(512, 239).with_base_width(256));`.
 /// The emulator must still configure each new frame size before submitting it.
@@ -66,16 +77,24 @@ pub use retroflux_libretro_sys as sys;
 #[macro_export]
 macro_rules! export_core {
     ($emulator:ty, $format:ident $(, geometry = $geometry:expr)? $(,)?) => {
+        $crate::export_core!(@export $emulator, Some($crate::PixelFormat::$format) $(, geometry = $geometry)?);
+    };
+    ($emulator:ty $(, geometry = $geometry:expr)? $(,)?) => {
+        $crate::export_core!(@export $emulator, None $(, geometry = $geometry)?);
+    };
+    (@export $emulator:ty, $format:expr $(, geometry = $geometry:expr)?) => {
         const _: () = {
             use $crate::{sys, Callback};
             use std::ffi::{c_char, c_void};
             std::thread_local! {
                 static STATE: std::cell::RefCell<$crate::State<$emulator>> = Default::default();
             }
+            extern "C" fn context_reset() { CORE.context_reset() }
+            extern "C" fn context_destroy() { CORE.context_destroy() }
             // SAFETY: STATE is private to this one static export instance.
             #[allow(unsafe_code)]
             static CORE: $crate::Export<$emulator> =
-                unsafe { $crate::Export::new(&STATE, $crate::PixelFormat::$format) }
+                unsafe { $crate::Export::new(&STATE, $format, context_reset, context_destroy) }
                     $(.with_geometry($geometry))?;
 
             $crate::libretro_symbols! {

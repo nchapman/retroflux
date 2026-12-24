@@ -24,6 +24,8 @@ pub(crate) mod gles;
 mod interop;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod native;
+#[cfg(feature = "gl")]
+pub(super) mod offscreen;
 #[cfg(test)]
 pub(super) mod tests;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -557,6 +559,11 @@ impl Gl {
                 .swap_interval(self.display, 0)
                 .map_err(|e| CoreError::Hardware(format!("cannot disable EGL vsync: {e}")))?;
         }
+        self.target = Some(self.create_target(width, height)?);
+        Ok(self.request.context_reset.expect("checked on negotiation"))
+    }
+
+    fn create_target(&self, width: u32, height: u32) -> Result<Box<Target>, CoreError> {
         // SAFETY: The session's GL or GLES context is current. The driver
         // dispatch table stays loaded for the lifetime of all GL calls.
         let gl = unsafe {
@@ -567,8 +574,7 @@ impl Gl {
         };
         let target = Target::new(gl, width, height, self.request.depth, self.request.stencil)
             .map_err(CoreError::Hardware)?;
-        self.target = Some(Box::new(target));
-        Ok(self.request.context_reset.expect("checked on negotiation"))
+        Ok(Box::new(target))
     }
 
     #[cfg(target_os = "linux")]

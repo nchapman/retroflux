@@ -19,11 +19,10 @@ and inverts the tone. A one-byte `.pulse` file can specify a starting column
 (0–15); no content starts at zero. The [tests](cores/pulse/tests/headless.rs)
 check pixels, samples, polling, reset and invalid content, not just frame counts.
 
-**Need hardware rendering?** The SDK and exporter currently accept software
-pixels. The frontend can host hardware-rendered libretro cores, but that
-doesn't expose a GPU to a Rust core. See the [hardware video proposal](docs/sdk-video.md)
-for how Pulse could use direct GL Core and Vulkan renderers with a shared
-lifecycle in native, exported and offscreen runs.
+**Need hardware rendering?** Register direct GL Core or Vulkan renderers
+alongside the machine. See [hardware video](docs/sdk-video.md) for Pulse's
+renderer lifecycle, optional software fallback, native host and export.
+Run `mise run sdk:graphics` on macOS or Linux with matching devices.
 
 ## Add a core
 
@@ -261,7 +260,8 @@ Keep the emulator as a normal Rust library. Put the C entry points in a separate
 `cdylib` so native users do not link global `retro_*` symbols. Copy the
 [Pulse wrapper manifest](cores/pulse-libretro/Cargo.toml), changing the package
 name and emulator dependency. Its [entire adapter](cores/pulse-libretro/src/lib.rs)
-is a single invocation of the [exporter](crates/retroflux-libretro-export):
+inherits `Emulator::VIDEO` with `export_core!(retroflux_pulse::Pulse)`.
+For a software-only core without a declaration, specify its pixel format:
 
 ```rust
 retroflux_libretro_export::export_core!(retroflux_pulse::Pulse, Rgb565);
@@ -271,7 +271,8 @@ Invoke it **once** in a dedicated library that owns all 25 libretro symbols.
 The format (`Rgb565`, `Xrgb8888` or `Xrgb1555`) must match every submitted
 frame. Only a successful in-frame negotiation may change the mode.
 Use NUL-free metadata and list extensions without dots. The wrapper
-negotiates no-content support at registration and the software format at load.
+negotiates no-content support at registration and the device or pixel format
+at load. A hardware context becomes usable only after the frontend reset.
 A null game means no content; a non-null game supplies bytes unless the core
 opts into [full-path content](#full-path-content-and-firmware).
 The frontend reads AV settings with `retro_get_system_av_info` after loading.
@@ -309,7 +310,7 @@ with a single-sample fallback when no batch callback is installed.
   polling still uses the base joypad device.
 - For unchanged video, try `frame.repeat_frame()`. Loading, resetting, restoring
   state, applying a live option or accepting a new AV configuration requires
-  a fresh presentation before a repeat. Submit pixels if it returns
+  a fresh presentation before a repeat. Draw a new frame if it returns
   false, including the first presentation and after exported mode changes.
 - A frontend may consume fewer stereo frames than submitted. The exporter
   forwards the count without buffering or retrying. `frame.write_audio` reports
@@ -321,8 +322,7 @@ contract violation stops stepping and requests frontend shutdown.
 After clean shutdown, the exporter ignores reset and rejects unserialization
 but still allows final reads. Unload and deinitialize before starting a fresh
 session. Only run trusted native code: panic containment cannot protect against invalid C pointers,
-foreign exceptions or aborts. The exporter does not provide cheats, special
-loading or hardware rendering.
+foreign exceptions or aborts. The exporter does not provide cheats or special loading.
 
 Keep [the independent diagnostic core](tests/test-core) separate from this SDK
 and exporter: otherwise a shared ABI error could hide a frontend bug. See the

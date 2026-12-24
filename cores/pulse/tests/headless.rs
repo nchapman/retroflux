@@ -107,3 +107,61 @@ fn rejects_empty_oversized_and_out_of_range_content() {
         assert!(TestHost::<Pulse>::load(Content::Bytes(bytes)).is_err());
     }
 }
+
+#[test]
+fn restoring_a_checkpoint_replays_video_and_audio_but_not_the_battery() {
+    let mut host = TestHost::<Pulse>::load(Content::Bytes(&[13])).unwrap();
+    host.restore_save_ram(&[253]).unwrap();
+    host.run_frames(2).unwrap();
+    let checkpoint = host.capture_state().unwrap();
+    assert_eq!(checkpoint, [15]);
+    host.session().set_option("pulse_stride", "2").unwrap();
+
+    let mut replay = |battery| {
+        let start = host.audio.samples().len();
+        host.input.push([((0, REVERSE), 1)].into());
+        host.input.push(Default::default());
+        host.input.push(Default::default());
+        for (column, color) in [(15, 0xf800), (13, 0x07e0), (15, 0x07e0)] {
+            host.run_frames(1).unwrap();
+            assert_bar(&host, column, color);
+        }
+        assert_eq!(host.capture_state().unwrap(), [1]);
+        assert_eq!(host.save_ram().unwrap(), [battery]);
+        let audio = host.audio.samples()[start..].to_vec();
+        assert_eq!(audio.len(), 3 * 800);
+        assert_eq!((audio[0].left, audio[800].left), (-2048, 2048));
+        host.restore_state(&checkpoint).unwrap();
+        assert_eq!(host.save_ram().unwrap(), [battery]);
+        audio
+    };
+    assert_eq!(replay(2), replay(5));
+}
+
+#[test]
+fn rejected_restore_preserves_the_next_frame() {
+    let mut host = TestHost::<Pulse>::load(Content::Bytes(&[7])).unwrap();
+    host.run_frames(1).unwrap();
+    for invalid in [&[][..], &[16], &[3, 4]] {
+        assert!(host.restore_state(invalid).is_err());
+        assert_eq!(host.capture_state().unwrap(), [8]);
+        assert_eq!(host.save_ram().unwrap(), [1]);
+    }
+    host.run_frames(1).unwrap();
+    assert_bar(&host, 8, 0x07e0);
+}
+
+#[test]
+fn display_offers_only_the_compiled_backends_and_rgb565() {
+    use retroflux_sdk::{Api, Emulator, PixelFormat};
+
+    let expected: &[Api] = &[
+        #[cfg(feature = "gl")]
+        Api::Gl(retroflux_sdk::GlRequirements::core(3, 3)),
+        #[cfg(feature = "vulkan")]
+        Api::Vulkan,
+    ];
+    assert!(Pulse::VIDEO.apis().eq(expected.iter().copied()));
+    assert_eq!(Pulse::VIDEO.hardware(), !expected.is_empty());
+    assert_eq!(Pulse::VIDEO.pixels(), Some(PixelFormat::Rgb565));
+}

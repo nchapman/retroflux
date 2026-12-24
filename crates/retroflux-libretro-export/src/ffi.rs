@@ -24,6 +24,7 @@ macro_rules! trace {
 
 mod callbacks;
 mod firmware;
+mod hardware;
 mod metadata;
 use callbacks::Callbacks;
 
@@ -113,6 +114,8 @@ pub struct State<E> {
     subclasses: BTreeMap<u32, u8>,
     controllers: Option<metadata::ControllerChoices>,
     machine: Option<Machine<E>>,
+    // Frontends may unload the machine before destroying the context.
+    hardware: Option<hardware::Hardware>,
 }
 
 impl<E> Default for State<E> {
@@ -125,13 +128,17 @@ impl<E> Default for State<E> {
             subclasses: BTreeMap::new(),
             controllers: None,
             machine: None,
+            hardware: None,
         }
     }
 }
 
 pub struct Export<E: 'static> {
     state: &'static LocalKey<RefCell<State<E>>>,
-    format: PixelFormat,
+    format: Option<PixelFormat>,
+    reset_context: extern "C" fn(),
+    destroy_context: extern "C" fn(),
+    revoked: AtomicBool,
     geometry: VideoGeometry,
     metadata: OnceLock<[CString; 3]>,
     owner: Mutex<Option<ThreadId>>,
@@ -142,6 +149,7 @@ pub struct Export<E: 'static> {
 enum Operation {
     Register,
     Active,
+    Context,
     Unload,
     Deinit,
 }
@@ -152,11 +160,39 @@ impl<E: Emulator> Export<E> {
     /// can restore stale callbacks or bypass the owner and reentry checks.
     pub const unsafe fn new(
         state: &'static LocalKey<RefCell<State<E>>>,
-        format: PixelFormat,
+        format: Option<PixelFormat>,
+        reset_context: extern "C" fn(),
+        destroy_context: extern "C" fn(),
     ) -> Self {
+        let format = match (format, E::VIDEO.pixels()) {
+            (Some(explicit), Some(declared)) => {
+                assert!(
+                    explicit as u8 == declared as u8,
+                    "conflicting exported pixel format"
+                );
+                Some(declared)
+            }
+            (Some(format), None) => {
+                assert!(
+                    !E::VIDEO.hardware(),
+                    "cannot add an undeclared pixel fallback"
+                );
+                Some(format)
+            }
+            (None, declared) => {
+                assert!(
+                    declared.is_some() || E::VIDEO.hardware(),
+                    "missing exported video format"
+                );
+                declared
+            }
+        };
         Self {
             state,
             format,
+            reset_context,
+            destroy_context,
+            revoked: AtomicBool::new(false),
             geometry: VideoGeometry::EXACT,
             metadata: OnceLock::new(),
             owner: Mutex::new(None),
@@ -210,7 +246,8 @@ impl<E: Emulator> Export<E> {
             if op == Operation::Deinit {
                 *owner = None;
                 self.failed.store(false, Relaxed);
-            } else if self.failed.load(Relaxed) {
+            } else if op != Operation::Context && self.failed.load(Relaxed) {
+                // Never request shutdown from inside a frontend driver callback.
                 self.state
                     .with_borrow_mut(|state| state.callbacks.shutdown());
                 return R::default();
@@ -359,7 +396,7 @@ impl<E: Emulator> Export<E> {
     pub unsafe fn load(&self, game: *const sys::retro_game_info) -> bool {
         trace!("load");
         let loaded = self.call(Operation::Active, |state| {
-            if !state.initialized || state.machine.is_some() {
+            if !state.initialized || state.machine.is_some() || state.hardware.is_some() {
                 return false;
             }
             // SAFETY: game info is readable for this call if non-null.
@@ -390,7 +427,10 @@ impl<E: Emulator> Export<E> {
             let Some(mut machine) = Machine::load(content, &state.callbacks, self.geometry) else {
                 return false;
             };
-            if !state.callbacks.negotiate(self.format) || self.failed.load(Relaxed) {
+            if !E::VIDEO.hardware() && !self.format.is_some_and(|f| state.callbacks.negotiate(f)) {
+                return false;
+            }
+            if self.failed.load(Relaxed) {
                 return false;
             }
             let choices = machine.session.joypad_subclasses();
@@ -415,6 +455,29 @@ impl<E: Emulator> Export<E> {
                 state.callbacks.release_rumble();
                 return false;
             }
+            // Commit last: a successful SET_HW_RENDER cannot be rolled back.
+            if E::VIDEO.hardware() {
+                state.hardware = hardware::Hardware::negotiate(
+                    E::VIDEO,
+                    machine.session.graphics_id(),
+                    &state.callbacks,
+                    self.reset_context,
+                    self.destroy_context,
+                    &self.failed,
+                );
+                if state.hardware.is_none()
+                    && (self.failed.load(Relaxed)
+                        || !self.format.is_some_and(|f| state.callbacks.negotiate(f)))
+                {
+                    state.callbacks.report(&format!(
+                        "video: no compatible frontend output for {:?} (pixel fallback: {:?})",
+                        E::VIDEO.apis().collect::<Vec<_>>(),
+                        self.format
+                    ));
+                    state.callbacks.release_rumble();
+                    return false;
+                }
+            }
             // Re-probe lazily: the next game may have a different input backend.
             state.callbacks.bitmasks.take();
             state.machine = Some(machine);
@@ -438,6 +501,53 @@ impl<E: Emulator> Export<E> {
             trace!("unload");
             state.callbacks.release_rumble();
             drop(state.machine.take());
+            if state.hardware.as_ref().is_some_and(|hw| !hw.attached()) {
+                state.hardware = None;
+            }
+        });
+    }
+
+    pub fn context_reset(&self) {
+        // Invalidate even on a rejected reentrant or wrong-thread notification:
+        // a later destroy must never free old names on a replacement context.
+        self.revoked.store(true, Relaxed);
+        self.call(Operation::Context, |state| {
+            let Some(hw) = state.hardware.as_mut() else {
+                return;
+            };
+            hw.abandon();
+            let Some(machine) = state.machine.as_ref() else {
+                return;
+            };
+            machine.last_pitch.set(None);
+            if self.failed.load(Relaxed) {
+                return;
+            }
+            self.revoked.store(false, Relaxed);
+            if let Err(error) = hw.reset(E::VIDEO, &state.callbacks) {
+                self.failed.store(true, Relaxed);
+                eprintln!("video: {:?} context reset failed: {error}", hw.api);
+            }
+        });
+    }
+
+    pub fn context_destroy(&self) {
+        let revoked = self.revoked.swap(true, Relaxed);
+        self.call(Operation::Context, |state| {
+            let Some(hw) = state.hardware.as_mut() else {
+                return;
+            };
+            if revoked {
+                hw.abandon();
+            } else if let Err(error) = hw.destroy() {
+                self.failed.store(true, Relaxed);
+                eprintln!("video: {:?} context destroy failed: {error}", hw.api);
+            }
+            if let Some(machine) = &state.machine {
+                machine.last_pitch.set(None);
+            } else {
+                state.hardware = None;
+            }
         });
     }
 
@@ -642,7 +752,11 @@ impl<E: Emulator> Export<E> {
             };
             let result = machine.session.step(&mut Host {
                 input: &mut &bridge,
-                video: &mut &bridge,
+                video: &mut callbacks::VideoBridge {
+                    bridge: &bridge,
+                    hardware: state.hardware.as_mut(),
+                    pending: None,
+                },
                 audio: &mut &bridge,
                 av: &mut &bridge,
             });
@@ -650,7 +764,12 @@ impl<E: Emulator> Export<E> {
                 Ok(Step::Continue) => {}
                 // The frontend still needs save RAM and state before unload.
                 Ok(Step::Shutdown) => state.callbacks.shutdown(),
-                Err(_) => self.failed.store(true, Relaxed),
+                Err(error) => {
+                    self.failed.store(true, Relaxed);
+                    if let Some(hw) = &state.hardware {
+                        eprintln!("video: {:?} frame failed: {error}", hw.api);
+                    }
+                }
             }
         });
     }

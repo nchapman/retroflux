@@ -556,8 +556,10 @@ mod tests {
         thread_local! {
             static STATE: RefCell<crate::State<Core<true, true>>> = RefCell::default();
         }
+        extern "C" fn noop() {}
         // SAFETY: This export has exclusive access to its own TLS slot.
-        let export = unsafe { crate::Export::new(&STATE, crate::PixelFormat::Xrgb1555) };
+        let export =
+            unsafe { crate::Export::new(&STATE, Some(crate::PixelFormat::Xrgb1555), noop, noop) };
         for env in [
             environment::<0, false> as unsafe extern "C" fn(_, _) -> _,
             environment::<2, true>,

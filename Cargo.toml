@@ -56,6 +56,7 @@ retroflux-time = { path = "crates/retroflux-time" }
 retroflux-signal = { path = "crates/retroflux-signal" }
 retroflux-test-host = { path = "crates/retroflux-test-host" }
 retroflux-gpu = { path = "crates/retroflux-gpu" }
+retroflux-graphics = { path = "crates/retroflux-graphics" }
 retroflux-core = { path = "crates/retroflux-core" }
 retroflux-libretro-sys = { path = "crates/retroflux-libretro-sys" }
 retroflux-libretro = { path = "crates/retroflux-libretro" }

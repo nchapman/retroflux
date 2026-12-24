@@ -17,6 +17,8 @@ mod frame;
 mod gpu;
 #[cfg(feature = "gpu")]
 mod native;
+#[cfg(feature = "vulkan")]
+pub(super) mod offscreen;
 mod readback;
 #[cfg(test)]
 pub(super) mod tests;
@@ -100,7 +102,7 @@ impl Vulkan {
         let context = Context::new(self.entry, hooks)?;
         let readback = Readback::new(&context)?;
         let shared = Arc::new(Shared::default());
-        let interface = Interface::new(
+        let interface = frame::interface(
             &context,
             self.entry.static_fn().get_instance_proc_addr,
             &shared,

@@ -85,7 +85,7 @@ not just a display whose refresh rate happens to match the core.
   content overrides, extended game info and VFS lifetimes. Don't expose host
   paths by default. Cover multi-file content, subsystems and disk control with
   real workloads.
-- **Hardware video:** [prove Pulse across the platform](docs/sdk-video.md#implementation-and-release-gates):
+- **Hardware video:** [extend Pulse coverage](docs/sdk-video.md#implementation-and-release-gates):
   share renderer lifecycle, keep GL and Vulkan calls direct, and verify native
   and exported runs on screen and offscreen. Use independent C fixtures
   for import and export checks. Keep software-only cores device-free.
@@ -114,7 +114,7 @@ and outcome. A smoke test doesn't establish the entire row.
 | mGBA | Save memory and content loading | Candidate |
 | Genesis Plus GX | Multiple systems and controller configurations | Candidate |
 | Beetle PSX | More demanding content and system requirements | Candidate |
-| Hardware-rendered cores | Graphics context negotiation and resource sharing, not just GPU presentation | [Libretro hosting](docs/compatibility.md#flycast-on-linux) and [Wayland fixtures](docs/hardware-bench.md#presentation-gate); [SDK and export proposed](docs/sdk-video.md) |
+| Hardware-rendered cores | Graphics context negotiation and resource sharing, not just GPU presentation | [Libretro hosting](docs/compatibility.md#flycast-on-linux) and [Wayland fixtures](docs/hardware-bench.md#presentation-gate); [direct SDK renderers and Pulse export](docs/sdk-video.md) |
 
 ### Later, not prerequisites
 

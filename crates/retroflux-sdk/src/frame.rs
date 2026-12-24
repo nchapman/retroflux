@@ -2,7 +2,16 @@ use std::cell::Cell;
 
 use retroflux_core::{AudioSink, AvInfo, AvSink, InputSource, PixelFormat, VideoFrame, VideoSink};
 
-use crate::{Control, CoreError, StereoSample};
+use crate::{Control, CoreError, Output, Renderers, StereoSample};
+
+pub(crate) enum Submission {
+    Pixels(Option<PixelFormat>),
+    Idle,
+    Drawing,
+    Ready,
+    Repeated,
+    Failed,
+}
 
 /// Packed rows in native byte order. Format determines the pixel word type.
 pub enum Pixels<'a, const W: usize, const H: usize> {
@@ -21,9 +30,71 @@ pub struct FrameContext<'a> {
     pub(crate) input: &'a dyn InputSource,
     pub(crate) audio: &'a mut dyn AudioSink,
     pub(crate) video: &'a mut dyn VideoSink,
+    pub(crate) submission: Submission,
 }
 
 impl FrameContext<'_> {
+    /// Selected before input is polled, fixed for the loaded machine.
+    pub fn output(&self) -> Output {
+        match self.submission {
+            Submission::Pixels(_) => Output::Pixels,
+            _ => Output::Hardware,
+        }
+    }
+
+    /// Draw with the selected renderer, borrowing the picture only until return.
+    /// The session publishes only after the guest and AV validation succeed.
+    pub fn render<P: 'static>(
+        &mut self,
+        _display: &Renderers<P>,
+        picture: &P,
+    ) -> Result<(), CoreError> {
+        if !matches!(self.submission, Submission::Idle) {
+            return self.reject("hardware output unavailable or already submitted");
+        }
+        self.submission = Submission::Drawing;
+        let size = self.mode.geometry;
+        self.video
+            .graphics()
+            .ok_or("graphics provider disappeared")?
+            .render(picture, (size.width, size.height), !*self.can_repeat)?;
+        self.submission = Submission::Ready;
+        Ok(())
+    }
+
+    fn reject(&mut self, message: &'static str) -> Result<(), CoreError> {
+        self.submission = match self.submission {
+            Submission::Drawing | Submission::Ready => Submission::Drawing,
+            _ => Submission::Failed,
+        };
+        Err(message.into())
+    }
+
+    fn check_pixels(&mut self, format: PixelFormat) -> Result<(), CoreError> {
+        match self.submission {
+            Submission::Pixels(expected) if expected.is_none_or(|f| f == format) => Ok(()),
+            _ => self.reject("pixel submission does not match selected video output"),
+        }
+    }
+
+    pub(crate) fn commit(&mut self) -> Result<(), CoreError> {
+        match self.submission {
+            Submission::Ready => {
+                self.video
+                    .graphics()
+                    .ok_or("graphics provider disappeared")?
+                    .finish()?;
+                self.submission = Submission::Idle;
+                *self.can_repeat = true;
+                Ok(())
+            }
+            Submission::Drawing | Submission::Failed => {
+                Err("invalid or failed graphics submission".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Battery-backed bytes shared with the frontend between frames.
     pub fn save_ram(&self) -> &[Cell<u8>] {
         self.battery
@@ -57,7 +128,10 @@ impl FrameContext<'_> {
     /// Apply a complete mode now. Update the machine's AV info only on success.
     #[must_use]
     pub fn configure(&mut self, info: AvInfo) -> bool {
-        if !info.is_valid() || !self.av.configure(info) {
+        if !matches!(self.submission, Submission::Idle | Submission::Pixels(_))
+            || !info.is_valid()
+            || !self.av.configure(info)
+        {
             return false;
         }
         *self.mode = info;
@@ -78,10 +152,21 @@ impl FrameContext<'_> {
 
     /// Present the previous frame again if available; otherwise draw normally.
     /// A new load, reset, restore, live option or accepted AV configuration
-    /// requires a fresh presentation before another repeat.
+    /// requires a fresh presentation before another repeat. Pixel sinks can
+    /// receive multiple presentations per step; hardware gets one draw or repeat.
     #[must_use]
     pub fn repeat_frame(&mut self) -> bool {
-        *self.can_repeat && self.video.supports_repeat() && self.video.repeat_frame()
+        if !matches!(self.submission, Submission::Idle | Submission::Pixels(_))
+            || !*self.can_repeat
+            || !self.video.supports_repeat()
+            || !self.video.repeat_frame()
+        {
+            return false;
+        }
+        if matches!(self.submission, Submission::Idle) {
+            self.submission = Submission::Repeated;
+        }
+        true
     }
 
     /// Read all digital controls from the already-polled port, e.g.
@@ -152,6 +237,9 @@ impl FrameContext<'_> {
         stride: usize,
         format: PixelFormat,
     ) -> Result<(), CoreError> {
+        // A wrong output or format is a protocol violation even if the
+        // slice is malformed. Correct-mode buffer errors remain recoverable.
+        self.check_pixels(format)?;
         if width == 0 || height == 0 || stride < width as usize {
             return Err("invalid frame dimensions or stride".into());
         }
@@ -190,6 +278,9 @@ impl FrameContext<'_> {
                 bytemuck::cast_slice(rows.as_flattened()),
             ),
         };
+        if self.check_pixels(format).is_err() {
+            return;
+        }
         *self.can_repeat = true;
         self.video.submit_frame(VideoFrame {
             data,
@@ -198,6 +289,16 @@ impl FrameContext<'_> {
             pitch: data.len() / H,
             format,
         });
+    }
+}
+
+impl Drop for FrameContext<'_> {
+    fn drop(&mut self) {
+        if matches!(self.submission, Submission::Ready | Submission::Drawing)
+            && let Some(graphics) = self.video.graphics()
+        {
+            graphics.discard();
+        }
     }
 }
 

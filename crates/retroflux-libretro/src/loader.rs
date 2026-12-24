@@ -22,6 +22,11 @@ mod input;
 mod native;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use native::{NativeComposition, NativeOverlay, NativePresentation, NativeWindow};
+#[cfg(any(
+    all(feature = "gl", any(target_os = "linux", target_os = "macos")),
+    all(feature = "vulkan", target_os = "linux")
+))]
+pub(crate) mod offscreen;
 mod options;
 mod perf;
 mod report;

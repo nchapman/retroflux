@@ -15,9 +15,12 @@ crate-type = ["cdylib"]
 
 [features]
 oracle = []
+gl = ["dep:retroflux-graphics", "retroflux-graphics/gl"]
+vulkan = ["dep:retroflux-graphics", "retroflux-graphics/vulkan", "retroflux-libretro-sys/vulkan"]
 
 [dependencies]
 retroflux-core.workspace = true
+retroflux-graphics = { workspace = true, optional = true }
 retroflux-libretro-sys.workspace = true
 retroflux-sdk.workspace = true
 

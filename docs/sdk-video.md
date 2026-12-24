@@ -1,116 +1,84 @@
 # Hardware video for Rust cores
 
-**Design proposal, not a shipped API.** Today a Rust core can [submit software
-pixels](../CORE_SDK.md#optional-capabilities). Retroflux can [host GL and Vulkan
-libretro cores](architecture.md#hardware-transfer-and-effects), but the SDK and
-[exporter](../crates/retroflux-libretro-export/src/lib.rs) cannot produce those
-hardware frames. A GPU-accelerated window does not close that gap.
-
-**Goal:** write the machine and its drawing code once. Run it directly in a
-Rust application, test it offscreen and export it to a different frontend.
-No emulator should have to implement a window, a menu, or a libretro callback.
-No player should have to choose a transfer mode.
+Render directly with **GL Core on macOS and Linux** or **Vulkan on Linux**.
+The host selects among the renderers you register. The base [SDK](../CORE_SDK.md)
+and [host contract](../crates/retroflux-core/src/graphics.rs) have no driver
+dependencies. Existing software cores don't need to change.
 
 **Share the lifecycle, not a drawing language.** The SDK arranges a usable
-device, calls the core's renderer and hands the result to the host. The
-renderer issues OpenGL or Vulkan commands directly. There is no SDK draw
-executor, mandatory shader language or translation of one API into another.
-A core can support one backend, several, or just software. The tradeoff is
-explicit: targeting two graphics APIs may require two renderer implementations.
+device, calls the core's renderer and hands the result to the host. No SDK
+commands, shader language or per-draw translation. Targeting both APIs can
+mean writing two renderers. Neither backend nor software fallback is mandatory.
 
 ## Start with Pulse
 
-Use [Pulse](../cores/pulse/src/lib.rs), our existing ROM-free SDK example.
-Its [headless tests](../cores/pulse/tests/headless.rs) check the 16×8 scan bar,
-input, audio and reset. Pulse also implements save RAM and snapshots.
-Keep its default build software-only. Add optional GL
-Core and Vulkan renderers to **that machine**, not a second emulator loop.
+[Pulse](../cores/pulse/src/lib.rs) is our ROM-free reference core. Its default
+build is software-only. To exercise the device adapters and the export, run:
 
-Here is the intended author experience. All new names are **API sketches**,
-not code that compiles against today's SDK:
-
-```rust
-// Hardware-enabled build. A core can register just one renderer.
-const DISPLAY: Renderers<Bar> = Renderers::new()
-    .gl::<PulseGl>()
-    .vulkan::<PulseVk>()
-    .or_pixels(PixelFormat::Rgb565);
-
-// Inside impl Emulator for Pulse:
-const VIDEO: Video = DISPLAY.video();
-
-fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
-    let reverse = frame.input(0, REVERSE) != 0;
-    let bar = Bar { column: self.column, reverse };
-
-    match frame.output() {
-        Output::Hardware => frame.render(&DISPLAY, &bar)?,
-        Output::Pixels => bar.present_rgb565(frame),
-    }
-
-    self.write_tone_and_advance(frame, reverse)?;
-    Ok(Step::Continue)
-}
+```sh
+mise run sdk:graphics
+mise exec -- cargo run --release --locked -p retroflux-window --example custom_player --features sdk-graphics -- --smoke
 ```
 
-A hardware-only core omits the fallback and calls `render` directly.
-A software-only core declares nothing and keeps using `frame.present(...)`.
-No extra dependency, empty renderer, device probe or new required trait method.
-Keep `export_core!(Pulse, Rgb565)` working. A hardware wrapper should use
-`export_core!(Pulse)` and read the same declaration, including any software
-format. Reject conflicting declarations. Preserve geometry bounds and scaling.
+Enable `gl` or `vulkan` on `retroflux-graphics` in your core and on
+`retroflux-libretro-export` in your wrapper. Follow the [Pulse manifest](../cores/pulse/Cargo.toml)
+for conditional registration. With both enabled the declaration is:
 
-`DISPLAY` is a typed registration, not a device. Its input type connects
-both renderers to the same data at compile time. The SDK borrows that input
-only for the call. A larger core could pass a reference to its video chip;
-it needn't copy VRAM or build a display list for Retroflux. Never expose
-libretro callbacks, untyped resources or the host's window in the machine.
+```rust
+use retroflux_graphics::{gl::GlContext, vulkan::VkContext};
+use retroflux_sdk::{Output, PixelFormat, Renderers, Video};
+
+const DISPLAY: Renderers<Bar> = Renderers::new()
+    .with::<GlContext, PulseGl>()
+    .with::<VkContext, PulseVk>()
+    .or_pixels(PixelFormat::Rgb565);
+
+// In impl Emulator for Pulse:
+const VIDEO: Video = DISPLAY.video();
+
+// In run_frame, after sampling input:
+let bar = Bar { column: self.column, reverse };
+match frame.output() {
+    Output::Hardware => frame.render(&DISPLAY, &bar)?,
+    Output::Pixels => bar.present_rgb565(frame),
+}
+// Generate audio and advance the machine once, regardless of renderer.
+```
+
+A hardware-only core omits `or_pixels` and calls `render` directly. `Bar`
+is Pulse's picture type, borrowed only for the call. A larger core can use its
+video chip as the picture type and pass `&self.video` without copying VRAM
+or building a display list. The type must be `'static`, not the reference.
+The [wrapper](../cores/pulse-libretro/src/lib.rs) uses
+`retroflux_libretro_export::export_core!(retroflux_pulse::Pulse);` for all
+builds. The one-argument form inherits the registered backends and pixel
+format. An explicit format cannot add or change a hardware core's fallback.
 
 ### Same hooks, different targets
 
-```rust
-impl Renderer<GlCore, Bar> for PulseGl {
-    const REQUIREMENTS: GlRequirements = GlRequirements::core(3, 3);
+Implement `Renderer<GlContext, Bar>` or `Renderer<VkContext, Bar>`. See the
+working [GL renderer](../cores/pulse/src/gl.rs) and [Vulkan renderer](../cores/pulse/src/vk.rs).
 
-    fn create(gl: &GlContext<'_>) -> Result<Self, GraphicsError> {
-        Self::build(gl)
-    }
-
-    fn render(&mut self, target: GlFrame<'_>, bar: &Bar) -> Result<(), GraphicsError> {
-        self.draw(target.gl(), target.framebuffer(), target.extent(), bar)
-    }
-
-    fn destroy(self, gl: &GlContext<'_>) {
-        self.release(gl);
-    }
-}
-```
-
-`Renderer<Vulkan, Bar>` uses the same three hooks with `VkRequirements`,
-`VkContext` and `VkFrame`. Those types should make the backend's rules
-visible rather than passing a bag of optional fields:
-
-| | GL Core | Vulkan |
+| Hook | GL Core | Vulkan |
 | --- | --- | --- |
-| Declare | Version, depth/stencil and origin | API version, required device features, extensions and queue capabilities |
-| Create | Current context and resolved entry points | Borrowed device, enabled capabilities, queue family and sync slots |
-| Render | Current borrowed draw FBO and active extent | Reusable slot, output image/view, layout contract and command recording access |
-| Complete | Return after drawing; no window swap | Finish recording; the adapter hands off commands and image with the required synchronization |
+| `REQUIREMENTS` | `GlRequirements::core(3, 3)`, depth/stencil and origin | `()`: Vulkan 1.0 graphics queue, no optional device features assumed |
+| `create` | Current context and resolved `glow` entry points | Borrowed `ash` instance, physical device, device and graphics family |
+| `render` | Bind the current `GlFrame` framebuffer and draw its active extent | Record directly in the primary command buffer supplied by `VkFrame` |
+| `destroy` | Release owned resources with the original context current | Release renderer-owned resources after retirement |
 
-Make the common Vulkan path supply an output and command buffer per available
-slot. A renderer should also be able to supply its own compatible image and
-recorded commands without an extra blit. That path needs an explicit lease
-covering layout, ownership, waits and release; don't accept a bare image handle.
-Never assume a private queue or that the frontend enabled every device feature.
+The [Vulkan adapter](../crates/retroflux-graphics/src/vulkan.rs) supplies a
+top-down RGBA8 UNORM image per sync slot. Enter and return outside a render
+pass with the image in `COLOR_ATTACHMENT_OPTIMAL`. Synchronize your own draws.
+Don't submit the buffer yourself. Key framebuffer caches by `slot()` and
+`target_id()`; a resize can replace the image in a slot. Arbitrary output
+images, private submissions and custom extension negotiation aren't supported.
 
-Authors own shaders, buffers, pipelines, textures, caches and draw order.
-The SDK should provide convenient access to established API bindings, not
-wrap every draw. Keep backend dependencies opt-in. Scoped wrappers prevent
-safe code from keeping a frame borrow or sending it to another thread.
-Raw driver calls still carry unsafe obligations, including not retaining
-borrowed handles, destroying the host's device or bypassing queue rules.
-Document those obligations at the backend boundary. No safe wrapper can
-validate arbitrary commands after the fact.
+The [GL adapter](../crates/retroflux-graphics/src/gl.rs) supplies a borrowed
+draw FBO per fresh frame. Never cache it or swap the host window. Both
+adapters scope the target to the owner thread and draw call. Raw driver
+calls are still unsafe: don't retain borrowed handles beyond their lifetime,
+delete host objects or bypass queue rules. The SDK can't validate arbitrary
+driver commands after the fact.
 
 ### Initialization and management
 
@@ -143,8 +111,8 @@ choice, not software emulation. Report the failed phase, backend, required
 and available capabilities, and driver error. For example:
 
 ```text
-video: Pulse / Vulkan unavailable: no compatible queue; selected GL Core 3.3
-video: GL Core required; host offers pixels only; supply an offscreen device
+offscreen: Vulkan unavailable: not enabled for this host; selected pixels
+Console requires hardware video ([Vulkan]); no compatible graphics provider
 ```
 
 ## One host contract
@@ -160,48 +128,50 @@ Same Rust core → SDK renderer → export adapter → external frontend's devic
 When Retroflux runs its own export, both adapters participate but only the
 host composes. Existing imported C cores keep issuing their own commands.
 
-- **Core and SDK:** preserve the four borrowed [host services](../crates/retroflux-core/src/lib.rs).
-  Give [`VideoSink`](../crates/retroflux-core/src/video.rs) an optional,
-  object-safe graphics provider, unsupported by default. Keep driver types
-  out of the base SDK. Share selection, repeat tracking and a frame guard in
-  [`NativeSession::step_with`](../crates/retroflux-sdk/src/session.rs) across
-  normal, observed and exported execution. Check the session binding and
-  device generation before polling input; never retain a borrowed sink.
-  Latch failed renders, reject double submission and discard unpublished
-  work on error. Preserve the existing software path.
-- **Optional graphics integration:** define typed renderer registration
-  and backend adapters. Bind one renderer to the session's graphics provider
-  on its owner thread. Persist it across frame borrows, outside serialized
-  machine state. Dispatch at the frame boundary, not per draw. Extract
-  reusable device and target management from the loader only where shared.
-- **Native and embedded hosts:** supply the provider and destination through
-  public interfaces. Use retained game targets on same-device surfaces.
-  For a separate presenter, hand off a compatible owned lease via
-  [`FramePublisher`](../crates/retroflux-video/src/software/channel.rs) or
-  explicitly account for readback. Bound in-flight storage and release
-  skipped frames. [`submit_external`](../crates/retroflux-core/src/video.rs)
-  is a transport mechanism, not a way to borrow an FBO or negotiate a device.
-- **Loader and exporter:** translate between the same lifecycle and the
-  two sides of the C ABI. Keep foreign callbacks in those adapters and
-  shared ABI definitions in `retroflux-libretro-sys`. No loader dependency
-  in the exporter or core, and no libretro types in the graphics contract.
-- **Presentation:** preserve the unfiltered active image for pause, previews
-  and capture. Apply player effects and UI only for display. A zero-size
-  window suspends presentation, not retention or emulation.
+[`VideoSink::graphics`](../crates/retroflux-core/src/video.rs) defaults to
+`None`. Hosts that return a provider keep it alive across frames.
+[`NativeSession::step_with`](../crates/retroflux-sdk/src/session.rs) checks the
+binding and generation before polling input in normal, observed and exported
+execution. For a fresh hardware frame, the provider renders first, then
+publishes only after the emulator, observer and AV checks succeed. Errors
+discard unpublished work. Software submissions keep their existing synchronous
+behavior. A wrong output or format is terminal, even if the core ignores it.
 
-An embedder should be able to use the existing [streaming test host](../crates/retroflux-test-host/src/lib.rs)
-with a proposed offscreen provider rather than a separate GPU test runner:
+Native hosts can pass an owned GPU lease to
+[`FramePublisher`](../crates/retroflux-video/src/software/channel.rs) via
+[`submit_external`](../crates/retroflux-core/src/video.rs). The publisher
+retains the unfiltered image for pause, previews and capture. Effects and UI
+apply only at display time. The exporter uses the same renderer lifecycle,
+but hands the result to the frontend over the C ABI. Neither the exporter
+nor the core depends on the loader.
+
+### Connect a host
+
+The [offscreen adapter](../crates/retroflux-libretro/src/loader/offscreen.rs)
+lives alongside the existing device owners in `retroflux-libretro`. Enable the
+matching `gl` or `vulkan` feature. It needs no window, C callbacks or dynamic
+core. Wrap a pixel consumer for the existing [streaming test host](../crates/retroflux-test-host/src/lib.rs):
 
 ```rust
 let video = OffscreenVideo::new(FrameRecorder::default());
 let mut host = TestHost::<Pulse>::load_streaming(Content::None, video, audio)?;
 host.run_frames(1)?;
-let image = host.video.last_frame()?;
+let api = host.video.backend();
+let image = host.video.inner().last_frame().expect("Pulse submitted a frame");
 ```
 
-Open the device lazily. Provide a streaming pixel hash sink for longer Lab
-runs. Record the selected backend and readback count. Hardware tests must
-assert which renderer ran; a successful software fallback is not GPU evidence.
+Device creation is lazy. Without a GPU connection, hardware frames are read
+back as XRGB8888. Inspect
+`backend()` and `readbacks()` so a software fallback cannot masquerade as
+GPU evidence. For playback, wrap the publisher with
+`player.map_video(OffscreenVideo::new)`. On Linux enable `gpu` on the
+adapter and `retroflux-video`, then call
+`player.video_sink_mut().connect_gpu(presenter.gpu_context(), false)?`
+before stepping. Use `true` in tests to require GPU transfer for hardware
+cores. A declined
+lease can be read back in automatic mode; this is not a switch to software
+rendering. macOS uses readback. The [window example](../crates/retroflux-window/examples/custom_player.rs)
+keeps the same controls, timing, overlay and display loop.
 
 ## Mapping the export onto real frontends
 
@@ -245,42 +215,29 @@ Use the [pinned Vulkan ABI and independent probes](clean-room.md#linux-hardware-
 
 ## Implementation and release gates
 
-**Use Pulse as the reference core.** Preserve its default software tests
-and dependency graph. Keep the independent [GL](../tools/hardware-bench.c)
-and [Vulkan](../tools/vulkan-bench.c) C fixtures to detect shared adapter bugs.
+- `mise run check` includes [device-free lifecycle tests](../crates/retroflux-sdk/tests/graphics.rs).
+  Run `mise exec -- cargo test --locked -p retroflux-libretro-export --features gl,vulkan`
+  for callback order, failed initialization, reentry, wrong-thread access,
+  Vulkan sync masks and image descriptor lifetimes.
+- `mise run sdk:graphics` builds this checkout's release Pulse library and
+  [compares 20 frames](../cores/pulse-libretro/tests/graphics.rs) per API:
+  software, native device and compiled export in Retroflux. It compares
+  active pixels, audio, save RAM and state across input changes, reset and
+  restore. Linux also [checks GPU delivery and snapshot capture](../crates/retroflux-window/tests/sdk_graphics.rs).
+  Use a trusted build and matching devices. A missing device is not a pass.
+- Keep the independent [GL](../tools/hardware-bench.c) and [Vulkan](../tools/vulkan-bench.c)
+  C fixtures and [presentation gate](hardware-bench.md#presentation-gate).
+  Pulse's full-height column alone cannot detect a vertical flip. Use the
+  asymmetric fixtures for orientation and the window tests for composition.
+- On Linux Wayland (Intel Lunar Lake), the Pulse export ran for 30 frames
+  per API in both frontends. Retroflux reported 30 GPU frames and no
+  readbacks per run. RetroArch at the pin above logged 30 hardware refreshes
+  per run with the export's `oracle` feature. Its isolated test profile logged
+  menu and audio driver initialization errors. This checks negotiation and
+  frame delivery, not pixel or audio equivalence in RetroArch.
 
-1. **Prove the lifecycle.** Exercise selection, missing requirements, partial
-   initialization, ignored errors, repeat invalidation, restore, device
-   replacement, reset without destroy and close after failure. Verify exact
-   hook order and that frame borrows cannot escape or cross threads.
-2. **Run Pulse end to end.** Start with GL Core, then Vulkan. For each,
-   require native offscreen and windowed playback, a compiled export loaded
-   in Retroflux and that same artifact in pinned RetroArch. Check slot reuse,
-   resource lifetime and teardown with an independent C host as well.
-3. **Compare the three renderers.** Use the same inputs. Compare normalized
-   scan-bar pixels, audio, polls, save RAM and restored state. Add an asymmetric
-   test pattern to Pulse to catch vertical flips the full-height bar cannot.
-   Exercise a real port's resource and synchronization needs before freezing
-   backend access. Don't require that every emulator implement both APIs.
-4. **Verify all destinations.** Run the [presentation gate](hardware-bench.md#presentation-gate)
-   in standalone playback and the existing launcher surface. Test return to
-   library, pause before first frame, live effects, notices, suspend/restore,
-   previews and save/load. Test an embedder without the desktop event loop.
-   Android, macOS and handheld builds must advertise only proven capabilities;
-   a GLES 2 or software sink is not desktop GL Core.
-5. **Make Lab an equal consumer.** Feed the same frozen inputs to native,
-   exported and reloaded sessions. Compare unfiltered active pixels, audio,
-   state, polls and repeats, including restore mid-stream. Use exact expected
-   bytes for integer-defined fixtures, not a blanket promise of identical
-   floating-point rasterization across drivers. Separate lifecycle tests from
-   pixel evidence. Headless GPU tests need a device, not a window;
-   no device must report unsupported, not pass. Keep software CI device-free.
-6. **Measure the whole path.** Compare equivalent direct and SDK runs on
-   the same device with identical draws, synchronization and presentation.
-   Vary the draw count; Pulse alone cannot establish overhead. Measure
-   core CPU, uploads, command encoding, copies, waits, readbacks, frame pacing
-   and peak retained memory. No per-frame readback for ordinary same-device
-   playback. Explicit capture and offscreen comparison are different workloads.
-
-Until those checks pass, report which paths work. A successful negotiation,
-a faster imported core, or a standalone triangle demo is not SDK support.
+Before expanding the contract, measure a representative renderer on the
+same device with and without the SDK. Vary draw count, compare like output
+and separate encoding, uploads, copies, waits, capture and display pacing.
+There is per-frame dispatch and synchronization, not a claim of zero cost.
+Pulse is not evidence of complex emulator performance or compatibility.
