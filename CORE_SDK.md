@@ -22,7 +22,8 @@ check pixels, samples, polling, reset and invalid content, not just frame counts
 **Need hardware rendering?** The SDK and exporter currently accept software
 pixels. The frontend can host hardware-rendered libretro cores, but that
 doesn't expose a GPU to a Rust core. See the [hardware video proposal](docs/sdk-video.md)
-for the proposed author API and how native, exported and offscreen runs fit together.
+for how Pulse could use direct GL Core and Vulkan renderers with a shared
+lifecycle in native, exported and offscreen runs.
 
 ## Add a core
 

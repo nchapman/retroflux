@@ -85,8 +85,9 @@ not just a display whose refresh rate happens to match the core.
   content overrides, extended game info and VFS lifetimes. Don't expose host
   paths by default. Cover multi-file content, subsystems and disk control with
   real workloads.
-- **Hardware video:** [prove one Rust core across the platform](docs/sdk-video.md#implementation-and-release-gates):
-  native and exported, windowed and offscreen. Use independent C fixtures
+- **Hardware video:** [prove Pulse across the platform](docs/sdk-video.md#implementation-and-release-gates):
+  share renderer lifecycle, keep GL and Vulkan calls direct, and verify native
+  and exported runs on screen and offscreen. Use independent C fixtures
   for import and export checks. Keep software-only cores device-free.
 - **SDK and export:** add richer logging and notifications, memory maps, cheats
   and state sizes that change during play as needed. A size chosen per load is
