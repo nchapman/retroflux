@@ -65,6 +65,7 @@ pub struct VkContext {
     submit: Box<Submit>,
     slots: BTreeMap<u32, Slot>,
     recording: Option<u32>,
+    replaced: Option<Slot>,
     _owner: PhantomData<Rc<()>>,
 }
 
@@ -103,6 +104,7 @@ impl VkContext {
             submit: Box::new(submit),
             slots: BTreeMap::new(),
             recording: None,
+            replaced: None,
             _owner: PhantomData,
         })
     }
@@ -139,21 +141,29 @@ impl VkContext {
         self.family
     }
 
+    /// The host must retire cached readers before replacing a slot's image.
+    pub fn slot_extent(&self, slot: u32) -> Option<(u32, u32)> {
+        self.slots.get(&slot).map(|target| target.extent)
+    }
+
     /// Acquire one of the host's sync slots. Previous contents are undefined.
+    /// Call `discard` if recording or completion fails.
     ///
     /// # Safety
-    /// All uses of this slot must have retired, including reads of repeated
-    /// frames. No other thread may access the slot during recording.
+    /// Retire this index's commands. Additional frontend reads must be ordered
+    /// before color output on the same queue, and complete before a resize
+    /// can free the image. No other thread may access the slot during recording.
     pub unsafe fn begin(&mut self, slot: u32, extent: (u32, u32)) -> Result<(), GraphicsError> {
         if self.recording.is_some() {
             return Err("Vulkan frame already recording".into());
         }
-        if !self.slots.get(&slot).is_some_and(|s| s.extent == extent) {
+        if self.slot_extent(slot) != Some(extent) {
             let replacement = Slot::new(self, extent)?;
-            if let Some(old) = self.slots.insert(slot, replacement) {
-                old.release(&self.device);
-            }
+            // The last published image can still be requested if the guest
+            // fails or the host discards this draw before handoff.
+            self.replaced = self.slots.insert(slot, replacement);
         }
+        self.recording = Some(slot);
         let target = &self.slots[&slot];
         let begin = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
@@ -177,14 +187,13 @@ impl VkContext {
                         | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
                 ),
         );
-        self.recording = Some(slot);
         Ok(())
     }
 
     /// Complete recording without submitting. The barrier covers color writes
     /// followed by fragment sampling or transfer reads on the same queue.
     pub fn end(&mut self) -> Result<OutputImage, GraphicsError> {
-        let slot = self.recording.take().ok_or("no Vulkan frame recording")?;
+        let slot = self.recording.ok_or("no Vulkan frame recording")?;
         let target = &self.slots[&slot];
         target.transition(
             &self.device,
@@ -198,12 +207,20 @@ impl VkContext {
         );
         // SAFETY: Recording started in begin; renderer returned outside a render pass.
         unsafe { self.device.end_command_buffer(target.output.command)? };
+        self.recording = None;
+        if let Some(old) = self.replaced.take() {
+            old.release(&self.device);
+        }
         Ok(target.output)
     }
 
-    /// Leave the unpublished buffer for reset on the next acquisition.
+    /// Roll back an unpublished resize. An unchanged slot's command buffer
+    /// will be reset on its next acquisition.
     pub fn discard(&mut self) {
-        self.recording = None;
+        if let (Some(slot), Some(old)) = (self.recording.take(), self.replaced.take()) {
+            let unpublished = self.slots.insert(slot, old).expect("recording slot");
+            unpublished.release(&self.device);
+        }
     }
 
     /// # Safety

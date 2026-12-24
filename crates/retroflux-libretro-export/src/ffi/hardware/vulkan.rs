@@ -198,6 +198,14 @@ fn handoff(api: &Interface, descriptor: &mut Option<Box<Image<'static>>>, output
     }
 }
 
+// RetroArch 69a4f0e gfx/video_driver.c:2836 and gfx/drivers/vulkan.c:4849
+// can resample the cached image on another index without a core repeat.
+// The v5 color-output ordering guarantee protects same-size writes, not
+// destruction of an old view. A window resize alone doesn't change this extent.
+fn needs_idle(repeated: u32, slot: u32, previous: Option<(u32, u32)>, extent: (u32, u32)) -> bool {
+    repeated & (1 << slot) != 0 || previous.is_some_and(|size| size != extent)
+}
+
 impl Vulkan {
     fn idle(&self) -> Result<(), vk::Result> {
         // SAFETY: only the frontend's graphics queue consumes these outputs.
@@ -231,13 +239,13 @@ impl Device for Vulkan {
         invalidated: bool,
     ) -> Result<(), GraphicsError> {
         self.slot = acquire(&self.api)?;
-        // A NULL duplicate can be read by a different sync index. The wait
-        // above retires only the original index, not those extra readers.
-        if self.repeated & (1 << self.slot) != 0 {
+        let previous = self.driver.context().slot_extent(self.slot);
+        if needs_idle(self.repeated, self.slot, previous, extent) {
             self.idle()?;
             self.repeated = 0;
         }
-        // SAFETY: all prior users of this slot have retired, including dupes.
+        // SAFETY: the index is retired, cached reads precede color output
+        // on the shared queue, and on replacement even those reads are idle.
         unsafe { self.driver.context_mut().begin(self.slot, extent)? };
         self.driver.render(picture, extent, invalidated)
     }
@@ -322,6 +330,15 @@ mod tests {
         // SAFETY: interface() supplies a writable output pointer.
         unsafe { data.cast::<*const Interface>().write(RAW.get()) };
         true
+    }
+
+    #[test]
+    fn replacement_retires_cached_reads_even_without_a_core_duplicate() {
+        let size = (320, 240);
+        assert!(!needs_idle(0, 31, None, size));
+        assert!(!needs_idle(0, 31, Some(size), size));
+        assert!(needs_idle(1 << 31, 31, Some(size), size));
+        assert!(needs_idle(0, 31, Some(size), (640, 480)));
     }
 
     #[test]

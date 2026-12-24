@@ -22,24 +22,7 @@ pub(in crate::loader) fn create(
 ) -> Result<(Box<dyn Device>, Generation), GraphicsError> {
     let mut backend = Vulkan::new()?;
     backend.prepare(Negotiation::default())?;
-    let session = backend.active.as_ref().unwrap();
-    let context = &session.context;
-    let shared = session.shared.clone();
-    let queue = context.queue;
-    // SAFETY: These objects belong to the same live device and graphics queue.
-    // Offscreen retains the owner through renderer and slot teardown.
-    let vk = unsafe {
-        VkContext::new(
-            context.instance().clone(),
-            context.gpu,
-            context.device.clone(),
-            context.family,
-            requirements,
-            move |device, submits, fence| {
-                shared.with_queue(|| device.queue_submit(queue, submits, fence))
-            },
-        )?
-    };
+    let vk = sdk_context(&backend, requirements)?;
     let driver = Driver::create(video, vk, Api::Vulkan(requirements))?;
     let generation = driver.generation();
     let mut device = Box::new(Offscreen {
@@ -51,6 +34,51 @@ pub(in crate::loader) fn create(
     device.begin(extent)?;
     device.discard();
     Ok((device, generation))
+}
+
+fn sdk_context(backend: &Vulkan, requirements: VkRequirements) -> Result<VkContext, GraphicsError> {
+    let session = backend.active.as_ref().unwrap();
+    let context = &session.context;
+    let shared = session.shared.clone();
+    let queue = context.queue;
+    // SAFETY: These objects belong to the same live device and graphics queue.
+    // Offscreen retains the owner through renderer and slot teardown.
+    unsafe {
+        VkContext::new(
+            context.instance().clone(),
+            context.gpu,
+            context.device.clone(),
+            context.family,
+            requirements,
+            move |device, submits, fence| {
+                shared.with_queue(|| device.queue_submit(queue, submits, fence))
+            },
+        )
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn discarded_resize_keeps_the_last_published_vulkan_target() {
+    use retroflux_core::graphics::Backend;
+
+    let mut backend = Vulkan::new().unwrap();
+    backend.prepare(Negotiation::default()).unwrap();
+    let mut context = sdk_context(&backend, VkRequirements::GRAPHICS).unwrap();
+    // SAFETY: No commands are submitted, so all slots are always retired.
+    unsafe {
+        context.begin(0, (8, 8)).unwrap();
+        let first = context.frame((8, 8), true).target_id();
+        context.end().unwrap();
+        context.begin(0, (16, 8)).unwrap();
+        assert_ne!(context.frame((16, 8), true).target_id(), first);
+        context.discard();
+        context.begin(0, (8, 8)).unwrap();
+        let reused = context.frame((8, 8), false).target_id();
+        context.end().unwrap();
+        context.release();
+        assert_eq!(reused, first);
+    }
 }
 
 impl Offscreen {

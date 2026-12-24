@@ -23,6 +23,12 @@ Before accepting a renderer optimization:
    fixtures do not establish real-core compatibility. If hardware is missing,
    mark that gate unverified; don't substitute a forced transfer path.
 
+On Linux Wayland, `mise run sdk:graphics` also runs the compiled Pulse export
+in six fresh desktop sessions: GL Core and Vulkan with `auto`, `gpu` and
+`cpu` transfer. Each run must use the requested API for 30 frames. `auto`
+requires native presentation; both `auto` and `gpu` require zero readbacks.
+`cpu` requires 30 readbacks. Window draws are asynchronous.
+
 ## GL benchmark
 
 On Linux, from the checkout:

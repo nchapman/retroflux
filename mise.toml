@@ -53,18 +53,23 @@ description = "Check all repinned guests and replay explicitly authorized frozen
 run = "python3 -B -m tools.cpu_gate verify"
 
 [tasks."sdk:graphics"]
-description = "Compare software, direct and exported Pulse on GL Core (macOS/Linux) and Vulkan (Linux)"
+description = "Compare software, direct and exported Pulse on GL Core (macOS/Linux Wayland) and Vulkan (Linux Wayland)"
 run = '''
 set -eu
 case "$(uname -s)" in
-    Linux) apis=gl,vulkan ;;
+    Linux)
+        exec 9>>"$XDG_RUNTIME_DIR/retroflux-gpu.lock"
+        flock -w 120 9
+        apis=gl,vulkan ;;
     Darwin) apis=gl ;;
     *) echo 'SDK device checks require Linux or macOS' >&2; exit 1 ;;
 esac
 cargo build --release --locked -p retroflux-pulse-libretro --features "$apis"
 cargo test --release --locked -p retroflux-pulse-libretro --features "$apis" --test graphics -- --ignored --nocapture --test-threads=1
 if test "$(uname -s)" = Linux; then
+    cargo test --release --locked -p retroflux-libretro --features vulkan --lib discarded_resize -- --ignored --nocapture
     WGPU_BACKEND=vulkan cargo test --release --locked -p retroflux-window --features sdk-graphics --test sdk_graphics -- --ignored --nocapture
+    cargo test --release --locked -p retroflux --test hardware_bench compiled_pulse_desktop -- --ignored --exact --nocapture
 fi
 '''
 

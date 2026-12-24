@@ -254,6 +254,11 @@ hooks. Keep callback storage alive independently of a stack load request.
   [Vulkan v5](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/libretro-common/include/libretro_vulkan.h#L442-L480)
   allows both modes: submit intermediate work under the queue lock; defer
   the final buffer to the frontend via `set_command_buffers`.
+  [Cached redraws](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/video_driver.c#L2836-L2857)
+  can sample the previous Vulkan image on another sync index without a
+  core repeat. Before replacing a slot on a change of **core** extent, the
+  exporter waits for the shared queue and keeps the old image until the
+  new recording succeeds. Window resizing alone does not require this wait.
 - **Both:** integrate callbacks into the [exporter's owner and reentry
   checks](../crates/retroflux-libretro-export/src/ffi.rs). A reset callback
   cannot return a Rust error: latch it, issue a diagnostic and request shutdown
@@ -288,7 +293,8 @@ Use the [pinned Vulkan ABI and independent probes](clean-room.md#linux-hardware-
   restore. On the first work visit after invalidation Pulse also verifies
   a four-byte GPU readback before drawing (GL buffer copy or Vulkan fill,
   barrier and fence). This probe is separate from display transport.
-  Linux also [checks GPU delivery and snapshot capture](../crates/retroflux-window/tests/sdk_graphics.rs).
+  Linux also checks [GPU delivery and snapshot capture](../crates/retroflux-window/tests/sdk_graphics.rs),
+  discarded Vulkan resizes and [all six compiled desktop paths](hardware-bench.md#presentation-gate).
   Use a trusted build and matching devices. A missing device is not a pass.
 - Keep the independent [GL](../tools/hardware-bench.c) and [Vulkan](../tools/vulkan-bench.c)
   C fixtures and [presentation gate](hardware-bench.md#presentation-gate).
