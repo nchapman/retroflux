@@ -1,5 +1,7 @@
 /* Contentless Linux GL fixture. Compile with WIDTH and HEIGHT fixed per run. */
+#define _POSIX_C_SOURCE 200809L
 #include "libretro.h"
+#include "hardware-timing.h"
 #include <GL/glcorearb.h>
 #include <assert.h>
 
@@ -74,6 +76,7 @@ void retro_run(void)
     clear(GL_COLOR_BUFFER_BIT);
     scissor(0, 0, WIDTH, HEIGHT);
     video(RETRO_HW_FRAME_BUFFER_VALID, WIDTH, HEIGHT, 0);
+    measure_frame(frame);
 }
 
 unsigned retro_api_version(void) { return RETRO_API_VERSION; }
