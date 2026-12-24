@@ -330,7 +330,6 @@ trait Menu<S: Session> {
         player: &mut Player,
         input: &mut LiveInput<()>,
     ) -> Result<Status, S::Error>;
-    fn published(&mut self) {}
     fn output_opened(&mut self, _session: &mut S, _rate_hz: u32) {}
     fn pause(&mut self, _session: &mut S, _host: &mut Host<'_>) -> Result<(), String> {
         Ok(())
@@ -380,6 +379,9 @@ where
                 let update = menu
                     .execute(action, session, player, input)
                     .map_err(|e| e.to_string())?;
+                if reset || update.loaded {
+                    player.video_sink_mut().invalidate();
+                }
                 if reset || update.loaded || speed != menu.speed() || audible != menu.audible() {
                     if let Some(active) = &mut sound {
                         if reset {
@@ -468,12 +470,9 @@ where
                         result
                     })
                     .map_err(|e| e.to_string())?;
-                if tick.published {
-                    if first_frame {
-                        log_launch("first frame published");
-                        first_frame = false;
-                    }
-                    menu.published();
+                if tick.published && first_frame {
+                    log_launch("first frame published");
+                    first_frame = false;
                 }
                 let announce_now = announce && tick.stepped;
                 if announce_now {

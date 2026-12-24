@@ -48,6 +48,13 @@ impl Compositor {
         })
     }
 
+    pub(super) fn invalidate_frame(&mut self) {
+        // Keep GL storage alive. The next retain also resets filtered_size.
+        if let Some(renderer) = &mut self.renderer {
+            renderer.frame = None;
+        }
+    }
+
     pub(super) fn run<T>(
         &mut self,
         target: &Target,

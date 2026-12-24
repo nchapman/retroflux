@@ -570,6 +570,37 @@ fn menu_saves_the_published_frame_and_browses_slots_without_advancing() {
 }
 
 #[test]
+fn paused_discontinuities_retire_the_picture_and_its_save_preview() {
+    for action in [Command::Reset, Command::Load] {
+        let dir = tempfile::tempdir().unwrap();
+        let args = crate::config::test_config(&["--game-menu"]);
+        let (mut playback, mut frames, _) = Playback::new(&args);
+        let (pad, _keys) = menu::channel();
+        playback.menu_pad = Some(pad);
+        let mut core = NativeSession::<Pulse>::load(Content::Bytes(&[7])).unwrap();
+        assert!(playback.player.configure(core.av_info()));
+        playback
+            .advance(&mut core, &mut None, None, Instant::now())
+            .unwrap();
+        assert!(frames.latest().is_some());
+        let mut transport = Transport::default();
+        let mut send = |action| {
+            transport
+                .execute(action, &mut playback, &mut core, dir.path(), false, true)
+                .unwrap()
+        };
+        assert!(send(Command::Load).contains("Load failed"));
+        send(Command::Save);
+        assert!(slots(dir.path()).preview(0).unwrap().is_some());
+        send(action);
+        send(Command::Save);
+        assert!(slots(dir.path()).preview(0).unwrap().is_none());
+        assert!(frames.latest().is_none());
+        assert_eq!(playback.player.stats().steps, 1);
+    }
+}
+
+#[test]
 fn slot_open_and_disk_failures_allow_retry_in_the_same_slot() {
     let dir = tempfile::tempdir().unwrap();
     let directory = dir.path().join("states");

@@ -214,5 +214,15 @@ fn retained_active_frame_survives_core_teardown_resize_multipass_and_overlay() {
             .unwrap(),
         expected
     );
+    scene.invalidate_frame();
+    let paused = redraw(session, &mut scene, &ui, 6);
+    assert_eq!(paused[7], BLACK);
+    assert_eq!(paused[8], [0, 128, 0, 255]);
+    assert!(
+        scene
+            .capture(ctx, &session.shared, &mut commands)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(session.shared.index(), 1);
 }

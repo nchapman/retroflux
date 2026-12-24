@@ -661,6 +661,39 @@ fn empty_battery_and_clock_warn_once_on_native_startup() {
 }
 
 #[test]
+fn paused_reset_and_restore_remove_the_old_menu_background() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Test.pulse");
+    std::fs::write(&path, [3]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let (playback, mut frames) = Playback::spawn(
+        Cartridge::new(path, dir.path()).unwrap(),
+        move || {
+            let _ = wake.send(());
+        },
+        |_, _| None,
+    )
+    .unwrap();
+    for action in [Action::Reset, Action::Load] {
+        playback.send(Command::Resume);
+        next(&playback, &wakes);
+        playback.send(Command::Pause);
+        assert_eq!(next(&playback, &wakes).indicator, Some("Paused"));
+        assert!(frames.latest().is_some());
+        playback.command(Action::Save);
+        assert!(matches!(
+            next(&playback, &wakes).slot.preview,
+            Preview::Image(..)
+        ));
+        playback.command(action);
+        let status = next(&playback, &wakes);
+        assert!(status.loaded || status.message == "Reset");
+        assert!(frames.latest().is_none());
+    }
+    playback.join().unwrap();
+}
+
+#[test]
 fn paused_commands_restore_real_state_in_order_and_keep_load_notice() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Test.pulse");

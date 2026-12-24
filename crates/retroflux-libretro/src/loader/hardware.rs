@@ -230,6 +230,14 @@ impl Hardware {
     }
 
     #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn invalidate_native(&mut self) {
+        match self {
+            Self::Gl(gl) => gl.invalidate_native(),
+            Self::Vulkan { backend, .. } => backend.invalidate_native(),
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub(super) fn redraw_native(&mut self) -> Result<(), CoreError> {
         let _current = self.bind()?;
         match self {

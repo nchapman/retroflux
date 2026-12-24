@@ -88,6 +88,26 @@ fn shared_texture_survives_repeats_and_is_retired_by_software_video() {
 }
 
 #[test]
+fn invalidation_supersedes_even_unread_frames_without_resetting_counters() {
+    let (mut tx, mut rx) = frame_channel();
+    submit(&mut tx, 1);
+    tx.publish_sampled(BASE, Instant::now()).unwrap();
+    tx.invalidate();
+    assert!(rx.latest().is_none());
+    assert!(rx.timing().is_none());
+    assert!(tx.snapshot().is_none());
+    assert!(!tx.repeat_frame());
+    assert!(!tx.publish(WIDE).unwrap());
+
+    submit(&mut tx, 2);
+    tx.publish_sampled(BASE, Instant::now()).unwrap();
+    receive(&mut rx, BASE, 2);
+    assert_eq!(tx.presentations(), 2);
+    assert_eq!(rx.timing().unwrap().sequence, 2);
+    assert!(tx.snapshot().is_some());
+}
+
+#[test]
 fn coalesces_callbacks_and_preserves_consumed_state_across_repeats() {
     let (mut tx, mut rx) = frame_channel();
     assert!(tx.supports_repeat());

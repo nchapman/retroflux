@@ -97,8 +97,18 @@ fn select_after_a_blocked_drawable_keeps_the_freshest_upload() -> Result<()> {
         Ok(Some(()))
     })?
     .unwrap();
-    assert_eq!(video.take_upload()?.unwrap().2, [0, 0, 3, 255]);
+    assert_eq!(video.unwrap().take_upload()?.unwrap().2, [0, 0, 3, 255]);
     assert_eq!(geometry.aspect_ratio, Some(3.0));
+    let (_, video, _) = select_latest(&mut rx, || {
+        tx.invalidate();
+        Ok(Some(()))
+    })?
+    .unwrap();
+    assert!(
+        video.is_none(),
+        "present black rather than dropping the drawable"
+    );
+    assert!(rx.latest().is_none());
     Ok(())
 }
 

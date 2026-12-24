@@ -95,6 +95,10 @@ fn target(
 }
 
 impl Scene {
+    pub fn invalidate_frame(&mut self) {
+        self.retained = None;
+    }
+
     pub fn geometry(&self) -> Option<((u32, u32), Option<f32>)> {
         let extent = self.retained.as_ref()?.extent;
         Some(((extent.width, extent.height), self.aspect))

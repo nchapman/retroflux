@@ -19,7 +19,6 @@ pub(super) struct Actions {
     slot: Slot,
     toggled: bool,
     held: bool,
-    fresh_frame: bool,
     pub saves: Saves,
 }
 
@@ -37,7 +36,6 @@ impl Actions {
             slot: Slot::default(),
             toggled: false,
             held: false,
-            fresh_frame: false,
             saves: Saves::default(),
         }
     }
@@ -82,10 +80,6 @@ impl<E: Emulator> Menu<NativeSession<E>> for Actions {
             message: std::mem::take(&mut self.saves.warning),
             ..self.snapshot(paused)
         }
-    }
-
-    fn published(&mut self) {
-        self.fresh_frame = true;
     }
 
     fn pause(&mut self, session: &mut NativeSession<E>, host: &mut Host<'_>) -> Result<(), String> {
@@ -144,7 +138,6 @@ impl<E: Emulator> Menu<NativeSession<E>> for Actions {
             }
             Command::Reset => {
                 session.reset()?;
-                self.fresh_frame = false;
                 "Reset".into()
             }
             Command::Slot(next) => {
@@ -163,13 +156,7 @@ impl<E: Emulator> Menu<NativeSession<E>> for Actions {
             }
             Command::Save => {
                 let bytes = session.capture_state(&mut player.host(&mut Discard, input))?;
-                // After reset/restore the displayed frame belongs to the old state.
-                let image = if self.fresh_frame {
-                    capture(player.video())
-                } else {
-                    None
-                };
-                let result = match image {
+                let result = match capture(player.video()) {
                     Some(image) => self.slots.save_with_preview(number, &bytes, &image),
                     None => self.slots.save(number, &bytes),
                 };
@@ -185,7 +172,6 @@ impl<E: Emulator> Menu<NativeSession<E>> for Actions {
                 Ok(bytes) => {
                     match session.restore_state(&mut player.host(&mut Discard, input), &bytes) {
                         Ok(()) => {
-                            self.fresh_frame = false;
                             loaded = true;
                             format!("Loaded state {number}")
                         }

@@ -29,7 +29,7 @@ pub struct Presenter {
 fn select_latest<T>(
     frames: &mut crate::FrameReceiver,
     acquire: impl FnOnce() -> Result<Option<T>>,
-) -> Result<Option<(T, &mut SoftwareVideo, Geometry)>> {
+) -> Result<Option<(T, Option<&mut SoftwareVideo>, Geometry)>> {
     if !frames.has_frame() {
         return Ok(None);
     }
@@ -39,7 +39,7 @@ fn select_latest<T>(
         return Ok(None);
     };
     Ok(frames
-        .latest()
+        .select()
         .map(|(video, geometry)| (output, video, geometry)))
 }
 
@@ -138,7 +138,7 @@ impl Presenter {
         let Some(output) = self.acquire(size)? else {
             return Ok(false);
         };
-        self.present_video(output, size, video, geometry, pre_present)
+        self.present_video(output, size, Some(video), geometry, pre_present)
     }
 
     /// Select the newest publication only once a drawable is available.
@@ -159,11 +159,15 @@ impl Presenter {
         &mut self,
         output: wgpu::SurfaceTexture,
         size: (u32, u32),
-        video: &mut SoftwareVideo,
+        video: Option<&mut SoftwareVideo>,
         geometry: Geometry,
         pre_present: impl FnOnce(),
     ) -> Result<bool> {
-        self.renderer.update(video)?;
+        if let Some(video) = video {
+            self.renderer.update(video)?;
+        } else {
+            self.renderer.frame = None;
+        }
         let view = output.texture.create_view(&Default::default());
         self.renderer.render(&view, size, geometry, self.scale)?;
         pre_present();

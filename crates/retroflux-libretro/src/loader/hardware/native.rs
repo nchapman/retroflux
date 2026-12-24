@@ -166,6 +166,12 @@ impl Gl {
         }))
     }
 
+    pub(super) fn invalidate_native(&mut self) {
+        if let Some(native) = &mut self.native {
+            native.compositor.invalidate_frame();
+        }
+    }
+
     pub(super) fn redraw_native(&mut self) -> Result<(), String> {
         self.draw_native(None)
     }

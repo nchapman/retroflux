@@ -525,7 +525,10 @@ submission. This starts a fresh timeline: no previous upload, samples or drift
 correction survive. The adapter refreshes AV configuration after a successful
 restore. A failed restore ends the run without stepping or saving. Windowed [slot commands](cli.md#windowed-shortcuts) use the same files.
 The owner thread handles them between steps, even during pause. A successful
-load flushes audio and resets pacing; the next core frame replaces the image.
+load flushes audio and resets pacing. Reset and successful load invalidate
+the retained game image for both redraw and save previews. Until the next
+fresh picture, the display can still draw controls and notifications over
+black without advancing the machine.
 State operations require a
 nonzero frame budget or an unbounded run. Closing a ready window before the
 first step still captures an explicitly requested slot, but not battery RAM.

@@ -677,6 +677,18 @@ impl LibretroSession {
         Ok(supported)
     }
 
+    fn invalidate_video(&mut self) -> Result<(), CoreError> {
+        self.env.has_video = false;
+        self.drain_video()?;
+        // Paused redraws bypass the video callback. Keep the UI drawable,
+        // but don't let either compositor reuse the previous timeline.
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        if let Some(hw) = &mut self.env.hardware {
+            hw.invalidate_native();
+        }
+        Ok(())
+    }
+
     // An operation that replaces core state can free images and command
     // buffers without advancing through the remaining frame indices.
     fn drain_video(&self) -> Result<(), CoreError> {
@@ -690,8 +702,7 @@ impl LibretroSession {
     /// Reset without unloading content, then refresh the host's AV configuration.
     pub fn reset(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
         self.begin_operation()?;
-        self.env.has_video = false;
-        self.drain_video()?;
+        self.invalidate_video()?;
         invoke(&mut self.env, Some(host), false, || {
             // SAFETY: An active session owns an initialized core with content loaded.
             unsafe { (self.core.exports.retro_reset)() }
@@ -935,8 +946,7 @@ impl SaveState for LibretroSession {
                 "payload exceeds core state size without variable-size support",
             ));
         }
-        self.env.has_video = false;
-        self.drain_video()?;
+        self.invalidate_video()?;
         let restored = invoke(&mut self.env, Some(host), false, || {
             // SAFETY: Input remains readable for the call. Pass its actual length,
             // not the current capture size. The core validates the saved format.

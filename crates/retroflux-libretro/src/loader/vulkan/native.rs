@@ -186,6 +186,11 @@ impl Presenter {
         self.scene.capture(ctx, &self.shared, commands)
     }
 
+    pub fn invalidate_frame(&mut self) {
+        // Submission slots retain their own scene references until retirement.
+        self.scene.invalidate_frame();
+    }
+
     pub fn redraw(&mut self, ctx: &Context) -> Result<(), &'static str> {
         if self.render(ctx, REDRAW, Frame::default(), None)? {
             // A resize may invalidate the image between acquire and present.

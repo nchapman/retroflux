@@ -456,8 +456,15 @@ pub(in crate::loader) fn wayland_frame(
             assert_eq!(target.take_feedback().draws, 1);
             assert_eq!(session.shared.index(), slot);
             assert_eq!(backend.capture_native().unwrap().unwrap(), before);
+            backend.drain().unwrap();
+            backend.invalidate_native();
+            backend.redraw_native().unwrap();
+            assert_eq!(target.take_feedback().draws, 1);
+            assert_eq!(session.shared.index(), slot);
+            assert!(backend.capture_native().unwrap().is_none());
             backend.present_native(8, 6, true, None).unwrap();
             assert_eq!(target.take_feedback().draws, 1);
+            assert!(backend.capture_native().unwrap().is_some());
         },
     );
 }

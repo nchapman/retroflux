@@ -229,6 +229,17 @@ fn native_redraw_uses_retained_frame_and_composites_after_viewport_effects() {
                 Ok(())
             })
             .unwrap();
+        compositor.invalidate_frame();
+        compositor
+            .run(target, surface, None, |renderer| {
+                renderer.draw(gl, SIZE, renderer.frame.map(|_| VIEWPORT), &composition)?;
+                assert_eq!(pixel(gl, 1, 1), [0; 3]);
+                let [r, g, b] = pixel(gl, 2, 3);
+                assert!(r.abs_diff(128) <= 4 && g == 0 && b == 0, "{r}, {g}, {b}");
+                assert!(renderer.capture(gl)?.is_none());
+                Ok(())
+            })
+            .unwrap();
     });
 }
 

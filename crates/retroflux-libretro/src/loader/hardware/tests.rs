@@ -25,6 +25,12 @@ pub(in crate::loader) fn suspended_wayland_frame(window: crate::NativeWindow) {
     core.redraw_native().unwrap();
     assert_eq!(window.take_feedback().draws, 1);
     assert_eq!(core.capture_native().unwrap().unwrap(), frame);
+    core.invalidate_native();
+    core.redraw_native().unwrap();
+    assert_eq!(window.take_feedback().draws, 1);
+    assert!(core.capture_native().unwrap().is_none());
+    core.present_native((3, 2), None).unwrap();
+    assert_eq!(core.capture_native().unwrap().unwrap(), frame);
 }
 
 #[test]

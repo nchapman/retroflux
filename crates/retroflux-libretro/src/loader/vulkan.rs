@@ -153,6 +153,13 @@ impl Vulkan {
     }
 
     #[cfg(feature = "gpu")]
+    pub(super) fn invalidate_native(&self) {
+        if let Some(target) = self.active.as_ref().and_then(|s| s.native.as_ref()) {
+            target.borrow_mut().invalidate_frame();
+        }
+    }
+
+    #[cfg(feature = "gpu")]
     pub(super) fn redraw_native(&self) -> Result<(), String> {
         let active = self.active.as_ref().ok_or("Vulkan redraw before reset")?;
         active

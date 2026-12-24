@@ -111,6 +111,7 @@ impl Transport {
             }
             Command::Reset => {
                 session.soft_reset(&mut playback.host())?;
+                playback.player.video_sink_mut().invalidate();
                 Ok("Reset".into())
             }
             Command::Slot(next) => {
@@ -231,6 +232,7 @@ impl Transport {
             session
                 .restore_state(&mut playback.host(), &bytes)
                 .map_err(S::command_error)?;
+            playback.player.video_sink_mut().invalidate();
             self.loaded = true;
             Ok(format!("Loaded state {slot}"))
         }

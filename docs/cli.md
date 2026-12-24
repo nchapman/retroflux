@@ -56,8 +56,9 @@ or closing the player window exits through normal save handling.
 | F2 / F4 | Save immediately / load the selected trusted state |
 
 The selected slot starts at 0, independently of launch and exit flags. Saving
-replaces that slot. When paused, reset and load don't run extra steps: press
-K or P to update the picture. A missing or corrupt file leaves play running;
+replaces that slot. Reset and successful load clear the old picture. When
+paused, press K or P for a fresh frame; saving before then won't attach a
+stale preview. A missing or corrupt file leaves play running;
 if a core operation fails during reset, save or restore, the session ends
 without new exit snapshots because the machine may be partially modified.
 Earlier saves and checkpoints remain available.
