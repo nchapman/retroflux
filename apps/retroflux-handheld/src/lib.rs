@@ -233,8 +233,23 @@ pub fn verify_state(game: &mut Game, end: Instant, mut wait: impl FnMut()) -> Ap
             return Err("Pulse state round trip timed out".into());
         }
         if let Some(status) = screen.control.status() {
-            preview |= matches!(status.slot.preview, Preview::Image(..));
-            if status.loaded && preview {
+            if let Preview::Image(width, height, pixels) = status.slot.preview {
+                // The paused menu and display effects must not reach the save.
+                let matches_bar = |column: usize| {
+                    let mut row = [[0u8, 0, 0, 255]; 16];
+                    row[column] = [0, 255, 0, 255];
+                    let row = row.as_flattened();
+                    pixels.chunks_exact(row.len()).all(|y| y == row)
+                };
+                if (width, height) != (16, 8) || !(0..16).any(matches_bar) {
+                    return Err("Expected unfiltered Pulse save preview".into());
+                }
+                preview = true;
+            }
+            if status.loaded {
+                if !preview {
+                    return Err("Missing Pulse save preview".into());
+                }
                 break;
             }
             if status.message.contains("failed") {

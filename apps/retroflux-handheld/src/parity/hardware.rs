@@ -9,6 +9,111 @@ use crate::display::Screen;
 use crate::{Storage, host};
 
 #[test]
+#[ignore = "requires an EGL GLES 2 display"]
+fn native_pulse_samples_the_published_column_across_relaunch() {
+    check_pulse(false);
+}
+
+#[test]
+#[ignore = "requires the matching trusted GLES Pulse cdylib and EGL display"]
+fn exported_pulse_samples_the_published_column_across_relaunch() {
+    check_pulse(true);
+}
+
+fn check_pulse(exported: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let storage = Storage::local(crate::Device::Brick, temp.path()).unwrap();
+    let mut screen = Screen::new(storage.device, false).unwrap();
+    let output = screen.output().unwrap();
+    let gl = screen.context();
+    let sdl = sdl2::init().unwrap();
+    let events = sdl.event().unwrap();
+    let mut pump = sdl.event_pump().unwrap();
+    for _ in 0..2 {
+        let mut app = storage.application([]).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !app.playable() {
+            assert!(Instant::now() < end, "Pulse discovery timed out");
+            app.update();
+            pump.wait_event_timeout(10);
+        }
+        app.draw(&mut screen, storage.device.size(), || {}).unwrap();
+        let launch = app.input(Event::Button(Button::A, false)).unwrap();
+        let wakes = host::Wakes::default();
+        let wake = wakes.sender(&events);
+        let game = if exported {
+            // Use the worker's public libretro path directly. The production
+            // extension map deliberately reserves .pulse for the native SDK.
+            retroflux_native::Game::start_libretro(
+                launch,
+                &storage.saves,
+                move || {
+                    let library = std::env::current_exe()
+                        .unwrap()
+                        .parent()
+                        .unwrap()
+                        .parent()
+                        .unwrap()
+                        .join("libretroflux_pulse_libretro.so");
+                    #[allow(unsafe_code)]
+                    // SAFETY: The graphics gate builds this checkout's trusted Pulse export.
+                    // Each launch is closed and joined before reopening on a new worker.
+                    let mut core =
+                        unsafe { retroflux_libretro::LibretroCore::open_reusable(library) }
+                            .map_err(|e| e.to_string())?;
+                    core.set_hardware_api(retroflux_libretro::HardwareApi::SharedGles(output));
+                    Ok(core)
+                },
+                wake,
+            )
+        } else {
+            retroflux_native::Game::start_gles(launch, &storage.saves, wake, output)
+        }
+        .unwrap();
+        app.start(Ok(game));
+        app.game().unwrap().set_active(true);
+        loop {
+            assert!(Instant::now() < end, "Pulse playback timed out");
+            if let Some(event) = pump.wait_event_timeout(50) {
+                wakes.received(&event);
+            }
+            let mut row = [0; 1024 * 4];
+            let draw = app
+                .draw(&mut screen, storage.device.size(), || {
+                    #[allow(unsafe_code)]
+                    // SAFETY: The Brick window is current. Inspect its center
+                    // scanline before swap, not the producer's source texture.
+                    unsafe {
+                        gl.read_pixels(
+                            0,
+                            384,
+                            1024,
+                            1,
+                            glow::RGBA,
+                            glow::UNSIGNED_BYTE,
+                            glow::PixelPackData::Slice(Some(&mut row)),
+                        );
+                    }
+                })
+                .unwrap();
+            if let Some(frame) = draw.presented {
+                assert!(screen.showing_shared_frame());
+                let column = (frame.sequence - 1) as usize % 16;
+                for x in 0..16 {
+                    let pixel = (64 * x + 32) * 4;
+                    let green = if x == column { 255 } else { 0 };
+                    assert_eq!(&row[pixel..pixel + 3], &[0, green, 0]);
+                }
+                if frame.sequence >= 9 {
+                    break;
+                }
+            }
+        }
+        app.close().unwrap();
+    }
+}
+
+#[test]
 #[ignore = "requires an EGL GLES 2 display and the workspace diagnostic cdylib"]
 fn shared_gles_core() {
     // The diagnostic library reads its scenario on initialization. Isolate
@@ -72,8 +177,8 @@ fn exercise() {
     std::fs::write(&path, b"test").unwrap();
     let mut screen = Screen::new(storage.device, false).unwrap();
     let output = screen.output().unwrap();
-    assert!(Core::new(&path, "diag", &storage.roms, output).is_err());
-    let core = Core::new(&library, "diag", &storage.roms, output).unwrap();
+    assert!(Core::new(&path, "diag", &storage.roms, Ok(output)).is_err());
+    let core = Core::new(&library, "diag", &storage.roms, Ok(output)).unwrap();
     let sdl = sdl2::init().unwrap();
     let events = sdl.event().unwrap();
     let mut pump = sdl.event_pump().unwrap();

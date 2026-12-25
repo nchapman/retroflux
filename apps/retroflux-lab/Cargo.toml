@@ -16,7 +16,7 @@ retroflux-trace.workspace = true
 retroflux-profile.workspace = true
 retroflux-recording.workspace = true
 
-retroflux-libretro.workspace = true
+retroflux-libretro = { workspace = true, features = ["gles"] }
 serde.workspace = true
 toml.workspace = true
 

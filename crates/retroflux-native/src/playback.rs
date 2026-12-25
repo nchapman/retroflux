@@ -8,6 +8,7 @@ use crate::log_launch;
 use cartridge::Saves;
 pub use cartridge::{Cartridge, EXTENSIONS};
 use settings::Settings;
+use std::borrow::BorrowMut;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -23,12 +24,41 @@ use retroflux_frontend::{Command as Action, Status};
 #[cfg(all(test, feature = "gb"))]
 use retroflux_gb::GameBoy;
 use retroflux_input::{LiveInput, PLAYERS, Pad};
-use retroflux_player::{Command as Transport, Player, State, Stats};
+#[cfg(all(feature = "gles", target_os = "linux"))]
+use retroflux_libretro::{GlesOutput, HardwareApi, OffscreenVideo};
+use retroflux_player::{Command as Transport, NoFeedback, State, Stats};
 #[cfg(test)]
 use retroflux_pulse::Pulse;
 use retroflux_runtime::StateSlots;
 use retroflux_sdk::Emulator;
-use retroflux_video::FrameReceiver;
+use retroflux_video::{FramePublisher, FrameReceiver};
+
+type Player<V = FramePublisher> = retroflux_player::Player<NoFeedback, V>;
+
+trait PlaybackVideo: retroflux_core::VideoSink + BorrowMut<FramePublisher> {
+    fn capture_preview(&mut self) -> Option<Vec<u8>>;
+}
+
+impl PlaybackVideo for FramePublisher {
+    fn capture_preview(&mut self) -> Option<Vec<u8>> {
+        retroflux_frontend::preview::capture(self)
+    }
+}
+
+#[cfg(all(feature = "gles", target_os = "linux"))]
+impl PlaybackVideo for OffscreenVideo<FramePublisher> {
+    fn capture_preview(&mut self) -> Option<Vec<u8>> {
+        let Some((frame, geometry)) = self.inner().snapshot_gles() else {
+            return self.inner_mut().capture_preview();
+        };
+        let rgba = self
+            .capture_gles(&frame)
+            .inspect_err(|error| eprintln!("Capturing GLES save preview: {error}"))
+            .ok()?;
+        let (width, height) = frame.size;
+        retroflux_frontend::preview::capture_rgba(width, height, &rgba, geometry)
+    }
+}
 
 pub enum Command {
     Pads([Pad; PLAYERS]),
@@ -53,6 +83,20 @@ impl Playback {
     ) -> std::io::Result<(Self, FrameReceiver)> {
         Self::worker(wake, move |player, worker| {
             cartridge.play(player, worker, open)
+        })
+    }
+
+    #[cfg(all(feature = "gles", target_os = "linux"))]
+    pub(super) fn spawn_gles(
+        cartridge: Cartridge,
+        wake: impl Fn() + Send + 'static,
+        output: GlesOutput,
+    ) -> std::io::Result<(Self, FrameReceiver)> {
+        Self::worker(wake, move |player, worker| {
+            let player = player.map_video(|video| {
+                OffscreenVideo::with_api(video, HardwareApi::SharedGles(output))
+            });
+            cartridge.play(player, worker, open_sound)
         })
     }
 
@@ -256,7 +300,7 @@ impl AudioSink for Discard {
 
 fn play<E: Emulator>(
     mut cartridge: Cartridge,
-    mut player: Player,
+    mut player: Player<impl PlaybackVideo>,
     worker: Worker<'_>,
     open: impl Fn(AvInfo, u8) -> Option<Sound>,
     load: cartridge::Loader<E>,
@@ -327,7 +371,7 @@ trait Menu<S: Session> {
         &mut self,
         action: Action,
         session: &mut S,
-        player: &mut Player,
+        player: &mut Player<impl PlaybackVideo>,
         input: &mut LiveInput<()>,
     ) -> Result<Status, S::Error>;
     fn output_opened(&mut self, _session: &mut S, _rate_hz: u32) {}
@@ -349,7 +393,7 @@ fn run<S: Session>(
     Worker { controls, wake }: Worker<'_>,
     name: &str,
     session: &mut S,
-    player: &mut Player,
+    player: &mut Player<impl PlaybackVideo>,
     input: &mut LiveInput<()>,
     menu: &mut impl Menu<S>,
     open: impl Fn(AvInfo) -> Option<Sound>,
@@ -380,7 +424,8 @@ where
                     .execute(action, session, player, input)
                     .map_err(|e| e.to_string())?;
                 if reset || update.loaded {
-                    player.video_sink_mut().invalidate();
+                    let publisher: &mut FramePublisher = player.video_sink_mut().borrow_mut();
+                    publisher.invalidate();
                 }
                 if reset || update.loaded || speed != menu.speed() || audible != menu.audible() {
                     if let Some(active) = &mut sound {

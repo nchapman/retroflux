@@ -23,7 +23,11 @@ mod native;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use native::{NativeComposition, NativeOverlay, NativePresentation, NativeWindow};
 #[cfg(all(
-    any(feature = "gl", feature = "vulkan"),
+    any(
+        feature = "gl",
+        feature = "vulkan",
+        all(feature = "gles", target_os = "linux")
+    ),
     any(target_os = "linux", target_os = "macos")
 ))]
 pub(crate) mod offscreen;
@@ -63,9 +67,15 @@ pub enum HardwareApi {
     Auto,
     GlCore,
     Vulkan,
+    /// Require this specific minimum declaration, with headless EGL readback.
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    Gles(retroflux_core::graphics::GlesVersion),
     /// GLES 2 only, sharing textures with an existing EGL presentation context.
     #[cfg(all(target_os = "linux", feature = "gles"))]
     Gles2(GlesOutput),
+    /// Permit any compatible GLES tier with this presentation share group.
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    SharedGles(GlesOutput),
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -26,7 +26,7 @@ triple_buffer.workspace = true
 retroflux-core.workspace = true
 retroflux-audio = { workspace = true, features = ["device"] }
 retroflux-input = { workspace = true, features = ["gamepads"] }
-retroflux-libretro = { workspace = true, features = ["gpu"] }
+retroflux-libretro = { workspace = true, features = ["gpu", "gles"] }
 retroflux-runtime.workspace = true
 retroflux-player.workspace = true
 retroflux-recording.workspace = true

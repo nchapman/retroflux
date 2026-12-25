@@ -7,6 +7,11 @@ publish.workspace = true
 
 [features]
 gl = ["dep:retroflux-graphics", "retroflux-graphics/gl"]
+# GLES alone selects ES 2.0; explicit tiers can be combined for negotiation tests.
+gles = ["dep:retroflux-graphics", "retroflux-graphics/gles"]
+gles30 = ["gles"]
+gles31 = ["gles"]
+gles32 = ["gles"]
 vulkan = ["dep:retroflux-graphics", "retroflux-graphics/vulkan"]
 
 [dependencies]

@@ -82,6 +82,10 @@ pub(super) struct Environment {
     pub(super) request_window: Option<super::native::RequestWindow>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) api: super::HardwareApi,
+    // The API and window share group are fixed for this environment. A core
+    // can repeat its query with a context current, when probing is no longer safe.
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    preference: Option<(u32, bool)>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) negotiation: super::vulkan::Negotiation,
     pub(super) loading: bool,
@@ -114,6 +118,8 @@ impl Environment {
             request_window: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             api: super::HardwareApi::Auto,
+            #[cfg(all(target_os = "linux", feature = "gles"))]
+            preference: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             negotiation: Default::default(),
             loading: false,
@@ -215,10 +221,27 @@ impl Environment {
             match cmd {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER if !data.is_null() => {
+                    #[cfg(all(target_os = "linux", feature = "gles"))]
+                    if matches!(
+                        self.api,
+                        super::HardwareApi::Auto | super::HardwareApi::SharedGles(_)
+                    ) {
+                        let (preferred, flexible) = *self.preference.get_or_insert_with(|| {
+                            if self.api == super::HardwareApi::Auto {
+                                (super::hardware::gles::desktop_preference(), true)
+                            } else {
+                                super::hardware::gles::preference(self.api)
+                            }
+                        });
+                        data.cast::<u32>().write(preferred);
+                        return flexible;
+                    }
                     data.cast::<u32>().write(match self.api {
                         super::HardwareApi::Vulkan => RETRO_HW_CONTEXT_VULKAN,
                         #[cfg(all(target_os = "linux", feature = "gles"))]
                         super::HardwareApi::Gles2(_) => RETRO_HW_CONTEXT_OPENGLES2,
+                        #[cfg(all(target_os = "linux", feature = "gles"))]
+                        super::HardwareApi::Gles(version) => super::hardware::gles::kind(version),
                         _ => RETRO_HW_CONTEXT_OPENGL_CORE,
                     });
                     return self.api == super::HardwareApi::Auto;
@@ -831,6 +854,43 @@ mod tests {
         assert_eq!(throttle(&mut env), (RETRO_THROTTLE_NONE, 50.0));
         env.pacing = Pacing::Unblocked;
         assert_eq!(throttle(&mut env), (RETRO_THROTTLE_UNBLOCKED, 0.0));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    #[test]
+    #[ignore = "requires Mesa capped to desktop 2.1, GLES 2.0 and no Vulkan ICD"]
+    fn auto_prefers_available_gles_without_desktop_gl_or_vulkan() {
+        let mut env = environment();
+        let mut preferred = RETRO_HW_CONTEXT_NONE;
+        let cmd = RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER;
+        // SAFETY: The preference command takes one writable context tag.
+        assert!(unsafe { env.command(None, true, cmd, (&raw mut preferred).cast()) });
+        assert_eq!(preferred, RETRO_HW_CONTEXT_OPENGLES2);
+        assert!(env.hardware.is_none());
+
+        // A second query with EGL already current cannot open a fresh
+        // worker. The negotiated host preference must nevertheless be stable.
+        env.loading = true;
+        unsafe extern "C" fn reset() {}
+        // SAFETY: The descriptor contains only integers, bools and optional callbacks.
+        let mut req: retro_hw_render_callback = unsafe { std::mem::zeroed() };
+        req.context_type = preferred;
+        req.context_reset = Some(reset);
+        // SAFETY: The in/out descriptor remains valid throughout the call.
+        assert!(unsafe {
+            env.command(
+                None,
+                true,
+                RETRO_ENVIRONMENT_SET_HW_RENDER,
+                (&raw mut req).cast(),
+            )
+        });
+        let guard = env.hardware.as_ref().unwrap().bind().unwrap();
+        preferred = RETRO_HW_CONTEXT_NONE;
+        // SAFETY: Same writable context tag as above.
+        assert!(unsafe { env.command(None, true, cmd, (&raw mut preferred).cast()) });
+        assert_eq!(preferred, RETRO_HW_CONTEXT_OPENGLES2);
+        drop(guard);
     }
 
     #[test]

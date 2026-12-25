@@ -1,16 +1,76 @@
-//! The window owns the share group and display textures. Only the dedicated
-//! core context changes state here; no window surface crosses threads.
-use std::ffi::CStr;
+//! EGL GLES workers: offscreen readback or textures shared with a window.
+//! No window surface crosses threads.
+use std::ffi::{CStr, CString};
 use std::num::NonZeroU32;
 use std::sync::{Arc, LazyLock};
 
 use glow::HasContext;
 use khronos_egl as egl;
 use libloading::Library;
-use retroflux_libretro_sys::{retro_hw_render_callback, retro_proc_address_t};
+use retroflux_core::graphics::{GlesRequirements, GlesVersion};
+use retroflux_graphics::gles::GlesContext;
+use retroflux_libretro_sys::{
+    RETRO_HW_CONTEXT_OPENGLES_VERSION, RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3,
+    retro_hw_render_callback, retro_proc_address_t,
+};
 use retroflux_video::GlesFrame;
 
-use super::{EGL, Gl, Hardware, Target};
+use super::{EGL, Gl, Hardware, HardwareApi, Target};
+
+mod readback;
+#[cfg(test)]
+mod tests;
+
+pub(in crate::loader) fn kind(version: GlesVersion) -> u32 {
+    match version {
+        GlesVersion::Es20 => RETRO_HW_CONTEXT_OPENGLES2,
+        GlesVersion::Es30 => RETRO_HW_CONTEXT_OPENGLES3,
+        GlesVersion::Es31 | GlesVersion::Es32 => RETRO_HW_CONTEXT_OPENGLES_VERSION,
+    }
+}
+
+pub(super) fn descriptor(req: GlesRequirements) -> retro_hw_render_callback {
+    let (major, minor) = req.version.numbers();
+    retro_hw_render_callback {
+        context_type: kind(req.version),
+        version_major: major.into(),
+        version_minor: minor.into(),
+        depth: req.depth || req.stencil,
+        stencil: req.stencil,
+        bottom_left_origin: req.bottom_left,
+        context_reset: None,
+        context_destroy: None,
+        get_current_framebuffer: None,
+        get_proc_address: None,
+        cache_context: false,
+        debug_context: false,
+    }
+}
+
+fn minimum(request: &retro_hw_render_callback) -> Result<GlesVersion, String> {
+    match request.context_type {
+        RETRO_HW_CONTEXT_OPENGLES2 => Ok(GlesVersion::Es20),
+        RETRO_HW_CONTEXT_OPENGLES3 => Ok(GlesVersion::Es30),
+        RETRO_HW_CONTEXT_OPENGLES_VERSION => match (request.version_major, request.version_minor) {
+            (2, 0) => Ok(GlesVersion::Es20),
+            (3, 0) => Ok(GlesVersion::Es30),
+            (3, 1) => Ok(GlesVersion::Es31),
+            (3, 2) => Ok(GlesVersion::Es32),
+            (major, minor) => Err(format!("unsupported GLES request {major}.{minor}")),
+        },
+        _ => Err("not a GLES request".into()),
+    }
+}
+
+pub(super) fn negotiate(
+    api: HardwareApi,
+    mut request: retro_hw_render_callback,
+) -> Result<Gl, String> {
+    let version = minimum(&request)?;
+    request.depth |= request.stencil;
+    let (gl, _) = create(api, version, request)?;
+    Ok(gl)
+}
 
 // EGL 1.4 only guarantees eglGetProcAddress for extension functions.
 static GLES: LazyLock<Result<Library, String>> = LazyLock::new(|| {
@@ -24,6 +84,44 @@ pub struct GlesOutput {
     display: usize,
     context: usize,
     textures: [NonZeroU32; 4],
+}
+
+/// A preference is a hint, not a commitment. Never run a core's stateful
+/// negotiation hooks or touch its callback slots during a capability probe.
+pub(in crate::loader) fn desktop_preference() -> u32 {
+    let desktop = retro_hw_render_callback {
+        context_type: retroflux_libretro_sys::RETRO_HW_CONTEXT_OPENGL_CORE,
+        version_major: 3,
+        version_minor: 3,
+        ..descriptor(GlesRequirements::new(GlesVersion::Es20))
+    };
+    if Gl::create(desktop).is_ok() {
+        return desktop.context_type;
+    }
+    if super::Vulkan::new()
+        .and_then(|mut vk| vk.prepare(Default::default()))
+        .is_ok()
+    {
+        return retroflux_libretro_sys::RETRO_HW_CONTEXT_VULKAN;
+    }
+    preference(HardwareApi::Auto).0
+}
+
+/// Probe the worker share group, not just the window version. The two
+/// explicit minor versions share a wire tag; each request is still checked.
+pub(in crate::loader) fn preference(api: HardwareApi) -> (u32, bool) {
+    for version in [
+        GlesVersion::Es32,
+        GlesVersion::Es31,
+        GlesVersion::Es30,
+        GlesVersion::Es20,
+    ] {
+        let request = descriptor(GlesRequirements::new(version));
+        if create(api, version, request).is_ok() {
+            return (kind(version), version != GlesVersion::Es20);
+        }
+    }
+    (retroflux_libretro_sys::RETRO_HW_CONTEXT_NONE, false)
 }
 
 impl GlesOutput {
@@ -48,76 +146,145 @@ impl GlesOutput {
             textures,
         })
     }
+}
 
-    pub(super) fn create(self, request: retro_hw_render_callback) -> Result<Gl, String> {
-        let egl = EGL.as_ref().map_err(Clone::clone)?;
-        let library = GLES.as_ref().map_err(Clone::clone)?;
+pub(super) fn create(
+    api: HardwareApi,
+    version: GlesVersion,
+    request: retro_hw_render_callback,
+) -> Result<(Gl, GlesContext), String> {
+    let output = match api {
+        HardwareApi::Auto => None,
+        HardwareApi::Gles(wanted) if wanted == version => None,
+        HardwareApi::Gles2(output) if version == GlesVersion::Es20 => Some(output),
+        HardwareApi::SharedGles(output) => Some(output),
+        _ => return Err(format!("{version:?} not enabled for this host")),
+    };
+    let egl = EGL.as_ref().map_err(Clone::clone)?;
+    let library = GLES.as_ref().map_err(Clone::clone)?;
+    let (display, share) = if let Some(output) = output {
         // SAFETY: current() requires the window owner to retain these handles
         // until the worker exits. We share with, never bind, the window context.
-        let (display, share) = unsafe {
+        unsafe {
             (
-                egl::Display::from_ptr(self.display as _),
-                egl::Context::from_ptr(self.context as _),
+                egl::Display::from_ptr(output.display as _),
+                Some(egl::Context::from_ptr(output.context as _)),
             )
-        };
-        let config = egl
-            .choose_first_config(
-                display,
-                &[
-                    egl::SURFACE_TYPE,
-                    egl::PBUFFER_BIT,
-                    egl::RENDERABLE_TYPE,
-                    egl::OPENGL_ES2_BIT,
-                    egl::NONE,
-                ],
-            )
-            .map_err(|e| e.to_string())?
-            .ok_or("no GLES 2 pbuffer config")?;
-        let pbuffer = egl
-            .create_pbuffer_surface(display, config, &[egl::WIDTH, 1, egl::HEIGHT, 1, egl::NONE])
-            .map_err(|e| e.to_string())?;
-        let api = egl.query_api();
-        let context = egl.bind_api(egl::OPENGL_ES_API).and_then(|()| {
-            egl.create_context(
-                display,
-                config,
-                Some(share),
-                &[egl::CONTEXT_CLIENT_VERSION, 2, egl::NONE],
-            )
-        });
-        let _ = egl.bind_api(api);
-        let context = context.map_err(|e| {
-            let _ = egl.destroy_surface(display, pbuffer);
-            format!("cannot share GLES 2 context: {e}")
-        })?;
-        Ok(Gl {
-            egl,
+        }
+    } else {
+        (Gl::headless_display()?, None)
+    };
+    let (major, minor) = version.numbers();
+    let renderable = if major == 2 {
+        egl::OPENGL_ES2_BIT
+    } else {
+        egl::OPENGL_ES3_BIT
+    };
+    let config = egl
+        .choose_first_config(
             display,
-            context,
-            request,
-            gles: Some(Surface {
-                library,
-                pbuffer,
-                slots: self.textures.map(|id| (Arc::new(id), (0, 0))),
-            }),
-            target: None,
-            #[cfg(feature = "gpu")]
-            transfer: None,
-            #[cfg(feature = "gpu")]
-            native: None,
-        })
+            &[
+                egl::SURFACE_TYPE,
+                egl::PBUFFER_BIT,
+                egl::RENDERABLE_TYPE,
+                renderable,
+                egl::NONE,
+            ],
+        )
+        .map_err(|e| e.to_string())?
+        .ok_or("no matching GLES pbuffer config")?;
+    let pbuffer = egl
+        .create_pbuffer_surface(display, config, &[egl::WIDTH, 1, egl::HEIGHT, 1, egl::NONE])
+        .map_err(|e| e.to_string())?;
+    let previous = egl.query_api();
+    let attrs = [
+        egl::CONTEXT_MAJOR_VERSION,
+        major.into(),
+        egl::CONTEXT_MINOR_VERSION,
+        minor.into(),
+        egl::NONE,
+    ];
+    let legacy = [egl::CONTEXT_CLIENT_VERSION, major.into(), egl::NONE];
+    let context = egl.bind_api(egl::OPENGL_ES_API).and_then(|()| {
+        egl.create_context(
+            display,
+            config,
+            share,
+            if minor == 0 { &legacy } else { &attrs },
+        )
+    });
+    let _ = egl.bind_api(previous);
+    let context = context.map_err(|e| {
+        let _ = egl.destroy_surface(display, pbuffer);
+        format!("cannot create GLES {major}.{minor} context: {e}")
+    })?;
+    let gl = Gl {
+        egl,
+        display,
+        context,
+        request,
+        gles: Some(Surface {
+            library,
+            pbuffer,
+            slots: output.map(|out| out.textures.map(|id| (Arc::new(id), (0, 0)))),
+        }),
+        target: None,
+        #[cfg(feature = "gpu")]
+        transfer: None,
+        #[cfg(feature = "gpu")]
+        native: None,
+    };
+    // Verify before committing SET_HW_RENDER. A failed probe drops the current
+    // guard first, then the candidate context, without touching host callbacks.
+    let _current = gl.bind().map_err(|e| e.to_string())?;
+    let loader = |name: &str| {
+        let name = CString::new(name).expect("GLES symbol");
+        gl.proc_address(&name)
+            .map_or(std::ptr::null(), |f| f as *const _)
+    };
+    // SAFETY: The GLES library stays loaded, with this context current for
+    // dispatch construction and each subsequent renderer hook.
+    let context = unsafe { GlesContext::load(loader, GlesRequirements::new(version)) }
+        .map_err(|e| e.to_string())?;
+    let dispatch = context.gl();
+    let actual = dispatch.version();
+    if request.stencil
+        && actual.major < 3
+        && !dispatch
+            .supported_extensions()
+            .contains("GL_OES_packed_depth_stencil")
+    {
+        return Err("GLES 2 needs OES_packed_depth_stencil".into());
     }
+    if let Some(out) = output
+        && !out.textures.iter().all(|&id| {
+            // SAFETY: Check names only, with the sharing context current.
+            unsafe { dispatch.is_texture(glow::NativeTexture(id)) }
+        })
+    {
+        return Err("GLES display textures not visible from worker".into());
+    }
+    if request.context_reset.is_some() {
+        eprintln!("GLES {major}.{minor} requested, got {actual:?}");
+    }
+    Ok((gl, context))
 }
+
+type Slots = [(Arc<NonZeroU32>, (u32, u32)); 4];
 
 pub(super) struct Surface {
     library: &'static Library,
     pub(super) pbuffer: egl::Surface,
     // Visible, waiting, and latest (multiple callbacks per step) may all
     // differ. The fourth slot remains writable even with a stalled display.
-    slots: [(Arc<NonZeroU32>, (u32, u32)); 4],
+    slots: Option<Slots>,
 }
 
 impl Surface {
+    pub(super) fn shared(&self) -> bool {
+        self.slots.is_some()
+    }
+
     pub(super) fn symbol(&self, symbol: &CStr) -> retro_proc_address_t {
         // SAFETY: Return only an opaque pointer, never invoke it here. The
         // caller casts a GLES entry point to its actual function signature.
@@ -137,6 +304,8 @@ impl Surface {
     ) -> Result<GlesFrame, &'static str> {
         let (texture, previous) = self
             .slots
+            .as_mut()
+            .ok_or("no shared GLES textures")?
             .iter_mut()
             .find_map(|slot| {
                 Arc::get_mut(&mut slot.0)?;
@@ -150,9 +319,19 @@ impl Surface {
         // texture is exclusively writable and belongs to this share group.
         // Keep the core's FBO stable and restore both affected bindings.
         unsafe {
-            let fbo = gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING);
+            let es3 = gl.version().major >= 3;
+            let (binding, point) = if es3 {
+                (glow::READ_FRAMEBUFFER_BINDING, glow::READ_FRAMEBUFFER)
+            } else {
+                (glow::FRAMEBUFFER_BINDING, glow::FRAMEBUFFER)
+            };
+            let fbo = gl.get_parameter_framebuffer(binding);
             let bound = gl.get_parameter_texture(glow::TEXTURE_BINDING_2D);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
+            gl.bind_framebuffer(point, Some(target.framebuffer));
+            let read = es3.then(|| gl.get_parameter_i32(glow::READ_BUFFER));
+            if es3 {
+                gl.read_buffer(glow::COLOR_ATTACHMENT0);
+            }
             gl.bind_texture(glow::TEXTURE_2D, Some(glow::NativeTexture(**texture)));
             if *previous == size {
                 gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
@@ -160,7 +339,10 @@ impl Surface {
                 gl.copy_tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA, 0, 0, w, h, 0);
             }
             gl.bind_texture(glow::TEXTURE_2D, bound);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, fbo);
+            if let Some(read) = read {
+                gl.read_buffer(read as u32);
+            }
+            gl.bind_framebuffer(point, fbo);
             // GLES 2 has no core sync objects. Flush alone cannot guarantee
             // completion before the window rebinds the shared texture.
             gl.finish();
@@ -191,6 +373,9 @@ impl Hardware {
         let Some(surface) = &mut gl.gles else {
             return Ok(None);
         };
+        if !surface.shared() {
+            return Ok(None);
+        }
         if gl.egl.get_current_context() != Some(gl.context) {
             return Err("invalid GLES context");
         }

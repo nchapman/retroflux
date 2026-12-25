@@ -103,6 +103,21 @@ impl Game {
         Self::start_with_audio(launch, saves, wake, playback::open_sound)
     }
 
+    /// Offer the window's shared GLES textures to native SDK renderers. The
+    /// playback worker owns the provider; pixel-only games use the same channel.
+    #[cfg(all(feature = "gles", target_os = "linux"))]
+    pub fn start_gles(
+        launch: Launch,
+        saves: &Path,
+        wake: impl Fn() + Send + 'static,
+        output: retroflux_libretro::GlesOutput,
+    ) -> Result<Self, String> {
+        let game = PreparedGame::new(launch, saves, None)?;
+        let (player, frames) =
+            Playback::spawn_gles(game.cartridge, wake, output).map_err(|e| e.to_string())?;
+        Ok(Self::new(game.platform, game.title, player, frames))
+    }
+
     /// Open audio on the playback worker. Menu pauses retain healthy streams;
     /// loss of focus and shutdown release them. Returning `None` continues
     /// muted until the next resume.

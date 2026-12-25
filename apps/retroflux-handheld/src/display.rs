@@ -132,6 +132,12 @@ impl Screen {
         }
     }
 
+    /// The window probe must not pass on SDK pixel fallback. A shared draw
+    /// retires the cached software upload; clearing the game resets first_frame.
+    pub fn showing_shared_frame(&self) -> bool {
+        !self.first_frame && self.frame.empty()
+    }
+
     fn begin(&self) {
         // SAFETY: The current GLES context has the default framebuffer bound.
         unsafe {

@@ -14,6 +14,7 @@ snes = ["dep:retroflux-snes"]
 nintendo = ["gb", "gba", "nes", "snes"]
 device = ["retroflux-audio/device"]
 libretro = ["device", "dep:retroflux-libretro"]
+gles = ["device", "retroflux-libretro/gles", "retroflux-video/gles", "retroflux-pulse/gles"]
 
 [dependencies]
 retroflux-audio = { workspace = true, features = ["playback"] }

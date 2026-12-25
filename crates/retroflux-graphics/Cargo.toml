@@ -7,6 +7,7 @@ publish.workspace = true
 
 [features]
 gl = ["dep:glow"]
+gles = ["dep:glow"]
 vulkan = ["dep:ash"]
 
 [dependencies]

@@ -23,7 +23,7 @@ pub(crate) mod gles;
 mod interop;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod native;
-#[cfg(feature = "gl")]
+#[cfg(any(feature = "gl", all(target_os = "linux", feature = "gles")))]
 pub(super) mod offscreen;
 #[cfg(test)]
 pub(super) mod tests;
@@ -109,12 +109,10 @@ pub(super) unsafe fn negotiate(
     };
     let result = match request.context_type {
         #[cfg(all(target_os = "linux", feature = "gles"))]
-        RETRO_HW_CONTEXT_OPENGLES2 | RETRO_HW_CONTEXT_OPENGLES_VERSION
-            if let HardwareApi::Gles2(output) = api
-                && (request.context_type == RETRO_HW_CONTEXT_OPENGLES2
-                    || (request.version_major, request.version_minor) == (2, 0)) =>
-        {
-            output.create(request).map(|gl| Hardware::Gl(Box::new(gl)))
+        RETRO_HW_CONTEXT_OPENGLES2
+        | RETRO_HW_CONTEXT_OPENGLES3
+        | RETRO_HW_CONTEXT_OPENGLES_VERSION => {
+            gles::negotiate(api, request).map(|gl| Hardware::Gl(Box::new(gl)))
         }
         RETRO_HW_CONTEXT_OPENGL_CORE if matches!(api, HardwareApi::Auto | HardwareApi::GlCore) => {
             #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -377,11 +375,23 @@ impl Hardware {
                 if !gl.is_current() {
                     return Err("invalid GL context");
                 }
-                #[cfg(target_os = "linux")]
-                if gl.pbuffer().is_some() {
+                #[cfg(all(target_os = "linux", feature = "gles"))]
+                if gl.gles.as_ref().is_some_and(gles::Surface::shared) {
                     return Err("GLES requires shared texture presentation");
                 }
                 let flip = gl.request.bottom_left_origin;
+                #[cfg(all(target_os = "linux", feature = "gles"))]
+                if gl.embedded() {
+                    target.read_gles(target.framebuffer, width, height, pixels)?;
+                    for pixel in pixels.as_chunks_mut::<4>().0 {
+                        let [r, g, b, _] = *pixel;
+                        *pixel = u32::from_be_bytes([255, r, g, b]).to_ne_bytes();
+                    }
+                    if flip {
+                        flip_rows(pixels, pitch);
+                    }
+                    return Ok(());
+                }
                 target.read(width, height, pixels, flip)?;
                 flip && !target.pack_invert
             }
@@ -396,15 +406,19 @@ impl Hardware {
             _ => return Err("hardware frame before reset"),
         };
         if flip {
-            let (top, bottom) = pixels.split_at_mut(height as usize / 2 * pitch);
-            for (a, b) in top
-                .chunks_exact_mut(pitch)
-                .zip(bottom.rchunks_exact_mut(pitch))
-            {
-                a.swap_with_slice(b);
-            }
+            flip_rows(pixels, pitch);
         }
         Ok(())
+    }
+}
+
+fn flip_rows(pixels: &mut [u8], pitch: usize) {
+    let (top, bottom) = pixels.split_at_mut(pixels.len() / pitch / 2 * pitch);
+    for (a, b) in top
+        .chunks_exact_mut(pitch)
+        .zip(bottom.rchunks_exact_mut(pitch))
+    {
+        a.swap_with_slice(b);
     }
 }
 
@@ -418,7 +432,7 @@ impl Gl {
     }
 
     #[cfg(target_os = "linux")]
-    fn create(request: retro_hw_render_callback) -> Result<Self, String> {
+    fn headless_display() -> Result<egl::Display, String> {
         let egl = Self::desktop_egl()?;
         let extensions = egl
             .query_string(None, egl::EXTENSIONS)
@@ -438,6 +452,13 @@ impl Gl {
         }
         .map_err(|e| e.to_string())?;
         egl.initialize(display).map_err(|e| e.to_string())?;
+        Ok(display)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn create(request: retro_hw_render_callback) -> Result<Self, String> {
+        let display = Self::headless_display()?;
+        let egl = Self::desktop_egl()?;
         let config = egl
             .choose_first_config(
                 display,
@@ -493,6 +514,14 @@ impl Gl {
     }
 
     #[cfg(target_os = "linux")]
+    fn embedded(&self) -> bool {
+        #[cfg(feature = "gles")]
+        return self.gles.is_some();
+        #[cfg(not(feature = "gles"))]
+        false
+    }
+
+    #[cfg(target_os = "linux")]
     fn pbuffer(&self) -> Option<egl::Surface> {
         #[cfg(all(target_os = "linux", feature = "gles"))]
         if let Some(surface) = &self.gles {
@@ -510,7 +539,7 @@ impl Gl {
         }
         let previous_api = self.egl.query_api();
         let surface = self.pbuffer();
-        let api = if surface.is_some() {
+        let api = if self.embedded() {
             egl::OPENGL_ES_API
         } else {
             egl::OPENGL_API

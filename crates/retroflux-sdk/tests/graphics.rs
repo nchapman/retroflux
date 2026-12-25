@@ -46,6 +46,62 @@ impl Renderer<Device, u32> for Draw {
     }
 }
 
+struct Embedded(GlesVersion);
+impl Backend for Embedded {
+    type Requirements = GlesRequirements;
+    type Frame<'a> = ();
+    fn api(req: GlesRequirements) -> Api {
+        Api::Gles(req)
+    }
+    fn frame(&self, _: (u32, u32), _: bool) {}
+}
+
+struct Tier<const MINOR: u8>;
+impl<const MINOR: u8> Renderer<Embedded, u8> for Tier<MINOR> {
+    const REQUIREMENTS: GlesRequirements = GlesRequirements::new(match MINOR {
+        0 => GlesVersion::Es30,
+        1 => GlesVersion::Es31,
+        _ => GlesVersion::Es32,
+    });
+    fn create(context: &Embedded) -> Result<Self, GraphicsError> {
+        assert!(context.0 >= Self::REQUIREMENTS.version);
+        Ok(Self)
+    }
+    fn render(&mut self, _: (), expected: &u8) -> Result<(), GraphicsError> {
+        assert_eq!(MINOR, *expected);
+        Ok(())
+    }
+}
+
+#[test]
+fn gles_dispatch_uses_the_selected_minimum_not_the_actual_device_version() {
+    const VIDEO: Video = Renderers::new()
+        .with::<Embedded, Tier<2>>()
+        .with::<Embedded, Tier<1>>()
+        .with::<Embedded, Tier<0>>()
+        .video();
+    let api = VIDEO.apis().nth(1).unwrap();
+    assert_eq!(api, Api::Gles(Tier::<1>::REQUIREMENTS));
+    let mut driver = Driver::create(VIDEO, Embedded(GlesVersion::Es32), api).unwrap();
+    driver
+        .work(&mut |_, renderer, _| {
+            assert!(renderer.is::<Tier<1>>());
+            Ok(())
+        })
+        .unwrap();
+    driver.render(&1u8, (1, 1), true).unwrap();
+}
+
+#[test]
+fn duplicate_renderer_declarations_are_invalid_before_device_creation() {
+    let video = Renderers::new()
+        .with::<Embedded, Tier<1>>()
+        .with::<Embedded, Tier<1>>()
+        .video();
+    assert!(video.validate().is_err());
+    assert!(DISPLAY.with::<Device, Draw>().video().validate().is_err());
+}
+
 const DISPLAY: Renderers<u32> = Renderers::new().with::<Device, Draw>();
 struct Machine<const FALLBACK: bool>(u32);
 impl<const FALLBACK: bool> Emulator for Machine<FALLBACK> {

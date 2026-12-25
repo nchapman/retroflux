@@ -3,11 +3,16 @@
 //! owner thread. Never retain or delete borrowed names, swap buffers, or
 //! perform driver cleanup from `Drop` (the context may already be lost).
 
-use std::{cell::Cell, ffi::c_void, marker::PhantomData, num::NonZeroU32, rc::Rc};
+#[cfg(feature = "gl")]
+use std::ffi::c_void;
+use std::{cell::Cell, marker::PhantomData, num::NonZeroU32, rc::Rc};
 
 pub use glow;
+#[cfg(feature = "gl")]
 use glow::HasContext;
-use retroflux_core::graphics::{Api, Backend, GlRequirements, GraphicsError};
+#[cfg(feature = "gl")]
+use retroflux_core::graphics::GraphicsError;
+use retroflux_core::graphics::{Api, Backend, GlRequirements};
 
 /// Dispatch table for one live context generation, not a window or device owner.
 pub struct GlContext {
@@ -25,6 +30,7 @@ impl GlContext {
     /// every renderer hook. `loader` must return the correct GL function for
     /// each name or null for unavailable functions. Keep the implementation
     /// loaded until the last call; abandon this table on context loss.
+    #[cfg(feature = "gl")]
     pub unsafe fn load(
         mut loader: impl FnMut(&str) -> *const c_void,
     ) -> Result<Self, GraphicsError> {
@@ -48,11 +54,15 @@ impl GlContext {
                 format!("GL Core profile required, got {version:?} profile {profile:#x}").into(),
             );
         }
-        Ok(Self {
+        Ok(Self::from_dispatch(gl))
+    }
+
+    pub(crate) fn from_dispatch(gl: glow::Context) -> Self {
+        Self {
             gl,
             next_framebuffer: Cell::new(None),
             _owner_thread: PhantomData,
-        })
+        }
     }
 
     pub fn gl(&self) -> &glow::Context {
@@ -128,7 +138,7 @@ impl GlFrame<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gl"))]
 mod tests {
     use super::*;
 

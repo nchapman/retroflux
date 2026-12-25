@@ -1,17 +1,11 @@
 # OpenGL ES for Rust cores
 
-**Proposal, not current support.** A Rust core should be able to register a
-GLES renderer once, run it natively on a Linux handheld, verify it in Lab and
-export it to a GLES-capable libretro frontend. The player shouldn't have to
-pick a graphics API. The first proof is the same ROM-free Pulse renderer
-running through all three paths, not another window that can draw with GLES.
-
-Today the [SDK](sdk-video.md) exposes desktop GL Core and Vulkan. The
-[handheld display](../apps/retroflux-handheld/src/display.rs) can already
-present GLES 2 textures, but its [EGL worker](../crates/retroflux-libretro/src/loader/hardware/gles.rs)
-serves imported libretro cores. The [native provider](../crates/retroflux-libretro/src/loader/offscreen.rs)
-and [export adapter](../crates/retroflux-libretro-export/src/ffi/hardware.rs)
-don't connect an SDK renderer to that API.
+**Design and verification plan.** The [SDK guide](sdk-video.md#opengl-es)
+describes the implemented API and [release gates](sdk-video.md#implementation-and-release-gates).
+The [Linux EGL worker](../crates/retroflux-libretro/src/loader/hardware/gles.rs)
+hosts native and imported GLES renderers. Desktop and Lab use readback;
+the handheld shares textures. The items below are design goals, not a claim
+that every device or frontend has been tested.
 
 ## Version contract
 
@@ -72,7 +66,7 @@ Compare the project's [1.22.2 reference](clean-room.md#linux-hardware-playback)
 ## SDK design
 
 Keep the [existing lifecycle](sdk-video.md#initialization-and-management).
-The following is proposed syntax, not a working example. A core with only
+The following sketch uses core-defined renderer types. A core with only
 one renderer needs only one registration.
 
 ```rust
@@ -220,9 +214,8 @@ Guest reset/restore invalidates derived state, not a healthy context.
 
 ## Delivery and evidence
 
-Each stage should land with its tests. These are proposed additions to
-[existing graphics gates](sdk-video.md#implementation-and-release-gates),
-not claims that those gates exercise SDK GLES today.
+Each stage should land with its tests. Use the [graphics gates](sdk-video.md#implementation-and-release-gates)
+and record platform-specific evidence separately.
 
 1. **Contract and selection.** Extend device-free SDK and export tests
    under `mise run check`. Cover all four mappings, alias import, invalid
