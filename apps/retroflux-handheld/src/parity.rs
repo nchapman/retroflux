@@ -159,7 +159,40 @@ fn check_error_origin(screen: &mut crate::display::Screen, ui: &mut Ui, frame: &
         .unwrap();
 }
 
-fn check_video(screen: &mut crate::display::Screen, read: impl Fn(&mut [u8])) {
+#[test]
+#[ignore = "requires a hardware Vulkan presentation queue; run handheld:vulkan"]
+fn vulkan_composes_and_presents_retained_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let device = crate::Device::Brick;
+    let storage = crate::Storage::local(device, dir.path()).unwrap();
+    let mut app = storage.application([]).unwrap();
+    let mut screen = crate::vulkan::open(device, false, &mut app).unwrap();
+    let (gpu, queue, texture) = screen.composed_frame();
+    // Inject only the WSI result. The next frame must rebuild the actual
+    // SDL surface and swapchain on the original device and texture.
+    screen.lose_surface();
+    assert!(screen.take_retry());
+    check_video(&mut screen, |out| {
+        // Compare the exact source of the swapchain copy with the GLES
+        // assertions below, including GL's bottom-first row order.
+        let mut pixels = read_texture(&gpu, &queue, &texture);
+        if texture.format() == wgpu::TextureFormat::Bgra8Unorm {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+        }
+        for (dst, src) in out
+            .as_chunks_mut::<{ STRIDE as usize }>()
+            .0
+            .iter_mut()
+            .zip(pixels.rchunks_exact(STRIDE as usize))
+        {
+            dst.copy_from_slice(src);
+        }
+    });
+}
+
+fn check_video<P: Presentation>(screen: &mut P, read: impl Fn(&mut [u8])) {
     use retroflux_core::{Geometry, PixelFormat, VideoFrame, VideoSink};
     let (mut sender, mut frames) = retroflux_video::frame_channel();
     let rows = [0xf800u16, 0x001f];
@@ -178,7 +211,7 @@ fn check_video(screen: &mut crate::display::Screen, read: impl Fn(&mut [u8])) {
         })
         .unwrap();
     let mut pixels = vec![0; BYTES];
-    let draw = |screen: &mut crate::display::Screen, frames: &mut _, pixels: &mut [u8]| {
+    let draw = |screen: &mut P, frames: &mut _, pixels: &mut [u8]| {
         assert!(
             screen
                 .draw_latest((WIDTH, HEIGHT), frames, || read(pixels))
@@ -247,6 +280,22 @@ fn check_video(screen: &mut crate::display::Screen, read: impl Fn(&mut [u8])) {
         .unwrap();
     draw(screen, &mut frames, &mut pixels);
     assert_eq!(pixels[pixel(512, 0)], 255);
+
+    // A timeline invalidation must actually swap black, without crediting
+    // the cleared image as another game frame.
+    sender.invalidate();
+    let mut swapped = false;
+    assert!(
+        !screen
+            .draw_latest((WIDTH, HEIGHT), &mut frames, || {
+                swapped = true;
+                read(&mut pixels);
+            })
+            .unwrap()
+    );
+    assert!(swapped);
+    assert_eq!(&pixels[pixel(512, 0)..][..4], &[0, 0, 0, 255]);
+    assert!(frames.timing().is_none());
 }
 
 fn wgpu_pixels(ui: &mut Ui, frame: &Frame<()>) -> Vec<u8> {
@@ -287,6 +336,12 @@ fn wgpu_pixels(ui: &mut Ui, frame: &Frame<()>) -> Vec<u8> {
     });
     renderer.draw(&mut pass);
     drop(pass);
+    queue.submit([encoder.finish()]).unwrap();
+    read_texture(&device, &queue, &output)
+}
+
+fn read_texture(device: &wgpu::Device, queue: &wgpu::Queue, output: &wgpu::Texture) -> Vec<u8> {
+    let mut encoder = device.create_command_encoder(&Default::default());
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: BYTES as u64,

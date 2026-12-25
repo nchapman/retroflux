@@ -35,8 +35,14 @@ fn exported_pulse_samples_the_published_column_across_relaunch() {
         launch.fresh = true;
         let core = package.resolve(&launch).unwrap();
         let wakes = host::Wakes::default();
-        let game =
-            host::start(&storage, launch, core, Some(output), wakes.sender(&events)).unwrap();
+        let game = host::start(
+            &storage,
+            launch,
+            core,
+            retroflux_libretro::HardwareApi::SharedGles(output),
+            wakes.sender(&events),
+        )
+        .unwrap();
         app.start(Ok(game));
         app.game().unwrap().set_active(true);
         let mut checked = 0;
@@ -211,7 +217,7 @@ fn exercise() {
             &storage,
             launch,
             core,
-            Some(output),
+            retroflux_libretro::HardwareApi::SharedGles(output),
             wakes.sender(&events),
         )
         .unwrap()));

@@ -1,7 +1,7 @@
 //! Host presentation and shared menu typography.
 mod graphics;
 pub use graphics::Presentation;
-#[cfg(feature = "gpu")]
+#[cfg(feature = "display")]
 pub use graphics::WgpuDisplay;
 pub use retroflux_ui::clean::ui as new;
 

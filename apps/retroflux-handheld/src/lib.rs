@@ -47,7 +47,7 @@ pub fn select_core<D>(
 fn draw(
     ready: &mut Option<PathBuf>,
     render: impl FnOnce(&mut dyn FnMut()) -> AppResult<Draw>,
-) -> AppResult<()> {
+) -> AppResult<bool> {
     // Library draws have no game frame timing. Observe the pre-swap callback,
     // but don't signal until the swap and the whole draw have returned.
     let mut presenting = false;
@@ -59,7 +59,7 @@ fn draw(
     {
         eprintln!("Cannot write RETROFLUX_READY {}: {error}", path.display());
     }
-    Ok(())
+    Ok(result.retry)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -147,6 +147,12 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
     }
 
     pub fn update(&mut self, screen: &mut impl Presentation) -> AppResult<u32> {
+        self.advance(screen);
+        self.render(screen)
+    }
+
+    /// Process worker teardown before the host restores the library driver.
+    pub fn advance(&mut self, screen: &mut impl Presentation) {
         if let Some(game) = self.app.game() {
             game.set_active(self.focused);
             if game.finished() {
@@ -165,12 +171,25 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         }
         self.dirty |= self.app.set_menu_active(self.focused);
         self.dirty |= self.app.update();
-        if self.dirty || self.app.deadline().is_some_and(|due| due <= now) {
-            draw(&mut self.ready, |before| {
-                self.app.draw(screen, self.size, before)
+    }
+
+    pub fn render(&mut self, screen: &mut impl Presentation) -> AppResult<u32> {
+        self.render_with(|app, size, before| app.draw(screen, size, before))
+    }
+
+    pub fn render_with(
+        &mut self,
+        render: impl FnOnce(&mut Application<Game>, (u32, u32), &mut dyn FnMut()) -> AppResult<Draw>,
+    ) -> AppResult<u32> {
+        if self.dirty || self.app.deadline().is_some_and(|due| due <= Instant::now()) {
+            self.dirty = draw(&mut self.ready, |before| {
+                render(&mut self.app, self.size, before)
             })?;
-            self.dirty = false;
         }
+        Ok(self.timeout())
+    }
+
+    pub fn timeout(&mut self) -> u32 {
         let repeat = self.app.game().and_then(|game| game.repeat_deadline());
         // Bound even an idle wait so a failed SDL push or worker panic cannot
         // strand the host. Round up to avoid spinning near a repeat deadline.
@@ -179,10 +198,14 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
             .deadline()
             .into_iter()
             .chain(repeat)
+            .chain(
+                self.dirty
+                    .then(|| Instant::now() + Duration::from_millis(16)),
+            )
             .min()
             .map(|due| due.saturating_duration_since(Instant::now()))
             .unwrap_or(Duration::MAX);
-        Ok(delay.as_micros().div_ceil(1000).clamp(1, 1000) as u32)
+        delay.as_micros().div_ceil(1000).clamp(1, 1000) as u32
     }
 }
 
@@ -243,13 +266,14 @@ mod tests {
         let mut ready = Some(marker.clone());
         draw(&mut ready, |_| Ok(Draw::default()))?;
         assert!(!marker.exists());
-        draw(&mut ready, |before| {
+        let retry = draw(&mut ready, |before| {
             before();
             Ok(Draw {
                 retry: true,
                 ..Draw::default()
             })
         })?;
+        assert!(retry);
         assert!(!marker.exists());
         let failed = draw(&mut ready, |before| {
             before();

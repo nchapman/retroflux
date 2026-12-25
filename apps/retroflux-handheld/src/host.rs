@@ -7,11 +7,43 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::display::Screen;
+use crate::drivers::{self, Pending, Screens};
 use crate::input::Controls;
+use crate::renderer::Renderer;
 use crate::{Device, Storage};
 use retroflux_handheld::{Mapping, Session};
-use retroflux_libretro::{GlesOutput, HardwareApi};
+use retroflux_libretro::HardwareApi;
+
+// SDL can report the normal panel size even while minimized. Keep this
+// separate from input focus: an unfocused window can still be visible.
+#[derive(Default)]
+pub struct Drawable {
+    minimized: bool,
+    empty: bool,
+    pub suspended: Arc<AtomicBool>,
+}
+
+impl Drawable {
+    fn reset(&mut self) {
+        // A new native session may already hold this flag.
+        self.minimized = false;
+        self.empty = false;
+        self.suspended.store(false, Ordering::Release);
+    }
+
+    fn update(&mut self, event: WindowEvent) {
+        match event {
+            WindowEvent::Minimized => self.minimized = true,
+            WindowEvent::Restored | WindowEvent::Maximized => self.minimized = false,
+            WindowEvent::SizeChanged(w, h) | WindowEvent::Resized(w, h) => {
+                self.empty = w <= 0 || h <= 0;
+            }
+            _ => return,
+        }
+        self.suspended
+            .store(self.minimized || self.empty, Ordering::Release);
+    }
+}
 
 /// The triple buffer retains the latest image. Queue only one notice so
 /// unlimited fast-forward can't fill SDL's input queue during a swap.
@@ -19,7 +51,7 @@ use retroflux_libretro::{GlesOutput, HardwareApi};
 pub struct Wakes(Arc<AtomicBool>);
 
 impl Wakes {
-    pub fn sender(&self, events: &sdl2::EventSubsystem) -> impl Fn() + Send + 'static {
+    pub fn sender(&self, events: &sdl2::EventSubsystem) -> impl Fn() + Send + Sync + 'static {
         let sender = events.event_sender();
         let queued = self.0.clone();
         move || {
@@ -82,27 +114,28 @@ fn open(device: Device, joysticks: &sdl2::JoystickSubsystem, index: u32) -> Opti
     }
 }
 
+pub fn open_core(core: SelectedCore) -> Result<retroflux_libretro::LibretroCore, String> {
+    core.open_with(|path| {
+        #[allow(unsafe_code)]
+        // SAFETY: Only the trusted installation or an explicit --trusted-core
+        // can supply the path. The host joins each worker before reloading.
+        unsafe { retroflux_libretro::LibretroCore::open_reusable(path) }.map_err(|e| e.to_string())
+    })
+}
+
 pub fn start(
     storage: &Storage,
     launch: retroflux_frontend::Launch,
     core: SelectedCore,
-    output: Option<GlesOutput>,
+    api: HardwareApi,
     wake: impl Fn() + Send + 'static,
 ) -> Result<Game, String> {
     Game::start_libretro(
         launch,
         &storage.saves,
         move || {
-            let mut core = core.open_with(|path| {
-                #[allow(unsafe_code)]
-                // SAFETY: Only the trusted installation or an explicit --trusted-core
-                // can supply the path. The host joins each worker before reloading.
-                unsafe { retroflux_libretro::LibretroCore::open_reusable(path) }
-                    .map_err(|e| e.to_string())
-            })?;
-            if let Some(output) = output {
-                core.set_hardware_api(HardwareApi::SharedGles(output));
-            }
+            let mut core = open_core(core)?;
+            core.set_hardware_api(api);
             Ok(core)
         },
         wake,
@@ -118,7 +151,11 @@ pub fn run(
     let device = storage.device;
     eprintln!("Retroflux device: {device:?}");
     let sdl = sdl2::init()?;
-    let mut screen = Screen::new(device, fullscreen)?;
+    let mapping = trusted
+        .map(|(path, types)| Mapping::new(&path, &types, &storage.roms))
+        .transpose()?;
+    let mut app = storage.application(mapping.iter().flat_map(Mapping::extensions))?;
+    let mut screens = Screens::open(device, fullscreen, &mut app)?;
     let events = sdl.event()?;
     let mut pump = sdl.event_pump()?;
     let joysticks = sdl.joystick()?;
@@ -126,32 +163,76 @@ pub fn run(
     if fullscreen && stick.is_none() {
         return Err(format!("Missing {device:?} controller").into());
     }
-    // Host drops before Screen on every exit, including failed draws.
-    let mapping = trusted
-        .map(|(path, types)| Mapping::new(&path, &types, &storage.roms))
-        .transpose()?;
-    let output = screen
-        .output()
-        .inspect_err(|error| {
-            eprintln!("GLES sharing unavailable; using the standard Libretro video path: {error}");
-        })
-        .ok();
+    let library_vulkan = screens.library_vulkan.clone();
+    let (started, queued) = std::sync::mpsc::channel();
     let wakes = Wakes::default();
     let mut controls = Controls::new(device);
-    let app = storage.application(mapping.iter().flat_map(Mapping::extensions))?;
     let mut host = Session::new(app, device.size(), ready, |launch| {
         let core = retroflux_handheld::select_core(&storage, &launch, mapping.as_ref())?;
-        start(&storage, launch, core, output, wakes.sender(&events))
+        let (game, display) = drivers::start(
+            &storage,
+            launch,
+            core,
+            library_vulkan.get(),
+            wakes.sender(&events),
+        )?;
+        started.send(display).map_err(|_| "display closed")?;
+        Ok(game)
     });
-    let mut refresh_millihertz = screen.refresh_millihertz();
+    // Cancel pending requests before Game's join on every exit, including
+    // propagation of a draw error. The actual windows outlive both.
+    let launches = queued;
+    let mut pending: Option<Pending> = None;
+    let mut refresh_millihertz = screens.refresh();
     host.app.set_display_refresh_millihertz(refresh_millihertz);
     'main: loop {
-        let timeout = host.update(&mut screen)?;
+        if let Some(launch) = &mut pending {
+            host.advance(&mut launch.display);
+        } else {
+            match screens.panel.as_mut().expect("library presenter") {
+                Renderer::Gles(p) => host.advance(p.as_mut()),
+                Renderer::Vulkan(p) => host.advance(p.as_mut()),
+            }
+        }
+        let previous_window = screens.window_id();
+        if pending.is_some() && !host.app.playing() {
+            pending = None;
+            screens.restore(&mut host.app)?;
+        }
+        if let Ok(launch) = launches.try_recv() {
+            pending = Some(launch);
+        }
+        let ready = match &mut pending {
+            Some(launch) => screens.service(launch, &mut host.app)?,
+            None => true,
+        };
+        if screens.window_id() != previous_window {
+            screens.drawable.reset();
+            controls = Controls::new(device);
+            host.focused = true;
+            host.reset();
+            host.dirty = true;
+            refresh_millihertz = screens.refresh();
+            host.app.set_display_refresh_millihertz(refresh_millihertz);
+        }
+        let timeout = if ready && screens.drawable.suspended.load(Ordering::Acquire) {
+            // Keep dirty work for restoration without spinning on a past deadline.
+            1000
+        } else if ready {
+            host.render_with(|app, _, before| screens.draw(pending.as_mut(), app, before))?
+        } else {
+            // Also service requests when an SDL notice couldn't be queued.
+            16
+        };
         let first = pump.wait_event_timeout(timeout);
         let mut check_display = false;
         for event in first.into_iter().chain(pump.poll_iter()).take(128) {
             let id = stick.as_ref().map(Joystick::instance_id);
             match event {
+                // Failed startup windows can leave focus or close events queued.
+                SdlEvent::Window { window_id, .. } if Some(window_id) != screens.window_id() => {
+                    continue;
+                }
                 SdlEvent::Quit { .. }
                 | SdlEvent::Window {
                     win_event: WindowEvent::Close,
@@ -159,6 +240,7 @@ pub fn run(
                 } => break 'main,
                 SdlEvent::Display { .. } => check_display = true,
                 SdlEvent::Window { win_event, .. } => {
+                    screens.drawable.update(win_event);
                     check_display |= matches!(
                         win_event,
                         WindowEvent::DisplayChanged(_)
@@ -175,7 +257,11 @@ pub fn run(
                             host.reset();
                         }
                         WindowEvent::FocusGained => host.focused = true,
-                        WindowEvent::Exposed | WindowEvent::Restored => (),
+                        WindowEvent::Exposed
+                        | WindowEvent::Restored
+                        | WindowEvent::Maximized
+                        | WindowEvent::SizeChanged(..)
+                        | WindowEvent::Resized(..) => (),
                         _ => continue,
                     }
                     host.dirty = true;
@@ -200,13 +286,15 @@ pub fn run(
             }
         }
         if check_display {
-            let rate = screen.refresh_millihertz();
+            let rate = screens.refresh();
             if rate != refresh_millihertz {
                 refresh_millihertz = rate;
                 host.app.set_display_refresh_millihertz(rate);
             }
         }
     }
+    drop(launches);
+    drop(pending);
     host.app.close()?;
     Ok(())
 }
@@ -214,6 +302,32 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimized_suspends_host_and_worker_until_drawable_again() {
+        let mut drawable = Drawable::default();
+        let worker = drawable.suspended.clone();
+        drawable.update(WindowEvent::FocusLost);
+        assert!(!worker.load(Ordering::Acquire));
+        drawable.update(WindowEvent::Minimized);
+        for event in [
+            WindowEvent::Exposed,
+            WindowEvent::FocusGained,
+            WindowEvent::SizeChanged(640, 480),
+        ] {
+            drawable.update(event);
+            assert!(worker.load(Ordering::Acquire));
+        }
+        drawable.update(WindowEvent::Restored);
+        assert!(!worker.load(Ordering::Acquire));
+        drawable.update(WindowEvent::Resized(0, 480));
+        assert!(worker.load(Ordering::Acquire));
+        drawable.update(WindowEvent::SizeChanged(640, 480));
+        assert!(!worker.load(Ordering::Acquire));
+        drawable.update(WindowEvent::Minimized);
+        drawable.reset();
+        assert!(!worker.load(Ordering::Acquire));
+    }
 
     #[test]
     fn anbernic_requires_its_builtin_pad_with_menu_and_dpad() {

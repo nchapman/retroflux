@@ -1,11 +1,12 @@
-//! Session-thread access to a dedicated surface. No raw handle crosses threads.
+//! Session-thread presentation to a dedicated Wayland or host-provided display.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::c_void;
+use std::ffi::{CString, c_void};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use ash::{Entry, Instance, khr, vk};
 use retroflux_core::Geometry;
 use retroflux_video::{Scale, Viewport};
 use winit::raw_window_handle::{
@@ -55,9 +56,47 @@ pub(super) fn shader(effect: &str) -> String {
     )
 }
 
+/// Host-owned window or display used by the session's Vulkan device.
+///
+/// # Safety
+/// Implementors must keep native objects dedicated to this session and live
+/// through surface destruction, and honor platform thread affinity (dispatch
+/// synchronously if needed). `create` must return a fresh surface belonging to
+/// the supplied instance, created with the default allocator. Ownership passes
+/// to the loader, which destroys it before the instance. Never retain borrowed
+/// Vulkan objects or destroy a successfully returned surface yourself.
+pub unsafe trait HandheldSurface: Send + Sync {
+    /// Required instance extensions, including `VK_KHR_surface`.
+    fn extensions(&self) -> Vec<CString>;
+    /// Physical drawable dimensions. A zero dimension suspends presentation.
+    fn size(&self) -> (u32, u32);
+    /// Schedule a new event-thread draw after a missed, possibly paused UI swap.
+    fn request_redraw(&self) {}
+    /// Create for this physical device (e.g. select a `VK_KHR_display` plane).
+    /// The loader may try another GPU after an error or unsupported queue,
+    /// destroying any previous surface before the next call.
+    ///
+    /// # Safety
+    /// The instance must be live, created through this entry with the
+    /// requested extensions enabled, and `gpu` must belong to it.
+    unsafe fn create(
+        &self,
+        entry: &Entry,
+        instance: &Instance,
+        gpu: vk::PhysicalDevice,
+    ) -> Result<vk::SurfaceKHR, String>;
+}
+
+#[derive(Clone)]
+enum Display {
+    Wayland(Arc<Window>),
+    #[cfg(any(feature = "gles", test))]
+    Handheld(Arc<dyn HandheldSurface>),
+}
+
 #[derive(Clone)]
 pub struct NativeWindow {
-    window: Arc<Window>,
+    display: Display,
     scale: Rc<Cell<Scale>>,
     composition: Rc<RefCell<NativeComposition>>,
     feedback: Rc<Cell<NativePresentation>>,
@@ -84,8 +123,19 @@ fn drawable_size((width, height): (u32, u32)) -> Option<(u32, u32)> {
 
 impl NativeWindow {
     pub fn new(window: Arc<Window>, scale: Scale) -> Result<Self, String> {
-        let target = Self {
-            window,
+        let target = Self::with_display(Display::Wayland(window), scale);
+        target.handles()?;
+        Ok(target)
+    }
+
+    #[cfg(any(feature = "gles", test))]
+    pub(super) fn handheld(surface: Arc<dyn HandheldSurface>) -> Self {
+        Self::with_display(Display::Handheld(surface), Scale::Fit)
+    }
+
+    fn with_display(display: Display, scale: Scale) -> Self {
+        Self {
+            display,
             scale: Rc::new(Cell::new(scale)),
             composition: Rc::default(),
             feedback: Rc::default(),
@@ -93,9 +143,32 @@ impl NativeWindow {
             gl_probe: None,
             #[cfg(test)]
             suspended: Rc::default(),
+        }
+    }
+
+    pub(super) fn handheld_surface(&self) -> Option<&dyn HandheldSurface> {
+        match &self.display {
+            Display::Wayland(_) => None,
+            #[cfg(any(feature = "gles", test))]
+            Display::Handheld(surface) => Some(surface.as_ref()),
+        }
+    }
+
+    pub(super) fn vulkan_extensions(&self) -> Result<Vec<CString>, String> {
+        let Some(surface) = self.handheld_surface() else {
+            return Ok(vec![
+                khr::surface::NAME.into(),
+                khr::wayland_surface::NAME.into(),
+            ]);
         };
-        target.handles()?;
-        Ok(target)
+        let names = surface.extensions();
+        if !names
+            .iter()
+            .any(|name| name.as_c_str() == khr::surface::NAME)
+        {
+            return Err("handheld display requires VK_KHR_surface".into());
+        }
+        Ok(names)
     }
 
     /// Request individual composed GL backbuffers, independent of save previews.
@@ -117,8 +190,14 @@ impl NativeWindow {
     }
 
     pub(super) fn handles(&self) -> Result<(*mut c_void, *mut c_void), String> {
-        let display = self.window.display_handle().map_err(|e| e.to_string())?;
-        let window = self.window.window_handle().map_err(|e| e.to_string())?;
+        let (display, window) = match &self.display {
+            Display::Wayland(window) => (
+                window.display_handle().map_err(|e| e.to_string())?,
+                window.window_handle().map_err(|e| e.to_string())?,
+            ),
+            #[cfg(any(feature = "gles", test))]
+            Display::Handheld(_) => return Err("native GL requires Wayland".into()),
+        };
         match (display.as_raw(), window.as_raw()) {
             (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) => {
                 Ok((display.display.as_ptr(), window.surface.as_ptr()))
@@ -132,7 +211,11 @@ impl NativeWindow {
         if self.suspended.get() {
             return drawable_size((0, 0));
         }
-        drawable_size(self.window.inner_size().into())
+        drawable_size(match &self.display {
+            Display::Wayland(window) => window.inner_size().into(),
+            #[cfg(any(feature = "gles", test))]
+            Display::Handheld(surface) => surface.size(),
+        })
     }
 
     pub(super) fn viewport(
@@ -199,7 +282,10 @@ fn native_wayland_negotiation_resize_and_duplicate_retirement() {
     for (version, suspended) in [(1, false), (2, false), (2, true)] {
         let target = window();
         target.suspended.set(suspended);
-        super::vulkan::tests::wayland_frame(version, &target.window, &target);
+        let Display::Wayland(window) = &target.display else {
+            unreachable!()
+        };
+        super::vulkan::tests::wayland_frame(version, window, &target);
     }
 }
 

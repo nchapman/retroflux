@@ -25,13 +25,26 @@ pub struct Screen {
     blitter: Blitter,
     frame: Texture,
     first_frame: bool,
-    showing_shared_frame: bool,
+    showing_video: bool,
     shared: [Texture; 4],
     scale: Scale,
     scanlines: bool,
     gl: Rc<glow::Context>,
     _context: GLContext,
     window: Window,
+}
+
+pub fn egl_hints() {
+    // X11 can otherwise expose ES via GLX, with no EGL share group.
+    // The hint was renamed by SDL3 (also used by sdl2-compat).
+    sdl2::hint::set("SDL_VIDEO_X11_FORCE_EGL", "1");
+    sdl2::hint::set("SDL_VIDEO_FORCE_EGL", "1");
+}
+
+pub fn window_refresh(window: &Window) -> Option<u32> {
+    let display = window.display_index().ok()?;
+    let mode = window.subsystem().current_display_mode(display).ok()?;
+    millihertz(mode.refresh_rate)
 }
 
 fn millihertz(hertz: i32) -> Option<u32> {
@@ -43,10 +56,7 @@ fn millihertz(hertz: i32) -> Option<u32> {
 
 impl Screen {
     pub fn new(device: Device, fullscreen: bool) -> AppResult<Self> {
-        // X11 can otherwise expose ES via GLX, with no EGL share group.
-        // The hint was renamed by SDL3 (also used by sdl2-compat).
-        sdl2::hint::set("SDL_VIDEO_X11_FORCE_EGL", "1");
-        sdl2::hint::set("SDL_VIDEO_FORCE_EGL", "1");
+        egl_hints();
         let sdl = sdl2::init()?;
         let video = sdl.video()?;
         let attributes = video.gl_attr();
@@ -55,11 +65,7 @@ impl Screen {
         attributes.set_double_buffer(true);
         attributes.set_depth_size(0);
         let (width, height) = device.size();
-        let title = match device {
-            Device::Brick => "Retroflux — TrimUI Brick",
-            Device::Rg40xxV => "Retroflux — Anbernic RG40XX V",
-        };
-        let mut builder = video.window(title, width, height);
+        let mut builder = video.window(device.title(), width, height);
         builder.opengl().position_centered();
         if fullscreen {
             builder.fullscreen_desktop();
@@ -106,7 +112,7 @@ impl Screen {
             blitter: Blitter::new(gl.clone())?,
             frame: Texture::new(gl.clone())?,
             first_frame: true,
-            showing_shared_frame: false,
+            showing_video: false,
             shared: [
                 Texture::new(gl.clone())?,
                 Texture::new(gl.clone())?,
@@ -119,12 +125,6 @@ impl Screen {
             _context: context,
             window,
         })
-    }
-
-    pub fn refresh_millihertz(&self) -> Option<u32> {
-        let display = self.window.display_index().ok()?;
-        let mode = self.window.subsystem().current_display_mode(display).ok()?;
-        millihertz(mode.refresh_rate)
     }
 
     #[cfg(all(test, feature = "parity"))]
@@ -145,7 +145,12 @@ impl Screen {
 
     /// Include launch transitions and pause, which draw through the UI path.
     pub fn showing_shared_frame(&self) -> bool {
-        self.showing_shared_frame
+        // Only a shared draw retires the cached software upload in video().
+        self.showing_video && self.frame.empty()
+    }
+
+    pub fn showing_uploaded_frame(&self) -> bool {
+        self.showing_video && !self.frame.empty()
     }
 
     fn begin(&self) {
@@ -209,8 +214,7 @@ impl Screen {
         }
         before_present();
         self.window.gl_swap_window();
-        // Only a shared draw retires the cached software upload in video().
-        self.showing_shared_frame = has_video && self.frame.empty();
+        self.showing_video = has_video;
         if has_video && self.first_frame {
             log_launch("first swap returned");
             self.first_frame = false;
@@ -219,10 +223,20 @@ impl Screen {
     }
 }
 
+impl crate::renderer::Panel for Screen {
+    fn refresh_millihertz(&self) -> Option<u32> {
+        window_refresh(&self.window)
+    }
+
+    fn window_id(&self) -> Option<u32> {
+        Some(self.window.id())
+    }
+}
+
 impl Presentation for Screen {
     fn clear_frame(&mut self) {
         self.first_frame = true;
-        self.showing_shared_frame = false;
+        self.showing_video = false;
         self.scale = Scale::Fit;
         self.scanlines = false;
         self.frame.clear();
@@ -242,6 +256,14 @@ impl Presentation for Screen {
         before_present: impl FnOnce(),
     ) -> AppResult<bool> {
         let Some((video, geometry)) = frames.latest() else {
+            // Keep the library until the first publication. An empty selection
+            // after a frame, however, retires the previous timeline.
+            if !self.first_frame {
+                self.frame.clear();
+                self.begin();
+                self.present(false, before_present)?;
+                self.first_frame = true;
+            }
             return Ok(false);
         };
         self.begin();

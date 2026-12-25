@@ -313,6 +313,90 @@ comparison. See [hardware transfer](architecture.md#hardware-transfer-and-effect
   change views on one image; [presentation tests](../crates/retroflux-video/src/presenter/tests.rs)
   check midtones and shader input for linear and sRGB targets.
 
+### Handheld Vulkan presentation
+
+RetroArch [69a4f0e's display context](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers_context/khr_display_ctx.c#L134-L166)
+selects a fullscreen Vulkan surface without a desktop window. Its
+[display enumeration](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L1046-L1208)
+checks modes, supported displays and plane alpha. These are host choices,
+not libretro requirements. For [BaseOS 9ec61bc4's fbdev WSI](https://github.com/pvaibhav/BaseOS/blob/9ec61bc4e829acc2b619063d4eb0bc12c6fd8de5/drivers/vulkan/patches/0001-panvk-vk-khr-display-on-fbdev.patch)
+we require an exact upright mode and use the plane's own index, not the
+display's index in its support list. Rotation belongs to the driver.
+
+Unlike native Wayland core presentation, this device belongs to the event
+thread. wgpu 31 doesn't import an arbitrary SDL or display-plane surface.
+The [swapchain](../apps/retroflux-handheld/src/vulkan/swapchain.rs) copies
+the composed image on the same queue. Each copy waits on acquisition before
+signaling that image's present semaphore. Bounded polling retires the
+previous copy before recycling the acquire semaphore. Offscreen GLES
+hosts can still [try the default EGL display](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/egl_common.c#L476-L522)
+when surfaceless EGL is unavailable. Handheld gameplay uses the matching
+native API instead.
+
+### Handheld driver selection and frame lifetime
+
+Source trace for the SDL2 handheld, not a device result. RetroArch
+[1.22.2](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/video_driver.c#L2240-L2332)
+and [909983a](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/gfx/video_driver.c#L9559-L9665)
+both distinguish the configured video driver from the driver a hardware
+core needs. The links below use the latter revision, including its newer
+swapchain recovery logic.
+
+1. **Offer a preference, not a commitment.** The [libretro query](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/libretro-common/include/libretro.h#L2029-L2051)
+   writes the preferred API. Its boolean says whether alternatives are
+   possible, not whether the menu is using that API. RetroArch [enables
+   switching by default](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/config.def.h#L208).
+   It [checks each request](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/runloop.c#L3641-L3765)
+   against build support and switching policy. Refusing one request lets
+   the core try another API or its own pixel fallback.
+2. **Match the driver to the accepted request.** On a GLES build, [GLES
+   maps to the GL driver family](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/gfx/video_driver.c#L3062-L3088).
+   During a [staged launch](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/retroarch.c#L10905-L10934),
+   RetroArch preserves the new request across teardown of the old drivers.
+   It initializes video before [calling the core's reset hook](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/retroarch.c#L2020-L2072)
+   and [restores the saved preference on unload](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/retroarch.c#L5049-L5060).
+   This is frontend policy, not a requirement to reload the core.
+3. **Keep hardware frames on their producing device.** GL [attaches textures
+   to core framebuffers](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/gfx/drivers/gl2.c#L3008-L3013)
+   and [skips the software upload](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/gfx/drivers/gl2.c#L9580-L9603).
+   Vulkan [negotiates with the surface available](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/gfx/common/vulkan_common.c#L2151-L2180),
+   [samples the core view](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/gfx/drivers/vulkan.c#L19658-L19697)
+   and [orders core commands, composition and synchronization](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/gfx/drivers/vulkan.c#L20599-L20688).
+   This says nothing about copies inside the OS display driver.
+4. **Distinguish repeats from invalidation.** A [cached redraw](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/gfx/video_driver.c#L10287-L10368)
+   reuses the last image without a core step. Software pointers can be
+   borrowed beyond the callback. Before [core reset](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/runloop.c#L12876-L12896),
+   RetroArch retires cached data. [Vulkan drops the old view and uses black](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/gfx/drivers/vulkan.c#L9779-L9809)
+   until a new image arrives.
+
+**Vulkan discovery and recovery.** RetroArch [enumerates Vulkan devices
+and selects by index](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/gfx/common/vulkan_common.c#L1080-L1161).
+That is not a hardware-only policy. Retroflux rejects CPU renderers,
+but [wgpu 31 can hide hardware before selection](https://github.com/gfx-rs/wgpu/blob/c1581b33f57e9fa48a2fa9dcaa2f7d367abd4951/wgpu-hal/src/vulkan/adapter.rs#L2571-L2589):
+the [PanVK revision used by BaseOS](https://github.com/pvaibhav/BaseOS/blob/9ec61bc4e829acc2b619063d4eb0bc12c6fd8de5/drivers/vulkan/SOURCES)
+[reports zero conformance on Mali-G31](https://github.com/OursCodeur/mali-panvk/blob/436f09104872d06b3d68775c4284e1ffae9af5b4/src/panfrost/vulkan/panvk_vX_physical_device.c#L799-L818).
+Diagnose enumeration separately from surface or first-present failure.
+
+RetroArch's display context [presents, then acquires for the next frame](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/gfx/drivers_context/khr_display_ctx.c#L197-L211).
+It [retries a stale acquisition once](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/gfx/common/vulkan_common.c#L5111-L5142)
+and [avoids rebuilding on every suboptimal present](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/gfx/common/vulkan_common.c#L8102-L8121).
+An acquired image abandoned before submission still has a pending signal:
+[consume it with a queue wait](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/gfx/common/vulkan_common.c#L4889-L4951).
+Device idle alone doesn't wait for an unconsumed acquire signal.
+
+**Retroflux implementation.** The [SDL host](../apps/retroflux-handheld/src/host.rs)
+keeps the library presenter for software games. A hardware request goes to
+the [event thread](../apps/retroflux-handheld/src/drivers.rs) during loading.
+It supplies a GLES share group or retires the old swapchain before lending
+the window to the [negotiated Vulkan device](architecture.md#hardware-transfer-and-effects).
+Only the event thread calls SDL window APIs. A direct display plane is chosen on the
+worker with the candidate physical device. Neither route replays a game
+step or successful device negotiation. On exit the host cancels outstanding
+requests before joining the worker and releases its window afterward.
+The [Vulkan library presenter](../apps/retroflux-handheld/src/vulkan.rs)
+acquires before selecting a publication, retries missed swaps and reports
+only successful presents.
+
 ### Direct presentation on Linux
 
 At the [1.22.2 pin](#linux-hardware-playback), RetroArch

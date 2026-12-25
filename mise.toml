@@ -147,9 +147,19 @@ run = [
     "cargo test --locked -p retroflux-frontend --no-default-features --features device-audio --test playback",
     "cargo build --locked -p retroflux-pulse-libretro --features gles",
     "cargo test --locked -p retroflux-video --no-default-features --features gles",
-    "cargo test --locked -p retroflux-handheld --features parity -- --include-ignored --test-threads=1",
-    "cargo run --locked --release -p retroflux-handheld --features handheld -- --probe",
+    "cargo test --locked -p retroflux-handheld --features parity -- --include-ignored --skip vulkan_composes_and_presents_retained_video --skip fallback_updates_launch_preference --skip restore_prefers_the_actual_library --test-threads=1",
+    "RETROFLUX_RENDERER=gles cargo run --locked --release -p retroflux-handheld --features handheld -- --probe",
 ]
+
+[tasks."handheld:vulkan"]
+description = "Verify hardware Vulkan presentation, driver switching and fallback with Pulse (Linux)"
+run = """
+set -eu
+exec 9>>"$XDG_RUNTIME_DIR/retroflux-gpu.lock"
+flock -w 120 9
+cargo test --locked --release -p retroflux-handheld --features parity vulkan_composes_and_presents_retained_video -- --ignored --nocapture
+sh tools/handheld-vulkan.sh
+"""
 
 [tasks."handheld:check"]
 description = "Lint the AArch64 handheld host against the LessUI SDK"

@@ -105,6 +105,10 @@ impl LibretroCore {
         #[cfg(all(target_os = "linux", feature = "gpu"))]
         {
             session.env.request_window = session.core.request_window.take();
+            #[cfg(feature = "gles")]
+            {
+                session.env.request_gles = session.core.request_gles.take();
+            }
         }
         if let Err(error) = session.initialize(host, content) {
             // Preserve the original failure even if cleanup also fails.
@@ -275,6 +279,10 @@ impl LibretroSession {
             // No more SET_HW_RENDER requests after loading. Release any
             // unused startup sender, including on a software fallback.
             self.env.request_window = None;
+            #[cfg(feature = "gles")]
+            {
+                self.env.request_gles = None;
+            }
             if self.env.hardware.is_none() {
                 self.env.native = None;
             }

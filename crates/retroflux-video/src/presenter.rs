@@ -20,10 +20,27 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// A window surface and its most recent software or GPU frame.
 pub struct Presenter {
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
+    target: Target,
     renderer: Renderer,
     scale: Scale,
+}
+
+enum Target {
+    Window(wgpu::Surface<'static>, wgpu::SurfaceConfiguration),
+    Texture(wgpu::Texture),
+}
+
+struct Drawable {
+    view: wgpu::TextureView,
+    window: Option<wgpu::SurfaceTexture>,
+}
+
+impl Drawable {
+    fn present(self, queue: &wgpu::Queue) {
+        if let Some(window) = self.window {
+            queue.present(window);
+        }
+    }
 }
 
 fn select_latest<T>(
@@ -78,11 +95,78 @@ impl Presenter {
             present_mode(wayland, &surface.get_capabilities(&adapter).present_modes);
         let renderer = Renderer::new(&adapter, config.format)?;
         Ok(Self {
-            surface,
-            config,
+            target: Target::Window(surface, config),
             renderer,
             scale,
         })
+    }
+
+    /// Compose into a fixed-size GPU image for a host-owned swapchain.
+    /// The host must order its copy after each draw on the same queue.
+    pub fn offscreen(
+        adapter: &wgpu::Adapter,
+        format: wgpu::TextureFormat,
+        (width, height): (u32, u32),
+    ) -> Result<(Self, wgpu::Texture)> {
+        if width == 0
+            || height == 0
+            || !matches!(
+                format,
+                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+            )
+        {
+            return Err("expected a nonempty RGBA8 or BGRA8 unorm target".into());
+        }
+        // A fixed handheld target needs neither desktop allocation pools
+        // nor full WebGPU limits. Validate before opening any raw HAL device.
+        let limits = wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
+        if !limits.check_limits(&adapter.limits()) {
+            return Err("adapter below minimum compositor limits".into());
+        }
+        let renderer = Renderer::with_descriptor(
+            adapter,
+            format,
+            &wgpu::DeviceDescriptor {
+                required_limits: limits,
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                ..Default::default()
+            },
+        )?;
+        renderer.check_size((width, height))?;
+        let allocation = renderer
+            .device
+            .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let internal = renderer
+            .device
+            .push_error_scope(wgpu::ErrorFilter::Internal);
+        let texture = renderer.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("presentation target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        if let Some(error) =
+            pollster::block_on(internal.pop()).or(pollster::block_on(allocation.pop()))
+        {
+            return Err(error.into());
+        }
+        Ok((
+            Self {
+                target: Target::Texture(texture.clone()),
+                renderer,
+                scale: Scale::Fit,
+            },
+            texture,
+        ))
     }
 
     /// Device, submission queue and RGBA format for producing sampleable frames.
@@ -157,7 +241,7 @@ impl Presenter {
 
     fn present_video(
         &mut self,
-        output: wgpu::SurfaceTexture,
+        output: Drawable,
         size: (u32, u32),
         video: Option<&mut SoftwareVideo>,
         geometry: Geometry,
@@ -168,10 +252,10 @@ impl Presenter {
         } else {
             self.renderer.frame = None;
         }
-        let view = output.texture.create_view(&Default::default());
-        self.renderer.render(&view, size, geometry, self.scale)?;
+        self.renderer
+            .render(&output.view, size, geometry, self.scale)?;
         pre_present();
-        self.renderer.queue.present(output);
+        output.present(&self.renderer.queue);
         Ok(self.renderer.frame.is_some())
     }
 
@@ -208,46 +292,61 @@ impl Presenter {
         let Some(output) = self.acquire(size)? else {
             return Ok(false);
         };
-        let view = output.texture.create_view(&Default::default());
         if let Some((video, geometry)) = background {
             self.renderer.update(video)?;
-            self.renderer.render(&view, size, geometry, self.scale)?;
+            self.renderer
+                .render(&output.view, size, geometry, self.scale)?;
         }
         render(
             &self.renderer.device,
             &self.renderer.queue,
-            self.config.format,
-            &view,
+            self.renderer.output_format,
+            &output.view,
         )?;
         pre_present();
-        self.renderer.queue.present(output);
+        output.present(&self.renderer.queue);
         Ok(true)
     }
 
-    fn acquire(&mut self, size: (u32, u32)) -> Result<Option<wgpu::SurfaceTexture>> {
+    fn acquire(&mut self, size: (u32, u32)) -> Result<Option<Drawable>> {
         if size.0 == 0 || size.1 == 0 {
             return Ok(None);
         }
-        if (self.config.width, self.config.height) != size {
+        let (surface, config) = match &mut self.target {
+            Target::Window(surface, config) => (surface, config),
+            Target::Texture(texture) => {
+                if (texture.width(), texture.height()) != size {
+                    return Err("incorrect presentation target size".into());
+                }
+                return Ok(Some(Drawable {
+                    view: texture.create_view(&Default::default()),
+                    window: None,
+                }));
+            }
+        };
+        if (config.width, config.height) != size {
             self.renderer.check_size(size)?;
-            (self.config.width, self.config.height) = size;
-            self.surface.configure(&self.renderer.device, &self.config);
+            (config.width, config.height) = size;
+            surface.configure(&self.renderer.device, config);
         }
-        let output = match self.surface.get_current_texture() {
+        let output = match surface.get_current_texture() {
             CurrentSurfaceTexture::Success(output) => output,
             CurrentSurfaceTexture::Suboptimal(output) => {
-                self.config.width = 0;
+                config.width = 0;
                 output
             }
             CurrentSurfaceTexture::Outdated => {
-                self.config.width = 0;
+                config.width = 0;
                 return Ok(None);
             }
             CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(None),
             CurrentSurfaceTexture::Lost => return Err("lost GPU window surface".into()),
             CurrentSurfaceTexture::Validation => return Err("invalid GPU window surface".into()),
         };
-        Ok(Some(output))
+        Ok(Some(Drawable {
+            view: output.texture.create_view(&Default::default()),
+            window: Some(output),
+        }))
     }
 }
 
@@ -276,8 +375,9 @@ struct Renderer {
 
 impl Renderer {
     fn new(adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> Result<Self> {
-        let (device, queue) = crate::open_device(
+        Self::with_descriptor(
             adapter,
+            format,
             &wgpu::DeviceDescriptor {
                 required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
                 // Mobile GPUs share system RAM. Avoid desktop-sized Vulkan allocation pools.
@@ -285,13 +385,25 @@ impl Renderer {
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
                 ..Default::default()
             },
-        )?;
+        )
+    }
+
+    fn with_descriptor(
+        adapter: &wgpu::Adapter,
+        format: wgpu::TextureFormat,
+        descriptor: &wgpu::DeviceDescriptor<'_>,
+    ) -> Result<Self> {
+        let (device, queue) = crate::open_device(adapter, descriptor)?;
+        let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let image_layout = Image::layout(&device);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             bind_group_layouts: &[Some(&image_layout)],
             ..Default::default()
         });
         let blit = shader::pipeline(&device, &pipeline_layout, format, shader::NEAREST)?;
+        if let Some(error) = pollster::block_on(allocation.pop()) {
+            return Err(error.into());
+        }
         // Match the surface transfer function so sRGB output doesn't apply
         // a second gamma correction to the core's already encoded colors.
         let source_format = if format.has_srgb_suffix() {

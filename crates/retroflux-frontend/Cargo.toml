@@ -11,7 +11,9 @@ playback = ["dep:retroflux-audio", "dep:retroflux-libretro", "dep:retroflux-play
 device-audio = ["playback", "retroflux-audio/device", "theme-sounds"]
 gles = ["device-audio", "retroflux-libretro/gles", "retroflux-video/gles"]
 theme-sounds = ["dep:cpal"]
-gpu = ["dep:wgpu", "retroflux-libretro?/gpu", "retroflux-ui/gpu", "retroflux-ui/software", "retroflux-video/gpu"]
+gpu = ["display", "retroflux-libretro?/gpu"]
+# Composition alone does not require native libretro presentation.
+display = ["dep:wgpu", "retroflux-ui/gpu", "retroflux-ui/software", "retroflux-video/gpu"]
 
 [dependencies]
 blake3.workspace = true

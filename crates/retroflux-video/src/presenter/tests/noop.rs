@@ -4,6 +4,49 @@ use super::*;
 use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb};
 
 #[test]
+fn fixed_target_reuses_video_for_paused_composition_and_checks_size() -> Result<()> {
+    let adapter = noop_adapter()?;
+    let size = (8, 6);
+    assert!(Presenter::offscreen(&adapter, Bgra8Unorm, (0, 6)).is_err());
+    assert!(Presenter::offscreen(&adapter, Bgra8UnormSrgb, size).is_err());
+    let (mut presenter, target) = Presenter::offscreen(&adapter, Bgra8Unorm, size)?;
+    assert_eq!((target.width(), target.height()), size);
+    assert!(target.usage().contains(wgpu::TextureUsages::COPY_SRC));
+    let (mut publisher, mut frames) = crate::frame_channel();
+    assert!(!presenter.draw_latest(size, &mut frames, || panic!())?);
+    publisher.submit_frame(VideoFrame {
+        data: &[0, 0],
+        width: 1,
+        height: 1,
+        pitch: 2,
+        format: PixelFormat::Rgb565,
+    });
+    assert!(publisher.publish(SQUARE)?);
+    assert!(
+        presenter
+            .draw_latest((6, 8), &mut frames, || panic!())
+            .is_err()
+    );
+    let mut count = 0;
+    assert!(presenter.draw_latest(size, &mut frames, || count += 1)?);
+    presenter.set_shader_passes(&[SWAP, INVERT])?;
+    assert!(presenter.draw_composite(
+        size,
+        frames.latest(),
+        |_, _, format, _| {
+            assert_eq!(format, target.format());
+            Ok(())
+        },
+        || count += 1
+    )?);
+    assert_eq!(count, 2);
+    presenter.clear_frame();
+    assert!(presenter.draw_custom(size, |_, _, _, _| Ok(()), || count += 1)?);
+    assert_eq!(count, 3);
+    Ok(())
+}
+
+#[test]
 fn paused_software_frame_uploads_once_per_empty_renderer() -> Result<()> {
     let (mut publisher, mut frames) = crate::frame_channel();
     publisher.submit_frame(VideoFrame {

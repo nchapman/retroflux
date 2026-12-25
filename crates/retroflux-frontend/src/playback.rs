@@ -137,7 +137,7 @@ impl Resources {
         resources
     }
 
-    /// Pair a session requesting a dedicated Wayland surface with its UI.
+    /// Pair a session requesting a dedicated native surface with its UI.
     pub fn with_native(mut self, display: &NativeDisplay) -> Self {
         self.native = Some(display.changes.clone());
         self

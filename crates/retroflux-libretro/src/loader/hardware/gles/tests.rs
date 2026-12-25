@@ -64,7 +64,32 @@ fn legacy_egl_can_offer_es3_without_minor_attributes_or_es3_configs() {
     assert_eq!(attempts.len(), 2);
 }
 
-fn first_preference_with_current_worker(output: GlesOutput) {
+#[test]
+fn offscreen_gles_rejects_desktop_gl_and_vulkan() {
+    use retroflux_libretro_sys::{RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_HW_CONTEXT_VULKAN};
+
+    for tag in [RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_HW_CONTEXT_VULKAN] {
+        let mut req = request();
+        req.context_type = tag;
+        let mut slot = None;
+        // SAFETY: The callback descriptor is initialized and writable.
+        let accepted = unsafe {
+            super::super::negotiate(
+                &mut slot,
+                HardwareApi::OffscreenGles,
+                (&raw mut req).cast(),
+                #[cfg(feature = "gpu")]
+                &mut None,
+            )
+        };
+        assert!(!accepted);
+        assert!(slot.is_none());
+        assert!(req.get_proc_address.is_none());
+        assert!(req.get_current_framebuffer.is_none());
+    }
+}
+
+fn first_preference_with_current_worker(api: HardwareApi) {
     use crate::loader::{Directories, environment::Environment};
     use retroflux_libretro_sys::{
         RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, RETRO_ENVIRONMENT_SET_HW_RENDER,
@@ -78,7 +103,7 @@ fn first_preference_with_current_worker(output: GlesOutput) {
         Default::default(),
     )
     .unwrap();
-    env.api = HardwareApi::SharedGles(output);
+    env.api = api;
     let expected = preference(env.api);
     assert_ne!(expected.0, retroflux_libretro_sys::RETRO_HW_CONTEXT_NONE);
     env.loading = true;
@@ -168,7 +193,7 @@ fn shared_frames_pin_their_slots_and_capture_only_on_request() {
             GlesOutput::current(textures).unwrap()
         }
     };
-    first_preference_with_current_worker(output);
+    first_preference_with_current_worker(HardwareApi::SharedGles(output));
     let mut host = OffscreenVideo::with_api(Leases(Vec::new()), HardwareApi::SharedGles(output));
     let video = Renderers::new().with::<GlesContext, Pattern>().video();
     let size = (3, 2);
@@ -197,11 +222,23 @@ fn shared_frames_pin_their_slots_and_capture_only_on_request() {
 #[test]
 #[ignore = "requires headless GLES"]
 fn gles_readback_preserves_state_and_orients_the_active_rectangle() {
+    check_readback(HardwareApi::Auto);
+}
+
+#[test]
+#[ignore = "requires EGL with GLES 2 and pbuffers"]
+fn offscreen_gles_probes_with_a_current_worker_and_reads_pixels() {
+    first_preference_with_current_worker(HardwareApi::OffscreenGles);
+    check_readback(HardwareApi::OffscreenGles);
+}
+
+fn check_readback(api: HardwareApi) {
     for bottom_left in [false, true] {
         let mut req = request();
         req.context_type = RETRO_HW_CONTEXT_OPENGLES2;
         req.bottom_left_origin = bottom_left;
-        let mut owner = negotiate(HardwareApi::Auto, req).unwrap();
+        let mut owner = negotiate(api, req).unwrap();
+        assert!(!owner.gles.as_ref().unwrap().shared());
         let _ = owner.prepare(5, 4).unwrap();
         let hw = Hardware::Gl(Box::new(owner));
         let _current = hw.bind().unwrap();

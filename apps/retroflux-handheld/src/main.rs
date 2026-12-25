@@ -1,10 +1,13 @@
 //! One SDL host for Linux handhelds and the windowed Brick development profile.
 mod display;
+mod drivers;
 mod host;
 mod input;
 #[cfg(all(test, feature = "parity"))]
 mod parity;
+mod renderer;
 mod smoke;
+mod vulkan;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -19,6 +22,13 @@ enum Device {
 }
 
 impl Device {
+    const fn title(self) -> &'static str {
+        match self {
+            Self::Brick => "Retroflux — TrimUI Brick",
+            Self::Rg40xxV => "Retroflux — Anbernic RG40XX V",
+        }
+    }
+
     const fn size(self) -> (u32, u32) {
         match self {
             Self::Brick => (1024, 768),
@@ -68,10 +78,16 @@ fn ready_marker(path: OsString) -> Option<PathBuf> {
 
 fn main() -> AppResult<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Usage: retroflux-handheld (--local SD_DIRECTORY | --lessui | --device) [--trusted-core LIBRARY EXT[,EXT...]] | --smoke | --probe";
+    let usage = "Usage: retroflux-handheld (--local SD_DIRECTORY | --lessui | --device) [--trusted-core LIBRARY EXT[,EXT...]] | --smoke | --probe | --probe-offscreen | --probe-software";
     let (storage, fullscreen, ready) = match args.next().as_deref().and_then(|s| s.to_str()) {
-        Some("--smoke") if args.next().is_none() => return smoke::run(false),
-        Some("--probe") if args.next().is_none() => return smoke::run(true),
+        Some("--smoke") if args.next().is_none() => return smoke::run(smoke::Mode::Headless),
+        Some("--probe") if args.next().is_none() => return smoke::run(smoke::Mode::Hardware),
+        Some("--probe-offscreen") if args.next().is_none() => {
+            return smoke::run(smoke::Mode::Offscreen);
+        }
+        Some("--probe-software") if args.next().is_none() => {
+            return smoke::run(smoke::Mode::Software);
+        }
         Some("--lessui") => {
             if std::env::var("LESSUI_DEVICE").as_deref() != Ok("brick") {
                 return Err("This build requires a TrimUI Brick".into());

@@ -75,6 +75,11 @@ struct Session {
 }
 
 impl Vulkan {
+    #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
+    pub(super) fn preflight(window: &super::NativeWindow) -> Result<(), String> {
+        Context::preflight(ENTRY.as_ref().map_err(Clone::clone)?, window)
+    }
+
     pub(super) fn new() -> Result<Self, String> {
         Ok(Self {
             entry: ENTRY.as_ref().map_err(Clone::clone)?,
@@ -100,7 +105,10 @@ impl Vulkan {
         // never a core's possibly stateful instance/device callbacks.
         #[cfg(all(target_os = "linux", feature = "gpu"))]
         if let Err(error) = &result
-            && self.window.is_some()
+            && self
+                .window
+                .as_ref()
+                .is_some_and(|window| window.handheld_surface().is_none())
             && hooks.base.version == 0
         {
             eprintln!("Wayland Vulkan unavailable: {error}; using offscreen Vulkan");
@@ -277,7 +285,7 @@ impl Vulkan {
             // Even a duplicate with no commands advances the sync index.
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             if let Some(target) = &active.native {
-                target.borrow().retire_next()?;
+                target.borrow_mut().repeat(&active.context)?;
             } else {
                 self.output.borrow().retire_next(&active.shared)?;
             }

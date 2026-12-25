@@ -21,7 +21,9 @@ mod input;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod native;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
-pub use native::{NativeComposition, NativeOverlay, NativePresentation, NativeWindow};
+pub use native::{
+    HandheldSurface, NativeComposition, NativeOverlay, NativePresentation, NativeWindow,
+};
 #[cfg(all(
     any(
         feature = "gl",
@@ -70,18 +72,32 @@ pub enum HardwareApi {
     /// Require this specific minimum declaration, with headless EGL readback.
     #[cfg(all(target_os = "linux", feature = "gles"))]
     Gles(retroflux_core::graphics::GlesVersion),
+    /// Permit any compatible GLES tier with pbuffer readback, without sharing textures.
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    OffscreenGles,
     /// GLES 2 only, sharing textures with an existing EGL presentation context.
     #[cfg(all(target_os = "linux", feature = "gles"))]
     Gles2(GlesOutput),
     /// Permit any compatible GLES tier with this presentation share group.
     #[cfg(all(target_os = "linux", feature = "gles"))]
     SharedGles(GlesOutput),
+    /// Session-specific driver selection. Install both providers with
+    /// [LibretroCore::request_handheld_drivers] before loading content.
+    #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
+    Handheld {
+        prefer_vulkan: bool,
+    },
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl HardwareApi {
     fn allows_vulkan(self) -> bool {
-        matches!(self, Self::Auto | Self::Vulkan)
+        match self {
+            Self::Auto | Self::Vulkan => true,
+            #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
+            Self::Handheld { .. } => true,
+            _ => false,
+        }
     }
 }
 
@@ -103,6 +119,9 @@ impl Default for CoreLogLevel {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
+type RequestGles = Box<dyn FnMut() -> Result<Option<GlesOutput>, String>>;
+
 /// One owner-thread handle. Dropping it does not unload the native library.
 pub struct LibretroCore {
     exports: Exports,
@@ -113,6 +132,8 @@ pub struct LibretroCore {
     api: HardwareApi,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     request_window: Option<native::RequestWindow>,
+    #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
+    request_gles: Option<RequestGles>,
     observer: Option<fn(&CompatibilityReport)>,
     _lease: MutexGuard<'static, Libraries>,
     _owner_thread: PhantomData<Rc<()>>,
@@ -134,6 +155,23 @@ impl LibretroCore {
         request: impl FnOnce() -> Option<NativeWindow> + 'static,
     ) {
         self.request_window = Some(Box::new(request));
+    }
+
+    /// Request the matching presenter only when a core asks for hardware.
+    /// Queries don't change the display. A rejected request may be followed
+    /// by a request for a different API or a software fallback. Return `Ok(None)`
+    /// for a GLES panel that accepts uploads but cannot share textures, and
+    /// `Err` only when no GLES presenter is available.
+    #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
+    pub fn request_handheld_drivers(
+        &mut self,
+        prefer_vulkan: bool,
+        vulkan: impl FnOnce() -> Option<std::sync::Arc<dyn HandheldSurface>> + 'static,
+        gles: impl FnMut() -> Result<Option<GlesOutput>, String> + 'static,
+    ) {
+        self.api = HardwareApi::Handheld { prefer_vulkan };
+        self.request_window = Some(Box::new(move || vulkan().map(NativeWindow::handheld)));
+        self.request_gles = Some(Box::new(gles));
     }
 
     /// Select the callback before the core can cache it during startup.
@@ -235,6 +273,8 @@ impl LibretroCore {
             api: HardwareApi::Auto,
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             request_window: None,
+            #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
+            request_gles: None,
             observer: None,
             _lease: lease,
             _owner_thread: PhantomData,

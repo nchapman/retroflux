@@ -42,7 +42,9 @@ pub use loader::{
     MemoryRegion, Pacing,
 };
 #[cfg(all(target_os = "linux", feature = "gpu"))]
-pub use loader::{NativeComposition, NativeOverlay, NativePresentation, NativeWindow};
+pub use loader::{
+    HandheldSurface, NativeComposition, NativeOverlay, NativePresentation, NativeWindow,
+};
 
 /// An owned snapshot; no strings or slices borrow memory from the core.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -129,7 +129,7 @@ pub(super) fn without_headless_gl(
     preference(HardwareApi::Auto).0
 }
 
-/// Probe the worker share group, not just the window version. The two
+/// Probe the actual worker context, not just the window version. The two
 /// explicit minor versions share a wire tag; each request is still checked.
 pub(in crate::loader) fn preference(api: HardwareApi) -> (u32, bool) {
     for version in [
@@ -216,7 +216,7 @@ pub(super) fn create(
     request: retro_hw_render_callback,
 ) -> Result<(Gl, GlesContext), String> {
     let output = match api {
-        HardwareApi::Auto => None,
+        HardwareApi::Auto | HardwareApi::OffscreenGles => None,
         HardwareApi::Gles(wanted) if wanted == version => None,
         HardwareApi::Gles2(output) if version == GlesVersion::Es20 => Some(output),
         HardwareApi::SharedGles(output) => Some(output),
@@ -234,7 +234,20 @@ pub(super) fn create(
             )
         }
     } else {
-        (Gl::headless_display()?, None)
+        let display = match Gl::headless_display() {
+            // Like RetroArch 69a4f0e (gfx/common/egl_common.c), fall back to
+            // eglGetDisplay on drivers without the platform display API.
+            Err(_) if api == HardwareApi::OffscreenGles => {
+                // SAFETY: EGL_DEFAULT_DISPLAY requires no native handle.
+                let display = unsafe { egl.get_display(egl::DEFAULT_DISPLAY) }
+                    .ok_or("no default EGL display")?;
+                egl.initialize(display)
+                    .map_err(|e| format!("cannot initialize default EGL display: {e}"))?;
+                display
+            }
+            result => result?,
+        };
+        (display, None)
     };
     let (major, minor) = version.numbers();
     let config = pbuffer_config(major, |renderable| {
