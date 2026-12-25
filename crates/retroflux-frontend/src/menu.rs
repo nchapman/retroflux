@@ -58,6 +58,8 @@ fn checked(current: bool) -> Trailing<'static> {
     }
 }
 
+const SIZE_COUNT: usize = 11;
+
 fn size_row(index: usize, percent: u16) -> CleanRow<'static, Message> {
     let value = 75 + index as u16 * 5;
     CleanRow::new(format!("{value}%"), Message::Zoom(value)).trailing(checked(value == percent))
@@ -135,6 +137,23 @@ impl Movement {
         };
         state.navigate_animated(direction, !repeat, std::time::Instant::now())
     }
+}
+
+// Match Pause: page from the visible edge, not the focused row.
+fn swipe_list(cursor: &mut ListState, count: usize, forward: bool) -> bool {
+    let visible = cursor.visible();
+    if visible.is_empty() || visible.len() == count {
+        return false;
+    }
+    let before = cursor.selected();
+    if forward {
+        cursor.select(visible.end - 1);
+        cursor.navigate(Navigation::PageDown);
+    } else {
+        cursor.select(visible.start);
+        cursor.navigate(Navigation::PageUp);
+    }
+    cursor.selected() != before
 }
 
 #[derive(Default)]
@@ -267,7 +286,8 @@ impl Menu {
                 self.theme = None;
                 self.picker = None;
                 if let Some(browser) = &mut self.browser {
-                    BrowserView::enter_library(browser);
+                    // Unlike startup, zero is an intentional selection here.
+                    browser.enter_root(browser.index());
                 }
             }
         }
@@ -276,8 +296,12 @@ impl Menu {
     }
 
     pub fn can_go_back(&self) -> bool {
+        self.can_back(self.theme.is_none())
+    }
+
+    fn can_back(&self, stock: bool) -> bool {
         self.error.is_some()
-            || (self.theme.is_some() && self.system.is_some())
+            || (!stock && self.system.is_some())
             || self.demo_details.is_some()
             || self.actions.is_some()
             || self.picker.is_some()
@@ -285,7 +309,7 @@ impl Menu {
             || self
                 .browser
                 .as_ref()
-                .is_some_and(|b| BrowserView::can_back(b, self.theme.is_none()))
+                .is_some_and(|b| BrowserView::can_back(b, stock))
     }
 
     pub fn playable(&self) -> bool {
@@ -399,6 +423,33 @@ impl Menu {
             theme.sound(if root { "systembrowse" } else { "scroll" });
         }
         moved
+    }
+
+    // A swipe never changes tabs, applies a picker value or reaches behind an overlay.
+    pub(super) fn swipe(&mut self, forward: bool) -> bool {
+        if self.error.is_some() || self.showing_details() || self.actions.is_some() {
+            return false;
+        }
+        if let Some((sizes, _)) = &mut self.sizes {
+            return swipe_list(sizes, SIZE_COUNT, forward);
+        }
+        if let Some(picker) = &mut self.picker {
+            let (cursor, count) =
+                picker.active_list(&self.themes, self.theme.as_ref().map(|t| &t.options));
+            return swipe_list(cursor, count, forward);
+        }
+        if self.theme.is_some() {
+            return false;
+        }
+        if let Some(browser) = &mut self.browser {
+            let retroflux_browser::Listing::Ready(entries) = browser.listing() else {
+                return false;
+            };
+            let cursor = self.browser_view.cursor(browser);
+            return swipe_list(cursor, entries.len(), forward)
+                && browser.select(cursor.selected().unwrap());
+        }
+        swipe_list(&mut self.games[self.demo_tab()], demo::GAME_COUNT, forward)
     }
 
     fn move_cursor(&mut self, movement: Movement, repeat: bool) -> bool {
@@ -804,7 +855,7 @@ impl Menu {
                 screen.picker(
                     "UI Size",
                     sizes,
-                    11,
+                    SIZE_COUNT,
                     |i| size_row(i, percent),
                     appearance::picker_controls(),
                 );
@@ -814,7 +865,7 @@ impl Menu {
             screen.picker(
                 "UI Size",
                 sizes,
-                11,
+                SIZE_COUNT,
                 |i| size_row(i, percent),
                 appearance::picker_controls().into_iter().filter(|_| hints),
             );

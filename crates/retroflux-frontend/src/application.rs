@@ -53,7 +53,7 @@ pub struct Application<B> {
     size: (u32, u32),
     frame: Option<Frame<Message>>,
     repaint: bool,
-    press: Option<Press<Message>>,
+    press: Option<(Press<Message>, f32, f32)>,
     held: Option<Held<Button>>,
     wait_release: bool,
     game: Option<B>,
@@ -384,10 +384,21 @@ impl<B: Backend> Application<B> {
             Event::Pointer { down, x, y } => {
                 let frame = self.frame.as_ref()?;
                 if down {
-                    self.press = frame.press(x, y);
+                    self.press = frame.press(x, y).map(|press| (press, x, y));
                     return None;
                 }
-                self.press.take()?.release(frame, x, y)?
+                let (press, start_x, start_y) = self.press.take()?;
+                let dx = (start_x - x).abs();
+                let dy = (start_y - y).abs();
+                // Separate drags from taps even within a tall row (RetroArch
+                // 69a4f0e menu_driver.c:6237-6312), using Pause's pixel threshold.
+                if dx.max(dy) >= 40. {
+                    if dy > dx && self.menu.swipe(start_y > y) {
+                        self.invalidate();
+                    }
+                    return None;
+                }
+                press.release(frame, x, y)?
             }
             Event::Button(button, repeat) => match button {
                 Up => return self.navigate(Movement::List(Navigation::Up), repeat),

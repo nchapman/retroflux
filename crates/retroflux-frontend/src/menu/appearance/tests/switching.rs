@@ -135,3 +135,65 @@ fn switch_upstream_themes() {
         assert!(menu.theme.is_some() && menu.picker.is_none());
     }
 }
+
+#[test]
+fn switching_to_stock_keeps_recent_at_root_index_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    theme(&dir.path().join("Theme"));
+    fs::create_dir_all(dir.path().join("ES-DE/gamelists")).unwrap();
+    let mut menu = library(dir.path());
+    let mut ui = crate::ui::new();
+    first_hit(&mut menu, &mut ui);
+    assert_eq!(focused(&mut menu, &mut ui), Message::Browse(0));
+    assert_eq!(open(&mut menu, &mut ui), Message::SelectTheme(1));
+    menu.apply(Message::SelectTheme(0));
+    first_hit(&mut menu, &mut ui);
+    assert_eq!(
+        menu.browser.as_ref().unwrap().location(),
+        &retroflux_browser::Location::Recent
+    );
+}
+
+#[test]
+fn themed_back_hint_returns_from_first_system_to_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Theme");
+    theme(&path);
+    fs::write(
+        path.join("theme.xml"),
+        r#"<theme><view name="system,gamelist">
+        <textlist name="list"/><helpsystem name="help"><entries>b</entries>
+        <pos>0.5 0.5</pos><origin>0.5 0.5</origin></helpsystem></view></theme>"#,
+    )
+    .unwrap();
+    let mut menu = library(dir.path());
+    let mut ui = crate::ui::new();
+    first_hit(&mut menu, &mut ui);
+    menu.apply(Message::Browse(0));
+    first_hit(&mut menu, &mut ui);
+    assert!(menu.can_go_back());
+    let frame = menu.layout(&mut ui, viewport());
+    let hit = frame.hit_test(320., 240.).copied();
+    assert_eq!(hit, Some(Message::Back));
+    menu.apply(hit.unwrap());
+    assert!(!menu.can_go_back());
+}
+
+#[test]
+fn paging_the_theme_picker_moves_focus_without_installing_a_theme() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..15 {
+        theme(&dir.path().join(format!("Themes/Theme{i:02}")));
+    }
+    let mut menu = library(dir.path());
+    let mut ui = crate::ui::new();
+    assert_eq!(open(&mut menu, &mut ui), Message::SelectTheme(0));
+    assert!(menu.swipe(true));
+    assert!(matches!(focused(&mut menu, &mut ui), Message::SelectTheme(i) if i > 1));
+    assert!(menu.theme.is_none());
+    assert!(menu.swipe(false));
+    assert_eq!(focused(&mut menu, &mut ui), Message::SelectTheme(0));
+    menu.apply(Message::Back);
+    assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
+    assert!(!menu.swipe(true), "short lists should not change focus");
+}

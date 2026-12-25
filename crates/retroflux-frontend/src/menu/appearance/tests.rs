@@ -495,3 +495,24 @@ fn sparse_theme_skips_unsupported_fields_and_empty_general_tab() {
     }
     assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
 }
+
+#[test]
+fn binary_switches_ignore_held_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    theme(dir.path());
+    let mut menu = Menu::default();
+    menu.set_theme(dir.path(), Settings::default()).unwrap();
+    menu.apply(Message::Settings);
+    menu.apply(Message::AppTab(1));
+    menu.apply(Message::ThemeOption(6));
+    assert!(menu.navigate(Movement::Right, false));
+    assert!(!menu.navigate(Movement::Right, true));
+    assert!(!menu.navigate(Movement::Left, true));
+    assert!(
+        menu.theme
+            .as_ref()
+            .unwrap()
+            .options
+            .enabled("Video Previews")
+    );
+}

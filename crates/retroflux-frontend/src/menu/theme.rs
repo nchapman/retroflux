@@ -30,6 +30,7 @@ pub(super) struct Runtime {
     worker_poll: WorkerPoll,
     assets: Assets,
     navigation: NavigationMode,
+    navigation_list: Option<NavigationList>,
     motion: motion::Motion,
     presentation_origin: Option<Instant>,
     playback: media::Playback,
@@ -66,6 +67,21 @@ enum NavigationMode {
     Grid(usize),
 }
 
+enum NavigationList {
+    Library(retroflux_browser::Location),
+    Demo(Option<usize>),
+}
+
+impl NavigationList {
+    fn matches(&self, page: &Page<'_>) -> bool {
+        match (self, page) {
+            (Self::Library(location), Page::Library(browser, _)) => location == browser.location(),
+            (Self::Demo(system), Page::Demo(active, _)) => system == active,
+            _ => false,
+        }
+    }
+}
+
 impl Runtime {
     pub fn new(
         path: &Path,
@@ -81,6 +97,7 @@ impl Runtime {
             assets: Assets::default(),
             worker_poll: WorkerPoll::default(),
             navigation: NavigationMode::List,
+            navigation_list: None,
             motion: motion::Motion::default(),
             presentation_origin: None,
             playback: Default::default(),
@@ -221,7 +238,7 @@ impl Runtime {
     ) -> Option<Frame<Message>> {
         let cadence = menu.cadence;
         self.playback.cadence = cadence;
-        self.navigation = NavigationMode::List;
+        let navigation = std::mem::take(&mut self.navigation);
         self.deadline = None;
         let previous = self.scroll.take();
         self.assets.begin_frame();
@@ -229,7 +246,8 @@ impl Runtime {
             return None;
         }
         let overlay = menu.sizes.is_some();
-        let can_back = menu.can_go_back();
+        // Menu temporarily lends us its theme while laying out the frame.
+        let can_back = menu.can_back(false);
         let play = menu.playable();
         let actions = menu.game_selected();
         let (page, cursor, index) = if let Some(browser) = &mut menu.browser {
@@ -252,6 +270,10 @@ impl Runtime {
             let index = cursor.selected().unwrap_or_default();
             (Page::Demo(menu.system, &menu.favorites), cursor, index)
         };
+        let same_list = self
+            .navigation_list
+            .as_ref()
+            .is_some_and(|list| list.matches(&page));
         let key = page.key(index);
         let (width, height) = viewport.logical_size();
         self.scenes.begin(width / height, page.revision());
@@ -259,7 +281,13 @@ impl Runtime {
         let Some(scene) = scene else {
             self.scenes.submit(&page, &key, None);
             if self.scenes.pending && !overlay {
-                return self.motion.waiting(viewport);
+                let frame = self.motion.waiting(viewport)?;
+                // The visible primary still defines direction keys while a new
+                // card compiles, but not after entering or leaving a list.
+                if same_list {
+                    self.navigation = navigation;
+                }
+                return Some(frame);
             }
             return None;
         };
@@ -322,6 +350,14 @@ impl Runtime {
             if content.confirm().is_none() {
                 self.navigation = NavigationMode::List;
                 return None;
+            }
+            if !same_list {
+                self.navigation_list = Some(match &page {
+                    Page::Library(browser, _) => {
+                        NavigationList::Library(browser.location().clone())
+                    }
+                    Page::Demo(system, _) => NavigationList::Demo(*system),
+                });
             }
             let (frame, tick) =
                 self.motion

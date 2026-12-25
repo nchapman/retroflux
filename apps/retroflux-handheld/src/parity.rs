@@ -3,7 +3,7 @@ mod hardware;
 
 use glow::HasContext;
 use retroflux_frontend::{Presentation, ui};
-use retroflux_ui::{Frame, Renderer, Ui, Viewport, column, image, row, text};
+use retroflux_ui::{Frame, ListState, Renderer, Ui, Viewport, column, image};
 
 const WIDTH: u32 = crate::Device::Brick.size().0;
 const HEIGHT: u32 = crate::Device::Brick.size().1;
@@ -15,28 +15,46 @@ const BYTES: usize = (STRIDE * HEIGHT) as usize;
 fn gles_matches_wgpu_and_composites_frame_uploads() {
     let mut ui = ui::new();
     let viewport = Viewport::new(WIDTH, HEIGHT, 480.0, 1.0).unwrap();
-    // The shorter row clips both ends of the centered thumbnail.
+    use retroflux_ui::clean::{Header, Icon, Row, Screen, Style, Trailing};
+    let mut menu = Screen::new(&mut ui, viewport, Style::Pause);
+    menu.header(Header {
+        title: "Pulse",
+        context: "Paused",
+        icon: Icon::Controller,
+        status: "12:00",
+        battery: None,
+        charging: false,
+    });
+    let actions = [
+        ("Resume", Icon::Play),
+        ("Save state", Icon::Save),
+        ("Load state", Icon::Load),
+    ];
+    menu.list(&mut ListState::new(1), actions.len(), |i| {
+        let (label, icon) = actions[i];
+        Row::new(label, ()).icon(icon).trailing(Trailing::Chevron)
+    });
+    let mut frame = menu.finish();
+    // Clip both ends of a translucent thumbnail beside the Clean menu.
     let pixels = [
         255, 128, 0, 255, 0, 192, 255, 128, 96, 0, 255, 255, 0, 0, 0, 0,
     ];
-    let menu = column([
-        text("Save states", 28.).bold(),
-        row([
-            image(2, 2, pixels.into()).width(100.0).height(100.0),
-            text("Pulse", 32.0).bold(),
-        ])
-        .height(70.0)
-        .gap(16.0),
-        text("Load state    Slot 1", 21.).bold(),
-        text("Save state    Slot 2", 21.),
-    ])
-    .padding(24.0)
-    .gap(16.0)
-    .background(retroflux_ui::Color::rgb(23, 22, 40));
-    let mut frame = ui.layout(viewport, menu);
     // Force two atlas pages with artwork drawn over the menu. Return to
     // the first page for the last card to check paint order across bindings.
     let mut art = ui.canvas(viewport);
+    let tile = retroflux_ui::Rect {
+        x: 460.,
+        y: 120.,
+        width: 100.,
+        height: 100.,
+    };
+    art.set_clip(Some(retroflux_ui::Rect {
+        y: 135.,
+        height: 70.,
+        ..tile
+    }));
+    art.image(tile, 2, 2, pixels.into());
+    art.set_clip(None);
     let cards: Vec<std::sync::Arc<[u8]>> = (0..5)
         .map(|i| [30 * i, 180, 255, 128].repeat(512 * 384).into())
         .collect();

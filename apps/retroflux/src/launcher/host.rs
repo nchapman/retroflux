@@ -145,6 +145,21 @@ fn pad_key(key: KeyCode) -> Option<Button> {
     })
 }
 
+fn navigation(key: KeyCode) -> Option<Button> {
+    use KeyCode::*;
+    Some(match key {
+        ArrowUp => Button::Up,
+        ArrowDown => Button::Down,
+        ArrowLeft => Button::Left,
+        ArrowRight => Button::Right,
+        PageUp => Button::L2,
+        PageDown => Button::R2,
+        KeyQ => Button::L,
+        KeyE => Button::R,
+        _ => return None,
+    })
+}
+
 impl Launcher {
     fn new(
         events: &ActiveEventLoop,
@@ -435,15 +450,13 @@ impl Launcher {
     fn key(&mut self, key: KeyCode, repeat: bool) {
         use KeyCode::*;
         let button = |b| Event::Button(b, repeat);
+        if let Some(direction) = navigation(key) {
+            return self.input(button(direction));
+        }
         let event = match key {
-            ArrowUp => button(Button::Up),
-            ArrowDown => button(Button::Down),
-            ArrowLeft | PageUp => button(Button::Left),
-            ArrowRight | PageDown => button(Button::Right),
             Home => Event::First,
             End => Event::Last,
-            KeyQ => button(Button::L),
-            KeyE => button(Button::R),
+
             Equal | NumpadAdd => Event::Zoom(5),
             Minus | NumpadSubtract => Event::Zoom(-5),
             Digit0 => Event::Zoom(0),
@@ -665,6 +678,14 @@ impl ApplicationHandler<()> for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_keys_use_list_paging_even_on_horizontal_themes() {
+        assert_eq!(navigation(KeyCode::PageUp), Some(Button::L2));
+        assert_eq!(navigation(KeyCode::PageDown), Some(Button::R2));
+        assert_eq!(navigation(KeyCode::ArrowLeft), Some(Button::Left));
+        assert_eq!(navigation(KeyCode::ArrowRight), Some(Button::Right));
+    }
 
     #[test]
     fn a_stationary_x11_menu_rechecks_the_display_on_redraw() {

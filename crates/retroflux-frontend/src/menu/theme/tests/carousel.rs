@@ -152,3 +152,33 @@ fn diagonal_cards_move_as_a_rigid_strip() {
         }
     }
 }
+
+#[test]
+fn pending_scene_preserves_navigation_only_within_the_same_list() {
+    let dir = fixture(
+        r#"
+        <view name="system"><carousel name="systems"><size>1 1</size></carousel></view>
+        <view name="gamelist"><grid name="games"><size>1 1</size><itemSize>0.25 0.25</itemSize><itemScale>1</itemScale></grid></view>"#,
+    );
+    let mut menu = Menu::default();
+    menu.set_theme(dir.path(), Settings::default()).unwrap();
+    let mut ui = crate::ui::new();
+    settle(&mut menu, &mut ui);
+    // Force a cache miss without racing the worker or changing the viewport.
+    menu.theme.as_mut().unwrap().scenes.begin(0., 0);
+    menu.layout(&mut ui, viewport());
+    assert!(menu.navigate(Movement::Right, true));
+    assert_eq!(menu.systems.selected(), Some(1));
+    settle(&mut menu, &mut ui);
+    menu.apply(Message::Open(1));
+    menu.layout(&mut ui, viewport());
+    assert!(matches!(
+        menu.theme.as_ref().unwrap().navigation,
+        NavigationMode::List
+    ));
+    settle(&mut menu, &mut ui);
+    menu.theme.as_mut().unwrap().scenes.begin(0., 0);
+    menu.layout(&mut ui, viewport());
+    assert!(menu.navigate(Movement::List(Navigation::Down), true));
+    assert_eq!(menu.games[1].selected(), Some(4));
+}

@@ -395,6 +395,16 @@ enum Panel {
     App(AppSetting),
 }
 
+impl Panel {
+    fn count(self, themes: &Themes, rows: &[Row]) -> usize {
+        match self {
+            Self::Themes => themes.len().max(1),
+            Self::App(setting) => setting.count(),
+            Self::ThemeOption(index) => rows[index].choices.len(),
+        }
+    }
+}
+
 const TABS: [&str; 3] = ["Appearance", "Display", "General"];
 
 pub(super) struct Picker {
@@ -503,6 +513,18 @@ impl Picker {
 
     fn selected(&self) -> Message {
         self.tabs[self.tab][self.root.selected().unwrap_or_default()]
+    }
+
+    pub fn active_list(
+        &mut self,
+        themes: &Themes,
+        options: Option<&Options>,
+    ) -> (&mut ListState, usize) {
+        let Some((panel, list)) = &mut self.panel else {
+            return (&mut self.root, self.tabs[self.tab].len());
+        };
+        let rows = options.map_or(&[][..], |o| o.rows.as_slice());
+        (list, panel.count(themes, rows))
     }
 
     pub fn choosing_theme(&self) -> bool {
@@ -626,11 +648,12 @@ impl Picker {
         let Some((panel, list)) = &mut self.panel else {
             return;
         };
+        let count = panel.count(themes, rows);
         match *panel {
             Panel::Themes => screen.picker(
                 "Theme",
                 list,
-                themes.len().max(1),
+                count,
                 |i| {
                     CleanRow::new(themes.name(Some(i), options), Message::SelectTheme(i))
                         .trailing(checked(current == Some(i)))
@@ -642,7 +665,7 @@ impl Picker {
                 screen.picker(
                     row.setting.title(),
                     list,
-                    row.choices.len(),
+                    count,
                     |i| {
                         CleanRow::new(label(&row.choices[i], language), Message::ThemeValue(i))
                             .trailing(checked(row.current == Some(i)))
@@ -653,7 +676,7 @@ impl Picker {
             Panel::App(setting) => screen.picker(
                 setting.title(),
                 list,
-                setting.count(),
+                count,
                 |i| {
                     let row = CleanRow::new(setting.label(i), Message::AppValue(i))
                         .trailing(checked(prefs.current(setting) == i));
@@ -698,6 +721,14 @@ impl Menu {
                 true
             }
             Movement::Left | Movement::Right => {
+                if repeat
+                    && let Message::ThemeOption(index) = picker.selected()
+                    && self.theme.as_ref().unwrap().options.rows[index]
+                        .field
+                        .is_none()
+                {
+                    return false;
+                }
                 self.adjust_setting(Some(matches!(movement, Movement::Right)))
             }
             _ => movement.apply(&mut picker.root, repeat),

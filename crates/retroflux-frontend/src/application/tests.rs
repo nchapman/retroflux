@@ -732,3 +732,69 @@ fn returning_to_the_library_requires_a_neutral_pad_before_confirm() {
         Some(Event::Button(Button::A, false))
     ));
 }
+
+#[test]
+fn clean_swipes_page_from_visible_edges_without_activating_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Library");
+    std::fs::create_dir_all(root.join("pulse")).unwrap();
+    for i in 0..40 {
+        std::fs::write(root.join(format!("pulse/{i:02}.pulse")), []).unwrap();
+    }
+    let menu = Menu::with_storage(
+        Library {
+            root,
+            options: Default::default(),
+        },
+        dir.path().into(),
+        true,
+        &["pulse"],
+    );
+    let mut app: Application<GameScreen<Recorder>> = Application::new(Platform::Android, menu);
+    settle(&mut app);
+    app.size = (640, 480);
+    app.layout();
+    let page = (0..480)
+        .filter_map(|y| match app.frame.as_ref()?.hit_test(320., y as f32)? {
+            Message::Browse(i) => Some(i + 1),
+            _ => None,
+        })
+        .max()
+        .unwrap();
+    // Both ends of a horizontal drag can fall on the very same launch target.
+    for (down, x) in [(true, 320.), (false, 220.)] {
+        assert!(matches!(
+            app.frame.as_ref().unwrap().hit_test(x, 150.),
+            Some(Message::Browse(_))
+        ));
+        assert!(app.input(Event::Pointer { down, x, y: 150. }).is_none());
+    }
+    let mut swipe = |start, end| {
+        for (down, y) in [(true, start), (false, end)] {
+            assert!(app.input(Event::Pointer { down, x: 320., y }).is_none());
+        }
+        app.layout();
+        app.frame.as_ref().unwrap().confirm().copied()
+    };
+    assert_eq!(swipe(320., 150.), Some(Message::Browse(page * 2 - 1)));
+    assert_eq!(swipe(150., 320.), Some(Message::Browse(0)));
+}
+
+#[test]
+fn clean_swipes_page_the_size_picker_without_applying_zoom() {
+    let mut app: Application<GameScreen<Recorder>> =
+        Application::new(Platform::Android, Menu::default());
+    app.menu.apply(Message::Settings);
+    app.menu.apply(Message::Sizes);
+    app.size = (640, 480);
+    app.layout();
+    for (down, y) in [(true, 320.), (false, 150.)] {
+        app.input(Event::Pointer { down, x: 320., y });
+    }
+    app.layout();
+    assert_eq!(app.menu.percent(), 100);
+    assert_eq!(
+        app.frame.as_ref().unwrap().confirm(),
+        Some(&Message::Zoom(125))
+    );
+}
