@@ -445,10 +445,13 @@ leads → Time-weighted exposure** or read `opportunities.exposure`. For each
 qualifying counter and direction, `signals` ranks the sum of frame medians in
 **whole affected routes**, not just the slow frames. `time_ns` is a decimal
 string (including half-nanoseconds); `time_pct` uses all captured route time.
-Check affected versus observed games and frames. Long captures count more by
-design. Two signals may describe the same time: never add rows or read them
-as predicted savings. A rare function can be expensive without correlating
-with frame time.
+Compare affected games, frames and time with `observed_games`,
+`observed_frames` and `observed_time_ns`: these include every route that
+recorded the counter, even constant zeros or routes too short to screen.
+Missing counters contribute to suite time but not observed time. Long
+captures count more by design. Two signals may describe the same time:
+never add rows or read them as predicted savings. A rare function can be
+expensive without correlating with frame time.
 
 `self_shares` and `inclusive_shares` separately weight each sampled route's
 sample percentages by its measured time, not its sample count. Missing stacks
@@ -481,12 +484,22 @@ Use each side's `name`, `first` and `frames` as `--case`, `--first` and
 Check `pair.other_counters` for differing means (null = unmeasured). This
 search selects extremes, including noise; repeat the measurement.
 
-Check the selected counter's related distributions and capture recipe under
-`insights.focus.drilldown` or the HTML timeline. If invalidations rise at
-similar work, test cache reuse; if renderer paths shift instead, sample the
-composition code. Recapture both exact intervals with any optional probes,
-then run **separate** paired timings on those same inputs and windows. Use
-`profile compare` to check both verdicts and inspect any route regressions.
+If the port declares [drilldowns](#capture-contract-for-ports) for any
+matched counter, `pair.drilldowns` lists its groups and optional capture
+recipe. `pair.distributions` compares each related group once, even if
+several counters share it. For example, inspect `ppu.invalidate` and
+`ppu.renderer` on the `faster` and `slower` sides. Each side uses the same
+bucket counts and percentages as `explain` on those exact frames. A null
+side means unmeasured; total `"0"` means measured but idle (null percentages).
+When both sides report a group, `different_bucket_sets: true` warns that
+shares may use different denominators. For unequal route lengths, compare
+counts per frame rather than raw totals.
+
+If invalidations rise at similar work, test cache reuse; if renderer paths
+shift instead, sample the composition code. Recapture both exact intervals
+with any optional probes, then run **separate** paired timings on those same
+inputs and windows. Use `profile compare` to check both verdicts and inspect
+any route regressions.
 Never compare the faster workload as the base against the slower candidate.
 
 `report`, `contrast`, `breakdown` and `opportunities` accept repeated `--input` for distinct case names

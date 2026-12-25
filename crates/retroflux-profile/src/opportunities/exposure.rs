@@ -129,7 +129,8 @@ impl Exposure {
             .take(LIMIT)
             .map(|(counter, direction, c, observed)| {
                 json!({
-                    "counter":counter, "direction":direction, "observed_games":observed,
+                    "counter":counter, "direction":direction, "observed_games":observed.games,
+                    "observed_frames":observed.frames, "observed_time_ns":observed.ns(),
                     "games":c.games, "frames":c.frames, "time_ns":c.ns(),
                     "time_pct":100. * (c.twice_ns as f64 / self.all.twice_ns as f64)
                 })

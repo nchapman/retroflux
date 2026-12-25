@@ -104,7 +104,9 @@ pub fn command() -> Command {
 
 Print the widest timing gap as JSON. Each counter must match within the
 tolerance relative to the larger mean. A null pair means no qualifying gap.
-Use pair.faster and pair.slower with explain; confirm on fresh captures."#)
+Check pair.drilldowns for port recipes and pair.distributions for related
+work in each window, when declared. Use pair.faster and pair.slower with
+explain; confirm on fresh captures."#)
             .arg(captures())
             .arg(Arg::new("counter").long("counter").required(true).action(clap::ArgAction::Append)
                 .help("Match mean events per frame for this counter; repeat to require all"))

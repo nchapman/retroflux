@@ -7,9 +7,9 @@ use super::{BTreeSet, identifier};
 #[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Drilldown {
-    counter: String,
+    pub(super) counter: String,
     #[serde(default)]
-    groups: Vec<String>,
+    pub(super) groups: Vec<String>,
     recipe: Option<String>,
 }
 

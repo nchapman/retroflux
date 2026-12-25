@@ -542,9 +542,11 @@ function exposure(data) {
   $('exposure').hidden = false;
   $('exposureScope').textContent = `Sum of frame medians: ${time(Number(data.time_ns))} across ${integer(data.frames)} frames. Times shown are rounded; JSON totals are exact. Each row counts whole qualifying routes. Rows overlap; do not add them. Not attributed cost or predicted savings.`;
   const table = $('affected');
-  row(table,['Counter','Direction','Affected / measured games','Frames','Time','% of suite'],'th');
+  row(table,['Counter','Direction','Affected / observed games','Frames (affected / observed)','Time (affected / observed)','% of suite'],'th');
   for (const s of data.signals) {
-    row(table,[s.counter,s.direction,`${s.games} / ${s.observed_games}`,integer(s.frames),time(Number(s.time_ns)),s.time_pct.toFixed(2)+'%']);
+    row(table,[s.counter,s.direction,`${s.games} / ${s.observed_games}`,
+      `${integer(s.frames)} / ${integer(s.observed_frames)}`,
+      `${time(Number(s.time_ns))} / ${time(Number(s.observed_time_ns))}`,s.time_pct.toFixed(2)+'%']);
   }
   if (!data.signals.length) empty(table,6,'No repeated associations.');
   $('suiteSampleScope').textContent = `Sample shares weighted by route time · ${data.sampled_games} sampled games · ${time(Number(data.sampled_time_ns))}. Inclusive shares overlap. Samples are not assigned to counters.`;

@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use super::{Case, identifier, parse_set, stats};
+use super::{Case, drilldown::Drilldown, identifier, insights, parse_set, stats};
 
 // Bound the exhaustive search independently of the capture byte budget.
 const MAX_WINDOWS: usize = 2048;
@@ -56,7 +56,7 @@ impl Pair<'_> {
         (self.gap / a, self.gap % a * b) > (other.gap / b, other.gap % b * a)
     }
 
-    fn describe(&self, counters: &[&str]) -> Value {
+    fn describe(&self, counters: &[&str], hints: &[Drilldown]) -> Value {
         let (a, b) = (self.faster, self.slower);
         let keys: BTreeSet<_> = a
             .case
@@ -77,11 +77,48 @@ impl Pair<'_> {
                 });
             }
         }
-        json!({
+        let mut result = json!({
             "faster":a.describe(counters), "slower":b.describe(counters),
             "gap_ns":self.gap as f64 / (2 * self.denominator) as f64,
             "other_counters":differences
-        })
+        });
+        let selected: Vec<_> = hints
+            .iter()
+            .filter(|h| counters.contains(&h.counter.as_str()))
+            .collect();
+        if !selected.is_empty() {
+            let groups: BTreeSet<_> = selected
+                .iter()
+                .flat_map(|h| h.groups.iter().map(String::as_str))
+                .collect();
+            result["drilldowns"] = json!(selected);
+            result["distributions"] = self.distributions(groups);
+        }
+        result
+    }
+
+    // Only inspect the winning windows. Several leads can share one reason group.
+    fn distributions(&self, groups: BTreeSet<&str>) -> Value {
+        let inspect = |window: &Window<'_>| {
+            insights::distributions(
+                window.case,
+                window.start..window.start + window.frames,
+                |group| groups.contains(group),
+                None,
+            )
+        };
+        let faster = inspect(self.faster);
+        let slower = inspect(self.slower);
+        let mut result = json!({});
+        for group in groups {
+            let (a, b) = (&faster[group], &slower[group]);
+            let different = match (a["buckets"].as_object(), b["buckets"].as_object()) {
+                (Some(x), Some(y)) => x.keys().ne(y.keys()),
+                _ => false,
+            };
+            result[group] = json!({"faster":a, "slower":b, "different_bucket_sets":different});
+        }
+        result
     }
 }
 
@@ -183,7 +220,7 @@ pub fn contrast(
             "selection":"Largest nonzero absolute gap in mean frame-median time; first pair in capture order wins ties."
         },
         "windows":windows.len(), "matched_pairs":matched_pairs, "missing":missing, "too_short":too_short,
-        "pair":best.map(|pair| pair.describe(counters)),
+        "pair":best.map(|pair| pair.describe(counters, &profile.drilldowns)),
         "interpretation":"Suggested windows for explain, not cost attribution. Null counter means unrecorded, not zero."
     }))
 }
@@ -253,6 +290,52 @@ mod tests {
             contrast(&[&a], &["work"], Some(1), 0).unwrap()["pair"]["slower"]["first"],
             18
         );
+    }
+
+    #[test]
+    fn selected_drilldowns_compare_window_buckets_and_keep_missing_distinct() {
+        let input = |name, trials, counters| {
+            let mut data: Value = serde_json::from_slice(&capture(name, trials, counters)).unwrap();
+            data["drilldowns"] = json!([
+                {"counter":"rows", "groups":["path","miss"], "recipe":"detail"},
+                {"counter":"cpu", "groups":["path"]},
+                {"counter":"other", "groups":["unused"]}
+            ]);
+            serde_json::to_vec(&data).unwrap()
+        };
+        let a = input(
+            "a",
+            json!([[9, 9, 1, 1]]),
+            json!({
+                "rows":[1,1,1,1], "cpu":[2,2,2,2], "dist.path.a":[9,9,1,2],
+                "dist.path.b":[0,0,0,1], "dist.miss.write":[8,8,0,0], "dist.unused.x":[1,1,1,1]
+            }),
+        );
+        let b = input(
+            "b",
+            json!([[10, 10]]),
+            json!({
+                "rows":[1,1], "cpu":[2,2], "dist.path.a":[2,2]
+            }),
+        );
+        let result = contrast(&[&a, &b], &["rows", "cpu"], Some(2), 0).unwrap();
+        let pair = &result["pair"];
+        assert_eq!(pair["drilldowns"].as_array().unwrap().len(), 2);
+        let groups = &pair["distributions"];
+        assert_eq!(groups.as_object().unwrap().len(), 2);
+        let explained = crate::explain(&a, None, Some(14), Some(2), Some("rows")).unwrap();
+        assert_eq!(
+            groups["path"]["faster"],
+            explained["insights"]["distributions"]["path"]
+        );
+        assert_eq!(groups["path"]["faster"]["buckets"]["a"]["pct"], 75.);
+        assert_eq!(groups["path"]["different_bucket_sets"], true);
+        assert_eq!(groups["miss"]["faster"]["total"], "0");
+        assert_eq!(
+            groups["miss"]["faster"]["buckets"]["write"]["pct"],
+            Value::Null
+        );
+        assert_eq!(groups["miss"]["slower"], Value::Null);
     }
 
     #[test]
