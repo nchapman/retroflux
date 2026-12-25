@@ -53,10 +53,17 @@ Retroflux is running.
 
 The [registry](../crates/retroflux-library/src/systems/data.rs) covers the
 195 systems in the pinned Unix definitions. It separates IDs, full names,
-theme directories and extensions. Desktop browsing accepts those extensions
-case-insensitively, not necessarily playable by your core. An unregistered
-system keeps its literal directory name and uses the host's explicit format
-list. Loose files under the ROM root don't belong to a system and are ignored.
+theme directories and extensions. All launchers accept those extensions
+case-insensitively. An unregistered system keeps its literal directory name
+and uses the [shared format list](../crates/retroflux-frontend/src/environment/catalog.rs),
+including bundled formats and any explicitly authorized extra extensions.
+Loose files under the ROM root don't belong to a system and are ignored.
+
+A visible game need not have a compatible core installed. **Browse-only**
+uses the same catalog but opens details instead of requesting playback.
+Discovery never takes core paths, mappings or format declarations from ROMs.
+Preferences such as UI size stay with the launcher's data directory, even
+when several installations browse the same ROMs.
 See [Android](android.md), [Linux handhelds](handheld.md) and [Miyoo Mini](miyoo-mini.md)
 for their narrower playback formats and storage locations.
 
@@ -230,9 +237,15 @@ is required for the following v0.2.0 cores:
 | Genesis / Master System / Game Gear | [retroflux_genesis](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.2.0) (noncommercial preview; not Sega CD) |
 
 Explicit mappings below take precedence. Otherwise, for matching cartridges
-and ZIPs, the launcher checks these IDs and then the [other defaults](../crates/retroflux-frontend/src/emulators/desktop.rs)
+and ZIP or 7z archives, the launcher checks these IDs and then the [other defaults](../crates/retroflux-frontend/src/emulators/resolver.rs)
 in your library first. Only known Retroflux IDs are tried beside the executable.
-The launcher does not try another core after a load failure. Back up any
+For automatic selection, a trusted library may supply an optional sibling
+`<id>_libretro.info` with, for example, `supported_extensions = "gb|gbc"`.
+A known mismatch skips that candidate without loading it. Missing or ambiguous
+metadata does not disqualify a core. Archives are checked by the loader, not
+filtered by the container suffix. Automatic choices are checked against the
+opened core before content is loaded. Explicit game and system mappings
+override extension hints. The launcher does not retry after a load failure. Back up any
 saves from earlier built-in cores before switching. State formats and save
 identities can differ, and the launcher does not convert them automatically.
 Review licenses, notices and corresponding source obligations before
@@ -248,7 +261,25 @@ library mapped until exit. Quit before updating a library, even if it failed
 validation. In particular, avoid MAME 2015 and MAME 2016 builds that fail
 on repeated initialization. A successful standalone launch doesn’t test reuse.
 
-To override either kind of default, create `retroflux.toml` at the root.
+Open **Game Actions → Emulator** to check what would launch without
+opening native code. Choose a game override or a system default. The list
+contains installed candidates for this system and format, not every file in
+a plugin directory. The picker marks missing firmware; you can still save
+a preference before installing it. Choose **Default** to clear a menu choice. A missing or
+incompatible saved choice stops launch until you change it. The frontend
+stores IDs in `emulators.toml` in the save directory; editing that file
+cannot authorize an arbitrary library. Browse-only mode has no chooser.
+
+A trusted desktop core's optional sibling `.info` can declare required
+firmware. Before launch the frontend checks complete, unambiguous numbered
+tables with explicit optional flags. Install required regular files relative
+to `BIOS/`, without symlinks. Automatic selection skips candidates with
+known missing firmware before opening any core. An explicit choice reports
+the missing file instead. Passing this check does not verify file contents
+or prove a core will load. Unknown requirements still belong to the core.
+
+To supply explicit desktop mappings, create `retroflux.toml` at the root.
+Menu choices win at the same scope; a game mapping beats a system menu choice.
 A game setting overrides a system setting. Keys under `games` are exact
 ROM-relative paths, including the system directory and filename extension.
 
@@ -309,14 +340,14 @@ restored memory. Use Fresh to recover. Headless `run` never auto-resumes.
 
 **Previously launched a disc directly?** Launch that same image to use its
 existing saves and resume point. A playlist is a different launch target.
-To see individual images alongside their playlists without editing the library:
+Every launcher lists a complete multi-disc set once, under its M3U. The
+playlist must name at least two distinct, visible sibling images by exact
+filename (CHD, CUE, ISO, PBP or GDI). Missing files or paths outside that
+folder prevent grouping. The launcher doesn't rename files or merge saves.
 
-```sh
-mise run ui -- "$HOME/Retroflux" --show-discs
-```
-
-Star the disc under **Actions** to keep it accessible from Favorites when you go
-back to the default grouped view. Explicit lists still launch the exact file.
+An existing Favorite or [custom collection](#collections) still opens the
+exact image. To reach a grouped disc directly, add its path to a collection,
+for example `%ROMPATH%/psx/Game (Disc 1).chd`.
 
 **Previously launched a playlist?** Two games can have identical playlist
 text. Retroflux now keeps frontend saves for each M3U path in a separate

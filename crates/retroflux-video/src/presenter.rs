@@ -4,6 +4,7 @@ use std::sync::Arc;
 use retroflux_core::Geometry;
 use wgpu::CurrentSurfaceTexture;
 
+use crate::surface::{Failure, Rebuild, Recovery};
 use crate::{Scale, SoftwareVideo, Upload, Viewport};
 
 mod image;
@@ -26,20 +27,132 @@ pub struct Presenter {
 }
 
 enum Target {
-    Window(wgpu::Surface<'static>, wgpu::SurfaceConfiguration),
+    Window(Box<Window>),
     Texture(wgpu::Texture),
+}
+
+struct Window {
+    surface: Option<wgpu::Surface<'static>>,
+    config: wgpu::SurfaceConfiguration,
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    source: Option<Arc<dyn wgpu::DisplayAndWindowHandle>>,
+    lost: Arc<std::sync::OnceLock<String>>,
+    recovery: Recovery,
 }
 
 struct Drawable {
     view: wgpu::TextureView,
-    window: Option<wgpu::SurfaceTexture>,
+    window: Option<(wgpu::SurfaceTexture, bool)>,
 }
 
-impl Drawable {
-    fn present(self, queue: &wgpu::Queue) {
-        if let Some(window) = self.window {
-            queue.present(window);
+fn window_image(
+    texture: CurrentSurfaceTexture,
+) -> std::result::Result<(wgpu::SurfaceTexture, bool), (Failure, String)> {
+    match texture {
+        CurrentSurfaceTexture::Success(output) => Ok((output, false)),
+        CurrentSurfaceTexture::Suboptimal(output) => Ok((output, true)),
+        CurrentSurfaceTexture::Outdated => Err((Failure::Outdated, String::new())),
+        CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => {
+            Err((Failure::Busy, String::new()))
         }
+        CurrentSurfaceTexture::Lost => Err((Failure::Lost, "lost GPU window surface".into())),
+        CurrentSurfaceTexture::Validation => {
+            Err((Failure::Fatal, "invalid GPU window surface".into()))
+        }
+    }
+}
+
+fn acquire_image(
+    renderer: &Renderer,
+    config: &mut wgpu::SurfaceConfiguration,
+    size: (u32, u32),
+    work: Rebuild,
+    configure: impl FnOnce(&wgpu::SurfaceConfiguration),
+    acquire: impl FnOnce() -> CurrentSurfaceTexture,
+) -> std::result::Result<(wgpu::SurfaceTexture, bool), (Failure, String)> {
+    if work == Rebuild::None && (config.width, config.height) == size {
+        return window_image(acquire());
+    }
+    renderer
+        .check_size(size)
+        .map_err(|e| (Failure::Fatal, e.to_string()))?;
+    let mut next = config.clone();
+    (next.width, next.height) = size;
+    let device = &renderer.device;
+    // Unlike acquisition, configure reports even a lost surface through
+    // device error scopes, without a reliable retry classification.
+    let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    configure(&next);
+    // Pop every scope in reverse order even if the first one caught an error.
+    if let Some(error) = pollster::block_on(validation.pop())
+        .or(pollster::block_on(internal.pop()))
+        .or(pollster::block_on(allocation.pop()))
+    {
+        return Err((
+            Failure::Fatal,
+            format!("GPU surface configuration failed: {error}"),
+        ));
+    }
+    *config = next;
+    window_image(acquire())
+}
+
+impl Window {
+    fn replace(&mut self) -> Result<()> {
+        let source = self
+            .source
+            .clone()
+            .ok_or("cannot recreate this GPU window surface")?;
+        // Some platforms allow only one live surface per native window.
+        drop(self.surface.take());
+        let surface = self.instance.create_surface(source)?;
+        if !self.adapter.is_surface_supported(&surface) {
+            return Err("replacement surface requires a different GPU".into());
+        }
+        let caps = surface.get_capabilities(&self.adapter);
+        if !caps.formats.contains(&self.config.format) {
+            return Err("replacement surface requires a different GPU configuration".into());
+        }
+        if !caps.present_modes.contains(&self.config.present_mode) {
+            self.config.present_mode = wgpu::PresentMode::AutoVsync;
+        }
+        self.surface = Some(surface);
+        Ok(())
+    }
+
+    fn acquire(&mut self, renderer: &Renderer, size: (u32, u32)) -> Result<Option<Drawable>> {
+        let mut recovery = std::mem::take(&mut self.recovery);
+        let result = recovery.acquire(
+            |work| {
+                if let Some(message) = self.lost.get() {
+                    return Err((Failure::Fatal, format!("GPU device lost: {message}")));
+                }
+                if work == Rebuild::Surface {
+                    self.replace()
+                        .map_err(|e| (Failure::Fatal, e.to_string()))?;
+                }
+                let surface = self.surface.as_ref().expect("live GPU window");
+                acquire_image(
+                    renderer,
+                    &mut self.config,
+                    size,
+                    work,
+                    |config| surface.configure(&renderer.device, config),
+                    || surface.get_current_texture(),
+                )
+            },
+            |error| error.0,
+        );
+        self.recovery = recovery;
+        Ok(result
+            .map_err(|(_, message)| message)?
+            .map(|(output, suboptimal)| Drawable {
+                view: output.texture.create_view(&Default::default()),
+                window: Some((output, suboptimal)),
+            }))
     }
 }
 
@@ -82,7 +195,13 @@ impl Presenter {
         };
         let wayland =
             handle.is_some_and(|h| matches!(h.as_raw(), wgpu::rwh::RawWindowHandle::Wayland(_)));
-        let surface = instance.create_surface(window)?;
+        let (surface, source) = match window {
+            wgpu::SurfaceTarget::DisplayAndWindow(window) => {
+                let source = Arc::<dyn wgpu::DisplayAndWindowHandle>::from(window);
+                (instance.create_surface(source.clone())?, Some(source))
+            }
+            other => (instance.create_surface(other)?, None),
+        };
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             compatible_surface: Some(&surface),
             ..Default::default()
@@ -94,8 +213,21 @@ impl Presenter {
         config.present_mode =
             present_mode(wayland, &surface.get_capabilities(&adapter).present_modes);
         let renderer = Renderer::new(&adapter, config.format)?;
+        let lost = Arc::new(std::sync::OnceLock::new());
+        let signal = lost.clone();
+        renderer.device.set_device_lost_callback(move |_, message| {
+            let _ = signal.set(message);
+        });
         Ok(Self {
-            target: Target::Window(surface, config),
+            target: Target::Window(Box::new(Window {
+                surface: Some(surface),
+                config,
+                instance,
+                adapter,
+                source,
+                lost,
+                recovery: Recovery::default(),
+            })),
             renderer,
             scale,
         })
@@ -255,7 +387,7 @@ impl Presenter {
         self.renderer
             .render(&output.view, size, geometry, self.scale)?;
         pre_present();
-        output.present(&self.renderer.queue);
+        self.present(output);
         Ok(self.renderer.frame.is_some())
     }
 
@@ -304,7 +436,7 @@ impl Presenter {
             &output.view,
         )?;
         pre_present();
-        output.present(&self.renderer.queue);
+        self.present(output);
         Ok(true)
     }
 
@@ -312,41 +444,27 @@ impl Presenter {
         if size.0 == 0 || size.1 == 0 {
             return Ok(None);
         }
-        let (surface, config) = match &mut self.target {
-            Target::Window(surface, config) => (surface, config),
+        match &mut self.target {
+            Target::Window(window) => window.acquire(&self.renderer, size),
             Target::Texture(texture) => {
                 if (texture.width(), texture.height()) != size {
                     return Err("incorrect presentation target size".into());
                 }
-                return Ok(Some(Drawable {
+                Ok(Some(Drawable {
                     view: texture.create_view(&Default::default()),
                     window: None,
-                }));
+                }))
             }
-        };
-        if (config.width, config.height) != size {
-            self.renderer.check_size(size)?;
-            (config.width, config.height) = size;
-            surface.configure(&self.renderer.device, config);
         }
-        let output = match surface.get_current_texture() {
-            CurrentSurfaceTexture::Success(output) => output,
-            CurrentSurfaceTexture::Suboptimal(output) => {
-                config.width = 0;
-                output
-            }
-            CurrentSurfaceTexture::Outdated => {
-                config.width = 0;
-                return Ok(None);
-            }
-            CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(None),
-            CurrentSurfaceTexture::Lost => return Err("lost GPU window surface".into()),
-            CurrentSurfaceTexture::Validation => return Err("invalid GPU window surface".into()),
-        };
-        Ok(Some(Drawable {
-            view: output.texture.create_view(&Default::default()),
-            window: Some(output),
-        }))
+    }
+
+    fn present(&mut self, output: Drawable) {
+        if let (Target::Window(window), Some((texture, suboptimal))) =
+            (&mut self.target, output.window)
+        {
+            self.renderer.queue.present(texture);
+            window.recovery.success(suboptimal);
+        }
     }
 }
 
@@ -359,6 +477,7 @@ struct Frame {
 }
 
 struct Renderer {
+    rotation: crate::Rotation,
     device: wgpu::Device,
     queue: wgpu::Queue,
     source_format: wgpu::TextureFormat,
@@ -412,6 +531,7 @@ impl Renderer {
             wgpu::TextureFormat::Rgba8Unorm
         };
         Ok(Self {
+            rotation: Default::default(),
             device,
             queue,
             source_format,
@@ -444,6 +564,7 @@ impl Renderer {
     }
 
     fn update(&mut self, video: &mut SoftwareVideo) -> Result<()> {
+        self.rotation = video.rotation();
         if let Some(upload) = video.take_upload_if_needed(self.frame.is_none())? {
             self.upload(upload)?;
         } else if let Some(texture) = video.take_texture() {
@@ -542,31 +663,39 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let output = if let Some(frame) = &self.frame {
-                let rect = Viewport::fit(size, frame.image.size(), geometry, scale)
+                let rect = self
+                    .rotation
+                    .fit(size, frame.image.size(), geometry, scale)
                     .ok_or("invalid viewport")?;
-                let (image, pipeline) = self.shaders.apply(&mut encoder, frame, rect, |size| {
-                    Image::new(
-                        &self.device,
-                        &self.image_layout,
-                        self.source_format,
-                        size,
-                        "Shader target",
-                        wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    )
-                });
+                let (image, pipeline) = self.shaders.apply(
+                    &mut encoder,
+                    frame,
+                    self.rotation.size((rect.width, rect.height)),
+                    |size| {
+                        Image::new(
+                            &self.device,
+                            &self.image_layout,
+                            self.source_format,
+                            size,
+                            "Shader target",
+                            wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        )
+                    },
+                );
                 Some((image, pipeline.unwrap_or(&self.blit), rect))
             } else {
                 None
             };
             let mut pass = render_pass(&mut encoder, target);
             if let Some((image, pipeline, rect)) = output {
-                image.draw(&mut pass, pipeline, rect);
+                image.draw(&mut pass, pipeline, rect, self.rotation);
             }
             if let Some(image) = &self.notification {
                 image.draw(
                     &mut pass,
                     &self.blit,
                     notification::viewport(size, image.size()),
+                    Default::default(),
                 );
             }
         }

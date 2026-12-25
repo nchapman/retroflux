@@ -122,6 +122,7 @@ impl Checkpoint {
 pub struct SeekIndex<'a, E> {
     content: Content<'a>,
     options: &'a [(&'a str, &'a str)],
+    firmware: &'a [(&'a str, &'a [u8])],
     entries: Vec<Entry>,
     checkpoints: Vec<Checkpoint>,
     stats: BuildStats,
@@ -137,6 +138,18 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
         options: &'a [(&'a str, &'a str)],
         limits: Limits,
     ) -> Result<Self, CoreError> {
+        Self::build_with_firmware(path, content, options, &[], limits)
+    }
+
+    /// Like [`Self::build`], borrowing the same firmware for the cold run and
+    /// every fresh session. Like content, borrowed bytes are outside the cache budget.
+    pub fn build_with_firmware(
+        path: &Path,
+        content: Content<'a>,
+        options: &'a [(&'a str, &'a str)],
+        firmware: &'a [(&'a str, &'a [u8])],
+        limits: Limits,
+    ) -> Result<Self, CoreError> {
         if limits.interval == 0 {
             return Err("checkpoint interval must be positive".into());
         }
@@ -146,8 +159,8 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
             Content::None => None,
             Content::Bytes(bytes) => Some(bytes),
         })?)?;
-        let steps = usize::try_from(replay.frames)?;
-        let mut session = NativeSession::<E>::load_with_options(content, options)?;
+        let steps = usize::try_from(replay.frames())?;
+        let mut session = NativeSession::<E>::load_with_firmware(content, options, firmware)?;
         if session.state_bytes() == 0 {
             return Err("save states are unsupported".into());
         }
@@ -195,16 +208,17 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
                 checkpoints.push(Checkpoint::capture(&mut session, after)?);
             }
         }
-        if hash.finalize().as_bytes() != &replay.checksum {
+        if hash.finalize().as_bytes() != &replay.checksum() {
             return Err("recording changed during indexing".into());
         }
         Ok(Self {
             content,
             options,
+            firmware,
             entries,
             checkpoints,
             stats: BuildStats {
-                checksum: replay.checksum,
+                checksum: replay.checksum(),
                 steps,
                 checkpoints: count,
                 interval,
@@ -257,7 +271,8 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
             return Err("frame outside recording".into());
         }
         self.invalid = true;
-        let mut session = NativeSession::<E>::load_with_options(self.content, self.options)?;
+        let mut session =
+            NativeSession::<E>::load_with_firmware(self.content, self.options, self.firmware)?;
         // Strictly earlier: even a checkpoint boundary must pass live playback.
         let count = self.checkpoints.partition_point(|c| c.after < first);
         let mut skipped = 0;

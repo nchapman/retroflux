@@ -66,6 +66,7 @@ pub struct Stats {
     /// Producer pressure threshold, leaving at least half the trim margin.
     pub high_water: usize,
     pub callbacks: u64,
+    /// Largest supported callback used for priming and producer pacing.
     pub largest_request: usize,
     /// Subset of drops observed before the first audio was played.
     pub startup_dropped: u64,
@@ -98,6 +99,7 @@ pub(super) struct Reader {
     volume: f32,
     consumed: u64,
     discard_through: u64,
+    previous_oversized: bool,
     running: bool,
     last: Frame,
     fade_out: usize,
@@ -132,6 +134,7 @@ pub(super) fn queue(rate: u32, latency_ms: u32, volume: f32) -> (Writer, Reader)
         volume,
         consumed: 0,
         discard_through: 0,
+        previous_oversized: false,
         running: false,
         last: [0.0; 2],
         fade_out: 0,
@@ -297,15 +300,23 @@ impl Reader {
         if requested == 0 {
             return;
         }
-        if requested > self.shared.capacity / 2 {
+        // Allow one outlier without permanently raising the priming target.
+        // Consecutive oversized requests indicate an unsupported device period.
+        let oversized = requested > self.shared.capacity / 2;
+        if oversized && self.previous_oversized {
             self.shared.failed.store(true, Ordering::Relaxed);
             return;
         }
+        self.previous_oversized = oversized;
         self.shared.callbacks.fetch_add(1, Ordering::Relaxed);
-        let previous = self
-            .shared
-            .largest_request
-            .fetch_max(requested, Ordering::Relaxed);
+        let quantum = if oversized {
+            self.shared.largest_request.load(Ordering::Relaxed)
+        } else {
+            self.shared
+                .largest_request
+                .fetch_max(requested, Ordering::Relaxed)
+                .max(requested)
+        };
         let ramp = self.shared.rate as usize / 200; // 5 ms at device rate.
         let Some(mut available) = self.sync_queue(ramp) else {
             return;
@@ -321,7 +332,7 @@ impl Reader {
                 frame[1] = convert(right);
             }
         };
-        let (target, slack) = self.shared.thresholds(previous.max(requested));
+        let (target, slack) = self.shared.thresholds(quantum);
         let tail = self.fade_out.min(requested);
         if tail != 0 {
             for frame in output.chunks_exact_mut(channels).take(tail) {
@@ -354,7 +365,13 @@ impl Reader {
                 .fetch_add(excess as u64, Ordering::Relaxed);
             available -= excess;
         }
-        if !self.running && available < target.max(requested) {
+        // A primed queue can serve a partial outlier like any other underrun.
+        let prime = if oversized {
+            target
+        } else {
+            target.max(requested)
+        };
+        if !self.running && available < prime {
             return;
         }
         let take = requested.min(available);
@@ -406,6 +423,42 @@ mod tests {
         rx.render(&mut block, 2);
         assert_eq!(block, [0.25; 4096]);
         assert_eq!(tx.stats().queued, 952);
+    }
+
+    #[test]
+    fn isolated_oversized_callback_drains_primed_audio_without_retuning() {
+        let (mut tx, mut rx) = queue(48_000, 32, 1.0);
+        tx.set_period(800);
+        tx.write(&[[0.25; 2]; 1600]);
+        let mut block = [1.0f32; 8192];
+        rx.render(&mut block, 2);
+        assert!(!tx.failed());
+        assert_eq!(&block[..3200], &[0.25; 3200]);
+        assert_eq!(&block[3200..], &[0.0; 4992]);
+        let stats = tx.stats();
+        assert_eq!((stats.callbacks, stats.played, stats.queued), (1, 1600, 0));
+        assert_eq!((stats.underruns, stats.running), (1, false));
+        assert_eq!((stats.target, stats.high_water), (1536, 2496));
+
+        tx.write(&[[0.5; 2]; 1600]);
+        rx.render(&mut block[..1024], 2);
+        assert_eq!(&block[..1024], &[0.5; 1024]);
+        assert!(tx.stats().running);
+        rx.render(&mut block, 2);
+        assert!(!tx.failed());
+        assert_eq!(tx.stats().played, 3200);
+    }
+
+    #[test]
+    fn consecutive_oversized_callbacks_still_fail_the_stream() {
+        let (tx, mut rx) = queue(48_000, 32, 1.0);
+        let mut block = [1.0f32; 6002];
+        rx.render(&mut block, 2);
+        assert!(!tx.failed());
+        rx.render(&mut block, 2);
+        assert!(tx.failed());
+        rx.render(&mut block[..1024], 2);
+        assert!(tx.failed());
     }
 
     #[test]

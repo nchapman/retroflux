@@ -77,6 +77,30 @@ impl Presentation for Surface {
 }
 
 #[test]
+fn unfocused_session_waits_for_events_after_one_dirty_draw() -> AppResult<()> {
+    let root = support::TestDir::new("idle");
+    let storage = Storage::local(TestDevice, &root.0)?;
+    let app = storage.application([])?;
+    let mut session = Session::new(app, (1024, 768), None, |_| panic!("unexpected launch"));
+    session.set_focused(false);
+    let mut surface = Surface::default();
+    assert_eq!(session.update(&mut surface)?, 1000);
+    assert_eq!(surface.library, 1);
+    assert_eq!(session.render_with(|_, _, _| panic!("idle redraw"))?, 1000);
+    session.dirty = true;
+    assert_eq!(
+        session.render_with(|_, _, _| Ok(retroflux_frontend::Draw {
+            retry: true,
+            ..Default::default()
+        }))?,
+        16
+    );
+    assert_eq!(session.render(&mut surface)?, 1000);
+    assert_eq!(surface.library, 2);
+    session.app.shutdown(Ok(()))
+}
+
+#[test]
 fn session_launches_pulse_and_round_trips_the_paused_frame() -> AppResult<()> {
     let pulse = support::build_core("retroflux-pulse-libretro");
     let root = support::TestDir::new("handheld");
@@ -117,12 +141,10 @@ fn session_launches_pulse_and_round_trips_the_paused_frame() -> AppResult<()> {
     let mut pad = Pad::default();
     pad.buttons[Button::A as usize] = true;
     assert!(session.handle(Action::Pad(pad)));
-    session.focused = false;
-    session.reset();
-    session.update(&mut surface)?;
+    session.set_focused(false);
+    // A complete SDL focus round trip can precede the next update.
     assert!(!session.app.game().unwrap().running());
-    session.focused = true;
-    session.update(&mut surface)?;
+    session.set_focused(true);
     let game = session.app.game().unwrap();
     assert!(game.running());
     let end = Instant::now() + Duration::from_secs(5);

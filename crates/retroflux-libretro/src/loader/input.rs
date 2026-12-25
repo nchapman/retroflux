@@ -386,7 +386,7 @@ mod tests {
                 (2, RumbleMotor::Weak, 0),
                 (2, RumbleMotor::Strong, u16::MAX),
                 (2, RumbleMotor::Weak, 0),
-                (3, RumbleMotor::Weak, 1234),
+                // Port 3 exceeds the negotiated three-user limit.
                 (1, RumbleMotor::Strong, 0),
             ]
         );

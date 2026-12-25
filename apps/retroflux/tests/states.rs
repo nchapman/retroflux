@@ -135,11 +135,25 @@ fn a_state_saved_after_size_decreases_restores_on_a_fresh_core() {
 }
 
 #[test]
+fn a_fresh_core_can_read_an_older_larger_state_without_variable_capture_sizes() {
+    let game = Game::new();
+    game.run("state-wide", SAVE, 0);
+    let (events, _) = game.run("state-compact", LOAD, 0);
+    assert!(events.contains("state_size bytes=4"), "{events}");
+    assert!(
+        events.contains("restore size=8 accepted=true frame=1"),
+        "{events}"
+    );
+    assert!(events.contains("run frame=1"));
+}
+
+#[test]
 fn negotiated_variable_state_can_exceed_initial_size() {
     let game = Game::new();
     game.run("state-variable", SAVE, 0);
     let (events, _) = game.run("observe", LOAD, 1);
-    assert!(!events.contains("restore size=") && !events.contains("run frame="));
+    assert!(events.contains("restore size=8 accepted=false"), "{events}");
+    assert!(!events.contains("run frame="));
     let (events, _) = game.run("state-variable", LOAD, 0);
     assert!(
         events.contains("restore size=8 accepted=true frame=1"),

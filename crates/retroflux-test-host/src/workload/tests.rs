@@ -50,6 +50,7 @@ fn rejects_malformed_or_oversized_exports_before_opening_files() {
         ("recording", json!("relative.rfr")),
         ("content", json!(std::env::temp_dir().join("../cart"))),
         ("content", json!(std::env::temp_dir().join("cart.zip"))),
+        ("content", json!(std::env::temp_dir().join("cart.7z"))),
         ("zip_member", json!("cart")),
     ] {
         let mut data = export();
@@ -135,7 +136,7 @@ fn fixture(filename: &str) -> (Fixture, Value) {
     row["content"] = json!(cart);
     row["encoding"] = json!(movie.encoding());
     row["content_id"] = json!(blake3::Hash::from(id).to_string());
-    row["recording_checksum"] = json!(blake3::Hash::from(movie.checksum).to_string());
+    row["recording_checksum"] = json!(blake3::Hash::from(movie.checksum()).to_string());
     (root, data)
 }
 
@@ -207,39 +208,41 @@ fn rejects_nonfiles_oversize_and_corrupt_recordings() {
 }
 
 #[test]
-fn zip_requires_same_selected_member_and_bounded_expanded_bytes() {
-    let (root, mut data) = fixture("demo.rfr");
-    let archive = root.0.join("archive.ZIP");
-    fs::write(&archive, b"container").unwrap();
-    data["cases"][0]["content"] = json!(archive);
-    data["cases"][0]["zip_member"] = json!("../game");
-    assert!(parse(&data).is_err());
-    data["cases"][0]["zip_member"] = json!("dir/game");
-    let routes = parse(&data).unwrap();
-    let route = &routes[0];
-    let (cart, inputs) = route
-        .load(|path| {
-            assert_eq!(path, archive);
-            Ok(("dir/game".into(), b"cart".to_vec()))
-        })
-        .unwrap();
-    assert_eq!(cart, b"cart");
-    assert_eq!(inputs, frames());
-    let limits = Limits {
-        max_content: 3,
-        ..LIMITS
-    };
-    let small = read(data.to_string().as_bytes(), "test", limits).unwrap();
-    assert!(
-        small[0]
-            .open(|_| Ok(("dir/game".into(), b"cart".to_vec())))
-            .is_err()
-    );
-    for (member, bytes) in [("other", "cart"), ("dir/game", "fake")] {
-        assert!(route.open(|_| Ok((member.into(), bytes.into()))).is_err());
+fn archives_require_same_selected_member_and_bounded_expanded_bytes() {
+    for filename in ["archive.ZIP", "archive.7Z"] {
+        let (root, mut data) = fixture("demo.rfr");
+        let archive = root.0.join(filename);
+        fs::write(&archive, b"container").unwrap();
+        data["cases"][0]["content"] = json!(archive);
+        data["cases"][0]["zip_member"] = json!("../game");
+        assert!(parse(&data).is_err());
+        data["cases"][0]["zip_member"] = json!("dir/game");
+        let routes = parse(&data).unwrap();
+        let route = &routes[0];
+        let (cart, inputs) = route
+            .load(|path| {
+                assert_eq!(path, archive);
+                Ok(("dir/game".into(), b"cart".to_vec()))
+            })
+            .unwrap();
+        assert_eq!(cart, b"cart");
+        assert_eq!(inputs, frames());
+        let limits = Limits {
+            max_content: 3,
+            ..LIMITS
+        };
+        let small = read(data.to_string().as_bytes(), "test", limits).unwrap();
+        assert!(
+            small[0]
+                .open(|_| Ok(("dir/game".into(), b"cart".to_vec())))
+                .is_err()
+        );
+        for (member, bytes) in [("other", "cart"), ("dir/game", "fake")] {
+            assert!(route.open(|_| Ok((member.into(), bytes.into()))).is_err());
+        }
+        let Err(error) = route.open(|_| Err(io::Error::other("private path"))) else {
+            panic!()
+        };
+        assert!(!error.to_string().contains("private path"));
     }
-    let Err(error) = route.open(|_| Err(io::Error::other("private path"))) else {
-        panic!()
-    };
-    assert!(!error.to_string().contains("private path"));
 }

@@ -38,7 +38,7 @@ fn base_play(dir: &Path, core: &Path) -> Command {
 
 fn masks(dir: &Path) -> Vec<u16> {
     let mut recording = Replay::open(&dir.join("route.rfr")).unwrap();
-    (0..recording.frames)
+    (0..recording.frames())
         .map(|_| {
             let bytes = recording.read_frame().unwrap();
             assert!(bytes[2..].iter().all(|&b| b == 0));
@@ -2209,7 +2209,7 @@ fn live_replay_mismatch_fails_and_only_retains_explicit_diagnostic_input() {
         if retain {
             assert!(log.contains("UNVERIFIED"));
             let mut input = Replay::open(&dir.0.join("unstable.rfr")).unwrap();
-            assert_eq!(input.frames, 3);
+            assert_eq!(input.frames(), 3);
             for _ in 0..3 {
                 assert_eq!(input.read_frame().unwrap()[0], 1);
             }

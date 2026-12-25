@@ -1,10 +1,14 @@
 //! Headless capture, software pixel conversion and CPU or GPU presentation.
 
+pub mod frame_shader;
 pub mod notification;
 #[cfg(feature = "gpu")]
 mod presenter;
 mod rgb565;
+mod rotation;
+pub use rotation::Rotation;
 mod software;
+pub mod surface;
 
 #[cfg(feature = "gpu")]
 pub use presenter::{PassSize, Presenter, ShaderPass};

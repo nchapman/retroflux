@@ -63,8 +63,12 @@ fn same_failure(original: &Value, trial: &Value) -> bool {
 }
 
 fn encode(path: &Path, source: &Replay, frames: &[Frame]) -> AppResult<Recording> {
-    let mut recording =
-        Recording::create_with_layout(path, source.content(), source.single_pad, &source.layout)?;
+    let mut recording = Recording::create_with_layout(
+        path,
+        source.content(),
+        source.single_pad(),
+        source.layout(),
+    )?;
     for &frame in frames {
         recording.push(frame)?;
     }
@@ -204,8 +208,8 @@ fn minimize(args: &ArgMatches, out: &mut Value) -> Result<(), &'static str> {
         .ok_or(blocked)?;
     let pin = &lock.expected[&case.id];
     let mut source = Replay::open(&root.join(&case.recording)).map_err(|_| blocked)?;
-    if source.frames != pin.frames
-        || blake3::Hash::from(source.checksum).to_string() != pin.recording_checksum
+    if source.frames() != pin.frames
+        || blake3::Hash::from(source.checksum()).to_string() != pin.recording_checksum
     {
         return Err(blocked);
     }

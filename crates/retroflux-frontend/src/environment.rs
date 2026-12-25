@@ -1,6 +1,7 @@
 //! Application layout under storage locations supplied by the host.
 #[cfg(feature = "playback")]
 pub mod card;
+pub mod catalog;
 #[cfg(feature = "playback")]
 pub mod managed;
 
@@ -9,8 +10,6 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-
-use retroflux_library::ListingOptions;
 
 use crate::{AppResult, Library};
 
@@ -73,7 +72,40 @@ impl Root {
         Ok(path)
     }
 
-    pub fn theme_dirs(&self) -> AppResult<(PathBuf, PathBuf)> {
+    /// Build a catalog from a trusted library layout. None means browse-only:
+    /// neither executable locations nor core preferences are needed.
+    pub fn menu(
+        &self,
+        resolver: Option<&crate::emulators::Resolver>,
+        theme: Option<&Path>,
+        settings: Option<crate::menu::ThemeSettings>,
+    ) -> AppResult<crate::menu::Menu> {
+        use catalog::{Mode, Policy};
+        let mode = if resolver.is_some() {
+            Mode::RequestLaunch
+        } else {
+            Mode::BrowseOnly
+        };
+        let policy = Policy::new(mode, []);
+        let mut menu = crate::menu::Menu::catalog(self.library()?, self.path.clone(), &policy);
+        if let Some(resolver) = resolver {
+            menu.set_resolver(resolver.clone());
+        }
+        match self.theme_dirs() {
+            Ok((default, collection)) => {
+                menu.load_themes(&default, &collection, theme, settings)?
+            }
+            Err(error) => {
+                // An explicit override doesn't require a usable automatic layout.
+                let Some(path) = theme else { return Err(error) };
+                eprintln!("Skipping theme discovery: {error}");
+                menu.set_theme(path, settings.unwrap_or_default())?;
+            }
+        }
+        Ok(menu)
+    }
+
+    fn theme_dirs(&self) -> AppResult<(PathBuf, PathBuf)> {
         let default = self.child("Theme")?;
         let collection = self.child("Themes")?;
         directory_exists(&default)?;
@@ -81,7 +113,7 @@ impl Root {
         Ok((default, collection))
     }
 
-    pub fn library(&self, show_discs: bool) -> AppResult<Library> {
+    pub fn library(&self) -> AppResult<Library> {
         let root = self.child("ROMs")?;
         if !directory_exists(&root)? {
             return Err(format!("Missing ROMs directory: {}", root.display()).into());
@@ -89,8 +121,7 @@ impl Root {
         let data = self.directory("ES-DE")?;
         Ok(Library {
             root,
-            options: ListingOptions {
-                show_discs,
+            options: retroflux_library::ListingOptions {
                 data_dir: Some(data),
             },
         })

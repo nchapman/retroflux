@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use android_activity::{AndroidApp, MainEvent, PollEvent, WindowManagerFlags};
 use retroflux_frontend::WgpuDisplay;
 use retroflux_frontend::playback::Game;
-use retroflux_frontend::{Application, Event, emulators::Installation, environment::managed};
+use retroflux_frontend::{
+    Activity, Application, Event, WakeSources, emulators::Resolver, environment::managed,
+};
 use retroflux_libretro::LibretroCore;
 use retroflux_video::{Presenter, Scale};
 
@@ -70,8 +72,7 @@ fn packaged_libraries() -> Result<PathBuf> {
 
 struct Host {
     frontend: Application<Game>,
-    saves: PathBuf,
-    libraries: PathBuf,
+    resolver: Resolver,
     controls: Controls,
     surface: Option<WgpuDisplay>,
     refresh_checked: Option<Instant>,
@@ -83,10 +84,11 @@ struct Host {
 
 impl Host {
     fn new(storage: PathBuf, external: Option<PathBuf>) -> Result<Self> {
-        let (frontend, saves) = managed::android(storage, external.as_deref())?;
+        let (mut frontend, saves) = managed::android(storage, external.as_deref())?;
+        let resolver = Resolver::package(&packaged_libraries()?, &saves);
+        frontend.set_resolver(resolver.clone());
         Ok(Self {
-            saves,
-            libraries: packaged_libraries()?,
+            resolver,
             frontend,
             controls: Controls::default(),
             surface: None,
@@ -101,24 +103,17 @@ impl Host {
     fn dispatch(&mut self, app: &AndroidApp, event: Event) {
         if let Some(launch) = self.frontend.input(event) {
             let waker = app.create_waker();
-            let game = Installation::Package(&self.libraries)
-                .resolve(&launch)
-                .and_then(|core| {
-                    Game::start_libretro(
-                        launch,
-                        &self.saves,
-                        move || {
-                            core.open_with(|path| {
-                                #[allow(unsafe_code)]
-                                // SAFETY: The installation is the signed APK's extracted library
-                                // directory. It contains trusted, reusable cores only.
-                                unsafe { LibretroCore::open_reusable(path) }
-                                    .map_err(|e| e.to_string())
-                            })
-                        },
-                        move || waker.wake(),
-                    )
-                });
+            let game = self.resolver.plan(launch).and_then(|plan| {
+                plan.start(
+                    move |path| {
+                        #[allow(unsafe_code)]
+                        // SAFETY: The installation is the signed APK's extracted library
+                        // directory. It contains trusted, reusable cores only.
+                        unsafe { LibretroCore::open_reusable(path) }.map_err(|e| e.to_string())
+                    },
+                    move || waker.wake(),
+                )
+            });
             self.frontend.start(game);
             if let Some(game) = self.frontend.game() {
                 game.pad(self.controls.pad);
@@ -127,11 +122,20 @@ impl Host {
         self.dirty = true;
     }
 
-    fn sync_player(&mut self, app: &AndroidApp) {
+    fn activity(&self, visible: bool) -> Activity {
+        Activity {
+            resumed: self.resumed,
+            focused: self.focused,
+            visible,
+            surface_ready: self.surface.is_some(),
+        }
+    }
+
+    fn sync_player(&mut self, app: &AndroidApp, visible: bool) {
+        self.dirty |= self.frontend.set_activity(self.activity(visible));
         let Some(game) = self.frontend.game() else {
             return;
         };
-        game.set_active(self.resumed && self.focused && self.surface.is_some());
         let finished = game.finished();
         let running = !finished && game.running();
         if self.keep_awake != running {
@@ -203,17 +207,16 @@ impl Host {
         if !self.resumed {
             return None;
         }
-        if self.dirty {
-            return Some(Duration::from_millis(16));
-        }
-        self.surface.as_ref()?;
         let now = Instant::now();
-        let repeat = self.frontend.game().and_then(|g| g.repeat_deadline());
         self.frontend
-            .deadline()
-            .into_iter()
-            .chain(repeat)
-            .min()
+            .next_wake(
+                now,
+                self.activity(true),
+                WakeSources {
+                    poll_pad: false,
+                    retry_draw: self.dirty,
+                },
+            )
             // NativeActivity truncates to whole milliseconds. Round up so
             // fractional refresh periods don't end in a zero-timeout spin.
             .map(|due| {
@@ -274,27 +277,33 @@ pub fn run(app: AndroidApp) -> Result<()> {
         if destroyed {
             // Playback would stop and join on drop anyway. Close explicitly
             // so a normal teardown also commits the active play session.
-            host.frontend.close()?;
+            host.release_surface();
+            host.frontend.shutdown(Ok(()))?;
             break;
         }
+        let active = host.activity(visible).interactive();
         if input {
             match app.input_events_iter() {
-                Ok(mut events) => while events.next(|event| host.input(&app, event)) {},
+                Ok(mut events) => {
+                    while events.next(|event| {
+                        if active {
+                            host.input(&app, event)
+                        } else {
+                            android_activity::InputStatus::Unhandled
+                        }
+                    }) {}
+                }
                 Err(error) => {
                     eprintln!("Retroflux: skipping input batch: {error}");
                     host.reset_input();
                 }
             }
         }
-        host.dirty |= host
-            .frontend
-            .set_menu_active(host.focused && host.resumed && visible);
-        if !host.focused || !host.resumed || !visible {
+        if !active {
             host.reset_input();
         }
         if host.resumed && visible {
-            if host.focused
-                && host.surface.is_some()
+            if active
                 && host.frontend.game().is_none_or(|game| {
                     game.repeat_deadline()
                         .is_some_and(|due| due <= Instant::now())
@@ -323,7 +332,7 @@ pub fn run(app: AndroidApp) -> Result<()> {
         } else {
             host.dirty = false;
         }
-        host.sync_player(&app);
+        host.sync_player(&app, visible);
     }
     Ok(())
 }

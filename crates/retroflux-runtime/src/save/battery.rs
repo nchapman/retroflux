@@ -54,19 +54,30 @@ impl BatteryRam {
         &self.file
     }
 
+    /// Copy the visible RAM on the core thread, preserving any hidden suffix.
+    pub fn stage<S: SaveRam>(
+        &mut self,
+        session: &mut S,
+        host: &mut Host<'_>,
+    ) -> Result<(), S::Error> {
+        self.file.staged = None;
+        self.file.staged = self.snapshot(session, host)?;
+        Ok(())
+    }
+
+    /// Publish a staged image without losing the layout or the save lock.
+    pub fn publish_staged(&mut self) -> std::io::Result<()> {
+        self.file.publish_staged()
+    }
+
     /// Checkpoint between steps, retaining the lock and the latest full image.
     pub fn autosave<S: SaveRam>(
         &mut self,
         session: &mut S,
         host: &mut Host<'_>,
     ) -> Result<(), AutosaveError<S::Error>> {
-        if let Some(bytes) = self
-            .snapshot(session, host)
-            .map_err(AutosaveError::Capture)?
-        {
-            self.file.publish(bytes).map_err(AutosaveError::Publish)?;
-        }
-        Ok(())
+        self.stage(session, host).map_err(AutosaveError::Capture)?;
+        self.publish_staged().map_err(AutosaveError::Publish)
     }
 
     /// Capture for publication after teardown, or skip an absent region.

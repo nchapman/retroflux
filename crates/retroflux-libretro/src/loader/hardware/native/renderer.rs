@@ -3,7 +3,7 @@ use std::sync::Arc;
 use glow::HasContext;
 
 use super::{Frame, Rect, Size, dimensions, shader};
-use crate::loader::native::{Capture, NativeComposition, NativeOverlay};
+use crate::loader::native::{Capture, NativeComposition, NativeOverlay, effect};
 
 struct Image {
     texture: glow::Texture,
@@ -116,7 +116,7 @@ impl Renderer {
                 output: gl.create_framebuffer()?,
                 retained: Image::new(gl)?,
                 frame: None,
-                nearest: shader::program(gl, shader::NEAREST, false)?,
+                nearest: shader::program(gl, shader::NEAREST, false).map_err(|e| e.to_string())?,
                 effects: Arc::default(),
                 programs: Vec::new(),
                 scratch: [Image::new(gl)?, Image::new(gl)?],
@@ -186,7 +186,11 @@ impl Renderer {
         Ok(Some((w, h, rgba)))
     }
 
-    fn set_effects(&mut self, gl: &glow::Context, effects: &Arc<[String]>) -> Result<(), String> {
+    fn set_effects(
+        &mut self,
+        gl: &glow::Context,
+        effects: &Arc<[String]>,
+    ) -> Result<(), effect::Error> {
         if Arc::ptr_eq(&self.effects, effects) || self.effects == *effects {
             return Ok(());
         }
@@ -196,7 +200,10 @@ impl Renderer {
                 Ok(program) => programs.push(program),
                 Err(error) => {
                     delete_programs(gl, programs);
-                    return Err(format!("GL shader pass {}: {error}", i + 1));
+                    // A failed status accompanied by a GL error (e.g. OOM)
+                    // is not an optional shader rejection.
+                    check(gl, "compiling GL effects").map_err(effect::Error::Device)?;
+                    return Err(error.pass(i));
                 }
             }
         }
@@ -208,7 +215,7 @@ impl Renderer {
             .iter_mut()
             .skip(effects.len().saturating_sub(1))
         {
-            image.resize(gl, (0, 0))?;
+            image.resize(gl, (0, 0)).map_err(effect::Error::Device)?;
         }
         Ok(())
     }
@@ -218,36 +225,42 @@ impl Renderer {
         gl: &glow::Context,
         size: Size,
         viewport: Option<Rect>,
+        rotation: retroflux_video::Rotation,
         composition: &NativeComposition,
-    ) -> Result<(), String> {
-        if viewport.is_some() {
-            self.set_effects(gl, &composition.effects)?;
-        }
+    ) -> Result<bool, String> {
+        let rejected = if viewport.is_some() {
+            let ((), rejected) =
+                effect::install(&composition.effects, |chain| self.set_effects(gl, chain))?;
+            rejected
+        } else {
+            false
+        };
         // SAFETY: Only the private context draws into the current EGL
         // backbuffer. Offscreen passes alternate, never sampling the target.
         unsafe {
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
             gl.clear(glow::COLOR_BUFFER_BIT);
             if let Some((x, y, w, h)) = viewport {
+                let filtered = rotation.size((w, h));
                 let mut input = self.retained.texture;
                 let (&last, intermediate) =
                     self.programs.split_last().unwrap_or((&self.nearest, &[]));
                 for (i, &program) in intermediate.iter().enumerate() {
                     let target = &mut self.scratch[i % 2];
                     // Menu-only redraws can reuse the previous offscreen result.
-                    if self.filtered_size != Some((w, h)) {
+                    if self.filtered_size != Some(filtered) {
                         self.filtered_size = None;
-                        target.resize(gl, (w, h))?;
+                        target.resize(gl, filtered)?;
                         target.attach(gl, self.output)?;
-                        gl.viewport(0, 0, w as i32, h as i32);
+                        gl.viewport(0, 0, filtered.0 as i32, filtered.1 as i32);
                         gl.clear(glow::COLOR_BUFFER_BIT);
-                        triangle(gl, program, input);
+                        triangle(gl, program, input, Default::default());
                     }
                     input = target.texture;
                 }
                 gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
                 gl.viewport(x as i32, (size.1 - y - h) as i32, w as i32, h as i32);
-                triangle(gl, last, input);
+                triangle(gl, last, input, rotation);
             }
         }
         if let Some(overlay) = &composition.overlay {
@@ -257,8 +270,8 @@ impl Renderer {
             self.overlay.resize(gl, (0, 0))?;
         }
         check(gl, "drawing GL composition")?;
-        self.filtered_size = viewport.map(|(_, _, w, h)| (w, h));
-        Ok(())
+        self.filtered_size = viewport.map(|(_, _, w, h)| rotation.size((w, h)));
+        Ok(rejected)
     }
 
     fn draw_overlay(
@@ -303,20 +316,25 @@ impl Renderer {
         unsafe {
             gl.viewport(x as i32, (size.1 - y) as i32 - height, width, height);
             gl.enable(glow::BLEND);
-            triangle(gl, self.nearest, self.overlay.texture);
+            triangle(gl, self.nearest, self.overlay.texture, Default::default());
             gl.disable(glow::BLEND);
         }
         Ok(())
     }
 }
 
-fn triangle(gl: &glow::Context, program: glow::Program, input: glow::Texture) {
+fn triangle(
+    gl: &glow::Context,
+    program: glow::Program,
+    input: glow::Texture,
+    rotation: retroflux_video::Rotation,
+) {
     // SAFETY: Private context with a bound VAO. The shared vertex shader
     // generates all three vertices from gl_VertexID.
     unsafe {
         gl.use_program(Some(program));
         gl.bind_texture(glow::TEXTURE_2D, Some(input));
-        gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        gl.draw_arrays(glow::TRIANGLES, rotation.first_vertex() as i32, 3);
     }
 }
 

@@ -73,15 +73,14 @@ fn events(
             Some(sdl::Event::Quit) => return false,
             Some(sdl::Event::Expose) => host.dirty = true,
             Some(sdl::Event::Focus(focused)) => {
-                host.focused = focused;
+                host.set_focused(focused);
                 if !focused {
                     *controls = Controls::default();
-                    host.reset();
                 }
                 host.dirty = true;
             }
             Some(sdl::Event::Key(key, down)) => {
-                if host.focused
+                if host.focused()
                     && let Some(action) = controls.key(key, down, plus, !host.app.playing())
                     && !host.handle(action)
                 {
@@ -126,20 +125,18 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
     // playback for a polling interval, and pump physical keys at least every 8 ms.
     let (notify, wakes) = mpsc::sync_channel(1);
     // Drop the application (and join the audio worker) before SDL on all paths.
-    let mut host = Session::new(storage.application([])?, size, None, |launch| {
+    let mut app = storage.application([])?;
+    let resolver = retroflux_handheld::resolver(&storage, None)?;
+    app.set_resolver(resolver.clone());
+    let mut host = Session::new(app, size, None, |launch| {
         let sender = notify.clone();
-        let core = retroflux_handheld::select_core(&storage, &launch, None)?;
-        Game::start_libretro_with_audio(
-            launch,
-            &storage.saves,
-            move || {
-                core.open_with(|path| {
-                    #[allow(unsafe_code)]
-                    // SAFETY: The trusted installation supplies only reusable cores.
-                    // This host joins each worker before reloading.
-                    unsafe { retroflux_libretro::LibretroCore::open_reusable(path) }
-                        .map_err(|e| e.to_string())
-                })
+        resolver.plan(launch)?.start_with_audio(
+            move |path| {
+                #[allow(unsafe_code)]
+                // SAFETY: The trusted installation supplies only reusable cores.
+                // This host joins each worker before reloading.
+                unsafe { retroflux_libretro::LibretroCore::open_reusable(path) }
+                    .map_err(|e| e.to_string())
             },
             move || {
                 let _ = sender.try_send(());
@@ -151,9 +148,7 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
         return smoke::exercise(&mut host, &mut screen, &wakes, device);
     }
     let result = play(&mut host, &mut screen, &wakes, device, mode);
-    let closed = host.app.close();
-    result?;
-    closed?;
+    host.app.shutdown(result)?;
     screen.video.finish(profile || mode == Mode::Bench)?;
     if mode == Mode::Bench {
         eprintln!("Miyoo benchmark complete");

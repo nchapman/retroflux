@@ -93,7 +93,7 @@ pin revisions separately and keep private files out of Git.
   Use `matched()`, not just `differences.is_empty()`: one-sided shutdown is a
   mismatch even with identical channels. Simultaneous early shutdown with equal
   channels matches **through that boundary only**. To require a complete run,
-  keep `replay.frames` before the call and check `result.frame` against it.
+  keep `replay.frames()` before the call and check `result.frame` against it.
 - Invalid requests, recording failures, failed SDK calls and invalid captures
   return `Err`, never a match or divergence. Machine and memory errors identify
   the side and frame. Reports contain no recording or content paths; treat

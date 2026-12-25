@@ -8,7 +8,7 @@ use retroflux_core::SaveState;
 use retroflux_input::LiveInput;
 use retroflux_libretro::{CoreError, FastForwardOverride, LibretroSession, Pacing};
 use retroflux_player::{Player, State};
-use retroflux_runtime::{AutosaveError, StateSlots};
+use retroflux_runtime::StateSlots;
 
 use super::Discard;
 use super::saves::Saves;
@@ -52,7 +52,7 @@ impl Actions {
         } else {
             Pacing::Normal
         });
-        session.set_fast_forward_ratio(self.speed());
+        session.set_fast_forward_ratio(if paused { None } else { self.speed() });
         visible != self.show_fast_forward()
     }
 
@@ -114,17 +114,8 @@ impl Actions {
         if player.stats().steps == 0 {
             return Ok(());
         }
-        match self
-            .saves
+        self.saves
             .checkpoint(session, &mut player.host(&mut Discard, input))
-        {
-            Ok(()) => (),
-            Err(AutosaveError::Capture(e)) => return Err(format!("Reading save: {e}")),
-            Err(AutosaveError::Publish(e)) => {
-                eprintln!("{}: save failed, will retry: {e}", session.core_name())
-            }
-        }
-        Ok(())
     }
 
     pub fn execute(
@@ -136,6 +127,7 @@ impl Actions {
         input: &mut LiveInput<()>,
     ) -> Result<Status, CoreError> {
         let paused = player.state() == State::Paused;
+        let reset = action == Command::Reset;
         let mut loaded = false;
         let number = self.slot.number;
         let message = match action {
@@ -144,6 +136,16 @@ impl Actions {
                 let message =
                     self.settings
                         .edit(edit, session, &mut player.host(&mut Discard, input))?;
+                // An option visibility callback may rotate the retained game
+                // while paused. Publish that change without a hidden step.
+                if player.video().rotation().turns() != session.rotation()
+                    && let Some(mode) = player.mode()
+                {
+                    player
+                        .video_sink_mut()
+                        .publish(mode.geometry)
+                        .map_err(CoreError::Callback)?;
+                }
                 self.settings.front.apply_pads(input);
                 self.snapshot = self.settings.snapshot(session)?;
                 message
@@ -175,9 +177,10 @@ impl Actions {
             Command::HoldFast(_) | Command::ToggleFast => {
                 self.keys.command(action, paused, self.request).into()
             }
+            Command::Advance => "Pause to advance".into(),
             Command::Reset => {
                 session.reset(&mut player.host(&mut Discard, input))?;
-                player.video_sink_mut().invalidate();
+                self.snapshot = self.settings.snapshot(session)?;
                 "Reset".into()
             }
             Command::Slot(next) => {
@@ -193,6 +196,14 @@ impl Actions {
                 self.state(action, session, player, input, &mut loaded)?
             }
         };
+        if reset || loaded {
+            // The live backdrop belongs to the old timeline. Only the slot
+            // card can show a saved image without running the core again.
+            player.video_sink_mut().invalidate();
+            if paused && let Some(slots) = &self.slots {
+                self.slot.preview = Preview::read(slots, number);
+            }
+        }
         Ok(Status {
             message,
             loaded,
@@ -256,7 +267,7 @@ impl Actions {
                 Ok(bytes) => {
                     // A failed core restore may leave memory partially mutated.
                     session.restore_state(&mut player.host(&mut Discard, input), &bytes)?;
-                    player.video_sink_mut().invalidate();
+                    self.snapshot = self.settings.snapshot(session)?;
                     *loaded = true;
                     format!("Loaded state {number}")
                 }
@@ -277,7 +288,13 @@ fn thumbnail(_session: &mut LibretroSession, player: &Player) -> Option<Vec<u8>>
             .capture_native()
             .inspect_err(|e| eprintln!("Capturing native save preview: {e}"))
             .ok()??;
-        return crate::preview::capture_rgba(width, height, &rgba, player.mode()?.geometry);
+        return crate::preview::capture_rotated(
+            width,
+            height,
+            &rgba,
+            player.mode()?.geometry,
+            retroflux_video::Rotation::new(_session.rotation()),
+        );
     }
     #[cfg(all(target_os = "linux", feature = "gles"))]
     if let Some((frame, geometry)) = player.video().snapshot_gles() {
@@ -285,7 +302,13 @@ fn thumbnail(_session: &mut LibretroSession, player: &Player) -> Option<Vec<u8>>
             .capture_gles(&frame)
             .inspect_err(|e| eprintln!("Capturing GLES save preview: {e}"))
             .ok()?;
-        return crate::preview::capture_rgba(frame.size.0, frame.size.1, &rgba, geometry);
+        return crate::preview::capture_rotated(
+            frame.size.0,
+            frame.size.1,
+            &rgba,
+            geometry,
+            player.video().rotation(),
+        );
     }
     capture(player.video())
 }

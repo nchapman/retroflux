@@ -64,7 +64,10 @@ fn native_blit_scales_flips_and_restores_core_state() {
             gl.enable(glow::FRAMEBUFFER_SRGB);
             gl.enable(glow::RASTERIZER_DISCARD);
             assert_eq!(gl.get_error(), glow::NO_ERROR);
-            for bottom_left in [true, false] {
+            for (bottom_left, turns) in [true, false]
+                .into_iter()
+                .flat_map(|flip| (0..4).map(move |t| (flip, t)))
+            {
                 gl.enable(u32::MAX); // stale error
                 let frame = Frame {
                     size: (1, 2),
@@ -73,7 +76,13 @@ fn native_blit_scales_flips_and_restores_core_state() {
                 };
                 compositor
                     .run(target, surface, Some(frame), |renderer| {
-                        renderer.draw(gl, SIZE, Some(VIEWPORT), &NativeComposition::default())?;
+                        renderer.draw(
+                            gl,
+                            SIZE,
+                            Some(VIEWPORT),
+                            retroflux_video::Rotation::new(turns),
+                            &NativeComposition::default(),
+                        )?;
                         gl.finish(); // Test reads the pbuffer from the other context.
                         Ok(())
                     })
@@ -118,7 +127,7 @@ fn native_blit_scales_flips_and_restores_core_state() {
                     let (x, y) = (i % 4, i / 4);
                     let expected = if !(1..3).contains(&x) || !(2..6).contains(&y) {
                         [0, 0, 0]
-                    } else if (y < 4) == bottom_left {
+                    } else if [y < 4, x == 2, y >= 4, x == 1][turns as usize] == bottom_left {
                         [255, 0, 0]
                     } else {
                         [0, 0, 255]
@@ -179,7 +188,7 @@ fn native_redraw_uses_retained_frame_and_composites_after_viewport_effects() {
         compositor
             .run(target, surface, None, |renderer| {
                 assert!(renderer.capture(gl)?.is_none());
-                renderer.draw(gl, SIZE, None, &composition)?;
+                renderer.draw(gl, SIZE, None, Default::default(), &composition)?;
                 assert_eq!(pixel(gl, 1, 1), [0; 3]);
                 assert_eq!(pixel(gl, 3, 3), [0, 0, 255]); // right bar
                 assert_eq!(pixel(gl, 2, 5), [255; 3]); // bottom bar, not stretched
@@ -211,7 +220,7 @@ fn native_redraw_uses_retained_frame_and_composites_after_viewport_effects() {
         }
         compositor
             .run(target, surface, None, |renderer| {
-                renderer.draw(gl, SIZE, Some(VIEWPORT), &composition)?;
+                renderer.draw(gl, SIZE, Some(VIEWPORT), Default::default(), &composition)?;
                 assert_eq!(pixel(gl, 1, 1), [0, 0, 255]);
                 assert_eq!(pixel(gl, 1, 4), [0, 255, 0]);
                 let [r, g, b] = pixel(gl, 2, 3);
@@ -223,7 +232,13 @@ fn native_redraw_uses_retained_frame_and_composites_after_viewport_effects() {
                     renderer.capture(gl)?,
                     Some((1, 2, vec![255, 0, 0, 255, 0, 0, 255, 255]))
                 );
-                renderer.draw(gl, SIZE, Some((0, 0, 4, 6)), &NativeComposition::default())?;
+                renderer.draw(
+                    gl,
+                    SIZE,
+                    Some((0, 0, 4, 6)),
+                    Default::default(),
+                    &NativeComposition::default(),
+                )?;
                 assert_eq!(pixel(gl, 3, 0), [255, 0, 0]);
                 assert_eq!(pixel(gl, 2, 5), [0, 0, 255]);
                 Ok(())
@@ -232,7 +247,13 @@ fn native_redraw_uses_retained_frame_and_composites_after_viewport_effects() {
         compositor.invalidate_frame();
         compositor
             .run(target, surface, None, |renderer| {
-                renderer.draw(gl, SIZE, renderer.frame.map(|_| VIEWPORT), &composition)?;
+                renderer.draw(
+                    gl,
+                    SIZE,
+                    renderer.frame.map(|_| VIEWPORT),
+                    Default::default(),
+                    &composition,
+                )?;
                 assert_eq!(pixel(gl, 1, 1), [0; 3]);
                 let [r, g, b] = pixel(gl, 2, 3);
                 assert!(r.abs_diff(128) <= 4 && g == 0 && b == 0, "{r}, {g}, {b}");
@@ -248,6 +269,11 @@ fn native_redraw_uses_retained_frame_and_composites_after_viewport_effects() {
 fn invalid_effect_restores_context_and_keeps_the_new_unfiltered_frame() {
     pbuffer(|target, compositor, surface| {
         let gl = &target.gl;
+        // SAFETY: The prepared core framebuffer is current.
+        unsafe {
+            gl.clear_color(1., 0., 0., 1.);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
         let bad = NativeComposition {
             effects: Arc::from([shader::NEAREST.into(), "not WGSL".into()]),
             overlay: None,
@@ -257,12 +283,13 @@ fn invalid_effect_restores_context_and_keeps_the_new_unfiltered_frame() {
             bottom_left: true,
             aspect: None,
         };
-        let err = compositor
+        compositor
             .run(target, surface, Some(frame), |renderer| {
-                renderer.draw(gl, SIZE, Some(VIEWPORT), &bad)
+                assert!(renderer.draw(gl, SIZE, Some(VIEWPORT), Default::default(), &bad)?);
+                assert_eq!(pixel(gl, 1, 1), [255, 0, 0]);
+                Ok(())
             })
-            .unwrap_err();
-        assert!(err.contains("GL shader pass 2"), "{err}");
+            .unwrap();
         // SAFETY: Even a rejected composition restores the original context.
         unsafe {
             assert_eq!(
@@ -274,7 +301,7 @@ fn invalid_effect_restores_context_and_keeps_the_new_unfiltered_frame() {
         }
         compositor
             .run(target, surface, None, |renderer| {
-                assert_eq!(renderer.capture(gl)?, Some((1, 1, vec![0, 0, 0, 255])));
+                assert_eq!(renderer.capture(gl)?, Some((1, 1, vec![255, 0, 0, 255])));
                 Ok(())
             })
             .unwrap();

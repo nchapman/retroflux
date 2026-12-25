@@ -132,7 +132,7 @@ nonempty `cases` array in suite selection and plan order. Each row contains:
   KEY=VALUE overrides, not resolved defaults). Don't apply reference
   options to the candidate.
 
-For ZIP content Lab checks the member bytes using the loader's safety limits.
+For ZIP or 7z content Lab checks the member bytes using the loader's safety limits.
 By default the archive must have one regular file. To disambiguate sidecars,
 pass e.g. `--zip-extension gb --zip-extension gbc` to select exactly one
 matching member. Use that member, not the container bytes. Paths can contain

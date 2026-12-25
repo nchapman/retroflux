@@ -1,10 +1,13 @@
 use std::error::Error;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+#[cfg(target_os = "linux")]
+use std::time::Duration;
+use std::time::Instant;
 
 use retroflux_frontend::WgpuDisplay;
-use retroflux_frontend::{Application, Event, Platform, menu::Menu};
-use retroflux_input::{Button, Gamepads, Pad};
+use retroflux_frontend::keyboard::{Code, Response};
+use retroflux_frontend::{Activity, Application, Event, Platform, WakeSources, menu::Menu};
+use retroflux_input::Gamepads;
 use retroflux_video::{Presenter, Scale};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -15,11 +18,11 @@ use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{Fullscreen, Window, WindowId};
 
 use super::Resolver;
-use retroflux_frontend::playback::{Game, Resources};
+use retroflux_frontend::playback::Game;
 #[cfg(target_os = "linux")]
 use retroflux_frontend::playback::{GpuContext, NativeDisplay};
 use retroflux_libretro::LibretroCore;
-use retroflux_window::{KeyAction, PendingFrame};
+use retroflux_window::PendingFrame;
 #[cfg(target_os = "linux")]
 use std::sync::mpsc;
 
@@ -35,7 +38,10 @@ pub fn run(menu: Menu, resolver: Option<Resolver>, fullscreen: bool) -> Result<(
         launcher: None,
         error: None,
     };
-    events.run_app(&mut app)?;
+    let result = loop_result(
+        events.run_app(&mut app).map_err(Box::<dyn Error>::from),
+        app.error,
+    );
     if let Some(host) = &mut app.launcher {
         // A queued surface request can no longer be serviced. Disconnect the
         // reply before joining a worker that may still be inside core startup.
@@ -43,9 +49,24 @@ pub fn run(menu: Menu, resolver: Option<Resolver>, fullscreen: bool) -> Result<(
         {
             host.native = None;
         }
-        host.frontend.close()?;
+        return host.frontend.shutdown(result);
     }
-    app.error.map_or(Ok(()), Err)
+    result
+}
+
+fn loop_result(
+    result: Result<(), Box<dyn Error>>,
+    stored: Option<Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    match (result, stored) {
+        (Err(event), Some(launcher)) => Err(format!("{event}; launcher: {launcher}").into()),
+        (Ok(()), Some(launcher)) => Err(launcher),
+        (result, None) => result,
+    }
+}
+
+fn input_active(focused: bool, occluded: bool) -> bool {
+    Activity::window(focused, !occluded).interactive()
 }
 
 struct App {
@@ -85,7 +106,6 @@ struct Launcher {
     check_display: bool,
     refresh_millihertz: Option<u32>,
     pads: Option<Gamepads>,
-    keys: Pad,
 }
 
 // winit 0.30.13 on X11 caches the window's monitor until ConfigureNotify.
@@ -126,38 +146,23 @@ fn display_may_have_changed(
     }
 }
 
-fn pad_key(key: KeyCode) -> Option<Button> {
-    use KeyCode::*;
-    Some(match key {
-        KeyZ => Button::B,
-        KeyA => Button::Y,
-        ShiftRight => Button::Select,
-        Enter => Button::Start,
-        ArrowUp => Button::Up,
-        ArrowDown => Button::Down,
-        ArrowLeft => Button::Left,
-        ArrowRight => Button::Right,
-        KeyX => Button::A,
-        KeyS => Button::X,
-        KeyQ => Button::L,
-        KeyW => Button::R,
-        _ => return None,
-    })
-}
-
-fn navigation(key: KeyCode) -> Option<Button> {
-    use KeyCode::*;
-    Some(match key {
-        ArrowUp => Button::Up,
-        ArrowDown => Button::Down,
-        ArrowLeft => Button::Left,
-        ArrowRight => Button::Right,
-        PageUp => Button::L2,
-        PageDown => Button::R2,
-        KeyQ => Button::L,
-        KeyE => Button::R,
-        _ => return None,
-    })
+fn code(key: KeyCode) -> Option<Code> {
+    // Native keypad aliases represent the same key on compact keyboards.
+    macro_rules! translate {
+        ($($name:ident),*) => {
+            match key {
+                $(KeyCode::$name => Some(Code::$name),)*
+                KeyCode::NumpadAdd => Some(Code::Equal),
+                KeyCode::NumpadSubtract => Some(Code::Minus),
+                _ => None,
+            }
+        };
+    }
+    translate!(
+        ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown, Home, End, Enter, Space,
+        Escape, Backspace, ShiftRight, Equal, Minus, Digit0, KeyA, KeyE, KeyF, KeyH, KeyL, KeyP,
+        KeyQ, KeyS, KeyW, KeyX, KeyY, KeyZ, F1, F2, F3, F4, F5, F6, F7, F8, F9
+    )
 }
 
 impl Launcher {
@@ -201,7 +206,6 @@ impl Launcher {
             pads: Gamepads::new()
                 .map_err(|e| eprintln!("Gamepad input unavailable: {e}"))
                 .ok(),
-            keys: Pad::default(),
         };
         launcher.refresh();
         Ok(launcher)
@@ -215,11 +219,9 @@ impl Launcher {
         if let Some(launch) = self.frontend.input(event)
             && let Some(resolver) = &self.resolver
         {
-            let result = resolver.resolve(&launch.game).and_then(|paths| {
-                let core = paths.core.clone();
-                let resources = Resources::from(paths);
+            let result = resolver.plan(launch).and_then(|plan| {
                 #[cfg(target_os = "linux")]
-                let (resources, handoff) = if matches!(
+                let (plan, handoff) = if matches!(
                     self.window.display_handle().map(|h| h.as_raw()),
                     Ok(RawDisplayHandle::Wayland(_))
                 ) {
@@ -229,7 +231,7 @@ impl Launcher {
                     let display = NativeDisplay::new(Vec::new());
                     let fallback = send.clone();
                     let proxy = self.proxy.clone();
-                    let resources = resources.with_native(&display).with_gpu_fallback(move || {
+                    let plan = plan.with_native(&display).with_gpu_fallback(move || {
                         let (reply, gpu) = mpsc::channel();
                         fallback
                             .send(Request::Gpu(reply))
@@ -242,7 +244,7 @@ impl Launcher {
                             .map_err(|e| format!("Waiting for the display GPU: {e}"))?
                     });
                     self.native = Some(NativeLaunch { request, display });
-                    (resources, Some((send, self.proxy.clone())))
+                    (plan, Some((send, self.proxy.clone())))
                 } else {
                     let context = self
                         .presenter
@@ -250,14 +252,12 @@ impl Launcher {
                         .expect("library presenter")
                         .video()
                         .gpu_context();
-                    (resources.with_gpu(context), None)
+                    (plan.with_gpu_fallback(move || Ok(context)), None)
                 };
                 let proxy = self.proxy.clone();
                 let pending = self.pending.clone();
-                Game::start_libretro(
-                    launch,
-                    resources,
-                    move || {
+                plan.start(
+                    move |core| {
                         #[allow(unsafe_code)]
                         // SAFETY: UI playback explicitly trusts the installation and
                         // library Cores directories. Application joins before relaunch.
@@ -275,11 +275,7 @@ impl Launcher {
                                     let (reply, window) = mpsc::channel();
                                     request.send(Request::Window(reply)).ok()?;
                                     proxy.send_event(()).ok()?;
-                                    retroflux_libretro::NativeWindow::new(
-                                        window.recv().ok()?,
-                                        Scale::Fit,
-                                    )
-                                    .ok()
+                                    super::wayland::native_window(window.recv().ok()?).ok()
                                 });
                             }
                         }
@@ -297,8 +293,8 @@ impl Launcher {
                 self.native = None;
             }
             self.frontend.start(result);
-            if let Some(game) = self.frontend.game() {
-                game.set_active(self.window.has_focus() && !self.occluded);
+            if self.frontend.playing() {
+                self.active(self.window.has_focus());
                 self.window.set_title("Retroflux");
                 self.cursor = None;
             }
@@ -337,7 +333,6 @@ impl Launcher {
                 {
                     self.native = None;
                 }
-                self.keys = Pad::default();
                 self.window.set_title(TITLE);
             }
             self.refresh();
@@ -383,110 +378,26 @@ impl Launcher {
         Ok(())
     }
 
-    fn active(&mut self, active: bool) {
-        if !active {
-            self.keys = Pad::default();
+    fn active(&mut self, focused: bool) {
+        let activity = Activity::window(focused, !self.occluded);
+        if !activity.interactive() {
             self.cursor = None;
-            self.frontend.reset_input();
         }
-        if let Some(game) = self.frontend.game() {
-            game.set_active(active);
+        if self.frontend.set_activity(activity) {
+            self.refresh();
         }
     }
 
-    fn game_key(&mut self, action: KeyAction) {
-        use KeyCode::*;
-        use retroflux_frontend::{Command, pause::Key};
-        let Some(game) = self.frontend.game() else {
-            return;
-        };
-        match action {
-            KeyAction::Ignore => return,
-            KeyAction::Exit => game.shortcut(Command::Quit),
-            KeyAction::Forward(KeyL, pressed) => game.shortcut(Command::HoldFast(pressed)),
-            KeyAction::Forward(key, pressed) => {
-                if let Some(button) = pad_key(key) {
-                    self.keys.buttons[button as usize] = pressed && !game.menu_open();
-                }
-                if !pressed {
-                    return;
-                }
-                if game.menu_open() || matches!(key, F1 | KeyP) {
-                    let key = match key {
-                        F1 | KeyP => Key::Toggle,
-                        Backspace => Key::Back,
-                        ArrowUp => Key::Up,
-                        ArrowDown => Key::Down,
-                        ArrowLeft => Key::Left,
-                        ArrowRight => Key::Right,
-                        PageUp | KeyQ => Key::PageUp,
-                        PageDown | KeyE => Key::PageDown,
-                        Home => Key::First,
-                        End => Key::Last,
-                        Enter | Space => Key::Accept,
-                        KeyX => Key::Clear,
-                        _ => return,
-                    };
-                    game.menu_key(key);
-                } else {
-                    let command = match key {
-                        KeyF => return retroflux_window::toggle_fullscreen(&self.window),
-                        KeyH => Command::Reset,
-                        Space => Command::ToggleFast,
-                        F9 => Command::Mute,
-                        F2 => Command::Save,
-                        F4 => Command::Load,
-                        F6 => Command::Slot(false),
-                        F7 => Command::Slot(true),
-                        _ => return,
-                    };
-                    game.shortcut(command);
-                }
+    fn key(&mut self, code: Code, pressed: bool, repeat: bool, synthetic: bool) {
+        match self.frontend.keyboard(code, pressed, repeat, synthetic) {
+            Some(Response::Library(event)) => self.input(event),
+            Some(Response::Redraw) => self.refresh(),
+            Some(Response::Fullscreen) => retroflux_window::toggle_fullscreen(&self.window),
+            Some(Response::Resize(w, h)) => {
+                let _ = self.window.request_inner_size(PhysicalSize::new(w, h));
             }
+            None => (),
         }
-        self.refresh();
-    }
-
-    fn key(&mut self, key: KeyCode, repeat: bool) {
-        use KeyCode::*;
-        let button = |b| Event::Button(b, repeat);
-        if let Some(direction) = navigation(key) {
-            return self.input(button(direction));
-        }
-        let event = match key {
-            Home => Event::First,
-            End => Event::Last,
-
-            Equal | NumpadAdd => Event::Zoom(5),
-            Minus | NumpadSubtract => Event::Zoom(-5),
-            Digit0 => Event::Zoom(0),
-            _ if repeat => return,
-            Enter | Space => button(Button::A),
-            Escape | Backspace => Event::Back,
-            KeyS => button(Button::Start),
-            KeyY => button(Button::Y),
-            KeyX => button(Button::X),
-            KeyF => return retroflux_window::toggle_fullscreen(&self.window),
-            _ => {
-                let sizes = [
-                    (F1, 320, 240),
-                    (F2, 640, 480),
-                    (F3, 720, 720),
-                    (F4, 720, 480),
-                    (F5, 1280, 720),
-                    (F6, 1280, 800),
-                    (F7, 1920, 1080),
-                    (F8, 3840, 2160),
-                ];
-                if let Some((_, w, h)) = sizes.into_iter().find(|s| s.0 == key) {
-                    let _ = self
-                        .window
-                        .request_inner_size(PhysicalSize::new(w as u32, h as u32));
-                }
-                return;
-            }
-        };
-        self.input(event);
     }
 }
 
@@ -534,41 +445,26 @@ impl ApplicationHandler<()> for App {
                     events.exit();
                 }
             }
-            event @ (WindowEvent::KeyboardInput { .. } | WindowEvent::Focused(_))
-                if app.frontend.playing() =>
-            {
-                match event {
-                    WindowEvent::Focused(focused) => app.active(focused && !app.occluded),
-                    WindowEvent::KeyboardInput {
-                        event,
-                        is_synthetic,
-                        ..
-                    } => {
-                        app.game_key(retroflux_window::key_action(
-                            event.physical_key,
-                            event.state,
-                            is_synthetic,
-                            event.repeat,
-                        ));
-                    }
-                    _ => (),
+            WindowEvent::Focused(focused) if app.frontend.playing() => {
+                app.active(focused);
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } if input_active(app.window.has_focus(), app.occluded) => {
+                if let PhysicalKey::Code(key) = event.physical_key
+                    && let Some(key) = code(key)
+                {
+                    app.key(key, event.state.is_pressed(), event.repeat, is_synthetic);
                 }
             }
             WindowEvent::Resized(_) => app.refresh(),
             WindowEvent::Occluded(hidden) => {
                 app.occluded = hidden;
-                app.active(!hidden && app.window.has_focus());
+                app.active(app.window.has_focus());
                 if !hidden {
                     app.refresh();
-                }
-            }
-            WindowEvent::KeyboardInput {
-                event,
-                is_synthetic: false,
-                ..
-            } if event.state.is_pressed() => {
-                if let PhysicalKey::Code(key) = event.physical_key {
-                    app.key(key, event.repeat);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => app.cursor = Some(position.into()),
@@ -619,28 +515,25 @@ impl ApplicationHandler<()> for App {
                 app.frontend.set_display_refresh_millihertz(rate);
             }
         }
+        let activity = Activity::window(app.window.has_focus(), !app.occluded);
+        let active = activity.interactive();
+        let sources = WakeSources {
+            poll_pad: app.pads.is_some(),
+            retry_draw: false,
+        };
         if let Some(game) = app.frontend.game() {
             let now = Instant::now();
-            let active = app.window.has_focus() && !app.occluded;
             if active {
-                let mut pads = app
+                let pads = app
                     .pads
                     .as_mut()
                     .map(|pads| pads.sample())
                     .unwrap_or_default();
-                if game.menu_open() {
-                    app.keys = Pad::default();
-                }
-                for (down, key) in pads[0].buttons.iter_mut().zip(app.keys.buttons) {
-                    *down |= key;
-                }
                 if game.pads(pads) {
                     app.window.request_redraw();
                 }
             }
-            let poll = (active && app.pads.is_some())
-                .then(|| now + Duration::from_nanos(1_000_000_000 / 60));
-            let deadline = app.frontend.deadline().into_iter().chain(poll).min();
+            let deadline = app.frontend.next_wake(now, activity, sources);
             let (flow, redraw) = retroflux_window::redraw_policy(deadline, now);
             if redraw {
                 app.window.request_redraw();
@@ -648,30 +541,19 @@ impl ApplicationHandler<()> for App {
             events.set_control_flow(flow);
             return;
         }
-        let resumed = app
-            .frontend
-            .set_menu_active(!app.occluded && app.window.has_focus());
+        let resumed = app.frontend.set_activity(activity);
         if app.frontend.update() || resumed {
             app.refresh();
         }
-        if app.window.has_focus()
-            && let Some(pads) = &mut app.pads
-        {
+        if active && let Some(pads) = &mut app.pads {
             let now = Instant::now();
             let pad = pads.sample()[0];
             if let Some(event) = app.frontend.poll(now, pad) {
                 app.input(event);
             }
-            let poll = now + Duration::from_nanos(1_000_000_000 / 60);
-            let wake = app.frontend.deadline().map_or(poll, |due| due.min(poll));
-            events.set_control_flow(ControlFlow::WaitUntil(wake));
-        } else {
-            events.set_control_flow(
-                app.frontend
-                    .deadline()
-                    .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
-            );
         }
+        let wake = app.frontend.next_wake(Instant::now(), activity, sources);
+        events.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 
@@ -680,11 +562,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn page_keys_use_list_paging_even_on_horizontal_themes() {
-        assert_eq!(navigation(KeyCode::PageUp), Some(Button::L2));
-        assert_eq!(navigation(KeyCode::PageDown), Some(Button::R2));
-        assert_eq!(navigation(KeyCode::ArrowLeft), Some(Button::Left));
-        assert_eq!(navigation(KeyCode::ArrowRight), Some(Button::Right));
+    fn event_loop_failure_preserves_the_handler_diagnostic() {
+        let err =
+            loop_result(Err("event loop failed".into()), Some("surface lost".into())).unwrap_err();
+        assert_eq!(err.to_string(), "event loop failed; launcher: surface lost");
+    }
+
+    #[test]
+    fn keyboard_and_controller_input_require_focus_and_visibility() {
+        assert!(!input_active(true, true));
+        assert!(!input_active(false, false));
+        assert!(!input_active(false, true));
+        assert!(input_active(true, false));
+    }
+
+    #[test]
+    fn keypad_aliases_report_the_same_physical_actions() {
+        assert_eq!(code(KeyCode::NumpadAdd), Some(Code::Equal));
+        assert_eq!(code(KeyCode::NumpadSubtract), Some(Code::Minus));
     }
 
     #[test]

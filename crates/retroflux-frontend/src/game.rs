@@ -202,9 +202,6 @@ impl<C: Control> GameScreen<C> {
             self.slot = std::mem::take(&mut status.slot);
             if let Some(menu) = &mut self.menu {
                 menu.slot = self.slot.clone();
-                if status.loaded && !self.portal.busy() {
-                    self.resume();
-                }
             }
             self.overlay.apply_status(status, now);
         }

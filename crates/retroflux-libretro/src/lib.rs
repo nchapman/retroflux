@@ -20,7 +20,10 @@ pub fn parse_option_overrides<'a>(
 }
 
 mod content;
-pub use content::{read_zip_member, read_zip_member_checked};
+pub use content::{
+    is_archive_extension, read_archive_member, read_archive_member_checked, read_zip_member,
+    read_zip_member_checked,
+};
 
 #[allow(unsafe_code)]
 mod loader;
@@ -39,11 +42,12 @@ pub use loader::offscreen::OffscreenVideo;
 pub use loader::{
     CompatibilityReport, ControllerType, CoreLogLevel, CoreOption, CoreOptionCategory, Directories,
     DiscStatus, FastForwardOverride, HardwareApi, InputDescriptor, LibretroCore, LibretroSession,
-    MemoryRegion, Pacing,
+    MemoryRegion, Pacing, Subsystem, SubsystemMemory, SubsystemRom,
 };
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use loader::{
     HandheldSurface, NativeComposition, NativeOverlay, NativePresentation, NativeWindow,
+    WaylandWindow,
 };
 
 /// An owned snapshot; no strings or slices borrow memory from the core.

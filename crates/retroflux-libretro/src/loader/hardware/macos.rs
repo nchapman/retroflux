@@ -92,7 +92,7 @@ impl Gl {
         })
     }
 
-    pub(super) fn bind(&self) -> Result<Current, CoreError> {
+    pub(super) fn make_current(&self) -> Result<Current, CoreError> {
         // SAFETY: The session is thread-bound. Keep the previous context alive
         // across the switch, including when the host also uses OpenGL.
         unsafe {

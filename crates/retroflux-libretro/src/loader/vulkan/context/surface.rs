@@ -136,7 +136,9 @@ impl Surface {
     }
 
     pub fn check_target(&self, gpu: vk::PhysicalDevice) -> Result<(), String> {
-        super::super::native::swapchain::query_target(&self.loader, gpu, self.handle()).map(|_| ())
+        super::super::native::swapchain::query_target(&self.loader, gpu, self.handle())
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     pub fn supports(&self, gpu: vk::PhysicalDevice, family: u32) -> Result<bool, String> {

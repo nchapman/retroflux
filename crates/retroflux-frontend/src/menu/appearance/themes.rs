@@ -2,6 +2,7 @@
 //! identify installations by directory. Never resolve paths from preferences.
 use super::{Options, Storage, preference, read, save};
 use retroflux_theme::Theme;
+use std::collections::BinaryHeap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -55,23 +56,50 @@ fn installed(path: &Path) -> Option<Entry> {
 
 impl Themes {
     pub fn discover(default: &Path, collection: &Path, storage: Option<&Storage>) -> Self {
+        let children = if direct(collection) {
+            fs::read_dir(collection).ok()
+        } else {
+            None
+        };
+        Self::discover_from(default, storage, children.into_iter().flatten())
+    }
+
+    pub(super) fn discover_from(
+        default: &Path,
+        storage: Option<&Storage>,
+        children: impl Iterator<Item = std::io::Result<fs::DirEntry>>,
+    ) -> Self {
+        const MAX_CANDIDATES: usize = 256;
+        // Directory order is unspecified. Keep only the smallest visible directory
+        // names, then open manifests in that order once the scan is complete.
+        let mut candidates = BinaryHeap::with_capacity(MAX_CANDIDATES);
+        for (index, child) in children.enumerate() {
+            if index == 4096 {
+                // A partial collection would depend on filesystem order.
+                candidates.clear();
+                break;
+            }
+            let Ok(child) = child else { continue };
+            if child.file_name().as_encoded_bytes().starts_with(b".")
+                || !child.file_type().is_ok_and(|kind| kind.is_dir())
+            {
+                continue;
+            }
+            let path = child.path();
+            if candidates.len() < MAX_CANDIDATES {
+                candidates.push(path);
+            } else if let Some(mut largest) = candidates.peek_mut()
+                && path < *largest
+            {
+                *largest = path;
+            }
+        }
         let mut entries: Vec<_> = installed(default).into_iter().collect();
-        // One bounded startup scan. No recursive searches or XML reads on redraw.
-        if direct(collection)
-            && let Ok(children) = fs::read_dir(collection)
-        {
-            // Bound manifest reads independently of directory iteration order.
-            let mut candidates: Vec<_> = children.take(256).flatten().collect();
-            candidates.sort_by_key(|child| child.file_name());
-            for child in candidates {
-                if child.file_name().as_encoded_bytes().starts_with(b".") {
-                    continue;
-                }
-                if let Some(entry) = installed(&child.path()) {
-                    entries.push(entry);
-                    if entries.len() >= 64 {
-                        break;
-                    }
+        for path in candidates.into_sorted_vec() {
+            if let Some(entry) = installed(&path) {
+                entries.push(entry);
+                if entries.len() >= 64 {
+                    break;
                 }
             }
         }

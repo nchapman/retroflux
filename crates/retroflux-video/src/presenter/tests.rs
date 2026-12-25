@@ -74,6 +74,58 @@ fn only_wayland_surfaces_supporting_mailbox_override_auto_vsync() {
 }
 
 #[test]
+fn a_static_publication_survives_repeated_window_invalidation() -> Result<()> {
+    use CurrentSurfaceTexture::{Lost, Occluded, Outdated, Timeout, Validation};
+    let (mut tx, mut rx) = crate::frame_channel();
+    tx.submit_frame(VideoFrame {
+        data: &0x00112233_u32.to_ne_bytes(),
+        width: 1,
+        height: 1,
+        pitch: 4,
+        format: PixelFormat::Xrgb8888,
+    });
+    tx.publish(SQUARE)?;
+    let mut recovery = Recovery::default();
+    let mut attempts = Vec::new();
+    for failures in [
+        vec![Outdated, Outdated],
+        vec![Lost, Timeout],
+        vec![Occluded],
+    ] {
+        let mut script = failures.into_iter();
+        let selected = select_latest(&mut rx, || {
+            Ok(recovery
+                .acquire(
+                    |work| {
+                        attempts.push(work);
+                        window_image(script.next().unwrap())
+                    },
+                    |error| error.0,
+                )
+                .map_err(|(_, message)| message)?)
+        })?;
+        assert!(selected.is_none());
+    }
+    assert_eq!(
+        attempts,
+        [
+            Rebuild::None,
+            Rebuild::Chain,
+            Rebuild::Chain,
+            Rebuild::Surface,
+            Rebuild::None
+        ]
+    );
+    let (_, video, _) = select_latest(&mut rx, || Ok(Some(())))?.unwrap();
+    assert_eq!(
+        video.unwrap().take_upload()?.unwrap().2,
+        [0x11, 0x22, 0x33, 255]
+    );
+    assert_eq!(window_image(Validation).unwrap_err().0, Failure::Fatal);
+    Ok(())
+}
+
+#[test]
 fn select_after_a_blocked_drawable_keeps_the_freshest_upload() -> Result<()> {
     let (mut tx, mut rx) = crate::frame_channel();
     assert!(select_latest::<()>(&mut rx, || panic!("no frame to draw"))?.is_none());
@@ -466,4 +518,68 @@ fn readback(renderer: &Renderer, target: &wgpu::Texture) -> Result<wgpu::Buffer>
     })?;
     rx.try_recv()??;
     Ok(buffer)
+}
+
+#[test]
+#[ignore = "requires a GPU; run mise run video:check"]
+fn gpu_rotation_matches_upload_and_texture_on_repeated_draws() -> Result<()> {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = Renderer::new(&adapter, format)?;
+    let geometry = Geometry {
+        width: 3,
+        height: 2,
+        aspect_ratio: None,
+    };
+    let pixels = [1, 2, 3, 4, 5, 6].map(|r| [r, 0, 0, 255]);
+    let mut video = SoftwareVideo::default();
+    for external in [false, true] {
+        if external {
+            let image = renderer.upload_image((3, 2), "Rotating producer");
+            image.write(&renderer.queue, pixels.as_flattened());
+            renderer.set_texture(Arc::new(image.view.texture().clone()))?;
+        } else {
+            renderer.upload((3, 2, pixels.as_flattened()))?;
+        }
+        let nearest = ShaderPass {
+            size: PassSize::Viewport,
+            wgsl: shader::NEAREST,
+        };
+        for chain in [&[][..], &[nearest, nearest][..]] {
+            renderer.set_shader_passes(chain)?;
+            for (turns, expected) in [
+                [1, 2, 3, 4, 5, 6],
+                [3, 6, 2, 5, 1, 4],
+                [6, 5, 4, 3, 2, 1],
+                [4, 1, 5, 2, 6, 3],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert!(video.set_rotation(turns as u32));
+                renderer.update(&mut video)?;
+                let size = video.rotation().size((3, 2));
+                let target = render_target(&renderer, format, size.0, size.1);
+                renderer.render(
+                    &target.create_view(&Default::default()),
+                    size,
+                    geometry,
+                    Scale::Fit,
+                )?;
+                let buffer = readback(&renderer, &target)?;
+                let bytes = buffer.slice(..).get_mapped_range()?;
+                for (row, expected) in bytes
+                    .chunks(STRIDE as usize)
+                    .zip(expected.chunks(size.0 as usize))
+                {
+                    for (&pixel, &red) in row.as_chunks::<4>().0.iter().zip(expected) {
+                        assert_eq!(pixel, [red, 0, 0, 255], "{external} {turns}");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }

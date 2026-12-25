@@ -4,10 +4,12 @@ use std::path::PathBuf;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use retroflux_frontend::environment::Root;
-use retroflux_frontend::menu::{EXTENSIONS, Menu, ThemeSettings};
+use retroflux_frontend::menu::{Menu, ThemeSettings};
 
 mod host;
-use retroflux_frontend::emulators::desktop::Resolver;
+#[cfg(target_os = "linux")]
+mod wayland;
+use retroflux_frontend::emulators::Resolver;
 #[cfg(target_os = "linux")]
 #[path = "../../linux_power.rs"]
 mod linux_power;
@@ -35,8 +37,6 @@ pub fn command() -> Command {
         .about("Play from a trusted root using installed or bundled libretro cores, or try the demo without a root")
         .arg(Arg::new("fullscreen").long("fullscreen").action(ArgAction::SetTrue)
             .help("Start the launcher in borderless fullscreen"))
-        .arg(Arg::new("show-discs").long("show-discs").action(ArgAction::SetTrue).requires("root")
-            .help("Show individual disc images alongside playlists to access direct-disc saves"))
         .arg(Arg::new("theme").long("theme").value_name("DIR")
             .value_parser(value_parser!(PathBuf))
             .help("Load a trusted ES-DE theme directory containing capabilities.xml"))
@@ -72,31 +72,16 @@ fn setup(args: &ArgMatches) -> crate::AppResult<(Menu, Option<Resolver>)> {
         });
     if let Some(path) = args.get_one::<PathBuf>("root") {
         let root = Root::open(path)?;
-        let library = root.library(args.get_flag("show-discs"))?;
-        let resolver = if args.get_flag("browse-only") {
-            None
-        } else {
-            Some(resolver(&root)?)
-        };
-        let mut menu = Menu::with_storage(
-            library,
-            root.path().to_owned(),
-            resolver.is_some(),
-            EXTENSIONS,
-        );
+        let resolver = (!args.get_flag("browse-only"))
+            .then(|| resolver(&root))
+            .transpose()?;
+        let menu = root.menu(resolver.as_ref(), theme, settings)?;
         #[cfg(target_os = "linux")]
-        menu.set_battery_reader(linux_power::battery);
-        match root.theme_dirs() {
-            Ok((default, collection)) => {
-                menu.load_themes(&default, &collection, theme, settings)?
-            }
-            Err(error) => {
-                // An explicit override doesn't require a usable automatic layout.
-                let Some(path) = theme else { return Err(error) };
-                eprintln!("Skipping theme discovery: {error}");
-                menu.set_theme(path, settings.unwrap_or_default())?;
-            }
-        }
+        let menu = {
+            let mut menu = menu;
+            menu.set_battery_reader(linux_power::battery);
+            menu
+        };
         return Ok((menu, resolver));
     }
     let mut menu = Menu::new(None, false);

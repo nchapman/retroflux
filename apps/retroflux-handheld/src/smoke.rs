@@ -70,23 +70,15 @@ pub fn run(mode: Mode) -> AppResult<()> {
         Some(Renderer::Vulkan(p)) => fixture_launch(&mut app, p.as_mut(), size, end, wait)?,
         None => fixture_launch(&mut app, &mut Headless, size, end, wait)?,
     };
-    let core = retroflux_handheld::select_core(&storage, &launch, None)?;
+    let plan = retroflux_handheld::launch_plan(&storage, launch, None)?;
     let initial_vulkan = screens.as_ref().is_some_and(|s| s.library_vulkan.get());
     let mut pending = if screens.is_some() {
-        let (game, pending) = drivers::start(
-            &storage,
-            launch,
-            core,
-            initial_vulkan,
-            wakes.sender(&events),
-        )?;
+        let (game, pending) = drivers::start(plan, initial_vulkan, wakes.sender(&events))?;
         app.start(Ok(game));
         Some(pending)
     } else {
         app.start(Ok(host::start(
-            &storage,
-            launch,
-            core,
+            plan,
             HardwareApi::Auto,
             wakes.sender(&events),
         )?));

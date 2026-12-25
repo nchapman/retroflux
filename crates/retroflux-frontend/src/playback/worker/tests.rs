@@ -122,3 +122,17 @@ fn desktop_reads_library_defaults_and_game_menu_from_the_save_root() {
     let settings = settings::Settings::open("Pulse", &other, &saves, Some(&library)).unwrap();
     assert_eq!(settings.front.fast, 0);
 }
+
+#[test]
+fn paused_fast_forward_ignores_toggles_but_accepts_releases() {
+    for toggled in [false, true] {
+        let mut keys = SpeedKeys::default();
+        if toggled {
+            keys.command(Action::ToggleFast, false, None);
+        }
+        keys.command(Action::HoldFast(true), false, None);
+        assert_eq!(keys.command(Action::ToggleFast, true, None), "Paused");
+        assert_eq!(keys.command(Action::HoldFast(false), true, None), "");
+        assert_eq!(keys.ratio(None, 4), toggled.then_some(4.0));
+    }
+}

@@ -222,6 +222,32 @@ pub struct retro_controller_info {
     pub types: *const retro_controller_description,
     pub num_types: ::std::os::raw::c_uint,
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_subsystem_memory_info {
+    pub extension: *const ::std::os::raw::c_char,
+    pub type_: ::std::os::raw::c_uint,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_subsystem_rom_info {
+    pub desc: *const ::std::os::raw::c_char,
+    pub valid_extensions: *const ::std::os::raw::c_char,
+    pub need_fullpath: bool,
+    pub block_extract: bool,
+    pub required: bool,
+    pub memory: *const retro_subsystem_memory_info,
+    pub num_memory: ::std::os::raw::c_uint,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_subsystem_info {
+    pub desc: *const ::std::os::raw::c_char,
+    pub ident: *const ::std::os::raw::c_char,
+    pub roms: *const retro_subsystem_rom_info,
+    pub num_roms: ::std::os::raw::c_uint,
+    pub id: ::std::os::raw::c_uint,
+}
 pub type retro_proc_address_t = ::std::option::Option<unsafe extern "C" fn()>;
 pub const RETRO_LOG_DEBUG: retro_log_level = 0;
 pub const RETRO_LOG_INFO: retro_log_level = 1;

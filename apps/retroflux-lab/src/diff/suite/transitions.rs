@@ -165,8 +165,8 @@ impl Route<'_> {
     fn open(&self) -> AppResult<Replay> {
         let recording = Replay::open(&self.recording)?;
         recording.check_layout(self.single_pad, &self.layout)?;
-        if recording.frames != self.expected.frames
-            || blake3::Hash::from(recording.checksum).to_string()
+        if recording.frames() != self.expected.frames
+            || blake3::Hash::from(recording.checksum()).to_string()
                 != self.expected.recording_checksum
         {
             return Err("recording differs from frozen lock".into());
@@ -356,7 +356,7 @@ impl Route<'_> {
             probe.skip("no save RAM");
             return writer.close();
         }
-        let frames = recording.frames;
+        let frames = recording.frames();
         advance(&mut recording, &mut writer, frames, &channels, loaded)?;
         let (ns, bytes) = writer.battery(None)?;
         writer.close()?;
@@ -400,7 +400,7 @@ fn advance(
     for frame in 1..=frames {
         summary = step(peer, frame, Frame(recording.read_frame()?))?;
         super::replay_memory::validate(&summary, channels, frame)?;
-        if summary.shutdown && frame < recording.frames {
+        if summary.shutdown && frame < recording.frames() {
             return Err(format!("shutdown at frame {frame}").into());
         }
     }

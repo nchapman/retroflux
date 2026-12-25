@@ -67,6 +67,26 @@ fn rejects_swapped_recordings_and_stale_public_or_private_pins() {
 }
 
 fn archive(path: &Path, extra: bool) {
+    if path.extension().unwrap().eq_ignore_ascii_case("7z") {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        // bsdtar --format=7zip fixtures with the same files as the ZIP below.
+        let encoded = if extra {
+            concat!(
+                "N3q8ryccAAMOJTQCjQAAAAAAAAAhAAAAAAAAAE6J1WEAOhlKzhuqE251vSU6GsOigKrz//9cTAAA",
+                "AACBMweuD8+SbmAP6+qeAQ1iA43TTEI/DnGuKISRA6rGYoeyBkXU953wA/RhrR/Js+cBHmq7sFz9",
+                "KwrspAMUBXiPTeAs8/G2XkcGgbVEP1gUDcvQvRTtgaVdCUlofhgzaaI9sHdcAUA+Jj1RIqT7//44",
+                "kAAXBhkBCXQABwsBAAEjAwEBBV0AAIAADICMCgHfam/PAAA=",
+            )
+        } else {
+            concat!(
+                "N3q8ryccAAPWQwaKFAAAAAAAAABmAAAAAAAAAL8cLn4AOhlKzhuqE251veNg4f//Y/gAAAEEBgAB",
+                "CRQABwsBAAEjAwEBBV0AAIAADAkACAoBtoHJEgAABQERKQBnAGEAbQBlAHMALwBnAGEAbQBlACAA",
+                "bwBuAGUALgBkAGkAYQBnAAAAFAoBAACAPtXesZ0BFQYBACCApIEAAA==",
+            )
+        };
+        fs::write(path, STANDARD.decode(encoded).unwrap()).unwrap();
+        return;
+    }
     let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
     let options =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
@@ -80,8 +100,8 @@ fn archive(path: &Path, extra: bool) {
 }
 
 #[test]
-fn verifies_content_and_legacy_inputs_with_spaces_and_zip_members() {
-    for filename in ["game one.diag", "game one.zip"] {
+fn verifies_content_and_legacy_inputs_with_spaces_and_archive_members() {
+    for filename in ["game one.diag", "game one.zip", "game one.7Z"] {
         let mut data = plan();
         data["cases"].as_array_mut().unwrap().truncate(1);
         data["cases"][0]["content"] = json!(filename);
@@ -89,7 +109,7 @@ fn verifies_content_and_legacy_inputs_with_spaces_and_zip_members() {
         let dir = setup(&data);
         let root = &dir.0;
         let input = root.join("routes").join(filename);
-        if filename.ends_with("zip") {
+        if !filename.ends_with("diag") {
             archive(&input, false)
         } else {
             fs::write(&input, b"test\0data").unwrap()
@@ -142,7 +162,7 @@ pins="pins.sha256"
             lock["expected"]["pulse"]["recording_checksum"]
         );
         let input = workspace.join(filename);
-        if filename.ends_with("zip") {
+        if !filename.ends_with("diag") {
             assert_eq!(case["zip_member"], "games/game one.diag");
             archive(&input, true);
             export(root, &[], 2);

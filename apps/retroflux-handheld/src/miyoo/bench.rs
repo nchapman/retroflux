@@ -67,12 +67,12 @@ impl Trial {
                     return Err("Benchmark interrupted".into());
                 }
                 // SDL can queue loss and regain together at initialization.
-                sdl::Event::Focus(focused) => host.focused = focused,
+                sdl::Event::Focus(focused) => host.set_focused(focused),
                 sdl::Event::Expose => host.dirty = true,
                 _ => (),
             }
         }
-        if !host.focused {
+        if !host.focused() {
             return Err("Benchmark lost focus".into());
         }
         match *self {

@@ -404,7 +404,7 @@ impl Surface {
             // GLES 2 has no core sync objects. Flush alone cannot guarantee
             // completion before the window rebinds the shared texture.
             gl.finish();
-            if gl.get_error() != glow::NO_ERROR {
+            if !target.no_error()? {
                 *previous = (0, 0);
                 return Err("GLES frame copy failed");
             }

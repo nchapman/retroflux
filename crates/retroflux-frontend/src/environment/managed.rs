@@ -1,6 +1,9 @@
 //! App-managed storage. Hosts supply accessible locations, not game or theme paths.
 use crate::{
-    Application, Library, Platform, emulators::bundled_extensions, menu::Menu, playback::Game,
+    Application, Library, Platform,
+    environment::catalog::{Mode, Policy},
+    menu::Menu,
+    playback::Game,
 };
 use std::fs;
 use std::io::{self, Write};
@@ -52,39 +55,45 @@ pub fn android(
     Ok((Application::new(Platform::Android, menu), saves))
 }
 
-fn library_menu(root: PathBuf, storage: PathBuf) -> Menu {
+pub(super) fn library_menu(root: PathBuf, storage: PathBuf) -> Menu {
     let theme = root.with_file_name("Theme");
+    let policy = policy([]);
     let library = Library {
         root,
         options: Default::default(),
     };
     let old = library.root.with_file_name("Library");
     let private = storage.join("Library");
-    menu(library, storage, &theme, [], &[old, private])
+    menu(library, storage, &theme, &policy, &[old, private])
 }
 
-pub(super) fn menu<'a>(
+pub(super) fn policy<'a>(extra: impl IntoIterator<Item = &'a str>) -> Policy<'a> {
+    Policy::new(Mode::RequestLaunch, extra)
+}
+
+pub(super) fn menu(
     library: Library,
     storage: PathBuf,
     theme: &Path,
-    extra: impl IntoIterator<Item = &'a str>,
+    policy: &Policy<'_>,
     legacy: &[PathBuf],
 ) -> Menu {
-    let mut extensions = bundled_extensions();
-    extensions.extend(extra);
     let name = library.root.file_name().unwrap().to_string_lossy();
-    let notice = if legacy.iter().any(|path| loose_games(path, &extensions)) {
+    let notice = if legacy
+        .iter()
+        .any(|path| loose_games(path, &policy.extensions))
+    {
         Some(format!(
             "Copy games from files/Library to files/{name}/ by system (e.g. gb/)."
         ))
-    } else if loose_games(&library.root, &extensions) {
+    } else if loose_games(&library.root, &policy.extensions) {
         Some(format!(
             "Copy loose games into system folders like {name}/pulse/ or {name}/gb/."
         ))
     } else {
         None
     };
-    let mut menu = Menu::with_storage(library, storage, true, &extensions);
+    let mut menu = Menu::catalog(library, storage, policy);
     if let Some(message) = notice {
         menu.library_notice(message);
     }
@@ -160,14 +169,17 @@ mod tests {
     }
 
     #[test]
-    fn discovery_uses_the_bundled_extensions() {
+    fn discovery_includes_bundled_and_browse_only_formats() {
         use crate::menu::{Menu, Message};
 
         use std::time::{Duration, Instant};
 
         let storage = tempfile::tempdir().unwrap();
         let root = library_root(storage.path(), None).unwrap();
-        let candidates = ["gb", "gbc", "gba", "nes", "sfc", "smc", "chd", "zip"];
+        let candidates = [
+            "gb", "gbc", "gba", "nes", "sfc", "smc", "chd", "zip", "fds", "m3u", "cue", "png",
+            "bin",
+        ];
         for ext in candidates {
             let name = format!("{ext}.{}", ext.to_uppercase());
             std::fs::write(root.join("pulse").join(name), []).unwrap();
@@ -188,13 +200,8 @@ mod tests {
             .collect();
         assert!(names.iter().any(|name| name == "Pulse"));
         for ext in candidates {
-            assert_eq!(
-                names.iter().any(|name| name == ext),
-                bundled_extensions().contains(&ext),
-                "{ext}"
-            );
+            assert!(names.iter().any(|name| name == ext), "{ext}");
         }
-        assert!(bundled_extensions().contains(&"pulse"));
     }
 
     #[test]

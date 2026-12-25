@@ -81,6 +81,8 @@ mod tests {
                     "[core INFO] ready".to_owned(),
                     "[core INFO] literal %s %n".to_owned(),
                     "[core WARN] low battery".to_owned(),
+                    "[core WARN] log only".to_owned(),
+                    "[core WARN] loading 50%".to_owned(),
                     format!("[core ERROR] {}", "0".repeat(4095)),
                 ]);
                 assert_eq!(stderr.lines().collect::<Vec<_>>(), expected);
@@ -142,17 +144,24 @@ mod tests {
                 RETRO_ENVIRONMENT_SET_MESSAGE,
                 (&raw mut legacy).cast()
             ));
-            assert!(command(
-                CoreLogLevel::default(),
-                RETRO_ENVIRONMENT_SET_MESSAGE_EXT,
-                (&raw mut extended).cast()
-            ));
+            let send = |message: &mut retro_message_ext| {
+                command(
+                    CoreLogLevel::default(),
+                    RETRO_ENVIRONMENT_SET_MESSAGE_EXT,
+                    ptr::from_mut(message).cast(),
+                )
+            };
+            assert!(send(&mut extended));
+            extended.target = RETRO_MESSAGE_TARGET_LOG;
+            extended.msg = c"log only".as_ptr();
+            assert!(send(&mut extended));
+            extended.target = RETRO_MESSAGE_TARGET_ALL;
+            extended.type_ = RETRO_MESSAGE_TYPE_PROGRESS;
+            extended.progress = 50;
+            extended.msg = c"loading 50%".as_ptr();
+            assert!(send(&mut extended));
             extended.msg = ptr::null();
-            assert!(!command(
-                CoreLogLevel::default(),
-                RETRO_ENVIRONMENT_SET_MESSAGE_EXT,
-                (&raw mut extended).cast()
-            ));
+            assert!(!send(&mut extended));
             log(RETRO_LOG_ERROR, c"%05000d".as_ptr(), 0);
         }
     }

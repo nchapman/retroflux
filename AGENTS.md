@@ -13,6 +13,11 @@ Apply this approach to plans, scaffolds, handoffs and delegated tasks.
 
 ## Frontend
 
+- [One frontend owns application behavior](docs/architecture.md#where-application-behavior-belongs).
+  Hosts supply facts, trusted resources and OS operations. Don't fork selection,
+  launch, input or lifecycle policy by host, even inside the frontend crate.
+  Trace all interactive callers and test equivalent facts across host layouts.
+
 - Consult [RetroArch source](https://github.com/libretro/RetroArch) early
   when designing features, debugging compatibility or evaluating architecture.
   Trace the relevant code paths rather than guessing from black-box probes.

@@ -242,3 +242,52 @@ fn missing_invalid_and_failed_frames_leave_destination_untouched() {
     );
     assert_eq!(pixels, [PAD; 4]);
 }
+
+#[test]
+fn rotation_only_publications_redraw_packed_and_converted_frames() {
+    let geometry = Geometry {
+        width: 3,
+        height: 2,
+        aspect_ratio: None,
+    };
+    for packed in [false, true] {
+        let (mut tx, mut rx) = crate::frame_channel();
+        if packed {
+            rx.prefer_rgb565();
+        }
+        let data = [1u16, 2, 3, PAD, 4, 5, 6].map(u16::to_ne_bytes);
+        tx.submit_frame(VideoFrame {
+            data: data.as_flattened(),
+            width: 3,
+            height: 2,
+            pitch: 8,
+            format: PixelFormat::Rgb565,
+        });
+        let mut scaler = Rgb565Scaler::default();
+        for (turns, expected) in [
+            [1, 2, 3, 4, 5, 6],
+            [3, 6, 2, 5, 1, 4],
+            [6, 5, 4, 3, 2, 1],
+            [4, 1, 5, 2, 6, 3],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let turns = turns as u32;
+            assert!(tx.set_rotation(turns));
+            assert!(tx.publish(geometry).unwrap());
+            assert!(tx.set_rotation(turns + 4));
+            assert!(!tx.publish(geometry).unwrap());
+            let (video, mode) = rx.latest().unwrap();
+            assert_eq!(video.rotation(), tx.rotation());
+            let size = video.rotation().size((3, 2));
+            let mut pixels = [PAD; 6];
+            Rgb565::new(size, &mut pixels, size.0 as usize)
+                .unwrap()
+                .video(video, mode, Scale::Fit, &mut scaler)
+                .unwrap();
+            assert_eq!(pixels, expected);
+        }
+        assert_eq!(tx.presentations(), 1);
+    }
+}

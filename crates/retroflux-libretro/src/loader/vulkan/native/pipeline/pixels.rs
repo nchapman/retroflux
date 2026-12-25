@@ -81,6 +81,7 @@ fn draw_active_rows_through_srgb_swizzle_to_unorm() {
                             u32::from(flip),
                             encode_mask(source.format, source.components),
                         ],
+                        Default::default(),
                     );
                     device.cmd_end_render_pass(cmd);
                     device.end_command_buffer(cmd).unwrap();

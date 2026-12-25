@@ -100,8 +100,8 @@ pub(crate) fn open_recording(
 ) -> AppResult<Replay> {
     let recording = Replay::open(path)?;
     recording.check_layout(case.single_pad, &case.layout()?)?;
-    let frames = recording.frames;
-    let recording_checksum = blake3::Hash::from(recording.checksum).to_string();
+    let frames = recording.frames();
+    let recording_checksum = blake3::Hash::from(recording.checksum()).to_string();
     if let Some(pin) = expected
         && (frames != pin.frames || recording_checksum != pin.recording_checksum)
     {
@@ -134,8 +134,8 @@ pub(super) fn evaluate(
     verbose_core_logs: Option<bool>,
 ) -> AppResult<Outcome> {
     let recording = open_recording(&root.join(&case.recording), case, expected)?;
-    let frames = recording.frames;
-    let recording_checksum = blake3::Hash::from(recording.checksum).to_string();
+    let frames = recording.frames();
+    let recording_checksum = blake3::Hash::from(recording.checksum()).to_string();
     let content = case.content.as_ref().map(|file| root.join(file));
     if let Some(path) = &content
         && !path.is_file()
@@ -153,7 +153,7 @@ pub(super) fn evaluate(
             WorkerSettings {
                 audio_probe: false,
                 recording: true,
-                single_pad: recording.single_pad,
+                single_pad: recording.single_pad(),
                 devices,
                 verbose_core_logs,
             },
@@ -164,12 +164,12 @@ pub(super) fn evaluate(
     let mut candidate_options = Default::default();
     let result = compare_frames(
         (
-            launch("reference", reference, &recording.layout.reference)?,
+            launch("reference", reference, &recording.layout().reference)?,
             // Inspection and freeze replay the reference twice, even when the
             // eventual candidate uses different device IDs or startup options.
             match candidate {
-                Some(core) => launch("candidate", core, &recording.layout.candidate)?,
-                None => launch("reference replay", reference, &recording.layout.reference)?,
+                Some(core) => launch("candidate", core, &recording.layout().candidate)?,
+                None => launch("reference replay", reference, &recording.layout().reference)?,
             },
         ),
         &channels,

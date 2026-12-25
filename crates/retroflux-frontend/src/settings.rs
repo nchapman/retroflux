@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::hash::Hash;
 
 use crate::Presentation;
-use retroflux_input::{Button, LiveInput, PLAYERS};
+use retroflux_input::{Button, LiveInput, PLAYERS, StickDpad};
 use retroflux_video::Scale;
 
 use crate::{AppResult, Command};
@@ -27,6 +27,7 @@ pub enum Field {
     Sound,
     Fast,
     Pad(usize, Button),
+    StickDpad(usize),
     Menu,
     Shortcut(usize),
     Core(String),
@@ -88,6 +89,7 @@ pub struct Frontend {
     pub sound: Option<bool>,
     pub fast: u8,
     pub pads: [[Option<Button>; 16]; PLAYERS],
+    pub stick_dpad: [StickDpad; PLAYERS],
     pub shortcuts: Shortcuts,
 }
 
@@ -101,6 +103,7 @@ impl Default for Frontend {
             sound: Some(true),
             fast: 0,
             pads: [Button::ALL.map(Some); PLAYERS],
+            stick_dpad: Default::default(),
             shortcuts: Shortcuts::default(),
         }
     }
@@ -135,7 +138,23 @@ fn assign(map: &mut [Option<Button>], index: usize, source: Option<Button>) {
     }
 }
 
+pub(crate) const STICK_MODES: [(StickDpad, &str); 5] = [
+    (StickDpad::Off, "Off"),
+    (StickDpad::Left, "Left"),
+    (StickDpad::Right, "Right"),
+    (StickDpad::ForceLeft, "Left (forced)"),
+    (StickDpad::ForceRight, "Right (forced)"),
+];
+
 impl Frontend {
+    pub(crate) fn stick_mode(&self, port: usize) -> &'static str {
+        STICK_MODES
+            .iter()
+            .find(|(mode, _)| *mode == self.stick_dpad[port])
+            .unwrap()
+            .1
+    }
+
     /// Preference keys, editable fields and serialized values. Unavailable
     /// settings (such as effects with a custom shader chain) are omitted.
     pub fn fields(&self) -> Vec<(String, Field, String)> {
@@ -164,6 +183,11 @@ impl Frontend {
             fields.push(("sound".into(), Field::Sound, enabled.to_string()));
         }
         for (port, pad) in self.pads.iter().enumerate() {
+            fields.push((
+                format!("pad{}.stick_dpad", port + 1),
+                Field::StickDpad(port),
+                self.stick_mode(port).into(),
+            ));
             for target in Button::ALL {
                 fields.push((
                     format!("pad{}.{}", port + 1, button_name(Some(target))),
@@ -204,6 +228,12 @@ impl Frontend {
                 }
             }
             Field::Menu => self.shortcuts.start_select = value == "true",
+            Field::StickDpad(port) => {
+                self.stick_dpad[port] = STICK_MODES
+                    .iter()
+                    .find(|(_, label)| *label == value)
+                    .map_or(StickDpad::Off, |(mode, _)| *mode);
+            }
             Field::Pad(port, target) => {
                 assign(&mut self.pads[port], target as usize, parse_button(value))
             }
@@ -226,6 +256,7 @@ impl Frontend {
 
     pub fn apply_pads<K: Eq + Hash>(&self, input: &mut LiveInput<K>) {
         for (port, pad) in self.pads.iter().enumerate() {
+            input.set_stick_dpad(port, self.stick_dpad[port]);
             for target in Button::ALL {
                 input.bind_pad(port, target, pad[target as usize]);
             }
@@ -359,6 +390,7 @@ mod tests {
         }
         front.set(Field::Pad(PLAYERS - 1, Button::A), "B");
         front.set(Field::Pad(0, Button::L), "None");
+        front.set(Field::StickDpad(1), "Right (forced)");
         let saved = front
             .fields()
             .into_iter()
@@ -366,6 +398,8 @@ mod tests {
             .collect();
         let mut loaded = Frontend::default();
         loaded.load(&saved);
+        assert_eq!(loaded.stick_dpad[1], StickDpad::ForceRight);
+        assert_eq!(loaded.stick_dpad[0], StickDpad::Off);
         loaded.apply_pads(&mut input);
         for port in 0..PLAYERS {
             assert_eq!(*input.pad_bindings(port), front.pads[port]);

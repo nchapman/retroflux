@@ -336,7 +336,6 @@ fn collection_bindings_share_source_metadata_and_favorite_changes() {
             root,
             options: retroflux_browser::ListingOptions {
                 data_dir: Some(data),
-                ..Default::default()
             },
         },
         dir.path().into(),

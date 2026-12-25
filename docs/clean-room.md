@@ -104,6 +104,11 @@ to 24 first-frame recent paths locally. Desktop launch policy comes only
 from trusted settings and installed defaults, not XML. The
 [libretro disk API](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h#L7389-L7407)
 notes that editing an M3U may change which image an index identifies.
+RetroArch 1.22.2's [manual scanner](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_manual_content_scan.c#L451-L468)
+removes entries named by an M3U from the generated library playlist. Its
+[file browser](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/menu/menu_displaylist.c#L287-L359)
+instead lists matching directory entries. We follow the library model on
+every host, without changing explicit favorite or collection targets.
 Retroflux [groups discs](../crates/retroflux-library/src/tests/)
 only against eligible siblings in the current directory and keeps the
 original playlist as the launch target. These are local browsing choices,
@@ -220,6 +225,51 @@ assertions do not cover every callback below.
   but the [ABI permits reusing a larger buffer](../crates/retroflux-libretro-sys/libretro.h#L10015-L10039).
   The [export](../crates/retroflux-libretro-export/tests/persistence.rs)
   writes just the state prefix and requires an exact SDK payload on restore.
+
+### Interactive core selection
+
+RetroArch 1.22.2 (`69a4f0e`) reads supported extensions and checks files
+and archive members in [core_info.c](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/core_info.c#L2208-L2236).
+Retroflux [tests](../crates/retroflux-frontend/src/emulators/resolver/tests.rs)
+cover the same candidate order across equivalent installation layouts.
+We use optional bounded sidecars only as negative hints for automatic direct
+files in trusted user installations. They cannot add an ID, authorize a path,
+or eliminate a core based on a container suffix. Explicit preferences still
+take priority. This is application policy, not a libretro requirement.
+
+### Playback and input boundary checks
+
+Source comparison with [RetroArch 1.22.2 at 69a4f0e](https://github.com/libretro/RetroArch/tree/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576).
+The checks below use simulated input, clocks, audio and the repository's
+diagnostic core, not external games or a paired RetroArch run.
+
+- **Timing.** `runloop.c:7217–7243` discards timing history when locked.
+  The [frame-time contract](../crates/retroflux-libretro-sys/libretro.h#L1106-L1110)
+  calls for the reference interval while stepping. The [loader test](../crates/retroflux-libretro/src/loader/session.rs)
+  covers consecutive steps, resume and the return to wall time.
+- **States.** `runloop.c:7943–7947` supplies the payload length to the core.
+  The [variable-size quirk](../crates/retroflux-libretro-sys/libretro.h#L5300-L5305)
+  concerns changes within a session. [Fresh-session tests](../apps/retroflux/tests/states.rs)
+  cover both size directions and a core rejecting a larger payload.
+- **Input.** `input/input_driver.c:920–960` prefers axis travel with a
+  full-scale digital fallback. [Live input](../crates/retroflux-input/src/live.rs)
+  preserves trigger pressure through remapping and recording. Focus is host
+  policy (`runloop.c:6540–6541`, `gfx/drivers_context/sdl_gl_ctx.c:372–382`).
+  [Desktop](../apps/retroflux/src/launcher/host.rs) ignores inactive keyboard
+  events; [SDL](../apps/retroflux-handheld/src/host.rs) rechecks keyboard
+  focus on restore without requiring mouse focus on a handheld.
+- **Audio.** `audio/drivers/coreaudio.c:97–112` supplies silence on a
+  shortfall. Our [queue tests](../crates/retroflux-audio/src/queue.rs)
+  distinguish a transient request from a sustained period outside the
+  supported range. The two-request cutoff is Retroflux policy.
+- **Archives.** `libretro-common/file/file_path.c:296–303` recognizes 7z
+  and `tasks/task_content.c:820–864` selects a member when extraction is
+  permitted. Our [loader](../crates/retroflux-libretro/src/content.rs)
+  preserves native handling for both ZIP and 7z. Compare
+  `libretro-common/file/archive_file_7z.c:192–245` (open and extract by
+  index) with our [7z decoder](../crates/retroflux-libretro/src/content/seven_zip.rs).
+  Retroflux selects one matching file before decoding its block, streams
+  only that file to the host and rejects ambiguous archives.
 
 ### macOS OpenGL Core
 

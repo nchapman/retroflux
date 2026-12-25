@@ -15,6 +15,10 @@ use winit::event_loop::EventLoop;
 use winit::platform::pump_events::EventLoopExtPumpEvents;
 use winit::window::Window;
 
+#[cfg(target_os = "linux")]
+#[path = "../../src/launcher/wayland.rs"]
+mod wayland;
+
 pub const SCANLINES: &str = include_str!("../../../../examples/shaders/scanlines.wgsl");
 const CONTENT: &[u8] = &[7]; // Pulse accepts one initial column in 0..16.
 const CHILD: &str = "RETROFLUX_TEST_WINDOW_CASE";
@@ -349,8 +353,7 @@ pub fn play(
                     // the window stays dedicated through worker teardown.
                     unsafe {
                         core.request_native_window(move || {
-                            let mut target =
-                                retroflux_libretro::NativeWindow::new(window, Scale::Fit).unwrap();
+                            let mut target = wayland::native_window(window).unwrap();
                             if pause {
                                 target.probe_gl(requests);
                             }

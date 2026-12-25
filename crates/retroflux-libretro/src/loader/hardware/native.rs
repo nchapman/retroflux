@@ -225,7 +225,15 @@ impl Gl {
                 let viewport = renderer
                     .frame
                     .map(|f| window.viewport(size, f.size, f.aspect));
-                renderer.draw(&target.gl, size, viewport, &window.composition())?;
+                if renderer.draw(
+                    &target.gl,
+                    size,
+                    viewport,
+                    window.rotation(),
+                    &window.composition(),
+                )? {
+                    window.reject_effect();
+                }
                 #[cfg(feature = "test-composition")]
                 if let Some(probe) = &window.gl_probe
                     && let Ok(reply) = probe.try_recv()

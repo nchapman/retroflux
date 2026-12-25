@@ -126,7 +126,7 @@ impl Peer {
                         .get_one::<Vec<Channel>>("compare")
                         .unwrap()
                         .contains(&Channel::Rumble),
-                single_pad: replay.is_some_and(|r| r.single_pad),
+                single_pad: replay.is_some_and(super::Replay::single_pad),
                 ..Default::default()
             },
             firmware,
@@ -677,6 +677,7 @@ fn serve(
             let mut request = [0; 3];
             socket.read_exact(&mut request)?;
             let options;
+            let screenshot;
             let bytes: &[u8] = match request {
                 [OPTIONS, 0, 0] => {
                     let values: std::collections::BTreeMap<_, _> = session
@@ -694,7 +695,11 @@ fn serve(
                     0,
                 ] => break request,
                 [CHECKPOINT, 1, 1] | [CHECK_SAVES, 0, 0] => break request,
-                [SCREEN, 0, 0] => screen,
+                [SCREEN, 0, 0] => {
+                    screenshot =
+                        retroflux_compare::capture::screenshot(screen, session.rotation())?;
+                    &screenshot
+                }
                 [GAME_TIME, 0, 0] => &game_time,
                 [INSPECT, index, _] => snapshot
                     .get(index as usize)

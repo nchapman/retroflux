@@ -521,9 +521,25 @@ pub(in crate::loader) fn wayland_frame(
             // next core sync slot. Neither effects nor UI enter previews.
             let before = backend.capture_native().unwrap().unwrap();
             let slot = session.shared.index();
+            let presenter = session.native.as_ref().unwrap();
+            // Both initial and rebuilt chains go stale. Defer without
+            // advancing the core slot or losing the retained preview.
+            presenter
+                .borrow_mut()
+                .acquire_errors
+                .extend([vk::Result::ERROR_OUT_OF_DATE_KHR; 4]);
+            for left in [2, 0] {
+                backend.redraw_native().unwrap();
+                assert_eq!(presenter.borrow().acquire_errors.len(), left);
+                assert_eq!(target.take_feedback().draws, 0);
+                assert_eq!(session.shared.index(), slot);
+                assert_eq!(backend.capture_native().unwrap().unwrap(), before);
+            }
             // Lose the surface, not just the chain, during a one-shot redraw.
-            session.native.as_ref().unwrap().borrow_mut().acquire_error =
-                Some(vk::Result::ERROR_SURFACE_LOST_KHR);
+            presenter
+                .borrow_mut()
+                .acquire_errors
+                .push_back(vk::Result::ERROR_SURFACE_LOST_KHR);
             backend.redraw_native().unwrap();
             assert_eq!(target.take_feedback().draws, 1);
             assert_eq!(session.shared.index(), slot);
@@ -544,15 +560,35 @@ pub(in crate::loader) fn wayland_frame(
             assert_eq!(target.take_feedback().draws, 1);
             assert_eq!(session.shared.index(), slot);
             assert_eq!(backend.capture_native().unwrap().unwrap(), before);
+            let mut bad = target.composition();
+            bad.effects = Arc::from(["invalid WGSL".into()]);
+            target.update(retroflux_video::Scale::Integer, bad);
+            backend.redraw_native().unwrap();
+            let activity = target.take_feedback();
+            assert_eq!(activity.draws, 1);
+            assert!(activity.effect_unavailable);
+            assert!(target.composition().effects.is_empty());
+            assert!(target.composition().overlay.is_some());
+            assert_eq!(session.shared.index(), slot);
+            assert_eq!(backend.capture_native().unwrap().unwrap(), before);
             backend.drain().unwrap();
             backend.invalidate_native();
             backend.redraw_native().unwrap();
             assert_eq!(target.take_feedback().draws, 1);
             assert_eq!(session.shared.index(), slot);
             assert!(backend.capture_native().unwrap().is_none());
+            // A missed fresh frame must still normalize once. A null frame
+            // then presents it without replaying the source's commands.
+            presenter
+                .borrow_mut()
+                .acquire_errors
+                .extend([vk::Result::ERROR_OUT_OF_DATE_KHR; 2]);
             backend.present_native(8, 6, true, None).unwrap();
+            assert_eq!(target.take_feedback().draws, 0);
+            let retained = backend.capture_native().unwrap().unwrap();
+            backend.repeat().unwrap();
             assert_eq!(target.take_feedback().draws, 1);
-            assert!(backend.capture_native().unwrap().is_some());
+            assert_eq!(backend.capture_native().unwrap().unwrap(), retained);
         },
     );
 }
@@ -858,7 +894,6 @@ fn handheld_negotiates_host_extensions_skips_software_and_never_retries_offscree
     let window = crate::NativeWindow::handheld(Arc::new(Display));
     assert_eq!(window.drawable_size(), Some((640, 480)));
     assert!(window.handles().is_err());
-    #[cfg(feature = "gles")]
     assert!(
         Context::preflight(&STUB, &window)
             .unwrap_err()

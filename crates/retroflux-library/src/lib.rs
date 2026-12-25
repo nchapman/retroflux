@@ -160,8 +160,6 @@ impl Entry {
 
 #[derive(Clone, Debug, Default)]
 pub struct ListingOptions {
-    /// Leave individual discs visible alongside a sibling M3U.
-    pub show_discs: bool,
     /// Defaults to `ES-DE` beside the ROM directory.
     pub data_dir: Option<PathBuf>,
 }
@@ -172,7 +170,6 @@ pub struct ListingOptions {
 pub struct Catalog {
     root: PathBuf,
     data: PathBuf,
-    show_discs: bool,
     cache: Arc<Mutex<Option<Cached>>>,
     generation: Arc<AtomicUsize>,
     writer: Arc<Mutex<()>>,
@@ -196,7 +193,6 @@ impl Catalog {
         Self {
             root,
             data,
-            show_discs: options.show_discs,
             cache: Arc::default(),
             generation: Arc::default(),
             writer: Arc::default(),

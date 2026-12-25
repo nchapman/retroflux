@@ -158,6 +158,10 @@ fn diagnostic() {
         ("capture-reject-shutdown", "init load av unload deinit"),
         ("reject-shutdown", "init load av unload deinit"),
         ("drop", "init load av unload deinit"),
+        (
+            "frame-clock",
+            "init load av frame-time usec=16666 run frame-time usec=16666 run frame-time usec=16666 run unload deinit",
+        ),
         ("bad-unload", "init load av unload deinit"),
         ("path", STEP),
         ("memory", STEP),
@@ -319,6 +323,10 @@ fn run_child(scenario: &str, library: &Path, dir: &Path) {
     if scenario == "gl-core" {
         core.on_compatibility_report(|report| println!("{report}"));
     }
+    if scenario == "frame-clock" {
+        core.set_realtime(true);
+        core.set_pacing(retroflux_libretro::Pacing::Normal);
+    }
     let start = core.start(&mut capture.host(), content, directories);
     if matches!(
         scenario,
@@ -343,6 +351,16 @@ fn run_child(scenario: &str, library: &Path, dir: &Path) {
     assert_eq!(capture.av.changes(), &[INITIAL]);
     match scenario {
         "drop" => return,
+        "frame-clock" => {
+            use retroflux_libretro::Pacing;
+            session.step(&mut capture.host()).unwrap();
+            // A pause with no intervening retro_run must still reset wall time.
+            session.set_pacing(Pacing::FrameStepping);
+            session.set_pacing(Pacing::Normal);
+            session.step(&mut capture.host()).unwrap();
+            session.set_fast_forward_ratio(Some(2.0));
+            session.step(&mut capture.host()).unwrap();
+        }
         "reject-shutdown" | "capture-reject-shutdown" => {
             use retroflux_core::{SaveRam, SaveState};
             let result = if scenario == "reject-shutdown" {

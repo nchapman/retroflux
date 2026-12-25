@@ -57,14 +57,23 @@ pub(super) fn start(
         core.on_compatibility_report(|report| eprint!("{report}"));
     }
     let file = OptionFile::open(&args.directories.save, &args.core)?;
-    let content = args.content.as_deref();
     let mut choices = if args.reset_options {
         Choices::new()
     } else {
         file.values().clone()
     };
     choices.extend(args.options.clone());
-    let mut session = core.start_with_options(host, content, args.directories.clone(), choices)?;
+    let mut session = if let Some(ident) = &args.subsystem {
+        let slots: Vec<_> = args.components.iter().map(Option::as_deref).collect();
+        core.start_with_subsystem(host, ident, &slots, args.directories.clone(), choices)?
+    } else {
+        core.start_with_options(
+            host,
+            args.content.as_deref(),
+            args.directories.clone(),
+            choices,
+        )?
+    };
     if let Err(error) = session.validate_options(&args.options) {
         return finish(Err(error.into()), session.close(host));
     }

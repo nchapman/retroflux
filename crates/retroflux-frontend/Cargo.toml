@@ -8,9 +8,9 @@ publish.workspace = true
 [features]
 default = ["gpu"]
 playback = ["dep:retroflux-audio", "dep:retroflux-libretro", "dep:retroflux-player"]
-device-audio = ["playback", "retroflux-audio/device", "theme-sounds"]
-gles = ["device-audio", "retroflux-libretro/gles", "retroflux-video/gles"]
-theme-sounds = ["dep:cpal"]
+device-audio = ["playback", "theme-sounds"]
+gles = ["playback", "retroflux-libretro/gles", "retroflux-video/gles"]
+theme-sounds = ["dep:cpal", "retroflux-audio/device"]
 gpu = ["display", "retroflux-libretro?/gpu"]
 # Composition alone does not require native libretro presentation.
 display = ["dep:wgpu", "retroflux-ui/gpu", "retroflux-ui/software", "retroflux-video/gpu"]

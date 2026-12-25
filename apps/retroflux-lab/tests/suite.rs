@@ -171,7 +171,7 @@ fn legacy_plan_generates_legacy_bytes_but_freezes_with_canonical_keys() {
 fn generated_recordings_and_lock_are_relative_to_the_plan_and_replay_without_it() {
     let dir = frozen();
     let mut recording = Replay::open(&dir.0.join("routes/pulse.rfr")).unwrap();
-    let masks: Vec<_> = (0..recording.frames)
+    let masks: Vec<_> = (0..recording.frames())
         .map(|_| recording.read_frame().unwrap()[0])
         .collect();
     assert_eq!(masks, [0, 0, 0, 1, 1, 1, 1, 1, 1]);
@@ -508,7 +508,7 @@ fn suite_generation_accepts_the_full_playtest_budget() {
     let dir = setup(&plan);
     check(&mut suite(&dir.0, "generate", pulse()), 0);
     let route = retroflux_recording::Replay::open(&dir.0.join("routes/pulse.rfr")).unwrap();
-    assert_eq!(route.frames, 256);
+    assert_eq!(route.frames(), 256);
 }
 
 #[test]
@@ -761,8 +761,8 @@ fn dual_inputs_survive_reference_review_and_independent_candidate_setup() {
         );
     }
     let mut replay = Replay::open(&dir.0.join("routes/pulse.rfr")).unwrap();
-    assert_eq!(replay.layout.reference, [(0, 257), (1, 257)]);
-    assert_eq!(replay.layout.candidate, [(2, 0)]);
+    assert_eq!(replay.layout().reference, [(0, 257), (1, 257)]);
+    assert_eq!(replay.layout().candidate, [(2, 0)]);
     for _ in 0..3 {
         let bytes = replay.read_frame().unwrap();
         assert_eq!(&bytes[..4], &[0, 1, 133, 255]);

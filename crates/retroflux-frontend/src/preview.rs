@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use retroflux_runtime::StateSlots;
-use retroflux_video::{FramePublisher, Scale, Viewport};
+use retroflux_video::{FramePublisher, Rotation, Scale};
 
 pub const SLOT_COUNT: u8 = 10;
 const WIDTH: u32 = 256;
@@ -50,7 +50,7 @@ impl Preview {
 
 pub fn capture(video: &FramePublisher) -> Option<Vec<u8>> {
     let ((width, height, rgba), geometry) = video.snapshot()?;
-    capture_rgba(width, height, rgba, geometry)
+    capture_rotated(width, height, rgba, geometry, video.rotation())
 }
 
 /// Encode an unfiltered game image, independent of the presentation backend.
@@ -60,12 +60,19 @@ pub fn capture_rgba(
     rgba: &[u8],
     geometry: retroflux_core::Geometry,
 ) -> Option<Vec<u8>> {
-    let bytes = width.checked_mul(height)?.checked_mul(4)?;
-    if width == 0 || height == 0 || rgba.len() != bytes as usize {
-        return None;
-    }
-    let rect = Viewport::fit(
-        (WIDTH.min(width), HEIGHT.min(height)),
+    capture_rotated(width, height, rgba, geometry, Rotation::default())
+}
+
+pub(crate) fn capture_rotated(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    geometry: retroflux_core::Geometry,
+    rotation: Rotation,
+) -> Option<Vec<u8>> {
+    let (w, h) = rotation.size((width, height));
+    let rect = rotation.fit(
+        (WIDTH.min(w), HEIGHT.min(h)),
         (width, height),
         geometry,
         Scale::Fit,
@@ -73,14 +80,7 @@ pub fn capture_rgba(
     let mut image = Vec::with_capacity(8 + (rect.width * rect.height * 4) as usize);
     image.extend(rect.width.to_le_bytes());
     image.extend(rect.height.to_le_bytes());
-    for y in 0..rect.height {
-        let row = (u64::from(y) * u64::from(height) / u64::from(rect.height)) as u32 * width;
-        for x in 0..rect.width {
-            let offset = ((row + (u64::from(x) * u64::from(width) / u64::from(rect.width)) as u32)
-                * 4) as usize;
-            image.extend_from_slice(&rgba[offset..offset + 4]);
-        }
-    }
+    rotation.append_rgba((width, height), rgba, (rect.width, rect.height), &mut image)?;
     Some(image)
 }
 
@@ -88,6 +88,61 @@ pub fn capture_rgba(
 mod tests {
     use super::*;
     use retroflux_core::{Geometry, PixelFormat, VideoFrame, VideoSink};
+
+    #[test]
+    fn preview_follows_published_rotation_even_without_new_pixels() {
+        let (mut publisher, mut display) = retroflux_video::frame_channel();
+        let geometry = Geometry {
+            width: 3,
+            height: 2,
+            aspect_ratio: None,
+        };
+        let source = [1u32, 2, 3, 4, 5, 6].map(u32::to_ne_bytes);
+        publisher.submit_frame(VideoFrame {
+            data: source.as_flattened(),
+            width: 3,
+            height: 2,
+            pitch: 12,
+            format: PixelFormat::Xrgb8888,
+        });
+        for (turns, expected) in [
+            [1, 2, 3, 4, 5, 6],
+            [3, 6, 2, 5, 1, 4],
+            [6, 5, 4, 3, 2, 1],
+            [4, 1, 5, 2, 6, 3],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(publisher.set_rotation(turns as u32));
+            assert!(publisher.publish(geometry).unwrap());
+            display.latest().unwrap().0.take_upload().unwrap();
+            assert!(publisher.set_rotation(0)); // not published yet
+            let bytes = capture(&publisher).unwrap();
+            let Preview::Image(w, h, rgba) = Preview::decode(&bytes).unwrap() else {
+                panic!()
+            };
+            assert_eq!((w, h), if turns % 2 == 0 { (3, 2) } else { (2, 3) });
+            assert_eq!(
+                rgba.as_ref(),
+                expected.map(|b| [0, 0, b, 255]).as_flattened()
+            );
+        }
+        assert!(publisher.set_rotation(1));
+        assert!(
+            publisher
+                .publish(Geometry {
+                    aspect_ratio: Some(3.),
+                    ..geometry
+                })
+                .unwrap()
+        );
+        let bytes = capture(&publisher).unwrap();
+        assert!(matches!(
+            Preview::decode(&bytes),
+            Some(Preview::Image(1, 3, _))
+        ));
+    }
 
     #[test]
     fn capture_requires_tightly_packed_rows_before_scaling() {

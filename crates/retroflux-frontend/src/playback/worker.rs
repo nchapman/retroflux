@@ -333,13 +333,22 @@ fn run(
             player.set_speed(menu.speed(), Instant::now());
             announce = true;
         }
-        match controls.next(player.deadline()) {
+        // Consume a manual tick in the same FIFO turn as its request. Waiting
+        // for a deadline would let another advance, save or resume overtake it.
+        let event = match controls.next(player.deadline()) {
+            Event::Action(Action::Advance) if player.state() == State::Paused => {
+                player.command(Transport::Advance, Instant::now());
+                Event::Control(Command::Pads([Pad::default(); PLAYERS]))
+            }
+            event => event,
+        };
+        match event {
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             Event::Redraw => {
                 if session.presents_natively()
                     && let Some(display) = &controls.native
                 {
-                    display.redraw(session)?;
+                    display.redraw(session, controls)?;
                 }
             }
             Event::Action(action) => {
@@ -426,6 +435,7 @@ fn run(
                     log_launch("audio retained");
                 }
                 let now = Instant::now();
+                menu.saves.schedule(now);
                 started = Some(Interval {
                     start: now,
                     player: player.stats(),
@@ -435,7 +445,8 @@ fn run(
             }
             Event::Control(Command::Pads(pads)) => {
                 let now = Instant::now();
-                let audible = menu.audible();
+                let manual = player.state() == State::Advancing;
+                let audible = !manual && menu.audible();
                 if audible
                     && let Some(delay) = sound.as_mut().and_then(|(s, _)| s.pressure_delay(now))
                 {
@@ -458,18 +469,25 @@ fn run(
                     .map_err(|e| e.to_string())?;
                 let published = tick.published;
                 #[cfg(all(target_os = "linux", feature = "gpu"))]
-                let published = controls
-                    .native
-                    .as_ref()
-                    .is_some_and(|display| display.record(session, tick.stepped))
-                    || published;
+                let published = controls.native.as_ref().is_some_and(|display| {
+                    session.take_native_presentation().is_some_and(|activity| {
+                        display.record(controls, activity, tick.stepped, false)
+                    })
+                }) || published;
                 if published && first_frame {
                     log_launch("first frame published");
                     first_frame = false;
                 }
-                let announce_now = announce && tick.stepped;
+                if tick.stepped && player.state() != State::Finished {
+                    announce |= menu.saves.after_step(
+                        Instant::now,
+                        session,
+                        &mut player.host(&mut Discard, input),
+                    )?;
+                }
+                let announce_now = (manual || announce) && tick.stepped;
                 if announce_now {
-                    controls.publish(menu.status(false));
+                    controls.publish(menu.status(manual));
                     announce = false;
                 }
                 if published || announce_now {

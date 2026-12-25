@@ -1,5 +1,7 @@
 //! Libretro playback for event-driven hosts. No window or OS
 //! handles cross this boundary; the host provides storage and a wake callback.
+mod plan;
+pub use plan::LaunchPlan;
 mod worker;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use worker::native::NativeDisplay;
@@ -96,13 +98,24 @@ impl From<&PathBuf> for Resources {
     }
 }
 
-impl From<crate::emulators::desktop::Resolved> for Resources {
-    fn from(paths: crate::emulators::desktop::Resolved) -> Self {
+impl From<&crate::emulators::SelectedCore> for Resources {
+    fn from(core: &crate::emulators::SelectedCore) -> Self {
+        use crate::emulators::Storage;
+        match &core.storage {
+            Storage::Managed(saves) => Self::from(saves),
+            Storage::Library { system, save } => Self::library(core.path(), system, save),
+        }
+    }
+}
+
+impl Resources {
+    /// A library layout with separate firmware and shared core/host saves.
+    pub fn library(core: &Path, system: &Path, save: &Path) -> Self {
         Self {
-            saves: paths.save.clone(),
-            system: paths.system,
-            core_save: paths.save,
-            library: Some(paths.core),
+            saves: save.to_owned(),
+            system: system.to_owned(),
+            core_save: save.to_owned(),
+            library: Some(core.to_owned()),
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             gpu: None,
             #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -145,22 +158,14 @@ impl Resources {
 }
 
 pub struct Game {
+    pub(crate) keys: Pad,
     screen: GameScreen<PlaybackControl>,
 }
 
 impl Game {
-    /// Open a host-authorized core on its playback thread. Loading and
-    /// playback errors are returned by `Backend::finish`.
-    #[cfg(feature = "device-audio")]
-    pub fn start_libretro(
-        launch: Launch,
-        resources: impl Into<Resources>,
-        open: impl FnOnce() -> Result<LibretroCore, String> + Send + 'static,
-        wake: impl Fn() + Send + 'static,
-    ) -> Result<Self, String> {
-        Self::start_libretro_with_audio(launch, resources, open, wake, worker::open_sound)
-    }
-
+    /// Low-level entry for independently provisioned test fixtures. Interactive
+    /// hosts use `Resolver::plan` to bind the core and storage to the request.
+    /// Playback errors are returned by `Backend::finish`.
     /// Open audio on the worker. Menu pauses retain healthy streams; loss
     /// of focus and shutdown release them. Returning `None` continues muted
     /// until the next resume.
@@ -189,7 +194,7 @@ impl Game {
         player: Playback,
         frames: FrameReceiver,
     ) -> Self {
-        if platform == crate::Platform::MiyooMini {
+        if platform.capabilities().rgb565_only {
             frames.prefer_rgb565();
         }
         let (pad, inputs) = pad::channel();
@@ -200,6 +205,7 @@ impl Game {
             state: Default::default(),
         };
         Self {
+            keys: Pad::default(),
             screen: GameScreen::new(platform, title, frames, None, control),
         }
     }
@@ -241,6 +247,7 @@ impl Game {
 
     pub fn set_active(&mut self, active: bool) {
         if !active {
+            self.keys = Pad::default();
             self.screen.portal.interrupt(&mut self.screen.control);
             self.screen.cancel_pointer();
             self.screen.cancel_reset();
@@ -270,6 +277,13 @@ impl Game {
             return false;
         }
         let paused = self.screen.menu_open();
+        if paused {
+            self.keys = Pad::default();
+        } else {
+            for (down, key) in pads[0].buttons.iter_mut().zip(self.keys.buttons) {
+                *down |= key;
+            }
+        }
         let control = &mut self.screen.control;
         if control.pad.sample(&mut pads[0], paused) {
             // Don't coalesce down/up pairs or let a chord enter the game.
@@ -291,6 +305,9 @@ impl Game {
 }
 
 impl Backend for Game {
+    fn set_active(&mut self, active: bool) {
+        Game::set_active(self, active);
+    }
     type Control = PlaybackControl;
     fn screen(&mut self) -> Option<&mut GameScreen<PlaybackControl>> {
         Some(&mut self.screen)

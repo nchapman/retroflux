@@ -111,9 +111,9 @@ fn execute(command: &str, args: &ArgMatches) -> AppResult<()> {
         }
         _ => unreachable!("unknown recording command"),
     };
-    let frames = replay.frames;
+    let frames = replay.frames();
     let content = blake3::Hash::from(replay.content());
-    let checksum = blake3::Hash::from(replay.checksum);
+    let checksum = blake3::Hash::from(replay.checksum());
     if json {
         writeln!(
             out,
@@ -129,7 +129,7 @@ fn execute(command: &str, args: &ArgMatches) -> AppResult<()> {
 fn info(mut replay: Replay, path: &Path, json: bool, out: &mut impl Write) -> AppResult<()> {
     let mut active = [false; 4];
     let mut analog = false;
-    for _ in 0..replay.frames {
+    for _ in 0..replay.frames() {
         let frame = replay.read_frame()?;
         for (player, pad) in active.iter_mut().zip(frame.as_chunks::<10>().0) {
             *player |= *pad != [0; 10];
@@ -138,9 +138,9 @@ fn info(mut replay: Replay, path: &Path, json: bool, out: &mut impl Write) -> Ap
     }
     let players: Vec<_> = (1..=4).filter(|&i| active[i - 1]).collect();
     let content = blake3::Hash::from(replay.content());
-    let checksum = blake3::Hash::from(replay.checksum);
+    let checksum = blake3::Hash::from(replay.checksum());
     let stored = path.metadata()?.len();
-    let raw = replay.frames * retroflux_recording::FRAME_BYTES as u64;
+    let raw = replay.frames() * retroflux_recording::FRAME_BYTES as u64;
     let encoding = replay.encoding();
     let describe = |devices: &[(u32, u32)]| {
         devices
@@ -148,15 +148,15 @@ fn info(mut replay: Replay, path: &Path, json: bool, out: &mut impl Write) -> Ap
             .map(|(port, device)| format!("{}={device}", port + 1))
             .collect::<Vec<_>>()
     };
-    let reference = describe(&replay.layout.reference);
-    let candidate = describe(&replay.layout.candidate);
+    let reference = describe(&replay.layout().reference);
+    let candidate = describe(&replay.layout().candidate);
     if json {
         let mut report = serde_json::json!({
-            "verified": true, "encoding": encoding, "frames": replay.frames,
+            "verified": true, "encoding": encoding, "frames": replay.frames(),
             "content_id": content.to_string(), "checksum": checksum.to_string(),
-            "single_pad": replay.single_pad, "active_players": players, "analog": analog, "stored_bytes": stored, "input_bytes": raw
+            "single_pad": replay.single_pad(), "active_players": players, "analog": analog, "stored_bytes": stored, "input_bytes": raw
         });
-        if !replay.layout.is_empty() {
+        if !replay.layout().is_empty() {
             report["reference_controllers"] = serde_json::json!(reference);
             report["candidate_controllers"] = serde_json::json!(candidate);
         }
@@ -175,7 +175,7 @@ fn info(mut replay: Replay, path: &Path, json: bool, out: &mut impl Write) -> Ap
             "digital"
         };
         writeln!(out, "Recording  {}  (verified)", path.display())?;
-        if replay.single_pad {
+        if replay.single_pad() {
             writeln!(out, "  Devices    P1 digital joypad, P2 disconnected")?;
         }
         for (side, devices) in [("Reference", reference), ("Candidate", candidate)] {
@@ -183,7 +183,7 @@ fn info(mut replay: Replay, path: &Path, json: bool, out: &mut impl Write) -> Ap
                 writeln!(out, "  {side} controllers: {}", devices.join(", "))?;
             }
         }
-        writeln!(out, "  Frames     {}", replay.frames)?;
+        writeln!(out, "  Frames     {}", replay.frames())?;
         writeln!(
             out,
             "  Input      {controls}{}",
@@ -203,6 +203,14 @@ fn info(mut replay: Replay, path: &Path, json: bool, out: &mut impl Write) -> Ap
     Ok(out.flush()?)
 }
 
+fn conversion_steps(frames: u64) -> AppResult<usize> {
+    let limit = retroflux_recording::MAX_STEPS;
+    if frames > limit {
+        return Err(format!("cannot convert {frames} steps: .rfr supports at most {limit}").into());
+    }
+    Ok(usize::try_from(frames)?)
+}
+
 fn convert(input: &mut Replay, path: &Path) -> AppResult<&'static str> {
     if path
         .extension()
@@ -210,17 +218,9 @@ fn convert(input: &mut Replay, path: &Path) -> AppResult<&'static str> {
     {
         return Err("--output must have a .rfr extension".into());
     }
-    let limit = retroflux_recording::MAX_STEPS;
-    if input.frames > limit {
-        return Err(format!(
-            "cannot convert {} steps: .rfr supports at most {limit}",
-            input.frames
-        )
-        .into());
-    }
-    let steps = usize::try_from(input.frames)?;
+    let steps = conversion_steps(input.frames())?;
     let mut recording =
-        Recording::create_with_layout(path, input.content(), input.single_pad, &input.layout)?;
+        Recording::create_with_layout(path, input.content(), input.single_pad(), input.layout())?;
     for _ in 0..steps {
         recording.push(Frame(input.read_frame()?))?;
     }
@@ -231,7 +231,7 @@ fn convert(input: &mut Replay, path: &Path) -> AppResult<&'static str> {
             return Err("expected a compressed .rfr recording".into());
         }
         converted.check_content(input.content())?;
-        if converted.frames != input.frames || converted.checksum != input.checksum {
+        if converted.frames() != input.frames() || converted.checksum() != input.checksum() {
             return Err("converted recording differs from input".into());
         }
         encoding = Some(converted.encoding());
@@ -246,18 +246,9 @@ mod tests {
 
     #[test]
     fn oversized_legacy_input_is_rejected_before_reading_steps() -> AppResult<()> {
-        let dir = tempfile::tempdir()?;
-        let source = dir.path().join("source.rfm");
-        let output = dir.path().join("converted.rfr");
-        let mut recording = Recording::create(&source, [0; 32])?;
-        recording.push(Frame::default())?;
-        recording.publish(1, |_| Ok(()))?;
-        let mut input = Replay::open(&source)?;
-        input.frames = 16_777_217;
-        let error = convert(&mut input, &output).unwrap_err();
+        assert_eq!(conversion_steps(16_777_216)?, 16_777_216);
+        let error = conversion_steps(16_777_217).unwrap_err();
         assert!(error.to_string().contains("16777216"), "{error}");
-        assert_eq!(input.read_frame()?, Frame::default().0);
-        assert!(!output.try_exists()?);
         Ok(())
     }
 
@@ -270,8 +261,10 @@ mod tests {
         recording.push(Frame::default())?;
         recording.publish(1, |_| Ok(()))?;
         let mut replay = Replay::open(&source)?;
-        // Simulate a stream that no longer matches its initially verified identity.
-        replay.checksum[0] ^= 1;
+        // Change the first raw input byte after verification, before decoding.
+        let mut bytes = std::fs::read(&source)?;
+        bytes[retroflux_recording::MAGIC.len() + replay.content().len()] ^= 1;
+        std::fs::write(&source, bytes)?;
         let error = convert(&mut replay, &output).unwrap_err();
         assert!(error.to_string().contains("differs from input"));
         assert!(!output.try_exists()?);

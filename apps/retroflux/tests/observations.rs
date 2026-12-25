@@ -23,6 +23,13 @@ fn capture(library: &Path, scenario: &str, content: Option<&Path>) -> String {
     if scenario == "observe-reject" {
         assert_eq!(result.status.code(), Some(1), "{result:?}");
         assert!(String::from_utf8_lossy(&result.stderr).contains("rejected the content"));
+    } else if scenario == "observe-unnegotiated" {
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr)
+                .contains("unavailable or unnegotiated duplicate frame"),
+            "{result:?}"
+        );
     } else {
         assert!(result.status.success(), "{scenario}: {result:?}");
         let summary = String::from_utf8(result.stdout).unwrap();
@@ -80,6 +87,26 @@ fn records_repeatable_negotiation_input_output_and_teardown() {
     }
     assert_eq!(trace.lines().filter(|&line| line == "poll").count(), 3);
     assert_eq!(trace.matches("audio submitted=2 consumed=2").count(), 3);
+}
+
+#[test]
+fn rejects_an_unnegotiated_repeat_on_the_next_step() {
+    let library = support::build_core("retroflux-test-core");
+    let trace = capture(&library, "observe-unnegotiated", None);
+    assert!(!trace.contains("can_dupe"), "{trace}");
+    let events: Vec<_> = trace
+        .lines()
+        .filter(|line| line.starts_with("run ") || line.starts_with("video "))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            "run frame=0",
+            "video format=rgb565 width=2 height=2 pitch=6 duplicate=false",
+            "run frame=1",
+            "video format=rgb565 width=2 height=2 pitch=6 duplicate=true",
+        ]
+    );
 }
 
 #[test]

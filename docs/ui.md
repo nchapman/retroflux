@@ -56,7 +56,8 @@ the shoulders page instead. A scroll thumb marks the visible range.
 
 Highlight a game and choose **Actions** to see details,
 add or remove a favorite, [sort or search](library.md#all-games-and-browsing),
-start fresh when playback is enabled or change settings. Each hint is a separate tap target. Start and X also work as shortcuts.
+[choose an emulator](library.md#launch-games), start fresh when playback is
+enabled or change settings. Each hint is a separate tap target. Start and X also work as shortcuts.
 
 Click or tap a row or footer hint to activate it. Use `-`, `+` or `0` to
 change or reset zoom. With a library, the launcher remembers this setting
@@ -71,6 +72,10 @@ as the startup command in a graphical session. Use a writable local root. This d
 On Linux, Clean shows the same battery gauge in the library, pause menu and
 settings when the host reports a system battery through sysfs. A plus means
 charging. Hosts without a reading show only the clock.
+
+Choose **Frame Advance** in the pause menu to run one muted step and
+stay paused. [Paused reset and load](frontend-stepping.md) don't run extra
+frames to generate a picture.
 
 While **Save State** or **Load State** is highlighted, use Left and Right
 to choose a slot. The preview shows the selected number.
@@ -99,6 +104,8 @@ to play. The library and menu keep using the original controller layout.
   multiple discs or offers an image for an empty tray. Confirm with A or Enter.
 - **Controls** — choose a player's gamepad mapping. Pick a physical button
   for a virtual control; choosing one already in use swaps assignments.
+  [Stick to D-pad](frontend-stick.md) adds directions from a chosen stick.
+  It's off by default. Forced modes reserve that stick even in analog games.
   This doesn't connect additional players or change keyboard bindings.
 - **Shortcuts** — optionally enable Start + Select for the menu. Assign
   Select combinations on player one for states, slots, fast-forward or mute.

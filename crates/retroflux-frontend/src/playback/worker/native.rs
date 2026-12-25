@@ -2,9 +2,10 @@
 //! owner thread; core images stay on its device even while the menu is open.
 use std::sync::{Arc, Mutex};
 
+use super::{Action, Controls, Event};
 use crate::{AppResult, Draw, Presentation};
 use retroflux_core::Geometry;
-use retroflux_libretro::{LibretroSession, NativeComposition, NativeOverlay};
+use retroflux_libretro::{LibretroSession, NativeComposition, NativeOverlay, NativePresentation};
 use retroflux_ui::{Frame, SoftwareRenderer, Ui, clean::Transition};
 use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
 
@@ -17,9 +18,20 @@ struct State {
     game_draws: usize,
     has_frame: bool,
     invalidated: bool,
+    effect_unavailable: bool,
 }
 
 impl State {
+    fn take_pending(&mut self) -> Option<(Scale, NativeComposition)> {
+        let (scale, mut composition) = self.pending.take()?;
+        // Both queued snapshots and future overlay updates can still carry
+        // the rejected chain; disabling the menu setting alone won't clear it.
+        if self.effect_unavailable {
+            composition.effects = Arc::default();
+        }
+        Some((scale, composition))
+    }
+
     fn record(&mut self, draws: usize, stepped: bool, cleared: bool) -> bool {
         self.draws += draws;
         if stepped {
@@ -71,18 +83,19 @@ impl Changes {
         Ok(())
     }
 
-    pub(super) fn redraw(&self, session: &mut LibretroSession) -> Result<(), String> {
-        let pending = self.0.lock().unwrap().pending.take();
+    pub(super) fn redraw(
+        &self,
+        session: &mut LibretroSession,
+        controls: &Controls,
+    ) -> Result<(), String> {
+        let pending = self.0.lock().unwrap().take_pending();
         if let Some((scale, composition)) = pending {
             let cleared = composition.overlay.is_none();
             session
                 .compose_native(scale, composition, true)
                 .map_err(|e| e.to_string())?;
             if let Some(activity) = session.take_native_presentation() {
-                self.0
-                    .lock()
-                    .unwrap()
-                    .record(activity.draws, false, cleared);
+                self.record(controls, activity, false, cleared);
             }
         }
         Ok(())
@@ -95,14 +108,28 @@ impl Changes {
     }
 
     /// Wake the library on the first drawable game frame, not on every swap.
-    pub(super) fn record(&self, session: &mut LibretroSession, stepped: bool) -> bool {
-        let Some(activity) = session.take_native_presentation() else {
-            return false;
-        };
-        self.0
-            .lock()
-            .unwrap()
-            .record(activity.draws, stepped, false)
+    pub(super) fn record(
+        &self,
+        controls: &Controls,
+        activity: NativePresentation,
+        stepped: bool,
+        cleared: bool,
+    ) -> bool {
+        let mut state = self.0.lock().unwrap();
+        let first = state.record(activity.draws, stepped, cleared);
+        if activity.effect_unavailable && !state.effect_unavailable {
+            state.effect_unavailable = true;
+            drop(state);
+            // Already on the worker: handle the notice before the next event,
+            // even if paused. Do not enqueue a tick or another redraw.
+            controls
+                .state
+                .lock()
+                .unwrap()
+                .queue
+                .push_front(Event::Action(Action::EffectUnavailable));
+        }
+        first
     }
 }
 
@@ -273,6 +300,41 @@ impl Presentation for NativeDisplay {
 mod tests {
     use super::*;
     use retroflux_ui::{Viewport, column, image};
+
+    #[test]
+    fn rejected_effect_is_reported_once_without_an_extra_tick_or_stale_redraw() {
+        for stepped in [true, false] {
+            let controls = Controls::default();
+            let mut display = NativeDisplay::new(vec!["bad".into()]);
+            let overlay = NativeOverlay::new((0, 0, 1, 1), vec![255; 4]).unwrap();
+            display.submit(Some(overlay));
+            let activity = NativePresentation {
+                draws: 1,
+                effect_unavailable: true,
+                ..Default::default()
+            };
+            assert_eq!(
+                display.changes.record(&controls, activity, stepped, false),
+                stepped
+            );
+            assert_eq!(display.game_draws(), usize::from(stepped));
+            for _ in 0..2 {
+                let (_, composition) = display.changes.0.lock().unwrap().take_pending().unwrap();
+                assert!(composition.effects.is_empty());
+                assert!(composition.overlay.is_some());
+                display
+                    .changes
+                    .publish(display.scale, display.composition.clone());
+            }
+            assert!(!display.changes.record(&controls, activity, false, false));
+            let mut state = controls.state.lock().unwrap();
+            assert!(matches!(
+                state.queue.pop_front(),
+                Some(Event::Action(Action::EffectUnavailable))
+            ));
+            assert!(state.queue.is_empty());
+        }
+    }
 
     #[test]
     fn first_swap_is_covered_until_gameplay_is_ready() {

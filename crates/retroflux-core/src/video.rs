@@ -29,6 +29,12 @@ pub trait VideoSink {
         None
     }
 
+    /// Request counter-clockwise quarter turns for display, not a change to
+    /// source geometry or pixel layout. Raw sinks may decline the request.
+    fn set_rotation(&mut self, _turns: u32) -> bool {
+        false
+    }
+
     /// Consume the pixels now or copy them before returning.
     fn submit_frame(&mut self, frame: VideoFrame<'_>);
 

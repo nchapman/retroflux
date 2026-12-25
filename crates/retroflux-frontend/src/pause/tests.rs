@@ -31,6 +31,7 @@ fn settings() -> Snapshot {
             sound: Some(true),
             fast: 0,
             pads: [Button::ALL.map(Some); PLAYERS],
+            stick_dpad: Default::default(),
             shortcuts: Shortcuts::default(),
         },
         game: true,
@@ -71,7 +72,7 @@ fn mini_omits_the_effect_picker_even_with_saved_scanlines() {
     let mut settings = settings();
     settings.front.video.scanlines = Some(true);
     for platform in [Platform::MiyooMini, Platform::TrimuiBrick] {
-        let rows = pages::rows(&Page::Frontend, Some(&settings), 0, platform);
+        let rows = pages::rows(&Page::Frontend, Some(&settings), 0, platform.capabilities());
         assert!(rows.iter().any(|row| row.label == "Screen Scaling"));
         assert_eq!(
             rows.iter().any(|row| row.label == "Screen Effect"),
@@ -169,7 +170,12 @@ fn a_refresh_clamps_the_picker_and_dismisses_it_when_its_setting_disappears() {
 fn uncategorized_and_empty_cores_have_a_safe_return_path() {
     let mut snapshot = settings();
     snapshot.categories.clear();
-    let rows = pages::rows(&Page::Emulator, Some(&snapshot), 0, Platform::Desktop);
+    let rows = pages::rows(
+        &Page::Emulator,
+        Some(&snapshot),
+        0,
+        Platform::Desktop.capabilities(),
+    );
     assert_eq!(rows[0].label, "Video: color");
     snapshot.options.clear();
     let mut menu = options();
@@ -220,13 +226,13 @@ fn wrap_on_press_stop_on_hold_and_confirm_destructive_actions() {
         Some(Action::Edit(Edit::Restore))
     );
     assert_eq!(
-        enter(&mut menu, &[Back, Down, Accept, Accept]),
+        enter(&mut menu, &[Back, Down, Down, Accept, Accept]),
         Some(Action::Reset)
     );
 }
 
 #[test]
-fn preview_states_keep_all_six_actions_visible_at_compact_widths() {
+fn preview_states_keep_all_seven_actions_visible_at_compact_widths() {
     let mut menu = Menu::new("Test Game", Platform::Desktop);
     menu.update(Arc::new(settings()));
     layout(&mut menu);
@@ -243,7 +249,7 @@ fn preview_states_keep_all_six_actions_visible_at_compact_widths() {
         for width in [120, 220, 320] {
             menu.layout(Viewport::new(width, 240, 480.0, 1.0).unwrap(), None);
             assert!(menu.selecting_slot());
-            assert_eq!(menu.panel.cursor.visible(), 0..6);
+            assert_eq!(menu.panel.cursor.visible(), 0..7);
         }
     }
 }
@@ -400,7 +406,7 @@ fn slot_commands_invalidate_stale_previews_and_reset_requires_confirmation() {
     enter(&mut menu, &[Last, Up]);
     assert!(!menu.dispatch(Accept, false, |c| commands.push(c)));
     assert!(commands.is_empty());
-    assert!(menu.dispatch(Accept, false, |c| commands.push(c)));
+    assert!(!menu.dispatch(Accept, false, |c| commands.push(c)));
     assert_eq!(commands, [Command::Reset]);
 }
 
@@ -433,7 +439,7 @@ fn quit_confirmation_owns_input_and_cancel_keeps_the_selected_action() {
     assert_eq!(menu.key(Accept, true), None);
     assert_eq!(tap(&mut menu, Hit::Key(Back)), (false, vec![]));
     assert_eq!(menu.panel.selected().unwrap().label, "Quit Game");
-    assert_eq!(tap(&mut menu, Hit::Row(5)), (false, vec![]));
+    assert_eq!(tap(&mut menu, Hit::Row(6)), (false, vec![]));
     assert_eq!(
         tap(&mut menu, Hit::Key(Accept)),
         (false, vec![Command::Quit])
@@ -552,11 +558,24 @@ fn tapping_a_slot_previews_before_saving_and_changing_slots() {
 }
 
 #[test]
+fn advance_accepts_each_tap_or_press_but_not_key_repeat() {
+    let mut menu = Menu::new("Test Game", Platform::Desktop);
+    menu.update(Arc::new(settings()));
+    layout(&mut menu);
+    assert_eq!(tap(&mut menu, Hit::Row(4)), (false, vec![Command::Advance]));
+    let mut commands = Vec::new();
+    for repeat in [false, true, false] {
+        assert!(!menu.dispatch(Accept, repeat, |c| commands.push(c)));
+    }
+    assert_eq!(commands, [Command::Advance, Command::Advance]);
+}
+
+#[test]
 fn touch_reset_requires_confirmation_and_ignores_cancelled_presses() {
     let mut menu = Menu::new("Test Game", Platform::Desktop);
     menu.update(Arc::new(settings()));
     layout(&mut menu);
-    assert_eq!(tap(&mut menu, Hit::Row(4)), (false, vec![]));
+    assert_eq!(tap(&mut menu, Hit::Row(5)), (false, vec![]));
     assert_eq!(menu.confirming, Some(Action::Reset));
     let (x, y) = point(&menu, Hit::Key(Accept));
     assert!(!menu.pointer(true, x, y, |_| panic!()));
@@ -564,10 +583,10 @@ fn touch_reset_requires_confirmation_and_ignores_cancelled_presses() {
     assert!(!menu.pointer(false, x, y, |_| panic!()));
     assert_eq!(tap(&mut menu, Hit::Key(Back)), (false, vec![]));
     assert!(menu.confirming.is_none());
-    assert_eq!(tap(&mut menu, Hit::Row(4)), (false, vec![]));
+    assert_eq!(tap(&mut menu, Hit::Row(5)), (false, vec![]));
     assert_eq!(
         tap(&mut menu, Hit::Key(Accept)),
-        (true, vec![Command::Reset])
+        (false, vec![Command::Reset])
     );
 }
 
@@ -668,8 +687,18 @@ fn controls_prioritize_the_current_ports_layout_without_losing_other_bindings() 
             port: 1,
             ..descriptor(X, "Player two")
         });
-        let rows = pages::rows(&Page::Controls, Some(&snapshot), 0, Platform::Android);
-        assert_eq!(rows.len(), 1 + Button::ALL.len());
+        let rows = pages::rows(
+            &Page::Controls,
+            Some(&snapshot),
+            0,
+            Platform::Android.capabilities(),
+        );
+        assert_eq!(rows.len(), 2 + Button::ALL.len());
+        let Target::Choose(stick) = &rows.last().unwrap().target else {
+            panic!()
+        };
+        assert_eq!(stick.field, Field::StickDpad(0));
+        assert_eq!(stick.values.len(), 5);
         let mut active = common[..6].to_vec();
         active.extend(expected);
         active.extend([Start, Select]);
@@ -683,7 +712,12 @@ fn controls_prioritize_the_current_ports_layout_without_losing_other_bindings() 
         if extra.contains(&(X, "Turbo A")) {
             assert_eq!(rows[7].label, "Button X · Turbo A");
         }
-        let second = pages::rows(&Page::Controls, Some(&snapshot), 1, Platform::MiyooMini);
+        let second = pages::rows(
+            &Page::Controls,
+            Some(&snapshot),
+            1,
+            Platform::MiyooMini.capabilities(),
+        );
         assert_eq!(second[1].label, "Button X · Player two");
         assert_eq!(second.len(), rows.len());
     }

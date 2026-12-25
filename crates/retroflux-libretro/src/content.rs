@@ -96,28 +96,37 @@ impl Content {
         if !metadata.is_file() || (metadata.len() == 0 && !marker) {
             return Err(io::Error::other("expected a nonempty regular file"));
         }
-        let extract = extension(&path).eq_ignore_ascii_case("zip")
-            && !info.block_extract
-            && !supports(info, "zip");
-        if extract {
-            let mut archive = open_archive(File::open(&path)?)?;
-            let (index, member) = select_member(&archive, |path| supports(info, extension(path)))?;
-            let handling = overrides.handling(&member, info);
-            let file = archive.by_index(index)?;
-            let size = file.size();
-            if handling.need_fullpath {
-                // Never use an archive-supplied path for a filesystem write.
-                let extension = extension(&member);
-                if extension.is_empty() || !extension.bytes().all(|b| b.is_ascii_alphanumeric()) {
-                    return Err(io::Error::other("unsafe ZIP member extension"));
-                }
-                let dir = TempDir::new()?;
-                let output = dir.0.join(format!("content.{extension}"));
-                copy_checked(file, size, File::create_new(&output)?)?;
-                return Self::full_path(&output, Some(dir));
-            }
-            let name = file.name()?.into_owned();
-            return Self::in_memory(&path, Some(&name), file, size, handling.persistent_data);
+        let ext = extension(&path);
+        let native_archive = info.block_extract || supports(info, ext);
+        if is_archive_extension(ext) && !native_archive {
+            return with_member(
+                &path,
+                |member| supports(info, extension(member)),
+                |_, _| Ok(()),
+                |name, size, file| {
+                    let member = Path::new(name);
+                    let handling = overrides.handling(member, info);
+                    if !handling.need_fullpath {
+                        return Self::in_memory(
+                            &path,
+                            Some(name),
+                            file,
+                            size,
+                            handling.persistent_data,
+                        );
+                    }
+                    // Never use an archive-supplied path for a filesystem write.
+                    let extension = extension(member);
+                    if extension.is_empty() || !extension.bytes().all(|b| b.is_ascii_alphanumeric())
+                    {
+                        return Err(io::Error::other("unsafe archive member extension"));
+                    }
+                    let dir = TempDir::new()?;
+                    let output = dir.0.join(format!("content.{extension}"));
+                    copy_checked(file, size, File::create_new(&output)?)?;
+                    Self::full_path(&output, Some(dir))
+                },
+            );
         }
         if handling.need_fullpath {
             Self::full_path(&path, None)
@@ -182,6 +191,10 @@ impl Content {
         })
     }
 
+    pub(super) fn matches(&self, info: &SystemInfo) -> bool {
+        info.extensions.is_empty() || supports(info, self.ext.to_str().expect("UTF-8 extension"))
+    }
+
     pub(super) fn extended(&self) -> retro_game_info_ext {
         let game = self.game_info();
         let (archive_path, archive_file) = match &self.archive {
@@ -203,7 +216,7 @@ impl Content {
         }
     }
 
-    /// Read the actual selected bytes, not ZIP metadata or an extraction path.
+    /// Read the actual selected bytes, not archive metadata or an extraction path.
     pub(super) fn reader(&self) -> io::Result<Box<dyn Read + '_>> {
         match &self.data {
             Some(bytes) => Ok(Box::new(bytes.as_slice())),
@@ -305,6 +318,71 @@ fn le32(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
 }
 
+mod seven_zip;
+
+/// Archive formats the frontend can decode for cartridge cores.
+pub fn is_archive_extension(ext: &str) -> bool {
+    ext.eq_ignore_ascii_case("zip") || ext.eq_ignore_ascii_case("7z")
+}
+
+fn with_member<T>(
+    path: &Path,
+    matches: impl Fn(&Path) -> bool,
+    check: impl FnOnce(&str, u64) -> io::Result<()>,
+    consume: impl FnMut(&str, u64, &mut dyn Read) -> io::Result<T>,
+) -> io::Result<T> {
+    let source = File::open(path)?;
+    if extension(path).eq_ignore_ascii_case("7z") {
+        return seven_zip::decode(source, matches, check, consume);
+    }
+    with_zip_member(source, matches, check, consume)
+}
+
+fn with_zip_member<T>(
+    source: File,
+    matches: impl Fn(&Path) -> bool,
+    check: impl FnOnce(&str, u64) -> io::Result<()>,
+    consume: impl FnOnce(&str, u64, &mut dyn Read) -> io::Result<T>,
+) -> io::Result<T> {
+    let mut archive = open_archive(source)?;
+    let (index, _) = select_member(&archive, matches)?;
+    let mut file = archive.by_index(index)?;
+    let name = file.name()?.into_owned();
+    check(&name, file.size())?;
+    consume(&name, file.size(), &mut file)
+}
+
+/// Read a unique matching ZIP or 7z member with the same limits as playback.
+/// An empty extension list matches all regular files.
+pub fn read_archive_member(path: &Path, extensions: &[String]) -> io::Result<(String, Vec<u8>)> {
+    read_archive_member_checked(path, extensions, |_, _| Ok(()))
+}
+
+/// Check the selected name and declared size before decoding any file data.
+pub fn read_archive_member_checked(
+    path: &Path,
+    extensions: &[String],
+    check: impl FnOnce(&str, u64) -> io::Result<()>,
+) -> io::Result<(String, Vec<u8>)> {
+    with_member(path, matching(extensions), check, read_member)
+}
+
+fn matching(extensions: &[String]) -> impl Fn(&Path) -> bool {
+    move |path| {
+        extensions.is_empty()
+            || path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+    }
+}
+
+fn read_member(name: &str, size: u64, reader: &mut dyn Read) -> io::Result<(String, Vec<u8>)> {
+    let mut data = Vec::new();
+    copy_checked(reader, size, &mut data)?;
+    Ok((name.to_owned(), data))
+}
+
 /// Read one unambiguous content member using the loader's ZIP limits and
 /// safety checks, without loading a core or extracting anything to disk.
 /// An empty extension list requires exactly one regular file in the archive.
@@ -319,21 +397,7 @@ pub fn read_zip_member_checked(
     extensions: &[String],
     check: impl FnOnce(&str, u64) -> io::Result<()>,
 ) -> io::Result<(String, Vec<u8>)> {
-    let mut archive = open_archive(File::open(path)?)?;
-    let (index, _) = select_member(&archive, |path| {
-        extensions.is_empty()
-            || path
-                .extension()
-                .and_then(|s| s.to_str())
-                .is_some_and(|ext| extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
-    })?;
-    let file = archive.by_index(index)?;
-    let name = file.name()?.into_owned();
-    let size = file.size();
-    check(&name, size)?;
-    let mut data = Vec::new();
-    copy_checked(file, size, &mut data)?;
-    Ok((name, data))
+    with_zip_member(File::open(path)?, matching(extensions), check, read_member)
 }
 
 fn select_member<R: Read + Seek>(
@@ -486,6 +550,91 @@ mod tests {
         assert!(ext.data.is_null() && !ext.file_in_archive);
     }
 
+    fn seven_zip(dir: &TempDir, names: &[&str]) -> PathBuf {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
+        let path = dir.0.join("fixture.7Z");
+        let mut writer = ArchiveWriter::new(File::create(&path).unwrap()).unwrap();
+        writer
+            .push_archive_entries(
+                names
+                    .iter()
+                    .map(|name| ArchiveEntry::new_file(name))
+                    .collect(),
+                names
+                    .iter()
+                    .map(|name| SourceReader::new(name.as_bytes()))
+                    .collect(),
+            )
+            .unwrap();
+        writer.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn seven_zip_rejects_unsafe_and_ambiguous_members() {
+        let dir = TempDir::new().unwrap();
+        fails(&seven_zip(&dir, &["note.txt"]), "no matching");
+        fails(&seven_zip(&dir, &["a.bin", "b.rom"]), "multiple matching");
+        fails(&seven_zip(&dir, &["../note.txt", "a.bin"]), "unsafe");
+        fails(&seven_zip(&dir, &["a.bin", "a.bin"]), "duplicate");
+    }
+
+    #[test]
+    fn seven_zip_checks_host_limits_before_decoding_and_detects_corruption() {
+        let dir = TempDir::new().unwrap();
+        let path = seven_zip(&dir, &["game.rom"]);
+        let mut bytes = fs::read(&path).unwrap();
+        // The first packed stream follows the fixed 32-byte signature header.
+        bytes[32] ^= 0xff;
+        fs::write(&path, bytes).unwrap();
+        let err = read_archive_member_checked(&path, &[], |name, size| {
+            assert_eq!((name, size), ("game.rom", 8));
+            Err(io::Error::other("host limit"))
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "host limit");
+        assert!(prepare(&path, &core()).is_err());
+    }
+
+    #[test]
+    fn seven_zip_preserves_destination_errors() {
+        let dir = TempDir::new().unwrap();
+        let path = seven_zip(&dir, &["game.rom"]);
+        let error = with_member(
+            &path,
+            |_| true,
+            |_, _| Ok(()),
+            |_, _, _| Err::<(), _>(io::Error::from(io::ErrorKind::PermissionDenied)),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn invalid_seven_zip_requires_native_handling() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.0.join("game.7Z");
+        fs::write(&path, b"opaque").unwrap();
+        for need_fullpath in [false, true] {
+            let mut info = SystemInfo {
+                need_fullpath,
+                ..core()
+            };
+            assert!(
+                matches!(prepare(&path, &info), Err(CoreError::Content(e)) if e.contains("extract .7z"))
+            );
+            info.block_extract = true;
+            assert!(prepare(&path, &info).is_ok());
+            info.block_extract = false;
+            info.extensions.push("7z".into());
+            let content = prepare(&path, &info).unwrap();
+            assert_eq!(
+                content.data.as_deref(),
+                (!need_fullpath).then_some(b"opaque".as_slice())
+            );
+        }
+    }
+
     #[test]
     fn block_extract_or_native_zip_bypasses_archive_parsing_in_both_modes() {
         let dir = TempDir::new().unwrap();
@@ -514,9 +663,21 @@ mod tests {
     #[test]
     fn selects_one_nested_member_and_keeps_extraction_until_drop() {
         let dir = TempDir::new().unwrap();
-        let path = archive(&dir, &["note.txt", "nested/game.RoM"]);
-        let memory = prepare(&path, &core()).unwrap();
+        for path in [
+            archive(&dir, &["note.txt", "nested/game.RoM"]),
+            seven_zip(&dir, &["note.txt", "nested/game.RoM"]),
+        ] {
+            check_nested_member(&path);
+        }
+    }
+
+    fn check_nested_member(path: &Path) {
+        let memory = prepare(path, &core()).unwrap();
         assert_eq!(memory.data.unwrap(), b"nested/game.RoM");
+        assert_eq!(
+            read_archive_member(path, &core().extensions).unwrap(),
+            ("nested/game.RoM".into(), b"nested/game.RoM".to_vec())
+        );
         assert_eq!(
             memory.path.to_str().unwrap(),
             format!("{}#nested/game.RoM", path.display())
@@ -526,7 +687,7 @@ mod tests {
             need_fullpath: true,
             ..core()
         };
-        let direct = prepare(&path, &info).unwrap();
+        let direct = prepare(path, &info).unwrap();
         let output = PathBuf::from(direct.path.to_str().unwrap());
         assert!(direct.game_info().data.is_null());
         assert_eq!(fs::read(&output).unwrap(), b"nested/game.RoM");

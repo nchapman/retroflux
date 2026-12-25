@@ -1,13 +1,16 @@
 //! Launch, storage and application lifecycle shared by the SDL2 and SDL 1.2 hosts.
 pub use retroflux_frontend::emulators::Mapping;
-use retroflux_frontend::emulators::{Installation, SelectedCore};
+use retroflux_frontend::emulators::Resolver;
+use retroflux_frontend::playback::LaunchPlan;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub use retroflux_frontend::environment::card::{Profile, Storage};
 use retroflux_frontend::playback::{Game, log_launch};
-use retroflux_frontend::{AppResult, Application, Draw, Event, Launch, Presentation};
+use retroflux_frontend::{
+    Activity, AppResult, Application, Draw, Event, Launch, Presentation, WakeSources,
+};
 use retroflux_input::{Button, Pad};
 
 #[path = "../../linux_power.rs"]
@@ -30,18 +33,22 @@ pub fn lessui<D: Profile>(device: D) -> AppResult<Storage<D>> {
     )
 }
 
-pub fn select_core<D>(
+pub fn launch_plan<D>(
     storage: &Storage<D>,
-    launch: &Launch,
+    launch: Launch,
     extra: Option<&Mapping>,
-) -> Result<SelectedCore, String> {
+) -> Result<LaunchPlan, String> {
+    resolver(storage, extra)?.plan(launch)
+}
+
+pub fn resolver<D>(storage: &Storage<D>, extra: Option<&Mapping>) -> Result<Resolver, String> {
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-    Installation::BesideExecutable {
-        executable: &executable,
-        roms: &storage.roms,
+    Ok(Resolver::beside_executable(
+        &executable,
+        &storage.roms,
+        &storage.saves,
         extra,
-    }
-    .resolve(launch)
+    ))
 }
 
 fn draw(
@@ -76,7 +83,7 @@ pub struct Session<F> {
     size: (u32, u32),
     ready: Option<PathBuf>,
     pad: Pad,
-    pub focused: bool,
+    focused: bool,
     pub dirty: bool,
 }
 
@@ -140,6 +147,29 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         }
     }
 
+    pub fn focused(&self) -> bool {
+        self.focused
+    }
+
+    // SDL can deliver loss and regain in one batch. Forward each edge before
+    // the next input event rather than sampling only the final focus state.
+    pub fn set_focused(&mut self, focused: bool) {
+        if self.focused == focused {
+            return;
+        }
+        self.focused = focused;
+        self.sync_activity();
+        if !focused {
+            // set_activity cancelled frontend input; release the physical pad too.
+            self.pad = Pad::default();
+            self.sample();
+        }
+    }
+
+    fn sync_activity(&mut self) {
+        self.dirty |= self.app.set_activity(Activity::window(self.focused, true));
+    }
+
     pub fn reset(&mut self) {
         self.pad = Pad::default();
         self.app.reset_input();
@@ -153,13 +183,12 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
 
     /// Process worker teardown before the host restores the library driver.
     pub fn advance(&mut self, screen: &mut impl Presentation) {
-        if let Some(game) = self.app.game() {
-            game.set_active(self.focused);
-            if game.finished() {
-                self.app.finished(Some(screen));
-                self.dirty = true;
-            }
+        if self.app.game().is_some_and(|game| game.finished()) {
+            self.app.finished(Some(screen));
+            self.dirty = true;
         }
+        // A launch or teardown can change the activity recipient without a focus event.
+        self.sync_activity();
         let now = Instant::now();
         if self.focused
             && self
@@ -169,7 +198,6 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         {
             self.sample();
         }
-        self.dirty |= self.app.set_menu_active(self.focused);
         self.dirty |= self.app.update();
     }
 
@@ -181,7 +209,9 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         &mut self,
         render: impl FnOnce(&mut Application<Game>, (u32, u32), &mut dyn FnMut()) -> AppResult<Draw>,
     ) -> AppResult<u32> {
-        if self.dirty || self.app.deadline().is_some_and(|due| due <= Instant::now()) {
+        if self.dirty
+            || self.focused && self.app.deadline().is_some_and(|due| due <= Instant::now())
+        {
             self.dirty = draw(&mut self.ready, |before| {
                 render(&mut self.app, self.size, before)
             })?;
@@ -190,20 +220,19 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
     }
 
     pub fn timeout(&mut self) -> u32 {
-        let repeat = self.app.game().and_then(|game| game.repeat_deadline());
-        // Bound even an idle wait so a failed SDL push or worker panic cannot
-        // strand the host. Round up to avoid spinning near a repeat deadline.
+        let now = Instant::now();
+        // Even an idle wait is bounded in case a worker or SDL wake fails.
         let delay = self
             .app
-            .deadline()
-            .into_iter()
-            .chain(repeat)
-            .chain(
-                self.dirty
-                    .then(|| Instant::now() + Duration::from_millis(16)),
+            .next_wake(
+                now,
+                Activity::window(self.focused, true),
+                WakeSources {
+                    poll_pad: false,
+                    retry_draw: self.dirty,
+                },
             )
-            .min()
-            .map(|due| due.saturating_duration_since(Instant::now()))
+            .map(|due| due.saturating_duration_since(now))
             .unwrap_or(Duration::MAX);
         delay.as_micros().div_ceil(1000).clamp(1, 1000) as u32
     }
@@ -258,6 +287,37 @@ pub fn verify_state(game: &mut Game, end: Instant, mut wait: impl FnMut()) -> Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_round_trip_before_advance_resumes_the_library() -> AppResult<()> {
+        use retroflux_frontend::{Platform, menu::Menu};
+
+        let theme = tempfile::tempdir()?;
+        std::fs::write(
+            theme.path().join("capabilities.xml"),
+            "<themeCapabilities/>",
+        )?;
+        for (platform, size) in [
+            (Platform::TrimuiBrick, (1024, 768)),
+            (Platform::MiyooMini, (640, 480)),
+        ] {
+            let mut menu = Menu::new(None, true);
+            menu.set_theme(theme.path(), Default::default())?;
+            let app = Application::new(platform, menu);
+            let mut host = Session::new(app, size, None, |_| unreachable!());
+
+            let mut held = Pad::default();
+            held.buttons[Button::Down as usize] = true;
+            host.handle(Action::Pad(held));
+            host.set_focused(false);
+            assert_eq!(host.pad, Pad::default());
+            host.dirty = false;
+            host.set_focused(true);
+            assert!(host.dirty, "resuming suspended theme media needs a repaint");
+            assert!(!host.app.set_menu_active(true), "already resumed");
+        }
+        Ok(())
+    }
 
     #[test]
     fn ready_follows_the_first_successful_presentation_only() -> AppResult<()> {

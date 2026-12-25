@@ -223,6 +223,15 @@ impl Callbacks {
         self.active_motors.get_mut().clear();
     }
 
+    pub fn step_failed(&self) {
+        if let Some(env) = self.environment {
+            // RetroArch 69a4f0e runloop.c treats SHUTDOWN as a stop without
+            // an error status. Always send it even if this extension is refused.
+            // SAFETY: The marker takes no payload and runs inside retro_run.
+            unsafe { env(sys::RETROFLUX_ENVIRONMENT_STEP_FAILED, ptr::null_mut()) };
+        }
+    }
+
     pub fn shutdown(&mut self) {
         self.stop_rumble(None);
         if let Some(env) = self.environment.take() {
@@ -428,6 +437,20 @@ pub(super) struct VideoBridge<'a> {
 }
 
 impl VideoSink for VideoBridge<'_> {
+    fn set_rotation(&mut self, turns: u32) -> bool {
+        let Some(env) = self.bridge.cb.environment else {
+            return false;
+        };
+        let mut rotation = turns % 4;
+        // SAFETY: The registered callback borrows one unsigned integer synchronously.
+        unsafe {
+            env(
+                sys::RETRO_ENVIRONMENT_SET_ROTATION,
+                (&raw mut rotation).cast(),
+            )
+        }
+    }
+
     fn graphics(&mut self) -> Option<&mut dyn retroflux_core::graphics::Graphics> {
         self.bridge.hardware.borrow().as_ref()?;
         Some(self)

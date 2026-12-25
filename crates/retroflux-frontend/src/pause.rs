@@ -44,6 +44,7 @@ enum Action {
     Resume,
     Save,
     Load,
+    Advance,
     Reset,
     Quit,
     Edit(Edit),
@@ -63,14 +64,14 @@ impl Panel {
         page: Page,
         settings: Option<&Snapshot>,
         player: usize,
-        platform: Platform,
+        capabilities: crate::Capabilities,
     ) -> Self {
         Self {
             name: match page {
                 Page::Pause | Page::Category(_) => name,
                 _ => "Game settings".into(),
             },
-            rows: pages::rows(&page, settings, player, platform),
+            rows: pages::rows(&page, settings, player, capabilities),
             page,
             cursor: ListState::default(),
         }
@@ -81,8 +82,13 @@ impl Panel {
         self.rows.get(index)
     }
 
-    fn rebuild(&mut self, settings: &Snapshot, player: usize, platform: Platform) -> bool {
-        let rows = pages::rows(&self.page, Some(settings), player, platform);
+    fn rebuild(
+        &mut self,
+        settings: &Snapshot,
+        player: usize,
+        capabilities: crate::Capabilities,
+    ) -> bool {
+        let rows = pages::rows(&self.page, Some(settings), player, capabilities);
         // Dependencies may insert or hide rows above the setting that changed.
         let index = self.selected().and_then(|selected| {
             rows.iter()
@@ -104,7 +110,7 @@ impl Panel {
 }
 
 pub struct Menu {
-    platform: Platform,
+    capabilities: crate::Capabilities,
     frame: Option<Frame<Hit>>,
     pub(crate) cadence: crate::cadence::Cadence,
     pub(crate) next_motion: Option<std::time::Instant>,
@@ -194,7 +200,7 @@ impl Menu {
 
     pub(crate) fn with_ui(game_title: &str, platform: Platform, ui: Ui) -> Self {
         Self {
-            platform,
+            capabilities: platform.capabilities(),
             frame: None,
             cadence: Default::default(),
             next_motion: None,
@@ -204,7 +210,13 @@ impl Menu {
             zoom: 1.,
             system: None,
             battery: None,
-            panel: Panel::new(game_title.into(), Page::Pause, None, 0, platform),
+            panel: Panel::new(
+                game_title.into(),
+                Page::Pause,
+                None,
+                0,
+                platform.capabilities(),
+            ),
             parents: Vec::new(),
             settings: None,
             player: 0,
@@ -226,9 +238,12 @@ impl Menu {
         }
         self.invalidate_frame();
         for panel in &mut self.parents {
-            panel.rebuild(&settings, self.player, self.platform);
+            panel.rebuild(&settings, self.player, self.capabilities);
         }
-        if !self.panel.rebuild(&settings, self.player, self.platform) {
+        if !self
+            .panel
+            .rebuild(&settings, self.player, self.capabilities)
+        {
             self.picker = None;
             self.confirming = None;
         } else if let Some(cursor) = &mut self.picker
@@ -262,7 +277,7 @@ impl Menu {
             page,
             self.settings.as_deref(),
             self.player,
-            self.platform,
+            self.capabilities,
         );
     }
 
@@ -278,7 +293,7 @@ impl Menu {
     fn set_player(&mut self, player: usize) {
         self.player = player;
         self.panel
-            .rebuild(self.settings.as_ref().unwrap(), player, self.platform);
+            .rebuild(self.settings.as_ref().unwrap(), player, self.capabilities);
     }
 
     fn key(&mut self, code: Key, repeat: bool) -> Option<Action> {
@@ -358,7 +373,7 @@ impl Menu {
                     page.clone(),
                     self.settings.as_deref(),
                     self.player,
-                    self.platform,
+                    self.capabilities,
                 );
                 self.parents.push(std::mem::replace(&mut self.panel, next));
             }
@@ -396,7 +411,7 @@ impl Menu {
         None
     }
 
-    /// Only resume and a confirmed reset return control to gameplay.
+    /// Only explicit resume returns control to gameplay.
     pub fn dispatch(&mut self, code: Key, repeat: bool, mut command: impl FnMut(Command)) -> bool {
         self.invalidate_frame();
         let selecting = self.selecting_slot();
@@ -406,10 +421,8 @@ impl Menu {
         }
         match self.key(code, repeat) {
             Some(Action::Resume) => return true,
-            Some(Action::Reset) => {
-                command(Command::Reset);
-                return true;
-            }
+            Some(Action::Advance) => command(Command::Advance),
+            Some(Action::Reset) => command(Command::Reset),
             Some(Action::Save) => command(Command::Save),
             Some(Action::Load) => command(Command::Load),
             Some(Action::Quit) => command(Command::Quit),

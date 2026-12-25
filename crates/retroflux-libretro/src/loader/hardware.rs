@@ -1,5 +1,6 @@
 //! Hardware contexts for Linux and macOS. The core owns GL state, not the window.
 
+use std::cell::Cell;
 use std::ffi::{CStr, c_void};
 #[cfg(target_os = "linux")]
 use std::sync::LazyLock;
@@ -75,6 +76,7 @@ const PACK_INVERT_MESA: u32 = 0x8758;
 
 struct Target {
     gl: glow::Context,
+    lost: Cell<bool>,
     framebuffer: glow::Framebuffer,
     // Renderbuffers outlive the context in a GLES share group.
     attachments: Vec<glow::Renderbuffer>,
@@ -180,7 +182,7 @@ impl Drop for Gl {
     fn drop(&mut self) {
         // Named attachments survive a shared context. Bind once for both
         // the display bridge and target, and never delete under a foreign GL.
-        if self.target.is_some() {
+        if self.target.is_some() && !self.lost() {
             match self.bind() {
                 Ok(_current) => {
                     #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -322,7 +324,11 @@ impl Hardware {
 
     pub(super) fn destroy_callback(&self) -> retro_hw_context_reset_t {
         match self {
-            Self::Gl(gl) => gl.target.as_ref().and(gl.request.context_destroy),
+            Self::Gl(gl) => gl
+                .target
+                .as_ref()
+                .filter(|t| !t.lost.get())
+                .and(gl.request.context_destroy),
             Self::Vulkan { request, ready, .. } => {
                 ready.then_some(request.context_destroy).flatten()
             }
@@ -530,8 +536,19 @@ impl Gl {
         None
     }
 
-    #[cfg(target_os = "linux")]
+    fn lost(&self) -> bool {
+        self.target.as_ref().is_some_and(|target| target.lost.get())
+    }
+
     pub(super) fn bind(&self) -> Result<Current, CoreError> {
+        if self.lost() {
+            return Err(CoreError::Hardware("GL context lost".into()));
+        }
+        self.make_current()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn make_current(&self) -> Result<Current, CoreError> {
         if self.egl.get_current_context().is_some() {
             return Err(CoreError::Hardware(
                 "owner thread already has a current EGL context".into(),
@@ -636,6 +653,7 @@ impl Target {
             }
             let framebuffer = gl.create_framebuffer()?;
             let mut target = Self {
+                lost: Cell::new(false),
                 pack_row_bytes: gl.supported_extensions().contains("GL_APPLE_row_bytes"),
                 pack_invert: gl.supported_extensions().contains("GL_MESA_pack_invert"),
                 gl,
@@ -729,12 +747,26 @@ impl Target {
         }
     }
 
+    // Loss can be reported only once. Never retry a fallback transfer or
+    // delete names on a context already known to be lost.
+    fn no_error(&self) -> Result<bool, &'static str> {
+        if self.lost.get() {
+            return Err("GL context lost");
+        }
+        // SAFETY: Transfer callers have checked the current GL context.
+        let error = unsafe { self.gl.get_error() };
+        if error == glow::CONTEXT_LOST {
+            self.lost.set(true);
+            return Err("GL context lost");
+        }
+        Ok(error == glow::NO_ERROR)
+    }
+
     fn clear_errors(&self) -> Result<(), &'static str> {
         // GL errors are sticky. Ignore stale errors from the core, but
         // bound the drain in case the context itself was lost.
         for _ in 0..8 {
-            // SAFETY: Both transfer paths have checked the current GL context.
-            if unsafe { self.gl.get_error() } == glow::NO_ERROR {
+            if self.no_error()? {
                 return Ok(());
             }
         }
@@ -778,7 +810,7 @@ impl Target {
             let read = gl.get_parameter_i32(glow::READ_BUFFER);
             gl.read_buffer(glow::COLOR_ATTACHMENT0);
             // Never hand a host pointer to GL if tight packing failed.
-            let ready = gl.get_error() == glow::NO_ERROR;
+            let ready = self.no_error()?;
             if ready {
                 gl.read_pixels(
                     0,
@@ -796,7 +828,7 @@ impl Target {
             }
             gl.bind_buffer(glow::PIXEL_PACK_BUFFER, pack);
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, fbo);
-            if gl.get_error() != glow::NO_ERROR || !ready {
+            if !self.no_error()? || !ready {
                 return Err("GL frame readback failed");
             }
         }

@@ -1,5 +1,5 @@
 //! Construct the menu from capabilities of this session, not emulator names.
-use crate::Platform;
+use crate::Capabilities;
 use retroflux_input::Button;
 use retroflux_video::Scale;
 
@@ -185,7 +185,7 @@ pub(super) fn rows(
     page: &Page,
     settings: Option<&Snapshot>,
     player: usize,
-    platform: Platform,
+    capabilities: Capabilities,
 ) -> Vec<Row> {
     use Page::*;
     if *page == Pause {
@@ -197,6 +197,7 @@ pub(super) fn rows(
         if settings.is_some() {
             rows.push(Row::open("Game Settings", "", Frontend));
         }
+        rows.push(Row::run("Frame Advance", "", Action::Advance));
         rows.push(Row::run("Reset", "", Action::Reset));
         rows.push(Row::run("Quit Game", "", Action::Quit));
         return rows;
@@ -220,7 +221,7 @@ pub(super) fn rows(
                 "Aspect",
                 ["Aspect", "Integer"].map(|s| (s.into(), s.into())).into(),
             )];
-            if platform != Platform::MiyooMini
+            if !capabilities.rgb565_only
                 && let Some(enabled) = front.video.scanlines
             {
                 rows.push(Row::toggle(
@@ -348,18 +349,22 @@ pub(super) fn rows(
                 }
             }
             rows.extend(other);
+            rows.push(Row::choice(
+                "Stick to D-pad",
+                "Automatic unless the game reads a stick. Forced reserves the chosen stick.",
+                Field::StickDpad(player),
+                front.stick_mode(player),
+                "Off",
+                crate::settings::STICK_MODES
+                    .map(|(_, label)| (label.into(), label.into()))
+                    .into(),
+            ));
             rows
         }
         Shortcuts => {
             let mut rows = vec![Row::toggle(
                 "Open Menu",
-                match platform {
-                    Platform::Desktop => "Both stick clicks and F1 always work.",
-                    Platform::Android => "Both stick clicks and Android Back always work.",
-                    Platform::TrimuiBrick | Platform::Rg40xxV | Platform::MiyooMini => {
-                        "The Menu button always works."
-                    }
-                },
+                capabilities.menu_hint,
                 Field::Menu,
                 front.shortcuts.start_select,
                 ["L3 + R3", "Start + Select"],

@@ -281,7 +281,7 @@ impl Route<'_> {
     ) -> AppResult<()> {
         prefix.check_layout(self.single_pad, &self.layout)?;
         prefix.check_content(self.start.content.unwrap())?;
-        for frame in 1..=prefix.frames {
+        for frame in 1..=prefix.frames() {
             let input = Frame(prefix.read_frame()?);
             let actual = self.advance(live, frame as usize, input)?;
             if actual.shutdown {
@@ -291,7 +291,10 @@ impl Route<'_> {
             seen.insert(actual.hashes[0]);
             self.steps.push((input, actual));
         }
-        eprintln!("Replayed {} prefix frames before decisions", prefix.frames);
+        eprintln!(
+            "Replayed {} prefix frames before decisions",
+            prefix.frames()
+        );
         Ok(())
     }
 
@@ -320,7 +323,7 @@ impl Route<'_> {
         let recording = Replay::open(path)?;
         recording.check_layout(self.single_pad, &self.layout)?;
         recording.check_content(self.start.content.unwrap())?;
-        if recording.frames != self.steps.len() as u64 {
+        if recording.frames() != self.steps.len() as u64 {
             return Err("recording length differs from route".into());
         }
         Ok(recording)
@@ -743,7 +746,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         .get_one::<PathBuf>("prefix-input")
         .map(|path| Replay::open(path))
         .transpose()?;
-    let prefix_frames = prefix.as_ref().map_or(0, |p| p.frames);
+    let prefix_frames = prefix.as_ref().map_or(0, Replay::frames);
     if prefix_frames > MAX_PREFIX_FRAMES && stop_file.is_none() {
         return Err(format!("playtest prefix exceeds {MAX_PREFIX_FRAMES} frames").into());
     }

@@ -8,9 +8,11 @@ publish.workspace = true
 [features]
 default = ["gpu"]
 gles = []
+vulkan = ["dep:ash"]
 gpu = ["dep:retroflux-gpu", "dep:pollster", "dep:wgpu"]
 
 [dependencies]
+ash = { workspace = true, optional = true }
 retroflux-core.workspace = true
 retroflux-gpu = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }

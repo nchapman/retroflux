@@ -67,8 +67,12 @@ Themes/another-theme/capabilities.xml
 On Android put these directories beside the ROM library directory. On Linux
 handhelds use Retroflux's data directory. Use trusted local directories, not
 symlinks. Restart after installing or removing files. At startup the menu
-checks up to 256 immediate entries in `Themes/` and lists up to 64 valid
+scans the immediate entries in `Themes/`, checks manifests in the first 256
+visible direct directories by filename and lists up to 64 valid
 manifests including `Theme/`, using the theme name or folder name.
+If `Themes/` contains more than 4096 entries (including hidden files), the
+menu skips that collection rather than showing an arbitrary subset. The
+separate `Theme/` directory remains available.
 
 Press **Start** (keyboard **S**) → **Theme**. Select an installation or
 **Stock**, then confirm to switch immediately and return to the library.

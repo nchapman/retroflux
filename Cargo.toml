@@ -33,6 +33,7 @@ zune-jpeg = "0.5"
 proc-macro2 = "1"
 quote = "1"
 pollster = "0.4"
+raw-window-handle = "0.6"
 rtrb = "0.4.1"
 sdl2 = "0.38"
 serde = { version = "1", features = ["derive"] }
@@ -49,6 +50,7 @@ ureq = { version = "3.6", default-features = false }
 wgpu = "31"
 winit = "0.30"
 zstd = { version = "0.13", default-features = false }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["deflate"] }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 retroflux-cpu-macros = { path = "crates/retroflux-cpu-macros" }
 retroflux-recording = { path = "crates/retroflux-recording" }

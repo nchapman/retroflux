@@ -1,6 +1,6 @@
 use retroflux_frontend::AppResult;
-use retroflux_frontend::emulators::SelectedCore;
 use retroflux_frontend::playback::Game;
+use retroflux_frontend::playback::LaunchPlan;
 use sdl2::event::{Event as SdlEvent, EventType, WindowEvent};
 use sdl2::joystick::Joystick;
 use std::path::PathBuf;
@@ -24,6 +24,11 @@ pub struct Drawable {
 }
 
 impl Drawable {
+    fn input_active(&self, window: Option<u32>, keyboard_focus: Option<u32>) -> bool {
+        // Direct displays have no SDL window to receive keyboard focus.
+        !self.minimized && (window.is_none() || window == keyboard_focus)
+    }
+
     fn reset(&mut self) {
         // A new native session may already hold this flag.
         self.minimized = false;
@@ -114,27 +119,21 @@ fn open(device: Device, joysticks: &sdl2::JoystickSubsystem, index: u32) -> Opti
     }
 }
 
-pub fn open_core(core: SelectedCore) -> Result<retroflux_libretro::LibretroCore, String> {
-    core.open_with(|path| {
-        #[allow(unsafe_code)]
-        // SAFETY: Only the trusted installation or an explicit --trusted-core
-        // can supply the path. The host joins each worker before reloading.
-        unsafe { retroflux_libretro::LibretroCore::open_reusable(path) }.map_err(|e| e.to_string())
-    })
+pub fn open_core(path: &std::path::Path) -> Result<retroflux_libretro::LibretroCore, String> {
+    #[allow(unsafe_code)]
+    // SAFETY: Only the trusted installation or an explicit --trusted-core
+    // can supply the path. The host joins each worker before reloading.
+    unsafe { retroflux_libretro::LibretroCore::open_reusable(path) }.map_err(|e| e.to_string())
 }
 
 pub fn start(
-    storage: &Storage,
-    launch: retroflux_frontend::Launch,
-    core: SelectedCore,
+    plan: LaunchPlan,
     api: HardwareApi,
     wake: impl Fn() + Send + 'static,
 ) -> Result<Game, String> {
-    Game::start_libretro(
-        launch,
-        &storage.saves,
-        move || {
-            let mut core = open_core(core)?;
+    plan.start(
+        move |path| {
+            let mut core = open_core(path)?;
             core.set_hardware_api(api);
             Ok(core)
         },
@@ -155,6 +154,8 @@ pub fn run(
         .map(|(path, types)| Mapping::new(&path, &types, &storage.roms))
         .transpose()?;
     let mut app = storage.application(mapping.iter().flat_map(Mapping::extensions))?;
+    let resolver = retroflux_handheld::resolver(&storage, mapping.as_ref())?;
+    app.set_resolver(resolver.clone());
     let mut screens = Screens::open(device, fullscreen, &mut app)?;
     let events = sdl.event()?;
     let mut pump = sdl.event_pump()?;
@@ -168,140 +169,171 @@ pub fn run(
     let wakes = Wakes::default();
     let mut controls = Controls::new(device);
     let mut host = Session::new(app, device.size(), ready, |launch| {
-        let core = retroflux_handheld::select_core(&storage, &launch, mapping.as_ref())?;
-        let (game, display) = drivers::start(
-            &storage,
-            launch,
-            core,
-            library_vulkan.get(),
-            wakes.sender(&events),
-        )?;
+        let plan = resolver.plan(launch)?;
+        let (game, display) = drivers::start(plan, library_vulkan.get(), wakes.sender(&events))?;
         started.send(display).map_err(|_| "display closed")?;
         Ok(game)
     });
+    let keyboard = sdl.keyboard();
+    let input_active = |screens: &Screens| {
+        screens
+            .drawable
+            .input_active(screens.window_id(), keyboard.focused_window_id())
+    };
+    host.set_focused(input_active(&screens));
     // Cancel pending requests before Game's join on every exit, including
     // propagation of a draw error. The actual windows outlive both.
     let launches = queued;
     let mut pending: Option<Pending> = None;
     let mut refresh_millihertz = screens.refresh();
     host.app.set_display_refresh_millihertz(refresh_millihertz);
-    'main: loop {
-        if let Some(launch) = &mut pending {
-            host.advance(&mut launch.display);
-        } else {
-            match screens.panel.as_mut().expect("library presenter") {
-                Renderer::Gles(p) => host.advance(p.as_mut()),
-                Renderer::Vulkan(p) => host.advance(p.as_mut()),
+    let result = (|| -> AppResult<()> {
+        'main: loop {
+            if let Some(launch) = &mut pending {
+                host.advance(&mut launch.display);
+            } else {
+                match screens.panel.as_mut().expect("library presenter") {
+                    Renderer::Gles(p) => host.advance(p.as_mut()),
+                    Renderer::Vulkan(p) => host.advance(p.as_mut()),
+                }
             }
-        }
-        let previous_window = screens.window_id();
-        if pending.is_some() && !host.app.playing() {
-            pending = None;
-            screens.restore(&mut host.app)?;
-        }
-        if let Ok(launch) = launches.try_recv() {
-            pending = Some(launch);
-        }
-        let ready = match &mut pending {
-            Some(launch) => screens.service(launch, &mut host.app)?,
-            None => true,
-        };
-        if screens.window_id() != previous_window {
-            screens.drawable.reset();
-            controls = Controls::new(device);
-            host.focused = true;
-            host.reset();
-            host.dirty = true;
-            refresh_millihertz = screens.refresh();
-            host.app.set_display_refresh_millihertz(refresh_millihertz);
-        }
-        let timeout = if ready && screens.drawable.suspended.load(Ordering::Acquire) {
-            // Keep dirty work for restoration without spinning on a past deadline.
-            1000
-        } else if ready {
-            host.render_with(|app, _, before| screens.draw(pending.as_mut(), app, before))?
-        } else {
-            // Also service requests when an SDL notice couldn't be queued.
-            16
-        };
-        let first = pump.wait_event_timeout(timeout);
-        let mut check_display = false;
-        for event in first.into_iter().chain(pump.poll_iter()).take(128) {
-            let id = stick.as_ref().map(Joystick::instance_id);
-            match event {
-                // Failed startup windows can leave focus or close events queued.
-                SdlEvent::Window { window_id, .. } if Some(window_id) != screens.window_id() => {
-                    continue;
-                }
-                SdlEvent::Quit { .. }
-                | SdlEvent::Window {
-                    win_event: WindowEvent::Close,
-                    ..
-                } => break 'main,
-                SdlEvent::Display { .. } => check_display = true,
-                SdlEvent::Window { win_event, .. } => {
-                    screens.drawable.update(win_event);
-                    check_display |= matches!(
-                        win_event,
-                        WindowEvent::DisplayChanged(_)
-                            | WindowEvent::Moved(..)
-                            | WindowEvent::Resized(..)
-                            | WindowEvent::SizeChanged(..)
-                            | WindowEvent::FocusGained
-                            | WindowEvent::Restored
-                    );
-                    match win_event {
-                        WindowEvent::FocusLost | WindowEvent::Minimized => {
-                            host.focused = false;
-                            controls = Controls::new(device);
-                            host.reset();
-                        }
-                        WindowEvent::FocusGained => host.focused = true,
-                        WindowEvent::Exposed
-                        | WindowEvent::Restored
-                        | WindowEvent::Maximized
-                        | WindowEvent::SizeChanged(..)
-                        | WindowEvent::Resized(..) => (),
-                        _ => continue,
-                    }
-                    host.dirty = true;
-                }
-                SdlEvent::JoyDeviceRemoved { which, .. } if Some(which) == id => {
-                    stick = None;
-                    controls = Controls::new(device);
+            let previous_window = screens.window_id();
+            if pending.is_some() && !host.app.playing() {
+                pending = None;
+                screens.restore(&mut host.app)?;
+            }
+            if let Ok(launch) = launches.try_recv() {
+                pending = Some(launch);
+            }
+            let ready = match &mut pending {
+                Some(launch) => screens.service(launch, &mut host.app)?,
+                None => true,
+            };
+            if screens.window_id() != previous_window {
+                screens.drawable.reset();
+                controls = Controls::new(device);
+                host.set_focused(input_active(&screens));
+                if host.focused() {
                     host.reset();
                 }
-                SdlEvent::JoyDeviceAdded { which, .. } if stick.is_none() => {
-                    stick = open(device, &joysticks, which)
-                }
-                _ if wakes.received(&event) => host.dirty |= host.app.playing(),
-                _ if host.focused => {
-                    if let Some(action) = controls.handle(&event, id)
-                        && !host.handle(action)
+                host.dirty = true;
+                refresh_millihertz = screens.refresh();
+                host.app.set_display_refresh_millihertz(refresh_millihertz);
+            }
+            let timeout = if ready && screens.drawable.suspended.load(Ordering::Acquire) {
+                // Keep dirty work for restoration without spinning on a past deadline.
+                1000
+            } else if ready {
+                host.render_with(|app, _, before| screens.draw(pending.as_mut(), app, before))?
+            } else {
+                // Also service requests when an SDL notice couldn't be queued.
+                16
+            };
+            let first = pump.wait_event_timeout(timeout);
+            let mut check_display = false;
+            for event in first.into_iter().chain(pump.poll_iter()).take(128) {
+                let id = stick.as_ref().map(Joystick::instance_id);
+                match event {
+                    // Failed startup windows can leave focus or close events queued.
+                    SdlEvent::Window { window_id, .. }
+                        if Some(window_id) != screens.window_id() =>
                     {
-                        break 'main;
+                        continue;
                     }
+                    SdlEvent::Quit { .. }
+                    | SdlEvent::Window {
+                        win_event: WindowEvent::Close,
+                        ..
+                    } => break 'main,
+                    SdlEvent::Display { .. } => check_display = true,
+                    SdlEvent::Window { win_event, .. } => {
+                        screens.drawable.update(win_event);
+                        check_display |= matches!(
+                            win_event,
+                            WindowEvent::DisplayChanged(_)
+                                | WindowEvent::Moved(..)
+                                | WindowEvent::Resized(..)
+                                | WindowEvent::SizeChanged(..)
+                                | WindowEvent::FocusGained
+                                | WindowEvent::Restored
+                        );
+                        let focused = match win_event {
+                            WindowEvent::FocusLost | WindowEvent::Minimized => false,
+                            // Restoring a window need not generate a focus event.
+                            WindowEvent::FocusGained
+                            | WindowEvent::Exposed
+                            | WindowEvent::Restored
+                            | WindowEvent::Maximized => input_active(&screens),
+                            WindowEvent::SizeChanged(..) | WindowEvent::Resized(..) => {
+                                host.focused()
+                            }
+                            _ => continue,
+                        };
+                        if host.focused() && !focused {
+                            controls = Controls::new(device);
+                        }
+                        host.set_focused(focused);
+                        host.dirty = true;
+                    }
+                    SdlEvent::JoyDeviceRemoved { which, .. } if Some(which) == id => {
+                        stick = None;
+                        controls = Controls::new(device);
+                        host.reset();
+                    }
+                    SdlEvent::JoyDeviceAdded { which, .. } if stick.is_none() => {
+                        stick = open(device, &joysticks, which)
+                    }
+                    _ if wakes.received(&event) => host.dirty |= host.app.playing(),
+                    _ if host.focused() => {
+                        if let Some(action) = controls.handle(&event, id)
+                            && !host.handle(action)
+                        {
+                            break 'main;
+                        }
+                    }
+                    _ => (),
                 }
-                _ => (),
+            }
+            if check_display {
+                let rate = screens.refresh();
+                if rate != refresh_millihertz {
+                    refresh_millihertz = rate;
+                    host.app.set_display_refresh_millihertz(rate);
+                }
             }
         }
-        if check_display {
-            let rate = screens.refresh();
-            if rate != refresh_millihertz {
-                refresh_millihertz = rate;
-                host.app.set_display_refresh_millihertz(rate);
-            }
-        }
-    }
+        Ok(())
+    })();
     drop(launches);
     drop(pending);
-    host.app.close()?;
-    Ok(())
+    host.app.shutdown(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_without_focus_event_uses_current_keyboard_focus() {
+        let mut drawable = Drawable::default();
+        let window = Some(7);
+        drawable.update(WindowEvent::Minimized);
+        drawable.update(WindowEvent::FocusGained);
+        assert!(!drawable.input_active(window, window));
+        drawable.update(WindowEvent::Restored);
+        assert!(!drawable.input_active(window, None));
+        assert!(drawable.input_active(window, window));
+    }
+
+    #[test]
+    fn driver_switch_does_not_inherit_the_previous_windows_focus() {
+        let mut drawable = Drawable::default();
+        drawable.update(WindowEvent::Minimized);
+        drawable.reset();
+        assert!(!drawable.input_active(Some(8), Some(7)));
+        assert!(drawable.input_active(Some(8), Some(8)));
+        assert!(drawable.input_active(None, None));
+    }
 
     #[test]
     fn minimized_suspends_host_and_worker_until_drawable_again() {

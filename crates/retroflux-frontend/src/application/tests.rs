@@ -463,7 +463,7 @@ fn library_playtime_accumulates_once_on_return_and_shutdown() {
 }
 
 #[test]
-fn android_close_persists_playtime_once_without_another_menu_poll() {
+fn android_destroy_without_terminate_persists_playtime_once_without_another_menu_poll() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = library_app(temp.path());
     app.platform = Platform::Android;
@@ -476,8 +476,13 @@ fn android_close_persists_playtime_once_without_another_menu_poll() {
         panic!("expected a successful first frame");
     };
     *start -= Duration::from_secs(30);
-    app.close().unwrap();
-    app.close().unwrap();
+    // Destroy can arrive with the game still active and its surface live.
+    // Mirror Host::release_surface before shutdown, with no intervening suspend.
+    app.reset_graphics();
+    assert!(app.playing());
+    app.shutdown(Ok(())).unwrap();
+    assert!(!app.playing());
+    app.shutdown(Ok(())).unwrap();
     drop(app);
 
     let mut reopened = library_app(temp.path());
@@ -512,6 +517,19 @@ fn failed_unpresented_and_direct_starts_do_not_record_the_selected_game() {
     app.finished(None::<&mut Surface>);
     settle(&mut app);
     assert_eq!(app.input(confirm()).unwrap().game, original);
+}
+
+#[test]
+fn shutdown_reports_display_and_finish_errors_and_consumes_backend_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = library_app(temp.path());
+    app.input(Event::Button(Button::A, false)).unwrap();
+    let _video = start_game(&mut app);
+    app.game().unwrap().control.finish_error = Some("save failed".into());
+    let error = app.shutdown(Err("display lost".into())).unwrap_err();
+    assert_eq!(error.to_string(), "display lost; closing game: save failed");
+    assert!(!app.playing());
+    app.shutdown(Ok(())).unwrap();
 }
 
 #[test]
@@ -683,7 +701,7 @@ fn persistent_indicator_yields_to_the_pause_menu_and_returns_on_resume() {
 }
 
 #[test]
-fn shortcuts_stay_blocked_until_the_load_succeeds() {
+fn paused_load_keeps_shortcuts_blocked_until_explicit_resume() {
     use pad::Input;
 
     let (mut app, _) = running_game();
@@ -707,7 +725,9 @@ fn shortcuts_stay_blocked_until_the_load_succeeds() {
         ..Status::default()
     });
     screen.draw(&mut surface, (1024, 768), || {}).unwrap();
-    assert!(!screen.menu_open());
+    assert!(screen.menu_open());
+    assert_eq!(screen.control.paused, [true]);
+    screen.key(Key::Back, false);
     assert_eq!(screen.control.paused, [true, false]);
     screen
         .control

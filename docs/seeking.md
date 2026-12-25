@@ -34,6 +34,12 @@ fn inspect<E: Emulator>(route: &Path, rom: &[u8]) -> Result<(), CoreError> {
 }
 ```
 
+For a firmware-dependent workload, use
+`SeekIndex::<E>::build_with_firmware(route, content, options, firmware, limits)`.
+Pass the same slice of (name, bytes) pairs as for a native session. The index
+borrows those inputs for both the initial run and every fresh load; `build`
+supplies an empty slice. As with content, the cache budget excludes these bytes.
+
 Frames are **one-based**: the result for 901 shows the machine **after**
 input 901. `Diagnostic` owns the input, final AV mode and step status,
 current system and video RAM views, save RAM, RTC and a local output digest.

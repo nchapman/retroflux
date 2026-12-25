@@ -303,3 +303,125 @@ fn cancel_search_returns_through_each_action_without_applying_the_query() {
     }
     assert!(menu.playable());
 }
+
+fn emulator_library(base: &Path, play: bool) -> (Menu, crate::emulators::Resolver) {
+    let roms = base.join("roms/gb");
+    fs::create_dir_all(&roms).unwrap();
+    fs::write(roms.join("Amber.gb"), []).unwrap();
+    let cores = base.join("Cores");
+    fs::create_dir(&cores).unwrap();
+    fs::write(
+        cores.join(format!("gambatte_libretro{}", std::env::consts::DLL_SUFFIX)),
+        [],
+    )
+    .unwrap();
+    let root = crate::environment::Root::open(base).unwrap();
+    let resolver = crate::emulators::Resolver::new(&root, base.join("package")).unwrap();
+    let mut menu = library(base, play);
+    menu.set_resolver(resolver.clone());
+    settle(&mut menu);
+    (menu, resolver)
+}
+
+#[test]
+fn emulator_taps_select_each_scope_and_back_restores_focus() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut menu, resolver) = emulator_library(temp.path(), true);
+    let game = menu.apply(Message::Browse(0)).unwrap();
+    let mut ui = crate::ui::new();
+    let view = Viewport::new(320, 240, 480., 1.).unwrap();
+    let tap = |menu: &mut Menu, ui: &mut Ui, message| {
+        let frame = menu.layout(ui, view);
+        let hit = (0..240).find_map(|y| frame.hit_test(160., y as f32).filter(|&&m| m == message));
+        assert_eq!(hit, Some(&message));
+        assert!(menu.apply(*hit.unwrap()).is_none());
+    };
+    menu.apply(Message::Actions);
+    tap(&mut menu, &mut ui, Message::Emulator);
+    assert!(!menu.playable());
+    assert!(menu.apply(Message::StartFresh).is_none());
+    for system in [true, false] {
+        let scope = Message::EmulatorScope(system);
+        tap(&mut menu, &mut ui, scope);
+        assert_eq!(
+            focused(&mut ui, &mut menu),
+            Some(Message::EmulatorChoice(0))
+        );
+        menu.apply(Message::EmulatorChoice(usize::MAX));
+        assert_eq!(resolver.choice(&game, system).unwrap(), None);
+        tap(&mut menu, &mut ui, Message::EmulatorChoice(1));
+        assert_eq!(
+            resolver.choice(&game, system).unwrap().as_deref(),
+            Some("gambatte")
+        );
+        assert_eq!(focused(&mut ui, &mut menu), Some(scope));
+        menu.apply(scope);
+        assert_eq!(
+            focused(&mut ui, &mut menu),
+            Some(Message::EmulatorChoice(1))
+        );
+        menu.apply(Message::Back);
+        assert_eq!(focused(&mut ui, &mut menu), Some(scope));
+        menu.apply(scope);
+        tap(&mut menu, &mut ui, Message::EmulatorChoice(0));
+        assert_eq!(resolver.choice(&game, system).unwrap(), None);
+    }
+    for expected in [Message::Emulator, Message::Browse(0)] {
+        menu.apply(Message::Back);
+        assert_eq!(focused(&mut ui, &mut menu), Some(expected));
+    }
+}
+
+#[test]
+fn emulator_revalidates_cached_choices_and_allows_clearing_a_missing_core() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut menu, resolver) = emulator_library(temp.path(), true);
+    let game = menu.apply(Message::Browse(0)).unwrap();
+    let mut ui = crate::ui::new();
+    resolver.choose(&game, true, Some("gambatte")).unwrap();
+    menu.apply(Message::Actions);
+    menu.apply(Message::Emulator);
+    fs::write(
+        temp.path().join("Cores/gambatte_libretro.info"),
+        "supported_extensions = nes",
+    )
+    .unwrap();
+    focused(&mut ui, &mut menu);
+    menu.apply(Message::EmulatorScope(false));
+    focused(&mut ui, &mut menu);
+    assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    let stale = focused(&mut ui, &mut menu).unwrap();
+    assert_eq!(stale, Message::EmulatorChoice(1));
+    menu.apply(stale);
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Back));
+    assert_eq!(resolver.choice(&game, false).unwrap(), None);
+    menu.apply(Message::Back);
+    menu.apply(Message::Actions);
+    menu.apply(Message::Actions);
+    menu.apply(Message::Emulator);
+    menu.apply(Message::EmulatorScope(false));
+    assert_eq!(focused(&mut ui, &mut menu), None, "missing core guidance");
+    menu.apply(Message::Back);
+    menu.apply(Message::EmulatorScope(true));
+    assert_eq!(
+        focused(&mut ui, &mut menu),
+        Some(Message::EmulatorChoice(0))
+    );
+    menu.apply(Message::EmulatorChoice(0));
+    assert_eq!(resolver.choice(&game, true).unwrap(), None);
+}
+
+#[test]
+fn emulator_actions_cannot_write_from_browse_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut menu, _) = emulator_library(temp.path(), false);
+    menu.apply(Message::Actions);
+    menu.apply(Message::Emulator);
+    menu.apply(Message::EmulatorScope(true));
+    menu.apply(Message::EmulatorChoice(1));
+    assert_eq!(
+        focused(&mut crate::ui::new(), &mut menu),
+        Some(Message::Details)
+    );
+    assert!(!temp.path().join("Saves").exists());
+}

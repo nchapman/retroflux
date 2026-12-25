@@ -10,6 +10,7 @@ impl Row {
             Target::Run(Action::Resume) => row.icon(Icon::Play).trailing(Trailing::Chevron),
             Target::Run(Action::Save) => row.icon(Icon::Save).trailing(Trailing::Chevron),
             Target::Run(Action::Load) => row.icon(Icon::Load).trailing(Trailing::Chevron),
+            Target::Run(Action::Advance) => row.icon(Icon::Clock).trailing(Trailing::Chevron),
             Target::Run(Action::Reset) => row.icon(Icon::Reset).trailing(Trailing::Chevron),
             Target::Run(Action::Quit) => row.icon(Icon::Quit).trailing(Trailing::Chevron),
             Target::Open(Page::Frontend) => row.icon(Icon::Settings).trailing(Trailing::Chevron),

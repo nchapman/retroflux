@@ -137,16 +137,13 @@ impl MenuPad {
             self.held = None;
             return false;
         };
-        let repeat = if let Some(held) = &mut self.held
-            && held.button == key
-        {
-            if matches!(key, Key::Accept | Key::Back | Key::Clear) || !held.repeat(now) {
-                return false;
-            }
-            true
-        } else {
-            self.held = Some(Held::new(key, now));
-            false
+        let Some(repeat) = crate::repeat::sample(
+            &mut self.held,
+            key,
+            !matches!(key, Key::Accept | Key::Back | Key::Clear),
+            now,
+        ) else {
+            return false;
         };
         self.tx.try_send(Input::Key(key, repeat)).is_ok()
     }

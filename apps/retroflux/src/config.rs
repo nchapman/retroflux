@@ -26,6 +26,8 @@ pub enum Recording {
 pub struct LaunchConfig {
     pub core: PathBuf,
     pub content: Option<PathBuf>,
+    pub subsystem: Option<String>,
+    pub components: Vec<Option<PathBuf>>,
     pub directories: Directories,
     pub mode: Mode,
     pub frames: Option<usize>,
@@ -55,6 +57,13 @@ impl LaunchConfig {
         Ok(Self {
             core: path("core").unwrap(),
             content: path("content"),
+            subsystem: args.get_one::<String>("subsystem").cloned(),
+            components: args
+                .get_many::<PathBuf>("component")
+                .into_iter()
+                .flatten()
+                .map(|p| (p.as_os_str() != "-").then(|| p.clone()))
+                .collect(),
             directories: Directories {
                 system: path("system-dir").unwrap(),
                 save: path("save-dir").unwrap(),
@@ -109,6 +118,25 @@ mod tests {
         assert_eq!(record.recording, Some(Recording::Record("out.rfr".into())));
         assert_eq!(replay.recording, Some(Recording::Replay("in.rfr".into())));
         assert!(!record.save_ram && !replay.save_ram);
+    }
+
+    #[test]
+    fn subsystem_slots_are_explicit_and_do_not_mix_with_plain_content() {
+        for flags in [
+            &["--frames", "1", "--subsystem", "link"][..],
+            &["--frames", "1", "--component", "game"],
+            &[
+                "--frames",
+                "1",
+                "--subsystem",
+                "link",
+                "--component",
+                "game",
+                "other",
+            ],
+        ] {
+            assert!(parse(flags).is_err());
+        }
     }
 
     #[test]

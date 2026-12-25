@@ -114,7 +114,7 @@ pub fn compare_with_firmware<A: Emulator, B: Emulator>(
             return Err(Error::Duplicate(channel));
         }
     }
-    if replay.remaining_frames() != replay.frames {
+    if replay.remaining_frames() != replay.frames() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "comparison requires a fresh recording",
@@ -148,7 +148,7 @@ pub fn compare_with_firmware<A: Emulator, B: Emulator>(
         if !differences.is_empty()
             || reference_shutdown
             || candidate_shutdown
-            || frame == replay.frames
+            || frame == replay.frames()
         {
             return Ok(Comparison {
                 frame,

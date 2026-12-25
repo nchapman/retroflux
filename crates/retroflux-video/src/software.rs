@@ -77,6 +77,7 @@ pub(crate) enum Image<'a> {
 /// Retains only the latest software frame, copying borrowed pixels on submission.
 #[derive(Clone, Default)]
 pub struct SoftwareVideo {
+    rotation: crate::Rotation,
     external: Option<External>,
     pixels: Arc<Pixels>,
     prefer_rgb565: bool,
@@ -87,6 +88,10 @@ pub struct SoftwareVideo {
 }
 
 impl SoftwareVideo {
+    pub fn rotation(&self) -> crate::Rotation {
+        self.rotation
+    }
+
     /// Surface callback failures after a step even when no redraw is possible.
     pub fn check(&self) -> Result<(), &'static str> {
         self.error.map_or(Ok(()), Err)
@@ -253,6 +258,11 @@ fn expand5(value: u16) -> u8 {
 }
 
 impl VideoSink for SoftwareVideo {
+    fn set_rotation(&mut self, turns: u32) -> bool {
+        self.rotation = crate::Rotation::new(turns);
+        true
+    }
+
     fn submit_frame(&mut self, frame: VideoFrame<'_>) {
         self.external = None;
         self.presentations += 1;
@@ -296,6 +306,16 @@ impl Viewport {
         geometry: Geometry,
         scale: Scale,
     ) -> Option<Self> {
+        Self::oriented(surface, frame, geometry, scale, false)
+    }
+
+    pub(crate) fn oriented(
+        surface: (u32, u32),
+        frame: (u32, u32),
+        geometry: Geometry,
+        scale: Scale,
+        invert: bool,
+    ) -> Option<Self> {
         let (sw, sh) = surface;
         if [sw, sh, frame.0, frame.1, geometry.width, geometry.height].contains(&0) {
             return None;
@@ -307,6 +327,7 @@ impl Viewport {
         if !aspect.is_finite() || aspect <= 0.0 {
             return None;
         }
+        let aspect = if invert { aspect.recip() } else { aspect };
         let width_at = |height| (f64::from(height) * aspect).round().max(1.0);
         let mut multiple = 0;
         if scale == Scale::Integer {

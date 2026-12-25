@@ -162,6 +162,66 @@ fn rejected_inputs_preserve_the_last_presentable_frame() -> Result<()> {
 }
 
 #[test]
+fn failed_surface_rebuild_stops_before_acquiring_or_consuming_a_frame() -> Result<()> {
+    let renderer = noop_renderer(Bgra8Unorm)?;
+    let (mut tx, mut rx) = crate::frame_channel();
+    tx.submit_frame(VideoFrame {
+        data: &0x00112233_u32.to_ne_bytes(),
+        width: 1,
+        height: 1,
+        pitch: 4,
+        format: PixelFormat::Xrgb8888,
+    });
+    tx.publish(SQUARE)?;
+    let mut config = wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format: Bgra8Unorm,
+        color_space: wgpu::SurfaceColorSpace::Auto,
+        width: 4,
+        height: 4,
+        desired_maximum_frame_latency: 2,
+        present_mode: wgpu::PresentMode::Fifo,
+        alpha_mode: wgpu::CompositeAlphaMode::Auto,
+        view_formats: vec![],
+    };
+    for (work, size) in [(Rebuild::None, (8, 8)), (Rebuild::Surface, (4, 4))] {
+        let result = select_latest(&mut rx, || {
+            acquire_image(
+                &renderer,
+                &mut config,
+                size,
+                work,
+                |next| {
+                    assert_eq!((next.width, next.height), size);
+                    // Noop has no window surfaces. Trigger real device validation.
+                    let _ = render_target(&renderer, Bgra8Unorm, 0, 4);
+                },
+                || panic!("must not acquire after a failed configuration"),
+            )
+            .map(Some)
+            .map_err(|(failure, message)| {
+                assert_eq!(failure, Failure::Fatal);
+                message.into()
+            })
+        });
+        let Err(error) = result else {
+            panic!("expected a configuration error")
+        };
+        assert!(
+            error.to_string().contains("surface configuration"),
+            "{error}"
+        );
+        assert_eq!((config.width, config.height), (4, 4));
+    }
+    let (_, video, _) = select_latest(&mut rx, || Ok(Some(())))?.unwrap();
+    assert_eq!(
+        video.unwrap().take_upload()?.unwrap().2,
+        [0x11, 0x22, 0x33, 255]
+    );
+    Ok(())
+}
+
+#[test]
 fn failed_submission_does_not_mark_the_frame_displayed() -> Result<()> {
     let mut renderer = noop_renderer(Bgra8Unorm)?;
     renderer.upload((1, 1, &BLUE))?;

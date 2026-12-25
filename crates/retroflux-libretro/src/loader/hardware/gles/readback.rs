@@ -59,7 +59,7 @@ impl Target {
                     (field, previous)
                 })
             });
-            let ready = gl.get_error() == glow::NO_ERROR;
+            let ready = self.no_error()?;
             if ready {
                 gl.read_pixels(
                     0,
@@ -81,7 +81,7 @@ impl Target {
                 gl.read_buffer(read as u32);
             }
             gl.bind_framebuffer(point, old);
-            if gl.get_error() != glow::NO_ERROR || !ready {
+            if !self.no_error()? || !ready {
                 return Err("GLES frame readback failed");
             }
         }
@@ -133,14 +133,16 @@ impl Hardware {
                 0,
             );
             let result = if gl.check_framebuffer_status(point) == glow::FRAMEBUFFER_COMPLETE
-                && gl.get_error() == glow::NO_ERROR
+                && target.no_error()?
             {
                 target.read_gles(fbo, width, height, &mut pixels)
             } else {
                 Err("incomplete GLES capture target")
             };
-            gl.bind_framebuffer(point, old);
-            gl.delete_framebuffer(fbo);
+            if !target.lost.get() {
+                gl.bind_framebuffer(point, old);
+                gl.delete_framebuffer(fbo);
+            }
             result?;
         }
         if frame.bottom_left {

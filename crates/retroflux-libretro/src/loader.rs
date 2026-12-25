@@ -23,6 +23,7 @@ mod native;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use native::{
     HandheldSurface, NativeComposition, NativeOverlay, NativePresentation, NativeWindow,
+    WaylandWindow,
 };
 #[cfg(all(
     any(
@@ -38,6 +39,8 @@ mod perf;
 mod report;
 mod rumble;
 mod session;
+mod subsystem;
+pub use subsystem::{Subsystem, SubsystemMemory, SubsystemRom};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod vulkan;
 
@@ -81,6 +84,9 @@ pub enum HardwareApi {
     /// Permit any compatible GLES tier with this presentation share group.
     #[cfg(all(target_os = "linux", feature = "gles"))]
     SharedGles(GlesOutput),
+    /// Vulkan-only host surface, installed by [LibretroCore::request_handheld_vulkan].
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    HandheldVulkan,
     /// Session-specific driver selection. Install both providers with
     /// [LibretroCore::request_handheld_drivers] before loading content.
     #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
@@ -94,6 +100,8 @@ impl HardwareApi {
     fn allows_vulkan(self) -> bool {
         match self {
             Self::Auto | Self::Vulkan => true,
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            Self::HandheldVulkan => true,
             #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
             Self::Handheld { .. } => true,
             _ => false,
@@ -146,15 +154,31 @@ impl LibretroCore {
     /// Returning None leaves presentation to the ordinary video sink.
     ///
     /// # Safety
-    /// The returned window must be dedicated to this session. Do not create
-    /// another renderer until startup reports no native presenter or teardown
-    /// has finished.
+    /// The returned window must be dedicated to this session. Its Wayland
+    /// display and surface must stay paired, valid and usable on the session
+    /// thread while retained. Do not create another renderer until startup
+    /// reports no native presenter or teardown has finished.
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub unsafe fn request_native_window(
         &mut self,
         request: impl FnOnce() -> Option<NativeWindow> + 'static,
     ) {
         self.request_window = Some(Box::new(request));
+    }
+
+    /// Request a host-owned Vulkan surface only if a core asks for Vulkan.
+    /// Reject unavailable targets during negotiation so software can take over.
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn request_handheld_vulkan(
+        &mut self,
+        vulkan: impl FnOnce() -> Option<std::sync::Arc<dyn HandheldSurface>> + 'static,
+    ) {
+        self.api = HardwareApi::HandheldVulkan;
+        self.request_window = Some(Box::new(move || vulkan().map(NativeWindow::handheld)));
+        #[cfg(feature = "gles")]
+        {
+            self.request_gles = None;
+        }
     }
 
     /// Request the matching presenter only when a core asks for hardware.
@@ -169,8 +193,8 @@ impl LibretroCore {
         vulkan: impl FnOnce() -> Option<std::sync::Arc<dyn HandheldSurface>> + 'static,
         gles: impl FnMut() -> Result<Option<GlesOutput>, String> + 'static,
     ) {
+        self.request_handheld_vulkan(vulkan);
         self.api = HardwareApi::Handheld { prefer_vulkan };
-        self.request_window = Some(Box::new(move || vulkan().map(NativeWindow::handheld)));
         self.request_gles = Some(Box::new(gles));
     }
 
@@ -198,10 +222,11 @@ impl LibretroCore {
     /// during submission, and frontend strings must not be modified or freed.
     /// Serialization must leave initialized bytes on success. State buffers
     /// are valid only for the synchronous call; restore input is read-only.
-    /// Non-null standard memory regions must provide the reported count of
+    /// Non-null standard and subsystem memory regions must provide the reported count of
     /// initialized, readable bytes in one allocation until the next core call.
     /// They must not alias frontend storage or be accessed asynchronously.
-    /// Save RAM and RTC storage must additionally be exclusively writable for restores.
+    /// Save RAM, RTC and declared subsystem save storage must additionally
+    /// be exclusively writable for restores.
     /// Performance counters must be initialized and exclusively writable during
     /// each register, start or stop callback, including on worker threads.
     /// No callbacks may outlive deinitialization. Symbol names and API version
@@ -286,7 +311,7 @@ impl LibretroCore {
         self.api = api;
     }
 
-    /// Report the host's initial run-loop pacing, independent of frame-time callbacks.
+    /// Report initial pacing. Manual steps always use the frame-time reference.
     pub fn set_pacing(&mut self, pacing: Pacing) {
         self.pacing = pacing;
     }

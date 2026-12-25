@@ -28,7 +28,7 @@ pub struct ShaderPass<'a> {
     pub wgsl: &'a str,
 }
 
-pub(super) const NEAREST: &str = "fn effect(uv: vec2f) -> vec4f { return nearest(uv); }";
+pub(super) use crate::frame_shader::NEAREST;
 
 pub(super) fn pipeline(
     device: &wgpu::Device,
@@ -40,9 +40,7 @@ pub(super) fn pipeline(
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Frame effect"),
-        source: wgpu::ShaderSource::Wgsl(
-            format!("{}\n{effect}", include_str!("../frame.wgsl")).into(),
-        ),
+        source: wgpu::ShaderSource::Wgsl(crate::frame_shader::source(effect).into()),
     });
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("Frame effect"),
@@ -115,7 +113,7 @@ impl Chain {
         &'a mut self,
         encoder: &mut wgpu::CommandEncoder,
         frame: &'a Frame,
-        rect: Viewport,
+        viewport_size: (u32, u32),
         create: impl Fn((u32, u32)) -> Image,
     ) -> (&'a Image, Option<&'a wgpu::RenderPipeline>) {
         let source = self.source.run(
@@ -125,13 +123,9 @@ impl Chain {
             frame.fresh,
             &create,
         );
-        let image = self.viewport.run(
-            encoder,
-            source,
-            (rect.width, rect.height),
-            frame.fresh,
-            create,
-        );
+        let image = self
+            .viewport
+            .run(encoder, source, viewport_size, frame.fresh, create);
         (image, self.output.as_ref())
     }
 }
@@ -175,7 +169,12 @@ impl Stage {
         };
         for (index, pipeline) in self.pipelines.iter().enumerate() {
             let target = &self.targets[index % 2];
-            input.draw(&mut render_pass(encoder, &target.view), pipeline, rect);
+            input.draw(
+                &mut render_pass(encoder, &target.view),
+                pipeline,
+                rect,
+                Default::default(),
+            );
             input = target;
         }
         input

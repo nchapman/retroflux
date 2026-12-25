@@ -41,10 +41,10 @@ pub(super) fn stream(
     let (first, last) = args
         .get_one::<RangeInclusive<u64>>("frames")
         .cloned()
-        .unwrap_or(1..=replay.frames)
+        .unwrap_or(1..=replay.frames())
         .into_inner();
-    if last > replay.frames {
-        return Err(format!("--frames outside recording ({} frames)", replay.frames).into());
+    if last > replay.frames() {
+        return Err(format!("--frames outside recording ({} frames)", replay.frames()).into());
     }
     for _ in 1..first {
         replay.read_frame()?;

@@ -9,6 +9,11 @@ mod bindings;
 
 pub use bindings::*;
 
+/// Optional Retroflux extension, not part of the generated libretro ABI.
+/// During retro_run, send this payload-free failure marker before SHUTDOWN.
+/// The high bytes tag the private command as "RF".
+pub const RETROFLUX_ENVIRONMENT_STEP_FAILED: u32 = RETRO_ENVIRONMENT_PRIVATE | 0x5244_0001;
+
 #[cfg(feature = "vulkan")]
 pub mod vulkan;
 

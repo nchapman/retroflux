@@ -153,7 +153,6 @@ fn custom_data_directory_is_used_for_metadata_and_media() {
         root,
         ListingOptions {
             data_dir: Some(data.clone()),
-            ..Default::default()
         },
     );
     let roots = catalog.read_root(&["gb"]).unwrap();

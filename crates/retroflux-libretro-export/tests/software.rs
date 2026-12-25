@@ -109,6 +109,9 @@ impl Emulator for Port {
                 assert!(!frame.message("bad\0text", 1));
             }
         }
+        let turns = LOG.with_borrow(|log| log.rotations.len() as u32);
+        let accepted = frame.set_rotation(turns);
+        assert_eq!(accepted, LOG.with_borrow(|log| log.accept));
         if !frame.repeat_frame() {
             if self.wide {
                 frame.present(Pixels::Xrgb1555(&[[1, 2]]));
@@ -151,6 +154,7 @@ thread_local! { static LOG: RefCell<Log> = RefCell::default(); }
 struct Log {
     accept: bool,
     fixed_rate: bool,
+    rotations: Vec<u32>,
     viewports: usize,
     probes: usize,
     pads: Vec<u16>,
@@ -170,6 +174,10 @@ unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
             match cmd {
                 sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => return true,
                 sys::RETRO_ENVIRONMENT_GET_INPUT_BITMASKS => return log.bitmasks,
+                sys::RETRO_ENVIRONMENT_SET_ROTATION => {
+                    log.rotations.push(data.cast::<u32>().read());
+                    return log.accept;
+                }
                 sys::RETRO_ENVIRONMENT_SET_GEOMETRY => log.viewports += 1,
                 sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO => {
                     let info = &*data.cast::<sys::retro_system_av_info>();
@@ -286,6 +294,7 @@ fn live_mode_rejection_acceptance_and_lazy_repeat() {
     assert_eq!(log.inputs[0], [0; 6]);
     assert_eq!(log.inputs[1], [-5, -2, -6, -4, -3, -1]);
     assert_eq!(log.modes, [(2, 50.); 4]);
+    assert_eq!(log.rotations, [0, 1, 2, 3, 0]);
     assert_eq!(log.messages, [(b"wide".to_vec(), 25)]);
     assert_eq!(log.probes, 2);
     assert_eq!(

@@ -6,8 +6,10 @@ mod bundled;
 pub(crate) use bundled::bundled_extensions;
 pub use bundled::fixture_system;
 use bundled::{bundled_core, is_bundled_id};
-pub mod desktop;
-#[cfg(feature = "playback")]
 mod installed;
+mod metadata;
+mod resolver;
+pub use installed::Mapping;
 #[cfg(feature = "playback")]
-pub use installed::{Installation, Mapping, SelectedCore};
+pub(crate) use resolver::Storage;
+pub use resolver::{Candidate, Resolver, SelectedCore};

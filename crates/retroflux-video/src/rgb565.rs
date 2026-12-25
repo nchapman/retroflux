@@ -92,12 +92,14 @@ impl<'a> Rgb565<'a> {
         scaler: &mut Rgb565Scaler,
     ) -> Result<(), &'static str> {
         use crate::software::Image;
+        let rotation = video.rotation();
         let (w, h, image) = video.image()?;
-        let rect =
-            Viewport::fit(self.size, (w, h), geometry, scale).ok_or("invalid video viewport")?;
+        let rect = rotation
+            .fit(self.size, (w, h), geometry, scale)
+            .ok_or("invalid video viewport")?;
         match image {
-            Image::Rgb565(pixels) => self.blit(rect, (w, h), pixels, scaler),
-            Image::Rgba(pixels) => self.blit(rect, (w, h), pixels, scaler),
+            Image::Rgb565(pixels) => self.blit(rect, (w, h), pixels, scaler, rotation),
+            Image::Rgba(pixels) => self.blit(rect, (w, h), pixels, scaler, rotation),
         }
         Ok(())
     }
@@ -119,6 +121,7 @@ impl<'a> Rgb565<'a> {
                 (w, h),
                 &rgba,
                 &mut Rgb565Scaler::default(),
+                Default::default(),
             );
         }
         Ok(())
@@ -130,7 +133,10 @@ impl<'a> Rgb565<'a> {
         (w, h): (u32, u32),
         pixels: &[impl SourcePixel],
         scaler: &mut Rgb565Scaler,
+        rotation: crate::Rotation,
     ) {
+        let source = (w, h);
+        let (w, h) = rotation.size(source);
         let columns = scaler.columns(w as usize, rect.width as usize);
         let width = self.size.0 as usize;
         let left = rect.x as usize;
@@ -149,10 +155,19 @@ impl<'a> Rgb565<'a> {
                 dst.copy_from_slice(pixels);
                 continue;
             }
-            let src = &pixels[sy * w as usize..(sy + 1) * w as usize];
             dst[..left].fill(0);
             dst[right..].fill(0);
-            scale_row(src, &mut dst[left..right], columns);
+            if rotation.turns() == 0 {
+                let src = &pixels[sy * w as usize..(sy + 1) * w as usize];
+                scale_row(src, &mut dst[left..right], columns);
+            } else {
+                for (pixel, sx) in dst[left..right]
+                    .iter_mut()
+                    .zip(centers(w as usize, rect.width as usize))
+                {
+                    *pixel = pixels[rotation.source_index(source, sx as u32, sy as u32)].rgb565();
+                }
+            }
             previous = Some((sy, dst));
         }
         for row in rows {

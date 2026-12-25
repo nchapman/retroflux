@@ -2,6 +2,7 @@ use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder};
 use gilrs::{Axis, Button as Physical, EventType, GamepadId, Gilrs};
 use retroflux_core::RumbleMotor;
 
+use crate::live::trigger_pressure;
 use crate::{Button, PLAYERS, Pad};
 
 /// A single device context for the lifetime of windowed playback.
@@ -35,9 +36,13 @@ impl Gamepads {
         self.connected
             .extend(self.devices.gamepads().map(|(id, _)| id));
         sample_ports(&mut self.slots, &self.connected, |id| {
-            self.devices
-                .connected_gamepad(id)
-                .map(|pad| read_pad(|button| pad.is_pressed(button), |axis| pad.value(axis)))
+            self.devices.connected_gamepad(id).map(|pad| {
+                read_pad(
+                    |button| pad.is_pressed(button),
+                    |axis| pad.value(axis),
+                    |button| pad.button_data(button).map_or(0.0, |data| data.value()),
+                )
+            })
         })
     }
 
@@ -178,7 +183,11 @@ fn assign<T: Eq + Copy>(slots: &mut [Option<T>; PLAYERS], connected: &[T]) {
     }
 }
 
-fn read_pad(pressed: impl Fn(Physical) -> bool, value: impl Fn(Axis) -> f32) -> Pad {
+fn read_pad(
+    pressed: impl Fn(Physical) -> bool,
+    value: impl Fn(Axis) -> f32,
+    travel: impl Fn(Physical) -> f32,
+) -> Pad {
     let buttons = Button::ALL.map(|button| {
         pressed(match button {
             Button::B => Physical::South,
@@ -203,6 +212,8 @@ fn read_pad(pressed: impl Fn(Physical) -> bool, value: impl Fn(Axis) -> f32) -> 
     let stick = |x, y| [axis(value(x)), axis(-value(y))];
     Pad {
         buttons,
+        triggers: [Physical::LeftTrigger2, Physical::RightTrigger2]
+            .map(|button| trigger_pressure(travel(button))),
         sticks: [
             stick(Axis::LeftStickX, Axis::LeftStickY),
             stick(Axis::RightStickX, Axis::RightStickY),
@@ -269,7 +280,7 @@ mod tests {
         let mut poll = |connected: &[u8], first: Option<Physical>| {
             input.set_pads(sample_ports(&mut slots, connected, |id| {
                 let down = if id == 11 { first? } else { Physical::South };
-                Some(read_pad(|button| button == down, |_| 0.0))
+                Some(read_pad(|button| button == down, |_| 0.0, |_| 0.0))
             }));
             input.poll();
             let pressed = |port, button: Button| {
@@ -311,6 +322,27 @@ mod tests {
     }
 
     #[test]
+    fn trigger_travel_is_unipolar_and_independent_of_pressed_state() {
+        let sample = |left, right| {
+            read_pad(
+                |button| button == Physical::RightTrigger2,
+                |_| 0.0,
+                |button| match button {
+                    Physical::LeftTrigger2 => left,
+                    Physical::RightTrigger2 => right,
+                    _ => unreachable!(),
+                },
+            )
+        };
+        let pad = sample(0.25, 0.75);
+        assert_eq!(pad.triggers, [8192, 24575]);
+        assert!(!pad.buttons[Button::L2 as usize]);
+        assert!(pad.buttons[Button::R2 as usize]);
+        assert_eq!(sample(-1.0, 1.1).triggers, [0, i16::MAX]);
+        assert_eq!(sample(f32::NAN, f32::INFINITY).triggers, [0, 0]);
+    }
+
+    #[test]
     fn physical_positions_and_stick_signs_match_virtual_controls() {
         let pad = read_pad(
             |b| {
@@ -326,6 +358,7 @@ mod tests {
                 Axis::RightStickY => -0.25,
                 _ => unreachable!(),
             },
+            |_| 0.0,
         );
         assert_eq!(pad.sticks, [[-16384, i16::MIN], [i16::MAX, 8192]]);
         assert_eq!(

@@ -17,6 +17,7 @@ struct Drive {
     current: u32,
     images: u32,
     refuse: Option<Action>,
+    misdirect: Option<u32>,
     on_count: Option<u32>,
     on_label: Option<u32>,
     response: Option<(&'static [u8], bool)>,
@@ -50,7 +51,7 @@ extern "C" fn insert(index: u32) -> bool {
             return false;
         }
         // Simulate a partial change on failure.
-        d.current = index;
+        d.current = if d.misdirect == Some(index) { 2 } else { index };
         d.refuse != Some(Action::Insert(index))
     })
 }
@@ -284,6 +285,18 @@ fn incomplete_registration_disables_previous_hooks() {
     assert_eq!(status(&mut env).unwrap(), None);
     assert!(change(&mut env, 1).is_err());
     assert!(actions().is_empty());
+}
+
+#[test]
+fn a_misdirected_selection_restores_the_previous_index_before_closing() {
+    use Action::*;
+    for cmd in [LEGACY, EXT] {
+        let mut env = register(cmd);
+        DRIVE.with_borrow_mut(|d| d.misdirect = Some(1));
+        assert!(change(&mut env, 1).is_err());
+        assert_eq!(actions(), [Tray(true), Insert(1), Insert(0), Tray(false)]);
+        assert_eq!(status(&mut env).unwrap().unwrap().current, Some(0));
+    }
 }
 
 #[test]

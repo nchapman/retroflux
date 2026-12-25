@@ -4,7 +4,7 @@ use clap::{Arg, Command, value_parser};
 use retroflux_core::{Host, Rtc, SaveRam, SaveState};
 use retroflux_frontend::playback::{restore_ram, save_directory};
 use retroflux_libretro::LibretroSession;
-use retroflux_runtime::{BatteryRam, PendingSave, SaveFile, StateSlots};
+use retroflux_runtime::{BatteryRam, PendingSave, SaveFile, StateSlots, SubsystemIdentity};
 
 use super::AppResult;
 
@@ -29,6 +29,7 @@ pub(super) fn arguments(run: Command) -> Command {
 pub(super) struct Persistence {
     ram: Option<BatteryRam>,
     rtc: Option<SaveFile>,
+    components: Vec<(u32, SaveFile)>,
     target: Option<(StateSlots, u8)>,
 }
 
@@ -39,7 +40,8 @@ impl Persistence {
         args: &crate::config::LaunchConfig,
     ) -> AppResult<Self> {
         let base = &args.directories.save;
-        let battery = args.save_ram && args.content.is_some() && args.frames != Some(0);
+        let persist = args.save_ram && args.frames != Some(0);
+        let battery = persist && args.content.is_some();
         let scoped;
         let directory = if let Some(path) = &args.content
             && (battery || args.load_state.is_some() || args.save_state.is_some())
@@ -95,13 +97,62 @@ impl Persistence {
         };
         let load = args.load_state;
         let save = args.save_state;
-        let target = if load.is_some() || save.is_some() {
-            let slots = StateSlots::new(
-                directory,
-                session.core_name(),
-                session.core_version(),
-                session.content_reader()?,
-            )?;
+        let states = load.is_some() || save.is_some();
+        let identity = session
+            .subsystem()
+            .filter(|_| states || (persist && session.subsystem_memory().next().is_some()))
+            .map(|s| SubsystemIdentity::new(&s.ident, session.component_readers()))
+            .transpose()?;
+        let mut components = Vec::new();
+        if persist && let Some(key) = identity {
+            let regions: Vec<_> = session
+                .subsystem_memory()
+                .map(|(index, m)| (index, m.clone()))
+                .collect();
+            for (index, region) in regions {
+                let id = region.id;
+                let size = session.subsystem_memory_size(host, id)?;
+                if size == 0 {
+                    continue;
+                }
+                let file = key
+                    .open_memory(
+                        directory,
+                        session.core_name(),
+                        index,
+                        id,
+                        &region.extension,
+                        size,
+                    )
+                    .map_err(|e| format!("loading subsystem memory {id}: {e}"))?;
+                file.restore_with(|bytes| session.restore_subsystem_memory(host, id, bytes))?;
+                println!(
+                    "Slot {} memory {id}: {size} bytes at {}",
+                    index + 1,
+                    file.path().display()
+                );
+                if let Some(warning) = file.warning() {
+                    eprintln!("warning: subsystem memory {id}: {warning}");
+                }
+                components.push((id, file));
+            }
+        }
+        let target = if states {
+            let slots = if let Some(key) = identity {
+                StateSlots::for_subsystem(
+                    directory,
+                    session.core_name(),
+                    session.core_version(),
+                    key,
+                )?
+            } else {
+                StateSlots::new(
+                    directory,
+                    session.core_name(),
+                    session.core_version(),
+                    session.content_reader()?,
+                )?
+            };
             if let Some(slot) = load {
                 let bytes = slots
                     .load(slot)
@@ -113,28 +164,40 @@ impl Persistence {
         } else {
             None
         };
-        Ok(Self { ram, rtc, target })
+        Ok(Self {
+            ram,
+            rtc,
+            components,
+            target,
+        })
     }
 
-    pub(super) fn capture<S: SaveRam + Rtc + SaveState>(
+    pub(super) fn capture(
         self,
-        session: &mut S,
+        session: &mut LibretroSession,
         host: &mut Host<'_>,
         steps: usize,
-    ) -> Pending
-    where
-        S::Error: std::fmt::Display,
-    {
+    ) -> Pending {
         let mut pending = Pending::default();
         if steps != 0 {
             // A failed core read is terminal. Keep earlier captures and frontend
             // preferences eligible for commit, but skip all further reads.
-            let capture_battery = || -> Result<(), (&str, S::Error)> {
+            let capture_battery = || -> Result<(), (&str, retroflux_libretro::CoreError)> {
                 if let Some(ram) = self.ram {
-                    pending.ram = ram.capture(session, host).map_err(|e| ("RAM", e))?;
+                    pending
+                        .battery
+                        .extend(ram.capture(session, host).map_err(|e| ("RAM", e))?);
                 }
                 if let Some(file) = self.rtc {
-                    pending.rtc = Some(file.capture_rtc(session, host).map_err(|e| ("RTC", e))?);
+                    pending
+                        .battery
+                        .push(file.capture_rtc(session, host).map_err(|e| ("RTC", e))?);
+                }
+                for (id, file) in self.components {
+                    let save = file
+                        .capture_with(|bytes| session.read_subsystem_memory(host, id, bytes))
+                        .map_err(|e| ("subsystem memory", e))?;
+                    pending.battery.push(save);
                 }
                 Ok(())
             };
@@ -163,8 +226,7 @@ impl Persistence {
 #[derive(Default)]
 pub(super) struct Pending {
     pub(super) options: Option<super::options::PendingOptions>,
-    ram: Option<PendingSave>,
-    rtc: Option<PendingSave>,
+    battery: Vec<PendingSave>,
     state: Option<Snapshot>,
     capture_error: Option<String>,
 }
@@ -180,7 +242,7 @@ impl Pending {
         // Publish independently: e.g. unsupported serialization must not
         // discard the battery save or valid option changes from this run.
         let mut failures: Vec<_> = self.capture_error.into_iter().collect();
-        for save in [self.ram, self.rtc].into_iter().flatten() {
+        for save in self.battery {
             if let Err(err) = save.commit() {
                 failures.push(err.to_string());
             }

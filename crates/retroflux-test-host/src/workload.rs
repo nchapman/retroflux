@@ -15,9 +15,9 @@ use serde::Deserialize;
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub max_json: u64,
-    /// Per on-disk file, including recordings and ZIP containers.
+    /// Per on-disk file, including recordings and archives.
     pub max_file: u64,
-    /// Per cartridge, after ZIP expansion.
+    /// Per cartridge, after archive expansion.
     pub max_content: u64,
     pub max_frames: u64,
 }
@@ -48,6 +48,7 @@ pub struct Route {
     content: PathBuf,
     recording: PathBuf,
     #[serde(deserialize_with = "Option::deserialize")]
+    // Workload v1 uses this key for both ZIP and 7z members.
     zip_member: Option<String>,
     #[serde(skip)]
     max_file: u64,
@@ -213,7 +214,7 @@ impl Route {
         let archive = self
             .content
             .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip") || ext.eq_ignore_ascii_case("7z"));
         if archive != self.zip_member.is_some()
             || self.zip_member.as_ref().is_some_and(|name| {
                 name.is_empty()
@@ -223,7 +224,7 @@ impl Route {
                     || name.split('/').any(|p| p == "..")
             })
         {
-            return Err("invalid workload ZIP member".into());
+            return Err("invalid workload archive member".into());
         }
         Ok(())
     }
@@ -233,15 +234,15 @@ impl Route {
     /// and bound decompression itself; we check its returned name and bytes.
     pub fn open(
         &self,
-        resolve_zip: impl FnOnce(&Path) -> io::Result<(String, Vec<u8>)>,
+        resolve_archive: impl FnOnce(&Path) -> io::Result<(String, Vec<u8>)>,
     ) -> Result<(Vec<u8>, Replay), CoreError> {
         check_file(&self.recording, self.max_file)?;
         check_file(&self.content, self.max_file)?;
         let content = if let Some(expected) = &self.zip_member {
             let (member, bytes) =
-                resolve_zip(&self.content).map_err(|_| "cannot resolve workload ZIP")?;
+                resolve_archive(&self.content).map_err(|_| "cannot resolve workload archive")?;
             if member != *expected || !(1..=self.max_content).contains(&(bytes.len() as u64)) {
-                return Err("unexpected workload ZIP member or size".into());
+                return Err("unexpected workload archive member or size".into());
             }
             bytes
         } else {
@@ -259,8 +260,8 @@ impl Route {
         replay.check_controllers(false)?;
         replay.check_content(id)?;
         if replay.encoding() != self.encoding
-            || replay.frames != self.frames
-            || blake3::Hash::from(replay.checksum).to_string() != self.recording_checksum
+            || replay.frames() != self.frames
+            || blake3::Hash::from(replay.checksum()).to_string() != self.recording_checksum
         {
             return Err("recording differs from workload".into());
         }
@@ -271,12 +272,12 @@ impl Route {
     /// before execution. Drop one route's inputs before loading the next.
     pub fn load(
         &self,
-        resolve_zip: impl FnOnce(&Path) -> io::Result<(String, Vec<u8>)>,
+        resolve_archive: impl FnOnce(&Path) -> io::Result<(String, Vec<u8>)>,
     ) -> Result<(Vec<u8>, Vec<Frame>), CoreError> {
-        let (content, mut replay) = self.open(resolve_zip)?;
+        let (content, mut replay) = self.open(resolve_archive)?;
         let mut frames = Vec::new();
-        frames.try_reserve_exact(usize::try_from(replay.frames)?)?;
-        for _ in 0..replay.frames {
+        frames.try_reserve_exact(usize::try_from(replay.frames())?)?;
+        for _ in 0..replay.frames() {
             frames.push(Frame(replay.read_frame()?));
         }
         Ok((content, frames))

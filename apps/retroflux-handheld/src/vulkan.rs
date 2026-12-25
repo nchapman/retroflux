@@ -296,7 +296,7 @@ impl Presentation for Screen {
     ) -> AppResult<Draw> {
         let shown = self.composite(size, ui, frame, || frames.latest(), before_present)?;
         Ok(Draw {
-            retry: !shown,
+            retry: !shown && self.chain.retry_pending(),
             presented: if shown && self.showing_video {
                 frames.timing()
             } else {
@@ -329,7 +329,8 @@ impl Presentation for Screen {
         background: Option<(&mut SoftwareVideo, Geometry)>,
         before_present: impl FnOnce(),
     ) -> AppResult<bool> {
-        Ok(!self.composite(size, ui, frame, || background, before_present)?)
+        let shown = self.composite(size, ui, frame, || background, before_present)?;
+        Ok(!shown && self.chain.retry_pending())
     }
 }
 

@@ -535,13 +535,13 @@ impl Batch<'_> {
                 self.endpoint.as_deref(),
             )?;
             let recording = Replay::open(&self.root.join(&case.recording))?;
-            row.frame = Some(recording.frames);
-            if Some(recording.frames) != row.expected_frames {
+            row.frame = Some(recording.frames());
+            if Some(recording.frames()) != row.expected_frames {
                 return Err(
                     "core stopped before the generation budget; review the short recording".into(),
                 );
             }
-            blake3::Hash::from(recording.checksum).to_string()
+            blake3::Hash::from(recording.checksum()).to_string()
         } else {
             if self.action == "freeze" && case.milestones.is_empty() {
                 return Err("review the recording and supply at least one milestone".into());

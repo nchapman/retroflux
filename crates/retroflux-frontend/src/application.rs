@@ -1,5 +1,7 @@
 //! One library → game → library lifecycle. The host supplies the selected
 //! playback backend, physical size and OS events, never screen layouts.
+mod activity;
+pub use activity::{Activity, WakeSources};
 #[cfg(test)]
 mod tests;
 
@@ -19,6 +21,7 @@ use crate::{AppResult, Control, Draw, GameScreen, Platform};
 pub trait Backend {
     type Control: Control;
     fn screen(&mut self) -> Option<&mut GameScreen<Self::Control>>;
+    fn set_active(&mut self, _active: bool) {}
     fn finish(self) -> Result<(), String>;
 }
 
@@ -108,6 +111,16 @@ impl<B: Backend> Application<B> {
         self.invalidate();
     }
 
+    /// Call after disconnecting pending host requests, even on an event-loop error.
+    /// Keep the first error primary without silently losing a save failure.
+    pub fn shutdown(&mut self, result: AppResult<()>) -> AppResult<()> {
+        match (result, self.close()) {
+            (Err(host), Err(game)) => Err(format!("{host}; closing game: {game}").into()),
+            (Ok(()), Err(game)) => Err(game.into()),
+            (result, Ok(())) => result,
+        }
+    }
+
     pub fn close(&mut self) -> Result<(), String> {
         // Count wall time through the return request, not backend teardown.
         // Like ES-DE 0b2897d FileData::setPlayMetadata, consume the start once.
@@ -138,6 +151,10 @@ impl<B: Backend> Application<B> {
     /// host has no display timing information. This never changes the game clock.
     pub fn set_display_refresh_millihertz(&mut self, rate: Option<u32>) {
         self.menu.cadence = crate::cadence::Cadence::from_millihertz(rate);
+    }
+
+    pub fn set_resolver(&mut self, resolver: crate::emulators::Resolver) {
+        self.menu.set_resolver(resolver);
     }
 
     pub fn set_battery_reader(&mut self, read: fn() -> Option<crate::menu::Battery>) {
@@ -338,13 +355,13 @@ impl<B: Backend> Application<B> {
             self.held = None;
             return None;
         };
-        if let Some(held) = &mut self.held
-            && held.button == button
-        {
-            return held.repeat(now).then_some(Event::Button(button, true));
-        }
-        self.held = Some(Held::new(button, now));
-        Some(Event::Button(button, false))
+        let repeat = crate::repeat::sample(
+            &mut self.held,
+            button,
+            matches!(button, Up | Down | Left | Right | L | R | L2 | R2),
+            now,
+        )?;
+        Some(Event::Button(button, repeat))
     }
 
     fn navigate(&mut self, movement: Movement, repeat: bool) -> Option<Launch> {

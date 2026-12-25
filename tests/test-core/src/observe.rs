@@ -12,6 +12,7 @@ pub(super) struct Observation {
     pub(super) loaded: bool,
     pub(super) previous_frame: bool,
     restored: bool,
+    tray_open: bool,
 }
 
 impl AvInfo {
@@ -34,9 +35,11 @@ pub(super) fn enabled(scenario: &str) -> bool {
     matches!(
         scenario,
         "observe"
+            | "observe-unnegotiated"
             | "observe-memory"
             | "observe-path"
             | "observe-reject"
+            | "state-disc"
             | "state-skip-video"
             | "state-memory"
             | "state-memory-transient"
@@ -54,6 +57,8 @@ pub(super) fn enabled(scenario: &str) -> bool {
             | "state-context-rtc-rollback"
             | "state-variable"
             | "state-shrink"
+            | "state-wide"
+            | "state-compact"
             | "state-single"
             | "state-reject"
             | "state-reject-restore"
@@ -83,7 +88,10 @@ impl Core {
             "define key=diagnostic_mode choices=first|second accepted={accepted}"
         ));
         if self.scenario.starts_with("state-")
-            || matches!(self.scenario.as_str(), "observe" | "observe-reject")
+            || matches!(
+                self.scenario.as_str(),
+                "observe" | "observe-unnegotiated" | "observe-reject"
+            )
         {
             let accepted = self.request(SET_SUPPORT_NO_GAME, &mut true);
             trace(&format!("no_game requested=true accepted={accepted}"));
@@ -154,6 +162,12 @@ impl Core {
             Some(_) => "empty",
         };
         // State probes are only used with Retroflux, never with the oracle.
+        if self.scenario == "state-disc" {
+            // The diagnostic runs entirely paused. Use the serialized frame
+            // word as a two-image drive index so load and reset change it.
+            let mut drive = drive::CALLBACKS;
+            assert!(self.request(SET_DISK_CONTROL_INTERFACE, &mut drive));
+        }
         if self.scenario == "state-variable" {
             let mut flags = CORE_VARIABLE_SIZE;
             assert!(self.request(SET_SERIALIZATION_QUIRKS, &mut flags));
@@ -166,7 +180,9 @@ impl Core {
         let loaded = (self.scenario.starts_with("state-") && mode == "none")
             || matches!(
                 (self.scenario.as_str(), mode),
-                ("observe", "none") | ("observe-memory", "memory") | ("observe-path", "path")
+                ("observe" | "observe-unnegotiated", "none")
+                    | ("observe-memory" | "state-disc", "memory")
+                    | ("observe-path", "path")
             );
         if loaded {
             self.observation.rgb565 = self.request(SET_PIXEL_FORMAT, &mut 2u32);
@@ -242,7 +258,10 @@ impl Core {
 
         let (mut width, mut height) = (2, 2);
         let mut duplicate = false;
-        if self.frame == 1 {
+        if self.frame == 1 && self.scenario == "observe-unnegotiated" {
+            // Same callback sequence as observe, but omit the capability query.
+            duplicate = self.observation.previous_frame;
+        } else if self.frame == 1 {
             let mut supported = false;
             let accepted = self.request(GET_CAN_DUPE, &mut supported);
             trace(&format!(
@@ -322,12 +341,13 @@ extern "C" fn retro_serialize_size() -> usize {
         ) {
             return 4;
         }
-        if !core.observing() {
+        if !core.observing() && core.scenario != "save-subsystem" {
             return 0;
         }
         let size = if core.scenario == "state-large" {
             64 * 1024 * 1024 + 1
-        } else if (core.scenario == "state-variable" && core.frame != 0)
+        } else if core.scenario == "state-wide"
+            || (core.scenario == "state-variable" && core.frame != 0)
             || (core.scenario == "state-shrink" && core.frame == 0 && core.observation.loaded)
         {
             8
@@ -348,7 +368,7 @@ extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
             core.shutdown();
             return false;
         }
-        if !core.observing() {
+        if !core.observing() && core.scenario != "save-subsystem" {
             return false;
         }
         let accepted = core.scenario != "state-reject"
@@ -374,25 +394,26 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
             core.shutdown();
             return false;
         }
-        if !core.observing() {
+        if !core.observing() && core.scenario != "save-subsystem" {
             return false;
         }
         let mut accepted = false;
-        let expected = if core.scenario == "state-variable" {
-            8
-        } else {
-            size_of::<State>()
+        let valid_size = match core.scenario.as_str() {
+            "state-variable" | "state-wide" => size == 8,
+            "state-compact" => size == 8 || size == size_of::<State>(),
+            _ => size == size_of::<State>(),
         };
         if !matches!(
             core.scenario.as_str(),
             "state-reject" | "state-reject-restore"
         ) && core.observation.loaded
             && !data.is_null()
-            && size == expected
+            && valid_size
         {
             // SAFETY: The frontend lends size initialized bytes. State has alignment 1.
             let frame = u32::from_le_bytes(unsafe { data.cast::<State>().read() });
-            if frame <= 3 {
+            // Only the scripted observations end after three frames.
+            if core.scenario == "save-subsystem" || frame <= 3 {
                 core.frame = frame;
                 match core.scenario.as_str() {
                     "state-context-early-rollback" => {
@@ -418,4 +439,50 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
         ));
         accepted
     })
+}
+
+// Legacy retro_disk_control_callback from libretro.h.
+mod drive {
+    use super::with_core;
+
+    #[repr(C)]
+    pub(super) struct Callbacks {
+        eject: extern "C" fn(bool) -> bool,
+        ejected: extern "C" fn() -> bool,
+        index: extern "C" fn() -> u32,
+        insert: extern "C" fn(u32) -> bool,
+        count: extern "C" fn() -> u32,
+        replace: Option<extern "C" fn(u32, *const super::GameInfo) -> bool>,
+        add: Option<extern "C" fn() -> bool>,
+    }
+
+    extern "C" fn eject(open: bool) -> bool {
+        with_core(|core| core.observation.tray_open = open);
+        true
+    }
+    extern "C" fn ejected() -> bool {
+        with_core(|core| core.observation.tray_open)
+    }
+    extern "C" fn index() -> u32 {
+        with_core(|core| core.frame)
+    }
+    extern "C" fn insert(index: u32) -> bool {
+        if !ejected() || index >= count() {
+            return false;
+        }
+        with_core(|core| core.frame = index);
+        true
+    }
+    extern "C" fn count() -> u32 {
+        2
+    }
+    pub(super) const CALLBACKS: Callbacks = Callbacks {
+        eject,
+        ejected,
+        index,
+        insert,
+        count,
+        replace: None,
+        add: None,
+    };
 }

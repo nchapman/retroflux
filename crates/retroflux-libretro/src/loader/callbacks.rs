@@ -24,6 +24,7 @@ struct Route<'call, 'services> {
     host: Option<&'call mut Host<'services>>,
     running: bool,
     failure: Option<&'static str>,
+    step_failed: bool,
 }
 
 struct ClearRoute;
@@ -74,6 +75,7 @@ pub(super) fn invoke<T>(
         host,
         running,
         failure: None,
+        step_failed: false,
     };
     ACTIVE.set((&raw mut route).cast());
     let guard = ClearRoute;
@@ -89,6 +91,7 @@ pub(super) fn invoke<T>(
     check_thread()?;
     match route.failure {
         Some(reason) => Err(CoreError::Callback(reason)),
+        None if route.step_failed => Err(CoreError::Callback("exported emulator step failed")),
         None => Ok(result),
     }
 }
@@ -130,8 +133,17 @@ fn dispatch<T: Copy>(fallback: T, action: impl FnOnce(&mut Route<'_, '_>) -> Res
 
 pub(super) unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
     dispatch(false, |r| {
-        // SAFETY: open requires a valid argument for the command, used synchronously.
-        let accepted = unsafe { r.env.command(r.host.as_deref_mut(), r.running, cmd, data) };
+        let accepted = if cmd == RETROFLUX_ENVIRONMENT_STEP_FAILED {
+            // Keep routing motor stops and SHUTDOWN until retro_run returns.
+            if !r.running || !data.is_null() {
+                return Ok(false);
+            }
+            r.step_failed = true;
+            true
+        } else {
+            // SAFETY: open requires a valid argument for the command, used synchronously.
+            unsafe { r.env.command(r.host.as_deref_mut(), r.running, cmd, data) }
+        };
         if let Some(report) = &mut r.env.report {
             report.command(cmd, accepted);
         }
@@ -234,6 +246,7 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
                 } else {
                     geometry.base_width as f32 / geometry.base_height as f32
                 };
+                window.set_rotation(r.env.rotation);
                 hw.present_native(width, height, Some(aspect))
                     .map_err(|error| {
                         eprintln!("Hardware video: {error}");
@@ -432,6 +445,10 @@ pub(super) unsafe extern "C" fn set_rumble_state(
         let (Some(mailbox), Some(host)) = (&r.env.input.rumble, &mut r.host) else {
             return Ok(false);
         };
+        // Synchronous feedback must respect the active user count too.
+        if host.input.max_users().is_some_and(|limit| port >= limit) {
+            return Ok(false);
+        }
         mailbox.supersede(port, motor);
         Ok(host.av.set_rumble(port, motor, strength))
     })
