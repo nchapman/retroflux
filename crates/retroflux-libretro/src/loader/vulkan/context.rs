@@ -53,6 +53,8 @@ impl Drop for InstanceOwner {
     }
 }
 
+pub(super) const DEVICE_LOST: &str = "Vulkan device lost";
+
 // Lost devices count as retired for destruction, not for future work.
 // Retry a failed idle query once. Unwinding through Drop without proof of
 // retirement would allow live core resources to be freed.
@@ -60,7 +62,7 @@ pub(super) fn retire(mut idle: impl FnMut() -> Result<(), vk::Result>) -> Result
     for _ in 0..2 {
         match idle() {
             Ok(()) => return Ok(()),
-            Err(vk::Result::ERROR_DEVICE_LOST) => return Err("Vulkan device lost"),
+            Err(vk::Result::ERROR_DEVICE_LOST) => return Err(DEVICE_LOST),
             Err(error) => eprintln!("waiting for Vulkan retirement: {error}"),
         }
     }

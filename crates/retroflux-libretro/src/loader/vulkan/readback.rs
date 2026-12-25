@@ -43,15 +43,15 @@ fn finish_submission(
 ) -> Result<(), &'static str> {
     match wait {
         Ok(()) => return Ok(()),
-        Err(vk::Result::ERROR_DEVICE_LOST) => return Err("Vulkan device lost"),
+        Err(vk::Result::ERROR_DEVICE_LOST) => return Err(super::context::DEVICE_LOST),
         Err(_) => {}
     }
     match idle() {
         Ok(()) => Err("waiting for Vulkan frame"),
-        Err(vk::Result::ERROR_DEVICE_LOST) => Err("Vulkan device lost"),
+        Err(vk::Result::ERROR_DEVICE_LOST) => Err(super::context::DEVICE_LOST),
         Err(_) => match signaled() {
             Ok(true) => Err("waiting for Vulkan queue"),
-            Err(vk::Result::ERROR_DEVICE_LOST) => Err("Vulkan device lost"),
+            Err(vk::Result::ERROR_DEVICE_LOST) => Err(super::context::DEVICE_LOST),
             // Returning to native code or unwinding through Drop could free
             // live core resources. Neither device loss nor completion is known.
             _ => {
@@ -62,6 +62,44 @@ fn finish_submission(
             }
         },
     }
+}
+
+#[cfg(any(test, all(target_os = "linux", feature = "gpu")))]
+fn native_submission(
+    mut frame: Frame,
+    done: Option<vk::Semaphore>,
+    reset: impl FnOnce() -> Result<(), vk::Result>,
+    mut submit: impl FnMut(&Frame, Option<vk::Semaphore>, bool) -> Result<(), vk::Result>,
+    idle: impl FnMut() -> Result<(), vk::Result>,
+) -> Result<(), &'static str> {
+    let (message, error) = match reset() {
+        Err(error) => ("resetting Vulkan fence", error),
+        Ok(()) => match submit(&frame, done, true) {
+            Ok(()) => return Ok(()),
+            Err(error) => ("submitting Vulkan frame", error),
+        },
+    };
+    eprintln!("{message}: {error}");
+    if error != vk::Result::ERROR_DEVICE_LOST {
+        // No wait was accepted. Drop the appended presentation command and
+        // signal, but consume the WSI acquisition and core work together.
+        // Bypass the failed fence; once accepted only the idle wait may retry.
+        if done.is_some() {
+            frame.commands.pop();
+        }
+        match submit(&frame, None, false) {
+            Ok(()) => {
+                let _ = super::context::retire(idle);
+            }
+            Err(vk::Result::ERROR_DEVICE_LOST) => {}
+            Err(error) => {
+                // Idle alone cannot retire a WSI signal without a queue wait.
+                eprintln!("Cannot safely retire Vulkan frame: {error}");
+                std::process::abort();
+            }
+        }
+    }
+    Err(message)
 }
 
 impl Drop for Readback {
@@ -275,6 +313,58 @@ impl Readback {
         done: Option<vk::Semaphore>,
     ) -> Result<(), &'static str> {
         debug_assert!(!self.pending.get());
+        if !frame.has_work() && done.is_none() {
+            return Ok(());
+        }
+        // SAFETY: This slot has no pending submission.
+        unsafe { self.device.reset_fences(&[self.fence]) }.map_err(|_| "resetting Vulkan fence")?;
+        Self::enqueue(ctx, shared, &frame, done, self.fence)
+            .map_err(|_| "submitting Vulkan frame")?;
+        self.submitted(shared, done)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn submit_native(
+        &self,
+        ctx: &Context,
+        shared: &Shared,
+        frame: Frame,
+        done: Option<vk::Semaphore>,
+    ) -> Result<(), &'static str> {
+        debug_assert!(!self.pending.get());
+        if !frame.has_work() && done.is_none() {
+            return Ok(());
+        }
+        native_submission(
+            frame,
+            done,
+            // SAFETY: This slot has no pending submission.
+            || unsafe { self.device.reset_fences(&[self.fence]) },
+            |frame, done, fenced| {
+                let fence = if fenced {
+                    self.fence
+                } else {
+                    vk::Fence::null()
+                };
+                Self::enqueue(ctx, shared, frame, done, fence)
+            },
+            || {
+                shared.with_queue(|| {
+                    // SAFETY: The queue lock covers the entire retirement wait.
+                    unsafe { self.device.queue_wait_idle(self.queue) }
+                })
+            },
+        )?;
+        self.submitted(shared, done)
+    }
+
+    fn enqueue(
+        ctx: &Context,
+        shared: &Shared,
+        frame: &Frame,
+        done: Option<vk::Semaphore>,
+        fence: vk::Fence,
+    ) -> Result<(), vk::Result> {
         let signals = [frame.signal, done.unwrap_or_default()];
         let signals = match (frame.signal == vk::Semaphore::null(), done.is_some()) {
             (false, true) => &signals[..],
@@ -282,26 +372,18 @@ impl Readback {
             (true, true) => &signals[1..],
             (true, false) => &[],
         };
-        if frame.commands.is_empty() && signals.is_empty() && frame.waits.is_empty() {
-            return Ok(());
-        }
         let stages = vec![vk::PipelineStageFlags::ALL_COMMANDS; frame.waits.len()];
         let submit = vk::SubmitInfo::default()
             .wait_semaphores(&frame.waits)
             .wait_dst_stage_mask(&stages)
             .command_buffers(&frame.commands)
             .signal_semaphores(signals);
-        // SAFETY: The core guarantees live, submit-ready commands and binary
-        // semaphores. Submission is externally synchronized with core threads;
-        // don't hold the queue lock while waiting for the GPU.
-        unsafe {
-            self.device
-                .reset_fences(&[self.fence])
-                .map_err(|_| "resetting Vulkan fence")?;
-            shared
-                .with_queue(|| self.device.queue_submit(ctx.queue, &[submit], self.fence))
-                .map_err(|_| "submitting Vulkan frame")?;
-        }
+        // SAFETY: Live, submit-ready commands and binary semaphores. Only
+        // submit under the core queue lock, with a reset or null fence.
+        shared.with_queue(|| unsafe { ctx.device.queue_submit(ctx.queue, &[submit], fence) })
+    }
+
+    fn submitted(&self, shared: &Shared, done: Option<vk::Semaphore>) -> Result<(), &'static str> {
         self.pending.set(true);
         // Only external transfers have a matching display-side semaphore
         // wait. CPU reads and core-only submissions still finish here.
@@ -520,6 +602,8 @@ impl Order {
 
 #[cfg(test)]
 mod tests {
+    mod native_failures;
+
     use super::*;
     use ash::vk::Handle;
 
