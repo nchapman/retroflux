@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -18,7 +19,7 @@ impl Sink for Output {
     }
 }
 
-pub(super) fn open() -> Option<Output> {
+pub(super) fn open(stopped: &Arc<AtomicBool>) -> Option<Output> {
     let host = cpal::default_host();
     let device = host.default_output_device()?;
     // Match retroflux-audio's fast path: skip ALSA's full format probe.
@@ -26,6 +27,7 @@ pub(super) fn open() -> Option<Output> {
     if host.id() == cpal::HostId::Alsa
         && let Some(output) = start::<f32>(
             &device,
+            stopped,
             StreamConfig {
                 channels: 2,
                 sample_rate: 48_000,
@@ -35,22 +37,29 @@ pub(super) fn open() -> Option<Output> {
     {
         return Some(output);
     }
+    if stopped.load(Ordering::Acquire) {
+        return None;
+    }
     let config = device.default_output_config().ok()?;
     match config.sample_format() {
-        SampleFormat::F32 => start::<f32>(&device, config.config()),
-        SampleFormat::F64 => start::<f64>(&device, config.config()),
-        SampleFormat::I16 => start::<i16>(&device, config.config()),
-        SampleFormat::U16 => start::<u16>(&device, config.config()),
-        SampleFormat::I24 => start::<cpal::I24>(&device, config.config()),
-        SampleFormat::I32 => start::<i32>(&device, config.config()),
+        SampleFormat::F32 => start::<f32>(&device, stopped, config.config()),
+        SampleFormat::F64 => start::<f64>(&device, stopped, config.config()),
+        SampleFormat::I16 => start::<i16>(&device, stopped, config.config()),
+        SampleFormat::U16 => start::<u16>(&device, stopped, config.config()),
+        SampleFormat::I24 => start::<cpal::I24>(&device, stopped, config.config()),
+        SampleFormat::I32 => start::<i32>(&device, stopped, config.config()),
         _ => None,
     }
 }
 
 fn start<T: SizedSample + FromSample<f32>>(
     device: &Device,
+    stopped: &Arc<AtomicBool>,
     config: StreamConfig,
 ) -> Option<Output> {
+    if stopped.load(Ordering::Acquire) {
+        return None;
+    }
     let channels = usize::from(config.channels);
     let rate = config.sample_rate;
     if channels == 0 || rate == 0 {
@@ -58,13 +67,15 @@ fn start<T: SizedSample + FromSample<f32>>(
     }
     let voice = Arc::new(Mutex::new(None::<Voice>));
     let audio = voice.clone();
+    let cancel = stopped.clone();
     let stream = device
         .build_output_stream(
             config,
             move |output: &mut [T], _| {
                 output.fill(T::EQUILIBRIUM);
                 // Never wait for a restart or free even a finished clip on the callback.
-                if let Ok(mut guard) = audio.try_lock()
+                if !cancel.load(Ordering::Acquire)
+                    && let Ok(mut guard) = audio.try_lock()
                     && let Some(voice) = guard.as_mut()
                 {
                     voice.render(output, channels, rate);
@@ -74,6 +85,9 @@ fn start<T: SizedSample + FromSample<f32>>(
             None,
         )
         .ok()?;
+    if stopped.load(Ordering::Acquire) {
+        return None;
+    }
     stream.play().ok()?;
     Some(Output {
         _stream: stream,

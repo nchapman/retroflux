@@ -16,6 +16,29 @@ use retroflux_libretro::LibretroCore;
 use retroflux_video::FrameReceiver;
 use worker::{Command, Playback};
 
+// Games may coexist, but no navigation stream may be opening or live while
+// a game owns audio. Only the playback worker waits for menu teardown.
+#[cfg(feature = "theme-sounds")]
+pub(crate) static AUDIO_DEVICE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[cfg(feature = "theme-sounds")]
+pub(crate) fn game_audio(
+    device: &std::sync::RwLock<()>,
+) -> Option<std::sync::RwLockReadGuard<'_, ()>> {
+    use std::time::Duration;
+
+    let deadline = Instant::now() + Duration::from_millis(100);
+    loop {
+        if let Ok(guard) = device.try_read() {
+            return Some(guard);
+        }
+        if Instant::now() >= deadline {
+            return None; // Continue muted; the next resume can retry.
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// Share a monotonic timeline between the window and playback threads.
 /// Use fixed stage names so timing logs never need game titles or paths.
 pub fn log_launch(stage: &'static str) {
@@ -234,7 +257,7 @@ impl Game {
     /// Publish one coherent sample for every port. Only player one navigates the menu.
     pub fn pads(&mut self, mut pads: [Pad; PLAYERS]) -> bool {
         if self.screen.portal.busy() {
-            self.screen.control.pad.resume();
+            self.screen.control.pad.suppress(&pads[0]);
             return false;
         }
         let paused = self.screen.menu_open();

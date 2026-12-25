@@ -39,7 +39,8 @@ fn binds_only_named_sounds_and_reuses_unchanged_paths() {
 #[cfg(feature = "theme-sounds")]
 mod playback {
     use super::*;
-    use std::sync::mpsc;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{RwLock, mpsc};
     use std::time::Duration;
 
     fn wav32() -> Vec<u8> {
@@ -118,6 +119,67 @@ mod playback {
     }
 
     #[test]
+    fn stop_does_not_wait_for_stalled_io() {
+        let dir = tempfile::tempdir().unwrap();
+        let path: Arc<Path> = Arc::from(dir.path().join("a.wav"));
+        fs::write(&path, wav32()).unwrap();
+        let device = Arc::new(RwLock::new(()));
+        let menu = device.clone();
+        let (started, opening) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let (events, results) = mpsc::channel();
+        let worker = worker::Worker::spawn(move |rx, stopped| {
+            worker::run(
+                rx,
+                || {
+                    started.send(()).unwrap();
+                    blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Some(Fake(events.clone()))
+                },
+                Duration::from_secs(1),
+                &stopped,
+                &menu,
+            );
+        })
+        .unwrap();
+        worker.play(path);
+        let timeout = Duration::from_secs(2);
+        opening.recv_timeout(timeout).unwrap();
+        let (done, stopped) = mpsc::channel();
+        let ui = std::thread::spawn(move || {
+            done.send(worker.stop()).unwrap();
+        });
+        let result = stopped.recv_timeout(timeout);
+        assert!(device.try_read().is_err());
+        #[cfg(feature = "playback")]
+        assert!(crate::playback::game_audio(&device).is_none());
+        release.send(()).unwrap();
+        ui.join().unwrap();
+        result.unwrap().join().unwrap();
+        // The cancelled open dropped the sink without starting a voice.
+        assert!(results.recv_timeout(timeout).unwrap().is_none());
+        assert!(device.try_read().is_ok());
+        #[cfg(feature = "playback")]
+        assert!(crate::playback::game_audio(&device).is_some());
+    }
+
+    #[test]
+    fn cancelled_worker_cannot_claim_a_free_device_after_loading_a_clip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path: Arc<Path> = Arc::from(dir.path().join("late.wav"));
+        fs::write(&path, wav32()).unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send(path).unwrap();
+        worker::run(
+            rx,
+            || -> Option<Fake> { panic!("opened after cancellation") },
+            Duration::from_secs(1),
+            &AtomicBool::new(true),
+            &RwLock::new(()),
+        );
+    }
+
+    #[test]
     fn worker_coalesces_repeats_caches_across_idle_and_releases_on_disconnect() {
         let dir = tempfile::tempdir().unwrap();
         let path: Arc<Path> = Arc::from(dir.path().join("a.wav"));
@@ -128,7 +190,13 @@ mod playback {
         }
         let (events, results) = mpsc::channel();
         let thread = std::thread::spawn(move || {
-            worker::run(rx, || Some(Fake(events.clone())), Duration::from_millis(20));
+            worker::run(
+                rx,
+                || Some(Fake(events.clone())),
+                Duration::from_millis(20),
+                &AtomicBool::new(false),
+                &RwLock::new(()),
+            );
         });
         let next = || results.recv_timeout(Duration::from_secs(2)).unwrap();
         let first = next().unwrap();

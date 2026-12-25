@@ -56,19 +56,13 @@ impl Playback {
         let worker = thread::Builder::new()
             .name("retroflux-play".into())
             .spawn(move || {
+                let worker = Worker {
+                    controls: &pending,
+                    wake: &wake,
+                };
+                let _exit = OnExit(worker);
                 log_launch("worker started");
-                let result = run(
-                    player,
-                    Worker {
-                        controls: &pending,
-                        wake: &wake,
-                    },
-                );
-                // Publish completion before waking a sleeping event loop. The
-                // JoinHandle itself won't be finished until after the wake.
-                pending.state.lock().unwrap().finished = true;
-                wake();
-                result
+                run(player, worker)
             })?;
         Ok((
             Self {
@@ -263,9 +257,49 @@ fn log_mode(name: &str, version: &str, mode: AvInfo) {
     );
 }
 
+#[derive(Clone, Copy)]
 struct Worker<'a> {
     controls: &'a Controls,
     wake: &'a dyn Fn(),
+}
+
+// Keep this guard outside `run` so teardown completes before the last wake,
+// including when the worker unwinds. The JoinHandle isn't finished yet.
+struct OnExit<'a>(Worker<'a>);
+
+impl Drop for OnExit<'_> {
+    fn drop(&mut self) {
+        self.0.controls.state.lock().unwrap().finished = true;
+        (self.0.wake)();
+    }
+}
+
+#[cfg(feature = "theme-sounds")]
+fn leased<'a, A, S>(
+    lock: &'a std::sync::RwLock<()>,
+    open: impl Fn(A) -> Option<S>,
+) -> impl Fn(A) -> Option<(S, std::sync::RwLockReadGuard<'a, ()>)> {
+    move |mode| {
+        // Tuple fields drop in order: release the device after stream teardown.
+        let lease = super::game_audio(lock)?;
+        Some((open(mode)?, lease))
+    }
+}
+
+#[cfg(all(feature = "theme-sounds", test))]
+#[test]
+fn menu_can_claim_audio_after_a_failed_open_or_closed_stream() {
+    let device = std::sync::RwLock::new(());
+    let open = leased(&device, |success: bool| {
+        assert!(device.try_write().is_err());
+        success.then(String::new)
+    });
+    assert!(open(false).is_none());
+    assert!(device.try_write().is_ok());
+    let stream = open(true).unwrap();
+    assert!(device.try_write().is_err());
+    drop(stream);
+    assert!(device.try_write().is_ok());
 }
 
 fn run(
@@ -277,7 +311,12 @@ fn run(
     menu: &mut Actions,
     open: impl Fn(AvInfo) -> Option<Sound>,
 ) -> Result<(), String> {
-    let mut sound: Option<Sound> = None;
+    // Cover both CPAL and host-provided opens, including device negotiation.
+    #[cfg(feature = "theme-sounds")]
+    let open = leased(&super::AUDIO_DEVICE, open);
+    #[cfg(not(feature = "theme-sounds"))]
+    let open = |mode| open(mode).map(|sound| (sound, ()));
+    let mut sound: Option<(Sound, _)> = None;
     // Before the first resume a mute command sets the initial preference.
     // Once opened, only a working stream can be muted.
     let mut audio_pending = true;
@@ -288,7 +327,7 @@ fn run(
         let speed = menu.speed();
         announce |= menu.refresh_speed(session, player.state() == State::Paused);
         if speed != menu.speed() {
-            if let Some(active) = &mut sound {
+            if let Some((active, _lease)) = &mut sound {
                 active.pause();
             }
             player.set_speed(menu.speed(), Instant::now());
@@ -310,7 +349,7 @@ fn run(
                 #[cfg(all(target_os = "linux", feature = "gpu"))]
                 let changing_disc =
                     matches!(action, Action::ChangeDisc(_)) && player.state() == State::Paused;
-                let audio = audio_pending || sound.as_ref().is_some_and(|s| !s.failed());
+                let audio = audio_pending || sound.as_ref().is_some_and(|(s, _)| !s.failed());
                 let update = menu
                     .execute(action, audio, session, player, input)
                     .map_err(|e| e.to_string())?;
@@ -321,7 +360,7 @@ fn run(
                     display.invalidate();
                 }
                 if reset || update.loaded || speed != menu.speed() || audible != menu.audible() {
-                    if let Some(active) = &mut sound {
+                    if let Some((active, _lease)) = &mut sound {
                         if reset {
                             active.soft_reset();
                         } else {
@@ -341,13 +380,18 @@ fn run(
                 // separate menu stop from freeing the PCM. Our callback
                 // stays live and silent unless the host loses focus.
                 if let Some(interval) = started.take() {
-                    report(name, interval, player.stats(), sound.as_ref());
+                    report(
+                        name,
+                        interval,
+                        player.stats(),
+                        sound.as_ref().map(|(s, _)| s),
+                    );
                 }
                 if matches!(command, Command::Suspend) {
-                    if let Some(active) = sound.take() {
+                    if let Some((active, _lease)) = sound.take() {
                         active.close();
                     }
-                } else if let Some(active) = &mut sound {
+                } else if let Some((active, _lease)) = &mut sound {
                     active.pause();
                 }
                 if player.state() == State::Paused {
@@ -355,7 +399,7 @@ fn run(
                     continue;
                 }
                 player.command(Transport::Pause, Instant::now());
-                menu.pause(session, &mut player.host(&mut Discard, input))?;
+                menu.pause(session, player, input)?;
                 player.set_speed(menu.speed(), Instant::now());
                 controls.publish(menu.status(true));
                 wake();
@@ -363,14 +407,14 @@ fn run(
             Event::Control(Command::Resume) => {
                 // Announce after the first step, even if it only repeats the last image.
                 announce = true;
-                if sound.as_ref().is_some_and(Sound::failed) {
+                if sound.as_ref().is_some_and(|(s, _)| s.failed()) {
                     sound = None; // Release the failed device before reopening.
                 }
                 if sound.is_none() {
                     audio_pending = false;
                     log_launch("opening audio");
                     sound = open(player.mode().ok_or("Missing AV settings on resume")?);
-                    if let Some(active) = &sound {
+                    if let Some((active, _lease)) = &sound {
                         session.set_target_sample_rate(active.stats().output.rate);
                     }
                     log_launch(if sound.is_some() {
@@ -385,21 +429,23 @@ fn run(
                 started = Some(Interval {
                     start: now,
                     player: player.stats(),
-                    sound: sound.as_ref().map(Sound::stats),
+                    sound: sound.as_ref().map(|(s, _)| s.stats()),
                 });
                 player.command(Transport::Resume, now);
             }
             Event::Control(Command::Pads(pads)) => {
                 let now = Instant::now();
                 let audible = menu.audible();
-                if audible && let Some(delay) = sound.as_mut().and_then(|s| s.pressure_delay(now)) {
+                if audible
+                    && let Some(delay) = sound.as_mut().and_then(|(s, _)| s.pressure_delay(now))
+                {
                     player.restart(now + delay);
                     continue;
                 }
                 input.set_pads(pads);
                 let tick = player
                     .tick_with(now, &mut Discard, input, |mut host, mode, stalled| {
-                        let Some(active) = sound.as_mut().filter(|_| audible) else {
+                        let Some((active, _lease)) = sound.as_mut().filter(|_| audible) else {
                             return session.step(&mut host);
                         };
                         let (result, failure) = active.step(session, host, mode, stalled);
@@ -433,9 +479,14 @@ fn run(
         }
     }
     if let Some(interval) = started {
-        report(name, interval, player.stats(), sound.as_ref());
+        report(
+            name,
+            interval,
+            player.stats(),
+            sound.as_ref().map(|(s, _)| s),
+        );
     }
-    if let Some(active) = sound {
+    if let Some((active, _lease)) = sound {
         active.close();
     }
     Ok(())
@@ -469,6 +520,60 @@ fn report(name: &str, before: Interval, after: Stats, sound: Option<&Sound>) {
             stats.waits - start.waits,
             stats.timeouts - start.timeouts
         );
+    }
+}
+
+#[test]
+fn reveal_respects_release_without_an_extra_neutral_event() {
+    use retroflux_input::Button;
+    use retroflux_ui::clean::Transition;
+
+    let mut accept = Pad::default();
+    accept.buttons[Button::A as usize] = true;
+    let mut right = Pad::default();
+    right.buttons[Button::Right as usize] = true;
+    let mut chord = Pad::default();
+    chord.buttons[Button::L3 as usize] = true;
+    chord.buttons[Button::R3 as usize] = true;
+
+    for last in [Pad::default(), accept, chord] {
+        let controls = Arc::<Controls>::default();
+        let playback = Playback {
+            controls: controls.clone(),
+            worker: None,
+        };
+        let (_, frames) = Player::new(Instant::now());
+        let mut game = super::Game::new(
+            crate::Platform::TrimuiBrick,
+            "Test".into(),
+            playback,
+            frames,
+        );
+        game.set_active(true);
+        let screen = &mut game.screen;
+        screen.portal.configure(Transition::Reveal);
+        let now = Instant::now();
+        screen.portal.tick(&mut screen.control, now, screen.cadence);
+        assert!(game.transitioning());
+        assert!(!game.pad(accept));
+        if last == chord {
+            assert!(!game.pad(Pad::default()));
+        }
+        assert!(!game.pad(last));
+        let screen = &mut game.screen;
+        screen.portal.tick(
+            &mut screen.control,
+            now + Transition::Reveal.duration(),
+            screen.cadence,
+        );
+        assert!(!game.transitioning());
+        if last != Pad::default() {
+            assert!(!game.pad(last));
+            assert_eq!(controls.state.lock().unwrap().pads[0], Pad::default());
+            assert!(!game.pad(Pad::default()));
+        }
+        assert!(!game.pad(right));
+        assert_eq!(controls.state.lock().unwrap().pads[0], right);
     }
 }
 

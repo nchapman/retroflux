@@ -472,3 +472,88 @@ fn resume_respects_fresh_stale_and_damaged_states() {
     assert_eq!(run(true, true), [3]);
     assert_eq!(run(false, false), slots.load(255).unwrap());
 }
+
+#[test]
+fn panic_publishes_completion_before_the_final_wake() {
+    let dir = support::TestDir::new("panic");
+    let (wake, wakes) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let game = Game::start_libretro_with_audio(
+        launch(&dir.0.join("Test.pulse")),
+        &dir.0,
+        || panic!("core open panicked"),
+        move || {
+            let _ = wake.send(());
+            let _ = wait.recv_timeout(TIMEOUT);
+        },
+        |_, _| None,
+    )
+    .unwrap();
+    wakes.recv_timeout(TIMEOUT).unwrap();
+    // The worker is still in wake, so JoinHandle::is_finished cannot help.
+    let finished = game.finished();
+    release.send(()).unwrap();
+    assert!(finished);
+    assert_eq!(game.finish().unwrap_err(), "Playback worker panicked");
+}
+
+#[test]
+fn interrupted_fresh_launch_before_first_step_preserves_resume() {
+    use retroflux_runtime::StateSlots;
+    use std::fs;
+
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("resume.pulse");
+    fs::write(&rom, [3]).unwrap();
+    let slots =
+        StateSlots::new(&dir.0, "Pulse", env!("CARGO_PKG_VERSION"), Some(&[3][..])).unwrap();
+    slots.save(255, &[9]).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(slots.path(255))
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    for suspend in [true, false] {
+        let mut request = launch(&rom);
+        request.fresh = true;
+        let (wake, wakes) = mpsc::channel();
+        let (opening, opened) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let mut game = Game::start_libretro_with_audio(
+            request,
+            &dir.0,
+            open,
+            move || wake.send(()).unwrap(),
+            move |_, _| {
+                opening.send(()).unwrap();
+                wait.recv_timeout(TIMEOUT).unwrap();
+                None
+            },
+        )
+        .unwrap();
+        game.set_active(true);
+        opened.recv_timeout(TIMEOUT).unwrap();
+        if suspend {
+            game.set_active(false);
+        } else {
+            game.screen().unwrap().control.set_paused(true);
+        }
+        release.send(()).unwrap();
+        assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+        game.finish().unwrap();
+    }
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        |_, _| None,
+    )
+    .unwrap();
+    game.screen().unwrap().control.command(Command::Save);
+    assert_eq!(next(&mut game, &wakes).message, "Saved state 0");
+    game.finish().unwrap();
+    assert_eq!(slots.load(0).unwrap(), [9]);
+}

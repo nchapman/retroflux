@@ -32,6 +32,8 @@ pub(super) struct Sounds {
     paths: [Option<Arc<Path>>; EVENTS.len()],
     #[cfg(feature = "theme-sounds")]
     worker: Option<worker::Worker>,
+    #[cfg(feature = "theme-sounds")]
+    retiring: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Sounds {
@@ -57,6 +59,11 @@ impl Sounds {
         #[cfg(feature = "theme-sounds")]
         if let Some(path) = slot(event).and_then(|i| self.paths[i].as_ref()) {
             if self.worker.is_none() {
+                // Repeated focus changes must not pile up stalled readers.
+                if self.retiring.as_ref().is_some_and(|t| !t.is_finished()) {
+                    return;
+                }
+                self.retiring = None;
                 self.worker = worker::Worker::start();
             }
             if let Some(worker) = &self.worker {
@@ -70,7 +77,7 @@ impl Sounds {
     pub(super) fn stop(&mut self) {
         #[cfg(feature = "theme-sounds")]
         if let Some(worker) = self.worker.take() {
-            worker.stop();
+            self.retiring = Some(worker.stop());
         }
     }
 }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::preview::{Preview, SLOT_COUNT, Slot, capture};
 use crate::settings::Snapshot;
 use crate::{Command, Status};
-use retroflux_core::{Host, SaveState};
+use retroflux_core::SaveState;
 use retroflux_input::LiveInput;
 use retroflux_libretro::{CoreError, FastForwardOverride, LibretroSession, Pacing};
 use retroflux_player::{Player, State};
@@ -102,13 +102,22 @@ impl Actions {
     pub fn pause(
         &mut self,
         session: &mut LibretroSession,
-        host: &mut Host<'_>,
+        player: &mut Player,
+        input: &mut LiveInput<()>,
     ) -> Result<(), String> {
         // A key release may go to another window while suspended. Keep the
         // explicit toggle but never carry a momentary hold across a pause.
         self.keys.held = false;
         self.snapshot = self.settings.snapshot(session).map_err(|e| e.to_string())?;
-        match self.saves.checkpoint(session, host) {
+        // As on exit, a cancelled launch must not make the automatic resume
+        // stale by publishing newer battery files before the first step.
+        if player.stats().steps == 0 {
+            return Ok(());
+        }
+        match self
+            .saves
+            .checkpoint(session, &mut player.host(&mut Discard, input))
+        {
             Ok(()) => (),
             Err(AutosaveError::Capture(e)) => return Err(format!("Reading save: {e}")),
             Err(AutosaveError::Publish(e)) => {
