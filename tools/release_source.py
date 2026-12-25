@@ -126,6 +126,11 @@ def notices(root, packages):
             notice = f"vendor/{path.name}"
         elif package["source"].startswith("git+https://github.com/nchapman/retroflux.git?"):
             notice = "notices/retroflux/LICENSE"
+        elif (name == "stats_alloc" and package["source"] == REGISTRY
+              and package["version"] == "0.1.10" and license_id == "MIT"):
+            # Neither the crate nor its upstream revision includes a license file.
+            notice = "notices/LICENSE-stats_alloc"
+            (root / notice).write_bytes(Path(__file__).with_name("LICENSE-stats_alloc").read_bytes())
         elif name in EXTRA:
             repo, filename, digest = EXTRA[name]
             revision = json.loads((path / ".cargo_vcs_info.json").read_bytes())["git"]["sha1"]
