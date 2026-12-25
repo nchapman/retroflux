@@ -30,6 +30,7 @@ pub const SET_GEOMETRY: u32 = 37;
 pub const GET_LANGUAGE: u32 = 39;
 pub const SET_SERIALIZATION_QUIRKS: u32 = 44;
 const EXPERIMENTAL: u32 = 0x10000;
+pub const SET_SUPPORT_ACHIEVEMENTS: u32 = 42 | EXPERIMENTAL;
 pub const GET_AUDIO_VIDEO_ENABLE: u32 = 47 | EXPERIMENTAL;
 pub const GET_INPUT_BITMASKS: u32 = 51 | EXPERIMENTAL;
 pub const SET_CORE_OPTIONS: u32 = 53;
@@ -37,9 +38,18 @@ pub const GET_INPUT_MAX_USERS: u32 = 61;
 pub const SET_AUDIO_BUFFER_STATUS_CALLBACK: u32 = 62;
 pub const SET_CORE_OPTIONS_V2: u32 = 67;
 pub const SET_VARIABLE: u32 = 70;
+pub const GET_THROTTLE_STATE: u32 = 71 | EXPERIMENTAL;
+pub const GET_TARGET_SAMPLE_RATE: u32 = 81 | EXPERIMENTAL;
+pub const GET_EXECUTION_PHASE: u32 = 106 | EXPERIMENTAL;
 pub const CORE_VARIABLE_SIZE: u64 = 1 << 2;
 pub const FRONT_VARIABLE_SIZE: u64 = 1 << 3;
 pub const SINGLE_SESSION: u64 = 1 << 4;
+
+#[repr(C)]
+pub struct ThrottleState {
+    pub mode: u32,
+    pub rate: f32,
+}
 
 #[repr(C)]
 pub struct ControllerDescription {

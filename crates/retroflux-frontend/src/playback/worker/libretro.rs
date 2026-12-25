@@ -19,83 +19,99 @@ impl Playback {
         wake: impl Fn() + Send + 'static,
         audio: impl Fn(AvInfo, u8) -> Option<Sound> + Send + 'static,
     ) -> std::io::Result<(Self, FrameReceiver)> {
-        Self::worker(wake, move |mut player, worker| {
-            let mut core = open()?;
-            core.set_realtime(true);
-            let info = core.system_info().map_err(|e| e.to_string())?;
-            std::fs::create_dir_all(&resources.saves).map_err(|e| format!("Opening saves: {e}"))?;
-            let settings = Settings::open(
-                &info.name,
-                &path,
-                &resources.saves,
-                resources.library.as_deref(),
-            )
-            .map_err(|e| format!("Opening preferences: {e}"))?;
-            let saves = super::saves::save_directory(resources.saves, &path)
-                .map_err(|e| format!("Opening playlist saves: {e}"))?;
-            if path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u"))
-            {
-                eprintln!("Playlist saves: {}", saves.display());
-            }
-            let mut input = LiveInput::new(Default::default());
-            settings.front.apply_pads(&mut input);
-            let mut session = core
-                .start_with_options(
-                    &mut player.host(&mut Discard, &mut input),
-                    Some(&path),
-                    Directories {
-                        system: resources.system,
-                        save: resources.core_save,
-                    },
-                    settings.core.clone(),
+        Self::worker(
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            resources.native,
+            wake,
+            move |mut player, worker| {
+                let mut core = open()?;
+                core.set_realtime(true);
+                core.set_pacing(retroflux_libretro::Pacing::FrameStepping);
+                let info = core.system_info().map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(&resources.saves)
+                    .map_err(|e| format!("Opening saves: {e}"))?;
+                let settings = Settings::open(
+                    &info.name,
+                    &path,
+                    &resources.saves,
+                    resources.library.as_deref(),
                 )
-                .map_err(|e| e.to_string())?;
-            log_launch("settings and core loaded");
-            let result = prepare(
-                &mut player,
-                &mut session,
-                &mut input,
-                settings,
-                saves,
-                fresh,
-            )
-            .map_err(|e| e.to_string())
-            .and_then(|mut menu| {
+                .map_err(|e| format!("Opening preferences: {e}"))?;
                 #[cfg(all(target_os = "linux", feature = "gpu"))]
-                if let Some(context) = resources.gpu {
-                    session
-                        .connect_gpu(context, false)
-                        .map_err(|e| e.to_string())?;
+                let video = settings.front.video;
+                let saves = super::saves::save_directory(resources.saves, &path)
+                    .map_err(|e| format!("Opening playlist saves: {e}"))?;
+                if path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u"))
+                {
+                    eprintln!("Playlist saves: {}", saves.display());
                 }
-                let name = session.core_name().to_owned();
-                if let Some(mode) = player.mode() {
-                    log_mode(&name, session.core_version(), mode);
-                }
-                run(
-                    worker,
-                    &name,
-                    &mut session,
+                let mut input = LiveInput::new(Default::default());
+                settings.front.apply_pads(&mut input);
+                let mut session = core
+                    .start_with_options(
+                        &mut player.host(&mut Discard, &mut input),
+                        Some(&path),
+                        Directories {
+                            system: resources.system,
+                            save: resources.core_save,
+                        },
+                        settings.core.clone(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                log_launch("settings and core loaded");
+                let result = prepare(
                     &mut player,
+                    &mut session,
                     &mut input,
-                    &mut menu,
-                    |mode| audio(mode, 100),
-                )?;
-                // A cancelled Start Fresh must leave the previous resume intact.
-                Ok(if player.stats().steps == 0 {
-                    Default::default()
-                } else {
-                    menu.saves
-                        .capture(&mut session, &mut player.host(&mut Discard, &mut input))
-                })
-            });
-            // Always tear down with the same host. Publish only after clean teardown.
-            let closed = session.close(&mut player.host(&mut Discard, &mut input));
-            let pending = result?;
-            closed.map_err(|e| e.to_string())?;
-            pending.commit()
-        })
+                    settings,
+                    saves,
+                    fresh,
+                )
+                .map_err(|e| e.to_string())
+                .and_then(|mut menu| {
+                    #[cfg(all(target_os = "linux", feature = "gpu"))]
+                    if let Some(display) = &worker.controls.native {
+                        display.connect(&mut session, video)?;
+                        (worker.wake)();
+                    }
+                    #[cfg(all(target_os = "linux", feature = "gpu"))]
+                    if !session.presents_natively()
+                        && let Some(context) = resources.gpu
+                    {
+                        session
+                            .connect_gpu(context, resources.require_gpu)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    let name = session.core_name().to_owned();
+                    if let Some(mode) = player.mode() {
+                        log_mode(&name, session.core_version(), mode);
+                    }
+                    run(
+                        worker,
+                        &name,
+                        &mut session,
+                        &mut player,
+                        &mut input,
+                        &mut menu,
+                        |mode| audio(mode, 100),
+                    )?;
+                    // A cancelled Start Fresh must leave the previous resume intact.
+                    Ok(if player.stats().steps == 0 {
+                        Default::default()
+                    } else {
+                        menu.saves
+                            .capture(&mut session, &mut player.host(&mut Discard, &mut input))
+                    })
+                });
+                // Always tear down with the same host. Publish only after clean teardown.
+                let closed = session.close(&mut player.host(&mut Discard, &mut input));
+                let pending = result?;
+                closed.map_err(|e| e.to_string())?;
+                pending.commit()
+            },
+        )
     }
 }
 

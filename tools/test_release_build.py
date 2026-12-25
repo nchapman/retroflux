@@ -53,7 +53,7 @@ class ReleaseTests(unittest.TestCase):
 
     def build_psx(self, symbols):
         # Simulate only external commands, including the native ABI worker. Exercise
-        # real header checks, staging, Android export checks and archive handling.
+        # real header checks, staging, cross-target export checks and archive handling.
         def command(args, **kwargs):
             if args[0] == "rustc":
                 stdout = "host: x86_64-unknown-linux-gnu\nrelease: 1.99.0\n"
@@ -71,24 +71,119 @@ class ReleaseTests(unittest.TestCase):
                 elf = bytearray(64)
                 elf[:7] = b"\x7fELF\x02\x01\x01"
                 elf[16:20] = bytes([3, 0, 183 if android else 62, 0])
+                if triple == "armv7-unknown-linux-gnueabihf":
+                    self.assertIn("-Ctarget-cpu=cortex-a7", env["CARGO_ENCODED_RUSTFLAGS"])
+                    self.assertIn("--sysroot=", env["CFLAGS_armv7_unknown_linux_gnueabihf"])
+                    elf[4], elf[18], elf[37], elf[39] = 1, 40, 4, 5
+                else:
+                    self.assertNotIn("cortex-a7", env["CARGO_ENCODED_RUSTFLAGS"])
                 (output / "libretroflux_psx_libretro.so").write_bytes(elf)
                 stdout = None
             elif args[0] == sys.executable:
+                self.assertEqual(args[-3].parent.name, "linux-x86_64")
                 self.assertEqual(args[-3].name, "retroflux_psx_libretro.so")
                 self.assertEqual(args[-1], "")
                 stdout = b'["retroflux-psx", "0.2.0", "chd|cue|bin", true]'
             else:
-                self.assertEqual(args[0].name, "llvm-nm")
+                self.assertEqual(Path(args[0]).name, "llvm-nm")
                 self.assertIn("--defined-only", args)
-                stdout = symbols
+                stdout = symbols if args[-1].parent.name == "android-arm64" else "".join(
+                    f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS)
             return subprocess.CompletedProcess(args, 0, stdout=stdout)
 
         with patch("subprocess.run", side_effect=command):
-            release.build(self.src, self.out, release.PSX, VERSION, self.work / "ndk", self.work)
+            sdk = self.work / "sdk"
+            (sdk / "arm-linux-gnueabihf/libc/usr/include").mkdir(parents=True)
+            release.build(self.src, self.out, release.PSX, VERSION, self.work / "ndk", self.work, sdk)
 
-    def test_psx_pair_includes_required_bios_metadata_but_no_bios(self):
+    def test_linux_armv7_requires_elf32_arm_hard_float(self):
+        elf = bytearray(52)
+        elf[:7] = bytes.fromhex("7f454c46 010101")
+        elf[16:20] = bytes.fromhex("0300 2800")
+        elf[36:40] = bytes.fromhex("00040005")
+        release.desktop.check_library(elf, "linux-armv7")
+        for offset, value in [(4, 2), (5, 2), (16, 2), (18, 3), (37, 2), (37, 6), (39, 4)]:
+            bad = elf.copy()
+            bad[offset] = value
+            with self.assertRaises(ValueError):
+                release.desktop.check_library(bad, "linux-armv7")
+
+    def test_pico_requires_png_and_both_port_notices(self):
+        meta = dict(id="retroflux_pico", expected_name="retroflux-pico",
+                    display_name="PICO-8 (retroflux-pico)", systemname="PICO-8",
+                    license="Unspecified (see notices)", supports_no_game=False, savestate=True)
+        args = meta, "retroflux-pico", "0.1.0", "linux-x86_64"
+        abi = ["retroflux-pico", "0.1.0", "png", False]
+        info = release.render_info(*args, abi)
+        self.assertIn(b'supported_extensions = "png"', info)
+        abi[2] = "p8"
+        with self.assertRaisesRegex(ValueError, "extensions"):
+            release.render_info(*args, abi)
+        self.write("Cargo.toml", '[workspace.package]\nversion="0.1.0"')
+        self.write("libretro/core-info.toml", 'license = "Unspecified (see notices)"')
+        self.write("NOTICE-FAKE-08", "port")
+        with self.assertRaises((ValueError, FileNotFoundError)):
+            release.notices(self.src, "retroflux-pico")
+        self.write("NOTICE-Retroflux", "sdk")
+        files = release.notices(self.src, "retroflux-pico")
+        for name in ("NOTICE-FAKE-08", "NOTICE-Retroflux"):
+            self.assertIn(name, files)
+
+    def test_pico_mit_release_includes_license_and_upstream_notices(self):
+        meta = dict(id="retroflux_pico", expected_name="retroflux-pico",
+                    display_name="PICO-8 (retroflux-pico)", systemname="PICO-8",
+                    license="MIT", supports_no_game=False, savestate=True)
+        abi = [release.PICO, "0.1.2", "png", False]
+        info = release.render_info(meta, release.PICO, "0.1.2", "linux-x86_64", abi)
+        self.assertIn(b'license = "MIT"', info)
+        with self.assertRaisesRegex(ValueError, "license"):
+            release.render_info(dict(meta, license="Unspecified (see notices)"),
+                                release.PICO, "0.1.2", "linux-x86_64", abi)
+        self.write("Cargo.toml", '[workspace.package]\nversion="0.1.2"\nlicense="MIT"')
+        self.write("libretro/core-info.toml", 'license = "MIT"')
+        self.write("NOTICE-FAKE-08", "port")
+        self.write("NOTICE-Retroflux", "sdk")
+        with self.assertRaises((ValueError, FileNotFoundError)):
+            release.notices(self.src, release.PICO)
+        self.write("LICENSE", "MIT")
+        files = release.notices(self.src, release.PICO)
+        for name in ("LICENSE", "NOTICE-FAKE-08", "NOTICE-Retroflux"):
+            self.assertIn(name, files)
+
+    def test_pico_rejects_incomplete_or_inconsistent_license_metadata(self):
+        self.write("NOTICE-FAKE-08", "port")
+        self.write("NOTICE-Retroflux", "sdk")
+        self.write("LICENSE", "MIT")
+        for manifest, info in (
+                ('[workspace.package]\nlicense="MIT"', 'license="MIT"'),
+                ('[workspace]\npackage=false', 'license="MIT"'),
+                ('[workspace.package]\nversion="0.1.2"\nlicense="MIT"', ''),
+                ('[workspace.package]\nversion="0.1.2"\nlicense="ISC"', 'license="MIT"'),
+                ('[workspace.package]\nversion="0.1.1"\nlicense="MIT"', 'license="Unspecified (see notices)"')):
+            with self.subTest(manifest=manifest, info=info):
+                self.write("Cargo.toml", manifest)
+                self.write("libretro/core-info.toml", info)
+                with self.assertRaisesRegex(ValueError, "Pico"):
+                    release.notices(self.src, release.PICO)
+
+    def test_psx_playlists_follow_target_support_not_cross_build_host(self):
+        meta = tomllib.loads(PSX)
+        abi = [release.PSX, VERSION, "chd|cue|bin|m3u", True]
+        for target in ("macos-arm64", "linux-x86_64", "linux-armv7", "android-arm64"):
+            with self.subTest(target=target):
+                info = release.render_info(meta, release.PSX, VERSION, target, abi)
+                expected = "chd|bin" if target == "android-arm64" else abi[2]
+                self.assertEqual(tomllib.loads(info.decode())["supported_extensions"], expected)
+        with self.assertRaisesRegex(ValueError, "extensions"):
+            release.render_info(meta, release.PSX, VERSION, "windows-x86_64", abi)
+        abi[2] = "chd|cue|bin|m3u|zip"
+        with self.assertRaisesRegex(ValueError, "extensions"):
+            release.render_info(meta, release.PSX, VERSION, "android-arm64", abi)
+
+    def test_psx_builds_include_required_bios_metadata_but_no_bios(self):
         self.build_psx("".join(f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS))
         for target, suffix, extensions in (("linux-x86_64", ".so", "chd|cue|bin"),
+                                            ("linux-armv7", ".so", "chd|cue|bin"),
                                             ("android-arm64", "_android.so", "chd|bin")):
             with zipfile.ZipFile(self.out / f"retroflux-psx-0.2.0-{target}.zip") as archive:
                 info = tomllib.loads(archive.read("retroflux_psx_libretro.info").decode())
@@ -107,6 +202,15 @@ class ReleaseTests(unittest.TestCase):
                     "notices/DEPENDENCIES.txt", "notices/vendor/crate/LICENSE-MIT",
                     "notices/vendor/crate/LICENSES/Apache-2.0.txt", "notices/vendor/font/FiraMono-LICENSE",
                     "notices/vendor/retroflux-libretro-sys/libretro.h"})
+
+    def test_frontend_rejects_core_cross_targets_before_building(self):
+        self.write("Cargo.toml", '[workspace.package]\nversion="0.2.0"')
+        rust = "host: x86_64-unknown-linux-gnu\nrelease: 1.99.0\n"
+        with patch("subprocess.check_output", return_value=rust):
+            for ndk, sdk in ((self.work / "ndk", None), (None, self.work / "sdk")):
+                with self.subTest(ndk=ndk, sdk=sdk), self.assertRaisesRegex(ValueError, "Linux core build"):
+                    release.build(self.src, self.out, release.FRONTEND, VERSION, ndk, self.work, sdk)
+        self.assertEqual(list(self.out.iterdir()), [])
 
     def test_windows_frontend_probes_pulse_and_packages_only_dynamic_build(self):
         self.write("Cargo.toml", '[workspace.package]\nversion="0.2.0"')
@@ -147,7 +251,8 @@ class ReleaseTests(unittest.TestCase):
         with zipfile.ZipFile(self.out / "retroflux-0.2.0-windows-x86_64.zip") as archive:
             self.assertIn("retroflux.exe", archive.namelist())
             self.assertIn("retroflux-lab.exe", archive.namelist())
-            self.assertIn("Cores/retroflux_pulse_libretro.dll", archive.namelist())
+            self.assertEqual([name for name in archive.namelist() if name.endswith(".dll")],
+                             ["Cores/retroflux_pulse_libretro.dll"])
             install = archive.read("INSTALL.md")
             self.assertIn(rb".\retroflux.exe ui ROOT", install)
             self.assertIn(rb".\retroflux.exe run --core .\Cores/retroflux_pulse_libretro.dll --headless --frames 60", install)

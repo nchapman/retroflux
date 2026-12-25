@@ -7,14 +7,31 @@ with `SHA256SUMS` (`shasum -a 256 FILE`, `sha256sum FILE` or PowerShell
 Keep the frontend, Lab and Pulse together. The published v0.2.0 ZIP needs
 separate emulator downloads. For new builds, put trusted libretro libraries
 and their `.info` files in `Cores/` beside the executable. New frontend ZIPs
-place Pulse there too. The [combined layout](#offline-desktop-bundle) is not
+place the [Pulse export](../cores/pulse-libretro) there too. For interactive
+play, open `retroflux ui ROOT` with a [trusted library](library.md#launch-games).
+`run` is headless only. The [combined layout](#offline-desktop-bundle) is not
 a published download.
 
-| Libretro download | Port license and notices |
-|---|---|
-| [GB](https://github.com/nchapman/retroflux-gb/releases/tag/v0.2.0), [GBA](https://github.com/nchapman/retroflux-gba/releases/tag/v0.2.0), [NES](https://github.com/nchapman/retroflux-nes/releases/tag/v0.2.0), [SNES](https://github.com/nchapman/retroflux-snes/releases/tag/v0.2.0) | GPL-2.0-only. Keep the included notices, including the GB Blipper and GBA Blip Buffer attributions. |
-| [PSX](https://github.com/nchapman/retroflux-psx/releases/tag/v0.2.0) | [GPL-2.0-or-later](https://github.com/nchapman/retroflux-psx/blob/v0.2.0/NOTICE-Beetle). Supply your own compatible US BIOS. |
-| [Genesis](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.2.0) | [Genesis Plus GX terms](https://github.com/nchapman/retroflux-genesis/blob/v0.2.0/LICENSE-Genesis-Plus-GX.txt). No sale or commercial use. Include complete source for the modified work and its components (subject to the system exception). Preserve the notices, including Musashi, Z80 and Blip Buffer. |
+## Emulator cores
+
+Choose a core for your system, then download the ZIP for your host. The
+core names link to the instructions for **that release**. Features on
+`main` may not be in the download yet. See [Run a core](../README.md#run-a-core)
+for the Retroflux command line.
+
+| Core | System | Libretro download | Requirements and notices |
+| --- | --- | --- | --- |
+| [GB](https://github.com/nchapman/retroflux-gb/blob/v0.2.1/README.md) | Game Boy and Game Boy Color | [v0.2.1](https://github.com/nchapman/retroflux-gb/releases/tag/v0.2.1) | GPL-2.0-only. Keep the Blipper attribution. |
+| [GBA](https://github.com/nchapman/retroflux-gba/blob/v0.2.1/README.md) | Game Boy Advance | [v0.2.1](https://github.com/nchapman/retroflux-gba/releases/tag/v0.2.1) | GPL-2.0-only. Keep the Blip Buffer attribution. |
+| [NES](https://github.com/nchapman/retroflux-nes/blob/v0.2.1/README.md) | Nintendo Entertainment System | [v0.2.1](https://github.com/nchapman/retroflux-nes/releases/tag/v0.2.1) | GPL-2.0-only. |
+| [SNES](https://github.com/nchapman/retroflux-snes/blob/v0.2.1/README.md) | Super Nintendo | [v0.2.1](https://github.com/nchapman/retroflux-snes/releases/tag/v0.2.1) | GPL-2.0-only. |
+| [Genesis](https://github.com/nchapman/retroflux-genesis/blob/v0.2.1/README.md) | Mega Drive / Genesis, Master System and Game Gear | [v0.2.1](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.2.1) | [Genesis Plus GX terms](https://github.com/nchapman/retroflux-genesis/blob/v0.2.1/LICENSE-Genesis-Plus-GX.txt). No sale or commercial use. |
+| [PSX](https://github.com/nchapman/retroflux-psx/blob/v0.2.1/README.md) | PlayStation | [v0.2.1](https://github.com/nchapman/retroflux-psx/releases/tag/v0.2.1) | [GPL-2.0-or-later](https://github.com/nchapman/retroflux-psx/blob/v0.2.1/NOTICE-Beetle). Supply your own compatible US BIOS. |
+| [Pico](https://github.com/nchapman/retroflux-pico/blob/v0.1.1/README.md) | PICO-8 cartridge PNGs | [v0.1.1](https://github.com/nchapman/retroflux-pico/releases/tag/v0.1.1) | Uses a fallback font. See [FAKE-08 credits](https://github.com/nchapman/retroflux-pico/blob/v0.1.1/NOTICE-FAKE-08) and [Retroflux notice](https://github.com/nchapman/retroflux-pico/blob/v0.1.1/NOTICE-Retroflux). |
+
+When redistributing Genesis, include complete source for the modified work
+and its components (subject to the system exception). Preserve the notices,
+including Musashi, Z80 and Blip Buffer.
 
 Keep each core's library, metadata and notices together. Android downloads
 are ARM64 libretro libraries, **not APKs**. The [Android frontend](android.md)
@@ -27,9 +44,9 @@ builds. Provide this archive alongside redistributed core binaries. GitHub's
 automatic source links omit dependencies. The [playtest notes](public-playtest.md)
 describe scope and upgrade precautions.
 
-Retroflux versions the frontend, Lab and SDK together. Each
-emulator is a separate product with its own version, changelog and release
-approval. A core pins a full Retroflux commit; neither the libretro API version
+Retroflux versions the frontend, Lab and SDK together. Each emulator has
+its own version, release notes and approval process. A core pins a full
+Retroflux commit; neither the libretro API version
 nor a machine's snapshot version follows the product version. Record all four
 identifiers in release notes. Don't bump snapshot formats for packaging changes.
 
@@ -39,6 +56,7 @@ identifiers in release notes. Don't bump snapshot formats for packaging changes.
 | --- | --- | --- |
 | Windows x86-64 (MSVC) | Yes | `.dll` |
 | Linux x86-64 | Yes | `.so` |
+| Linux ARMv7 hard-float | No desktop ZIP | `.so` |
 | macOS ARM64 | Yes | `.dylib` |
 | Android ARM64 (`arm64-v8a`) | No | `.so` |
 
@@ -183,8 +201,8 @@ and the release gates below before shipping any binaries.
    `mise run scaffold:check`. Check that the [starter](scaffold.md) works
    against both this source and the published revision. Review the changes
    since the previous release and record any changed SDK contracts.
-2. Build all four ports against the candidate in isolated checkouts. Until
-   the revision is available from the public Git remote, test overrides only
+2. Build each [emulator core](#emulator-cores) against the candidate in
+   an isolated checkout. Until the revision is public, test overrides only
    in disposable workspaces. Never commit a path override or unreachable pin.
    Run the port tests, [compiled export checks](export-conformance.md), frozen
    acceptance and lifecycle checks, and compare the existing benchmarks.
@@ -193,7 +211,7 @@ and the release gates below before shipping any binaries.
    and headless replay.
    Record OS, toolchain, package hashes, results and skips. The opt-in
    [RetroArch oracle](compatibility.md#phase-3-retroarch-oracle) covers
-   diagnostic fixtures on one platform, not the four emulator releases.
+   diagnostic fixtures on one platform, not the emulator releases.
 4. Review native dependencies, notices, signing and source provenance. Keep
    private builds, recordings, firmware, saves and credentials out of source
    and archives. Prepare versioned archives, checksums and release notes;
@@ -212,7 +230,10 @@ Retroflux commit. Update both references together when changing the recipe.
    with vendored dependencies. No private ROMs, firmware or local profiles.
 2. Build offline from that archive on all three desktops. Check metadata and
    exports, run ROM-free smoke tests where possible (PSX requires firmware)
-   and inspect Android core binaries on Linux. These checks do not establish
+   and inspect both cross-built libraries on Linux. **Linux ARM 32-bit**
+   (`linux-armv7`) means ARMv7 hard-float for the Miyoo Mini's Cortex-A7,
+   not x86 or Android. The Linux runner uses the [handheld SDK](miyoo-mini.md)
+   for this target and the NDK for Android ARM64. These checks do not establish
    hardware compatibility or substitute for real-device qualification.
 3. Verify the complete set and create `SHA256SUMS`. For publication,
    check the tag again and upload source before

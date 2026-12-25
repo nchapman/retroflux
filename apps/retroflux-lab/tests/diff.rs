@@ -41,6 +41,19 @@ fn check(cmd: &mut Command, code: i32) -> String {
     .unwrap()
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn offscreen_gl_workers_match_across_repeated_and_updated_frames() {
+    let core = diagnostic();
+    let out = check(
+        diff(core, core)
+            .env("RETROFLUX_SCENARIO", "gl-core")
+            .args(["--compare", "video"]),
+        0,
+    );
+    assert_eq!(out.trim(), "Matched 10 frames (video)");
+}
+
 #[test]
 fn standalone_diff_keeps_the_loader_log_level() {
     let core = diagnostic();
@@ -516,4 +529,121 @@ fn first_per_channel_replays_through_the_recording_end_and_groups_simultaneous_d
     );
     assert!(out.contains("audio: sample 0 right: 0 vs -1"), "{out}");
     assert!(out.contains("Matched 3 frames (av)"), "{out}");
+}
+
+fn probe(dir: &Path, core: &Path, replay: &str, content: &str) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"));
+    cmd.current_dir(dir)
+        .args(["audio-probe", "--core"])
+        .arg(core)
+        .args(["--replay-input", replay, content]);
+    cmd
+}
+
+#[test]
+fn audio_probe_measures_replayed_samples_and_publishes_private_pcm_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = support::TestDir::new("audio-probe");
+    let mut frames = [[0; 40]; 3];
+    frames[1][0] = 1;
+    fs::write(
+        dir.0.join("test.rfm"),
+        legacy::recording(Some(&[2]), &frames),
+    )
+    .unwrap();
+    fs::write(dir.0.join("test.pulse"), [2]).unwrap();
+    let mut cmd = probe(&dir.0, pulse(), "test.rfm", "test.pulse");
+    cmd.args([
+        "--pcm",
+        "out.raw",
+        "--frames",
+        "2",
+        "--set-option",
+        "pulse_stride=2",
+        "--firmware",
+        "extra.bin=test.pulse",
+    ]);
+    let report: serde_json::Value = serde_json::from_str(&check(&mut cmd, 0)).unwrap();
+    let path = dir.0.join("out.raw");
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(bytes.len(), 1600 * 4);
+    assert_eq!(&bytes[..4], &[0, 8, 0, 248]);
+    assert_eq!(&bytes[3200..3204], &[0, 248, 0, 8]);
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    let channel = serde_json::json!({"rms": 2048.0, "dc": 0.0, "clip_min": 0, "clip_max": 0});
+    assert_eq!(
+        report,
+        serde_json::json!({
+            "frames": 2, "stereo_pairs": 1600, "sample_rate_hz": 48000.0,
+            "first_active_step": 1, "pcm_blake3": blake3::hash(&bytes).to_string(),
+            "left": channel, "right": channel,
+        })
+    );
+    fs::write(&path, b"keep").unwrap();
+    assert!(!cmd.output().unwrap().status.success());
+    assert_eq!(fs::read(&path).unwrap(), b"keep");
+}
+
+#[test]
+fn audio_probe_discards_partial_output_on_rate_change_or_content_mismatch() {
+    let dir = support::TestDir::new("audio-errors");
+    fs::write(
+        dir.0.join("test.rfm"),
+        legacy::recording(Some(&[1]), &[[0; 40]; 3]),
+    )
+    .unwrap();
+    for (content, scenario, reason) in [
+        (1, "observe-memory", "sample rate changed"),
+        (2, "observe-memory", "different content"),
+        (2, "save-bad-unload", "different content"),
+        (1, "save-bad-unload", "teardown"),
+    ] {
+        fs::write(dir.0.join("test.diag"), [content]).unwrap();
+        let output = probe(&dir.0, diagnostic(), "test.rfm", "test.diag")
+            .env("RETROFLUX_SCENARIO", scenario)
+            .args(["--pcm", "out.raw"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{output:?}"
+        );
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn audio_probe_uses_only_recorded_inputs_and_selected_layout() {
+    use retroflux_recording::{ControllerLayout, Frame, Recording, content_id};
+    let dir = support::TestDir::new("audio-layout");
+    fs::write(dir.0.join("test.pulse"), [3]).unwrap();
+    let mut recording = Recording::create_with_layout(
+        &dir.0.join("test.rfr"),
+        content_id(Some(&[3][..])).unwrap(),
+        false,
+        &ControllerLayout {
+            reference: vec![],
+            candidate: vec![(0, 999)],
+        },
+    )
+    .unwrap();
+    recording.push(Frame::default()).unwrap();
+    recording.publish(1, |_| Ok(())).unwrap();
+    let cmd = || probe(&dir.0, pulse(), "test.rfr", "test.pulse");
+    let report: serde_json::Value = serde_json::from_str(&check(&mut cmd(), 0)).unwrap();
+    assert_eq!(report["stereo_pairs"], 800);
+    for (args, reason) in [
+        (&["--candidate"][..], "device 999"),
+        (&["--set-option", "bad=1"], "unknown core option"),
+        (&["--press", "1:b"], "--press"),
+    ] {
+        let output = cmd().args(args).output().unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{output:?}"
+        );
+    }
 }

@@ -27,11 +27,22 @@ mod loader;
 
 #[cfg(all(target_os = "linux", feature = "gles"))]
 pub use loader::GlesOutput;
+#[cfg(all(
+    any(
+        feature = "gl",
+        feature = "vulkan",
+        all(feature = "gles", target_os = "linux")
+    ),
+    any(target_os = "linux", target_os = "macos")
+))]
+pub use loader::offscreen::OffscreenVideo;
 pub use loader::{
     CompatibilityReport, ControllerType, CoreLogLevel, CoreOption, CoreOptionCategory, Directories,
     DiscStatus, FastForwardOverride, HardwareApi, InputDescriptor, LibretroCore, LibretroSession,
-    MemoryRegion,
+    MemoryRegion, Pacing,
 };
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+pub use loader::{NativeComposition, NativeOverlay, NativePresentation, NativeWindow};
 
 /// An owned snapshot; no strings or slices borrow memory from the core.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,4 +1,6 @@
 mod libretro;
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+pub(super) mod native;
 mod saves;
 pub use saves::{restore_ram, save_directory};
 mod settings;
@@ -39,12 +41,17 @@ impl Playback {
     /// Starts paused. Resume when the event loop can present frames and has focus.
     /// `wake` runs on the worker after publication and once more on exit.
     fn worker(
+        #[cfg(all(target_os = "linux", feature = "gpu"))] native: Option<native::Changes>,
         wake: impl Fn() + Send + 'static,
         run: impl FnOnce(Player, Worker<'_>) -> Result<(), String> + Send + 'static,
     ) -> std::io::Result<(Self, FrameReceiver)> {
         let (mut player, frames) = Player::new(Instant::now());
         player.command(Transport::Pause, Instant::now());
-        let controls = Arc::new(Controls::default());
+        let controls = Arc::new(Controls {
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            native,
+            ..Controls::default()
+        });
         let pending = Arc::clone(&controls);
         let worker = thread::Builder::new()
             .name("retroflux-play".into())
@@ -70,6 +77,15 @@ impl Playback {
             },
             frames,
         ))
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn redraw_native(&self) {
+        let mut state = self.controls.state.lock().unwrap();
+        if self.controls.native.is_some() && !matches!(state.queue.back(), Some(Event::Redraw)) {
+            state.queue.push_back(Event::Redraw);
+            self.controls.changed.notify_one();
+        }
     }
 
     pub fn send(&self, cmd: Command) {
@@ -154,6 +170,8 @@ impl Drop for Playback {
 // the host, or opening/closing the device. Even a slow open can't queue input.
 #[derive(Default)]
 struct Controls {
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    native: Option<native::Changes>,
     state: Mutex<Pending>,
     changed: Condvar,
     updated: AtomicBool,
@@ -170,6 +188,8 @@ struct Pending {
 }
 
 enum Event {
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    Redraw,
     Control(Command),
     Action(Action),
 }
@@ -275,14 +295,31 @@ fn run(
             announce = true;
         }
         match controls.next(player.deadline()) {
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            Event::Redraw => {
+                if session.presents_natively()
+                    && let Some(display) = &controls.native
+                {
+                    display.redraw(session)?;
+                }
+            }
             Event::Action(action) => {
                 let speed = menu.speed();
                 let audible = menu.audible();
                 let reset = action == Action::Reset;
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
+                let changing_disc =
+                    matches!(action, Action::ChangeDisc(_)) && player.state() == State::Paused;
                 let audio = audio_pending || sound.as_ref().is_some_and(|s| !s.failed());
                 let update = menu
                     .execute(action, audio, session, player, input)
                     .map_err(|e| e.to_string())?;
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
+                if (reset || update.loaded || changing_disc)
+                    && let Some(display) = &controls.native
+                {
+                    display.invalidate();
+                }
                 if reset || update.loaded || speed != menu.speed() || audible != menu.audible() {
                     if let Some(active) = &mut sound {
                         if reset {
@@ -333,6 +370,9 @@ fn run(
                     audio_pending = false;
                     log_launch("opening audio");
                     sound = open(player.mode().ok_or("Missing AV settings on resume")?);
+                    if let Some(active) = &sound {
+                        session.set_target_sample_rate(active.stats().output.rate);
+                    }
                     log_launch(if sound.is_some() {
                         "audio ready"
                     } else {
@@ -370,19 +410,23 @@ fn run(
                         result
                     })
                     .map_err(|e| e.to_string())?;
-                if tick.published {
-                    if first_frame {
-                        log_launch("first frame published");
-                        first_frame = false;
-                    }
-                    menu.fresh_frame = true;
+                let published = tick.published;
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
+                let published = controls
+                    .native
+                    .as_ref()
+                    .is_some_and(|display| display.record(session, tick.stepped))
+                    || published;
+                if published && first_frame {
+                    log_launch("first frame published");
+                    first_frame = false;
                 }
                 let announce_now = announce && tick.stepped;
                 if announce_now {
                     controls.publish(menu.status(false));
                     announce = false;
                 }
-                if tick.published || announce_now {
+                if published || announce_now {
                     wake();
                 }
             }

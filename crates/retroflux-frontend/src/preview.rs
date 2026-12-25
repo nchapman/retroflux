@@ -50,6 +50,20 @@ impl Preview {
 
 pub fn capture(video: &FramePublisher) -> Option<Vec<u8>> {
     let ((width, height, rgba), geometry) = video.snapshot()?;
+    capture_rgba(width, height, rgba, geometry)
+}
+
+/// Encode an unfiltered game image, independent of the presentation backend.
+pub fn capture_rgba(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    geometry: retroflux_core::Geometry,
+) -> Option<Vec<u8>> {
+    let bytes = width.checked_mul(height)?.checked_mul(4)?;
+    if width == 0 || height == 0 || rgba.len() != bytes as usize {
+        return None;
+    }
     let rect = Viewport::fit(
         (WIDTH.min(width), HEIGHT.min(height)),
         (width, height),
@@ -74,6 +88,20 @@ pub fn capture(video: &FramePublisher) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use retroflux_core::{Geometry, PixelFormat, VideoFrame, VideoSink};
+
+    #[test]
+    fn capture_requires_tightly_packed_rows_before_scaling() {
+        let geometry = Geometry {
+            width: 3,
+            height: 1,
+            aspect_ratio: None,
+        };
+        assert!(capture_rgba(3, 1, &[0; 11], geometry).is_none());
+        assert!(capture_rgba(u32::MAX, 2, &[], geometry).is_none());
+        let rgba = [7; 12];
+        let bytes = capture_rgba(3, 1, &rgba, geometry).unwrap();
+        assert_eq!(&bytes[8..], &rgba);
+    }
 
     #[test]
     fn only_published_pixels_are_captured_even_after_display_consumption() {

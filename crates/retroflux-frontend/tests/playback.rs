@@ -253,6 +253,81 @@ fn options_and_slots_survive_relaunch_and_battery_is_checkpointed_on_pause() {
 }
 
 #[test]
+fn paused_reset_and_restore_retire_displayed_frames() {
+    use retroflux_frontend::{AppResult, Presentation, preview::Preview};
+    use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
+
+    struct Display(bool);
+    impl Presentation for Display {
+        fn clear_frame(&mut self) {
+            self.0 = false;
+        }
+        fn set_scale(&mut self, _: Scale) {}
+        fn set_scanlines(&mut self, _: bool) -> AppResult<()> {
+            Ok(())
+        }
+        fn draw_latest(
+            &mut self,
+            _: (u32, u32),
+            frames: &mut FrameReceiver,
+            _: impl FnOnce(),
+        ) -> AppResult<bool> {
+            self.0 = frames.latest().is_some();
+            Ok(self.0)
+        }
+        fn draw_ui<M>(
+            &mut self,
+            _: (u32, u32),
+            _: &mut retroflux_ui::Ui,
+            _: &retroflux_ui::Frame<M>,
+            background: Option<(&mut SoftwareVideo, retroflux_core::Geometry)>,
+            _: impl FnOnce(),
+        ) -> AppResult<bool> {
+            self.0 = background.is_some();
+            Ok(false)
+        }
+    }
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("timeline.pulse");
+    std::fs::write(&rom, [3]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        |_, _| None,
+    )
+    .unwrap();
+    for action in [Command::Reset, Command::Load] {
+        game.set_active(true);
+        next(&mut game, &wakes);
+        game.set_active(false);
+        assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+        let mut display = Display(false);
+        game.screen()
+            .unwrap()
+            .draw(&mut display, (320, 240), || {})
+            .unwrap();
+        assert!(display.0);
+        game.screen().unwrap().control.command(Command::Save);
+        assert!(matches!(
+            next(&mut game, &wakes).slot.preview,
+            Preview::Image(..)
+        ));
+        game.screen().unwrap().control.command(action.clone());
+        let status = next(&mut game, &wakes);
+        assert!(status.loaded || status.message == "Reset");
+        game.screen()
+            .unwrap()
+            .draw(&mut display, (320, 240), || {})
+            .unwrap();
+        assert!(!display.0, "old frame still visible after {action:?}");
+    }
+    game.finish().unwrap();
+}
+
+#[test]
 fn losing_focus_releases_momentary_fast_forward_even_without_a_key_up() {
     let (_guard, dir) = fixture();
     let rom = dir.0.join("focus.pulse");

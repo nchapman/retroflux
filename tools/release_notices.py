@@ -1,6 +1,35 @@
 """Preserve port-specific notices outside Cargo's dependency license inventory."""
 
 import shutil
+import tomllib
+
+
+def legacy_pico(version, license_name):
+    # Rebuilding published tags must not relabel their original code.
+    return version in ("0.1.0", "0.1.1") and license_name == "Unspecified (see notices)"
+
+
+def required(root, product):
+    """Root files required in both vendored source and binary distributions."""
+    if product == "retroflux-genesis":
+        return "LICENSE-Genesis-Plus-GX.txt", "NOTICE-Genesis-Plus-GX.md"
+    if product == "retroflux-psx":
+        return "COPYING", "NOTICE-Beetle"
+    if product == "retroflux-pico":
+        manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+        meta = tomllib.loads((root / "libretro/core-info.toml").read_text(encoding="utf-8"))
+        notices = ("NOTICE-FAKE-08", "NOTICE-Retroflux")
+        try:
+            package = manifest["workspace"]["package"]
+            version = package["version"]
+        except (KeyError, TypeError) as error:
+            raise ValueError("missing Pico workspace package version") from error
+        if "license" not in package and legacy_pico(version, meta.get("license")):
+            return notices
+        if package.get("license") != "MIT" or meta.get("license") != "MIT":
+            raise ValueError("expected MIT for Pico workspace and core metadata")
+        return ("LICENSE", *notices)
+    return ("LICENSE",)
 
 
 def header(path, marker, end="*/"):

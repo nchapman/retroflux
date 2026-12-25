@@ -27,12 +27,14 @@ impl AudioSink for Audio {
 #[derive(Clone, Default)]
 struct Mode {
     current: Option<Vec<u8>>,
+    frame_seconds: f64,
     configurations: usize,
 }
 
 impl AvSink for Mode {
     fn configure(&mut self, info: AvInfo) -> bool {
         self.current = Some(format!("{info:?}").into_bytes());
+        self.frame_seconds = info.frames_per_second.recip();
         self.configurations += 1;
         true
     }
@@ -73,6 +75,11 @@ impl Capture {
             video: &mut self.video,
             av: &mut self.av,
         }
+    }
+
+    /// Duration of the next step in emulated seconds, or zero before configuration.
+    pub fn frame_seconds(&self) -> f64 {
+        self.av.frame_seconds
     }
 
     /// Start a new step, discarding the previous audio batch.

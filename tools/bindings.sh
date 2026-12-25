@@ -15,10 +15,11 @@ bindgen libretro.h --allowlist-function 'retro_.*' --allowlist-var RETRO_API_VER
     --allowlist-var 'RETRO_DEVICE_(NONE|MASK|ID_JOYPAD_MASK|JOYPAD|MOUSE|KEYBOARD|LIGHTGUN|ANALOG|POINTER)' \
     --allowlist-var 'RETRO_ENVIRONMENT_.*' --allowlist-var 'RETRO_SERIALIZATION_QUIRK_.*' \
     --allowlist-type 'retro_core_option(s_intl|s_v2_intl|_display|s_update_display_callback)' --allowlist-var RETRO_NUM_CORE_OPTION_VALUES_MAX \
-    --allowlist-type 'retro_(variable|pixel_format|av_enable_flags|language|message|message_ext|log_callback|log_level)' \
+    --allowlist-type 'retro_(variable|pixel_format|av_enable_flags|savestate_context|language|message|message_ext|log_callback|log_level)' \
     --allowlist-type 'retro_(frame_time_callback|input_descriptor|controller_description|controller_info|rumble_interface)' \
     --allowlist-type 'retro_(audio_buffer_status_callback|game_info_ext|system_content_info_override)' \
     --allowlist-type 'retro_disk_control(_ext)?_callback' \
+    --allowlist-type 'retro_(perf_callback|throttle_state|execution_phase)' --allowlist-var 'RETRO_(SIMD|THROTTLE)_.*' \
     --allowlist-type 'retro_hw_render_callback' \
     --no-prepend-enum-name --no-layout-tests --no-doc-comments --rust-target 1.85 --rust-edition 2024 \
     --dynamic-loading Exports --dynamic-link-require-all --output "$tmp/raw.rs"

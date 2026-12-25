@@ -9,6 +9,9 @@ mod bindings;
 
 pub use bindings::*;
 
+#[cfg(feature = "vulkan")]
+pub mod vulkan;
+
 #[cfg(test)]
 mod tests {
     use super::*;

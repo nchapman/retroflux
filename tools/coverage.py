@@ -91,6 +91,10 @@ def main():
     test("--workspace", *(f"--exclude={p}" for p in EXPORTS))
     test(*(f"--package={p}" for p in EXPORTS), exports=True)
     test("-p", "retroflux-libretro-export", "--features", "oracle", "--test", "export", exports=True)
+    # These tests supply GL procedures and frontend callbacks, not a live device.
+    test("-p", "retroflux-graphics", "--features", "gl,gles")
+    test("-p", "retroflux-libretro-export", "--features", "gl,gles",
+         "--test", "hardware", "--test", "gles", exports=True)
     require_minimum(report("routine"))
     if args.devices:
         test("-p", "retroflux-video", "--", "--ignored", "presenter::")

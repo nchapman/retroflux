@@ -1,14 +1,73 @@
 # Native frame profiling
 
-Use the port's capture task on a **trusted** checkout. Capture is separate
-from offline analysis: Lab can read reports without running a core, installing
-sample tools, or opening private workloads. The [native benchmark](native-bench.md)
-is still the release throughput gate. A fast replay is not evidence of
-hardware correctness.
+Use `retroflux-lab profile` to find slow frames, see what work changed,
+and check whether a finding repeats. **The port captures; Lab analyzes.**
+Lab reads **capture JSON**, not the generated report JSON. It doesn't run
+a core, need sampling tools or open the original workloads.
+
+## Start here
+
+| Question | Command | What to inspect |
+|---|---|---|
+| Where is the time going? | [`profile report`](#rebuild-an-offline-report) | Read the Markdown leads, then explore the HTML timeline. |
+| What do several games have in common? | [`profile opportunities`](#challenge-a-lead-before-changing-code) | Shared hotspots and counter coverage. |
+| Which routes do the most of one kind of work? | [`profile breakdown`](#challenge-a-lead-before-changing-code) | Events per frame, peaks and missing data. |
+| Which frames differ despite similar work? | [`profile contrast`](#hold-work-roughly-constant) | The matching pair with the largest timing gap. |
+| What changed in this interval? | [`profile explain`](#challenge-a-lead-before-changing-code) | Slow versus typical frames in one route. |
+| Why is one scene slower on the same build? | [`profile report --control`](#what-costs-more-in-the-slow-window) | Sampled cost differences, callers and work volume. |
+| Does that explanation hold up? | [`--repeat-target` and `--repeat-control`](#check-whether-a-window-finding-repeats) | Rank changes, weak samples and per-event reversals. |
+| Did a code change help? | [`profile compare`](#find-a-slow-interval-then-explain-it) | Paired timings of **the same work** on two builds. |
+
+From a Retroflux checkout, use `mise run lab -- profile --help`. Replace
+`retroflux-lab` in the examples with `mise run lab --` if the binary isn't
+on your PATH. Each subcommand has examples under `--help`.
+
+## Try it without a ROM
+
+Save this synthetic two-frame capture as `target/demo-capture.json`
+(create `target/` if needed). No emulator or game is involved.
+
+```json
+{
+  "schema": "retroflux.profile.v1", "project": "probe",
+  "revision": "abc123", "toolchain": "rustc 1.99.0",
+  "cases": [{
+    "name": "ntsc/demo", "first": 101,
+    "content_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "recording_checksum": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "trials": [[21000, 35000], [21500, 32500]],
+    "counters": {"dma.bytes": [0, 256]},
+    "stacks": [{"frames": ["window", "bus::write"], "count": 12}]
+  }]
+}
+```
+
+From the Retroflux checkout, with the [build prerequisites](../README.md#quick-start):
+
+```sh
+mise run lab -- profile report --input target/demo-capture.json \
+  --output target/demo.json --html target/demo.html
+mise run lab -- profile explain --input target/demo-capture.json \
+  --case ntsc/demo --first 102 --frames 1 --counter dma.bytes
+```
+
+Open `target/demo.html`. Set **First** and **Last** to 101, click **Zoom**,
+then **Pin selection as A**. Set both fields to 102 and zoom again.
+The frame median rises from **21.25 µs to 33.75 µs** and `dma.bytes`
+from 0 to 256. That is a clue, not proof that DMA caused the difference.
+The second command prints frame 102 as JSON, without attributing the
+whole capture's stack samples to that frame.
+
+Read `target/demo.md` for the brief and queries against `target/demo.json`.
+Use new output names if you rerun the report. This tiny example is for
+navigation, not statistical conclusions or sampled window comparisons.
 
 ## Find a slow interval, then explain it
 
-In a configured SNES port checkout:
+Switch to a **trusted**, configured SNES port checkout for these capture
+commands. The [native benchmark](native-bench.md) remains the release
+throughput gate. A fast replay is not evidence of hardware correctness.
 
 ```sh
 mise run profile -- --suite ntsc --output target/profiles/map
@@ -91,7 +150,22 @@ retroflux-lab profile report --input capture.json --output report.json --html in
 retroflux-lab profile compare --base base.json --input capture.json --output pair.json --html pair.html
 ```
 
-Both outputs must be new. Treat captures, profiles and HTML as private: even
+Start with `report.md` (or `pair.md`) for a short text summary. Lab writes it
+next to `--output`, replacing the extension with `.md`; use `--markdown PATH`
+to choose another file. The brief shows up to six sampled functions and ten
+routes by mean frame time, or by descending paired change for comparisons.
+The brief includes optional `jq` commands to inspect the **report JSON** from
+its directory without dumping frame arrays. Substitute another game or
+subsystem as needed. For unusual filenames, set `report` to the actual path.
+Use the absolute frame ranges with `profile explain` on the **capture JSON**
+below, or open the HTML to explore the stacks.
+
+All three outputs must be new. Lab prepares all files before publishing
+them in JSON, HTML, Markdown order. Publication is not a single transaction:
+a concurrent writer or late filesystem error can leave earlier outputs.
+Check the reported count and use fresh destinations when retrying.
+
+Treat captures and reports as private: even
 without content paths they identify routes and can include symbols. Do not
 publish raw samples or commit capture files. The report embeds its own data,
 CSS and scripts. As with other active documents, open only trusted HTML.
@@ -150,6 +224,219 @@ plot that counter. Missing cases are listed separately in JSON; reported zeros
 stay in the table. Group percentages use the recorded event total, not an
 average of frame percentages. They are undefined for standalone counters and
 empty groups. A bucket-set warning means denominators may differ across games.
+
+### Choose the next experiment
+
+**Investigate first** in HTML and Markdown uses the same ordered `worklist`
+as the JSON report. Start with the largest paired regression by median percent
+change, if any. Its verdict applies to the whole route, not the displayed
+slowest window. Then check the leading counter and up to three sampled
+subsystems by time share. With no qualifying leads, repeat the route with
+the highest mean frame time. This is a search order, not an estimate of savings.
+
+- `opportunities.moving_counters` screens **all** recorded counters before
+  truncating the per-game tables. A hit requires at least five active frames,
+  more work in the slow than the middle tenth, Pearson r ≥ 0.50 and r on
+  adjacent changes (Δr) ≥ 0.30. The top five rank by number of hits, then
+  mean of both correlations across hits. The example maximizes r + Δr.
+  These heuristics do not rule out shared phases, outliers or chance matches.
+- Select a window to inspect it. The first is the slowest run of up to 60
+  frames. The second, when available, is the fastest strictly faster,
+  non-overlapping 60 frames with an event total within 10% of the larger
+  total. Check for other work that differs: the report flags the largest
+  relative difference of at least 20% among the other shortlisted counters.
+  If the first total is zero, the second window instead shows the most
+  activity outside it, if any. Window event totals are decimal strings.
+- Select a sampled leaf to inspect full-route stacks. Among games with ≥100
+  samples and ≥10 hits on the subsystem's leading leaf, the example maximizes
+  estimated time per frame for that leaf. The caller is the most sampled
+  nearest distinct ancestor, not a call count. Compare with the lowest
+  estimate for the same leading leaf in another qualifying game, if available.
+  Collect new stacks to attribute time to a particular window.
+
+### Why is this interval slow when the top counter is idle?
+
+If the leading moving counter records no events in the slowest window,
+Lab rechecks **all** counters inside that window. Select a local signal
+to zoom and overlay it. Up to three distinct traces are ranked by r + Δr
+using the same positive association thresholds as the route screen
+(r ≥ 0.50, Δr ≥ 0.30, ≥5 active frames and higher counts in slow than
+typical frames). Up to three more counters with identical counts appear
+alongside each trace. They are not independent evidence. Tied cohorts,
+constant work or fewer than 20 frames can leave no local signal. Sample
+the interval rather than attributing a route-wide stack to it.
+
+Workload labels highlight unusual **counts per frame**, not host time or
+game state. For example, high media activity isn't proof of a loading
+screen. Lab compares selected CPU, rendering, media, transfer and audio
+counters with their own full-capture averages for that game. A label
+requires ≥1.5× the average and ≥5 active frames. The strongest increase
+per group wins; cards show at most two groups. No label means no known
+marker cleared the threshold, not that the machine was idle.
+
+**Pin selection as A** keeps the current interval while you zoom to B or
+choose another game. Compare means and P95s of frame medians, counter
+means and ratios of totals. **Swap A and B** restores the pinned interval
+on the timeline. Only current-build data is used; overlapping selections
+are flagged. This is not a paired build comparison. Zooming does not
+assign samples to frames.
+
+Under **Match work per frame**, add the counters that should stay similar.
+The tolerance applies to each absolute gap as a percentage of the larger
+mean, as in `profile contrast`. Two recorded zeros match; missing data never
+matches. This checks your selections, not a search for alternative windows.
+Use **Clear pin** to drop the constraints and comparison.
+
+**Work per event** compares selection and route totals. For example, 150
+hunks decoded for 150 sectors read is 1 decode/sector. This alone says
+nothing about repeated addresses: trace hunk identities before proposing
+a larger cache. Other pairs include cache misses/instruction, texture
+misses/sample, reused lines/line, bytes/DMA transfer and sprite rows/tile
+row. Select either counter to plot it, or compare any two recorded
+counters. Ratios divide sums, not individual frame ratios. Missing
+counter pairs are omitted and zero denominators give a dash (JSON null).
+
+In JSON, `cases[].workload` has the marker baselines and route ratios.
+Worklist and experiment windows carry their own `workload`, as does
+`profile explain` for the requested interval relative to the entire input
+case. Ratio totals are decimal strings to preserve large counts.
+`worklist[].windows[].alternatives` is present only for local matches.
+The Markdown brief includes queries for inspecting them offline.
+
+### Where should I test a change?
+
+Use **Where to test** to select a recorded counter. For example, if a change
+affects clipped tiles, select the clipped tile count, not all pixels. Pin it in
+the brief with `--counter`:
+
+```sh
+retroflux-lab profile report --input map/capture.json --counter dist.ppu.tile_path.clipped \
+  --output plan.json --html plan.html
+```
+
+The selection does not change the suite-wide lead ranking. Click a card to
+plot the exact 120-frame interval. Test the **same** frames before and after
+the change, with alternating paired trials. Then confirm on whole routes.
+
+- **Stress** maximizes the selected counter's total in a sliding 120-frame
+  window. Check active frames: a single spike can dominate.
+- **Repeat** uses the peak window of the other active route with the highest
+  full-route average. Missing, idle and shorter routes cannot be repeats.
+- **Guard** is the slowest disjoint window on the stress route at ≤10% of
+  the stress volume. Check for collateral slowdowns here. This is not a
+  matched control: the scene and other work can differ.
+
+Ties prefer alphabetical route names and earlier windows. Missing tests
+mean missing coverage. The JSON `experiments` map includes up to 768 counters
+by number of routes recording them, reserving a slot for the selected counter.
+The initial selection defaults to the top moving counter if it has a test.
+Change it in HTML or use the brief's query without recapturing.
+
+### What costs more in the slow window?
+
+Re-capture both windows with native sampling enabled. A full-route stack
+cannot be assigned to a particular frame. Put the suspected expensive
+interval first:
+
+```sh
+retroflux-lab profile report --input slow/capture.json --control fast/capture.json \
+  --output windows.json --html windows.html
+```
+
+Use two disjoint, unpaired, single-route captures of the same recording,
+content, build revision and toolchain with at least 100 samples each.
+Unlike `profile compare`, this compares **different guest work**, not
+performance before and after a code change. Don't use it to declare a gain.
+The ordinary report and stack inspector cover only the target; the control
+doesn't count as a second game.
+
+The worklist ranks up to three positive differences with at least ten target
+leaf hits. For each side, estimated self time per frame is the leaf's sample
+fraction times the mean frame-median time. Inspect the subsystem table first,
+then check work per frame to distinguish increased volume from increased
+cost. In JSON, `window_contrast.leaves` includes decreases too. Hit counts
+are in target, control order; zero hits can reflect sampling noise.
+`window_contrast.counters` marks unrecorded values as null.
+
+Open **Caller changes** for a leaf's three largest shifts in sampled time
+by absolute difference, grouped by nearest distinct caller. These are
+parts of the leaf estimate, not measurements of caller duration or call
+counts. Inlining and missing stacks can hide a path.
+
+To check volume, choose a counter in HTML or add `--counter NAME` to the
+`--control` command. This shows volume only. Select **Estimate ns/event**
+on the leaf that performs that work, or add `--lead N` using its one-based
+worklist number (for example, `--counter ppu.indexed_pixels --lead 2`).
+Inspect the symbol first: ranks can change between captures. Only one
+leaf has an active estimate; changing the counter clears the choice.
+The initial CLI choice is recorded in JSON as `focus_lead`. If both estimated time and work double, the
+estimate per event stays flat. Different mixes of work can still change
+this ratio. Lab doesn't infer the mapping or claim an event was timed.
+
+In worklist order, `window_contrast.caller_changes` contains caller splits
+and each counter's `per_event` contains estimated ns/event and target/control
+ratios. A missing or zero counter or fewer than ten hits on either side
+gives a null rate. No counter is selected automatically for this comparison.
+
+### Check whether a window finding repeats
+
+Collect fresh target and control captures, preferably reversing acquisition
+order. Use the same build, recording and two intervals. Supply each new
+pair in order (up to seven extra pairs; 32 MiB combined):
+
+```sh
+retroflux-lab profile report --input target-1.json --control control-1.json \
+  --repeat-target target-2.json --repeat-control control-2.json \
+  --counter ppu.indexed_pixels --lead 2 --output runs.json --html runs.html
+```
+
+The SNES port's `--repeat` increases sampling within **one** capture. It does
+not produce independent runs. Use fresh output directories for each
+capture, then pass those files to Lab. The first `--repeat-target` goes
+with the first `--repeat-control`, and so on.
+
+Omit the counter and lead unless you have verified that the original
+numbered leaf performs that work. Both sides need ≥100 stack samples
+each run. Trial and sample counts may differ. Each side must reproduce
+its original interval, digest and exact per-frame counters. Lab rejects
+duplicate trial and stack data, but cannot prove runs were independent
+or that the emulator is correct.
+
+**Repeatability** shows each measured target-minus-control gap (means of
+frame medians) and the top estimated increase. No pooling: a longer
+sampling session doesn't get extra votes. Original leads are tracked by
+exact leaf symbol even if their ranks change. Rank counts positive
+estimated increases with ≥10 target hits; unranked doesn't mean absent.
+Missing on both sides gives no estimate. The selected per-event proxy
+requires positive work and ≥10 hits on each side in that run. A reversal
+means supported target/control ratios fell on both sides of 1, not that
+the difference is significant. These are observed ranges and support
+counts, not confidence intervals, savings or a paired regression test.
+
+JSON: `window_contrast.repeatability.runs` and `.leads[].observations`
+follow input order, with target first in two-element arrays. Only the
+original target contributes to the timeline and suite rollups.
+
+### Find a subsystem without an oracle
+
+For one or more sampled routes, start in **Subsystem hotspots** or read
+`opportunities.exposure.subsystems`. Select a subsystem, then a function in
+a game to inspect its stacks. Each sample counts once, using the leaf's Rust
+module. For example, Audio includes `apu` (including the SNES sound CPU),
+`audio`, `sound`, `spu` and `ym2612`. Video groups `ppu`, `gpu`, `video`,
+`mode4` and `mode5`. CPU covers the main processor modules including `z80`;
+System covers bus, memory, scheduling and DMA modules. Other keeps unknown
+and unmatched leaves. These are heuristics: inlining, shared helpers and
+symbol formats can change attribution. Inspect Other before comparing ports.
+
+`share_pct` weights each game's sample share by the sum of its frame medians;
+`mean_pct` gives each sampled game one vote, including zeros. Games without
+stacks contribute to neither. Only games with hits appear in `routes`, with
+counts and up to three leading leaves. `estimated_ns_per_frame` multiplies
+the game's sample share by its mean frame time. This is not a separate timer
+or hardware cycle measurement. Check both share and absolute cost: a small
+share of a slow game may cost more than a large share of a fast one. A large
+share alone does not show that a subsystem is inefficient.
 
 ### Prioritize by breadth or time
 
@@ -227,25 +514,10 @@ build to measure speed.
 ## Capture contract for ports
 
 `retroflux_profile::analyze` accepts UTF-8 JSON, at most 32 MiB per side.
-The following is a minimal two-frame capture. The identifiers are illustrative;
-use the verified workload's full content and recording identities and actual
-[native digest](native-bench.md) in a real capture.
-
-```json
-{
-  "schema": "retroflux.profile.v1", "project": "probe",
-  "revision": "abc123", "toolchain": "rustc 1.99.0",
-  "cases": [{
-    "name": "ntsc/demo", "first": 101,
-    "content_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "recording_checksum": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-    "trials": [[21000, 35000], [21500, 32500]],
-    "counters": {"dma.bytes": [0, 256]},
-    "stacks": [{"frames": ["window", "bus::write"], "count": 12}]
-  }]
-}
-```
+See the [two-frame example](#try-it-without-a-rom) for the minimal shape.
+Its identifiers are illustrative; use the verified workload's full content
+and recording identities and actual [native digest](native-bench.md) in
+a real capture.
 
 Each trial is an equal-length vector of positive nanosecond step times,
 starting at the one-based `first` frame. Each optional counter has one

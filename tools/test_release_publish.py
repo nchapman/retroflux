@@ -1,10 +1,12 @@
+import json
+import os
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from release_publish import missing_assets, release_notes, verify
+from release_publish import missing_assets, publish, release_notes, verify
 
 
 class ReleaseTests(unittest.TestCase):
@@ -15,15 +17,53 @@ class ReleaseTests(unittest.TestCase):
         self.sha = 'a' * 40
         self.args = self.folder, 'retroflux-nes', 'v0.2.0', self.sha
         (self.folder / 'retroflux-nes-0.2.0-source-vendored.tar.gz').write_bytes(b'source')
-        for target in ('linux-x86_64', 'macos-arm64', 'windows-x86_64', 'android-arm64'):
+        for target in ('linux-x86_64', 'linux-armv7', 'macos-arm64', 'windows-x86_64', 'android-arm64'):
             with zipfile.ZipFile(self.folder / f'retroflux-nes-0.2.0-{target}.zip', 'w') as out:
                 out.writestr('REVISION', self.sha + '\n')
+
+    def test_create_draft_uses_remote_tag_notes_not_recipe_checkout(self):
+        repo = "nchapman/retroflux-nes"
+        tag_sha = "b" * 40
+        notes = "NES release\n\nA second paragraph."
+        drafts = []
+
+        def gh(command, **kwargs):
+            if command[1:3] == ["api", "--paginate"]:
+                return ""
+            if command[1:3] == ["api", f"repos/{repo}/commits/v0.2.0"]:
+                return self.sha
+            if command[1:3] == ["api", f"repos/{repo}/git/ref/tags/v0.2.0"]:
+                return json.dumps({"object": {"type": "tag", "sha": tag_sha}})
+            if command[1:3] == ["api", f"repos/{repo}/git/tags/{tag_sha}"]:
+                return json.dumps({"message": notes})
+            if command[1:3] == ["release", "create"]:
+                self.assertNotIn("--notes-from-tag", command)
+                self.assertIn("--draft", command)
+                self.assertIn(repo, command)
+                self.assertIn("--notes-file", command)
+                drafts.append(kwargs["input"])
+                return ""
+            if command[1:3] == ["release", "view"]:
+                raise InterruptedError("stop after draft creation")
+            self.fail(command)
+
+        with patch.dict(os.environ, GITHUB_REPOSITORY=repo), patch("subprocess.check_output", gh):
+            with self.assertRaises(InterruptedError):
+                publish(*self.args, *verify(*self.args))
+        self.assertEqual(drafts, [notes])
+
+    def test_pico_standalone_asset_set(self):
+        for path in self.folder.iterdir():
+            path.rename(path.with_name(path.name.replace('nes-0.2.0', 'pico-0.1.0')))
+        source, hashes = verify(self.folder, 'retroflux-pico', 'v0.1.0', self.sha)
+        self.assertEqual(source, 'retroflux-pico-0.1.0-source-vendored.tar.gz')
+        self.assertEqual(len(hashes), 7)
 
     def test_complete_set_binds_each_build_to_one_commit(self):
         with self.assertRaisesRegex(ValueError, 'wrong commit'):
             verify(*self.args[:-1], 'b' * 40)
         source, hashes = verify(*self.args)
-        self.assertEqual(len(hashes), 6)
+        self.assertEqual(len(hashes), 7)
         self.assertIn(source, (self.folder / 'SHA256SUMS').read_text())
         self.assertEqual(verify(*self.args), (source, hashes))
         (self.folder / source).write_bytes(b'different')
@@ -41,6 +81,16 @@ class ReleaseTests(unittest.TestCase):
             verify(*self.args)
         self.assertFalse((self.folder / 'SHA256SUMS').exists())
         verify(*self.args)
+
+    def test_core_requires_arm_linux_but_frontend_is_desktop_only(self):
+        next(self.folder.glob('*linux-armv7.zip')).unlink()
+        with self.assertRaisesRegex(ValueError, 'missing artifacts'):
+            verify(*self.args)
+        next(self.folder.glob('*android*.zip')).unlink()
+        for path in self.folder.iterdir():
+            path.rename(path.with_name(path.name.replace('retroflux-nes-', 'retroflux-')))
+        _, hashes = verify(self.folder, 'retroflux', 'v0.2.0', self.sha)
+        self.assertEqual(len(hashes), 5)
 
     def test_core_requires_android_and_rejects_unexpected_files(self):
         next(self.folder.glob('*android*.zip')).rename(self.folder / 'unrelated.zip')
@@ -62,6 +112,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn('Preview', notes)
         self.assertIn('[Build instructions](url)', notes)
         self.assertIn('Non-commercial use only', notes)
+        self.assertIn('Linux ARM 32-bit (linux-armv7)', notes)
         self.assertEqual(notes.strip(), release_notes('retroflux-genesis', notes))
 
 

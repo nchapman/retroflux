@@ -108,7 +108,10 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends pkg-config libudev-dev libasound2-dev
             if [[ "$PRODUCT" != retroflux ]]; then
-              rustup target add aarch64-linux-android
+              sudo apt-get install -y --no-install-recommends clang lld llvm
+              rustup target add aarch64-linux-android armv7-unknown-linux-gnueabihf
+              sdk=$(sh recipe/tools/miyoo-build.sh sdk)
+              echo "MIYOO_SDK=$sdk" >> "$GITHUB_ENV"
             fi
           fi
       - name: Build offline from the exact source archive being distributed
@@ -122,7 +125,7 @@ jobs:
           mkdir dist
           args=()
           if [[ "$RUNNER_OS" == Linux && "$PRODUCT" != retroflux ]]; then
-            args+=(--android-ndk "${ANDROID_NDK_HOME:?}")
+            args+=(--android-ndk "${ANDROID_NDK_HOME:?}" --miyoo-sdk "${MIYOO_SDK:?}")
           fi
           python -B recipe/tools/release_build.py --product "$PRODUCT" --version "${TAG#v}" \
             --source "$PWD/$root" --output "$PWD/dist" "${args[@]}"

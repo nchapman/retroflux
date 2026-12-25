@@ -8,7 +8,9 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-type Slot = Option<(SoftwareVideo, Geometry, Option<FrameTiming>)>;
+// No publication yet is different from an explicit request to clear a
+// previous display image. A clear must still draw black and any overlays.
+type Slot = Option<(Option<SoftwareVideo>, Geometry, Option<FrameTiming>)>;
 
 /// Host timestamps travel in the same slot as the image, even when a slow
 /// consumer skips publications. These are not GPU or display timestamps.
@@ -114,14 +116,35 @@ impl FramePublisher {
             sampled,
             published: Instant::now(),
         });
-        *self.input.input_buffer_mut() = Some((latest.clone(), geometry, timing));
+        self.send(Some(latest.clone()), geometry, timing);
+        self.geometry = Some(geometry);
+        self.dirty = false;
+        Ok(true)
+    }
+
+    /// Retire the previous timeline after a successful reset or restore.
+    /// Do not count this as a core frame or allow it to be repeated or saved.
+    pub fn invalidate(&mut self) {
+        self.latest.dimensions = None;
+        self.latest.external = None;
+        self.latest.pending = false;
+        self.dirty = false;
+        if let Some(geometry) = self.geometry.take() {
+            self.send(None, geometry, None);
+        }
+    }
+
+    fn send(
+        &mut self,
+        video: Option<SoftwareVideo>,
+        geometry: Geometry,
+        timing: Option<FrameTiming>,
+    ) {
+        *self.input.input_buffer_mut() = Some((video, geometry, timing));
         self.input.publish();
         // Release the recycled slot's reference immediately. Only the visible
         // and waiting slots can now pin buffers, leaving one free to write.
         *self.input.input_buffer_mut() = None;
-        self.geometry = Some(geometry);
-        self.dirty = false;
-        Ok(true)
     }
 
     /// Borrow the last published pixels and display geometry for a snapshot.
@@ -143,6 +166,16 @@ impl FramePublisher {
         }
         let (width, height) = self.latest.dimensions?;
         Some(((width, height, self.latest.pixels.rgba()?), self.geometry?))
+    }
+
+    /// Pin the completed texture and its published geometry for worker-side capture.
+    /// As with [`Self::snapshot`], don't pair a pending image with old geometry.
+    #[cfg(feature = "gles")]
+    pub fn snapshot_gles(&self) -> Option<(GlesFrame, Geometry)> {
+        if self.dirty {
+            return None;
+        }
+        Some((self.latest.gles_frame()?.clone(), self.geometry?))
     }
 
     /// Count submissions and accepted repeats, including coalesced callbacks.
@@ -208,7 +241,14 @@ impl FrameReceiver {
         self.output.output_buffer().is_some() || self.output.updated()
     }
 
-    /// Keep the current video and its upload state until a newer publication arrives.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn select(&mut self) -> Option<(Option<&mut SoftwareVideo>, Geometry)> {
+        self.output.update();
+        let (video, geometry, _) = self.output.output_buffer_mut().as_mut()?;
+        Some((video.as_mut(), *geometry))
+    }
+
+    /// Keep the current video and its upload state until a new picture or invalidation.
     pub fn latest(&mut self) -> Option<(&mut SoftwareVideo, Geometry)> {
         self.latest_timed()
             .map(|(video, geometry, _)| (video, geometry))
@@ -219,7 +259,7 @@ impl FrameReceiver {
     pub fn latest_timed(&mut self) -> Option<(&mut SoftwareVideo, Geometry, Option<FrameTiming>)> {
         self.output.update();
         let (video, geometry, timing) = self.output.output_buffer_mut().as_mut()?;
-        Some((video, *geometry, *timing))
+        Some((video.as_mut()?, *geometry, *timing))
     }
 
     /// Timing for the last [Self::latest] selection. Never advances to a newer frame.

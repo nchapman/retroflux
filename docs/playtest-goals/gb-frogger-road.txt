@@ -1,0 +1,1 @@
+Goal: get the frog across all five traffic lanes onto the safe center strip in Level 1. Tips: your frog starts at the bottom center. Use up! to advance one lane. Prefer up! whenever it leads to an open space. Look for cars and trucks moving into that space. Sidestep with left! or right! to find a gap. Avoid waiting in traffic. After a crash, try another gap.

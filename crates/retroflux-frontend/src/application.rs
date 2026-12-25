@@ -278,7 +278,9 @@ impl<B: Backend> Application<B> {
             if !screen.portal.busy() {
                 self.frame = None;
             }
-            if matches!(self.session, LibrarySession::AwaitingFrame) && draw.presented.is_some() {
+            if matches!(self.session, LibrarySession::AwaitingFrame)
+                && (draw.presented.is_some() || presenter.direct_frame())
+            {
                 self.session = LibrarySession::Playing(Instant::now());
                 self.menu.played();
             }

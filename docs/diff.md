@@ -76,6 +76,39 @@ the step limit unless `--frames` requests a shorter prefix. For a Game Boy
 difference at frame N, [trace the same recording](traces.md#trace-a-gameplay-recording)
 starting a few steps before N to look for an earlier cause.
 
+## Measure replay audio
+
+On Unix, `audio-probe` runs one trusted library in an isolated worker and
+prints a JSON report. Unlike `diff`, it keeps measuring after a change in
+PCM. It requires a recording and content, not new button presses.
+
+```sh
+lab=target/release/retroflux-lab
+"$lab" audio-probe --core "$ORACLE" --replay-input "$ROUTE" \
+  --set-option fceumm_sndquality=High --pcm "$PRIVATE/high.s16le" "$GAME"
+"$lab" audio-probe --core "$PORT" --replay-input "$ROUTE" --candidate \
+  --set-option retroflux_nes_audio=bandlimited "$GAME"
+```
+
+`--candidate` selects the recorded candidate controller layout; the default
+is reference. Pass all applicable `--set-option KEY=VALUE` and `--firmware
+NAME=FILE` arguments explicitly. This standalone probe checks content identity,
+not suite pins. Verify the frozen suite first. `--frames N` limits replay to
+the first N steps (or the recording length, if shorter). The clock must be
+valid and fixed from power-on. A rate change, early shutdown or worker
+failure invalidates the run.
+
+`frames` counts steps; `stereo_pairs` counts samples per channel. The
+`pcm_blake3` digest covers only the concatenated stereo S16LE bytes from
+those steps, not the callback boundaries, load or teardown. `--pcm` optionally
+publishes those bytes without a header to a **new private file** on success.
+Keep captures out of Git. Use `sample_rate_hz` when decoding them.
+`first_active_step` is one-based or null for silence. Each channel reports
+`rms` and signed mean `dc` in sample units (null for empty output), and
+`clip_min`/`clip_max` count exact rail hits, not internal saturation. Use
+[the quality comparison](audio-quality.md) for interpretation and `diff` for
+step-by-step parity.
+
 ## Find each channel’s first difference
 
 By default, `diff` stops at the first divergent boundary and reports all

@@ -15,18 +15,32 @@ mod callbacks;
 mod diagnostics;
 mod disc;
 mod environment;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod hardware;
 mod input;
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+mod native;
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+pub use native::{NativeComposition, NativeOverlay, NativePresentation, NativeWindow};
+#[cfg(all(
+    any(
+        feature = "gl",
+        feature = "vulkan",
+        all(feature = "gles", target_os = "linux")
+    ),
+    any(target_os = "linux", target_os = "macos")
+))]
+pub(crate) mod offscreen;
 mod options;
+mod perf;
 mod report;
 mod rumble;
 mod session;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod vulkan;
 
 pub use disc::DiscStatus;
-pub use environment::FastForwardOverride;
+pub use environment::{FastForwardOverride, Pacing};
 #[cfg(all(target_os = "linux", feature = "gles"))]
 pub use hardware::gles::GlesOutput;
 pub use input::{ControllerType, InputDescriptor};
@@ -45,7 +59,7 @@ struct Libraries {
 
 static LIBRARIES: LazyLock<Mutex<Libraries>> = LazyLock::new(Mutex::default);
 
-/// Automatic selection prefers desktop GL while accepting Vulkan-only cores.
+/// Automatic selection prefers desktop GL and also accepts Vulkan on Linux and macOS.
 /// Explicit selections restrict hardware negotiation, not software rendering.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HardwareApi {
@@ -53,12 +67,18 @@ pub enum HardwareApi {
     Auto,
     GlCore,
     Vulkan,
+    /// Require this specific minimum declaration, with headless EGL readback.
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    Gles(retroflux_core::graphics::GlesVersion),
     /// GLES 2 only, sharing textures with an existing EGL presentation context.
     #[cfg(all(target_os = "linux", feature = "gles"))]
     Gles2(GlesOutput),
+    /// Permit any compatible GLES tier with this presentation share group.
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    SharedGles(GlesOutput),
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl HardwareApi {
     fn allows_vulkan(self) -> bool {
         matches!(self, Self::Auto | Self::Vulkan)
@@ -88,14 +108,34 @@ pub struct LibretroCore {
     exports: Exports,
     path: Option<CString>,
     realtime: bool,
+    pacing: Pacing,
     log_level: CoreLogLevel,
     api: HardwareApi,
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    request_window: Option<native::RequestWindow>,
     observer: Option<fn(&CompatibilityReport)>,
     _lease: MutexGuard<'static, Libraries>,
     _owner_thread: PhantomData<Rc<()>>,
 }
 
 impl LibretroCore {
+    /// Request a surface during hardware negotiation. If headless desktop GL
+    /// is unavailable, a preference query can also request the window to probe
+    /// Wayland GL. The same window is retained for subsequent negotiation.
+    /// Returning None leaves presentation to the ordinary video sink.
+    ///
+    /// # Safety
+    /// The returned window must be dedicated to this session. Do not create
+    /// another renderer until startup reports no native presenter or teardown
+    /// has finished.
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub unsafe fn request_native_window(
+        &mut self,
+        request: impl FnOnce() -> Option<NativeWindow> + 'static,
+    ) {
+        self.request_window = Some(Box::new(request));
+    }
+
     /// Select the callback before the core can cache it during startup.
     pub fn set_log_level(&mut self, level: CoreLogLevel) {
         self.log_level = level;
@@ -124,6 +164,8 @@ impl LibretroCore {
     /// initialized, readable bytes in one allocation until the next core call.
     /// They must not alias frontend storage or be accessed asynchronously.
     /// Save RAM and RTC storage must additionally be exclusively writable for restores.
+    /// Performance counters must be initialized and exclusively writable during
+    /// each register, start or stop callback, including on worker threads.
     /// No callbacks may outlive deinitialization. Symbol names and API version
     /// checks cannot establish these guarantees.
     pub unsafe fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
@@ -188,8 +230,11 @@ impl LibretroCore {
             exports,
             path: path.to_str().and_then(|s| CString::new(s).ok()),
             realtime: false,
+            pacing: Pacing::Unblocked,
             log_level: CoreLogLevel::default(),
             api: HardwareApi::Auto,
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            request_window: None,
             observer: None,
             _lease: lease,
             _owner_thread: PhantomData,
@@ -199,6 +244,11 @@ impl LibretroCore {
     /// Select which hardware API to offer during content loading.
     pub fn set_hardware_api(&mut self, api: HardwareApi) {
         self.api = api;
+    }
+
+    /// Report the host's initial run-loop pacing, independent of frame-time callbacks.
+    pub fn set_pacing(&mut self, pacing: Pacing) {
+        self.pacing = pacing;
     }
 
     /// Use elapsed wall time for frame-time callbacks. By default, unpaced

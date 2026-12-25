@@ -22,6 +22,18 @@ run = [
     "python3 -B tools/check_docs.py",
 ]
 
+[tasks."dsp:check"]
+description = "Check DSP arithmetic, queue contracts and steady-state allocations"
+run = [
+    "python3 -B -m unittest tools.test_dsp_gate",
+    "cargo test --locked --release -p retroflux-dsp",
+    "cargo run --locked --release -p retroflux-dsp --example dsp_bench",
+]
+
+[tasks."dsp:bench"]
+description = "Compare trusted DSP sources with the current release workloads"
+run = "python3 -B -m tools.dsp_gate"
+
 [tasks."cpu:check"]
 description = "Check CPU semantics, gate tooling and ROM-free release code generation"
 run = [
@@ -40,10 +52,54 @@ run = "python3 -B -m tools.cpu_gate bench"
 description = "Check all repinned guests and replay explicitly authorized frozen inputs"
 run = "python3 -B -m tools.cpu_gate verify"
 
+[tasks."sdk:graphics"]
+description = "Compare software, direct and exported Pulse on GL Core (macOS/Linux) and GLES and Vulkan (Linux Wayland)"
+run = '''
+set -eu
+case "$(uname -s)" in
+    Linux)
+        exec 9>>"$XDG_RUNTIME_DIR/retroflux-gpu.lock"
+        flock -w 120 9
+        apis=gl,vulkan ;;
+    Darwin) apis=gl ;;
+    *) echo 'SDK device checks require Linux or macOS' >&2; exit 1 ;;
+esac
+cargo build --release --locked -p retroflux-pulse-libretro --features "$apis"
+cargo test --release --locked -p retroflux-pulse-libretro --features "$apis" --test graphics -- --ignored --nocapture --test-threads=1
+if test "$(uname -s)" = Linux; then
+    cargo test --release --locked -p retroflux-libretro --features vulkan --lib discarded_resize -- --ignored --nocapture
+    WGPU_BACKEND=vulkan cargo test --release --locked -p retroflux-window --features sdk-graphics --test sdk_graphics -- --ignored --nocapture
+    cargo test --release --locked -p retroflux --test hardware_bench compiled_pulse_desktop -- --ignored --exact --nocapture
+    sh tools/sdk-gles.sh
+fi
+'''
+
+[tasks."sdk:graphics:gles"]
+description = "Check native and exported GLES 2.0–3.2, Lab and windowed playback on Linux Mesa/Wayland"
+run = '''
+set -eu
+test "$(uname -s)" = Linux || { echo 'Requires Linux Mesa and Wayland' >&2; exit 1; }
+exec 9>>"$XDG_RUNTIME_DIR/retroflux-gpu.lock"
+flock -w 120 9
+sh tools/sdk-gles.sh
+'''
+
+[tasks."sdk:graphics:macos-vulkan"]
+description = "Check native, exported and windowed Vulkan on a Mac with MoltenVK"
+run = '''
+set -eu
+test "$(uname -s)" = Darwin || { echo 'Requires macOS and MoltenVK' >&2; exit 1; }
+cargo build --release --locked -p retroflux-pulse-libretro --features vulkan
+cargo test --release --locked -p retroflux-pulse-libretro --features vulkan --test graphics -- --ignored --nocapture
+cargo test --release --locked -p retroflux-libretro --features vulkan --lib loader::vulkan:: -- --include-ignored --test-threads=1
+cargo test --release --locked -p retroflux --test hardware_macos compiled_pulse_macos_vulkan -- --ignored --exact --nocapture
+'''
+
 [tasks.check]
 run = [
     { task = "docs:check" },
     "python3 -B tools/test_native_bench.py",
+    { task = "dsp:check" },
     "python3 -B -m unittest discover -s tools/cpu_gate -t .",
     "cargo test --locked -p retroflux-cpu --example cpu_bench",
     "python3 -B tools/test_coverage.py",
@@ -52,6 +108,7 @@ run = [
     "python3 -B -m unittest discover -s tools -p 'test_release_*.py'",
     "python3 -B tools/playtest_tests.py",
     "cargo test --locked -p retroflux-frontend --no-default-features --features device-audio --test playback",
+    "python3 -B -m unittest discover -s tools -p 'test_playtest_*.py'",
     "sh tools/test-fetch-core.sh",
     "sh tools/test-handheld-package.sh",
     "python3 -B -m unittest discover -s tools/gb-investigate",
@@ -64,16 +121,23 @@ run = [
     { task = "test" },
     "cargo test --locked -p retroflux-cpu --features record",
     "cargo test --locked -p retroflux-libretro-export --features oracle --test export",
+    "cargo test --locked -p retroflux-libretro-export --features gles --test gles",
+    "cargo test --locked -p retroflux-graphics --features gl,gles",
+    "cargo test --locked -p retroflux-pulse --features gles",
 ]
 
+[tasks."pulse:stage-gles"]
+description = "Stage the separate Pulse core with GLES for the SDL2 handheld host"
+run = "python3 -B tools/stage_pulse.py --gles"
+
 [tasks."handheld:run"]
-depends = ["pulse:stage"]
+depends = ["pulse:stage-gles"]
 description = "Run Retroflux Handheld with the windowed Brick profile against target/brick/sd"
 env = { MESA_GLES_VERSION_OVERRIDE = "2.0" }
 run = "cargo run --locked --release -p retroflux-handheld --features handheld -- --local target/brick/sd"
 
 [tasks."handheld:test"]
-depends = ["pulse:stage"]
+depends = ["pulse:stage-gles"]
 description = "Test handheld controls, Mesa GLES 2 rendering and a three-second Pulse session"
 env = { MESA_GLES_VERSION_OVERRIDE = "2.0" }
 run = [
@@ -81,6 +145,7 @@ run = [
     "cargo test --locked -p retroflux-ui --no-default-features --features gles",
     "cargo build --locked -p retroflux-test-core",
     "cargo test --locked -p retroflux-frontend --no-default-features --features device-audio --test playback",
+    "cargo build --locked -p retroflux-pulse-libretro --features gles",
     "cargo test --locked -p retroflux-video --no-default-features --features gles",
     "cargo test --locked -p retroflux-handheld --features parity -- --include-ignored --test-threads=1",
     "cargo run --locked --release -p retroflux-handheld --features handheld -- --probe",
@@ -226,6 +291,13 @@ run = "cargo run --locked --release -p retroflux -- ui"
 [tasks.lab]
 run = "cargo run --locked --release -p retroflux-lab --"
 
+[tasks."lab:campaign"]
+description = "Run a private model-play pilot or resume a reviewed campaign (Unix, Python 3.11+)"
+run = [
+    "cargo build --locked --release -p retroflux-lab",
+    "python3 -B tools/playtest_campaign.py",
+]
+
 [tasks."scaffold:check"]
 description = "Check a fresh emulator workspace against the published Git pin"
 run = "cargo test --locked -p retroflux-lab --test scaffold -- --ignored --exact generated_workspace_checks_published_pin"
@@ -274,6 +346,7 @@ run = 'RETROFLUX_GAMBATTE="$PWD/target/compatibility/gambatte/gambatte_libretro.
 [tasks."video:check"]
 description = "Check GPU presentation, UI rendering and the custom Pulse example window"
 run = [
+    "cargo test --locked -p retroflux-gpu --lib -- --ignored --test-threads=1",
     "cargo test --locked -p retroflux-video presenter:: -- --ignored --test-threads=1",
     "cargo test --locked -p retroflux-ui --test renderer -- --ignored --test-threads=1",
     "cargo run --locked -p retroflux-window --example custom_player -- --smoke",
@@ -287,9 +360,27 @@ run = 'cargo run --locked --release -p retroflux-recording --example encodings'
 description = "Measure software frame handoff and RGB565 Fit scaling without a GPU"
 run = 'cargo test --locked --release -p retroflux-video --no-default-features benchmark_ -- --ignored --nocapture --test-threads=1'
 
+[tasks."hardware:check"]
+description = "Check GL and Vulkan composition, pause and preview parity (Linux Wayland)"
+run = """
+set -eu
+test "$(uname -s)" = Linux || { echo 'hardware:check requires Linux Wayland' >&2; exit 1; }
+exec 9>>"$XDG_RUNTIME_DIR/retroflux-gpu.lock"
+flock -w 120 9
+cargo test --locked --release -p retroflux-libretro --features gpu,gles --lib native -- --ignored --nocapture --test-threads=1
+cargo test --locked --release -p retroflux --test hardware_bench ordinary_playback -- --ignored --nocapture
+"""
+
 [tasks."hardware:bench"]
-description = "Measure headless release CLI GL readback (Linux)"
-run = 'cargo test --locked --release -p retroflux --test hardware_bench -- --ignored --nocapture'
+description = "Measure release CLI GL readback and windowed CPU/GPU transfer (Linux)"
+run = 'cargo test --locked --release -p retroflux --test hardware_bench hardware_pipeline -- --ignored --nocapture'
+
+[tasks."vulkan:bench"]
+description = "Measure Vulkan core-to-display transfers and fence waits (Linux)"
+run = """
+test "$(uname -s)" = Linux || { echo 'vulkan:bench requires Linux' >&2; exit 1; }
+WGPU_BACKEND=vulkan cargo test --locked --release -p retroflux-libretro --features gpu --lib loader::vulkan::bench:: -- --ignored --nocapture --test-threads=1
+"""
 
 [tasks."audio:bench"]
 description = "Measure streaming resampler and stereo queue throughput without an audio device"

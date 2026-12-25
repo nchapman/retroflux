@@ -36,7 +36,7 @@ pub fn fixture_system(folder: &str, extension: &str) -> Option<&'static str> {
 // of the GPL bundle.
 const CORES: &[(&str, &[&str], &[&str])] = &[
     ("retroflux_pulse", &["pulse"], &["pulse", "zip"]),
-    // Pico v0.1.0 advertises PNG cartridges, not plain .p8 source.
+    // Pico v0.1.1 advertises PNG cartridges, not plain .p8 source.
     ("retroflux_pico", &["pico8"], &["png"]),
     ("retroflux_gb", &["gb", "gbc"], &["gb", "gbc", "zip"]),
     ("retroflux_gba", &["gba"], &["gba", "zip"]),
@@ -63,6 +63,8 @@ const CORES: &[(&str, &[&str], &[&str])] = &[
         &[
             "chd",
             "bin",
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            "m3u",
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             "cue",
         ],
@@ -122,6 +124,10 @@ mod tests {
     #[test]
     fn overlapping_formats_require_the_right_system() {
         assert_eq!(bundled_core("psx", "BIN"), Some("retroflux_psx"));
+        assert_eq!(
+            bundled_core("psx", "M3U").is_some(),
+            cfg!(any(target_os = "macos", target_os = "linux"))
+        );
         assert_eq!(bundled_core("megadrive", "bin"), Some("retroflux_genesis"));
         assert_eq!(bundled_core("psx", "zip"), None);
         assert_eq!(bundled_core("segacd", "chd"), None);

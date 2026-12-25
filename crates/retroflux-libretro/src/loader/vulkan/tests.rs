@@ -9,7 +9,7 @@ use super::*;
 
 #[test]
 #[cfg(target_pointer_width = "64")]
-fn linux_lp64_header_layouts() {
+fn lp64_header_layouts() {
     use std::mem::{offset_of, size_of};
 
     assert_eq!(size_of::<NegotiationV1>(), 32);
@@ -57,6 +57,86 @@ fn only_read_the_known_negotiation_prefix() {
     }
 }
 
+#[test]
+fn no_gpu_releases_core_resources_before_the_negotiated_instance() {
+    use std::ffi::CStr;
+    use std::sync::Mutex;
+    use vk::Handle;
+
+    static EVENTS: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+
+    unsafe extern "C" fn instance(
+        _: vk::PFN_vkGetInstanceProcAddr,
+        _: *const vk::ApplicationInfo<'_>,
+        _: InstanceWrapper,
+        _: *mut c_void,
+    ) -> vk::Instance {
+        EVENTS.lock().unwrap().push("create");
+        vk::Instance::from_raw(1)
+    }
+    unsafe extern "C" fn cleanup() {
+        EVENTS.lock().unwrap().push("cleanup");
+    }
+    unsafe extern "system" fn enumerate(
+        _: vk::Instance,
+        count: *mut u32,
+        _: *mut vk::PhysicalDevice,
+    ) -> vk::Result {
+        // SAFETY: Vulkan supplies a writable count for both enumeration calls.
+        unsafe { count.write(0) };
+        vk::Result::SUCCESS
+    }
+    unsafe extern "system" fn release(_: vk::Instance, _: *const vk::AllocationCallbacks<'_>) {
+        EVENTS.lock().unwrap().push("release");
+    }
+    unsafe extern "system" fn lookup(
+        handle: vk::Instance,
+        name: *const c_char,
+    ) -> vk::PFN_vkVoidFunction {
+        if handle == vk::Instance::null() {
+            return None;
+        }
+        // SAFETY: Ash asks for NUL-terminated names. Erase only the matching
+        // Vulkan function types; no synthetic handle ever reaches a driver.
+        unsafe {
+            match CStr::from_ptr(name).to_bytes() {
+                b"vkEnumeratePhysicalDevices" => std::mem::transmute::<
+                    vk::PFN_vkEnumeratePhysicalDevices,
+                    vk::PFN_vkVoidFunction,
+                >(enumerate),
+                b"vkDestroyInstance" => std::mem::transmute::<
+                    vk::PFN_vkDestroyInstance,
+                    vk::PFN_vkVoidFunction,
+                >(release),
+                _ => None,
+            }
+        }
+    }
+
+    // SAFETY: The core supplies the instance; the only Vulkan calls before
+    // selection fails are the static enumeration and destruction functions.
+    let entry = unsafe {
+        Entry::from_static_fn(ash::StaticFn {
+            get_instance_proc_addr: lookup,
+        })
+    };
+    let hooks = Negotiation {
+        base: NegotiationV1 {
+            version: 2,
+            application: Some(application),
+            destroy_device: Some(cleanup),
+            ..Default::default()
+        },
+        create_instance: Some(instance),
+        ..Default::default()
+    };
+    let error = Context::new(&entry, hooks)
+        .err()
+        .expect("no physical devices");
+    assert!(error.contains("no Vulkan graphics and compute queue"));
+    assert_eq!(*EVENTS.lock().unwrap(), ["create", "cleanup", "release"]);
+}
+
 // A small, opt-in Vulkan producer. Never load an external core or content.
 static CALLS: AtomicU32 = AtomicU32::new(0);
 
@@ -85,8 +165,15 @@ unsafe extern "C" fn create_instance(
     }
 }
 
-#[cfg(feature = "gpu")]
-static LEGACY_FDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+const LEGACY_EXTENSIONS: &[&std::ffi::CStr] = &[ash::khr::portability_subset::NAME];
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+const LEGACY_EXTENSIONS: &[&std::ffi::CStr] = &[
+    ash::khr::external_memory_fd::NAME,
+    ash::khr::external_semaphore_fd::NAME,
+];
+#[cfg(any(target_os = "macos", feature = "gpu"))]
+static LEGACY_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 unsafe extern "C" fn decline_device(
     _: *mut DeviceContext,
@@ -100,18 +187,17 @@ unsafe extern "C" fn decline_device(
     _: u32,
     _: *const vk::PhysicalDeviceFeatures,
 ) -> bool {
-    #[cfg(feature = "gpu")]
-    if _count == 2 {
-        // SAFETY: The callback lists two valid extension names.
-        let names = unsafe {
-            [
-                std::ffi::CStr::from_ptr(*_extensions),
-                std::ffi::CStr::from_ptr(*_extensions.add(1)),
-            ]
-        };
-        LEGACY_FDS.store(
-            names.contains(&ash::khr::external_memory_fd::NAME)
-                && names.contains(&ash::khr::external_semaphore_fd::NAME),
+    #[cfg(any(target_os = "macos", feature = "gpu"))]
+    if _count as usize == LEGACY_EXTENSIONS.len() {
+        // SAFETY: The callback lends a nonempty list of valid extension names.
+        let names = unsafe { std::slice::from_raw_parts(_extensions, _count as usize) };
+        LEGACY_REQUESTED.store(
+            LEGACY_EXTENSIONS.iter().all(|required| {
+                names.iter().any(|&name| {
+                    // SAFETY: Each extension name is NUL-terminated.
+                    unsafe { std::ffi::CStr::from_ptr(name) == *required }
+                })
+            }),
             Ordering::Relaxed,
         );
     }
@@ -123,12 +209,14 @@ unsafe extern "C" fn create_device(
     out: *mut DeviceContext,
     instance: vk::Instance,
     gpu: vk::PhysicalDevice,
-    _: vk::SurfaceKHR,
+    surface: vk::SurfaceKHR,
     get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
     wrapper: DeviceWrapper,
     opaque: *mut c_void,
 ) -> bool {
-    CALLS.fetch_add(10, Ordering::Relaxed);
+    if surface == vk::SurfaceKHR::null() {
+        CALLS.fetch_add(10, Ordering::Relaxed);
+    }
     if gpu != vk::PhysicalDevice::null() {
         return false; // Exercise fallback to core selection.
     }
@@ -167,7 +255,8 @@ unsafe extern "C" fn create_device(
                 device,
                 queue,
                 family,
-                ..Default::default()
+                presentation_queue: queue,
+                presentation_family: family,
             });
             return true;
         }
@@ -240,26 +329,21 @@ fn vulkan_negotiation_and_gpu_round_trip() {
             .prepare(Negotiation::read((&raw mut legacy).cast()).unwrap())
             .unwrap();
     }
-    #[cfg(feature = "gpu")]
+    #[cfg(any(target_os = "macos", feature = "gpu"))]
     {
         let ctx = &backend.active.as_ref().unwrap().context;
-        // SAFETY: Only require FD requests on a device which supports both.
+        // SAFETY: Query the live device chosen by the frontend.
         let available = unsafe {
             ctx.instance()
                 .enumerate_device_extension_properties(ctx.gpu)
         }
         .unwrap();
-        if [
-            ash::khr::external_memory_fd::NAME,
-            ash::khr::external_semaphore_fd::NAME,
-        ]
-        .iter()
-        .all(|&name| {
+        if LEGACY_EXTENSIONS.iter().all(|&name| {
             available
                 .iter()
                 .any(|e| e.extension_name_as_c_str() == Ok(name))
         }) {
-            assert!(LEGACY_FDS.load(Ordering::Relaxed));
+            assert!(LEGACY_REQUESTED.load(Ordering::Relaxed));
         }
     }
     drop(backend);
@@ -295,7 +379,7 @@ fn vulkan_negotiation_and_gpu_round_trip() {
 
 // Models a v1 core which uses the supplied dispatch but neglects to
 // propagate the requested FD extensions to vkCreateDevice.
-#[cfg(feature = "gpu")]
+#[cfg(all(target_os = "linux", feature = "gpu"))]
 unsafe extern "C" fn legacy_device(
     out: *mut DeviceContext,
     handle: vk::Instance,
@@ -343,13 +427,14 @@ unsafe extern "C" fn legacy_device(
             device: device.handle(),
             queue: device.get_device_queue(family, 0),
             family,
-            ..Default::default()
+            presentation_queue: device.get_device_queue(family, 0),
+            presentation_family: family,
         });
     }
     true
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(all(target_os = "linux", feature = "gpu"))]
 #[test]
 #[ignore = "requires Vulkan external FDs on the first enumerated device"]
 fn legacy_vulkan_mailbox() {
@@ -375,6 +460,94 @@ fn legacy_vulkan_mailbox() {
             .is_err()
     );
     round_trip(&backend, &backend.active.as_ref().unwrap().interface, true);
+}
+
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+pub(in crate::loader) fn wayland_frame(
+    version: u32,
+    window: &winit::window::Window,
+    target: &crate::NativeWindow,
+) {
+    let suspended = target.suspended.get();
+    let mut backend = Vulkan::new().unwrap();
+    backend.set_native(target.clone());
+    let mut hooks = Negotiation::default();
+    hooks.base.version = version;
+    if version == 1 {
+        hooks.base.create_device = Some(legacy_device);
+    } else {
+        hooks.base.application = Some(application);
+        hooks.create_device2 = Some(create_device);
+    }
+    backend.prepare(hooks).unwrap();
+    let session = backend.active.as_ref().unwrap();
+    assert_ne!(session.context.surface(), vk::SurfaceKHR::null());
+    bench::with_image(
+        &backend,
+        8,
+        6,
+        vk::Format::R8G8B8A8_UNORM,
+        vk::ImageUsageFlags::empty(),
+        |_| {
+            bench::FENCE_WAIT.set(None);
+            backend.present_native(8, 6, false, None).unwrap();
+            // Without a present semaphore, core-only submissions retire
+            // immediately rather than waiting for reuse of the sync index.
+            assert_eq!(bench::FENCE_WAIT.get().is_some(), suspended);
+            if suspended {
+                backend.redraw_native().unwrap();
+                assert_eq!(target.take_feedback().draws, 0);
+                let retained = backend.capture_native().unwrap().unwrap();
+                target.suspended.set(false);
+                backend.redraw_native().unwrap();
+                assert_eq!(backend.capture_native().unwrap().unwrap(), retained);
+            }
+            assert_eq!(target.take_feedback().draws, 1);
+            bench::FENCE_WAIT.set(None);
+            backend.repeat().unwrap();
+            assert!(bench::FENCE_WAIT.get().is_none());
+            backend.repeat().unwrap();
+            assert_eq!(bench::FENCE_WAIT.get().is_some(), !suspended);
+            assert_eq!(target.take_feedback().draws, 0);
+            let old = target.drawable_size().unwrap();
+            // winit 0.30 Wayland applies this request synchronously.
+            let applied = window
+                .request_inner_size(winit::dpi::LogicalSize::new(480, 270))
+                .expect("expected synchronous Wayland resize");
+            let new = target.drawable_size().unwrap();
+            assert_eq!(new, (applied.width, applied.height));
+            assert_ne!(new, old);
+            // A paused menu redraw must use the retained game, not the
+            // next core sync slot. Neither effects nor UI enter previews.
+            let before = backend.capture_native().unwrap().unwrap();
+            let slot = session.shared.index();
+            target.update(
+                retroflux_video::Scale::Integer,
+                crate::NativeComposition {
+                    effects: Arc::from([include_str!(
+                        "../../../../../examples/shaders/scanlines.wgsl"
+                    )
+                    .to_owned()]),
+                    overlay: Some(Arc::new(
+                        crate::NativeOverlay::new((1, 2, 4, 4), vec![128; 64]).unwrap(),
+                    )),
+                },
+            );
+            backend.redraw_native().unwrap();
+            assert_eq!(target.take_feedback().draws, 1);
+            assert_eq!(session.shared.index(), slot);
+            assert_eq!(backend.capture_native().unwrap().unwrap(), before);
+            backend.drain().unwrap();
+            backend.invalidate_native();
+            backend.redraw_native().unwrap();
+            assert_eq!(target.take_feedback().draws, 1);
+            assert_eq!(session.shared.index(), slot);
+            assert!(backend.capture_native().unwrap().is_none());
+            backend.present_native(8, 6, true, None).unwrap();
+            assert_eq!(target.take_feedback().draws, 1);
+            assert!(backend.capture_native().unwrap().is_some());
+        },
+    );
 }
 
 fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
@@ -497,7 +670,24 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
         assert_eq!(pixels, 0xffff8000_u32.to_ne_bytes().repeat(2));
         backend.read(2, 1, &mut pixels).unwrap();
 
-        #[cfg(feature = "gpu")]
+        // A mutable image may be presented through a different view on
+        // each refresh. Preserve the encoded midtone and honor the view.
+        let swapped_info = info.format(vk::Format::R8G8B8A8_SRGB).components(
+            vk::ComponentMapping::default()
+                .r(vk::ComponentSwizzle::B)
+                .b(vk::ComponentSwizzle::R),
+        );
+        let swapped = Image {
+            view: device.create_image_view(&swapped_info, None).unwrap(),
+            layout,
+            info: swapped_info,
+        };
+        (api.set_image)(api.handle, &swapped, 0, ptr::null(), api.family);
+        backend.read(2, 1, &mut pixels).unwrap();
+        assert_eq!(pixels, 0xff0080ff_u32.to_ne_bytes().repeat(2));
+        (api.set_image)(api.handle, &descriptor, 0, ptr::null(), api.family);
+
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
         if _external {
             for width in [2, 2, 2, 1] {
                 let frame = backend.render(width, 1, false).unwrap().unwrap();
@@ -505,6 +695,13 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
                     frame.pixels().unwrap(),
                     [255, 128, 0, 255].repeat(width as usize)
                 );
+                (api.set_image)(api.handle, &swapped, 0, ptr::null(), api.family);
+                let other = backend.render(width, 1, false).unwrap().unwrap();
+                assert_eq!(
+                    other.pixels().unwrap(),
+                    [0, 128, 255, 255].repeat(width as usize)
+                );
+                (api.set_image)(api.handle, &descriptor, 0, ptr::null(), api.family);
             }
         }
 
@@ -516,7 +713,7 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
             info: info.format(vk::Format::UNDEFINED),
         };
         (api.set_image)(api.handle, &bad, 0, ptr::null(), api.family);
-        #[cfg(feature = "gpu")]
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
         if _external {
             // Pre-submit validation must leave the source available for CPU fallback.
             assert!(backend.render(2, 1, false).is_err());
@@ -531,6 +728,7 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
         (api.wait_sync_index)(api.handle);
         device.destroy_semaphore(signal, None);
         device.destroy_command_pool(pool, None);
+        device.destroy_image_view(swapped.view, None);
         device.destroy_image_view(view, None);
         device.destroy_image(image, None);
         device.free_memory(memory, None);

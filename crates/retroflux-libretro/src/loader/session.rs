@@ -84,11 +84,12 @@ impl LibretroCore {
     ) -> Result<LibretroSession, CoreError> {
         let mut env = Environment::new(directories, options)?;
         env.path = self.path.clone();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             env.api = self.api;
         }
         env.allow_override = self.realtime;
+        env.pacing = self.pacing;
         env.log_level = self.log_level;
         env.report = self.observer.map(|_| Default::default());
         let mut session = LibretroSession {
@@ -101,6 +102,10 @@ impl LibretroCore {
             core_name: String::new(),
             core_version: String::new(),
         };
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        {
+            session.env.request_window = session.core.request_window.take();
+        }
         if let Err(error) = session.initialize(host, content) {
             // Preserve the original failure even if cleanup also fails.
             let _ = session.teardown(Some(host));
@@ -111,6 +116,60 @@ impl LibretroCore {
 }
 
 impl LibretroSession {
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn presents_natively(&self) -> bool {
+        self.env.native.is_some()
+    }
+
+    /// Install display state on the session owner without stepping the core.
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn compose_native(
+        &mut self,
+        scale: retroflux_video::Scale,
+        composition: super::NativeComposition,
+        redraw: bool,
+    ) -> Result<(), CoreError> {
+        let window = self
+            .env
+            .native
+            .as_ref()
+            .ok_or_else(|| CoreError::Hardware("no native window".into()))?;
+        window.update(scale, composition);
+        if redraw && let Some(hw) = &mut self.env.hardware {
+            hw.redraw_native()?;
+        }
+        Ok(())
+    }
+
+    /// Read a pinned, published GLES texture on the owning context for a save preview.
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    pub fn capture_gles(&self, frame: &retroflux_video::GlesFrame) -> Result<Vec<u8>, CoreError> {
+        self.env
+            .hardware
+            .as_ref()
+            .ok_or_else(|| CoreError::Hardware("no GLES device".into()))?
+            .capture_gles(frame)
+            .map_err(CoreError::Hardware)
+    }
+
+    /// Capture the unfiltered, top-down game image, never UI or black bars.
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn capture_native(&mut self) -> Result<Option<super::native::Capture>, CoreError> {
+        if self.env.native.is_some()
+            && self.env.has_video
+            && let Some(hw) = &mut self.env.hardware
+        {
+            return hw.capture_native();
+        }
+        Ok(None)
+    }
+
+    /// Consume counts and host timing for direct presentation since the last sample.
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn take_native_presentation(&mut self) -> Option<super::NativePresentation> {
+        Some(self.env.native.as_ref()?.take_feedback())
+    }
+
     /// Attach the presentation device after window creation, before stepping.
     /// A required transfer fails rather than silently benchmarking readback.
     #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -158,7 +217,13 @@ impl LibretroSession {
         let info = invoke(&mut self.env, Some(host), false, || self.core.system_info())??;
         self.check_shutdown()?;
 
+        self.env.content_overrides = Some(Default::default());
         register!(retro_set_environment, environment);
+        let overrides = self
+            .env
+            .content_overrides
+            .take()
+            .expect("registration active");
         invoke(&mut self.env, Some(host), false, || {
             // SAFETY: The environment is registered and this is the first init.
             unsafe { (self.core.exports.retro_init)() };
@@ -176,13 +241,16 @@ impl LibretroSession {
         register!(retro_set_input_state, input);
 
         self.content = match path {
-            Some(path) => Some(Content::prepare(path, &info)?),
+            Some(path) => Some(Content::prepare(path, &info, &overrides)?),
             None if self.env.no_game => None,
             None => return Err(CoreError::ContentRequired),
         };
         self.core_name = info.name;
         self.core_version = info.version;
-        let game = self.content.as_ref().map(Content::game_info);
+        let game = self.content.as_ref().map(|content| {
+            *self.env.game_info_ext = content.extended();
+            content.game_info()
+        });
         self.env.loading = true;
         let load = invoke(&mut self.env, Some(host), false, || {
             let pointer = game.as_ref().map_or(ptr::null(), ptr::from_ref);
@@ -196,8 +264,17 @@ impl LibretroSession {
         if !self.loaded {
             return Err(CoreError::LoadRejected);
         }
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        {
+            // No more SET_HW_RENDER requests after loading. Release any
+            // unused startup sender, including on a software fallback.
+            self.env.request_window = None;
+            if self.env.hardware.is_none() {
+                self.env.native = None;
+            }
+        }
         self.configure(host)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(hardware) = &mut self.env.hardware {
             let geometry = self.env.av.expect("configured AV").geometry;
             let reset = hardware.prepare(
@@ -205,6 +282,12 @@ impl LibretroSession {
                 geometry.max_height,
                 self.env.negotiation,
             )?;
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            if let super::hardware::Hardware::Vulkan { backend, .. } = hardware
+                && !backend.presents_natively()
+            {
+                self.env.native = None;
+            }
             invoke(&mut self.env, Some(host), false, || {
                 // SAFETY: The loaded core supplied this callback, and invoke
                 // binds its context with a complete framebuffer.
@@ -262,17 +345,50 @@ impl LibretroSession {
         callbacks::check_thread()
     }
 
-    /// Report the mode actually applied by the frontend before running the next frame.
+    /// Discard elapsed wall time so the next frame-time callback uses its reference.
+    pub fn reset_frame_time(&mut self) {
+        self.env.last_frame = None;
+    }
+
+    /// Report the negotiated device rate in Hz (zero clears the target).
+    /// Keep it across mute and manual steps; it is independent of the core's
+    /// source rate and whether a particular step writes to a live device.
+    pub fn set_target_sample_rate(&mut self, rate_hz: u32) {
+        self.env.target_sample_rate = rate_hz;
+    }
+
+    /// Report pause, single-step or resume without changing the frame-time clock.
+    pub fn set_pacing(&mut self, pacing: super::Pacing) {
+        self.env.pacing = pacing;
+    }
+
+    /// Report fast-forward without a known speed limit.
     pub fn set_fast_forwarding(&mut self, active: bool) {
-        self.env.fast_forwarding = active;
-        if active {
-            self.env.last_frame = None;
+        self.set_fast_forward_ratio(active.then_some(0.0));
+    }
+
+    /// Report the applied multiplier (below one means unlimited), or None to stop.
+    pub fn set_fast_forward_ratio(&mut self, ratio: Option<f32>) {
+        self.env.fast_forward_ratio = ratio;
+        if ratio.is_some() {
+            self.reset_frame_time();
         }
     }
 
     /// Latest core request, if any. Poll before choosing the next frame's pacing.
     pub fn fast_forward_override(&self) -> Option<super::FastForwardOverride> {
         self.env.fast_forward_override
+    }
+
+    /// The core's latest advisory performance level, if declared.
+    pub fn performance_level(&self) -> Option<u32> {
+        self.env.performance_level
+    }
+
+    /// Whether the core explicitly declares achievements support. This does
+    /// not indicate that an achievements service is running.
+    pub fn supports_achievements(&self) -> Option<bool> {
+        self.env.supports_achievements
     }
 
     /// Current button and axis labels, updated when the core re-registers.
@@ -381,21 +497,42 @@ impl LibretroSession {
     /// Mounted zero-based index and image count, or `Ok(None)` if no images
     /// are available. The index is `None` for an open tray or no selection.
     pub fn disc_status(&mut self) -> Result<Option<disc::DiscStatus>, CoreError> {
-        self.disc_operation(disc::status)
+        self.disc_operation(|session| disc::status(&mut session.env))
+    }
+
+    /// Core-provided label for a zero-based image, or `None` for an invalid
+    /// index or unavailable, empty, unterminated or non-UTF-8 text.
+    pub fn disc_label(&mut self, index: u32) -> Result<Option<String>, CoreError> {
+        self.disc_operation(|session| {
+            disc::image_text(&mut session.env, index, disc::ImageText::Label)
+        })
+    }
+
+    /// Core-reported path as metadata only, with the same availability rules
+    /// as [`Self::disc_label`]. The path is neither resolved nor opened.
+    pub fn disc_path(&mut self, index: u32) -> Result<Option<String>, CoreError> {
+        self.disc_operation(|session| {
+            disc::image_text(&mut session.env, index, disc::ImageText::Path)
+        })
     }
 
     /// Select a zero-based image between steps and close the tray. Rejections
     /// are recoverable: query status again, or retry to close an open tray.
     pub fn change_disc(&mut self, index: u32) -> Result<(), CoreError> {
-        self.disc_operation(|env| disc::change(env, index))
+        self.disc_operation(|session| {
+            // A rejected selection can still have changed the tray. Retire
+            // retained images so neither a repeat nor a save uses the old disc.
+            session.invalidate_video()?;
+            disc::change(&mut session.env, index)
+        })
     }
 
     fn disc_operation<T>(
         &mut self,
-        operation: impl FnOnce(&mut Environment) -> Result<T, CoreError>,
+        operation: impl FnOnce(&mut Self) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
         self.begin_operation()?;
-        let result = operation(&mut self.env);
+        let result = operation(self);
         // Ordinary tray refusals aren't callback routing failures.
         if matches!(result, Ok(_) | Err(CoreError::Disc(_))) {
             self.state = State::Active;
@@ -559,10 +696,32 @@ impl LibretroSession {
         Ok(supported)
     }
 
+    fn invalidate_video(&mut self) -> Result<(), CoreError> {
+        self.env.has_video = false;
+        self.drain_video()?;
+        // Paused redraws bypass the video callback. Keep the UI drawable,
+        // but don't let either compositor reuse the previous timeline.
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        if let Some(hw) = &mut self.env.hardware {
+            hw.invalidate_native();
+        }
+        Ok(())
+    }
+
+    // An operation that replaces core state can free images and command
+    // buffers without advancing through the remaining frame indices.
+    fn drain_video(&self) -> Result<(), CoreError> {
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        if let Some(hw) = &self.env.hardware {
+            hw.drain()?;
+        }
+        Ok(())
+    }
+
     /// Reset without unloading content, then refresh the host's AV configuration.
     pub fn reset(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
         self.begin_operation()?;
-        self.env.has_video = false;
+        self.invalidate_video()?;
         invoke(&mut self.env, Some(host), false, || {
             // SAFETY: An active session owns an initialized core with content loaded.
             unsafe { (self.core.exports.retro_reset)() }
@@ -579,8 +738,8 @@ impl LibretroSession {
     }
 
     fn teardown(&mut self, mut host: Option<&mut Host<'_>>) -> Result<(), CoreError> {
-        let mut result = callbacks::check_thread();
-        #[cfg(target_os = "linux")]
+        let mut result = callbacks::check_thread().and(self.drain_video());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             if let Some(destroy) = self
                 .env
@@ -635,7 +794,7 @@ impl LibretroSession {
             && let Some(cb) = time.callback
         {
             let mut delta = time.reference;
-            if self.core.realtime && !self.env.fast_forwarding {
+            if self.core.realtime && self.env.fast_forward_ratio.is_none() {
                 let now = std::time::Instant::now();
                 if let Some(previous) = self.env.last_frame.replace(now) {
                     delta = i64::try_from((now - previous).as_micros()).unwrap_or(i64::MAX);
@@ -671,7 +830,7 @@ impl Session for LibretroSession {
             self.state = State::Shutdown;
             return Ok(Step::Shutdown);
         }
-        invoke(&mut self.env, Some(host), true, || {
+        callbacks::run(&mut self.env, Some(host), || {
             // SAFETY: Only successfully loaded, active sessions reach this point.
             unsafe { (self.core.exports.retro_run)() }
         })?;
@@ -806,7 +965,7 @@ impl SaveState for LibretroSession {
                 "payload exceeds core state size without variable-size support",
             ));
         }
-        self.env.has_video = false;
+        self.invalidate_video()?;
         let restored = invoke(&mut self.env, Some(host), false, || {
             // SAFETY: Input remains readable for the call. Pass its actual length,
             // not the current capture size. The core validates the saved format.

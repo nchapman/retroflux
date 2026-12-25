@@ -6,7 +6,7 @@ use crate::settings::Snapshot;
 use crate::{Command, Status};
 use retroflux_core::{Host, SaveState};
 use retroflux_input::LiveInput;
-use retroflux_libretro::{CoreError, FastForwardOverride, LibretroSession};
+use retroflux_libretro::{CoreError, FastForwardOverride, LibretroSession, Pacing};
 use retroflux_player::{Player, State};
 use retroflux_runtime::{AutosaveError, StateSlots};
 
@@ -22,7 +22,6 @@ pub(super) struct Actions {
     request: Option<FastForwardOverride>,
     slot: Slot,
     keys: SpeedKeys,
-    pub fresh_frame: bool,
     pub saves: Saves,
 }
 
@@ -41,7 +40,6 @@ impl Actions {
             request: None,
             slot: Slot::default(),
             keys: SpeedKeys::default(),
-            fresh_frame: false,
             saves,
         })
     }
@@ -49,7 +47,12 @@ impl Actions {
     pub fn refresh_speed(&mut self, session: &mut LibretroSession, paused: bool) -> bool {
         let visible = self.show_fast_forward();
         self.request = session.fast_forward_override();
-        session.set_fast_forwarding(!paused && self.speed().is_some());
+        session.set_pacing(if paused {
+            Pacing::FrameStepping
+        } else {
+            Pacing::Normal
+        });
+        session.set_fast_forward_ratio(self.speed());
         visible != self.show_fast_forward()
     }
 
@@ -144,7 +147,7 @@ impl Actions {
             Command::ChangeDisc(_) if !paused => "Pause to change discs".into(),
             Command::ChangeDisc(index) => {
                 // Even a refused selection can have opened the tray.
-                self.fresh_frame = false;
+                player.video_sink_mut().invalidate();
                 let message = match session.change_disc(index) {
                     Ok(()) => format!("Disc {} inserted", index + 1),
                     Err(CoreError::Disc(reason)) => format!("Disc change failed: {reason}"),
@@ -165,7 +168,7 @@ impl Actions {
             }
             Command::Reset => {
                 session.reset(&mut player.host(&mut Discard, input))?;
-                self.fresh_frame = false;
+                player.video_sink_mut().invalidate();
                 "Reset".into()
             }
             Command::Slot(next) => {
@@ -227,12 +230,7 @@ impl Actions {
             }
             Command::Save => {
                 let bytes = session.capture_state(&mut player.host(&mut Discard, input))?;
-                // After reset/restore the displayed frame belongs to the old state.
-                let image = if self.fresh_frame {
-                    capture(player.video())
-                } else {
-                    None
-                };
+                let image = thumbnail(session, player);
                 let result = match image {
                     Some(image) => slots.save_with_preview(number, &bytes, &image),
                     None => slots.save(number, &bytes),
@@ -249,7 +247,7 @@ impl Actions {
                 Ok(bytes) => {
                     // A failed core restore may leave memory partially mutated.
                     session.restore_state(&mut player.host(&mut Discard, input), &bytes)?;
-                    self.fresh_frame = false;
+                    player.video_sink_mut().invalidate();
                     *loaded = true;
                     format!("Loaded state {number}")
                 }
@@ -261,6 +259,26 @@ impl Actions {
             _ => unreachable!("only slot commands"),
         })
     }
+}
+
+fn thumbnail(_session: &mut LibretroSession, player: &Player) -> Option<Vec<u8>> {
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    if _session.presents_natively() {
+        let (width, height, rgba) = _session
+            .capture_native()
+            .inspect_err(|e| eprintln!("Capturing native save preview: {e}"))
+            .ok()??;
+        return crate::preview::capture_rgba(width, height, &rgba, player.mode()?.geometry);
+    }
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    if let Some((frame, geometry)) = player.video().snapshot_gles() {
+        let rgba = _session
+            .capture_gles(&frame)
+            .inspect_err(|e| eprintln!("Capturing GLES save preview: {e}"))
+            .ok()?;
+        return crate::preview::capture_rgba(frame.size.0, frame.size.1, &rgba, geometry);
+    }
+    capture(player.video())
 }
 
 // RetroArch 69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576, runloop.c:4463-4471,

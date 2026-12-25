@@ -57,7 +57,9 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-state](state-codecs.md) | Optional fixed-width state codecs |
 | [retroflux-time](time.md) | Clock conversion and external inputs |
 | [retroflux-signal](signal.md) | Emulator-side level integration |
+| [retroflux-dsp](dsp.md) | Fixed-point audio arithmetic, Q16 low-pass filtering and bounded stereo staging |
 | [retroflux-sdk](../crates/retroflux-sdk/src/lib.rs) | Safe `Emulator` API and `NativeSession` |
+| [retroflux-graphics](../crates/retroflux-graphics/src/lib.rs) | Optional GL Core, GLES and Vulkan context and frame bindings for [direct renderers](sdk-video.md) |
 | [retroflux-libretro-export](../crates/retroflux-libretro-export/src/lib.rs) | SDK-to-C bridge and `export_core!` macro, independent of the loader |
 | [retroflux-test-host](../crates/retroflux-test-host/src/lib.rs) | Bounded native SDK harness with scripted input and capture |
 | [retroflux-video](../crates/retroflux-video/src/lib.rs) | Capture, software conversion, latest-frame exchange and optional GPU presentation |
@@ -103,7 +105,8 @@ polls and decides how to present the result.
 
 Screens pass layouts, video and effects to a host-owned
 [`Presentation`](../crates/retroflux-frontend/src/ui/graphics.rs). Desktop
-and Android use `WgpuDisplay`; Handheld uses [GLES 2](../apps/retroflux-handheld/src/display.rs)
+and Android use `WgpuDisplay`, with [native Wayland presentation](#hardware-transfer-and-effects)
+for eligible desktop games. Handheld uses [GLES 2](../apps/retroflux-handheld/src/display.rs)
 or [software RGB565](../apps/retroflux-handheld/src/miyoo/display.rs).
 All three renderers consume the same [prepared quads and glyph atlases](../crates/retroflux-ui/src/render.rs).
 
@@ -176,7 +179,8 @@ Re-resolve after a bank change. Existing `system_ram` and `video_ram` exports
 remain independent. Use the [GB probe](../tools/gb-inspect/main.rs) as a small
 example of resolving aliases and refusing unknown addresses.
 
-[Pulse](../cores/pulse/src/lib.rs) depends only on the SDK in production.
+[Pulse](../cores/pulse/src/lib.rs) uses the SDK and, for hardware builds,
+the optional `retroflux-graphics` bindings.
 The same `Emulator` implementation takes two paths:
 
 - **Native:** `NativeSession<E>` adapts the machine to `Session`. The
@@ -184,15 +188,19 @@ The same `Emulator` implementation takes two paths:
   Pulse, wires it to the runtime and headless video, audio and input services.
   `mise run demo` takes this path without loading a library.
 - **Export:** the [Pulse wrapper](../cores/pulse-libretro/src/lib.rs) is a
-  dedicated `cdylib`. One `export_core!(retroflux_pulse::Pulse, Rgb565)`
+  dedicated `cdylib`. One `export_core!(retroflux_pulse::Pulse)`
   invocation supplies all 25 C symbols. The exporter uses the SDK, core
   contracts and raw ABI, not the loader or runtime. Any compatible frontend
   can load the result, including Retroflux through `retroflux-libretro`.
 
 The [SDK](../CORE_SDK.md) accepts bytes or explicitly supported no-content
 loads. It polls once per frame and lends the machine a `FrameContext` for
-input, software video, stereo audio and AV changes. Native and exported cores
+input, video, stereo audio and AV changes. Native and exported cores
 can opt into options, battery RAM, RTC, snapshots and system/video RAM views.
+For [hardware video](sdk-video.md) the host owns the graphics device and
+a renderer instance per generation. A core records direct GL Core, GLES or Vulkan
+commands; the SDK manages selection and frame publication, not drawing.
+The offscreen provider reuses the loader's device code without loading a C core.
 Storage sizes are fixed for a load. The exporter exposes stable battery and
 RTC buffers until unload, but refreshes copies of the observation views on
 data queries. Those views are not saves. The host chooses persistence policy.
@@ -202,11 +210,12 @@ data queries. Those views are not saves. The host chooses persistence policy.
 - The [video crate](../crates/retroflux-video/Cargo.toml) defaults to `gpu`
   (`wgpu`, `pollster` and [frame transport](../crates/retroflux-gpu/src/lib.rs)). The workspace dependency disables defaults;
   [playback](../apps/retroflux/Cargo.toml) explicitly enables `gpu`.
-  [Lab](../apps/retroflux-lab/Cargo.toml) and the test host need only software
-  video. Build them separately to omit GPU dependencies: Cargo can unify
+  [Lab](../apps/retroflux-lab/Cargo.toml) and the test host need no wgpu
+  presenter. Lab can still load a hardware core and compare readback pixels.
+  Build them separately to omit wgpu: Cargo can unify
   features across packages in a workspace build. `--headless` selects a run
-  mode, not a different frontend build. Headless tests don't open devices,
-  but the desktop binary still compiles both backends.
+  mode, not a different frontend build. Headless hardware cores can still
+  require GPU drivers, even without a window or audio output.
 - The workspace disables default features on audio and input. The application
   enables `retroflux-audio/device` (CPAL) and `retroflux-input/gamepads`
   (gilrs). Audio `simulation` provides playback against a simulated clock even
@@ -215,8 +224,8 @@ data queries. Those views are not saves. The host chooses persistence policy.
   forwards to the exporter to record ABI events for paired frontend tests.
   It is off by default and unrelated to instruction tracing.
 - **Tested scope:** the [pinned real-core and RetroArch results](compatibility.md)
-  are for macOS ARM64. [Linux x86-64 playback checks](compatibility.md#linux-x86-64-playback)
-  use local fixtures, not those third-party cores. Windows remains a
+  include macOS ARM64. Separate [Linux x86-64 checks](compatibility.md#linux-x86-64-playback)
+  cover local fixtures and a [Flycast probe](compatibility.md#flycast-on-linux). Windows remains a
   portability target. Libraries must match
   the host ABI (`.dylib`, `.so` or `.dll`). See [build prerequisites](../README.md#quick-start).
 - **Unix only:** `diff`, `suite` (including benchmarks), `playtest` and both
@@ -278,7 +287,8 @@ hardware, third-party and provenance work:
 
 The CLI treats an explicit `--core` path as permission to execute a trusted
 native library. For `ui ROOT`, the [launcher](library.md#launch-games)
-trusts `ROOT/Cores` and `ROOT/retroflux.toml`, never paths from the ROM tree
+trusts `ROOT/Cores`, the executable’s `Cores` directory and
+`ROOT/retroflux.toml`, never paths from the ROM tree
 or gamelist. Use `--browse-only` to skip that trust decision. This is not a sandbox. The [loader](../crates/retroflux-libretro/src/loader.rs)
 requests eager, local binding on Unix (`RTLD_NOW | RTLD_LOCAL`) so missing
 imports can fail at load rather than during playback. It resolves all 25 exports,
@@ -342,7 +352,8 @@ creation (e.g. a missing library) have no callback report.
 
 When registered, buffer status and frame time run on the owner thread before
 each step. Headless runs use the supplied reference interval; realtime runs
-use it once, then elapsed microseconds. Buffer occupancy is the percentage
+use it on the first frame, during fast-forward and after a frame-time
+reset. Otherwise they report elapsed microseconds. Buffer occupancy is the percentage
 of the device queue's capacity, not the latency target. Below one emulation
 period while draining, flag a likely underrun. Muted and headless runs signal
 an inactive device but still count submitted source samples. A zero sample
@@ -358,23 +369,45 @@ keeps directory and option strings valid through deinit.
 Software frames default to 0RGB1555; RGB565 and XRGB8888 are negotiated.
 Software duplicate frames require explicit negotiation and host repeat support.
 
-On Linux, [offscreen GL](../crates/retroflux-libretro/src/loader/hardware.rs)
-handles desktop OpenGL Core requests during content load. It dynamically loads
-EGL 1.5, requires Mesa's surfaceless platform and creates a session-local
-GL 3.3 or newer context. Each core call binds and releases it on the owner
-thread. After AV configuration the frontend allocates a framebuffer at the
-maximum geometry, then calls the core's context reset. Larger maxima require
-a new session. Context destruction precedes unload.
+The [offscreen GL loader](../crates/retroflux-libretro/src/loader/hardware.rs)
+handles desktop OpenGL Core requests during content load. Linux uses EGL 1.5
+with Mesa's surfaceless platform and a GL 3.3 or newer context.
+[macOS](../crates/retroflux-libretro/src/loader/hardware/macos.rs) uses an
+offscreen CGL 4.1 Core context with no window or AppKit dependency. Each core
+call binds the session context on the owner thread and releases it on return.
+On macOS this restores any previously current context. After AV configuration the frontend allocates a framebuffer at the
+maximum geometry and clears its attachments before calling the core's context
+reset. Larger maxima require a new session. Context destruction precedes unload.
+Desktop readback temporarily overrides core pixel packing, including Apple byte
+strides and Mesa row inversion when available. Only one of the driver and the
+host reverses rows for bottom-left sources.
+
+On Linux the [GLES worker](../crates/retroflux-libretro/src/loader/hardware/gles.rs)
+uses a pbuffer. Desktop and Lab read the active rectangle as RGBA bytes
+and convert it to native XRGB8888. The handheld instead shares four texture
+slots with the window. A frame lease pins a slot until the last user lets go;
+producer and consumer finish GPU work before handoff. A paused handheld save
+reads the retained texture, not the composited window. See the
+[GLES contract and upstream references](sdk-gles-plan.md).
 
 The [Vulkan backend](../crates/retroflux-libretro/src/loader/vulkan.rs)
-supports v1/v2 device negotiation and render interface v5. The core and
-display have separate logical devices. The frontend owns the negotiated
+supports v1/v2 device negotiation and render interface v5 on Linux and macOS.
+On macOS the host negotiates portability extensions for MoltenVK and uses
+the synchronous readback path, not Linux external FDs or Wayland surfaces. Offscreen rendering uses
+separate core and display devices, unlike [native Wayland presentation](#hardware-transfer-and-effects).
+The frontend owns the negotiated
 instance and device; the interface and worker handle stay stable through
-cleanup. A queue lock serializes core and frontend submits. One fenced
-transfer completes before returning the image to the core. This conservative
-wait also makes sync-index reuse safe. Only supported 8-bit color views on
-the same queue family are accepted. Legacy device dispatch adds advertised
-FD extensions during creation if a v1 core omits the requested names.
+cleanup. A queue lock serializes core and frontend submits. GPU output rotates
+three command pools and fences. Before publishing the next sync index, the
+frontend waits for any previous submission at **that index**, including on
+duplicates. Reset, restore, target replacement and teardown drain outstanding
+transfers. CPU readback still waits for the current submission. If a fence
+wait fails, the backend checks for device loss or queue completion before
+returning an error. If even the fallback queue wait and fence status cannot
+establish safe retirement, the process aborts rather than freeing live GPU
+resources. Only supported 8-bit color views on the same queue family are
+accepted. Legacy device dispatch adds requested Linux FD extensions or the mandatory
+Vulkan portability subset during creation if a v1 core omits those names.
 
 Hardware negotiation enables repeats on capable sinks, since Flycast sends
 null frames without asking `GET_CAN_DUPE` first. Headless hosts and unsupported
@@ -382,7 +415,9 @@ sharing configurations use native XRGB8888 readback, flipping bottom-left
 images. Worker rumble uses [atomic per-motor slots](../crates/retroflux-libretro/src/loader/rumble.rs),
 not the owner thread's borrowed callback route. Workers return false because
 delivery cannot be confirmed synchronously. The owner drains the latest values;
-ordinary off-thread callbacks remain errors.
+[Performance callbacks](../crates/retroflux-libretro/src/loader/perf.rs)
+use only process-wide clocks, CPU features and caller-owned counters.
+They need no host route. Ordinary off-thread callbacks remain errors.
 
 Geometry and timing changes are applied synchronously to the current host.
 `SET_GEOMETRY` cannot increase the existing maximum dimensions. Retroflux
@@ -395,10 +430,13 @@ v1 and v2 definitions and returns API version 2. International sets use the
 US definitions. The session exposes choices, labels, descriptions, categories
 and visibility to other frontends. `set_option` and core `SET_VARIABLE`
 requests validate choices. After a change, `GET_VARIABLE_UPDATE` remains true
-until `GET_VARIABLE`, not merely until the next poll. Previously returned
-strings remain valid even across registration changes. After a menu edit,
-the owner thread can ask the core to refresh option visibility without
-stepping it. Reads inside that callback do not consume the game's update.
+until `GET_VARIABLE`, not merely until the next poll. Replacing or clearing
+definitions (including a null registration) resets pending notifications,
+not stored preferences or previously returned strings. Changes queue a
+visibility refresh after the next successful `retro_run` returns. Menu edits
+can request it immediately without stepping. If the visibility callback
+changes another option, the next frame handles it instead of recursing.
+Reads inside that callback do not consume the game's update.
 Only owned snapshots of the settings cross to the display.
 
 The [CLI](../apps/retroflux/src/options.rs) loads preferences before callback
@@ -426,13 +464,19 @@ restoring a slot.
 ## Content
 
 [Content preparation](../crates/retroflux-libretro/src/content.rs) supplies
-owned bytes or a path according to `need_fullpath`. A full-path core that
+owned bytes or a path according to `need_fullpath`. During `retro_set_environment`,
+`SET_CONTENT_INFO_OVERRIDE` can override this choice and request persistent
+bytes per advertised extension. The first match wins, ignoring ASCII case.
+During `retro_load_game`, `GET_GAME_INFO_EXT` exposes the selected file's
+directory, stem, lowercase extension and buffer lifetime. A full-path core that
 advertises `game` may use an empty `.game` file to locate adjacent assets.
 This exception does not apply to in-memory loads or ZIP members.
 A ZIP is passed unchanged if
 the core advertises ZIP support or sets `block_extract`. Otherwise exactly one
 file must match a listed extension, ignoring case. Memory cores get the decoded
-bytes and a descriptive path. Path-only cores get a temporary file removed
+bytes and an `archive#member` path. The extended descriptor also identifies
+the archive and member separately and uses the archive stem as the name.
+Path-only cores get a temporary file removed
 after teardown. The temporary name preserves the extension, not the basename.
 This is single-file loading: no companion files, disc sets or persistent files
 beside the extracted content. Unsafe paths, symlinks and ambiguous matches are
@@ -538,10 +582,11 @@ submission. This starts a fresh timeline: no previous upload, samples or drift
 correction survive. The adapter refreshes AV configuration after a successful
 restore. A failed restore ends the run without stepping or saving. Windowed [slot commands](cli.md#windowed-shortcuts) use the same files.
 The owner thread handles them between steps, even during pause. A successful
-load flushes audio and resets pacing; the next core frame replaces the image.
-State operations require a
-nonzero frame budget or an unbounded run. Closing a ready window before the
-first step still captures an explicitly requested slot, but not battery RAM.
+load flushes audio and resets pacing. Reset and successful load invalidate
+the retained game image for both redraw and save previews. Until the next
+fresh picture, the display can still draw controls and notifications over
+black without advancing the machine.
+Headless state operations require a nonzero step budget.
 
 On exit, copy RAM, RTC and then state before unloading. Commit only after successful
 teardown. Unsupported state capture reports an error but doesn't discard an
@@ -560,8 +605,8 @@ architecture, endianness or pointer width. Neither a checksum nor matching
 metadata guarantees safety or that different builds with the same version are
 compatible. Only use trusted cores and files.
 
-Manual saves with the game menu enabled can include a thumbnail of the
-last published frame. These use v2: after the magic, compatibility digest
+Interactive saves can include a thumbnail of the last unfiltered game
+frame, without effects or menu overlays. These use v2: after the magic, compatibility digest
 and state checksum come a little-endian u32 preview length, BLAKE3 preview
 checksum, up to 256 KiB of preview bytes, then the state payload. The preview
 checksum binds both digests and lengths to the image so browsing doesn't
@@ -585,7 +630,10 @@ States are not a promise of deterministic replay.
 
 Every interactive launch starts in the library. [Application](../crates/retroflux-frontend/src/application.rs)
 emits a selected game and the choice of Play or Start Fresh. The host
-supplies the installation, authorized native loader and display services.
+supplies the installation, authorized libretro loader and display services.
+Desktop, Android and handheld hosts all use
+[`retroflux_frontend::playback::Game`](../crates/retroflux-frontend/src/playback.rs)
+with separately packaged libretro libraries, including for Pulse.
 The [frontend worker](../crates/retroflux-frontend/src/playback/worker/libretro.rs)
 opens the selected core, applies preferences, restores battery and optional
 resume state, then uses [Player](../crates/retroflux-player/src/lib.rs) to
@@ -602,8 +650,9 @@ The [worker](../crates/retroflux-frontend/src/playback/worker.rs) starts
 suspended. Focus, pause and quit travel through the same command queue as
 settings and save actions. The event thread publishes complete controller
 samples, not a growing queue of input changes. The worker publishes frames
-and status, then wakes the host. Its final wake follows teardown. The host
-joins it before another launch and keeps the library selection intact.
+or presents directly on Wayland, updates status and wakes the host. Its
+final wake follows teardown. The host joins it before another launch and
+keeps the library selection intact.
 
 The [transport](../crates/retroflux-frontend/src/playback/worker/transport.rs)
 handles shortcuts and menu actions alike. Like [RetroArch 69a4f0e](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L6711-L6727),
@@ -642,23 +691,63 @@ run.
 
 ### Hardware transfer and effects
 
-The window hands its device, queue and source format to the loaded session
-before the first step. On matching Linux Vulkan and GL/Vulkan drivers,
+The [desktop launcher](../apps/retroflux/src/launcher/host.rs) supplies the
+window for automatic hardware negotiation. On Linux Wayland, eligible GL
+Core and Vulkan sessions present on the core device on the existing worker.
+This changes the presenter, not the launch path, input handling or
+[game screen](../crates/retroflux-frontend/src/game.rs). Software and
+Linux desktop GLES use the regular wgpu presenter. Offscreen GL Core or
+Vulkan can also use it when direct presentation is unavailable. Fallback
+must not replay a core's device negotiation hooks or a guest step.
+If offscreen GL is unavailable, the [preference probe](../crates/retroflux-libretro/src/loader/hardware/gles.rs)
+can test Wayland GL before negotiation. It releases its temporary surface
+before the real device is created.
+
+The [native display adapter](../crates/retroflux-frontend/src/playback/worker/native.rs)
+passes changes to scale, effects and a premultiplied Clean overlay to the
+worker. Input, layout and menu rasterization stay on the event thread.
+The session keeps one unfiltered, top-down RGBA8 image on the device.
+This extra GPU pass is deliberate: redrawing while paused, changing effects,
+resizing and taking a save preview must work even after the core overwrites
+or destroys its source. Only an explicit capture reads pixels back. Redraws
+wake the owner without running a core step or advancing a sync index.
+The final viewport pass precedes overlays. Driver stalls during presentation
+can delay the next step; there is no separate display submission thread.
+
+- [Desktop GL](../crates/retroflux-libretro/src/loader/hardware/native.rs)
+  shares the core color renderbuffer with an isolated compositor context.
+  GPU fences order reuse. Swap interval zero avoids a second playback clock.
+- [Vulkan](../crates/retroflux-libretro/src/loader/vulkan/native.rs) negotiates
+  one graphics/compute/present queue. The same submission runs the core's
+  commands, samples its view into retained storage and composes the output. Acquire semaphores,
+  command buffers, descriptors and fences rotate by libretro sync index;
+  present wait semaphores belong to swapchain images. Retire the next slot
+  before exposing its index, including on duplicates. A bounded acquire can
+  skip a draw but must still submit the core's work. Prefer mailbox over FIFO.
+  Drain before replacing the swapchain or returning resources to the core
+  on reset, restore or shutdown.
+
+For offscreen GPU transfer, the wgpu presenter supplies its device, queue
+and source format before the first step. On matching Linux Vulkan and GL/Vulkan drivers,
 [a dedicated image](../crates/retroflux-gpu/src/bridge.rs) and two binary
 semaphores cross the API/device boundary using opaque FDs. Verify device and
-driver UUIDs, wait for ownership, blit, then signal completion. The display
-transitions the shared image to `GENERAL` before the initial release. Both
-devices keep that layout for ownership transfers, blits and copies. GL uses
-linear tiling because matching UUIDs didn't guarantee matching optimal tiling.
-Vulkan uses optimal tiling on both sides. Copy into a pooled, independently leased
-display texture before returning ownership. This is GPU-resident, **not**
+driver UUIDs, wait for ownership, transfer the frame, then signal completion.
+The display transitions the shared image to `GENERAL` before the initial
+release. Both devices keep that layout for ownership transfers, blits and
+copies. GL blits to linear storage because matching UUIDs didn't guarantee
+matching optimal tiling. Vulkan uses optimal tiling on both sides and copies
+stored bytes without decoding sRGB. Top-down images need one region;
+bottom-up images use one private UNORM scratch copy and a nearest Y-flip blit. The core view's
+format and red/blue mapping select an RGBA or BGRA display texture with the
+same transfer function as a software upload. Copy into that pooled,
+independently leased texture before returning ownership. This is GPU-resident, **not**
 zero-copy. The extra copy decouples core reuse from a skipped or held display
 frame. The publisher, receiver and presenter retain leases, not raw core
 handles. Explicit preview capture maps unfiltered pixels once per lease.
 A failed import can fall back before consuming a frame; a submitted Vulkan
 frame must never be consumed twice.
 
-Both software uploads and hardware textures enter the same
+In wgpu, software uploads and imported hardware textures enter the same
 [effect chain](../crates/retroflux-video/src/presenter/shader.rs).
 `Presenter::set_shader_passes` accepts stateless WGSL effects at source size
 followed by viewport size. Each stage reuses at most two intermediate images
@@ -721,8 +810,9 @@ slightly shift pitch; it never changes the emulation rate. Reset feedback on
 discontinuities. On a clock resync, discard stale queued frames by sequence
 number and reset filter history. This compensates for oscillator drift, not
 sustained overload, display refresh mismatch or constant hardware latency.
-A blocked drawable can delay window input and painting, not the worker's
-next deadline or audio production.
+With a separate presenter, a blocked drawable delays painting, not core
+steps. A stall in same-device presentation can delay both the next step
+and audio production.
 
 ## Physical input and replay
 

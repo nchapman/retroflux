@@ -19,7 +19,10 @@ struct Mailbox {
 impl Hardware {
     pub(in crate::loader) fn connect(&mut self, output: Output) -> Result<(), String> {
         match self {
-            Self::Gl(gl) if gl.transfer.is_none() && gl.pbuffer().is_none() => {
+            Self::Gl(gl) if gl.embedded() => {
+                Err("GLES uses readback or shared EGL textures".into())
+            }
+            Self::Gl(gl) if gl.transfer.is_none() => {
                 gl.transfer = Some(Transfer {
                     output,
                     mailbox: None,
@@ -124,7 +127,7 @@ impl Transfer {
         // matches exactly. Only wait for done after a successful flushed blit.
         unsafe {
             mailbox.blitter.blit(&target.gl, target.framebuffer, flip)?;
-            mailbox.bridge.receive()
+            mailbox.bridge.receive(retroflux_gpu::ChannelOrder::Rgba)
         }
     }
 }

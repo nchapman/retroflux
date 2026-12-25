@@ -11,11 +11,15 @@ use super::abi::{self, Image, Interface};
 use super::context::Context;
 
 // A small virtual swapchain keeps per-index resources distinct even for cores
-// preparing the next frame on a worker. Only one frontend job is ever in flight.
-const SLOTS: u32 = 3;
+// preparing the next frame on a worker. Retire a slot before publishing it.
+pub(super) const SLOTS: u32 = 3;
 
 #[derive(Clone, Copy)]
 pub(super) struct Source {
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub view: vk::ImageView,
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub view_type: vk::ImageViewType,
     pub image: vk::Image,
     pub layout: vk::ImageLayout,
     pub format: vk::Format,
@@ -48,9 +52,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    pub fn index(&self) -> u32 {
+        self.index.load(Ordering::Acquire)
+    }
+
+    pub fn next_index(&self) -> u32 {
+        (self.index() + 1) % SLOTS
+    }
+
     // A rejected refresh stays rejected across transfer retries. Only new
     // setup from the core starts a clean frame, with no stale sync handles.
-    fn setup(&self) -> MutexGuard<'_, Frame> {
+    pub(super) fn setup(&self) -> MutexGuard<'_, Frame> {
         let mut pending = lock(&self.pending);
         if pending.rejected {
             *pending = Frame::default();
@@ -66,14 +78,14 @@ impl Shared {
         self.refresh_checked(repeat, |_| Ok(()), submit)
     }
 
-    pub fn refresh_checked(
+    pub fn refresh_checked<T>(
         &self,
         repeat: bool,
-        prepare: impl FnOnce(Option<Source>) -> Result<(), &'static str>,
+        prepare: impl FnOnce(Option<Source>) -> Result<T, &'static str>,
         submit: impl FnOnce(Frame) -> Result<(), &'static str>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<T, &'static str> {
         let _flight = lock(&self.in_flight);
-        let mut frame = {
+        let (mut frame, prepared) = {
             let mut pending = lock(&self.pending);
             // Keep the source and its synchronization together until the
             // selected transfer path is ready. Setup failures can retry on CPU.
@@ -81,12 +93,12 @@ impl Shared {
                 pending.rejected = true;
                 return Err(error);
             }
-            prepare(pending.source)?;
+            let prepared = prepare(pending.source)?;
             let frame = std::mem::take(&mut *pending);
             // A second hardware refresh can reference the same image, but
             // commands and binary semaphores must never be consumed twice.
             pending.source = frame.source;
-            frame
+            (frame, prepared)
         };
         if repeat || !frame.commands.is_empty() {
             frame.waits.clear();
@@ -95,11 +107,8 @@ impl Shared {
             frame.source = None;
         }
         submit(frame)?;
-        self.index.store(
-            (self.index.load(Ordering::Relaxed) + 1) % SLOTS,
-            Ordering::Release,
-        );
-        Ok(())
+        self.index.store(self.next_index(), Ordering::Release);
+        Ok(prepared)
     }
 
     // A core may submit on any thread. A condition variable bridges separate
@@ -139,6 +148,10 @@ unsafe extern "C" fn set_image(
     let (shared, image) = unsafe { (&*handle.cast::<Shared>(), image.as_ref()) };
     let mut frame = shared.setup();
     frame.source = image.map(|image| Source {
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        view: image.view,
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        view_type: image.info.view_type,
         image: image.info.image,
         layout: image.layout,
         format: image.info.format,
@@ -192,7 +205,7 @@ unsafe extern "C" fn set_signal_semaphore(handle: *mut c_void, signal: vk::Semap
 unsafe extern "C" fn get_sync_index(handle: *mut c_void) -> u32 {
     // SAFETY: Callback handle as described above.
     let shared = unsafe { &*handle.cast::<Shared>() };
-    shared.index.load(Ordering::Acquire)
+    shared.index()
 }
 
 unsafe extern "C" fn get_sync_index_mask(_: *mut c_void) -> u32 {
@@ -201,7 +214,7 @@ unsafe extern "C" fn get_sync_index_mask(_: *mut c_void) -> u32 {
 
 unsafe extern "C" fn wait_sync_index(handle: *mut c_void) {
     // SAFETY: Callback handle as described above. Refresh holds this lock
-    // through fence completion, a stronger guarantee than per-slot waiting.
+    // through retirement of the next slot and publication of its index.
     let shared = unsafe { &*handle.cast::<Shared>() };
     drop(lock(&shared.in_flight));
 }
@@ -216,32 +229,30 @@ unsafe extern "C" fn unlock_queue(handle: *mut c_void) {
     unsafe { &*handle.cast::<Shared>() }.release();
 }
 
-impl Interface {
-    pub fn new(
-        context: &Context,
-        proc: vk::PFN_vkGetInstanceProcAddr,
-        shared: &Arc<Shared>,
-    ) -> Self {
-        Self {
-            kind: abi::VULKAN,
-            version: 5,
-            handle: Arc::as_ptr(shared).cast_mut().cast(),
-            instance: context.instance().handle(),
-            gpu: context.gpu,
-            device: context.device.handle(),
-            device_proc: context.instance().fp_v1_0().get_device_proc_addr,
-            instance_proc: proc,
-            queue: context.queue,
-            family: context.family,
-            set_image,
-            get_sync_index,
-            get_sync_index_mask,
-            set_command_buffers,
-            wait_sync_index,
-            lock_queue,
-            unlock_queue,
-            set_signal_semaphore,
-        }
+pub(super) fn interface(
+    context: &Context,
+    proc: vk::PFN_vkGetInstanceProcAddr,
+    shared: &Arc<Shared>,
+) -> Interface {
+    Interface {
+        kind: abi::VULKAN,
+        version: 5,
+        handle: Arc::as_ptr(shared).cast_mut().cast(),
+        instance: context.instance().handle(),
+        gpu: context.gpu,
+        device: context.device.handle(),
+        device_proc: context.instance().fp_v1_0().get_device_proc_addr,
+        instance_proc: proc,
+        queue: context.queue,
+        family: context.family,
+        set_image,
+        get_sync_index,
+        get_sync_index_mask,
+        set_command_buffers,
+        wait_sync_index,
+        lock_queue,
+        unlock_queue,
+        set_signal_semaphore,
     }
 }
 
@@ -312,7 +323,7 @@ mod tests {
         let wait = vk::Semaphore::from_raw(3);
         lock(&shared.pending).waits.push(wait);
         assert_eq!(
-            shared.refresh_checked(false, |_| Err("no blit"), |_| unreachable!()),
+            shared.refresh_checked::<()>(false, |_| Err("no blit"), |_| unreachable!()),
             Err("no blit")
         );
         assert_eq!(shared.index.load(Ordering::Relaxed), 0);

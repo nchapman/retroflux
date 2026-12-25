@@ -87,6 +87,57 @@ fn shared_texture_survives_repeats_and_is_retired_by_software_video() {
     assert_eq!(Arc::strong_count(&texture), 1);
 }
 
+#[cfg(feature = "gles")]
+#[test]
+fn capture_pins_only_a_published_texture_and_its_final_geometry() {
+    let (mut tx, mut rx) = frame_channel();
+    let frame = GlesFrame {
+        texture: Arc::new(std::num::NonZeroU32::new(7).unwrap()),
+        size: (3, 5),
+        bottom_left: true,
+    };
+    assert!(tx.snapshot_gles().is_none());
+    assert!(tx.submit_external(&frame));
+    assert!(tx.publish(BASE).unwrap());
+    assert!(tx.repeat_frame());
+    assert!(tx.publish(WIDE).unwrap());
+    assert_eq!(rx.latest().unwrap().1, WIDE);
+    let (held, geometry) = tx.snapshot_gles().unwrap();
+    assert_eq!(geometry, WIDE);
+    assert_eq!(held.size, frame.size);
+    assert!(held.bottom_left);
+    assert!(Arc::ptr_eq(&held.texture, &frame.texture));
+
+    assert!(tx.submit_external(&frame));
+    assert!(tx.snapshot_gles().is_none());
+    tx.invalidate();
+    assert!(tx.snapshot_gles().is_none());
+    drop((tx, rx));
+    assert_eq!(Arc::strong_count(&frame.texture), 2);
+    drop(held);
+    assert_eq!(Arc::strong_count(&frame.texture), 1);
+}
+
+#[test]
+fn invalidation_supersedes_even_unread_frames_without_resetting_counters() {
+    let (mut tx, mut rx) = frame_channel();
+    submit(&mut tx, 1);
+    tx.publish_sampled(BASE, Instant::now()).unwrap();
+    tx.invalidate();
+    assert!(rx.latest().is_none());
+    assert!(rx.timing().is_none());
+    assert!(tx.snapshot().is_none());
+    assert!(!tx.repeat_frame());
+    assert!(!tx.publish(WIDE).unwrap());
+
+    submit(&mut tx, 2);
+    tx.publish_sampled(BASE, Instant::now()).unwrap();
+    receive(&mut rx, BASE, 2);
+    assert_eq!(tx.presentations(), 2);
+    assert_eq!(rx.timing().unwrap().sequence, 2);
+    assert!(tx.snapshot().is_some());
+}
+
 #[test]
 fn coalesces_callbacks_and_preserves_consumed_state_across_repeats() {
     let (mut tx, mut rx) = frame_channel();

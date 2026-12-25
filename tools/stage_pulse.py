@@ -1,5 +1,6 @@
 """Stage the local Pulse export beside release-mode development hosts."""
 
+import argparse
 import json
 from pathlib import Path
 import shutil
@@ -21,9 +22,13 @@ def stage(library):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--gles", action="store_true", help="Enable shared GLES for SDL2 handhelds")
+    args = parser.parse_args()
     output = subprocess.check_output([
         'cargo', 'build', '--locked', '--release', '-p', 'retroflux-pulse-libretro',
         '--message-format=json-render-diagnostics',
+        *(['--features', 'gles'] if args.gles else []),
     ])
     library, = (Path(name) for msg in map(json.loads, output.splitlines())
                 if msg['reason'] == 'compiler-artifact' and msg['target']['name'] == 'retroflux_pulse_libretro'

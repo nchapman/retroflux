@@ -79,7 +79,6 @@ fn preferences_are_applied_at_registration_and_updates_survive_polls_until_read(
     env.options.set("mode", "slow").unwrap();
     for command in [
         RETRO_ENVIRONMENT_GET_VARIABLE,
-        RETRO_ENVIRONMENT_SET_VARIABLES,
         RETRO_ENVIRONMENT_SET_VARIABLE,
         RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY,
     ] {
@@ -110,6 +109,36 @@ fn preferences_are_applied_at_registration_and_updates_survive_polls_until_read(
     unsafe {
         assert_eq!(CStr::from_ptr(first), c"fast");
         assert_eq!(CStr::from_ptr(second), c"slow");
+    }
+}
+
+#[test]
+fn replacing_or_removing_options_starts_with_no_pending_update() {
+    for command in [
+        RETRO_ENVIRONMENT_SET_VARIABLES,
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS,
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL,
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2,
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL,
+    ] {
+        let mut env = environment(&[]);
+        let mut definitions = [
+            retro_variable {
+                key: KEY.as_ptr(),
+                value: c"Speed; slow|fast".as_ptr(),
+            },
+            END,
+        ];
+        assert!(request!(env, RETRO_ENVIRONMENT_SET_VARIABLES, definitions));
+        env.options.set("mode", "fast").unwrap();
+        assert!(null(&mut env, command));
+        assert!(env.options.entries().is_empty());
+        assert!(!updated(&mut env));
+        assert!(request!(env, RETRO_ENVIRONMENT_SET_VARIABLES, definitions));
+        assert_eq!(env.options.entries()[0].value, "fast");
+        env.options.set("mode", "slow").unwrap();
+        assert!(request!(env, RETRO_ENVIRONMENT_SET_VARIABLES, definitions));
+        assert!(!updated(&mut env));
     }
 }
 
@@ -341,6 +370,58 @@ fn v2_copies_us_metadata_resolves_categories_and_keeps_hidden_values_available()
 }
 
 #[test]
+fn a_visibility_callback_can_schedule_another_refresh_without_recursing() {
+    unsafe extern "C" fn normalize() -> bool {
+        let mut query = retro_variable {
+            key: KEY.as_ptr(),
+            value: ptr::null(),
+        };
+        // SAFETY: All command payloads live through the synchronous callback.
+        unsafe {
+            if !callbacks::environment(RETRO_ENVIRONMENT_GET_VARIABLE, (&raw mut query).cast())
+                || query.value.is_null()
+            {
+                return false;
+            }
+            let mut display = retro_core_option_display {
+                key: KEY.as_ptr(),
+                visible: CStr::from_ptr(query.value) == c"slow",
+            };
+            callbacks::environment(
+                RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY,
+                (&raw mut display).cast(),
+            );
+            query.value = c"fast".as_ptr();
+            callbacks::environment(RETRO_ENVIRONMENT_SET_VARIABLE, (&raw mut query).cast())
+        }
+    }
+    let mut env = environment(&[]);
+    let mut definitions = [
+        retro_variable {
+            key: KEY.as_ptr(),
+            value: c"Speed; slow|fast".as_ptr(),
+        },
+        END,
+    ];
+    assert!(request!(env, RETRO_ENVIRONMENT_SET_VARIABLES, definitions));
+    let mut registration = retro_core_options_update_display_callback {
+        callback: Some(normalize),
+    };
+    assert!(request!(
+        env,
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK,
+        registration
+    ));
+    assert!(refresh_visibility(&mut env, None).unwrap());
+    assert!(env.options.entries()[0].visible);
+    assert_eq!(env.options.entries()[0].value, "fast");
+    callbacks::run(&mut env, None, || ()).unwrap();
+    assert!(!env.options.entries()[0].visible);
+    assert!(updated(&mut env));
+    assert!(!env.options.display_pending);
+}
+
+#[test]
 fn display_refresh_reads_edits_without_consuming_the_games_update() {
     unsafe extern "C" fn refresh() -> bool {
         let mut query = retro_variable {
@@ -394,11 +475,25 @@ fn display_refresh_reads_edits_without_consuming_the_games_update() {
     assert!(updated(&mut env));
     assert!(!query(&mut env, KEY).is_null());
     assert!(!updated(&mut env));
+    // A core hotkey changes the same option during retro_run. The display
+    // callback must see the change without consuming the game's update.
+    let mut change = retro_variable {
+        key: KEY.as_ptr(),
+        value: c"slow".as_ptr(),
+    };
+    let changed = callbacks::run(&mut env, None, || {
+        // SAFETY: A live variable with two static strings.
+        unsafe { callbacks::environment(RETRO_ENVIRONMENT_SET_VARIABLE, (&raw mut change).cast()) }
+    })
+    .unwrap();
+    assert!(changed);
+    assert!(env.options.entries()[1].visible);
+    assert!(updated(&mut env));
     assert!(null(
         &mut env,
         RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK
     ));
-    env.options.set("mode", "slow").unwrap();
+    env.options.set("mode", "fast").unwrap();
     assert!(!refresh_visibility(&mut env, None).unwrap());
-    assert!(!env.options.entries()[1].visible);
+    assert!(env.options.entries()[1].visible);
 }

@@ -46,6 +46,18 @@ fn clipping_preserves_thumbnail_coordinates_and_blends_over_existing_pixels() {
     let top = [red, red, 0x07e0, 0x7810, 0x7810, red];
     let bottom = [red, red, red, 0xffff, 0xffff, red];
     assert_eq!(pixels.as_chunks::<6>().0, [top, top, bottom, bottom]);
+
+    let overlay = SoftwareRenderer::default()
+        .draw_overlay(&mut ui, &frame)
+        .unwrap();
+    let clear = [0; 4];
+    let blue = [0, 0, 128, 128];
+    let top = [clear, clear, [0, 255, 0, 255], blue, blue, clear];
+    let bottom = [clear, clear, clear, [255; 4], [255; 4], clear];
+    assert_eq!(
+        overlay,
+        [top, top, bottom, bottom].as_flattened().as_flattened()
+    );
 }
 
 #[test]
@@ -74,6 +86,15 @@ fn rounded_coverage_is_limited_by_fractional_clip_area() {
     assert_eq!(pixels[1], 0x8410);
     assert_eq!(pixels[5], 0xffff);
     assert_eq!(pixels[15], 0x630c);
+
+    let overlay = SoftwareRenderer::default()
+        .draw_overlay(&mut ui, &frame)
+        .unwrap();
+    let (rgba, _) = overlay.as_chunks::<4>();
+    assert_eq!(rgba[0], [64; 4]);
+    assert_eq!(rgba[1], [128; 4]);
+    assert_eq!(rgba[5], [255; 4]);
+    assert_eq!(rgba[15], [97; 4]);
 }
 
 #[test]
@@ -94,6 +115,13 @@ fn glyph_masks_tint_ink_and_repeated_draws_are_deterministic() {
     assert!(pixels.iter().all(|p| p & !0x07e0 == 0));
     assert!(pixels.contains(&0x07e0));
     assert!(pixels.iter().any(|&p| p > 0 && p < 0x07e0));
+
+    let overlay = renderer.draw_overlay(&mut ui, &frame).unwrap();
+    assert_eq!(overlay.len(), pixels.len() * 4);
+    for (&[r, g, b, a], pixel) in overlay.as_chunks::<4>().0.iter().zip(pixels) {
+        assert_eq!([r, g, b], [0, a, 0]);
+        assert_eq!(pixel, ((u16::from(a) * 63 + 127) / 255) << 5);
+    }
 }
 
 #[test]
@@ -115,6 +143,7 @@ fn image_budget_failure_does_not_partially_draw() {
         "UI exceeds software image budget"
     );
     assert_eq!(pixels, [0; 9]);
+    assert!(renderer.draw_overlay(&mut ui, &frame).is_err());
     let frame = ui.layout(
         Viewport::new(1, 8, 8.0, 1.0).unwrap(),
         column((0..8).map(|_| thumbnail())),
@@ -304,6 +333,35 @@ fn reflection_flips_texels_not_the_clipped_alpha_ramp() {
             [0; 4],
         ]
     );
+    let overlay = SoftwareRenderer::default()
+        .draw_overlay(&mut ui, &frame)
+        .unwrap();
+    let rgba = overlay.as_chunks::<4>().0;
+    assert_eq!(rgba[5], [0, 159, 0, 159]);
+    assert_eq!(rgba[9], [48, 0, 0, 48]);
+    assert_eq!(rgba[13], [16, 0, 0, 16]);
+}
+
+#[test]
+fn gradient_dithering_is_only_for_rgb565() {
+    let mut ui = crate::tests::ui();
+    let mut canvas = ui.canvas::<()>(Viewport::new(4, 4, 4., 1.).unwrap());
+    let bounds = Rect {
+        width: 4.,
+        height: 4.,
+        ..Rect::default()
+    };
+    let color = [128, 128, 128, 255];
+    canvas.gradient(bounds, 2, 1, color.repeat(2).into());
+    let frame = canvas.finish();
+    let mut renderer = SoftwareRenderer::default();
+    let mut pixels = [0; 16];
+    renderer.draw(&mut ui, &frame, &mut pixels, 4).unwrap();
+    assert!(pixels.iter().any(|&pixel| pixel != pixels[0]));
+    assert_eq!(
+        renderer.draw_overlay(&mut ui, &frame).unwrap(),
+        color.repeat(16)
+    );
 }
 
 #[test]
@@ -381,16 +439,29 @@ fn aperture_preserves_gameplay_and_does_not_shift_split_image_spans() {
         renderer
             .draw(&mut ui, &frame, &mut unmasked, stride)
             .unwrap();
+        let overlay = renderer.draw_overlay(&mut ui, &frame).unwrap();
         for radius in [0.25, 3., 5.75, 8.5, 20., 0.] {
             frame.aperture = radius;
             let mut actual = game.clone();
             renderer.draw(&mut ui, &frame, &mut actual, stride).unwrap();
+            let masked = renderer.draw_overlay(&mut ui, &frame).unwrap();
             for (i, &pixel) in actual.iter().enumerate() {
                 let x = i % stride;
                 let y = i / stride;
                 let dx = x as f32 + 0.5 - width as f32 * 0.5;
                 let dy = y as f32 + 0.5 - height as f32 * 0.5;
                 let untouched = x >= width as usize || dx * dx + dy * dy < radius * radius;
+                if x < width as usize {
+                    let start = (y * width as usize + x) * 4;
+                    assert_eq!(
+                        &masked[start..start + 4],
+                        if untouched {
+                            &[0; 4]
+                        } else {
+                            &overlay[start..start + 4]
+                        }
+                    );
+                }
                 assert_eq!(
                     pixel,
                     if untouched { game[i] } else { unmasked[i] },
@@ -398,5 +469,39 @@ fn aperture_preserves_gameplay_and_does_not_shift_split_image_spans() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn overlay_blends_in_paint_order_at_physical_resolution() {
+    let mut ui = crate::tests::ui();
+    let frame = ui.layout(
+        Viewport::new(6, 4, 2.0, 1.0).unwrap(),
+        column([column::<()>([])
+            .height(1.0)
+            .background(Color([0, 64, 255, 128]))])
+        .background(Color([255, 0, 0, 128])),
+    );
+    let overlay = SoftwareRenderer::default()
+        .draw_overlay(&mut ui, &frame)
+        .unwrap();
+    let mut expected = [64, 32, 128, 192].repeat(12);
+    expected.extend([128, 0, 0, 128].repeat(12));
+    assert_eq!(overlay, expected);
+}
+
+#[test]
+fn overlay_rejects_excessive_and_overflowing_sizes() {
+    let mut ui = crate::tests::ui();
+    for (width, height) in [(8192, 8193), (u32::MAX, u32::MAX)] {
+        let frame = ui.layout(
+            Viewport::new(width, height, 1.0, 1.0).unwrap(),
+            column::<()>([]),
+        );
+        assert!(
+            SoftwareRenderer::default()
+                .draw_overlay(&mut ui, &frame)
+                .is_err()
+        );
     }
 }

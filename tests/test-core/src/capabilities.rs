@@ -67,6 +67,7 @@ impl Core {
             InputDescriptor::default(),
         ];
         if self.scenario == "descriptor-pads" {
+            assert!(self.request(SET_SUPPORT_ACHIEVEMENTS, &mut false));
             buttons[1] = InputDescriptor {
                 port: 1,
                 ..buttons[0]
@@ -98,6 +99,22 @@ impl Core {
         };
         assert!(self.request(SET_FRAME_TIME_CALLBACK, &mut timing));
         assert!(self.request(SET_AUDIO_BUFFER_STATUS_CALLBACK, &mut audio));
+    }
+
+    pub(super) fn trace_playback_targets(&self) {
+        let mut throttle = ThrottleState {
+            mode: u32::MAX,
+            rate: -1.0,
+        };
+        let mut phase = u32::MAX;
+        let mut target = 0u32;
+        assert!(self.request(GET_THROTTLE_STATE, &mut throttle));
+        assert!(self.request(GET_EXECUTION_PHASE, &mut phase));
+        let output = self.request(GET_TARGET_SAMPLE_RATE, &mut target);
+        trace(&format!(
+            "throttle mode={} rate={} phase={phase} output={output} target={target}",
+            throttle.mode, throttle.rate
+        ));
     }
 
     pub(super) fn check_capabilities(&self, button: i16) {

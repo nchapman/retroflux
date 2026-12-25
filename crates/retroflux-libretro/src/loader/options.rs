@@ -48,6 +48,7 @@ pub(super) struct Options {
     responses: HashSet<CString>,
     updated: bool,
     refreshing_display: bool,
+    pub(super) display_pending: bool,
     display_callback: retro_core_options_update_display_callback_t,
 }
 
@@ -58,6 +59,7 @@ pub(super) fn refresh_visibility(
     let Some(callback) = env.options.display_callback else {
         return Ok(false);
     };
+    env.options.display_pending = false;
     env.options.refreshing_display = true;
     let result = callbacks::invoke(env, host, false, || {
         // SAFETY: The core registered this callback for the active session;
@@ -76,6 +78,7 @@ impl Options {
             responses: HashSet::new(),
             updated: false,
             refreshing_display: false,
+            display_pending: false,
             display_callback: None,
         }
     }
@@ -109,6 +112,9 @@ impl Options {
         if entry.value != value {
             entry.value = value.to_owned();
             self.updated = true;
+            // Even a visibility callback can correct a choice. Queue another
+            // pass for the next frame rather than recursively calling it.
+            self.display_pending = self.display_callback.is_some();
         }
         self.preferences.insert(key.to_owned(), value.to_owned());
         Ok(())
@@ -136,16 +142,22 @@ impl Options {
                     .as_ref()
             };
             self.display_callback = registration.and_then(|r| r.callback);
+            self.display_pending = false;
             return true;
         }
         if data.is_null() {
             return match cmd {
                 RETRO_ENVIRONMENT_GET_VARIABLE
-                | RETRO_ENVIRONMENT_SET_VARIABLES
                 | RETRO_ENVIRONMENT_SET_VARIABLE
                 | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY => true,
-                RETRO_ENVIRONMENT_SET_CORE_OPTIONS | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 => {
+                RETRO_ENVIRONMENT_SET_VARIABLES
+                | RETRO_ENVIRONMENT_SET_CORE_OPTIONS
+                | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL
+                | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2
+                | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL => {
                     self.definitions = Definitions::default();
+                    self.updated = false;
+                    self.display_pending = false;
                     true
                 }
                 _ => false,
@@ -214,6 +226,8 @@ impl Options {
             keys.insert(entry.key.clone())
         });
         self.definitions = next;
+        self.updated = false;
+        self.display_pending = false;
         true
     }
 }

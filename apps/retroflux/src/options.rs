@@ -18,7 +18,7 @@ pub(super) fn arguments(run: Command) -> Command {
         Arg::new("hw-render")
             .long("hw-render")
             .value_parser(["auto", "glcore", "vulkan"])
-            .help("Limit the graphics API offered to hardware cores (Linux; default: auto)"),
+            .help("Limit hardware cores to OpenGL Core or Vulkan (macOS/Linux; default: auto)"),
     )
     .arg(
         Arg::new("list-options")
@@ -52,6 +52,7 @@ pub(super) fn start(
     let mut controllers = args.controllers.clone();
     let mut core = open(&args.core)?;
     core.set_hardware_api(args.hardware_api);
+    core.set_pacing(retroflux_libretro::Pacing::Unblocked);
     if args.compatibility_report {
         core.on_compatibility_report(|report| eprint!("{report}"));
     }

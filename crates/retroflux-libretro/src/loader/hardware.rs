@@ -1,26 +1,41 @@
-//! Offscreen hardware contexts for Linux. The core owns GL state, not the window.
+//! Hardware contexts for Linux and macOS. The core owns GL state, not the window.
 
 use std::ffi::{CStr, c_void};
+#[cfg(target_os = "linux")]
 use std::sync::LazyLock;
 
 use glow::HasContext;
+#[cfg(target_os = "linux")]
 use khronos_egl as egl;
 use retroflux_libretro_sys::*;
 
-use super::{HardwareApi, callbacks, vulkan::Vulkan};
+use super::vulkan::Vulkan;
+use super::{HardwareApi, callbacks};
+#[cfg(target_os = "macos")]
+mod macos;
 use crate::CoreError;
+#[cfg(target_os = "macos")]
+use macos::Current;
 
-#[cfg(feature = "gles")]
+#[cfg(all(target_os = "linux", feature = "gles"))]
 pub(crate) mod gles;
-#[cfg(feature = "gpu")]
+#[cfg(all(target_os = "linux", feature = "gpu"))]
 mod interop;
-#[cfg(feature = "gpu")]
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+mod native;
+#[cfg(any(feature = "gl", all(target_os = "linux", feature = "gles")))]
+pub(super) mod offscreen;
+#[cfg(test)]
+pub(super) mod tests;
+#[cfg(all(target_os = "linux", feature = "gpu"))]
 mod transfer;
 
 // Like the native cores, keep the dynamically loaded driver mapped. EGL displays
 // are shared by platform, not owned by a session: don't terminate another user's
 // display. Each session owns and destroys its own context.
+#[cfg(target_os = "linux")]
 type Egl = egl::DynamicInstance<egl::EGL1_4>;
+#[cfg(target_os = "linux")]
 static EGL: LazyLock<Result<Egl, String>> = LazyLock::new(|| {
     // SAFETY: Use the system EGL 1.4 ABI and its standard Linux SONAME.
     unsafe { Egl::load_required_from_filename("libEGL.so.1") }.map_err(|e| e.to_string())
@@ -36,22 +51,35 @@ pub(super) enum Hardware {
 }
 
 pub(super) struct Gl {
+    #[cfg(target_os = "macos")]
+    context: macos::Context,
+    #[cfg(target_os = "linux")]
     egl: &'static Egl,
+    #[cfg(target_os = "linux")]
     display: egl::Display,
+    #[cfg(target_os = "linux")]
     context: egl::Context,
-    #[cfg(feature = "gles")]
+    #[cfg(all(target_os = "linux", feature = "gles"))]
     gles: Option<gles::Surface>,
     request: retro_hw_render_callback,
     target: Option<Box<Target>>,
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     transfer: Option<transfer::Transfer>,
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    native: Option<native::Surface>,
 }
+
+// Optional desktop pixel-store state not exposed by glow.
+const PACK_ROW_BYTES_APPLE: u32 = 0x8a15;
+const PACK_INVERT_MESA: u32 = 0x8758;
 
 struct Target {
     gl: glow::Context,
     framebuffer: glow::Framebuffer,
     // Renderbuffers outlive the context in a GLES share group.
     attachments: Vec<glow::Renderbuffer>,
+    pack_row_bytes: bool,
+    pack_invert: bool,
     width: u32,
     height: u32,
 }
@@ -61,6 +89,9 @@ pub(super) unsafe fn negotiate(
     slot: &mut Option<Hardware>,
     api: HardwareApi,
     data: *mut c_void,
+    #[cfg(all(target_os = "linux", feature = "gpu"))] native: &mut Option<
+        super::native::NativeWindow,
+    >,
 ) -> bool {
     let descriptor = data.cast::<retro_hw_render_callback>();
     // SAFETY: A non-null descriptor has initialized input fields. The two
@@ -77,16 +108,25 @@ pub(super) unsafe fn negotiate(
         copy.assume_init()
     };
     let result = match request.context_type {
-        #[cfg(feature = "gles")]
-        RETRO_HW_CONTEXT_OPENGLES2 | RETRO_HW_CONTEXT_OPENGLES_VERSION
-            if let HardwareApi::Gles2(output) = api
-                && (request.context_type == RETRO_HW_CONTEXT_OPENGLES2
-                    || (request.version_major, request.version_minor) == (2, 0)) =>
-        {
-            output.create(request).map(|gl| Hardware::Gl(Box::new(gl)))
+        #[cfg(all(target_os = "linux", feature = "gles"))]
+        RETRO_HW_CONTEXT_OPENGLES2
+        | RETRO_HW_CONTEXT_OPENGLES3
+        | RETRO_HW_CONTEXT_OPENGLES_VERSION => {
+            gles::negotiate(api, request).map(|gl| Hardware::Gl(Box::new(gl)))
         }
         RETRO_HW_CONTEXT_OPENGL_CORE if matches!(api, HardwareApi::Auto | HardwareApi::GlCore) => {
-            Gl::create(request).map(|gl| Hardware::Gl(Box::new(gl)))
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            let gl = match native {
+                Some(window) => native::create(request, window).or_else(|error| {
+                    eprintln!("Wayland GL unavailable: {error}; using offscreen GL");
+                    *native = None;
+                    Gl::create(request)
+                }),
+                None => Gl::create(request),
+            };
+            #[cfg(not(all(target_os = "linux", feature = "gpu")))]
+            let gl = Gl::create(request);
+            gl.map(|gl| Hardware::Gl(Box::new(gl)))
         }
         RETRO_HW_CONTEXT_VULKAN if api.allows_vulkan() => Vulkan::new().map(|v| Hardware::Vulkan {
             backend: Box::new(v),
@@ -98,6 +138,16 @@ pub(super) unsafe fn negotiate(
     match result {
         Ok(hw) => {
             *slot = Some(hw);
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            match slot {
+                Some(Hardware::Vulkan { backend, .. }) => {
+                    if let Some(window) = native {
+                        backend.set_native(window.clone());
+                    }
+                }
+                Some(Hardware::Gl(gl)) if gl.native.is_none() => *native = None,
+                _ => {}
+            }
             // SAFETY: Only return the completed descriptor on success.
             unsafe { descriptor.write(request) };
             true
@@ -111,12 +161,14 @@ pub(super) unsafe fn negotiate(
 
 // Scope the API selection and context to each call into the core. In particular,
 // don't leave a context current when the owner thread returns to the UI.
+#[cfg(target_os = "linux")]
 pub(super) struct Current {
     egl: &'static Egl,
     display: egl::Display,
     previous_api: egl::Enum,
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for Current {
     fn drop(&mut self) {
         let _ = self.egl.make_current(self.display, None, None, None);
@@ -131,7 +183,7 @@ impl Drop for Gl {
         if self.target.is_some() {
             match self.bind() {
                 Ok(_current) => {
-                    #[cfg(feature = "gpu")]
+                    #[cfg(all(target_os = "linux", feature = "gpu"))]
                     self.disconnect();
                     if let Some(target) = self.target.take() {
                         // SAFETY: The target belongs to this current context.
@@ -143,10 +195,15 @@ impl Drop for Gl {
                 ),
             }
         }
-        #[cfg(feature = "gles")]
+        #[cfg(all(target_os = "linux", feature = "gles"))]
         if let Some(surface) = &self.gles {
             let _ = self.egl.destroy_surface(self.display, surface.pbuffer);
         }
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        if let Some(native) = &self.native {
+            let _ = self.egl.destroy_surface(self.display, native.surface);
+        }
+        #[cfg(target_os = "linux")]
         let _ = self.egl.destroy_context(self.display, self.context);
     }
 }
@@ -163,6 +220,55 @@ impl Hardware {
                 unsafe { backend.interface(data) }
             }
             _ => false,
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn invalidate_native(&mut self) {
+        match self {
+            Self::Gl(gl) => gl.invalidate_native(),
+            Self::Vulkan { backend, .. } => backend.invalidate_native(),
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn redraw_native(&mut self) -> Result<(), CoreError> {
+        let _current = self.bind()?;
+        match self {
+            Self::Gl(gl) => gl.redraw_native(),
+            Self::Vulkan { backend, .. } => backend.redraw_native(),
+        }
+        .map_err(CoreError::Hardware)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn capture_native(&mut self) -> Result<Option<super::native::Capture>, CoreError> {
+        let _current = self.bind()?;
+        match self {
+            Self::Gl(gl) => gl.capture_native(),
+            Self::Vulkan { backend, .. } => backend.capture_native(),
+        }
+        .map_err(CoreError::Hardware)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn present_native(
+        &mut self,
+        width: u32,
+        height: u32,
+        aspect: Option<f32>,
+    ) -> Result<(), String> {
+        if !self.fits(width, height) {
+            return Err("invalid hardware frame dimensions".into());
+        }
+        match self {
+            Self::Gl(gl) => gl.present_native((width, height), aspect),
+            Self::Vulkan {
+                backend,
+                request,
+                ready: true,
+            } => backend.present_native(width, height, request.bottom_left_origin, aspect),
+            Self::Vulkan { .. } => Err("hardware frame before reset".into()),
         }
     }
 
@@ -204,6 +310,14 @@ impl Hardware {
                 Ok(request.context_reset.expect("checked on negotiation"))
             }
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn drain(&self) -> Result<(), CoreError> {
+        if let Self::Vulkan { backend, .. } = self {
+            backend.drain().map_err(|e| CoreError::Hardware(e.into()))?;
+        }
+        Ok(())
     }
 
     pub(super) fn destroy_callback(&self) -> retro_hw_context_reset_t {
@@ -258,14 +372,28 @@ impl Hardware {
         let flip = match self {
             Self::Gl(gl) => {
                 let target = gl.target.as_ref().ok_or("hardware frame before reset")?;
-                if gl.egl.get_current_context() != Some(gl.context) {
+                if !gl.is_current() {
                     return Err("invalid GL context");
                 }
-                if gl.pbuffer().is_some() {
+                #[cfg(all(target_os = "linux", feature = "gles"))]
+                if gl.gles.as_ref().is_some_and(gles::Surface::shared) {
                     return Err("GLES requires shared texture presentation");
                 }
-                target.read(width, height, pixels)?;
-                gl.request.bottom_left_origin
+                let flip = gl.request.bottom_left_origin;
+                #[cfg(all(target_os = "linux", feature = "gles"))]
+                if gl.embedded() {
+                    target.read_gles(target.framebuffer, width, height, pixels)?;
+                    for pixel in pixels.as_chunks_mut::<4>().0 {
+                        let [r, g, b, _] = *pixel;
+                        *pixel = u32::from_be_bytes([255, r, g, b]).to_ne_bytes();
+                    }
+                    if flip {
+                        flip_rows(pixels, pitch);
+                    }
+                    return Ok(());
+                }
+                target.read(width, height, pixels, flip)?;
+                flip && !target.pack_invert
             }
             Self::Vulkan {
                 backend,
@@ -278,25 +406,34 @@ impl Hardware {
             _ => return Err("hardware frame before reset"),
         };
         if flip {
-            let (top, bottom) = pixels.split_at_mut(height as usize / 2 * pitch);
-            for (a, b) in top
-                .chunks_exact_mut(pitch)
-                .zip(bottom.rchunks_exact_mut(pitch))
-            {
-                a.swap_with_slice(b);
-            }
+            flip_rows(pixels, pitch);
         }
         Ok(())
     }
 }
 
+fn flip_rows(pixels: &mut [u8], pitch: usize) {
+    let (top, bottom) = pixels.split_at_mut(pixels.len() / pitch / 2 * pitch);
+    for (a, b) in top
+        .chunks_exact_mut(pitch)
+        .zip(bottom.rchunks_exact_mut(pitch))
+    {
+        a.swap_with_slice(b);
+    }
+}
+
 impl Gl {
-    fn create(request: retro_hw_render_callback) -> Result<Self, String> {
-        let egl = EGL
-            .as_ref()
+    #[cfg(target_os = "linux")]
+    fn desktop_egl() -> Result<&'static egl::DynamicInstance, String> {
+        EGL.as_ref()
             .map_err(Clone::clone)?
             .upcast::<egl::EGL1_5>()
-            .ok_or("desktop GL requires EGL 1.5")?;
+            .ok_or_else(|| "desktop GL requires EGL 1.5".into())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn headless_display() -> Result<egl::Display, String> {
+        let egl = Self::desktop_egl()?;
         let extensions = egl
             .query_string(None, egl::EXTENSIONS)
             .map_err(|e| e.to_string())?;
@@ -315,6 +452,13 @@ impl Gl {
         }
         .map_err(|e| e.to_string())?;
         egl.initialize(display).map_err(|e| e.to_string())?;
+        Ok(display)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn create(request: retro_hw_render_callback) -> Result<Self, String> {
+        let display = Self::headless_display()?;
+        let egl = Self::desktop_egl()?;
         let config = egl
             .choose_first_config(
                 display,
@@ -328,6 +472,16 @@ impl Gl {
             )
             .map_err(|e| e.to_string())?
             .ok_or("no desktop GL config")?;
+        Self::desktop(request, egl, display, config)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn desktop(
+        request: retro_hw_render_callback,
+        egl: &'static egl::DynamicInstance,
+        display: egl::Display,
+        config: egl::Config,
+    ) -> Result<Self, String> {
         let (major, minor) = (request.version_major, request.version_minor).max((3, 3));
         let attrs = [
             egl::CONTEXT_MAJOR_VERSION,
@@ -346,25 +500,37 @@ impl Gl {
         let _ = egl.bind_api(previous);
         Ok(Self {
             egl: egl.downcast(),
-            #[cfg(feature = "gles")]
+            #[cfg(all(target_os = "linux", feature = "gles"))]
             gles: None,
             display,
             context: context.map_err(|e| e.to_string())?,
             request,
             target: None,
-            #[cfg(feature = "gpu")]
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
             transfer: None,
+            #[cfg(feature = "gpu")]
+            native: None,
         })
     }
 
-    fn pbuffer(&self) -> Option<egl::Surface> {
+    #[cfg(target_os = "linux")]
+    fn embedded(&self) -> bool {
         #[cfg(feature = "gles")]
+        return self.gles.is_some();
+        #[cfg(not(feature = "gles"))]
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pbuffer(&self) -> Option<egl::Surface> {
+        #[cfg(all(target_os = "linux", feature = "gles"))]
         if let Some(surface) = &self.gles {
             return Some(surface.pbuffer);
         }
         None
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn bind(&self) -> Result<Current, CoreError> {
         if self.egl.get_current_context().is_some() {
             return Err(CoreError::Hardware(
@@ -373,11 +539,13 @@ impl Gl {
         }
         let previous_api = self.egl.query_api();
         let surface = self.pbuffer();
-        let api = if surface.is_some() {
+        let api = if self.embedded() {
             egl::OPENGL_ES_API
         } else {
             egl::OPENGL_API
         };
+        #[cfg(feature = "gpu")]
+        let surface = surface.or_else(|| self.native.as_ref().map(|s| s.surface));
         self.egl
             .bind_api(api)
             .map_err(|e| CoreError::Hardware(e.to_string()))?;
@@ -392,6 +560,11 @@ impl Gl {
         Ok(current)
     }
 
+    #[cfg(target_os = "linux")]
+    fn is_current(&self) -> bool {
+        self.egl.get_current_context() == Some(self.context)
+    }
+
     pub(super) fn prepare(
         &mut self,
         width: u32,
@@ -403,7 +576,19 @@ impl Gl {
             ));
         }
         let _current = self.bind()?;
-        // SAFETY: The session's GL or GLES context is current. The EGL
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        if self.native.is_some() {
+            // A hidden Wayland surface may never receive a frame callback.
+            self.egl
+                .swap_interval(self.display, 0)
+                .map_err(|e| CoreError::Hardware(format!("cannot disable EGL vsync: {e}")))?;
+        }
+        self.target = Some(self.create_target(width, height)?);
+        Ok(self.request.context_reset.expect("checked on negotiation"))
+    }
+
+    fn create_target(&self, width: u32, height: u32) -> Result<Box<Target>, CoreError> {
+        // SAFETY: The session's GL or GLES context is current. The driver
         // dispatch table stays loaded for the lifetime of all GL calls.
         let gl = unsafe {
             glow::Context::from_loader_function_cstr(|name| {
@@ -413,12 +598,12 @@ impl Gl {
         };
         let target = Target::new(gl, width, height, self.request.depth, self.request.stencil)
             .map_err(CoreError::Hardware)?;
-        self.target = Some(Box::new(target));
-        Ok(self.request.context_reset.expect("checked on negotiation"))
+        Ok(Box::new(target))
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn proc_address(&self, symbol: &CStr) -> retro_proc_address_t {
-        #[cfg(feature = "gles")]
+        #[cfg(all(target_os = "linux", feature = "gles"))]
         if let Some(surface) = &self.gles
             && let Some(function) = surface.symbol(symbol)
         {
@@ -451,6 +636,8 @@ impl Target {
             }
             let framebuffer = gl.create_framebuffer()?;
             let mut target = Self {
+                pack_row_bytes: gl.supported_extensions().contains("GL_APPLE_row_bytes"),
+                pack_invert: gl.supported_extensions().contains("GL_MESA_pack_invert"),
                 gl,
                 framebuffer,
                 width,
@@ -523,6 +710,9 @@ impl Target {
             {
                 return Err("incomplete GL framebuffer".into());
             }
+            // Renderbuffer storage starts undefined. A core may draw just a
+            // subrectangle or depth-test its first frame without clearing.
+            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
             gl.bind_renderbuffer(glow::RENDERBUFFER, None);
             gl.viewport(0, 0, self.width as i32, self.height as i32);
         }
@@ -551,7 +741,13 @@ impl Target {
         Err("persistent GL error before frame transfer")
     }
 
-    fn read(&self, width: u32, height: u32, pixels: &mut [u8]) -> Result<(), &'static str> {
+    fn read(
+        &self,
+        width: u32,
+        height: u32,
+        pixels: &mut [u8],
+        flip: bool,
+    ) -> Result<(), &'static str> {
         self.clear_errors()?;
         let gl = &self.gl;
         // SAFETY: The context and dimensions were checked by read(). Unbind
@@ -560,37 +756,47 @@ impl Target {
         unsafe {
             let fbo = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
             let pack = gl.get_parameter_buffer(glow::PIXEL_PACK_BUFFER_BINDING);
+            // APPLE byte stride overrides both alignment and row length.
+            // MESA can reverse the rows directly during readback.
             let fields = [
-                glow::PACK_ALIGNMENT,
-                glow::PACK_ROW_LENGTH,
-                glow::PACK_SKIP_PIXELS,
-                glow::PACK_SKIP_ROWS,
-                glow::PACK_SWAP_BYTES,
+                Some((glow::PACK_ALIGNMENT, 4)),
+                Some((glow::PACK_ROW_LENGTH, 0)),
+                Some((glow::PACK_SKIP_PIXELS, 0)),
+                Some((glow::PACK_SKIP_ROWS, 0)),
+                Some((glow::PACK_SWAP_BYTES, 0)),
+                self.pack_row_bytes.then_some((PACK_ROW_BYTES_APPLE, 0)),
+                self.pack_invert
+                    .then_some((PACK_INVERT_MESA, i32::from(flip))),
             ];
-            let saved = fields.map(|field| gl.get_parameter_i32(field));
+            let saved =
+                fields.map(|entry| entry.map(|(field, _)| (field, gl.get_parameter_i32(field))));
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.framebuffer));
             gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
-            for (field, value) in fields.into_iter().zip([4, 0, 0, 0, 0]) {
+            for (field, value) in fields.into_iter().flatten() {
                 gl.pixel_store_i32(field, value);
             }
             let read = gl.get_parameter_i32(glow::READ_BUFFER);
             gl.read_buffer(glow::COLOR_ATTACHMENT0);
-            gl.read_pixels(
-                0,
-                0,
-                width as i32,
-                height as i32,
-                glow::BGRA,
-                glow::UNSIGNED_INT_8_8_8_8_REV,
-                glow::PixelPackData::Slice(Some(pixels)),
-            );
+            // Never hand a host pointer to GL if tight packing failed.
+            let ready = gl.get_error() == glow::NO_ERROR;
+            if ready {
+                gl.read_pixels(
+                    0,
+                    0,
+                    width as i32,
+                    height as i32,
+                    glow::BGRA,
+                    glow::UNSIGNED_INT_8_8_8_8_REV,
+                    glow::PixelPackData::Slice(Some(pixels)),
+                );
+            }
             gl.read_buffer(read as u32);
-            for (field, value) in fields.into_iter().zip(saved) {
+            for (field, value) in saved.into_iter().flatten() {
                 gl.pixel_store_i32(field, value);
             }
             gl.bind_buffer(glow::PIXEL_PACK_BUFFER, pack);
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, fbo);
-            if gl.get_error() != glow::NO_ERROR {
+            if gl.get_error() != glow::NO_ERROR || !ready {
                 return Err("GL frame readback failed");
             }
         }

@@ -1,0 +1,100 @@
+"""Offline campaign guide, Lab input and player goal tests."""
+
+import json
+import unittest
+
+from playtest_controls import controls, goal, guide_prompt, guide_schema, validate_guide
+
+
+def guide(system="nes", actions=None):
+    return {
+        "game": "Example", "system": system, "start": "Choose one player.",
+        "objective": "Reach the next platform.", "controls": ["b fires"],
+        "basics": ["Move between platforms"], "tips": ["Avoid spikes"],
+        "progress": ["Scrolling terrain"],
+        "recommended_actions": ["right", "right+b!"] if actions is None else actions,
+    }
+
+
+class GuideTests(unittest.TestCase):
+    def test_schema_and_required_fields(self):
+        sample = guide()
+        schema = json.loads(json.dumps(guide_schema()))
+        self.assertEqual(set(schema["required"]), set(sample))
+        self.assertFalse(schema["additionalProperties"])
+        self.assertEqual(validate_guide(sample), sample)
+        for field in sample:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                validate_guide({k: v for k, v in sample.items() if k != field})
+        for bad in (None, [], dict(sample, extra=True), dict(sample, system="other"),
+                    dict(sample, tips="string"), dict(sample, progress=[False]),
+                    dict(sample, basics=[" "]), dict(sample, start="a\0b"),
+                    dict(sample, game="x" * 321), dict(sample, controls=["a"] * 9)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_guide(bad)
+
+    def test_prompt_mappings_and_choices(self):
+        for system, mapping, confirm, chord in (
+            ("nes", "A=a", "a!", "right+a!+b"),
+            ("gba", "R=r", "a!", "up+r~"),
+            ("snes", "X=x", "a!", "left+x+y!"),
+            ("genesis", "A=y, B=b, C=a", "a!", "down+y!"),
+            ("dc", "A=b, B=a, X=y, Y=x, L=l2, R=r2", "b!", "lx=-24000+r2"),
+        ):
+            with self.subTest(system=system):
+                prompt = guide_prompt("Example", system)
+                for term in (mapping, "Example", system, "recommended_actions", "30 or 60"):
+                    self.assertIn(term, prompt)
+                sample = guide(system, ["idle", "start!", confirm, "up", "down", chord])
+                self.assertEqual(controls(sample, system), sample["recommended_actions"])
+        with self.assertRaises(ValueError):
+            guide_prompt("Example", "unknown")
+        with self.assertRaises(ValueError):
+            goal(guide(), "dc")
+
+    def test_invalid_choices_fail_even_beyond_lab_budget(self):
+        for actions in ([], ["idle"], ["right", None], ["a", "a"], ["left+b", "b+left"],
+                        ["idle", "start!", "up", "down", "left", "right", "b", "b!", "a"]):
+            with self.subTest(actions=actions), self.assertRaises(ValueError):
+                validate_guide(guide(actions=actions))
+        for bad in ("--help", "", "a!!", "b\n", "a;ls", "a+", "idle+b", "start!+a", "a+a!",
+                    "left+right!", "down~+up", "p2:a", "a*2>b", "x", "r2", "lx=1",
+                    "up+left+select+a+b", "a" * 49):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                controls(guide(actions=["up", "down", "left", "right", "b", "b!", "a", bad]), "nes")
+
+    def test_dc_stick_range_and_per_system_buttons(self):
+        validate_guide(guide("dc", ["ly=-32768+lx=32767+l2", "y~"]))
+        for system, bad in (("dc", "lx=-32769"), ("dc", "ly=32768"), ("dc", "rx=1"),
+                            ("dc", "lx=0"), ("dc", "lx=1+lx=2"), ("dc", "l"),
+                            ("gba", "x"), ("genesis", "c"), ("snes", "l2")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_guide(guide(system, ["right", bad]))
+
+    def test_boot_slots_and_model_priority(self):
+        actions = ["left", "right", "right+a!+b", "b~", "down", "up", "b", "left+b!"]
+        self.assertEqual(controls(guide(actions=actions), "nes"), ["idle", "start!", "a!", *actions[:5]])
+        choices = controls(guide(actions=["a!+right", "idle"]), "nes")
+        self.assertIn("left", choices)
+        self.assertIn("a!+right", choices)
+        self.assertNotIn("right+a!", choices)
+        self.assertLessEqual(len(choices), 8)
+
+    def test_sparse_guides_keep_movement_and_offer_action_chords(self):
+        choices = controls(guide(actions=["idle", "start!"]), "nes")
+        self.assertEqual(choices, ["idle", "start!", "a!", "left", "right", "left+a!", "right+a!"])
+        analog = controls(guide("dc", ["ly=-24000", "r2"]), "dc")
+        self.assertIn("ly=-24000+b!", analog)
+        self.assertNotIn("left", analog)
+        validate_guide(guide("dc", analog))
+
+    def test_goal_uses_guide_and_steers_away_from_menus(self):
+        result = goal(guide(), "nes")
+        for term in ("Example", "one player", "next platform", "b fires", "between platforms",
+                     "Avoid spikes", "Scrolling terrain", "interactive gameplay", "stay alive",
+                     "never pause", "not to win", "right+b!"):
+            self.assertIn(term, result)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -125,7 +125,45 @@ pub const RETRO_SERIALIZATION_QUIRK_FRONT_VARIABLE_SIZE: u32 = 8;
 pub const RETRO_SERIALIZATION_QUIRK_SINGLE_SESSION: u32 = 16;
 pub const RETRO_SERIALIZATION_QUIRK_ENDIAN_DEPENDENT: u32 = 32;
 pub const RETRO_SERIALIZATION_QUIRK_PLATFORM_DEPENDENT: u32 = 64;
+pub const RETRO_SIMD_SSE: u32 = 1;
+pub const RETRO_SIMD_SSE2: u32 = 2;
+pub const RETRO_SIMD_VMX: u32 = 4;
+pub const RETRO_SIMD_VMX128: u32 = 8;
+pub const RETRO_SIMD_AVX: u32 = 16;
+pub const RETRO_SIMD_NEON: u32 = 32;
+pub const RETRO_SIMD_SSE3: u32 = 64;
+pub const RETRO_SIMD_SSSE3: u32 = 128;
+pub const RETRO_SIMD_MMX: u32 = 256;
+pub const RETRO_SIMD_MMXEXT: u32 = 512;
+pub const RETRO_SIMD_SSE4: u32 = 1024;
+pub const RETRO_SIMD_SSE42: u32 = 2048;
+pub const RETRO_SIMD_AVX2: u32 = 4096;
+pub const RETRO_SIMD_VFPU: u32 = 8192;
+pub const RETRO_SIMD_PS: u32 = 16384;
+pub const RETRO_SIMD_AES: u32 = 32768;
+pub const RETRO_SIMD_VFPV3: u32 = 65536;
+pub const RETRO_SIMD_VFPV4: u32 = 131072;
+pub const RETRO_SIMD_POPCNT: u32 = 262144;
+pub const RETRO_SIMD_MOVBE: u32 = 524288;
+pub const RETRO_SIMD_CMOV: u32 = 1048576;
+pub const RETRO_SIMD_ASIMD: u32 = 2097152;
+pub const RETRO_SIMD_AVX512: u32 = 4194304;
+pub const RETRO_SIMD_LZCNT: u32 = 8388608;
+pub const RETRO_SIMD_PCLMUL: u32 = 16777216;
+pub const RETRO_SIMD_CRC32: u32 = 33554432;
+pub const RETRO_SIMD_SHA512: u32 = 67108864;
+pub const RETRO_SIMD_SHA1: u32 = 134217728;
+pub const RETRO_SIMD_SHA256: u32 = 268435456;
+pub const RETRO_SIMD_FMA3: u32 = 536870912;
+pub const RETRO_SIMD_FMA4: u32 = 1073741824;
 pub const RETRO_NUM_CORE_OPTION_VALUES_MAX: u32 = 128;
+pub const RETRO_THROTTLE_NONE: u32 = 0;
+pub const RETRO_THROTTLE_FRAME_STEPPING: u32 = 1;
+pub const RETRO_THROTTLE_FAST_FORWARD: u32 = 2;
+pub const RETRO_THROTTLE_SLOW_MOTION: u32 = 3;
+pub const RETRO_THROTTLE_REWINDING: u32 = 4;
+pub const RETRO_THROTTLE_VSYNC: u32 = 5;
+pub const RETRO_THROTTLE_UNBLOCKED: u32 = 6;
 pub const RETRO_LANGUAGE_ENGLISH: retro_language = 0;
 pub const RETRO_LANGUAGE_JAPANESE: retro_language = 1;
 pub const RETRO_LANGUAGE_FRENCH: retro_language = 2;
@@ -198,6 +236,39 @@ pub type retro_log_printf_t = ::std::option::Option<
 #[derive(Debug, Copy, Clone)]
 pub struct retro_log_callback {
     pub log: retro_log_printf_t,
+}
+pub type retro_perf_tick_t = u64;
+pub type retro_time_t = i64;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_perf_counter {
+    pub ident: *const ::std::os::raw::c_char,
+    pub start: retro_perf_tick_t,
+    pub total: retro_perf_tick_t,
+    pub call_cnt: retro_perf_tick_t,
+    pub registered: bool,
+}
+pub type retro_perf_get_time_usec_t = ::std::option::Option<unsafe extern "C" fn() -> retro_time_t>;
+pub type retro_perf_get_counter_t =
+    ::std::option::Option<unsafe extern "C" fn() -> retro_perf_tick_t>;
+pub type retro_get_cpu_features_t = ::std::option::Option<unsafe extern "C" fn() -> u64>;
+pub type retro_perf_log_t = ::std::option::Option<unsafe extern "C" fn()>;
+pub type retro_perf_register_t =
+    ::std::option::Option<unsafe extern "C" fn(counter: *mut retro_perf_counter)>;
+pub type retro_perf_start_t =
+    ::std::option::Option<unsafe extern "C" fn(counter: *mut retro_perf_counter)>;
+pub type retro_perf_stop_t =
+    ::std::option::Option<unsafe extern "C" fn(counter: *mut retro_perf_counter)>;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_perf_callback {
+    pub get_time_usec: retro_perf_get_time_usec_t,
+    pub get_cpu_features: retro_get_cpu_features_t,
+    pub get_perf_counter: retro_perf_get_counter_t,
+    pub perf_register: retro_perf_register_t,
+    pub perf_start: retro_perf_start_t,
+    pub perf_stop: retro_perf_stop_t,
+    pub perf_log: retro_perf_log_t,
 }
 pub const RETRO_RUMBLE_STRONG: retro_rumble_effect = 0;
 pub const RETRO_RUMBLE_WEAK: retro_rumble_effect = 1;
@@ -335,6 +406,18 @@ pub const RETRO_PIXEL_FORMAT_HDR10_2101010: retro_pixel_format = 4;
 pub const RETRO_PIXEL_FORMAT_SCRGB_RGBA16F: retro_pixel_format = 5;
 pub const RETRO_PIXEL_FORMAT_UNKNOWN: retro_pixel_format = 2147483647;
 pub type retro_pixel_format = ::std::os::raw::c_uint;
+pub const RETRO_SAVESTATE_CONTEXT_NORMAL: retro_savestate_context = 0;
+pub const RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE: retro_savestate_context = 1;
+pub const RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_BINARY: retro_savestate_context = 2;
+pub const RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY: retro_savestate_context = 3;
+pub const RETRO_SAVESTATE_CONTEXT_SAME_INSTANCE_MANAGED: retro_savestate_context = 4;
+pub const RETRO_SAVESTATE_CONTEXT_UNKNOWN: retro_savestate_context = 2147483647;
+pub type retro_savestate_context = ::std::os::raw::c_uint;
+pub const RETRO_EXECUTION_PHASE_RETAINED: retro_execution_phase = 0;
+pub const RETRO_EXECUTION_PHASE_REPLAY: retro_execution_phase = 1;
+pub const RETRO_EXECUTION_PHASE_SPECULATIVE: retro_execution_phase = 2;
+pub const RETRO_EXECUTION_PHASE_UNKNOWN: retro_execution_phase = 2147483647;
+pub type retro_execution_phase = ::std::os::raw::c_uint;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct retro_message {
@@ -500,6 +583,12 @@ pub struct retro_game_info {
     pub data: *const ::std::os::raw::c_void,
     pub size: usize,
     pub meta: *const ::std::os::raw::c_char,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_throttle_state {
+    pub mode: ::std::os::raw::c_uint,
+    pub rate: f32,
 }
 pub type retro_environment_t = ::std::option::Option<
     unsafe extern "C" fn(cmd: ::std::os::raw::c_uint, data: *mut ::std::os::raw::c_void) -> bool,

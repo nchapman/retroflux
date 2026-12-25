@@ -12,6 +12,8 @@ pub enum PlaybackEvent<C = ()> {
     Pause,
     Resume,
     Advance,
+    /// Recompose the retained image without advancing emulation.
+    Redraw,
     Due,
 }
 
@@ -45,6 +47,10 @@ impl<C> StopPlayback<C> {
         } else {
             PlaybackEvent::Resume
         });
+    }
+
+    pub fn redraw(&self) {
+        let _ = self.requests.send(PlaybackEvent::Redraw);
     }
 
     pub fn advance(&self) {
@@ -108,7 +114,7 @@ impl PlaybackLoop {
     ) -> Result<(), E> {
         let mut deadline = Some(Instant::now());
         while let Some(event) = self.wait(deadline) {
-            if matches!(event, PlaybackEvent::Command(())) {
+            if matches!(event, PlaybackEvent::Command(()) | PlaybackEvent::Redraw) {
                 continue;
             }
             if event == PlaybackEvent::Pause {
@@ -152,6 +158,7 @@ mod tests {
         let (control, pacing) = playback_loop();
         let mut frames = 0;
         control.advance();
+        control.redraw();
         control.advance();
         control.set_paused(false);
         control.set_paused(true);

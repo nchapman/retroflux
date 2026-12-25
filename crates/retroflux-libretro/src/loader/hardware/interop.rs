@@ -275,9 +275,13 @@ impl Blitter {
             if srgb {
                 gl.disable(glow::FRAMEBUFFER_SRGB);
             }
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(source));
-            let buffer = gl.get_parameter_i32(glow::READ_BUFFER);
-            gl.read_buffer(glow::COLOR_ATTACHMENT0);
+            if read != Some(source) {
+                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(source));
+            }
+            let buffer = gl.get_parameter_i32(glow::READ_BUFFER) as u32;
+            if buffer != glow::COLOR_ATTACHMENT0 {
+                gl.read_buffer(glow::COLOR_ATTACHMENT0);
+            }
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.framebuffer));
             gl.blit_framebuffer(
                 0,
@@ -291,8 +295,12 @@ impl Blitter {
                 glow::COLOR_BUFFER_BIT,
                 glow::NEAREST,
             );
-            gl.read_buffer(buffer as u32);
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read);
+            if buffer != glow::COLOR_ATTACHMENT0 {
+                gl.read_buffer(buffer);
+            }
+            if read != Some(source) {
+                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read);
+            }
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw);
             if srgb {
                 gl.enable(glow::FRAMEBUFFER_SRGB);
@@ -306,8 +314,8 @@ impl Blitter {
             }
             let error = gl.get_error();
             // Balance a successful wait even when the copy failed.
+            // EXT_external_objects §4.2.4: SignalSemaphoreEXT flushes the stream.
             (self.signal)(done, 0, ptr::null(), 1, &texture, &LAYOUT_GENERAL_EXT);
-            gl.flush();
             if gl.get_error() != glow::NO_ERROR {
                 return Err("GL interop signal failed");
             }

@@ -17,7 +17,7 @@ import release_notices
 
 
 PRODUCTS = ("retroflux", "retroflux-nes", "retroflux-snes", "retroflux-gb",
-            "retroflux-gba", "retroflux-psx", "retroflux-genesis")
+            "retroflux-gba", "retroflux-psx", "retroflux-genesis", "retroflux-pico")
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 GIT = re.compile(r"git\+https://github\.com/nchapman/(retroflux(?:-[a-z]+)?)\.git\?rev=([a-f0-9]{40})#\2")
 PRIVATE_SUFFIXES = {".sav", ".srm", ".state", ".rfr", ".rfm", ".rft", ".gb", ".gbc", ".gba", ".nes", ".sfc",
@@ -195,6 +195,16 @@ cargo build --frozen --release -p retroflux -p retroflux-lab -p retroflux-pulse-
     return intro + f"""Desktop:
 {build}
 
+Linux ARM 32-bit ARMv7 hard-float (Rust armv7-unknown-linux-gnueabihf, Clang, LLD, llvm-ar):
+Set MIYOO_SDK to the absolute path of the extracted LessUI Miyoo Mini SDK
+(see tools/miyoo-build.sh sdk in the Retroflux packaging revision).
+sysroot="$MIYOO_SDK/arm-linux-gnueabihf/libc"
+export CC_armv7_unknown_linux_gnueabihf=clang AR_armv7_unknown_linux_gnueabihf=llvm-ar
+export CFLAGS_armv7_unknown_linux_gnueabihf="--sysroot=$sysroot -mcpu=cortex-a7"
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=clang
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-Ctarget-cpu=cortex-a7 -Cstrip=symbols -Clink-arg=--target=arm-linux-gnueabihf -Clink-arg=--sysroot=$sysroot -Clink-arg=--gcc-toolchain=$MIYOO_SDK -Clink-arg=-fuse-ld=lld"
+{build} --target armv7-unknown-linux-gnueabihf
+
 Android ARM64 (Linux x86-64, Android NDK, Rust aarch64-linux-android target preinstalled):
 tools="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 export CC_aarch64_linux_android="$tools/aarch64-linux-android24-clang"
@@ -240,8 +250,7 @@ def build(source, output, product, version):
         root = Path(tmp).resolve() / name
         root.mkdir()
         revision = export(source, root, version)
-        required = {"retroflux-genesis": ("LICENSE-Genesis-Plus-GX.txt", "NOTICE-Genesis-Plus-GX.md"),
-                    "retroflux-psx": ("COPYING", "NOTICE-Beetle")}.get(product, ("LICENSE",))
+        required = release_notices.required(root, product)
         if not all((root / file).read_bytes().strip() for file in required):
             raise ValueError("missing product notice")
         vendor(source, root, product, version, revision)

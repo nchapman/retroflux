@@ -1,7 +1,7 @@
 use retroflux_core::{Button, Control, Device, InputSource};
 
 use super::super::actions;
-use super::{Frame, parse};
+use super::{Frame, Gesture, parse};
 
 #[test]
 fn mixed_inputs_round_trip_through_recording_controls() {
@@ -31,6 +31,84 @@ fn old_chords_and_idle_are_byte_compatible() {
     chord.0[..2].copy_from_slice(&[0x80, 0x01]);
     assert_eq!(parse("right+A").unwrap(), chord);
     assert_eq!(parse("idle").unwrap(), Frame::default());
+}
+
+#[test]
+fn fresh_buttons_rearm_independently_and_preserve_axes() {
+    let action = Gesture::new("p1:a!+p2:b!+p2:rx=-1200+p1:right", 3).unwrap();
+    let previous = parse("a+p2:rx=1200").unwrap();
+    let inputs = action.frames(previous, 3).collect::<Vec<_>>();
+    assert_eq!(
+        inputs,
+        [
+            parse("right+p2:b+p2:rx=-1200").unwrap(),
+            parse("right+a+p2:b+p2:rx=-1200").unwrap(),
+            parse("right+p2:rx=-1200").unwrap(),
+        ]
+    );
+}
+
+#[test]
+fn one_frame_taps_rearm_without_shortening_other_presses() {
+    let action = Gesture::new("right~+a!+p2:b~+p2:rx=-32", 5).unwrap();
+    let held = parse("right+p2:b").unwrap();
+    let a = parse("a+p2:rx=-32").unwrap();
+    for previous in [Frame::default(), held] {
+        assert_eq!(
+            action.frames(previous, 5).collect::<Vec<_>>(),
+            [
+                a,
+                parse("right+a+p2:b+p2:rx=-32").unwrap(),
+                a,
+                a,
+                parse("p2:rx=-32").unwrap()
+            ]
+        );
+    }
+    assert!(Gesture::new("right~", 2).is_err());
+    assert!(Gesture::new("right~+right!", 5).is_err());
+}
+
+#[test]
+fn tap_burst_releases_before_the_final_chord() {
+    let gesture = Gesture::new("p2:left*2>down!", 8).unwrap();
+    let left = parse("p2:left").unwrap();
+    let up = Frame::default();
+    let down = parse("down").unwrap();
+    assert_eq!(
+        gesture
+            .frames(parse("p2:left+down").unwrap(), 8)
+            .collect::<Vec<_>>(),
+        [up, left, up, left, up, down, down, up]
+    );
+    assert!(!Gesture::new("a*1>idle", 4).unwrap().held(up));
+    assert_eq!(
+        Gesture::new("a*1>idle", 4).unwrap(),
+        Gesture::new("a~", 4).unwrap()
+    );
+    for bad in [
+        "a*0>b",
+        "a*4>b",
+        "a*3>b!",
+        "a*1>b*1>c",
+        "a+b*1>b",
+        "lx=1*1>b",
+        "a*4294967295>b",
+    ] {
+        assert!(Gesture::new(bad, 8).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn fresh_presses_require_digital_buttons_and_room_to_release() {
+    for label in ["a!!", "idle!", "!", "lx=1!", "a+p1:a!", "p2:b!+p2:B!"] {
+        assert!(Gesture::new(label, 3).is_err(), "{label}");
+    }
+    assert!(Gesture::new("a!", 2).is_err());
+    assert_eq!(
+        Gesture::new("a!+right", 3).unwrap(),
+        Gesture::new("right+p1:A!", 3).unwrap()
+    );
 }
 
 #[test]
@@ -92,7 +170,10 @@ fn model_choices_keep_labels_but_compare_complete_frames() {
     };
     let label = "p1:lx=-123+p1:a+p2:ry=400+p2:b";
     let args = matches(label, "p1:lx=-123+p1:a+p2:ry=401+p2:b");
-    assert_eq!(actions(&args).unwrap()[0], (label, parse(label).unwrap()));
+    assert_eq!(
+        actions(&args).unwrap()[0],
+        (label, Gesture::new(label, 3).unwrap())
+    );
     for args in [
         matches("idle", "p4:rx=0"),
         matches(label, "p2:b+p2:ry=400+a+lx=-123"),

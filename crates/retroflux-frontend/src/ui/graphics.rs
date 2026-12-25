@@ -7,6 +7,11 @@ use crate::AppResult;
 /// Surface and device resources belong to the host. Screens hand off the
 /// same layout, video, and effects regardless of the window system.
 pub trait Presentation {
+    /// A session-owned surface can display an image without publishing CPU pixels.
+    fn direct_frame(&self) -> bool {
+        false
+    }
+
     /// Resolve capability or reduced-motion policy once per library launch.
     /// A constrained presenter can return Fade without changing preferences.
     fn game_transition(

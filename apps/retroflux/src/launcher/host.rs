@@ -15,9 +15,13 @@ use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{Fullscreen, Window, WindowId};
 
 use super::Resolver;
+#[cfg(target_os = "linux")]
+use retroflux_frontend::playback::NativeDisplay;
 use retroflux_frontend::playback::{Game, Resources};
 use retroflux_libretro::LibretroCore;
 use retroflux_window::{KeyAction, PendingFrame};
+#[cfg(target_os = "linux")]
+use std::sync::mpsc;
 
 const TITLE: &str = "Retroflux · Library";
 
@@ -33,6 +37,12 @@ pub fn run(menu: Menu, resolver: Option<Resolver>, fullscreen: bool) -> Result<(
     };
     events.run_app(&mut app)?;
     if let Some(host) = &mut app.launcher {
+        // A queued surface request can no longer be serviced. Disconnect the
+        // reply before joining a worker that may still be inside core startup.
+        #[cfg(target_os = "linux")]
+        {
+            host.native = None;
+        }
         host.frontend.close()?;
     }
     app.error.map_or(Ok(()), Err)
@@ -47,12 +57,21 @@ struct App {
     error: Option<Box<dyn Error>>,
 }
 
+#[cfg(target_os = "linux")]
+struct NativeLaunch {
+    request: mpsc::Receiver<mpsc::Sender<Arc<Window>>>,
+    display: NativeDisplay,
+}
+
 struct Launcher {
     resolver: Option<Resolver>,
     proxy: EventLoopProxy<()>,
+    // Drop pending window requests before the worker, including on unwind.
+    #[cfg(target_os = "linux")]
+    native: Option<NativeLaunch>,
     frontend: Application<Game>,
     pending: Arc<PendingFrame>,
-    presenter: WgpuDisplay,
+    presenter: Option<WgpuDisplay>,
     window: Arc<Window>,
     cursor: Option<(f32, f32)>,
     occluded: bool,
@@ -146,7 +165,9 @@ impl Launcher {
         frontend.set_display_refresh_millihertz(refresh_millihertz);
         let mut launcher = Self {
             window,
-            presenter,
+            presenter: Some(presenter),
+            #[cfg(target_os = "linux")]
+            native: None,
             frontend,
             resolver,
             pending: Arc::default(),
@@ -177,7 +198,26 @@ impl Launcher {
                 let core = paths.core.clone();
                 let resources = Resources::from(paths);
                 #[cfg(target_os = "linux")]
-                let resources = resources.with_gpu(self.presenter.video().gpu_context());
+                let (resources, handoff) = if matches!(
+                    self.window.display_handle().map(|h| h.as_raw()),
+                    Ok(RawDisplayHandle::Wayland(_))
+                ) {
+                    // Do not tear down the library's wgpu surface on software launches.
+                    // Only a hardware request needs the window during negotiation.
+                    let (send, request) = mpsc::channel();
+                    let display = NativeDisplay::new(Vec::new());
+                    let resources = resources.with_native(&display);
+                    self.native = Some(NativeLaunch { request, display });
+                    (resources, Some((send, self.proxy.clone())))
+                } else {
+                    let context = self
+                        .presenter
+                        .as_ref()
+                        .expect("library presenter")
+                        .video()
+                        .gpu_context();
+                    (resources.with_gpu(context), None)
+                };
                 let proxy = self.proxy.clone();
                 let pending = self.pending.clone();
                 Game::start_libretro(
@@ -187,7 +227,29 @@ impl Launcher {
                         #[allow(unsafe_code)]
                         // SAFETY: UI playback explicitly trusts the installation and
                         // library Cores directories. Application joins before relaunch.
-                        unsafe { LibretroCore::open_reusable(core) }.map_err(|e| e.to_string())
+                        let core = unsafe { LibretroCore::open_reusable(core) }
+                            .map_err(|e| e.to_string())?;
+                        #[cfg(target_os = "linux")]
+                        let mut core = core;
+                        #[cfg(target_os = "linux")]
+                        if let Some((request, proxy)) = handoff {
+                            #[allow(unsafe_code)]
+                            // SAFETY: notice() drops the only presenter before replying.
+                            // draw() waits for fallback or teardown before recreating it.
+                            unsafe {
+                                core.request_native_window(move || {
+                                    let (reply, window) = mpsc::channel();
+                                    request.send(reply).ok()?;
+                                    proxy.send_event(()).ok()?;
+                                    retroflux_libretro::NativeWindow::new(
+                                        window.recv().ok()?,
+                                        Scale::Fit,
+                                    )
+                                    .ok()
+                                });
+                            }
+                        }
+                        Ok(core)
                     },
                     move || {
                         if pending.try_queue_notice() {
@@ -196,6 +258,10 @@ impl Launcher {
                     },
                 )
             });
+            #[cfg(target_os = "linux")]
+            if result.is_err() {
+                self.native = None;
+            }
             self.frontend.start(result);
             if let Some(game) = self.frontend.game() {
                 game.set_active(self.window.has_focus() && !self.occluded);
@@ -208,9 +274,20 @@ impl Launcher {
 
     fn notice(&mut self) {
         self.pending.notice_received();
+        #[cfg(target_os = "linux")]
+        if let Some(launch) = &self.native
+            && let Ok(reply) = launch.request.try_recv()
+        {
+            self.presenter = None;
+            let _ = reply.send(self.window.clone());
+        }
         if let Some(game) = self.frontend.game() {
             if game.finished() {
-                self.frontend.finished(Some(&mut self.presenter));
+                self.frontend.finished(self.presenter.as_mut());
+                #[cfg(target_os = "linux")]
+                {
+                    self.native = None;
+                }
                 self.keys = Pad::default();
                 self.window.set_title(TITLE);
             }
@@ -219,11 +296,31 @@ impl Launcher {
     }
 
     fn draw(&mut self) -> crate::AppResult<()> {
-        let draw =
-            self.frontend
-                .draw(&mut self.presenter, self.window.inner_size().into(), || {
-                    self.window.pre_present_notify();
-                })?;
+        let size = self.window.inner_size().into();
+        #[cfg(target_os = "linux")]
+        if let Some(launch) = &mut self.native {
+            match launch.display.active() {
+                None => return Ok(()),
+                Some(true) => {
+                    self.frontend.draw(&mut launch.display, size, || {})?;
+                    if let Some(game) = self.frontend.game() {
+                        game.redraw_native();
+                    }
+                    return Ok(());
+                }
+                Some(false) => self.native = None,
+            }
+        }
+        let presenter = match self.presenter.as_mut() {
+            Some(presenter) => presenter,
+            None => self.presenter.insert(WgpuDisplay::new(Presenter::new(
+                self.window.clone(),
+                Scale::Fit,
+            )?)),
+        };
+        let draw = self
+            .frontend
+            .draw(presenter, size, || self.window.pre_present_notify())?;
         if draw.retry {
             self.window.request_redraw();
         }

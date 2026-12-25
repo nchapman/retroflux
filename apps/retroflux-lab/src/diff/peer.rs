@@ -32,6 +32,7 @@ const READ_RAM: u8 = 9;
 const RESTORE_RAM: u8 = 10;
 const CHECK_SAVES: u8 = 11;
 const REFRESH: u8 = 12;
+const GAME_TIME: u8 = 13;
 
 pub(super) enum SaveCheck {
     Absent,
@@ -94,6 +95,7 @@ pub(super) struct Summary {
 pub(super) struct WorkerSettings<'a> {
     pub devices: &'a [(u32, u32)],
     pub recording: bool,
+    pub audio_probe: bool,
     pub single_pad: bool,
     // None leaves the loader default intact for non-suite commands.
     pub verbose_core_logs: Option<bool>,
@@ -198,6 +200,9 @@ impl Peer {
         }
         if settings.single_pad {
             command.arg("--single-pad");
+        }
+        if settings.audio_probe {
+            command.arg("--audio-probe");
         }
         if settings.recording {
             command.arg("--recording");
@@ -378,6 +383,15 @@ impl Peer {
         )?)
     }
 
+    pub fn game_seconds(&mut self) -> AppResult<f64> {
+        let bytes = self.request_bytes([GAME_TIME, 0, 0])?;
+        let seconds = f64::from_le_bytes(bytes.try_into().map_err(|_| "invalid game time")?);
+        if !seconds.is_finite() || seconds < 0.0 {
+            return Err("invalid game time".into());
+        }
+        Ok(seconds)
+    }
+
     pub fn screen(&mut self) -> AppResult<Vec<u8>> {
         self.request_bytes([SCREEN, 0, 0])
     }
@@ -436,7 +450,11 @@ pub(crate) fn worker(path: &Path, args: &ArgMatches) -> AppResult<()> {
             .flatten()
             .map(String::as_str),
     )?;
-    let mut capture = Capture::new(args.get_flag("recording"), channels);
+    let mut capture = Capture::new(
+        args.get_flag("recording"),
+        channels,
+        args.get_flag("audio-probe"),
+    );
     let mut core = open(path)?;
     if let Some(&verbose) = args.get_one::<bool>("verbose-core-logs") {
         core.set_log_level(super::suite::replay_log_level(verbose));
@@ -614,6 +632,7 @@ fn serve(
     let mut summary = Vec::with_capacity(2 + channels.len() * 32);
     let mut checkpoint = Checkpoint::default();
     loop {
+        let game_time = capture.game_seconds.to_le_bytes();
         let (snapshot, unavailable, screen) = match capture.snapshot(session, channels)? {
             Snapshot::Data {
                 data,
@@ -676,6 +695,7 @@ fn serve(
                 ] => break request,
                 [CHECKPOINT, 1, 1] | [CHECK_SAVES, 0, 0] => break request,
                 [SCREEN, 0, 0] => screen,
+                [GAME_TIME, 0, 0] => &game_time,
                 [INSPECT, index, _] => snapshot
                     .get(index as usize)
                     .ok_or("invalid channel index")?,

@@ -16,7 +16,7 @@ impl<C: Control> super::GameScreen<C> {
         if size.0 == 0 || size.1 == 0 || (self.portal.waiting() && self.menu_open()) {
             self.portal.interrupt(&mut self.control);
         }
-        if self.portal.waiting() && self.frames.latest().is_none() {
+        if self.portal.waiting() && !presenter.direct_frame() && self.frames.latest().is_none() {
             return self.present(presenter, size, before_present, now);
         }
         let Some((effect, direction, elapsed)) =

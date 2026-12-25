@@ -7,7 +7,7 @@ mod bridge;
 #[cfg(test)]
 mod tests;
 #[cfg(target_os = "linux")]
-pub use bridge::{Bridge, Handles, mailbox_barriers};
+pub use bridge::{Bridge, ChannelOrder, Handles, mailbox_barriers};
 
 #[cfg(target_os = "linux")]
 /// Destination for the hardware producer. Queue and device must be paired.
@@ -93,7 +93,15 @@ impl Frame {
         for line in data.chunks_exact(pitch as usize) {
             pixels.extend_from_slice(&line[..row as usize]);
         }
+        // Buffer copies return stored bytes, not the sampled channel order.
+        let bgra = matches!(
+            self.texture.format(),
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
         for pixel in pixels.as_chunks_mut::<4>().0 {
+            if bgra {
+                pixel.swap(0, 2);
+            }
             pixel[3] = 255;
         }
         Some(pixels)

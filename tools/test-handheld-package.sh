@@ -65,12 +65,14 @@ check_package() {
 
     # Only a named input directory authorizes additional fixed core IDs.
     gb=retroflux_gb_libretro.so
+    pico=retroflux_pico_libretro.so
     printf stale >"$out/Cores/$gb"
     stage
     test ! -e "$pak/Cores/$gb"
     export RETROFLUX_HANDHELD_CORES="$out/custom cores"
     mkdir -p "$RETROFLUX_HANDHELD_CORES"
     printf gb >"$RETROFLUX_HANDHELD_CORES/$gb"
+    printf pico >"$RETROFLUX_HANDHELD_CORES/$pico"
     printf other >"$RETROFLUX_HANDHELD_CORES/other_libretro.so"
     printf other >"$RETROFLUX_HANDHELD_CORES/$pulse"
     sh tools/handheld-cores.sh "$out"
@@ -78,11 +80,12 @@ check_package() {
     stage
     stage
     cmp "$RETROFLUX_HANDHELD_CORES/$gb" "$pak/Cores/$gb"
+    cmp "$RETROFLUX_HANDHELD_CORES/$pico" "$pak/Cores/$pico"
     cmp "$out/lib$pulse" "$pak/Cores/$pulse"
     test ! -e "$pak/Cores/other_libretro.so"
     unset RETROFLUX_HANDHELD_CORES
     reject 'no longer requested core'
-    rm "$pak/Cores/$gb" "$out/Cores/$gb"
+    rm "$pak/Cores/$gb" "$out/Cores/$gb" "$pak/Cores/$pico" "$out/Cores/$pico"
     rm "$pak/Cores/$pulse"
     ln -s "$out/lib$pulse" "$pak/Cores/$pulse"
     reject 'symlinked core file'

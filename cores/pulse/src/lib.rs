@@ -1,9 +1,22 @@
 //! Pulse: a deterministic test machine with a moving scan bar and a stereo tone.
-//! No external assets, wall clock or platform APIs.
+//! No external assets or wall clock. The default build only draws software
+//! pixels. Enable `gl`, `vulkan` or `gles` to also offer direct GPU rendering.
+//! `gles` alone uses ES 2.0. Explicit `gles30`, `gles31`, `gles32` features
+//! instead offer the selected tiers, highest first.
+
+#[cfg(feature = "gl")]
+#[allow(unsafe_code)]
+mod gl;
+#[cfg(feature = "gles")]
+#[allow(unsafe_code)]
+mod gles;
+#[cfg(feature = "vulkan")]
+#[allow(unsafe_code)]
+mod vk;
 
 use retroflux_sdk::{
     AvInfo, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator, FrameContext,
-    Geometry, Pixels, Step, StereoSample,
+    Geometry, Output, PixelFormat, Pixels, Renderers, Step, StereoSample, Video,
 };
 
 const WIDTH: usize = 16;
@@ -18,6 +31,67 @@ pub const REVERSE: Control = Control {
     id: 0,
 };
 
+// Only the picture crosses the renderer boundary, never the machine itself.
+struct Bar {
+    column: usize,
+    reverse: bool,
+}
+
+impl Bar {
+    fn present_rgb565(&self, frame: &mut FrameContext<'_>) {
+        let mut pixels = [[0; WIDTH]; HEIGHT];
+        for row in &mut pixels {
+            row[self.column] = if self.reverse { 0xf800 } else { 0x07e0 };
+        }
+        frame.present(Pixels::Rgb565(&pixels));
+    }
+}
+
+const DISPLAY: Renderers<Bar> = {
+    let display = Renderers::new();
+    #[cfg(feature = "gl")]
+    let display = display.with::<retroflux_graphics::gl::GlContext, gl::PulseGl>();
+    #[cfg(feature = "vulkan")]
+    let display = display.with::<retroflux_graphics::vulkan::VkContext, vk::PulseVk>();
+    #[cfg(feature = "gles")]
+    let display = gles::register(display);
+    display.or_pixels(PixelFormat::Rgb565)
+};
+
+// Exercise synchronous GPU work independently of the final picture. Only a
+// discontinuity warrants stalling the CPU for the result.
+#[cfg(any(feature = "gl", feature = "vulkan", feature = "gles"))]
+fn probe(frame: &mut FrameContext<'_>, column: usize) -> Result<(), CoreError> {
+    let word = 0x5055_4c00 | column as u32;
+    let result = frame.with_renderer(&DISPLAY, |mut access| {
+        if !access.invalidated() {
+            return Ok(None);
+        }
+        #[cfg(feature = "gl")]
+        if let Some((renderer, context)) =
+            access.get::<retroflux_graphics::gl::GlContext, gl::PulseGl>()
+        {
+            return renderer.probe(context, word).map(Some);
+        }
+        #[cfg(feature = "vulkan")]
+        if let Some((renderer, context)) =
+            access.get::<retroflux_graphics::vulkan::VkContext, vk::PulseVk>()
+        {
+            return renderer.probe(context, word).map(Some);
+        }
+        #[cfg(feature = "gles")]
+        return gles::probe(&mut access, word).map(Some);
+        #[cfg(not(feature = "gles"))]
+        Err("unknown Pulse renderer".into())
+    })?;
+    if let Some(actual) = result
+        && actual != word
+    {
+        return Err(format!("Pulse GPU probe: expected {word:#x}, got {actual:#x}").into());
+    }
+    Ok(())
+}
+
 pub struct Pulse {
     start: usize,
     column: usize,
@@ -25,6 +99,7 @@ pub struct Pulse {
 }
 
 impl Emulator for Pulse {
+    const VIDEO: Video = DISPLAY.video();
     const INFO: CoreInfo = CoreInfo {
         name: "Pulse",
         version: env!("CARGO_PKG_VERSION"),
@@ -35,6 +110,8 @@ impl Emulator for Pulse {
     // A frame counter in battery memory is independent of time travel.
     const SAVE_RAM_BYTES: usize = 1;
     const STATE_BYTES: usize = 1;
+    // unserialize validates the whole snapshot before assigning the column.
+    const ATOMIC_RESTORE: bool = true;
     const OPTIONS: &'static [CoreOption] = &[CoreOption {
         key: "pulse_stride",
         description: "Columns per frame",
@@ -97,11 +174,18 @@ impl Emulator for Pulse {
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         let reverse = frame.input(0, REVERSE) != 0;
-        let mut pixels = [[0; WIDTH]; HEIGHT];
-        for row in &mut pixels {
-            row[self.column] = if reverse { 0xf800 } else { 0x07e0 };
+        let bar = Bar {
+            column: self.column,
+            reverse,
+        };
+        match frame.output() {
+            Output::Hardware => {
+                #[cfg(any(feature = "gl", feature = "vulkan", feature = "gles"))]
+                probe(frame, bar.column)?;
+                frame.render(&DISPLAY, &bar)?;
+            }
+            Output::Pixels => bar.present_rgb565(frame),
         }
-        frame.present(Pixels::Rgb565(&pixels));
 
         // Eight complete 480 Hz cycles per frame. Opposite channels expose channel swaps.
         let samples: [_; SAMPLE_RATE / FPS] = std::array::from_fn(|i| {

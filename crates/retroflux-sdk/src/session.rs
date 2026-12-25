@@ -3,10 +3,12 @@ use std::path::Path;
 
 use retroflux_core::{AvInfo, Host, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session};
 
+use crate::frame::Submission;
 use crate::{
     Content, CoreError, Emulator, Firmware, FrameContext, InspectMemory, Location, LogicalAddress,
     MemoryRegion, Region, Step,
 };
+use crate::{Generation, SessionId};
 
 /// Adapt an emulator to the runtime without a dynamic library or C callbacks.
 pub struct NativeSession<E> {
@@ -15,8 +17,19 @@ pub struct NativeSession<E> {
     rtc: Box<[Cell<u8>]>,
     state_bytes: usize,
     mode: AvInfo,
+    video_scale: u32,
     can_repeat: bool,
+    work_generation: Option<Generation>,
+    graphics_id: SessionId,
+    selection: Selection,
     state: State,
+}
+
+#[derive(Clone, Copy)]
+enum Selection {
+    Unselected,
+    Pixels,
+    Hardware(Generation),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -157,11 +170,23 @@ impl<E: Emulator> NativeSession<E> {
         files: &[(&str, &[u8])],
         load: impl FnOnce(&[(&str, &str)], Firmware<'_>) -> Result<E, CoreError>,
     ) -> Result<Self, CoreError> {
+        E::VIDEO.validate()?;
         crate::options::validate_definitions::<E>()?;
         let options = crate::options::resolve::<E>(choices)?;
         let firmware = Firmware::validate(E::FIRMWARE, E::FIRMWARE_BLAKE3, files)?;
         let emulator = load(&options, firmware)?;
         let mode = emulator.av_info();
+        let video_scale = emulator.video_scale();
+        if video_scale == 0 {
+            return Err("video scale must be positive".into());
+        }
+        let selection = if E::VIDEO.hardware() && emulator.wants_hardware() {
+            Selection::Unselected
+        } else if E::VIDEO.hardware() && E::VIDEO.pixels().is_none() {
+            return Err("declined hardware video without a pixel fallback".into());
+        } else {
+            Selection::Pixels
+        };
         let save_ram_bytes = emulator.save_ram_bytes();
         let rtc_bytes = emulator.rtc_bytes();
         let state_bytes = emulator.state_bytes();
@@ -179,7 +204,11 @@ impl<E: Emulator> NativeSession<E> {
         Ok(Self {
             emulator,
             mode,
+            video_scale,
             can_repeat: false,
+            work_generation: None,
+            graphics_id: SessionId::new(),
+            selection,
             battery,
             rtc,
             state_bytes,
@@ -187,9 +216,24 @@ impl<E: Emulator> NativeSession<E> {
         })
     }
 
+    /// Bind a host's graphics provider to this load, independently of its address.
+    pub fn graphics_id(&self) -> SessionId {
+        self.graphics_id
+    }
+
+    /// Whether this load may still use a graphics provider, or already does.
+    pub fn wants_hardware(&self) -> bool {
+        !matches!(self.selection, Selection::Pixels)
+    }
+
     /// Query the loaded machine without advancing it or configuring a host.
     pub fn av_info(&self) -> AvInfo {
         self.mode
+    }
+
+    /// Largest frame scale the core chose at load.
+    pub fn video_scale(&self) -> u32 {
+        self.video_scale
     }
 
     pub fn region(&self) -> Region {
@@ -306,6 +350,7 @@ impl<E: Emulator> NativeSession<E> {
         // Reset, restore and live options can all change what the next image
         // means, even if the host still has pixels of the right dimensions.
         self.can_repeat = false;
+        self.work_generation = None;
         self.state = previous;
         Ok(())
     }
@@ -377,6 +422,37 @@ impl<E: Emulator> NativeSession<E> {
         self.step_with(host, |emu, frame| emu.run_observed(frame, observer))
     }
 
+    fn prepare_video(&mut self, host: &mut Host<'_>) -> Result<Submission, CoreError> {
+        let video = E::VIDEO;
+        if matches!(self.selection, Selection::Pixels) {
+            return Ok(Submission::Pixels(video.pixels()));
+        }
+        let size = self.mode.geometry;
+        let generation = match host.video.graphics() {
+            Some(provider) => {
+                provider.prepare(self.graphics_id, video, (size.width, size.height))?
+            }
+            None => None,
+        };
+        if let Some(generation) = generation {
+            if !matches!(self.selection, Selection::Hardware(last) if last == generation) {
+                self.can_repeat = false;
+            }
+            self.selection = Selection::Hardware(generation);
+            Ok(Submission::Idle)
+        } else if matches!(self.selection, Selection::Unselected) && video.pixels().is_some() {
+            self.selection = Selection::Pixels;
+            Ok(Submission::Pixels(video.pixels()))
+        } else {
+            Err(format!(
+                "{} requires hardware video ({:?}); no compatible graphics provider",
+                E::INFO.name,
+                video.apis().collect::<Vec<_>>()
+            )
+            .into())
+        }
+    }
+
     fn step_with(
         &mut self,
         host: &mut Host<'_>,
@@ -387,30 +463,32 @@ impl<E: Emulator> NativeSession<E> {
             self.configure(host)?;
         }
 
+        // Preparation, execution and publication failures all terminate the load.
+        self.state = State::Failed;
+        let submission = self.prepare_video(host)?;
         host.input.poll();
-        let result = run(
-            &mut self.emulator,
-            &mut FrameContext {
-                mode: &mut self.mode,
-                can_repeat: &mut self.can_repeat,
-                av: host.av,
-                battery: &self.battery,
-                rtc: &self.rtc,
-                input: host.input,
-                audio: host.audio,
-                video: host.video,
-            },
-        );
-        if result.is_ok() && self.emulator.av_info() != self.mode {
-            self.state = State::Failed;
+        let mut frame = FrameContext {
+            mode: &mut self.mode,
+            can_repeat: &mut self.can_repeat,
+            work_generation: &mut self.work_generation,
+            av: host.av,
+            battery: &self.battery,
+            rtc: &self.rtc,
+            input: host.input,
+            audio: host.audio,
+            video: host.video,
+            submission,
+        };
+        let result = run(&mut self.emulator, &mut frame)?;
+        if self.emulator.av_info() != *frame.mode {
             return Err("core AV mode does not match the accepted configuration".into());
         }
+        frame.commit()?;
         self.state = match result {
-            Ok(Step::Continue) => State::Running,
-            Ok(Step::Shutdown) => State::Shutdown,
-            Err(_) => State::Failed,
+            Step::Continue => State::Running,
+            Step::Shutdown => State::Shutdown,
         };
-        result
+        Ok(result)
     }
 }
 

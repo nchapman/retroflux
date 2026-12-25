@@ -24,6 +24,11 @@ pub struct VideoFrame<'a> {
 }
 
 pub trait VideoSink {
+    /// Optional producer device, owned by the host and borrowed on the session thread.
+    fn graphics(&mut self) -> Option<&mut dyn crate::graphics::Graphics> {
+        None
+    }
+
     /// Consume the pixels now or copy them before returning.
     fn submit_frame(&mut self, frame: VideoFrame<'_>);
 

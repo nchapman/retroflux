@@ -1,4 +1,5 @@
 use retroflux_frontend::AppResult;
+use retroflux_frontend::emulators::SelectedCore;
 use retroflux_frontend::playback::Game;
 use sdl2::event::{Event as SdlEvent, EventType, WindowEvent};
 use sdl2::joystick::Joystick;
@@ -84,11 +85,10 @@ fn open(device: Device, joysticks: &sdl2::JoystickSubsystem, index: u32) -> Opti
 pub fn start(
     storage: &Storage,
     launch: retroflux_frontend::Launch,
-    mapping: Option<&Mapping>,
+    core: SelectedCore,
     output: Option<GlesOutput>,
     wake: impl Fn() + Send + 'static,
 ) -> Result<Game, String> {
-    let core = retroflux_handheld::select_core(storage, &launch, mapping)?;
     Game::start_libretro(
         launch,
         &storage.saves,
@@ -101,7 +101,7 @@ pub fn start(
                     .map_err(|e| e.to_string())
             })?;
             if let Some(output) = output {
-                core.set_hardware_api(HardwareApi::Gles2(output));
+                core.set_hardware_api(HardwareApi::SharedGles(output));
             }
             Ok(core)
         },
@@ -127,24 +127,21 @@ pub fn run(
         return Err(format!("Missing {device:?} controller").into());
     }
     // Host drops before Screen on every exit, including failed draws.
-    let (mapping, output) = match trusted {
-        Some((path, types)) => (
-            Some(Mapping::new(&path, &types, &storage.roms)?),
-            Some(screen.output()?),
-        ),
-        None => (None, None),
-    };
+    let mapping = trusted
+        .map(|(path, types)| Mapping::new(&path, &types, &storage.roms))
+        .transpose()?;
+    let output = screen
+        .output()
+        .inspect_err(|error| {
+            eprintln!("GLES sharing unavailable; using the standard Libretro video path: {error}");
+        })
+        .ok();
     let wakes = Wakes::default();
     let mut controls = Controls::new(device);
     let app = storage.application(mapping.iter().flat_map(Mapping::extensions))?;
     let mut host = Session::new(app, device.size(), ready, |launch| {
-        start(
-            &storage,
-            launch,
-            mapping.as_ref(),
-            output,
-            wakes.sender(&events),
-        )
+        let core = retroflux_handheld::select_core(&storage, &launch, mapping.as_ref())?;
+        start(&storage, launch, core, output, wakes.sender(&events))
     });
     let mut refresh_millihertz = screen.refresh_millihertz();
     host.app.set_display_refresh_millihertz(refresh_millihertz);

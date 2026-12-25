@@ -28,6 +28,196 @@ fn lab(root: &Path, mode: &str) -> Command {
 }
 
 #[test]
+fn report_can_rank_window_differences_without_counting_a_game_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut target = capture();
+    for key in ["pairing", "pair_id"] {
+        target.as_object_mut().unwrap().remove(key);
+    }
+    target["cases"][0]["trials"] = json!([[20000, 20000]]);
+    target["cases"][0]["stacks"] = json!([
+        {"frames":["draw", "ppu::tile"], "count":30},
+        {"frames":["cpu::step"], "count":70}
+    ]);
+    let mut control = target.clone();
+    control["cases"][0]["first"] = json!(1);
+    control["cases"][0]["trials"] = json!([[15000, 15000]]);
+    control["cases"][0]["stacks"] = json!([{"frames":["cpu::step"],"count":200}]);
+    control["cases"][0]["counters"] = json!({"cpu.ops":[3,4]});
+    fs::write(root.join("capture.json"), target.to_string()).unwrap();
+    fs::write(root.join("control.json"), control.to_string()).unwrap();
+    let result = lab(root, "report")
+        .args(["index.html", "--control", "control.json"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let report: Value =
+        serde_json::from_slice(&fs::read(root.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report["opportunities"]["games"], 1);
+    assert_eq!(report["worklist"][0]["symbol"], "ppu::tile");
+    assert_eq!(report["worklist"][0]["caller"], "draw");
+    let diff = &report["window_contrast"];
+    assert_eq!(diff["subsystems"][0]["name"], "Video");
+    assert_eq!(diff["subsystems"][0]["delta_ns"], 6000.);
+    assert_eq!(diff["subsystems"][1]["delta_ns"], -1000.);
+    assert!(diff["counters"]["ppu.lines"]["control"].is_null());
+    assert!(diff["counters"]["cpu.ops"]["target"].is_null());
+    let brief = fs::read_to_string(root.join("report.md")).unwrap();
+    assert!(brief.contains("Video | 6.00 | 0.00 | +6.00"));
+    assert!(brief.contains("ppu::tile"));
+}
+
+#[test]
+fn compare_repeated_window_pairs_and_reject_incomplete_sets_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut p = capture();
+    for key in ["pairing", "pair_id"] {
+        p.as_object_mut().unwrap().remove(key);
+    }
+    p["cases"][0]["stacks"][0]["count"] = json!(100);
+    for (file, first, ns) in [
+        ("capture.json", 10, 40),
+        ("control", 1, 20),
+        ("again", 10, 42),
+        ("baseline", 1, 21),
+    ] {
+        p["cases"][0]["first"] = json!(first);
+        p["cases"][0]["trials"] = json!([[ns, ns]]);
+        fs::write(root.join(file), p.to_string()).unwrap();
+    }
+    let mut command = lab(root, "report");
+    command.args([
+        "index.html",
+        "--control",
+        "control",
+        "--repeat-target",
+        "again",
+    ]);
+    let failure = command.output().unwrap();
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("--repeat-control"));
+    assert!(!root.join("report.json").exists());
+    let result = command
+        .args(["--repeat-control", "baseline"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let report: Value =
+        serde_json::from_slice(&fs::read(root.join("report.json")).unwrap()).unwrap();
+    assert_eq!(
+        report["window_contrast"]["repeatability"]["runs"][1]["delta_ns"],
+        21.
+    );
+    assert!(
+        fs::read_to_string(root.join("report.md"))
+            .unwrap()
+            .contains("Target slower in 2/2")
+    );
+}
+
+#[test]
+fn normalize_only_an_explicit_sampled_lead() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut target = capture();
+    for key in ["pairing", "pair_id"] {
+        target.as_object_mut().unwrap().remove(key);
+    }
+    target["cases"][0]["stacks"] =
+        json!([{"frames":["draw"],"count":50},{"frames":["run"],"count":50}]);
+    let mut control = target.clone();
+    control["cases"][0]["first"] = json!(1);
+    control["cases"][0]["trials"] = json!([[10, 15], [10, 15]]);
+    fs::write(root.join("capture.json"), target.to_string()).unwrap();
+    fs::write(root.join("control.json"), control.to_string()).unwrap();
+    for option in [
+        vec![],
+        vec!["--counter", "ppu.lines"],
+        vec!["--control", "control.json"],
+    ] {
+        let result = lab(root, "report")
+            .args(["index.html", "--lead", "2"])
+            .args(option)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(!root.join("report.json").exists());
+    }
+    let result = lab(root, "report")
+        .args([
+            "index.html",
+            "--lead",
+            "2",
+            "--control",
+            "control.json",
+            "--counter",
+            "ppu.lines",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let report: Value =
+        serde_json::from_slice(&fs::read(root.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report["focus_lead"], 2);
+    let brief = fs::read_to_string(root.join("report.md")).unwrap();
+    assert_eq!(brief.matches("× per event").count(), 1);
+    assert!(
+        brief
+            .split_once("### 2.")
+            .unwrap()
+            .1
+            .contains("× per event")
+    );
+}
+
+#[test]
+fn focused_report_recommends_a_stress_window_repeat_and_disjoint_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut input = capture();
+    let route = |name: &str, work: Vec<u64>| {
+        let mut case = input["cases"][0].clone();
+        case["name"] = json!(name);
+        case["trials"] = json!([vec![1000; work.len()]]);
+        case["counters"] = json!({"tiles":work});
+        case
+    };
+    input["cases"] = json!([
+        route("burst", [vec![0; 121], vec![100; 120]].concat()),
+        route("steady", vec![60; 240]),
+        route("other", [vec![0; 120], vec![80; 120]].concat()),
+        route("idle", vec![0; 120]),
+        route("short", vec![500; 119]),
+    ]);
+    fs::write(root.join("capture.json"), input.to_string()).unwrap();
+    let run = |name| {
+        lab(root, "report")
+            .args(["index.html", "--counter", name])
+            .output()
+            .unwrap()
+    };
+    assert!(!run("missing").status.success());
+    let result = run("tiles");
+    assert!(result.status.success(), "{result:?}");
+    let report: Value =
+        serde_json::from_slice(&fs::read(root.join("report.json")).unwrap()).unwrap();
+    let plan = &report["experiments"]["tiles"];
+    assert_eq!(report["focus_counter"], "tiles");
+    assert_eq!(plan["windows"][0]["game"], "burst");
+    assert_eq!(plan["windows"][0]["first"], 131);
+    assert_eq!(plan["windows"][1]["game"], "steady");
+    assert_eq!(plan["windows"][2]["last"], 129);
+    assert_eq!(plan["windows"][2]["per_frame"], 0.);
+    assert_eq!(plan["eligible"], 4);
+    let brief = fs::read_to_string(root.join("report.md")).unwrap();
+    assert!(brief.contains("Stress | `burst` | 131–250"));
+    assert!(brief.contains("Repeat | `steady`"));
+    assert!(brief.contains("Guard | `burst`"));
+}
+
+#[test]
 fn report_is_self_contained_and_never_overwrites() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -38,6 +228,14 @@ fn report_is_self_contained_and_never_overwrites() {
     assert!(!root.join("report.json").exists());
     let result = run("index.html");
     assert!(result.status.success(), "{result:?}");
+    let brief = fs::read_to_string(root.join("report.md")).unwrap();
+    assert!(brief.contains("report=./report.json"));
+    assert!(brief.contains("--arg group 'Other'"));
+    assert!(brief.contains("--arg game 'demo/test'"));
+    assert!(brief.contains("Other | `####################` 100.00%"));
+    assert!(brief.contains("Collect more evidence"));
+    assert!(brief.contains("`paint<T>`"));
+    assert!(brief.contains("`demo/test` | 10–11"));
     let page = fs::read_to_string(root.join("index.html")).unwrap();
     assert!(!page.contains("__PROFILE_DATA__"));
     assert!(page.contains(r"paint\u003cT\u003e"));
@@ -47,6 +245,53 @@ fn report_is_self_contained_and_never_overwrites() {
     let report: Value =
         serde_json::from_slice(&fs::read(root.join("report.json")).unwrap()).unwrap();
     assert_eq!(report["cases"][0]["stats"]["slowest_start"], 10);
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_markdown_link_blocks_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("capture.json"), capture().to_string()).unwrap();
+    std::os::unix::fs::symlink("missing", root.join("report.md")).unwrap();
+    let result = lab(root, "report").arg("index.html").output().unwrap();
+    assert!(!result.status.success());
+    assert!(root.join("report.md").is_symlink());
+    assert!(!root.join("index.html").exists());
+    assert!(!root.join("report.json").exists());
+}
+
+#[test]
+fn markdown_preflights_all_destinations_and_accepts_an_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut input = capture();
+    input["cases"][0]["stacks"] = json!([]);
+    fs::write(root.join("capture.json"), input.to_string()).unwrap();
+    fs::write(root.join("report.md"), "keep").unwrap();
+    let run = |args: &[&str]| {
+        lab(root, "report")
+            .arg("index.html")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &[][..],
+        &["--markdown", "./index.html"],
+        &["--markdown", "report.json"],
+    ] {
+        assert!(!run(args).status.success());
+        assert!(!root.join("index.html").exists());
+        assert!(!root.join("report.json").exists());
+    }
+    assert!(run(&["--markdown", "brief.md"]).status.success());
+    assert_eq!(fs::read_to_string(root.join("report.md")).unwrap(), "keep");
+    assert!(
+        fs::read_to_string(root.join("brief.md"))
+            .unwrap()
+            .contains("No sampled stacks")
+    );
 }
 
 #[test]
@@ -174,9 +419,14 @@ fn compare_blocks_digest_drift_before_publishing() {
     bad["cases"][0]["digest"] = json!("b".repeat(64));
     assert!(!run(&bad).status.success());
     assert!(!root.join("page.html").exists());
+    assert!(!root.join("report.md").exists());
     let result = run(&base);
     assert!(result.status.success(), "{result:?}");
     let report: Value =
         serde_json::from_slice(&fs::read(root.join("report.json")).unwrap()).unwrap();
     assert_eq!(report["cases"][0]["comparison"]["change_pct"], -50.0);
+    let brief = fs::read_to_string(root.join("report.md")).unwrap();
+    assert!(brief.contains("Paired against `previous`"));
+    assert!(brief.contains("-50.00% inconclusive"));
+    assert!(brief.contains("sort_by(-.comparison.change_pct)"));
 }

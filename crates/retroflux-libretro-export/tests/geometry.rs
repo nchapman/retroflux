@@ -39,6 +39,10 @@ impl Emulator for Raster {
         self.0
     }
 
+    fn video_scale(&self) -> u32 {
+        SCALE.get()
+    }
+
     fn reset(&mut self) {}
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
@@ -82,6 +86,7 @@ unsafe extern "C" {
 static SERIAL: Mutex<()> = Mutex::new(());
 thread_local! {
     static INITIAL: Cell<AvInfo> = const { Cell::new(mode(256, 224)) };
+    static SCALE: Cell<u32> = const { Cell::new(1) };
     static REQUESTS: Cell<Vec<AvInfo>> = const { Cell::new(Vec::new()) };
     static OVERRIDE: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
     static RESULTS: RefCell<Vec<bool>> = RefCell::default();
@@ -89,7 +94,17 @@ thread_local! {
     static UPDATES: RefCell<Vec<sys::retro_system_av_info>> = RefCell::default();
     static VIEWPORTS: RefCell<Vec<sys::retro_game_geometry>> = RefCell::default();
     static VIDEO: RefCell<Vec<(bool, u32, u32, usize)>> = RefCell::default();
+    static PROBED_NO_GAME: Cell<bool> = const { Cell::new(false) };
     static SHUTDOWN: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe extern "C" fn probe(cmd: u32, data: *mut c_void) -> bool {
+    if cmd != sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME {
+        return false;
+    }
+    // SAFETY: the export supplies one readable bool for this command.
+    PROBED_NO_GAME.set(unsafe { data.cast::<bool>().read() });
+    true
 }
 
 unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
@@ -107,6 +122,13 @@ unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
             // SAFETY: the exporter supplies a live AV structure for this command.
             let info = unsafe { *data.cast::<sys::retro_system_av_info>() };
             UPDATES.with_borrow_mut(|updates| updates.push(info));
+            // RetroArch probes static metadata and restores the live route
+            // while restarting drivers. Neither setter should mutate the game.
+            // SAFETY: both callbacks are static and run on the owner thread.
+            unsafe {
+                retro_set_environment(Some(probe));
+                retro_set_environment(Some(environment));
+            }
             ACCEPT.get()
         }
         sys::RETRO_ENVIRONMENT_GET_CAN_DUPE => {
@@ -129,6 +151,7 @@ extern "C" fn video(data: *const c_void, width: u32, height: u32, pitch: usize) 
 
 fn init() {
     INITIAL.set(mode(256, 224));
+    SCALE.set(1);
     ACCEPT.set(false);
     SHUTDOWN.set(false);
     UPDATES.take();
@@ -238,6 +261,7 @@ fn timing_and_aspect_changes_are_atomic_with_the_exact_raster() {
     let mut next = mode(512, 224);
     next.frames_per_second = 50.;
     run(&[next], &[false]); // Refusing timing must refuse the new width too.
+    assert!(PROBED_NO_GAME.take());
     check_av(current(), mode(256, 224));
     assert_eq!(VIDEO.take(), [(false, 256, 224, 520)]);
     ACCEPT.set(true);
@@ -292,6 +316,31 @@ fn bounds_apply_at_load_and_before_local_or_frontend_negotiation() {
         VIDEO.take(),
         [(false, 512, 239, 1032), (false, 256, 224, 520)]
     );
+}
+
+#[test]
+fn a_scaled_load_enlarges_only_its_own_maxima() {
+    let _guard = SERIAL.lock().unwrap();
+    init();
+    SCALE.set(2);
+    assert!(load());
+    ACCEPT.set(true);
+    run(&[mode(1024, 478), mode(1025, 478)], &[true, false]);
+    let g = current().geometry;
+    assert_eq!((g.base_width, g.max_width, g.max_height), (256, 1024, 478));
+    // SAFETY: unload the first session on the owner thread before loading again.
+    unsafe { retro_unload_game() };
+    SCALE.set(1);
+    assert!(load());
+    check_av(current(), mode(256, 224));
+    run(&[mode(1024, 478)], &[false]);
+    // SAFETY: as above.
+    unsafe { retro_unload_game() };
+    for invalid in [0, u32::MAX] {
+        SCALE.set(invalid);
+        assert!(!load());
+    }
+    stop();
 }
 
 #[test]

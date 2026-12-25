@@ -149,10 +149,10 @@ RETROFLUX_HANDHELD_CORES=/path/to/brick-cores mise run handheld:package
 RETROFLUX_HANDHELD_CORES=/path/to/mini-cores mise run miyoo:package
 ```
 
-Use `retroflux_<id>_libretro.so` with `gb`, `gba`, `nes`, `snes`, `genesis` or
-`psx` for `<id>`. Only these filenames are copied from the supplied directory;
+Use `retroflux_<id>_libretro.so` with `gb`, `gba`, `nes`, `snes`, `genesis`,
+`pico` or `psx` for `<id>`. Only these filenames are copied from the supplied directory;
 Pulse always comes from this build. Use matching system folders such as
-`ROMs/nes`, `ROMs/gba`, `ROMs/snes`, `ROMs/megadrive` and `ROMs/psx`.
+`ROMs/nes`, `ROMs/gba`, `ROMs/snes`, `ROMs/megadrive`, `ROMs/pico8` and `ROMs/psx`.
 This naming convention doesn't guarantee performance or compatibility.
 
 On SDL2 only, to map additional system and extension pairs,
@@ -168,7 +168,7 @@ exec ./retroflux-handheld --lessui --trusted-core ./flycast_libretro.so gdi,cdi,
 For a local build, append the same arguments after `--local target/brick/sd`
 using a library built for the development host. Only select extensions the
 core advertises. A registered system and extension pair still selects its
-bundled core. For example, this maps Dreamcast CHDs but not PSX CHDs.
+installed core. For example, this maps Dreamcast CHDs but not PSX CHDs.
 
 **This executes native code without a sandbox.** Trust the path, library,
 dependencies and content. The library must follow the Libretro ABI, support
@@ -182,13 +182,23 @@ on the Brick. Test first with disposable data.
   `Libretro/save`. These are separate from LessUI's
   emulator directories. The frontend also persists Save RAM and RTC when
   exposed by the core. Verify saves and state support with a test copy first.
-- Hardware cores must request GLES 2, not desktop GL, GLES 3 or Vulkan.
+- On SDL2, hardware cores must request GLES, not desktop GL or Vulkan. The
+  baseline is ES 2.0. The worker also accepts ES 3.0–3.2 when the driver can
+  create the requested context and access the display textures.
   The driver must support EGL 1.4, a shared pbuffer context and, for combined
   depth/stencil requests, `GL_OES_packed_depth_stencil` on ES 2. The worker
   copies the active framebuffer rectangle to a shared texture on the GPU.
   Both contexts wait for GPU completion before handing off or recycling the
-  texture. There is no CPU readback fallback for GLES hardware frames.
-- `mise run handheld:test` builds the repository's diagnostic core. It checks
+  texture. This shared path never reads back game frames for display.
+- The SDL2 package's Pulse export uses the shared textures. Without EGL
+  sharing the host logs a warning and uses standard Libretro video negotiation
+  so software-capable cores such as Pulse can still run. The windowed
+  `--probe` requires shared frames through pause; headless `--smoke` checks
+  software uploads. Both verify that the saved preview contains the unfiltered
+  game image, without scanlines or menus. Capturing the retained texture on
+  the worker for a manual save isn't a per-frame display transfer.
+- `mise run handheld:test` builds the GLES Pulse export and the repository's
+  diagnostic core. It checks
   GLES negotiation, callback resolution, depth/stencil, controller setup,
   orientation, repeated frames, the pause overlay, teardown and relaunch.
   Only tests read back the window to verify pixels. Neither those checks nor

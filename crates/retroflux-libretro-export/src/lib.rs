@@ -1,4 +1,12 @@
-//! Export a synchronous SDK emulator as a software libretro core.
+//! Export a synchronous SDK emulator as a libretro core.
+//!
+//! Enable `gl`, `gles` or `vulkan` to export the corresponding SDK renderers. The
+//! frontend must supply a current matching context during reset, frame and
+//! destroy, valid GL entry points or a complete Vulkan v5 interface, and
+//! retire all uses of a sync index before its wait returns. Invoke context
+//! callbacks on the owner thread before deinit, between core calls or during
+//! the AV updates described below. A reset without destroy revokes the previous
+//! generation without driver cleanup.
 //!
 //! At load and on option updates, a `GET_VARIABLE` value outside the declared
 //! choices (including invalid UTF-8) selects the declared default. An unsupported
@@ -19,10 +27,16 @@
 //!
 //! # Safety contract for the frontend
 //! Follow the pinned libretro ABI. Make stateful calls serially on one thread
-//! from callback registration through deinit, without reentry. Callbacks must
-//! remain callable through deinit, not unwind, and consume borrowed data before
-//! returning. Supply writable aligned output structs and readable game info
-//! with immutable bytes valid for the load call. For `need_fullpath` instead
+//! from callback registration through deinit, without unrelated reentry.
+//! During `SET_SYSTEM_AV_INFO` or `SET_GEOMETRY`, the frontend may synchronously
+//! destroy and reset a negotiated context. An interrupted draw is skipped until
+//! the session prepares the new generation. During
+//! `SET_SYSTEM_AV_INFO` only, a nested `retro_set_environment` with a non-null
+//! callback may probe no-content support without replacing the live callback.
+//! Registered callbacks must remain callable through deinit, not unwind, and
+//! consume borrowed data before returning. Supply writable aligned output structs
+//! and readable game info with immutable bytes valid for the load call.
+//! For `need_fullpath` instead
 //! supply a live NUL-terminated absolute UTF-8 path to a stable regular file;
 //! data and size are ignored. GET_VARIABLE and
 //! GET_SYSTEM_DIRECTORY must return null
@@ -56,6 +70,10 @@ pub use retroflux_libretro_sys as sys;
 /// of `retro_*` symbols. The format must match every frame submitted by the
 /// emulator (`Rgb565`, `Xrgb1555` or `Xrgb8888`). See the crate safety contract.
 ///
+/// For cores with `Emulator::VIDEO`, use `export_core!(MyCore)` to inherit
+/// the declared backends and optional pixel fallback. An explicit format
+/// cannot add or change a declared fallback.
+///
 /// Optionally pass a constant [`VideoGeometry`] to reserve a larger framebuffer:
 /// `export_core!(MyCore, Rgb565, geometry = VideoGeometry::bounded(512, 239).with_base_width(256));`.
 /// The emulator must still configure each new frame size before submitting it.
@@ -63,16 +81,24 @@ pub use retroflux_libretro_sys as sys;
 #[macro_export]
 macro_rules! export_core {
     ($emulator:ty, $format:ident $(, geometry = $geometry:expr)? $(,)?) => {
+        $crate::export_core!(@export $emulator, Some($crate::PixelFormat::$format) $(, geometry = $geometry)?);
+    };
+    ($emulator:ty $(, geometry = $geometry:expr)? $(,)?) => {
+        $crate::export_core!(@export $emulator, None $(, geometry = $geometry)?);
+    };
+    (@export $emulator:ty, $format:expr $(, geometry = $geometry:expr)?) => {
         const _: () = {
             use $crate::{sys, Callback};
             use std::ffi::{c_char, c_void};
             std::thread_local! {
                 static STATE: std::cell::RefCell<$crate::State<$emulator>> = Default::default();
             }
+            extern "C" fn context_reset() { CORE.context_reset() }
+            extern "C" fn context_destroy() { CORE.context_destroy() }
             // SAFETY: STATE is private to this one static export instance.
             #[allow(unsafe_code)]
             static CORE: $crate::Export<$emulator> =
-                unsafe { $crate::Export::new(&STATE, $crate::PixelFormat::$format) }
+                unsafe { $crate::Export::new(&STATE, $format, context_reset, context_destroy) }
                     $(.with_geometry($geometry))?;
 
             $crate::libretro_symbols! {

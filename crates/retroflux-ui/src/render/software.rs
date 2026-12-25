@@ -3,10 +3,10 @@ use std::ops::Range;
 
 use cosmic_text::SwashCache;
 
-use super::{Image, Quad, SIDE, image_key, prepare};
+use super::{Image, Prepared, Quad, SIDE, image_key, prepare};
 use crate::{Frame, Ui};
 
-/// Composites UI directly over a host-owned RGB565 surface.
+/// Renders UI onto an RGB565 surface or a transparent RGBA8 overlay.
 pub struct SoftwareRenderer {
     swash: SwashCache,
     edges: Vec<usize>,
@@ -47,6 +47,39 @@ impl SoftwareRenderer {
         if required.is_none_or(|n| n > pixels.len()) {
             return Err("RGB565 surface is too small for the UI viewport and stride".into());
         }
+        let prepared = self.prepare(ui, frame)?;
+        self.rasterize(prepared, pixels, stride, frame.aperture);
+        Ok(())
+    }
+
+    /// Render the physical viewport as tightly packed, top-down premultiplied
+    /// RGBA8 UNORM. Composite over video with ONE, ONE_MINUS_SRC_ALPHA.
+    /// Untouched pixels are transparent black. The output is limited to 256 MiB
+    /// in addition to the primitive, atlas and image limits of [`Self::draw`].
+    pub fn draw_overlay<M>(&mut self, ui: &mut Ui, frame: &Frame<M>) -> Result<Vec<u8>, String> {
+        let width = frame.viewport.width as usize;
+        let height = frame.viewport.height as usize;
+        let bytes = width
+            .checked_mul(height)
+            .and_then(|n| n.checked_mul(4))
+            .filter(|&n| n <= 256 * 1024 * 1024)
+            .ok_or("UI overlay exceeds 256 MiB")?;
+        let prepared = self.prepare(ui, frame)?;
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(bytes)
+            .map_err(|e| format!("Cannot allocate UI overlay: {e}"))?;
+        pixels.resize(bytes, 0);
+        self.rasterize(
+            prepared,
+            pixels.as_chunks_mut::<4>().0,
+            width,
+            frame.aperture,
+        );
+        Ok(pixels)
+    }
+
+    fn prepare<'a, M>(&mut self, ui: &mut Ui, frame: &'a Frame<M>) -> Result<Prepared<'a>, String> {
         // Bound instance storage as well as texture data on memory-limited hosts.
         if frame.paint.len() > 16_384 {
             return Err("UI exceeds software primitive budget".into());
@@ -61,13 +94,18 @@ impl SoftwareRenderer {
                     .ok_or("UI exceeds software image budget")?;
             }
         }
-        let mut surface = Surface::new(
-            pixels,
-            stride,
-            prepared.viewport,
-            frame.aperture,
-            &mut self.edges,
-        );
+        Ok(prepared)
+    }
+
+    fn rasterize<P: Pixel>(
+        &mut self,
+        prepared: Prepared<'_>,
+        pixels: &mut [P],
+        stride: usize,
+        aperture: f32,
+    ) {
+        let mut surface =
+            Surface::new(pixels, stride, prepared.viewport, aperture, &mut self.edges);
         let mut images = prepared.images.into_iter().peekable();
         for (atlas, range) in prepared.batches {
             for index in range {
@@ -79,21 +117,20 @@ impl SoftwareRenderer {
                 }
             }
         }
-        Ok(())
     }
 }
 
-struct Surface<'a> {
-    pixels: &'a mut [u16],
+struct Surface<'a, P> {
+    pixels: &'a mut [P],
     stride: usize,
     width: usize,
     height: usize,
     edges: &'a [usize],
 }
 
-impl<'a> Surface<'a> {
+impl<'a, P> Surface<'a, P> {
     fn new(
-        pixels: &'a mut [u16],
+        pixels: &'a mut [P],
         stride: usize,
         [w, h]: [u32; 2],
         radius: f32,
@@ -128,7 +165,7 @@ impl<'a> Surface<'a> {
         &mut self,
         x: Range<usize>,
         rows: Range<usize>,
-        mut paint: impl FnMut(usize, Range<usize>, &mut [u16]),
+        mut paint: impl FnMut(usize, Range<usize>, &mut [P]),
     ) {
         let mut draw = |y: usize, span: Range<usize>| {
             let offset = y * self.stride;
@@ -158,7 +195,7 @@ impl<'a> Surface<'a> {
     }
 }
 
-fn draw_image(surface: &mut Surface<'_>, quad: &Quad, image: &Image) {
+fn draw_image<P: Pixel>(surface: &mut Surface<'_, P>, quad: &Quad, image: &Image) {
     let src: &[[u8; 4]] = bytemuck::cast_slice(&image.pixels);
     let pitch = image.width as usize;
     if image.rotation != [1., 0.] {
@@ -245,8 +282,8 @@ fn draw_image(surface: &mut Surface<'_>, quad: &Quad, image: &Image) {
     });
 }
 
-fn composite_row(
-    dst: &mut [u16],
+fn composite_row<P: Pixel>(
+    dst: &mut [P],
     samples: impl Iterator<Item = [u8; 4]>,
     opacity: f32,
     dither: bool,
@@ -259,29 +296,28 @@ fn composite_row(
         // splits a scanline. Oppose green to red/blue to limit luma variation.
         const BAYER: [[u16; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
         let thresholds = BAYER[y % 4];
-        for (i, (pixel, [r, g, b, a])) in pairs.enumerate() {
+        for (i, (pixel, sample)) in pairs.enumerate() {
             let bias = thresholds[(x + i) % 4] * 16 + 8;
-            if a != 255 {
-                *pixel = blend_biased(*pixel, [r, g, b, a], u32::from(bias) * 255);
-                continue;
-            }
-            let rb = |v| (u16::from(v) * 31 + bias) / 255;
-            let green = (u16::from(g) * 63 + (255 - bias)) / 255;
-            *pixel = rb(r) << 11 | green << 5 | rb(b);
+            *pixel = pixel.dithered(sample, bias);
         }
     } else if opacity == 1. {
         for (pixel, sample) in pairs {
-            composite(pixel, sample);
+            *pixel = pixel.blend(sample);
         }
     } else {
         for (pixel, mut sample) in pairs {
             sample[3] = (f32::from(sample[3]) * opacity + 0.5) as u8;
-            composite(pixel, sample);
+            *pixel = pixel.blend(sample);
         }
     }
 }
 
-fn draw_rotated(surface: &mut Surface<'_>, quad: &Quad, image: &Image, src: &[[u8; 4]]) {
+fn draw_rotated<P: Pixel>(
+    surface: &mut Surface<'_, P>,
+    quad: &Quad,
+    image: &Image,
+    src: &[[u8; 4]],
+) {
     let [left, top, width, height] = quad.bounds;
     let [x0, y0, x1, y1] = quad.visible;
     let start = x0 as usize;
@@ -312,23 +348,48 @@ fn draw_rotated(surface: &mut Surface<'_>, quad: &Quad, image: &Image, src: &[[u
             let ty = if image.flip_y { last - ty } else { ty };
             let mut sample = src[ty * pitch + tx];
             sample[3] = (f32::from(sample[3]) * (a + slope * v) + 0.5) as u8;
-            composite(pixel, sample);
+            *pixel = pixel.blend(sample);
         }
     });
 }
 
-fn composite(pixel: &mut u16, [r, g, b, a]: [u8; 4]) {
-    match a {
-        0 => (),
-        255 => {
-            let channel = |c: u8, max| (u16::from(c) * max + 127) / 255;
-            *pixel = channel(r, 31) << 11 | channel(g, 63) << 5 | channel(b, 31);
-        }
-        _ => *pixel = blend(*pixel, [r, g, b, a]),
+trait Pixel: Copy + Default {
+    fn blend(self, color: [u8; 4]) -> Self;
+
+    // Only RGB565 needs quantization noise for gradients.
+    fn dithered(self, color: [u8; 4], _bias: u16) -> Self {
+        self.blend(color)
     }
 }
 
-fn draw_quad(surface: &mut Surface<'_>, quad: &Quad, texels: &[[u8; 4]], pitch: usize) {
+impl Pixel for u16 {
+    fn blend(self, [r, g, b, a]: [u8; 4]) -> Self {
+        match a {
+            0 => self,
+            255 => {
+                let channel = |c: u8, max| (u16::from(c) * max + 127) / 255;
+                channel(r, 31) << 11 | channel(g, 63) << 5 | channel(b, 31)
+            }
+            _ => blend_biased(self, [r, g, b, a], 255 * 255 / 2),
+        }
+    }
+
+    fn dithered(self, [r, g, b, a]: [u8; 4], bias: u16) -> Self {
+        if a != 255 {
+            return blend_biased(self, [r, g, b, a], u32::from(bias) * 255);
+        }
+        let rb = |v| (u16::from(v) * 31 + bias) / 255;
+        let green = (u16::from(g) * 63 + (255 - bias)) / 255;
+        rb(r) << 11 | green << 5 | rb(b)
+    }
+}
+
+fn draw_quad<P: Pixel>(
+    surface: &mut Surface<'_, P>,
+    quad: &Quad,
+    texels: &[[u8; 4]],
+    pitch: usize,
+) {
     let [x0, y0, x1, y1] = quad.visible;
     let [left, top, width, height] = quad.bounds;
     let start = x0.floor() as usize;
@@ -343,10 +404,10 @@ fn draw_quad(surface: &mut Surface<'_>, quad: &Quad, texels: &[[u8; 4]], pitch: 
         // Most backgrounds and full-screen dimmers need no coverage math.
         if solid {
             if quad.color[3] == 255 {
-                row.fill(blend(0, quad.color));
+                row.fill(P::default().blend(quad.color));
             } else {
                 for pixel in row {
-                    *pixel = blend(*pixel, quad.color);
+                    *pixel = pixel.blend(quad.color);
                 }
             }
             return;
@@ -386,14 +447,10 @@ fn draw_quad(surface: &mut Surface<'_>, quad: &Quad, texels: &[[u8; 4]], pitch: 
             }
             color[3] = (f32::from(color[3]) * coverage + 0.5) as u8;
             if color[3] != 0 {
-                *pixel = blend(*pixel, color);
+                *pixel = pixel.blend(color);
             }
         }
     });
-}
-
-fn blend(dst: u16, color: [u8; 4]) -> u16 {
-    blend_biased(dst, color, 255 * 255 / 2)
 }
 
 fn blend_biased(dst: u16, [r, g, b, a]: [u8; 4], bias: u32) -> u16 {
@@ -407,6 +464,23 @@ fn blend_biased(dst: u16, [r, g, b, a]: [u8; 4], bias: u32) -> u16 {
         ((sum + rounding) / SCALE) as u16
     };
     channel(r, 11, 31) << 11 | channel(g, 5, 63) << 5 | channel(b, 0, 31)
+}
+
+impl Pixel for [u8; 4] {
+    fn blend(self, [r, g, b, a]: [u8; 4]) -> Self {
+        // Straight source over premultiplied destination. For the alpha channel
+        // the source contribution is simply a, not a squared.
+        let alpha = u16::from(a);
+        let channel = |src: u8, old: u8| {
+            ((u16::from(src) * alpha + u16::from(old) * (255 - alpha) + 127) / 255) as u8
+        };
+        [
+            channel(r, self[0]),
+            channel(g, self[1]),
+            channel(b, self[2]),
+            channel(255, self[3]),
+        ]
+    }
 }
 
 #[cfg(test)]

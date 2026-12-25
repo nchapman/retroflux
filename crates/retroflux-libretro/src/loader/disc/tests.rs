@@ -18,6 +18,9 @@ struct Drive {
     images: u32,
     refuse: Option<Action>,
     on_count: Option<u32>,
+    on_label: Option<u32>,
+    response: Option<(&'static [u8], bool)>,
+    queries: Vec<u32>,
     actions: Vec<Action>,
 }
 
@@ -67,7 +70,40 @@ extern "C" fn count() -> u32 {
 const LEGACY: u32 = RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE;
 const EXT: u32 = RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE;
 
+unsafe extern "C" fn label(index: u32, out: *mut std::ffi::c_char, len: usize) -> bool {
+    let (cmd, response) = DRIVE.with_borrow_mut(|d| {
+        d.queries.push(index);
+        (d.on_label, d.response)
+    });
+    if let Some(cmd) = cmd {
+        // SAFETY: The fixture only requests shutdown or deregistration.
+        unsafe { callbacks::environment(cmd, ptr::null_mut()) };
+    }
+    let (bytes, success) = response.unwrap_or((b"Bonus\0ignored", true));
+    // SAFETY: The caller provides len writable bytes disjoint from the fixture.
+    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), out.cast(), bytes.len().min(len)) };
+    success
+}
+
+unsafe extern "C" fn path(index: u32, out: *mut std::ffi::c_char, len: usize) -> bool {
+    let bytes = b"../disc.cue\0";
+    if index != 2 || len < bytes.len() {
+        return false;
+    }
+    // SAFETY: The caller provides len writable bytes disjoint from the fixture.
+    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), out.cast(), bytes.len()) };
+    true
+}
+
 fn register(cmd: u32) -> Environment {
+    register_with(cmd, None, None)
+}
+
+fn register_with(
+    cmd: u32,
+    get_image_label: retro_get_image_label_t,
+    get_image_path: retro_get_image_path_t,
+) -> Environment {
     DRIVE.replace(Drive {
         images: 3,
         ..Drive::default()
@@ -98,8 +134,8 @@ fn register(cmd: u32) -> Environment {
         replace_image_index: None,
         add_image_index: None,
         set_initial_image: None,
-        get_image_path: None,
-        get_image_label: None,
+        get_image_path,
+        get_image_label,
     };
     let data = match cmd {
         LEGACY => (&raw mut legacy).cast(),
@@ -301,4 +337,80 @@ fn nested_shutdown_or_deregistration_stops_before_eject() {
         );
         assert!(actions().is_empty());
     }
+}
+
+#[test]
+fn image_text_is_optional_per_hook_and_never_changes_the_drive() {
+    for cmd in [LEGACY, EXT] {
+        let mut env = register(cmd);
+        assert_eq!(image_text(&mut env, 0, ImageText::Label).unwrap(), None);
+        assert_eq!(image_text(&mut env, 0, ImageText::Path).unwrap(), None);
+    }
+    let mut env = register_with(EXT, Some(label), None);
+    DRIVE.with_borrow_mut(|d| d.open = true);
+    assert_eq!(
+        image_text(&mut env, 1, ImageText::Label)
+            .unwrap()
+            .as_deref(),
+        Some("Bonus")
+    );
+    assert_eq!(image_text(&mut env, 1, ImageText::Path).unwrap(), None);
+    for index in [3, u32::MAX] {
+        assert_eq!(image_text(&mut env, index, ImageText::Label).unwrap(), None);
+    }
+    DRIVE.with_borrow_mut(|d| d.images = 0);
+    assert_eq!(image_text(&mut env, 0, ImageText::Label).unwrap(), None);
+    DRIVE.with_borrow(|d| assert_eq!(d.queries, [1]));
+    assert!(actions().is_empty());
+
+    let mut env = register_with(EXT, None, Some(path));
+    assert_eq!(
+        image_text(&mut env, 2, ImageText::Path).unwrap().as_deref(),
+        Some("../disc.cue")
+    );
+    assert_eq!(image_text(&mut env, 2, ImageText::Label).unwrap(), None);
+    assert!(actions().is_empty());
+}
+
+#[test]
+fn image_text_requires_success_and_nonempty_terminated_utf8() {
+    let mut env = register_with(EXT, Some(label), None);
+    for response in [
+        (&b"ignored\0"[..], false),
+        (b"\0", true),
+        (b"unterminated", true),
+        (b"\xff\0", true),
+        (&[b'x'; 4096], true),
+    ] {
+        DRIVE.with_borrow_mut(|d| d.response = Some(response));
+        assert_eq!(image_text(&mut env, 0, ImageText::Label).unwrap(), None);
+    }
+}
+
+#[test]
+fn image_text_checks_registration_and_routes_each_callback() {
+    let mut env = register_with(EXT, Some(label), None);
+    DRIVE.with_borrow_mut(|d| d.on_count = Some(LEGACY));
+    assert_eq!(image_text(&mut env, 0, ImageText::Label).unwrap(), None);
+    DRIVE.with_borrow(|d| assert!(d.queries.is_empty()));
+
+    let mut env = register_with(EXT, Some(label), None);
+    DRIVE.with_borrow_mut(|d| d.on_label = Some(EXT));
+    assert_eq!(image_text(&mut env, 0, ImageText::Label).unwrap(), None);
+    assert!(env.discs.is_none());
+
+    let mut env = register_with(EXT, Some(label), None);
+    DRIVE.with_borrow_mut(|d| d.on_label = Some(RETRO_ENVIRONMENT_SHUTDOWN));
+    assert!(matches!(
+        image_text(&mut env, 0, ImageText::Label),
+        Err(CoreError::Shutdown)
+    ));
+
+    let mut outer = register(LEGACY);
+    let mut inner = register_with(EXT, Some(label), None);
+    let result = invoke(&mut outer, None, false, || {
+        image_text(&mut inner, 0, ImageText::Label)
+    })
+    .unwrap();
+    assert!(matches!(result, Err(CoreError::Callback(_))));
 }

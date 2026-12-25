@@ -5,11 +5,25 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+gl = ["dep:retroflux-graphics", "retroflux-graphics/gl"]
+# GLES alone selects ES 2.0; explicit tiers can be combined for negotiation tests.
+gles = ["dep:retroflux-graphics", "retroflux-graphics/gles"]
+gles30 = ["gles"]
+gles31 = ["gles"]
+gles32 = ["gles"]
+vulkan = ["dep:retroflux-graphics", "retroflux-graphics/vulkan"]
+
 [dependencies]
+retroflux-graphics = { workspace = true, optional = true }
 retroflux-sdk.workspace = true
 
 [dev-dependencies]
 retroflux-test-host.workspace = true
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

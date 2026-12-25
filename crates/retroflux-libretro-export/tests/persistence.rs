@@ -251,11 +251,14 @@ fn options_battery_and_states_follow_the_loaded_session() {
         assert_eq!(retro_serialize_size(), 2);
         assert!(!retro_serialize(ptr::null_mut(), 2));
         assert!(!retro_unserialize(ptr::null(), 2));
-        for len in [0, 1, 3] {
+        for len in [0, 1] {
             assert!(!retro_serialize(bytes.cast(), len));
             assert!(!retro_unserialize(bytes.cast(), len));
         }
-        assert!(retro_serialize(bytes.cast(), 2));
+        // A frontend may reuse a larger allocation. Only the reported
+        // state prefix belongs to the serializer, not the trailing byte.
+        assert!(retro_serialize(bytes.cast(), 3));
+        assert!(!retro_unserialize(bytes.cast(), 3));
         assert_eq!(bytes.sub(1).cast::<[u8; 4]>().read(), [0xaa, 2, 0, 0xaa]);
         assert!(!retro_unserialize([254_u8; 2].as_ptr().cast(), 2));
         assert!(!SHUTDOWN.get());

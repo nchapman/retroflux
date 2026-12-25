@@ -97,8 +97,18 @@ fn select_after_a_blocked_drawable_keeps_the_freshest_upload() -> Result<()> {
         Ok(Some(()))
     })?
     .unwrap();
-    assert_eq!(video.take_upload()?.unwrap().2, [0, 0, 3, 255]);
+    assert_eq!(video.unwrap().take_upload()?.unwrap().2, [0, 0, 3, 255]);
     assert_eq!(geometry.aspect_ratio, Some(3.0));
+    let (_, video, _) = select_latest(&mut rx, || {
+        tx.invalidate();
+        Ok(Some(()))
+    })?
+    .unwrap();
+    assert!(
+        video.is_none(),
+        "present black rather than dropping the drawable"
+    );
+    assert!(rx.latest().is_none());
     Ok(())
 }
 
@@ -327,6 +337,38 @@ fn gpu_pooled_frames_keep_only_the_current_lease_and_never_receive_uploads() -> 
     assert_eq!(Arc::strong_count(&textures[4]), 1);
     renderer.set_texture(Arc::clone(&textures[4]))?;
     assert_eq!(draw_row(&mut renderer, 1)?, [BLACK, GREY, BLACK]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU; run mise run video:check"]
+fn gpu_bgra_leases_match_rgba_uploads_with_and_without_srgb() -> Result<()> {
+    use wgpu::TextureFormat::*;
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    for (output, input) in [(Rgba8Unorm, Bgra8Unorm), (Rgba8UnormSrgb, Bgra8UnormSrgb)] {
+        let mut renderer = Renderer::new(&adapter, output)?;
+        let image = Image::new(
+            &renderer.device,
+            &renderer.image_layout,
+            input,
+            (1, 1),
+            "BGRA slot",
+            wgpu::TextureUsages::COPY_DST,
+        );
+        image.write(&renderer.queue, &[0, 128, 255, 255]);
+        renderer.set_texture(Arc::new(image.view.texture().clone()))?;
+        assert_eq!(
+            draw_row(&mut renderer, 1)?,
+            [BLACK, [255, 128, 0, 255], BLACK]
+        );
+        renderer.set_shader_passes(&[SWAP])?;
+        assert_eq!(
+            draw_row(&mut renderer, 1)?,
+            [BLACK, [0, 128, 255, 255], BLACK]
+        );
+    }
     Ok(())
 }
 

@@ -6,8 +6,10 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-gles = ["dep:retroflux-video"]
-gpu = ["dep:retroflux-gpu", "dep:wgpu"]
+gl = ["retroflux-graphics/gl"]
+vulkan = ["retroflux-graphics/vulkan"]
+gles = ["retroflux-graphics/gles", "dep:retroflux-video", "retroflux-video/gles"]
+gpu = ["dep:retroflux-gpu", "dep:wgpu", "dep:naga", "dep:winit", "dep:retroflux-video"]
 
 [dependencies]
 libloading.workspace = true
@@ -19,10 +21,16 @@ retroflux-libretro-sys.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 retroflux-gpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
-retroflux-video = { workspace = true, optional = true, features = ["gles"] }
-ash.workspace = true
-glow.workspace = true
+retroflux-video = { workspace = true, optional = true }
+naga = { version = "31", optional = true, features = ["wgsl-in", "spv-out", "glsl-out"] }
+winit = { workspace = true, optional = true }
 khronos-egl.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+retroflux-graphics = { workspace = true, optional = true }
+glow.workspace = true
+ash.workspace = true
+retroflux-libretro-sys = { workspace = true, features = ["vulkan"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 pollster.workspace = true

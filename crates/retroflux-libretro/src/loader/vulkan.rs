@@ -1,5 +1,6 @@
-//! Linux libretro Vulkan backend. The context and interface outlive the core's
-//! reset/destroy pair. Rendering is offscreen, with optional external GPU output.
+//! Vulkan devices for libretro cores and offscreen SDK hosts on Linux and
+//! macOS. The context and interface outlive the core's
+//! reset/destroy pair. Offscreen transfer and direct WSI share core synchronization.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -9,13 +10,19 @@ use std::sync::{Arc, LazyLock};
 use ash::Entry;
 
 mod abi;
+#[cfg(all(test, target_os = "linux", feature = "gpu"))]
+mod bench;
 mod context;
 mod frame;
-#[cfg(feature = "gpu")]
+#[cfg(all(target_os = "linux", feature = "gpu"))]
 mod gpu;
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+mod native;
+#[cfg(feature = "vulkan")]
+pub(super) mod offscreen;
 mod readback;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use abi::Interface;
 pub(super) use abi::Negotiation;
@@ -25,21 +32,42 @@ use readback::Readback;
 
 // Keep the loader mapped alongside native cores, including between sessions.
 static ENTRY: LazyLock<Result<Entry, String>> = LazyLock::new(|| {
-    // SAFETY: ash loads the system Vulkan loader (libvulkan.so.1) on Linux.
-    unsafe { Entry::load() }.map_err(|e| format!("loading Vulkan: {e}"))
+    // SAFETY: Load the platform Vulkan ABI and retain it for the process.
+    let entry = unsafe { Entry::load() };
+    #[cfg(target_os = "macos")]
+    let entry = entry.or_else(|loader_error| {
+        // MoltenVK also exports the loader ABI directly. Homebrew's prefix on
+        // Apple Silicon is not in the default dynamic library search path.
+        #[cfg(target_arch = "aarch64")]
+        const BREW: &str = "/opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib";
+        #[cfg(not(target_arch = "aarch64"))]
+        const BREW: &str = "/usr/local/opt/molten-vk/lib/libMoltenVK.dylib";
+        for name in ["libvulkan.1.dylib", "libMoltenVK.dylib", BREW] {
+            // SAFETY: Use the same Vulkan ABI and lifetime as the default loader.
+            if let Ok(entry) = unsafe { Entry::load_from(name) } {
+                return Ok(entry);
+            }
+        }
+        Err(loader_error)
+    });
+    entry.map_err(|e| format!("loading Vulkan: {e}"))
 });
 
 pub(super) struct Vulkan {
     entry: &'static Entry,
     // Imported device children must drop before the session's device.
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     output: RefCell<gpu::State>,
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    window: Option<super::NativeWindow>,
     active: Option<Rc<Session>>,
 }
 
 struct Session {
     // Drop the frontend's device children first. Keep both addresses exposed
     // to C stable and live through negotiated device/instance cleanup.
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    native: Option<RefCell<native::Presenter>>,
     readback: RefCell<Readback>,
     context: Context,
     interface: Interface,
@@ -50,31 +78,129 @@ impl Vulkan {
     pub(super) fn new() -> Result<Self, String> {
         Ok(Self {
             entry: ENTRY.as_ref().map_err(Clone::clone)?,
-            #[cfg(feature = "gpu")]
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
             output: RefCell::default(),
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            window: None,
             active: None,
         })
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn presents_natively(&self) -> bool {
+        self.window.is_some()
     }
 
     pub(super) fn prepare(&mut self, hooks: Negotiation) -> Result<(), String> {
         if self.active.is_some() {
             return Err("Vulkan context already prepared".into());
         }
+        let result = self.create_session(hooks);
+        // Before context_reset the frontend may retry its own initialization,
+        // never a core's possibly stateful instance/device callbacks.
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        if let Err(error) = &result
+            && self.window.is_some()
+            && hooks.base.version == 0
+        {
+            eprintln!("Wayland Vulkan unavailable: {error}; using offscreen Vulkan");
+            self.window = None;
+            return self.create_session(hooks);
+        }
+        result
+    }
+
+    fn create_session(&mut self, hooks: Negotiation) -> Result<(), String> {
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        let context = match &self.window {
+            Some(window) => Context::new_native(self.entry, hooks, window)?,
+            None => Context::new(self.entry, hooks)?,
+        };
+        #[cfg(not(all(target_os = "linux", feature = "gpu")))]
         let context = Context::new(self.entry, hooks)?;
         let readback = Readback::new(&context)?;
         let shared = Arc::new(Shared::default());
-        let interface = Interface::new(
+        let interface = frame::interface(
             &context,
             self.entry.static_fn().get_instance_proc_addr,
             &shared,
         );
         self.active = Some(Rc::new(Session {
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            native: self
+                .window
+                .clone()
+                .map(|window| {
+                    native::Presenter::new(self.entry, &context, window, shared.clone())
+                        .map(RefCell::new)
+                })
+                .transpose()?,
             readback: RefCell::new(readback),
             context,
             interface,
             shared,
         }));
         Ok(())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn set_native(&mut self, window: super::NativeWindow) {
+        self.window = Some(window);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn present_native(
+        &self,
+        width: u32,
+        height: u32,
+        flip: bool,
+        aspect: Option<f32>,
+    ) -> Result<(), String> {
+        let active = self.active.as_ref().ok_or("Vulkan frame before reset")?;
+        let mut presenter = active
+            .native
+            .as_ref()
+            .ok_or("no native Vulkan window")?
+            .borrow_mut();
+        active
+            .shared
+            .refresh(false, |frame| {
+                presenter.present(&active.context, frame, (width, height), flip, aspect)
+            })
+            .map_err(String::from)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn invalidate_native(&self) {
+        if let Some(target) = self.active.as_ref().and_then(|s| s.native.as_ref()) {
+            target.borrow_mut().invalidate_frame();
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn redraw_native(&self) -> Result<(), String> {
+        let active = self.active.as_ref().ok_or("Vulkan redraw before reset")?;
+        active
+            .native
+            .as_ref()
+            .ok_or("no native Vulkan window")?
+            .borrow_mut()
+            .redraw(&active.context)
+            .map_err(String::from)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn capture_native(&self) -> Result<Option<super::native::Capture>, String> {
+        let Some(active) = &self.active else {
+            return Ok(None);
+        };
+        active
+            .native
+            .as_ref()
+            .ok_or("no native Vulkan window")?
+            .borrow()
+            .capture(&active.context, &mut active.readback.borrow_mut())
+            .map_err(String::from)
     }
 
     pub(super) unsafe fn interface(&self, data: *mut c_void) -> bool {
@@ -89,12 +215,12 @@ impl Vulkan {
         true
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub(super) fn connect(&mut self, output: retroflux_gpu::Output) -> Result<(), String> {
         self.output.get_mut().connect(output)
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub(super) fn render(
         &self,
         width: u32,
@@ -112,7 +238,7 @@ impl Vulkan {
         height: u32,
         pixels: &mut Vec<u8>,
     ) -> Result<(), &'static str> {
-        #[cfg(feature = "gpu")]
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
         self.output.borrow().check_read()?;
         let active = self.active.as_ref().ok_or("Vulkan frame before reset")?;
         check_dimensions(width, height)?;
@@ -128,8 +254,16 @@ impl Vulkan {
         })
     }
 
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn drain(&self) -> Result<(), &'static str> {
+        if let Some(target) = self.active.as_ref().and_then(|s| s.native.as_ref()) {
+            target.borrow().drain()?;
+        }
+        self.output.borrow().drain()
+    }
+
     pub(super) fn repeat(&self) -> Result<(), &'static str> {
-        #[cfg(feature = "gpu")]
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
         self.output.borrow().check()?;
         let active = self
             .active
@@ -139,7 +273,15 @@ impl Vulkan {
             active
                 .readback
                 .borrow()
-                .submit(&active.context, &active.shared, frame)
+                .submit(&active.context, &active.shared, frame)?;
+            // Even a duplicate with no commands advances the sync index.
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            if let Some(target) = &active.native {
+                target.borrow().retire_next()?;
+            } else {
+                self.output.borrow().retire_next(&active.shared)?;
+            }
+            Ok(())
         })
     }
 }

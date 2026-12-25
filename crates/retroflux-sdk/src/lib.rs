@@ -12,12 +12,13 @@ mod session;
 
 pub use content::PathContent;
 pub use firmware::{Firmware, FirmwareRequirement, MAX_FIRMWARE_BYTES, valid_firmware_name};
-pub use frame::{FrameContext, Pixels};
+pub use frame::{FrameContext, Pixels, RendererAccess};
 pub use memory::{BankWindow, InspectMemory, LogicalAddress, MemoryRegion};
 pub use options::{CoreOption, InputDescriptor, OptionCategory, OptionMetadata};
 pub use retroflux_core::{
     AvInfo, Button, Control, Device, Geometry, Joypad, Location, RumbleMotor, Step, StereoSample,
 };
+pub use retroflux_core::{PixelFormat, graphics::*};
 pub use session::NativeSession;
 
 /// Core-specific errors can be propagated with `?` without a shared error enum.
@@ -60,6 +61,8 @@ pub trait ObservedEmulator<O: ?Sized>: Emulator {
 /// One loaded machine. The SDK owns polling and host negotiation, not the machine state.
 pub trait Emulator: Sized {
     const INFO: CoreInfo;
+    /// Optional direct renderers. Existing software cores need not declare a format.
+    const VIDEO: Video = Video::SOFTWARE;
     /// Fixed battery storage exposed through [`FrameContext::save_ram`], at most 16 MiB.
     const SAVE_RAM_BYTES: usize = 0;
     /// Independent real-time clock storage exposed through [`FrameContext::rtc`], at most 16 MiB.
@@ -166,6 +169,22 @@ pub trait Emulator: Sized {
     /// Current video RAM, not rendered pixels. Same contract as [`Self::system_ram`].
     fn video_ram(&self) -> &[u8] {
         &[]
+    }
+
+    /// Whether this load draws on a GPU if the host has one that suits it.
+    /// Sampled once after configured load. Return false when an option selects
+    /// software: hosts then leave their graphics alone and expect the declared
+    /// [`Self::VIDEO`] pixel fallback, without which declining fails the load.
+    fn wants_hardware(&self) -> bool {
+        true
+    }
+
+    /// How much larger than the core's ordinary frames this load may present,
+    /// per axis. Sampled once after configured load, and always positive.
+    /// Override when an option raises the internal resolution; the libretro
+    /// exporter then reserves correspondingly larger bounds for this load only.
+    fn video_scale(&self) -> u32 {
+        1
     }
 
     /// Sampled once after configured load. Override for content-dependent RAM.

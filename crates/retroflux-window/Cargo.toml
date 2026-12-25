@@ -5,10 +5,15 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Build the example with the SDK's optional producer adapters.
+sdk-graphics = ["retroflux-pulse/gl", "retroflux-pulse/vulkan", "retroflux-libretro/gl", "retroflux-libretro/vulkan", "retroflux-libretro/gpu"]
+
 [dependencies]
 winit.workspace = true
 
 [dev-dependencies]
+retroflux-libretro.workspace = true
 retroflux-core.workspace = true
 retroflux-input.workspace = true
 retroflux-player.workspace = true
@@ -18,6 +23,11 @@ retroflux-library.workspace = true
 retroflux-ui = { workspace = true, features = ["gpu"] }
 retroflux-video = { workspace = true, features = ["gpu"] }
 wgpu.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+retroflux-audio.workspace = true
+retroflux-gpu.workspace = true
+pollster.workspace = true
 
 [lints]
 workspace = true

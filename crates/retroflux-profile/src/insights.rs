@@ -11,9 +11,9 @@ pub(super) const LIMIT: usize = 12;
 
 #[derive(Serialize)]
 pub(super) struct Association<'a> {
-    active_frames: usize,
+    pub active_frames: usize,
     pub counter: &'a str,
-    delta_r: Option<f64>,
+    pub delta_r: Option<f64>,
     pub r: f64,
     pub slow_mean: f64,
     pub typical_mean: f64,
@@ -69,6 +69,94 @@ impl Cohorts {
             return None;
         }
         Some(Self { slow, typical })
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct LocalSignal {
+    pub counter: String,
+    pub delta_r: f64,
+    pub r: f64,
+    pub same_counts: Vec<String>,
+}
+
+// Re-screen all counters inside the exception, not just the route's top 12.
+pub(super) fn local_signals(
+    case: &super::CaseReport,
+    range: std::ops::Range<usize>,
+) -> Vec<LocalSignal> {
+    let times: Vec<_> = case.ns.as_array().unwrap()[range.clone()]
+        .iter()
+        .map(|t| (2. * t.as_f64().unwrap()) as u64)
+        .collect();
+    let Some(cohorts) = Cohorts::new(&times, &mut vec![]) else {
+        return vec![];
+    };
+    let mut signals: Vec<_> = case
+        .counters
+        .iter()
+        .filter_map(|(key, series)| {
+            let counts = &series[range.clone()];
+            let link = cohorts.link(
+                key,
+                &times,
+                counts,
+                counts.iter().filter(|&&n| n != 0).count(),
+            )?;
+            let delta_r = link.delta_r?;
+            (link.r >= 0.5
+                && delta_r >= 0.3
+                && link.active_frames >= 5
+                && link.slow_mean > link.typical_mean)
+                .then(|| LocalSignal {
+                    counter: key.clone(),
+                    r: link.r,
+                    delta_r,
+                    same_counts: vec![],
+                })
+        })
+        .collect();
+    signals.sort_by(|a, b| (b.r + b.delta_r).total_cmp(&(a.r + a.delta_r)));
+    // Identical traces can't distinguish hypotheses. Keep their names
+    // available for plotting, without spending three slots on one shape.
+    let mut distinct: Vec<LocalSignal> = Vec::new();
+    for signal in signals {
+        let series = &case.counters[&signal.counter][range.clone()];
+        if let Some(other) = distinct
+            .iter_mut()
+            .find(|s| &case.counters[&s.counter][range.clone()] == series)
+        {
+            if other.same_counts.len() < 3 {
+                other.same_counts.push(signal.counter);
+            }
+        } else if distinct.len() < 3 {
+            distinct.push(signal);
+        }
+    }
+    distinct
+}
+
+impl Cohorts {
+    fn link<'a>(
+        &self,
+        counter: &'a str,
+        times: &[u64],
+        counts: &[u64],
+        active_frames: usize,
+    ) -> Option<Association<'a>> {
+        Some(Association {
+            counter,
+            active_frames,
+            r: pearson(
+                times
+                    .iter()
+                    .zip(counts)
+                    .map(|(&a, &b)| (a as i64, b as i64)),
+            )?,
+            delta_r: pearson(changes(times).zip(changes(counts))),
+            slow_mean: mean(counts, &self.slow),
+            typical_mean: mean(counts, &self.typical),
+        })
     }
 }
 
@@ -133,22 +221,9 @@ pub(super) fn inspect(case: &Case, times: &[u64], suite: &mut Suite, focus: Opti
     let mut selected = None;
     for (key, counts) in &case.counters {
         let active = counts.iter().filter(|&&x| x != 0).count();
-        let link = cohorts.as_ref().and_then(|c| {
-            let r = pearson(
-                times
-                    .iter()
-                    .zip(counts)
-                    .map(|(&a, &b)| (a as i64, b as i64)),
-            )?;
-            Some(Association {
-                counter: key,
-                active_frames: active,
-                r,
-                delta_r: pearson(changes(times).zip(changes(counts))),
-                slow_mean: mean(counts, &c.slow),
-                typical_mean: mean(counts, &c.typical),
-            })
-        });
+        let link = cohorts
+            .as_ref()
+            .and_then(|c| c.link(key, times, counts, active));
         suite.counter(&case.name, key, active, link.as_ref());
         if focus == Some(key) {
             let sum = counts.iter().copied().map(u128::from).sum::<u128>();

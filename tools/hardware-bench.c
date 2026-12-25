@@ -1,7 +1,10 @@
 /* Contentless Linux GL fixture. Compile with WIDTH and HEIGHT fixed per run. */
+#define _POSIX_C_SOURCE 200809L
 #include "libretro.h"
+#include "hardware-timing.h"
 #include <GL/glcorearb.h>
 #include <assert.h>
+#include <string.h>
 
 static retro_environment_t environment;
 static retro_video_refresh_t video;
@@ -35,7 +38,7 @@ void retro_set_environment(retro_environment_t cb)
 void retro_get_system_info(struct retro_system_info *info)
 {
     *info = (struct retro_system_info){
-        .library_name = "GL benchmark", .library_version = "1", .valid_extensions = ""
+        .library_name = "GL benchmark", .library_version = "1", .valid_extensions = "pulse"
     };
 }
 
@@ -55,7 +58,9 @@ bool retro_load_game(const struct retro_game_info *game)
         .bottom_left_origin = true, .context_reset = context_reset
     };
     frame = 0;
-    return !game && environment(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw);
+    /* Library launches supply an identity for save slots; headless runs need none. */
+    (void)game;
+    return environment(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw);
 }
 
 void retro_run(void)
@@ -74,6 +79,7 @@ void retro_run(void)
     clear(GL_COLOR_BUFFER_BIT);
     scissor(0, 0, WIDTH, HEIGHT);
     video(RETRO_HW_FRAME_BUFFER_VALID, WIDTH, HEIGHT, 0);
+    measure_frame(frame);
 }
 
 unsigned retro_api_version(void) { return RETRO_API_VERSION; }
@@ -90,9 +96,20 @@ void retro_set_controller_port_device(unsigned port, unsigned device) { (void)po
 unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 void *retro_get_memory_data(unsigned id) { (void)id; return NULL; }
 size_t retro_get_memory_size(unsigned id) { (void)id; return 0; }
-size_t retro_serialize_size(void) { return 0; }
-bool retro_serialize(void *data, size_t len) { (void)data; (void)len; return false; }
-bool retro_unserialize(const void *data, size_t len) { (void)data; (void)len; return false; }
+/* A save captures the moving bar's next position, not any display state. */
+size_t retro_serialize_size(void) { return sizeof(frame); }
+bool retro_serialize(void *data, size_t len)
+{
+    if (!data || len < sizeof(frame)) return false;
+    memcpy(data, &frame, sizeof(frame));
+    return true;
+}
+bool retro_unserialize(const void *data, size_t len)
+{
+    if (!data || len != sizeof(frame)) return false;
+    memcpy(&frame, data, sizeof(frame));
+    return true;
+}
 void retro_cheat_reset(void) {}
 void retro_cheat_set(unsigned i, bool enabled, const char *code) { (void)i; (void)enabled; (void)code; }
 bool retro_load_game_special(unsigned type, const struct retro_game_info *info, size_t count)

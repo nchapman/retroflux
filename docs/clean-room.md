@@ -36,8 +36,9 @@ and read the pinned emulator's source directly.
 - **Behavior:** record the public contract, the scenario, the pinned frontend and
   core builds, the configuration and observable results. Separate required API
   behavior from optional capabilities and quirks.
-- **Differences:** link a regression test and explain why a compatibility
-  exception is needed. A reference trace alone is not a specification.
+- **Differences:** record [known differences from RetroArch](retroarch-differences.md),
+  why the behavior differs, a regression test and what would justify revisiting
+  it. A reference trace alone is not a specification.
 
 ## Frontend interaction references
 
@@ -126,8 +127,9 @@ as an ABI specification or a source of frontend behavior.
   [script](../tools/bindings.sh) verifies the hash, runs bindgen-cli 0.72.1 on
   `retro_.*` functions, their referenced types, legacy and modern core option types
   (including `retro_core_options_update_display_callback` and its callback typedef),
-  pixel formats, save/system/video RAM and RTC, serialization quirks, region, language, messages, log,
-  timing, input, the rumble interface and its effect enum, content-info types,
+  pixel formats, save/system/video RAM and RTC, serialization quirks, savestate context, region, language, messages, log,
+  timing, throttle state and modes, execution phase, performance callbacks and
+  SIMD flags, input, the rumble interface and its effect enum, content-info types,
   `retro_hw_render_callback` and its callback typedefs and `retro_hw_context_type` constants,
   `retro_disk_control_callback`, `retro_disk_control_ext_callback` and their callback typedefs,
   selected device IDs, all environment constants and `RETRO_API_VERSION`.
@@ -138,6 +140,97 @@ as an ABI specification or a source of frontend behavior.
   directory, checks for drift and uses a [C11 probe](../crates/retroflux-libretro-sys/layout.c)
   to compare sizes, alignments and field offsets with Rust. Review any ABI update
   alongside the header, hash, probe, loader and independent C fixture.
+
+### Optional host queries
+
+[Decision tiers](compatibility.md#optional-libretro-features-by-decision-difficulty)
+use RetroArch 1.22.2 (`69a4f0e`) as a **source** reference. The
+[environment tests](../crates/retroflux-libretro/src/loader/environment.rs)
+and [headless diagnostic](../apps/retroflux/tests/report.rs) test Retroflux,
+not binary parity for these commands.
+
+- [Directory queries](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L2604-L2636) return null for unset
+  paths. Store [performance hints](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L1926-L1933) and
+  [achievement declarations](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3007-L3016) as session metadata.
+  The latter declares **core** support, not service availability.
+- [Throttle state](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3223-L3320) reflects pause, current AV
+  and applied speed. Our display-independent clock does not add a vsync cap.
+  Below 1×, we report zero Hz to match [unlimited pacing](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L4452-L4471)
+  rather than multiplying FPS by a fractional override.
+  [Target rates](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3333-L3358) describe output, not input.
+  RetroArch starts with a configured audio rate and [updates it after device negotiation](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/audio/audio_driver.c#L737-L746).
+  Retroflux has no configured fallback. The [session](../crates/retroflux-libretro/src/loader/session.rs)
+  accepts a host-supplied output rate; the [environment tests](../crates/retroflux-libretro/src/loader/environment.rs)
+  distinguish that target from the presence of a live audio buffer. Headless
+  recording and replay don't advertise a device rate. We have no configured display target.
+  Do not infer [JIT permission](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3518-L3528) from the OS:
+  the [header](../crates/retroflux-libretro-sys/libretro.h#L2537-L2544)
+  calls for verification.
+- [Performance interface](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L2588-L2602):
+  compare [timers](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/libretro-common/features/features_cpu.c#L159-L263),
+  [CPU flags](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/libretro-common/features/features_cpu.c#L598-L777),
+  [registration and logging](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L365-L401) and
+  [conditional counting](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L1327-L1349).
+  [Retroflux](../crates/retroflux-libretro/src/loader/perf.rs) uses monotonic
+  nanosecond ticks and a conservative feature subset. It updates counters
+  even with logging off and retains no core pointers for printing.
+- [Disc labels](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/disk_control_interface.c#L242-L268) and
+  [paths](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/disk_control_interface.c#L465-L480) are optional.
+  [Tests](../crates/retroflux-libretro/src/loader/disc/tests.rs) cover
+  unavailable metadata and interface changes during a query.
+- [Execution phase](../crates/retroflux-libretro-sys/libretro.h#L2494-L2504)
+  is newer than this RetroArch pin. Follow the header: a recorded input
+  stream does not turn ordinary runs into corrected-input replays.
+
+### Libretro host and SDK export cross-check
+
+Source comparison with RetroArch 1.22.2 (`69a4f0e`), not a claim of binary
+parity. The linked tests use local fixtures without external games.
+The separate macOS ARM64 `oracle:capture` and `oracle:compare` run passed
+all six [existing scenarios](../tests/compatibility/README.md). Those
+assertions do not cover every callback below.
+
+- **Controller lifetime.** The [header](../crates/retroflux-libretro-sys/libretro.h#L1512-L1515)
+  requires a deep copy. RetroArch [copies only ports](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L2801-L2842)
+  and [looks up choices later](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/command.c#L1252-L1268).
+  The [export test](../crates/retroflux-libretro-export/tests/controllers.rs)
+  reproduced a use-after-free under AddressSanitizer. Keep choices and strings
+  until replacement or deinit. For input polling, retain the [base-ID rule](../crates/retroflux-libretro-sys/libretro.h#L126-L130)
+  rather than [masking subclass bits](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/input/input_driver.c#L1864-L1866).
+- **AV updates.** The [environment probe and restore](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L533-L554)
+  can occur inside a driver restart (see release observations below). The
+  [export](../crates/retroflux-libretro-export/tests/geometry.rs) answers
+  no-content probes without replacing the live environment or borrowing
+  emulator state. Compare the [session frame-time reset](../crates/retroflux-libretro/src/loader/session.rs)
+  with RetroArch's [reference interval reset](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L7217-L7243).
+- **Content.** [Override registration and queries](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3391-L3431)
+  are paired by the [ABI](../crates/retroflux-libretro-sys/libretro.h#L2227-L2246).
+  Follow the [selected member's extension](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_content.c#L832-L904)
+  and [archive identity](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_content.c#L530-L630).
+  [Our tests](../crates/retroflux-libretro/src/content.rs) keep ambiguous
+  archives rejected rather than picking the alphabetically first member.
+- **Core options.** RetroArch [replaces the option manager](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L1483-L1684)
+  and [preserves pending edits during visibility reads](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/retroarch.c#L8274-L8290).
+  [Retroflux](../crates/retroflux-libretro/src/loader/options/tests.rs)
+  defers [core-triggered display refreshes](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/core_option_manager.c#L1710-L1737)
+  until the frame returns. It honors the [invalid-default rule](../crates/retroflux-libretro-sys/libretro.h#L8917-L8922)
+  rather than substituting the first choice.
+- **States.** Report [normal context](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3149-L3182),
+  not runahead or rollback. RetroArch [passes the exact size](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_save.c#L424-L434),
+  but the [ABI permits reusing a larger buffer](../crates/retroflux-libretro-sys/libretro.h#L10015-L10039).
+  The [export](../crates/retroflux-libretro-export/tests/persistence.rs)
+  writes just the state prefix and requires an exact SDK payload on restore.
+
+### macOS OpenGL Core
+
+RetroArch [Cocoa GL context selection](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers_context/cocoa_gl_ctx.m#L372-L417)
+uses 3.2 and 4.1 Core profiles and can share contexts with the display.
+[Flycast fbe185a](https://github.com/flyinghead/flycast/blob/fbe185a064750d94dea8d6a81657a1a89b49d1a9/shell/libretro/libretro.cpp#L2099-L2136)
+requests Core on Apple, normally 3.2 but 4.3 for its optional order-independent
+transparency renderer. Neither profile selection nor display sharing is a
+libretro requirement. Retroflux chooses CGL 4.1 for the common framebuffer
+path, rejects higher requests and reads back without a shared display.
+This also works in a Lab worker without a Cocoa window.
 
 ### Linux hardware playback
 
@@ -175,12 +268,93 @@ adapter observed public ABI calls, not internal core state.
 The [Vulkan header](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro_vulkan.h)
 at the same pin as libretro.h has SHA-256
 `8c17fe6647069e22779cc5126cef43f8f5f0c83debf2ca2726385b5c8f493f9d`,
-MIT, copyright (C) 2010–2020 The RetroArch team. The Linux
-[ABI subset](../crates/retroflux-libretro/src/loader/vulkan/abi.rs) is
-handwritten, not generated or vendored. [LP64 assertions and device tests](../crates/retroflux-libretro/src/loader/vulkan/tests.rs)
+MIT, copyright (C) 2010–2020 The RetroArch team. The Linux and macOS
+[negotiation subset](../crates/retroflux-libretro/src/loader/vulkan/abi.rs)
+and shared [render interface](../crates/retroflux-libretro-sys/src/vulkan.rs)
+are handwritten, not generated or vendored. [LP64 assertions and device tests](../crates/retroflux-libretro/src/loader/vulkan/tests.rs)
 cover the negotiation prefixes and render interface. A temporary C layout
 probe used the public header with LP64 Vulkan handle/structure stand-ins,
 not an installed Vulkan SDK. No frontend implementation code was imported.
+
+### Hardware frame transfer cross-check
+
+Source comparison against RetroArch 1.22.2 (`69a4f0e`), not a new binary
+comparison. See [hardware transfer](architecture.md#hardware-transfer-and-effects).
+
+- **OpenGL.** The [callback](../crates/retroflux-libretro-sys/libretro.h#L7178-L7193)
+  specifies attachments and origin, not initial pixel values. RetroArch
+  [clears its target](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl3.c#L1732-L1779)
+  and [samples its texture](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl3.c#L3804-L3846).
+  We also clear, but our CPU path reads the core's framebuffer in its context.
+  The [packing test](../crates/retroflux-libretro/src/loader/hardware/tests.rs)
+  checks that [Apple byte stride](https://registry.khronos.org/OpenGL/extensions/APPLE/APPLE_row_bytes.txt)
+  can't override tight rows, [Mesa inversion](https://registry.khronos.org/OpenGL/extensions/MESA/MESA_pack_invert.txt)
+  can't reverse them unexpectedly, and core state is restored.
+  On Linux the interop blit leaves an already correct read FBO and color
+  attachment alone. [SignalSemaphoreEXT](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_external_objects.txt)
+  (§4.2.4) flushes the GL stream itself.
+- **Vulkan.** The [interface](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro_vulkan.h#L314-L343)
+  requires a transfer source and supplies the image view description.
+  RetroArch [passes the current view and format to its filter chain](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/vulkan.c#L4844-L4863).
+  Our display device can't sample that view directly. A format-converting
+  blit uses the image, not the view, and can decode sRGB midtones. We copy
+  compatible 32-bit color texels and interpret channel order per refresh.
+  For bottom-up images, we copy into a reusable private image first and flip
+  with one nearest blit between matching optimal RGBA8 UNORM images. This
+  avoids per-row copies without blitting from a core-defined format.
+  RetroArch [rotates frame fences](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L1306-L1333);
+  libretro requires [safe sync-index reuse](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro_vulkan.h#L400-L451),
+  not a CPU stall on every new frame. We rotate three producer slots and
+  wait before publishing the next index. A transfer barrier orders reuse
+  of the shared mailbox and scratch image on the producer queue; external
+  semaphores order access by the two devices. The [Vulkan benchmark](hardware-bench.md#vulkan-transfer-benchmark)
+  reports the slot wait separately.
+  [Device tests](../crates/retroflux-libretro/src/loader/vulkan/tests.rs)
+  change views on one image; [presentation tests](../crates/retroflux-video/src/presenter/tests.rs)
+  check midtones and shader input for linear and sRGB targets.
+
+### Direct presentation on Linux
+
+At the [1.22.2 pin](#linux-hardware-playback), RetroArch
+[selects the GL hardware attachment](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl3.c#L3788-L3827)
+as filter input, accounting for the allocated size separately from the active
+region. The [GL driver](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl3.c#L3204-L3245)
+handles resize and destroys GL resources before the context. Vulkan creates
+[the surface before the device](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L1710-L1719),
+[recreates the swapchain when needed](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L1761-L1805),
+[combines core commands and drawing under one fence](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/vulkan.c#L5153-L5235)
+and [waits idle before swapchain teardown](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L2581-L2615).
+Neither API requires a separate full-frame transport copy in that path.
+
+For offscreen rendering, the [launcher](../apps/retroflux/src/launcher/host.rs)
+keeps presentation separate from the libretro device.
+The [negotiated Vulkan device](../crates/retroflux-libretro/src/loader/vulkan/context.rs)
+has no presentation surface. The GL context is offscreen and the presenter
+may retain a texture across steps. Normal GPU transfer costs one producer
+copy or blit, one display copy, and a separate ready signal submission after
+release. Bottom-up Vulkan adds the scratch copy. The mailbox, scratch and
+up to five display textures are reused at stable dimensions. External FD
+support and matching device and driver IDs are prerequisites, not libretro
+requirements.
+
+Direct presentation needs access to the window **before** negotiation.
+Adopting an arbitrary core-created device after the fact does not meet
+[wgpu-hal 31.0.1's device contract](https://docs.rs/wgpu-hal/31.0.1/wgpu_hal/vulkan/struct.Adapter.html#method.device_from_raw):
+queue family, enabled extensions and features must be known and compatible.
+A core can also submit through its own queue lock. The presenter would have
+to participate in that lock and finish all uses of a borrowed image before
+its sync index returns. A freely retained wgpu texture is not such a borrow.
+
+RetroArch's [GL3 driver](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl3.c#L4096-L4135)
+and [Vulkan driver](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/vulkan.c#L4839-L5019)
+run intermediate effects and the viewport pass before drawing the menu.
+This ordering is a frontend choice, not a requirement of libretro.
+The [Wayland renderer](architecture.md#hardware-transfer-and-effects)
+follows it with Retroflux's WGSL effects and Clean overlays. A retained,
+unfiltered image on the same device lets the session redraw or capture
+after the core reuses its source. The GL implementation isolates drawing
+state in a sharing EGL context. Vulkan retains submission resources by
+sync index, separately from presentation waits and paused redraws.
 
 ### RetroArch 1.22.2, macOS ARM64
 

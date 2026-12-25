@@ -14,15 +14,19 @@ import tomllib
 import zipfile
 
 import build_binaries as desktop
+import release_notices
 from package_core import NUMBER, regular
 
 
 FRONTEND = "retroflux"
 GENESIS = "retroflux-genesis"
+ARMV7 = "armv7-unknown-linux-gnueabihf"
+PICO = "retroflux-pico"
 PSX = "retroflux-psx"
 LICENSES = {
     **{f"retroflux-{port}": "GPL-2.0-only" for port in ("gb", "gba", "nes", "snes")},
     GENESIS: "Genesis Plus GX (non-commercial; see LICENSE-Genesis-Plus-GX.txt)",
+    PICO: "MIT",
     PSX: "GPL-2.0-or-later",
 }
 
@@ -103,7 +107,7 @@ def probe(core, product, src, work, env):
     rom = ""
     if product not in (FRONTEND, GENESIS, PSX):
         port = product.removeprefix("retroflux-")
-        rom = work / desktop.probe_name(port)
+        rom = work / ("conformance.p8.png" if product == PICO else desktop.probe_name(port))
         if port == "gba":
             desktop.run(sys.executable, "tools/mkrom.py", "tests/probes/conformance.s", rom, cwd=src)
         else:
@@ -117,24 +121,30 @@ def probe(core, product, src, work, env):
 
 def render_info(meta, product, version, target, abi):
     name, actual, extensions, fullpath = abi
+    legacy = product == PICO and release_notices.legacy_pico(version, meta["license"])
     if (meta["id"] != product.replace("-", "_") or name != meta["expected_name"]
             or name.lower().replace(" ", "-") != product or actual != version
-            or meta["license"] != LICENSES[product]):
+            or (not legacy and meta["license"] != LICENSES[product])):
         raise ValueError("unexpected core identity, version or license")
     if (not re.fullmatch(r"[a-z0-9]+(?:\|[a-z0-9]+)*", extensions)
             or fullpath != (product == PSX) or meta["savestate"] is not True
             or meta["supports_no_game"] is not (product in (GENESIS, "retroflux-gba"))):
         raise ValueError("unexpected core capabilities")
+    if product == PICO and extensions != "png":
+        raise ValueError("unexpected PICO-8 extensions")
     firmware = meta.get("firmware", [])
     if product == PSX:
         if (len(firmware) != 1 or firmware[0]["name"] != "scph5501.bin"
                 or firmware[0]["required"] is not True):
             raise ValueError("expected required PSX firmware scph5501.bin")
-        # PSX's CUE reader is compiled only for macOS and Linux, not Android.
-        if target == "android-arm64":
-            extensions = "|".join(ext for ext in extensions.split("|") if ext != "cue")
-        expected = "chd|cue|bin" if target in ("linux-x86_64", "macos-arm64") else "chd|bin"
-        if extensions != expected:
+        # Linux supplies the ABI for both cross builds. Validate it before
+        # removing the directory-based formats unavailable on Android.
+        if target in ("linux-x86_64", "linux-armv7", "macos-arm64", "android-arm64"):
+            if extensions not in ("chd|cue|bin", "chd|cue|bin|m3u"):
+                raise ValueError("unexpected PSX extensions")
+            if target == "android-arm64":
+                extensions = "chd|bin"
+        elif extensions != "chd|bin":
             raise ValueError("unexpected PSX extensions")
     elif firmware:
         raise ValueError("unexpected firmware")
@@ -168,8 +178,7 @@ NOTICE = re.compile(r"(?:^|[-_.])(?:UNLICENSE|LICENSE|COPYING|NOTICE|COPYRIGHT|O
 
 
 def notices(src, product):
-    required = {GENESIS: ("LICENSE-Genesis-Plus-GX.txt", "NOTICE-Genesis-Plus-GX.md"),
-                PSX: ("COPYING", "NOTICE-Beetle")}.get(product, ("LICENSE",))
+    required = release_notices.required(src, product)
     for name in (*required, "notices/retroflux/LICENSE", "notices/DEPENDENCIES.txt"):
         regular(src / name)
     files = {"REVISION": src / "REVISION"}
@@ -211,6 +220,9 @@ def install(product, version, target, core):
         text += (f"Load {core} with a matching libretro frontend. "
                  "For RetroArch, install the library in Cores and the .info file in Core Info. "
                  "Supply your own game files.\n")
+        if target == "linux-armv7":
+            text += ("Linux ARM 32-bit: use an ARMv7 hard-float libretro host (Miyoo Mini / Cortex-A7). "
+                     "Not x86 or Android. Static checks only.\n")
         if target == "android-arm64":
             text += "Use an arm64-v8a host (API 24+). Static checks only; not an APK.\n"
         if product == PSX:
@@ -256,7 +268,22 @@ def validate_source(src, output, product, version):
         raise ValueError("wrong source product or version")
 
 
-def build_files(src, output, product, version, ndk, work):
+def armv7_env(env, sdk):
+    # Use the handheld's headers and libraries, not the runner's newer glibc.
+    root = sdk.resolve()
+    sysroot = root / "arm-linux-gnueabihf/libc"
+    if not (sysroot / "usr/include").is_dir():
+        raise ValueError("missing Miyoo ARMv7 sysroot")
+    flags = ["-Ctarget-cpu=cortex-a7", "-Cstrip=symbols", "-Clink-arg=--target=arm-linux-gnueabihf",
+             f"-Clink-arg=--sysroot={sysroot}", f"-Clink-arg=--gcc-toolchain={root}",
+             "-Clink-arg=-fuse-ld=lld"]
+    return dict(env, CC_armv7_unknown_linux_gnueabihf="clang", AR_armv7_unknown_linux_gnueabihf="llvm-ar",
+                CFLAGS_armv7_unknown_linux_gnueabihf=f"--sysroot={sysroot} -mcpu=cortex-a7",
+                CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="clang",
+                CARGO_ENCODED_RUSTFLAGS="\x1f".join([env["CARGO_ENCODED_RUSTFLAGS"], *flags]))
+
+
+def build_files(src, output, product, version, ndk, work, miyoo_sdk=None):
     validate_source(src, output, product, version)
     src = src.resolve()
     rust = subprocess.check_output(["rustc", "-vV"], cwd=src, text=True, timeout=30).splitlines()
@@ -264,6 +291,10 @@ def build_files(src, output, product, version, ndk, work):
     if host not in desktop.HOSTS or "release: 1.99.0" not in rust:
         raise ValueError("expected Rust 1.99.0 on a supported desktop host")
     targets = {host: desktop.HOSTS[host]}
+    if miyoo_sdk:
+        if product == FRONTEND or targets[host] != "linux-x86_64":
+            raise ValueError("--miyoo-sdk requires a Linux core build")
+        targets[ARMV7] = "linux-armv7"
     if ndk:
         if product == FRONTEND or targets[host] != "linux-x86_64":
             raise ValueError("--android-ndk requires a Linux core build")
@@ -273,6 +304,9 @@ def build_files(src, output, product, version, ndk, work):
 
     common = notices(src, product)
     env = desktop.build_env(src)
+    if product == PICO:
+        # Never embed a locally supplied reference font in public builds.
+        env.pop("PICO_FONT", None)
     env.update(CARGO_HOME=str(work / "cargo"), CARGO_NET_OFFLINE="true",
                CARGO_TARGET_DIR=str(work / "target"))
     env["CARGO_ENCODED_RUSTFLAGS"] += f"\x1f--remap-path-prefix={work}=/build"
@@ -286,22 +320,26 @@ def build_files(src, output, product, version, ndk, work):
         packages = ["--lib", "-p", product + "-libretro"]
         meta = tomllib.loads((src / "libretro/core-info.toml").read_text(encoding="utf-8"))
 
-    # Build native first. Android borrows desktop metadata; never load the cross build.
+    # Build native first. Cross builds borrow desktop metadata; never load them.
     for triple, target in targets.items():
         folder = work / target
         folder.mkdir()
         files = common.copy()
-        if triple == desktop.ANDROID:
-            env.update(CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=cc, CC_aarch64_linux_android=cc,
-                       AR_aarch64_linux_android=str(tools / "llvm-ar"))
+        build_env = env
+        if triple == ARMV7:
+            build_env = armv7_env(env, miyoo_sdk)
+        elif triple == desktop.ANDROID:
+            build_env = dict(env, CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=cc,
+                             CC_aarch64_linux_android=cc, AR_aarch64_linux_android=str(tools / "llvm-ar"))
         desktop.run("cargo", "build", "--frozen", "--release", "--target", triple,
-                    *packages, env=env, cwd=src)
+                    *packages, env=build_env, cwd=src)
         release = work / "target" / triple / "release"
         core = desktop.library(release, stem, folder, target)
         files[core.name] = core
-        if triple == desktop.ANDROID:
+        if triple in (desktop.ANDROID, ARMV7):
+            nm = tools / "llvm-nm" if triple == desktop.ANDROID else "llvm-nm"
             symbols = subprocess.check_output(
-                [tools / "llvm-nm", "-D", "--defined-only", "--extern-only", core],
+                [nm, "-D", "--defined-only", "--extern-only", core],
                 text=True, timeout=30)
             desktop.check_exports(symbols)
         else:
@@ -325,9 +363,9 @@ def build_files(src, output, product, version, ndk, work):
         yield target, files
 
 
-def build(src, output, product, version, ndk, work):
+def build(src, output, product, version, ndk, work, miyoo_sdk=None):
     with ExitStack() as rollback:
-        for target, files in build_files(src, output, product, version, ndk, work):
+        for target, files in build_files(src, output, product, version, ndk, work, miyoo_sdk):
             archive = output / f"{product}-{version}-{target}.zip"
             write_zip(archive, files, rollback)
             print(archive.name)
@@ -341,9 +379,11 @@ def main():
     parser.add_argument("--product", required=True, choices=(FRONTEND, *LICENSES))
     parser.add_argument("--version", required=True)
     parser.add_argument("--android-ndk", type=Path)
+    parser.add_argument("--miyoo-sdk", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        build(args.source, args.output, args.product, args.version, args.android_ndk, Path(tmp).resolve())
+        build(args.source, args.output, args.product, args.version, args.android_ndk, Path(tmp).resolve(),
+              args.miyoo_sdk)
 
 
 if __name__ == "__main__":

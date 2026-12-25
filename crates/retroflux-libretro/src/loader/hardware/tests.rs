@@ -1,0 +1,115 @@
+use super::*;
+
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+pub(in crate::loader) fn suspended_wayland_frame(window: crate::NativeWindow) {
+    unsafe extern "C" fn reset() {}
+    // SAFETY: Only integers, bools and optional callbacks.
+    let mut request: retro_hw_render_callback = unsafe { std::mem::zeroed() };
+    request.context_reset = Some(reset);
+    window.suspended.set(true);
+    #[cfg(feature = "gles")]
+    {
+        request.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
+        // Probing on a Wayland-only driver must leave the real surface available.
+        assert_eq!(
+            gles::without_headless_gl(request, Some(&window)),
+            RETRO_HW_CONTEXT_OPENGL_CORE
+        );
+    }
+    let mut core = native::create(request, &window).unwrap();
+    let _ = core.prepare(3, 2).unwrap();
+    let _current = core.bind().unwrap();
+    let gl = &core.target.as_ref().unwrap().gl;
+    // SAFETY: The prepared core framebuffer is bound in the current context.
+    unsafe {
+        gl.clear_color(1., 0., 0., 1.);
+        gl.clear(glow::COLOR_BUFFER_BIT);
+    }
+    core.present_native((3, 2), None).unwrap();
+    core.redraw_native().unwrap();
+    assert_eq!(window.take_feedback().draws, 0);
+    let frame = core.capture_native().unwrap().unwrap();
+    assert_eq!(frame, (3, 2, [255, 0, 0, 255].repeat(6)));
+    window.suspended.set(false);
+    core.redraw_native().unwrap();
+    assert_eq!(window.take_feedback().draws, 1);
+    assert_eq!(core.capture_native().unwrap().unwrap(), frame);
+    core.invalidate_native();
+    core.redraw_native().unwrap();
+    assert_eq!(window.take_feedback().draws, 1);
+    assert!(core.capture_native().unwrap().is_none());
+    core.present_native((3, 2), None).unwrap();
+    assert_eq!(core.capture_native().unwrap().unwrap(), frame);
+}
+
+#[test]
+#[cfg_attr(target_os = "linux", ignore = "requires desktop EGL")]
+fn readback_is_tightly_packed_and_restores_core_state() {
+    unsafe extern "C" fn reset() {}
+    // SAFETY: Only integers, bools and optional callbacks.
+    let mut request: retro_hw_render_callback = unsafe { std::mem::zeroed() };
+    request.context_reset = Some(reset);
+    let mut core = Gl::create(request).unwrap();
+    let _ = core.prepare(3, 3).unwrap();
+    let _current = core.bind().unwrap();
+    let target = core.target.as_ref().unwrap();
+    let gl = &target.gl;
+    let apple = gl.supported_extensions().contains("GL_APPLE_row_bytes");
+    let mesa = gl.supported_extensions().contains("GL_MESA_pack_invert");
+    let mut pixels = [0xcc; 96]; // Include slack for the deliberately padded core stride.
+    target.read(3, 3, &mut pixels, false).unwrap();
+    assert_eq!(pixels[..36], [0; 36]);
+    // SAFETY: The core's context is current and all objects live through readback.
+    unsafe {
+        gl.enable(glow::SCISSOR_TEST);
+        for (row, red) in [0.0, 0.5, 1.0].into_iter().enumerate() {
+            gl.scissor(0, row as i32, 3, 1);
+            gl.clear_color(red, 1.0, 0.0, 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        gl.read_buffer(glow::NONE);
+        let other = gl.create_framebuffer().unwrap();
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(other));
+        let buffer = gl.create_buffer().unwrap();
+        gl.bind_buffer(glow::PIXEL_PACK_BUFFER, Some(buffer));
+        gl.pixel_store_i32(glow::PACK_ALIGNMENT, 8);
+        gl.pixel_store_i32(glow::PACK_ROW_LENGTH, 6);
+        if apple {
+            gl.pixel_store_i32(PACK_ROW_BYTES_APPLE, 32);
+        }
+        if mesa {
+            gl.pixel_store_i32(PACK_INVERT_MESA, 1);
+        }
+        assert_eq!(gl.get_error(), glow::NO_ERROR);
+        target.read(3, 3, &mut pixels, false).unwrap();
+        assert_eq!(
+            gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING),
+            Some(other)
+        );
+        assert_eq!(
+            gl.get_parameter_buffer(glow::PIXEL_PACK_BUFFER_BINDING),
+            Some(buffer)
+        );
+        assert_eq!(gl.get_parameter_i32(glow::PACK_ALIGNMENT), 8);
+        assert_eq!(gl.get_parameter_i32(glow::PACK_ROW_LENGTH), 6);
+        if apple {
+            assert_eq!(gl.get_parameter_i32(PACK_ROW_BYTES_APPLE), 32);
+        }
+        if mesa {
+            assert_eq!(gl.get_parameter_i32(PACK_INVERT_MESA), 1);
+        }
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target.framebuffer));
+        assert_eq!(gl.get_parameter_i32(glow::READ_BUFFER), glow::NONE as i32);
+        gl.delete_buffer(buffer);
+        gl.delete_framebuffer(other);
+    }
+    assert_eq!(&pixels[36..], &[0xcc; 60]);
+    for (row, red) in pixels[..36].as_chunks::<12>().0.iter().zip([0, 128, 255]) {
+        assert_eq!(
+            row.as_slice(),
+            u32::from_be_bytes([255, red, 255, 0])
+                .to_ne_bytes()
+                .repeat(3)
+        );
+    }
+}

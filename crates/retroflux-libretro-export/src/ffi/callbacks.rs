@@ -10,7 +10,38 @@ use retroflux_core::{
 };
 use retroflux_sdk::{CoreError, CoreOption, Emulator};
 
+use super::hardware::Hardware;
 use crate::{VideoGeometry, sys};
+
+// RetroArch 69a4f0e runloop.c:2704 can synchronously restart video drivers.
+// Lend the binding, never the borrowed machine, to this thread's callbacks.
+pub(super) struct AvUpdate {
+    pub owner: *const AtomicBool, // identity only, never dereferenced
+    pub probe: bool,
+    hardware: Option<Hardware>,
+    environment: sys::retro_environment_t,
+    changed: bool,
+}
+
+thread_local! {
+    pub(super) static AV_UPDATE: Cell<Option<AvUpdate>> = const { Cell::new(None) };
+}
+
+impl AvUpdate {
+    pub fn context(&mut self, f: impl FnOnce(&mut Hardware, &Callbacks)) -> bool {
+        let Some(hw) = &mut self.hardware else {
+            return false;
+        };
+        self.changed = true;
+        // Reset needs only the live environment for GET_HW_RENDER_INTERFACE.
+        let cb = Callbacks {
+            environment: self.environment,
+            ..Default::default()
+        };
+        f(hw, &cb);
+        true
+    }
+}
 
 // Populated during registration and load. All calls below are synchronous on
 // the registering thread and use callbacks that remain live through deinit.
@@ -31,8 +62,8 @@ pub(super) struct Callbacks {
 }
 
 impl Callbacks {
-    pub fn support_no_game(&self) -> bool {
-        self.environment.is_some_and(|env| {
+    pub fn support_no_game(environment: sys::retro_environment_t) -> bool {
+        environment.is_some_and(|env| {
             let mut supported = true;
             // SAFETY: SET_SUPPORT_NO_GAME reads a bool during registration.
             let accepted = unsafe {
@@ -203,7 +234,9 @@ impl Callbacks {
 
 pub(super) struct Bridge<'a> {
     pub cb: &'a Callbacks,
-    pub format: PixelFormat,
+    pub hardware: RefCell<&'a mut Option<Hardware>>,
+    pub interrupted: Cell<bool>,
+    pub format: Option<PixelFormat>,
     pub av: &'a Cell<AvInfo>,
     pub geometry: VideoGeometry,
     pub last_pitch: &'a Cell<Option<usize>>,
@@ -279,8 +312,22 @@ impl AvSink for &Bridge<'_> {
                     ptr::from_mut(&mut mode).cast(),
                 )
             };
+            let previous = AV_UPDATE.replace(Some(AvUpdate {
+                owner: self.failed,
+                probe: !viewport_only,
+                hardware: self.hardware.borrow_mut().take(),
+                environment: Some(env),
+                changed: false,
+            }));
             // SAFETY: each command reads its corresponding live struct synchronously.
             let accepted = unsafe { env(command, payload) };
+            let update = AV_UPDATE.replace(previous).expect("active AV update");
+            **self.hardware.borrow_mut() = update.hardware;
+            if update.changed {
+                self.interrupted.set(true);
+                // Even a rejected AV change can have replaced the device.
+                self.last_pitch.set(None);
+            }
             if !accepted || self.failed.load(Relaxed) {
                 return false;
             }
@@ -375,15 +422,26 @@ impl InputSource for &Bridge<'_> {
     }
 }
 
-impl VideoSink for &Bridge<'_> {
+pub(super) struct VideoBridge<'a> {
+    pub bridge: &'a Bridge<'a>,
+    pub pending: Option<(u32, u32)>,
+}
+
+impl VideoSink for VideoBridge<'_> {
+    fn graphics(&mut self) -> Option<&mut dyn retroflux_core::graphics::Graphics> {
+        self.bridge.hardware.borrow().as_ref()?;
+        Some(self)
+    }
+
     fn submit_frame(&mut self, frame: VideoFrame<'_>) {
-        if self.failed.load(Relaxed) {
+        if self.bridge.failed.load(Relaxed) {
             return;
         }
-        if let Some(video) = self.cb.video
-            && frame.format == self.format
-            && frame.width == self.av.get().geometry.width
-            && frame.height == self.av.get().geometry.height
+        if let Some(video) = self.bridge.cb.video
+            && self.bridge.hardware.borrow().is_none()
+            && Some(frame.format) == self.bridge.format
+            && frame.width == self.bridge.av.get().geometry.width
+            && frame.height == self.bridge.av.get().geometry.height
         {
             // SAFETY: SDK pixel rows remain borrowed through this synchronous call.
             unsafe {
@@ -394,7 +452,7 @@ impl VideoSink for &Bridge<'_> {
                     frame.pitch,
                 )
             };
-            self.last_pitch.set(Some(frame.pitch));
+            self.bridge.last_pitch.set(Some(frame.pitch));
             trace!(
                 "video format={} width={} height={} pitch={} duplicate=false",
                 super::oracle::format_name(frame.format),
@@ -403,17 +461,20 @@ impl VideoSink for &Bridge<'_> {
                 frame.pitch
             );
         } else {
-            self.failed.store(true, Relaxed);
+            self.bridge.failed.store(true, Relaxed);
         }
     }
 
     fn supports_repeat(&self) -> bool {
-        if self.failed.load(Relaxed) || self.last_pitch.get().is_none() || self.cb.video.is_none() {
+        if self.bridge.failed.load(Relaxed)
+            || self.bridge.last_pitch.get().is_none()
+            || self.bridge.cb.video.is_none()
+        {
             return false;
         }
         // Probe only on demand, once even if the SDK checks before repeating.
-        *self.can_dupe.get_or_init(|| {
-            let Some(env) = self.cb.environment else {
+        *self.bridge.can_dupe.get_or_init(|| {
+            let Some(env) = self.bridge.cb.environment else {
                 return false;
             };
             let mut supported = false;
@@ -424,7 +485,7 @@ impl VideoSink for &Bridge<'_> {
                     ptr::from_mut(&mut supported).cast(),
                 )
             };
-            available && supported && !self.failed.load(Relaxed)
+            available && supported && !self.bridge.failed.load(Relaxed)
         })
     }
 
@@ -432,19 +493,27 @@ impl VideoSink for &Bridge<'_> {
         if !self.supports_repeat() {
             return false;
         }
-        let (Some(video), Some(pitch)) = (self.cb.video, self.last_pitch.get()) else {
+        let (Some(video), Some(pitch)) = (self.bridge.cb.video, self.bridge.last_pitch.get())
+        else {
             return false;
         };
-        let g = self.av.get().geometry;
-        // SAFETY: frontend accepts null to repeat the preceding software frame.
+        let g = self.bridge.av.get().geometry;
+        if let Some(hw) = self.bridge.hardware.borrow_mut().as_mut() {
+            hw.repeated();
+        }
+        // SAFETY: frontend accepts null to repeat the preceding frame.
         unsafe { video(ptr::null(), g.width, g.height, pitch) };
         trace!(
             "video format={} width={} height={} pitch={pitch} duplicate=true",
-            super::oracle::format_name(self.format),
+            if self.bridge.hardware.borrow().is_some() {
+                "hardware"
+            } else {
+                super::oracle::format_name(self.bridge.format.unwrap())
+            },
             g.width,
             g.height
         );
-        !self.failed.load(Relaxed)
+        !self.bridge.failed.load(Relaxed)
     }
 }
 
@@ -477,5 +546,47 @@ impl AudioSink for &Bridge<'_> {
             return samples.len();
         }
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use retroflux_core::{Geometry, graphics::Graphics};
+
+    use super::*;
+
+    #[test]
+    fn an_interrupted_pending_target_needs_no_device_or_refresh_to_finish() {
+        // FrameContext currently prevents configure after render. Exercise
+        // the host boundary directly with a target drawn before teardown.
+        let mut hardware = None;
+        let bridge = Bridge {
+            cb: &Callbacks::default(),
+            hardware: RefCell::new(&mut hardware),
+            interrupted: Cell::new(true),
+            format: None,
+            av: &Cell::new(AvInfo {
+                geometry: Geometry {
+                    width: 2,
+                    height: 1,
+                    aspect_ratio: None,
+                },
+                frames_per_second: 60.,
+                sample_rate_hz: 0.,
+            }),
+            geometry: VideoGeometry::EXACT,
+            last_pitch: &Cell::new(None),
+            can_dupe: OnceCell::new(),
+            disconnected: &HashSet::new(),
+            failed: &AtomicBool::new(false),
+        };
+        let mut video = VideoBridge {
+            bridge: &bridge,
+            pending: Some((2, 1)),
+        };
+        video.finish().unwrap();
+        assert!(video.pending.is_none());
+        assert_eq!(bridge.last_pitch.get(), None);
+        assert!(!video.repeat_frame());
     }
 }

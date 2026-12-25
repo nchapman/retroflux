@@ -92,7 +92,14 @@ mise run lab -- recording --help
 mise run lab -- diff --help
 mise run lab -- suite generate --help
 mise run lab -- suite bench --help
+mise run lab -- profile --help
 ```
+
+Use [the native frame profiler](profiling.md) to analyze capture JSON offline.
+Try the [ROM-free walkthrough](profiling.md#try-it-without-a-rom), or run
+`mise run lab -- profile report --help` for examples. Use `report --control`
+for different scenes on one build and `compare` for paired builds doing
+the same work.
 
 `retroflux-lab recording` can [verify, inspect and convert recordings](recordings.md#inspect-without-a-game-or-emulator) offline, without loading a game or core.
 
@@ -157,10 +164,20 @@ core library path within `--save-dir`, not to an individual game.
 ## Video output
 
 For interactive scaling and scanlines, use **Options → Frontend** in the
-[game menu](ui.md#in-game-options). On Linux, `run --headless` accepts
-`--hw-render glcore` or `--hw-render vulkan` to restrict the API offered
-to hardware cores. Software rendering remains available. See the
-[Linux graphics requirements](compatibility.md#flycast-on-linux).
+[game menu](ui.md#in-game-options). `ui` negotiates graphics automatically.
+On Linux Wayland, eligible GL Core and Vulkan games use the core device for
+presentation. The Clean menu, paused redraws and unfiltered state previews
+work without a separate player. Linux desktop GLES uses CPU readback.
+Forced frame transfers and custom shader chains are [test cases](hardware-bench.md#presentation-gate),
+not CLI options.
+
+On Linux and macOS, `run --headless` accepts `--hw-render glcore` or
+`--hw-render vulkan` to limit the hardware API offered to a core. Neither
+option disables software rendering. Leave the default `auto` for Linux
+GLES. See the [Linux graphics requirements](compatibility.md#flycast-on-linux).
+On macOS, OpenGL Core goes up to 4.1 and Vulkan requires a Vulkan loader
+with a driver or MoltenVK directly (`brew install molten-vk`). Both use
+CPU readback. Headless execution doesn't test presentation.
 
 ## Controls
 

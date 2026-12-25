@@ -1,6 +1,6 @@
 # Retroflux
 
-[Download v0.2.0](https://github.com/nchapman/retroflux/releases/tag/v0.2.0) · [Installation and build instructions](docs/releases.md)
+[Download v0.2.0](https://github.com/nchapman/retroflux/releases/tag/v0.2.0) · [Emulator cores](docs/releases.md#emulator-cores) · [Installation and build instructions](docs/releases.md)
 
 Retroflux is a Rust frontend for libretro cores and an SDK for writing emulators.
 Play from a game library. For development, Retroflux Lab replays recorded
@@ -13,6 +13,8 @@ inputs against two builds to find the first frame where they disagree.
   and export the same implementation as a libretro library.
 - **Port:** Use [Retroflux Lab and the AI playtester](#start-an-emulator-port-with-retroflux-lab)
   to scaffold a new emulator and record gameplay on a reference core.
+- **Profile:** [Explore native frame timings](docs/profiling.md) offline, compare
+  sampled scenes and check whether a performance finding repeats.
 - **Debug:** Compare pixels, audio samples, timing settings and selected memory.
   For Game Boy ports, follow a mismatch down to an [instruction or bus access](docs/traces.md).
 

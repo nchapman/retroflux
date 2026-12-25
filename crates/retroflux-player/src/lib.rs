@@ -7,9 +7,12 @@
 //! The caller owns the session, so it can access optional capabilities between
 //! ticks and perform final capture and teardown even after a clean shutdown.
 
+use std::borrow::BorrowMut;
 use std::time::{Duration, Instant};
 
-use retroflux_core::{AudioSink, AvInfo, AvSink, Host, InputSource, RumbleMotor, Session, Step};
+use retroflux_core::{
+    AudioSink, AvInfo, AvSink, Host, InputSource, RumbleMotor, Session, Step, VideoSink,
+};
 use retroflux_runtime::PlaybackClock;
 use retroflux_video::{FramePublisher, FrameReceiver, frame_channel};
 
@@ -96,9 +99,9 @@ impl<F: AvSink> AvSink for Output<F> {
     }
 }
 
-pub struct Player<F = NoFeedback> {
+pub struct Player<F = NoFeedback, V = FramePublisher> {
     output: Output<F>,
-    video: FramePublisher,
+    video: V,
     state: State,
     due: Instant,
     stats: Stats,
@@ -126,6 +129,29 @@ impl<F: AvSink> Player<F> {
             stats: Stats::default(),
         };
         (player, frames)
+    }
+
+    /// Wrap the publisher on the session thread before configuring a session.
+    /// The adapter can offer graphics services while the player still owns
+    /// publication, pacing, and capture of the retained image.
+    pub fn map_video<V: VideoSink + BorrowMut<FramePublisher>>(
+        self,
+        wrap: impl FnOnce(FramePublisher) -> V,
+    ) -> Player<F, V> {
+        Player {
+            output: self.output,
+            video: wrap(self.video),
+            state: self.state,
+            due: self.due,
+            stats: self.stats,
+        }
+    }
+}
+
+impl<F: AvSink, V: VideoSink + BorrowMut<FramePublisher>> Player<F, V> {
+    /// Configure the adapter or inspect its transport statistics.
+    pub fn video_sink_mut(&mut self) -> &mut V {
+        &mut self.video
     }
 
     pub fn feedback_mut(&mut self) -> &mut F {
@@ -156,7 +182,7 @@ impl<F: AvSink> Player<F> {
     }
 
     pub fn video(&self) -> &FramePublisher {
-        &self.video
+        self.video.borrow()
     }
 
     pub fn state(&self) -> State {
@@ -233,6 +259,7 @@ impl<F: AvSink> Player<F> {
         let geometry = self.mode().unwrap().geometry;
         let published = self
             .video
+            .borrow_mut()
             .publish_sampled(geometry, now)
             .map_err(Error::Video)?;
         self.stats.steps += 1;

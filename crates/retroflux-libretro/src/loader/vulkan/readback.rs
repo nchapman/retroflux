@@ -1,4 +1,4 @@
-//! One bounded, reusable transfer target. The source stays core-owned; only
+//! One bounded, reusable transfer slot. The source stays core-owned; only
 //! the selected mip and array layer are touched, and its layout is preserved.
 
 use ash::{Device, vk};
@@ -8,11 +8,11 @@ use super::frame::{Frame, Shared, Source};
 
 enum Destination {
     Host(vk::Buffer),
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     External {
         image: vk::Image,
         family: u32,
-        flip_y: bool,
+        scratch: Option<vk::Image>,
     },
 }
 
@@ -21,6 +21,8 @@ pub(super) struct Readback {
     pool: vk::CommandPool,
     command: vk::CommandBuffer,
     fence: vk::Fence,
+    queue: vk::Queue,
+    pending: std::cell::Cell<bool>,
     staging: Option<Staging>,
 }
 
@@ -32,10 +34,41 @@ struct Staging {
     mapped: *mut u8,
 }
 
+// Never clear pending solely because a wait failed. Vulkan's Lost Device
+// rules count DEVICE_LOST as completion for resource lifetime, not success.
+fn finish_submission(
+    wait: Result<(), vk::Result>,
+    idle: impl FnOnce() -> Result<(), vk::Result>,
+    signaled: impl FnOnce() -> Result<bool, vk::Result>,
+) -> Result<(), &'static str> {
+    match wait {
+        Ok(()) => return Ok(()),
+        Err(vk::Result::ERROR_DEVICE_LOST) => return Err("Vulkan device lost"),
+        Err(_) => {}
+    }
+    match idle() {
+        Ok(()) => Err("waiting for Vulkan frame"),
+        Err(vk::Result::ERROR_DEVICE_LOST) => Err("Vulkan device lost"),
+        Err(_) => match signaled() {
+            Ok(true) => Err("waiting for Vulkan queue"),
+            Err(vk::Result::ERROR_DEVICE_LOST) => Err("Vulkan device lost"),
+            // Returning to native code or unwinding through Drop could free
+            // live core resources. Neither device loss nor completion is known.
+            _ => {
+                eprintln!(
+                    "cannot safely retire a Vulkan submission after fence and queue failures"
+                );
+                std::process::abort();
+            }
+        },
+    }
+}
+
 impl Drop for Readback {
     fn drop(&mut self) {
-        // SAFETY: All submissions finish synchronously. The pool owns our
-        // command buffer. Vulkan permits null handles on partial construction.
+        // SAFETY: The GPU target drains its slots before drop; host transfers
+        // complete synchronously. The pool owns our command buffer. Null
+        // handles are valid during cleanup after partial construction.
         unsafe {
             self.device.destroy_fence(self.fence, None);
             self.device.destroy_command_pool(self.pool, None);
@@ -130,6 +163,8 @@ impl Readback {
                     .map_err(|e| format!("creating Vulkan command pool: {e}"))?,
                 command: vk::CommandBuffer::null(),
                 fence: vk::Fence::null(),
+                queue: ctx.queue,
+                pending: std::cell::Cell::new(false),
                 staging: None,
             };
             let alloc = vk::CommandBufferAllocateInfo::default()
@@ -193,40 +228,20 @@ impl Readback {
         self.submit_signaling(ctx, shared, frame, None)
     }
 
-    #[cfg(feature = "gpu")]
-    pub fn blit(
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn copy_to_mailbox(
         &self,
         ctx: &Context,
         shared: &Shared,
         target: &super::gpu::Target,
-        flip_y: bool,
+        scratch: Option<vk::Image>,
         consumed: &mut bool,
-    ) -> Result<(), &'static str> {
+    ) -> Result<retroflux_gpu::ChannelOrder, &'static str> {
         shared.refresh_checked(
             false,
             |source| {
                 let source = source.ok_or("Vulkan frame without set_image")?;
-                source.validate(ctx.family)?;
-                // Blitting sRGB into UNORM would decode the core's stored bytes.
-                if !matches!(
-                    source.format,
-                    vk::Format::R8G8B8A8_UNORM
-                        | vk::Format::B8G8R8A8_UNORM
-                        | vk::Format::A8B8G8R8_UNORM_PACK32
-                ) {
-                    return Err("Vulkan blit requires a linear UNORM source");
-                }
-                // SAFETY: The core supplies an optimal-tiling image on this GPU.
-                let properties = unsafe {
-                    ctx.instance()
-                        .get_physical_device_format_properties(ctx.gpu, source.format)
-                };
-                if !properties
-                    .optimal_tiling_features
-                    .contains(vk::FormatFeatureFlags::BLIT_SRC)
-                {
-                    return Err("Vulkan image cannot be a blit source");
-                }
+                let order = source.validate(ctx.family)?;
                 self.record(
                     source,
                     target.width,
@@ -234,27 +249,32 @@ impl Readback {
                     Destination::External {
                         image: target.image,
                         family: ctx.family,
-                        flip_y,
+                        scratch,
                     },
                 )?;
                 *consumed = true;
-                Ok(())
+                Ok(match order {
+                    Order::Rgba => retroflux_gpu::ChannelOrder::Rgba,
+                    Order::Bgra => retroflux_gpu::ChannelOrder::Bgra,
+                })
             },
             |mut frame| {
                 frame.commands.push(self.command);
                 frame.waits.push(target.ready);
-                self.submit_signaling(ctx, shared, frame, Some(target.done))
+                self.submit_signaling(ctx, shared, frame, Some(target.done))?;
+                target.retire_next(shared)
             },
         )
     }
 
-    fn submit_signaling(
+    pub(super) fn submit_signaling(
         &self,
         ctx: &Context,
         shared: &Shared,
         frame: Frame,
         done: Option<vk::Semaphore>,
     ) -> Result<(), &'static str> {
+        debug_assert!(!self.pending.get());
         let signals = [frame.signal, done.unwrap_or_default()];
         let signals = match (frame.signal == vk::Semaphore::null(), done.is_some()) {
             (false, true) => &signals[..],
@@ -281,18 +301,51 @@ impl Readback {
             shared
                 .with_queue(|| self.device.queue_submit(ctx.queue, &[submit], self.fence))
                 .map_err(|_| "submitting Vulkan frame")?;
-            if self
-                .device
-                .wait_for_fences(&[self.fence], true, u64::MAX)
-                .is_err()
-            {
-                // Never return a submitted image to the core while it may be
-                // in use, even if the host-side fence wait itself failed.
-                let _ = shared.with_queue(|| self.device.queue_wait_idle(ctx.queue));
-                return Err("waiting for Vulkan frame");
-            }
+        }
+        self.pending.set(true);
+        // Only external transfers have a matching display-side semaphore
+        // wait. CPU reads and core-only submissions still finish here.
+        if done.is_none() {
+            self.wait(shared)?;
         }
         Ok(())
+    }
+
+    pub fn wait(&self, shared: &Shared) -> Result<(), &'static str> {
+        if !self.pending.get() {
+            return Ok(());
+        }
+        #[cfg(all(test, target_os = "linux", feature = "gpu"))]
+        let start = std::time::Instant::now();
+        // SAFETY: This slot owns a submitted fence. The queue belongs to
+        // this session and the fallback idle wait takes the core's queue lock.
+        let result = unsafe {
+            finish_submission(
+                self.device.wait_for_fences(&[self.fence], true, u64::MAX),
+                || shared.with_queue(|| self.device.queue_wait_idle(self.queue)),
+                || self.device.get_fence_status(self.fence),
+            )
+        };
+        self.pending.set(false);
+        #[cfg(all(test, target_os = "linux", feature = "gpu"))]
+        super::bench::FENCE_WAIT.set(Some(start.elapsed()));
+        result
+    }
+
+    pub(super) fn begin(&self) -> Result<vk::CommandBuffer, &'static str> {
+        debug_assert!(!self.pending.get());
+        // SAFETY: The slot is retired before its dedicated pool is reused.
+        unsafe {
+            self.device
+                .reset_command_pool(self.pool, vk::CommandPoolResetFlags::empty())
+                .map_err(|_| "resetting Vulkan command pool")?;
+            let begin = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            self.device
+                .begin_command_buffer(self.command, &begin)
+                .map_err(|_| "beginning Vulkan command buffer")?;
+        }
+        Ok(self.command)
     }
 
     fn record(
@@ -347,14 +400,7 @@ impl Readback {
         // the reported dimensions and retains it through sync. We validated the
         // format, family and layout, and allocated enough tightly packed storage.
         unsafe {
-            device
-                .reset_command_pool(self.pool, vk::CommandPoolResetFlags::empty())
-                .map_err(|_| "resetting Vulkan command pool")?;
-            let begin = vk::CommandBufferBeginInfo::default()
-                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-            device
-                .begin_command_buffer(command, &begin)
-                .map_err(|_| "beginning Vulkan readback")?;
+            self.begin()?;
             device.cmd_pipeline_barrier(
                 command,
                 vk::PipelineStageFlags::ALL_COMMANDS,
@@ -368,20 +414,20 @@ impl Readback {
                 Destination::Host(buffer) => {
                     device.cmd_copy_image_to_buffer(command, source.image, layout, buffer, &[copy])
                 }
-                #[cfg(feature = "gpu")]
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
                 Destination::External {
                     image,
                     family,
-                    flip_y,
+                    scratch,
                 } => {
-                    super::gpu::blit(
+                    super::gpu::copy_to_mailbox(
                         device,
                         command,
                         (source.image, layout),
                         copy,
                         image,
                         family,
-                        flip_y,
+                        scratch,
                     );
                 }
             }
@@ -413,7 +459,7 @@ enum Order {
 }
 
 impl Source {
-    fn validate(self, family: u32) -> Result<Order, &'static str> {
+    pub(super) fn validate_image(self, family: u32) -> Result<(), &'static str> {
         if self.family != vk::QUEUE_FAMILY_IGNORED && self.family != family {
             return Err("Vulkan queue family ownership transfer unsupported");
         }
@@ -428,21 +474,34 @@ impl Source {
         {
             return Err("invalid Vulkan image or layout");
         }
+        Ok(())
+    }
+
+    fn validate(self, family: u32) -> Result<Order, &'static str> {
+        self.validate_image(family)?;
         let map = self.components;
         use vk::ComponentSwizzle as Swizzle;
-        if !matches!(map.r, Swizzle::IDENTITY | Swizzle::R)
-            || !matches!(map.g, Swizzle::IDENTITY | Swizzle::G)
-            || !matches!(map.b, Swizzle::IDENTITY | Swizzle::B)
-        {
-            return Err("unsupported Vulkan image component swizzle");
-        }
-        match self.format {
-            vk::Format::R8G8B8A8_UNORM | vk::Format::R8G8B8A8_SRGB => Ok(Order::Rgba),
-            vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB => Ok(Order::Bgra),
+        let swapped = match (map.r, map.g, map.b) {
+            (
+                Swizzle::IDENTITY | Swizzle::R,
+                Swizzle::IDENTITY | Swizzle::G,
+                Swizzle::IDENTITY | Swizzle::B,
+            ) => false,
+            (Swizzle::B, Swizzle::IDENTITY | Swizzle::G, Swizzle::R) => true,
+            _ => return Err("unsupported Vulkan image component swizzle"),
+        };
+        let bgra = match self.format {
+            vk::Format::R8G8B8A8_UNORM | vk::Format::R8G8B8A8_SRGB => false,
+            vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB => true,
             #[cfg(target_endian = "little")]
-            vk::Format::A8B8G8R8_UNORM_PACK32 | vk::Format::A8B8G8R8_SRGB_PACK32 => Ok(Order::Rgba),
-            _ => Err("unsupported Vulkan image format"),
-        }
+            vk::Format::A8B8G8R8_UNORM_PACK32 | vk::Format::A8B8G8R8_SRGB_PACK32 => false,
+            _ => return Err("unsupported Vulkan image format"),
+        };
+        Ok(if bgra ^ swapped {
+            Order::Bgra
+        } else {
+            Order::Rgba
+        })
     }
 }
 
@@ -465,8 +524,33 @@ mod tests {
     use ash::vk::Handle;
 
     #[test]
+    fn failed_wait_still_retires_the_submission() {
+        let oom = Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+        assert_eq!(
+            finish_submission(oom, || oom, || Ok(true)),
+            Err("waiting for Vulkan queue")
+        );
+        assert_eq!(
+            finish_submission(oom, || Ok(()), || unreachable!()),
+            Err("waiting for Vulkan frame")
+        );
+        assert_eq!(
+            finish_submission(
+                Err(vk::Result::ERROR_DEVICE_LOST),
+                || unreachable!(),
+                || unreachable!()
+            ),
+            Err("Vulkan device lost")
+        );
+    }
+
+    #[test]
     fn readback_validates_source_and_produces_native_xrgb() {
         let mut source = Source {
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            view: vk::ImageView::from_raw(2),
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            view_type: vk::ImageViewType::TYPE_2D,
             image: vk::Image::from_raw(1),
             layout: vk::ImageLayout::GENERAL,
             format: vk::Format::R8G8B8A8_SRGB,
@@ -486,6 +570,12 @@ mod tests {
         let mut pixel = [1, 2, 3, 4];
         source.validate(1).unwrap().convert(&mut pixel);
         assert_eq!(pixel, 0xff030201_u32.to_ne_bytes());
+        source.components.r = vk::ComponentSwizzle::B;
+        assert!(source.validate(1).is_err(), "replicated blue isn't a swap");
+        source.components.b = vk::ComponentSwizzle::R;
+        let mut pixel = [1, 2, 3, 4];
+        source.validate(1).unwrap().convert(&mut pixel);
+        assert_eq!(pixel, 0xff010203_u32.to_ne_bytes());
         assert!(source.validate(2).is_err());
         source.layout = vk::ImageLayout::UNDEFINED;
         assert!(source.validate(1).is_err());

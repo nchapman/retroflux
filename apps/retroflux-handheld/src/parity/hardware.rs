@@ -1,12 +1,99 @@
 use std::time::{Duration, Instant};
 
 use glow::HasContext;
-use retroflux_frontend::{Backend, Control, Event};
+use retroflux_frontend::emulators::Installation;
+use retroflux_frontend::{Backend, Control, Event, Presentation};
 use retroflux_input::{Button, Pad};
 
 use crate::display::Screen;
 use crate::{Storage, host};
 use retroflux_handheld::Mapping;
+
+#[test]
+#[ignore = "requires the matching trusted GLES Pulse cdylib and EGL display"]
+fn exported_pulse_samples_the_published_column_across_relaunch() {
+    // Cargo's test profile uses the lib-prefixed package filename.
+    let exe = std::env::current_exe().unwrap();
+    let package = Installation::Package(exe.parent().unwrap().parent().unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let storage = Storage::local(crate::Device::Brick, temp.path()).unwrap();
+    let mut screen = Screen::new(storage.device, false).unwrap();
+    let output = screen.output().unwrap();
+    let gl = screen.context();
+    let sdl = sdl2::init().unwrap();
+    let events = sdl.event().unwrap();
+    let mut pump = sdl.event_pump().unwrap();
+    for _ in 0..2 {
+        let mut app = storage.application([]).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut launch =
+            crate::smoke::fixture_launch(&mut app, &mut screen, storage.device.size(), end, || {
+                pump.wait_event_timeout(10);
+            })
+            .unwrap();
+        // Both launches must start at column zero, not the automatic resume.
+        launch.fresh = true;
+        let core = package.resolve(&launch).unwrap();
+        let wakes = host::Wakes::default();
+        let game =
+            host::start(&storage, launch, core, Some(output), wakes.sender(&events)).unwrap();
+        app.start(Ok(game));
+        app.game().unwrap().set_active(true);
+        let mut checked = 0;
+        let mut last = 0;
+        loop {
+            assert!(Instant::now() < end, "Pulse playback timed out");
+            if app.game().unwrap().finished() {
+                app.close().unwrap();
+                panic!("Pulse stopped early");
+            }
+            if let Some(event) = pump.wait_event_timeout(50) {
+                wakes.received(&event);
+            }
+            let mut row = [0; 1024 * 4];
+            let draw = app
+                .draw(&mut screen, storage.device.size(), || {
+                    #[allow(unsafe_code)]
+                    // SAFETY: The Brick window is current. Inspect its center
+                    // scanline before swap, not the producer's source texture.
+                    unsafe {
+                        gl.read_pixels(
+                            0,
+                            384,
+                            1024,
+                            1,
+                            glow::RGBA,
+                            glow::UNSIGNED_BYTE,
+                            glow::PixelPackData::Slice(Some(&mut row)),
+                        );
+                    }
+                })
+                .unwrap();
+            // Reveal composites library rows over the sampled scanline.
+            if app.game().unwrap().transitioning() {
+                continue;
+            }
+            if let Some(frame) = draw.presented
+                && frame.sequence > last
+            {
+                last = frame.sequence;
+                assert!(screen.showing_shared_frame());
+                let column = (frame.sequence - 1) as usize % 16;
+                for x in 0..16 {
+                    let pixel = (64 * x + 32) * 4;
+                    let green = if x == column { 255 } else { 0 };
+                    assert_eq!(&row[pixel..pixel + 3], &[0, green, 0]);
+                }
+                checked += 1;
+                if checked >= 9 {
+                    break;
+                }
+            }
+        }
+        app.close().unwrap();
+        screen.clear_frame();
+    }
+}
 
 #[test]
 #[ignore = "requires an EGL GLES 2 display and the workspace diagnostic cdylib"]
@@ -87,7 +174,7 @@ fn exercise() {
     let mut screen = Screen::new(storage.device, false).unwrap();
     let output = screen.output().unwrap();
     assert!(Mapping::new(&path, "diag", &storage.roms).is_err());
-    let core = Mapping::new(&library, "diag", &storage.roms).unwrap();
+    let mapping = Mapping::new(&library, "diag", &storage.roms).unwrap();
     let sdl = sdl2::init().unwrap();
     let events = sdl.event().unwrap();
     let mut pump = sdl.event_pump().unwrap();
@@ -111,7 +198,7 @@ fn exercise() {
     };
     let trace = std::env::var_os("RETROFLUX_TRACE").unwrap();
     for launch_number in 1..=2 {
-        let mut app = storage.application(core.extensions()).unwrap();
+        let mut app = storage.application(mapping.extensions()).unwrap();
         let end = Instant::now() + Duration::from_secs(10);
         let launch =
             crate::smoke::fixture_launch(&mut app, &mut screen, storage.device.size(), end, || {
@@ -119,10 +206,11 @@ fn exercise() {
             })
             .unwrap();
         let wakes = host::Wakes::default();
+        let core = retroflux_handheld::select_core(&storage, &launch, Some(&mapping)).unwrap();
         app.start(Ok(host::start(
             &storage,
             launch,
-            Some(&core),
+            core,
             Some(output),
             wakes.sender(&events),
         )
@@ -177,6 +265,7 @@ fn exercise() {
                 continue;
             }
             if let Some(frame) = draw.presented {
+                assert_eq!(screen.showing_shared_frame(), frame.sequence != 2);
                 let (lower, upper) = colors.unwrap();
                 let expected = match frame.sequence {
                     1 => ([0, 255, 0, 255], [255, 0, 0, 255]),
@@ -218,6 +307,8 @@ fn exercise() {
         app.input(Event::Back);
         app.draw(&mut screen, storage.device.size(), || {}).unwrap();
         assert!(app.game().unwrap().screen().unwrap().menu_open());
+        assert!(screen.showing_shared_frame());
         app.close().unwrap();
+        screen.clear_frame();
     }
 }

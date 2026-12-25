@@ -289,7 +289,7 @@ extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
                 core.register_capabilities();
                 return core.request_render();
             }
-            "gl-core" | "gl-rejected" => return core.request_render(),
+            "gl-core" | "gl-core-43" | "gl-rejected" => return core.request_render(),
             "path" | "memory" | "save-path" => {
                 assert!(!game.is_null());
                 // SAFETY: Non-null game information is valid for this call.
@@ -525,6 +525,9 @@ extern "C" fn retro_run() {
             axis
         };
         let button = INPUT.get().unwrap()(0, 1, 0, 8); // joypad A
+        if matches!(core.scenario.as_str(), "capabilities" | "descriptor-pads") {
+            core.trace_playback_targets();
+        }
         if core.scenario == "capabilities" {
             core.check_capabilities(button);
         }

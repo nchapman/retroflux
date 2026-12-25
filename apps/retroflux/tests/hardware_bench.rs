@@ -1,7 +1,14 @@
-//! Release CLI benchmark, not a timing assertion. See docs/hardware-bench.md.
+//! Headless CLI benchmark and shared frontend presentation gates. See docs/hardware-bench.md.
+#[cfg(target_os = "linux")]
+#[path = "hardware/window.rs"]
+mod window;
+#[cfg(target_os = "linux")]
+use retroflux_libretro::HardwareApi;
 use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
+#[cfg(target_os = "linux")]
+use window::{Mode, isolated, play, pulse};
 
 const FRAMES: usize = 180;
 
@@ -47,6 +54,25 @@ fn require_full_budget_and_no_repeats() {
 #[test]
 #[ignore = "requires Linux EGL; run mise run hardware:bench"]
 fn hardware_pipeline() {
+    #[cfg(target_os = "linux")]
+    {
+        let modes: &[Mode] = match std::env::var("RETROFLUX_BENCH_MODE").as_deref() {
+            Err(std::env::VarError::NotPresent) | Ok("all") => &[Mode::Cpu, Mode::Gpu],
+            Ok("cpu") => &[Mode::Cpu],
+            Ok("headless") => &[],
+            Ok("auto") => &[Mode::Native],
+            _ => panic!("RETROFLUX_BENCH_MODE must be all, cpu, auto or headless"),
+        };
+        if !window::is_child() && modes != [Mode::Native] {
+            headless();
+        }
+        windowed(modes);
+    }
+    #[cfg(not(target_os = "linux"))]
+    headless();
+}
+
+fn headless() {
     for (width, height) in [(640, 480), (1280, 960)] {
         let build = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let core = build.path().join("bench.so");
@@ -99,6 +125,80 @@ fn measure(command: &mut Command, case: &str) {
             || line.starts_with("Transfer:")
         {
             println!("{line}");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires Linux Wayland and the trusted Pulse export; run mise run sdk:graphics"]
+fn compiled_pulse_desktop() {
+    for api in [HardwareApi::GlCore, HardwareApi::Vulkan] {
+        for mode in [Mode::Native, Mode::Gpu, Mode::Cpu] {
+            let case = format!("Pulse {api:?} {mode:?}");
+            isolated("compiled_pulse_desktop", &case, || {
+                play(pulse(), api, mode, vec![], 30, false);
+            });
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires Linux Wayland and GLES-only Pulse; run mise run sdk:graphics:gles"]
+fn compiled_pulse_linux_gles() {
+    isolated("compiled_pulse_linux_gles", "Pulse GLES", || {
+        play(
+            pulse(),
+            HardwareApi::Auto,
+            Mode::Cpu,
+            vec![window::SCANLINES.into()],
+            30,
+            false,
+        );
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires desktop EGL and Wayland; run mise run hardware:check"]
+fn ordinary_playback() {
+    isolated("ordinary_playback", "GL paused menu", || {
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let core = dir.path().join("bench.so");
+        build_fixture(&core, 64, 48);
+        let black = "fn effect(uv: vec2f) -> vec4f { return vec4f(0., 0., 0., 1.); }";
+        play(
+            core,
+            HardwareApi::Auto,
+            Mode::Native,
+            vec![window::SCANLINES.into(), black.into()],
+            30,
+            true,
+        );
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn windowed(modes: &[Mode]) {
+    let shader = std::env::var_os("RETROFLUX_BENCH_SHADER");
+    for (width, height) in [(640, 480), (1280, 960)] {
+        for &mode in modes {
+            for effect in std::iter::once(None).chain(shader.as_ref().map(Some)) {
+                let suffix = if effect.is_some() { " + shader" } else { "" };
+                let case = format!("{width}x{height} {mode:?}{suffix}");
+                isolated("hardware_pipeline", &case, || {
+                    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+                    let core = dir.path().join("bench.so");
+                    build_fixture(&core, width, height);
+                    let effects = effect
+                        .into_iter()
+                        .map(|path| std::fs::read_to_string(path).unwrap())
+                        .collect();
+                    // tools/hardware-timing.h measures 180 intervals after 30 warmup frames.
+                    play(core, HardwareApi::GlCore, mode, effects, FRAMES + 30, false);
+                });
+            }
         }
     }
 }

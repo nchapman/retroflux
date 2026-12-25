@@ -67,6 +67,17 @@ canvas { width:100%; display:block }
 #tip { pointer-events:none; position:absolute; background:#080e16f5; border:1px solid #455663; border-radius:7px; padding:9px; white-space:pre-wrap; max-width:90%; overflow-wrap:anywhere; font:12px/1.65 var(--mono) }
 #range { border-top:1px solid var(--line); padding:12px 18px }
 #range input { width:9ch; font:12px var(--mono) }
+#pairView .split { grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); margin:12px 0 }
+#pairView article { padding:12px; border:1px solid var(--line); border-radius:8px; overflow-wrap:anywhere }
+#pairView .track { margin:6px 0 }
+#pairA .track div { background:var(--mint) }
+#pairView .row { margin-top:10px }
+#pairView .scroll { max-height:246px; margin-top:8px }
+#pairView .hint { margin:6px 0 }
+#pairView .link { max-width:42ch; white-space:normal; overflow-wrap:anywhere; text-align:left }
+#pairView button[aria-pressed=true], #leads .rate button[aria-pressed=true] { color:var(--mint); border-color:var(--mint) }
+#pairView td { padding:5px 10px }
+#pairView th { padding:7px 10px }
 #range label { color:var(--muted); font-size:12px }
 #selection { margin-top:22px }
 .split { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px }
@@ -90,7 +101,53 @@ canvas { width:100%; display:block }
 #hist { height:108px; margin-top:10px }
 #times { margin-top:10px }
 #times th,#times td { padding:6px 9px }
+#repeatRuns td:last-child { white-space:normal; overflow-wrap:anywhere; text-align:left; min-width:180px }
+#leads .repeatTrace { margin:10px 0; padding:8px; border-left:2px solid var(--blue); background:#0c141d }
+#worklist { margin:12px 0 22px }
+#worklist h2 { margin-bottom:3px }
+#experiment { margin-top:15px; border-top:1px solid var(--line); padding-top:12px }
+#experiment select { font:12px var(--mono); width:min(48ch,100%) }
+#experiment input { width:min(22ch,100%) }
+#experiment .group { flex:1 1 300px; justify-content:flex-end }
+#experiment .group select { flex:1 1 240px; max-width:min(55ch,100%) }
+#experiment .hint { margin-top:6px }
+#rankLabel { margin-top:18px }
+#leads details { margin-top:8px; font-size:12px }
+#leads details div { margin-top:4px }
+#leads details span { color:var(--blue) }
+#plan { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr)); gap:10px; margin:10px 0 }
+#plan:empty { display:none }
+#plan button { text-align:left; padding:10px 12px; overflow-wrap:anywhere }
+#plan strong { display:block; margin-bottom:3px }
+#plan .track { display:block; background:#0c141d; margin:6px 0 }
+#plan .track span { display:block; height:100%; background:var(--blue) }
+#plan .primary .track span { background:var(--mint) }
+#plan .meta { display:block }
+#workMix { margin:6px 0; color:var(--mint); overflow-wrap:anywhere }
+#ratios select { font:12px var(--mono); max-width:min(100%,35ch) }
+#leads .local { margin-top:8px; font-size:12px; display:grid; gap:4px }
+#leads .local button { text-align:left; white-space:normal; overflow-wrap:anywhere }
+#leads .rate { color:var(--blue); margin-top:6px }
+#leads { list-style:none; padding:0; margin:0 }
+#leads li { display:grid; grid-template-columns:30px minmax(0,1fr) minmax(0,1fr); gap:8px 14px; padding:16px 18px; border-top:1px solid var(--line) }
+#leads li:first-child { background:linear-gradient(105deg,#123030,transparent 70%) }
+#leads .rank { font:600 16px var(--mono); color:var(--mint); margin-top:2px }
+#leads h3 { margin-bottom:4px; overflow-wrap:anywhere }
+#leads p { margin-bottom:8px; font-size:13px; overflow-wrap:anywhere }
+#leads .steps { border-left:1px solid var(--line); padding-left:16px }
+#leads .meta { line-height:1.5 }
+#leads button { font-size:12px; overflow-wrap:anywhere }
+#leads .range { display:block; width:100%; text-align:left; margin-top:5px; padding:6px 10px; font:12px/1.4 var(--mono) }
+#leads .range span { display:block; height:3px; margin:5px 0 1px; background:var(--blue) }
+#leads .range:first-child span { background:var(--mint) }
+#moving .hint { margin:4px 0 10px }
+#moving td:last-child { white-space:normal; min-width:230px; text-align:left }
+#moving button { margin:0 10px 3px 0 }
 #samples { margin-top:26px }
+#subsystems .hint { margin:6px 0 12px }
+#subsystems .bar { display:inline-block; height:6px; background:var(--mint); border-radius:4px; margin-right:10px }
+#subsystemRoutes td:last-child { text-align:left; white-space:normal; min-width:240px }
+#subsystemRoutes td:last-child button { display:block; text-align:left; overflow-wrap:anywhere }
 #flame { position:relative; overflow:hidden; margin:0 18px; font:12px var(--mono) }
 #flame button { position:absolute; height:23px; padding:0 5px; border:1px solid var(--panel); border-radius:3px; text-overflow:ellipsis; overflow:hidden; text-align:left; white-space:nowrap; font:inherit; color:#0b171d }
 #flame button:hover,#flame button:focus-visible { border-color:white; outline-offset:-2px; filter:brightness(1.15) }
@@ -99,6 +156,8 @@ canvas { width:100%; display:block }
 [hidden] { display:none !important }
 @media(max-width:840px) {
   .split { grid-template-columns:minmax(0,1fr); gap:0 }
+  #leads li { grid-template-columns:22px minmax(0,1fr); padding:14px 12px; gap:6px }
+  #leads .steps { grid-column:2; border:0; padding:0 }
   .pad { padding:14px 12px }
   #plot,#flame { margin-inline:10px }
   .summary { gap:12px 20px }
@@ -114,6 +173,41 @@ canvas { width:100%; display:block }
 </header>
 <noscript>This interactive report requires JavaScript.</noscript>
 <div class="summary" id="overview"></div>
+<section id="repeats" class="panel pad" hidden>
+  <h2>Repeatability</h2>
+  <p id="repeatSummary"></p>
+  <div class="scroll"><table id="repeatRuns" aria-label="Measured gaps across runs"></table></div>
+  <p class="hint">Trials and samples: target / control. Each run has equal weight. Observed ranges are not confidence intervals. See the original leads below for rank and hit changes. Timelines and other analyses show run 1.</p>
+</section>
+<section id="worklist" class="panel" tabindex="-1" hidden>
+  <div class="pad">
+    <h2>Investigate first</h2>
+    <p class="hint" id="order">Largest confirmed regression first, then the leading counter and sampled subsystems by time share. These are tests to run, not predicted savings.</p>
+    <p class="hint" id="leadScope"></p>
+    <div id="windowDiff" hidden>
+      <div class="scroll"><table id="costDiff" aria-label="Sampled cost by window"></table></div>
+      <details><summary>Compare work per frame</summary>
+        <p class="hint">Select a counter to plot the target. Missing means unrecorded.</p>
+        <input type="search" id="workFilter" aria-label="Filter window counters" placeholder="Filter counters…">
+        <div class="scroll" style="max-height:340px"><table id="workDiff" aria-label="Work per frame by window"></table></div>
+      </details>
+    </div>
+    <section id="experiment" tabindex="-1" hidden>
+      <div class="row">
+        <h3 id="expTitle">Where to test</h3>
+        <div class="group">
+          <input id="experimentFilter" type="search" placeholder="Filter counters…" aria-label="Filter investigation counters">
+          <select id="experimentKey" aria-label="Investigation counter"></select>
+          <button id="compareAll" hidden>All games ↓</button>
+        </div>
+      </div>
+      <div id="plan"></div>
+      <p class="hint" id="expNote" aria-live="polite"></p>
+    </section>
+    <div id="rankLabel" class="eyebrow" hidden>Ranked leads · all counters</div>
+  </div>
+  <ol id="leads"></ol>
+</section>
 <section class="panel" aria-label="Game results">
   <div class="row pad">
     <div class="group"><h3>Games</h3><small id="matches" aria-live="polite"></small></div>
@@ -123,6 +217,19 @@ canvas { width:100%; display:block }
     </div>
   </div>
   <div class="scroll"><table id="games" aria-label="Full interval timings by game"></table></div>
+</section>
+<section class="panel pad" id="moving" hidden>
+  <h3>Counters that move with frame time</h3>
+  <p class="hint">Ranked by qualifying games, then average correlation. Δr compares adjacent changes. Hits require r ≥ 0.50, Δr ≥ 0.30, more work on slow frames and ≥5 active frames. Not proof of cost. Select a game to plot its counter.</p>
+  <div class="scroll"><table id="movingTable" aria-label="Counter checks across games"></table></div>
+</section>
+<section class="panel pad" id="subsystems" hidden>
+  <div class="row"><h3>Subsystem hotspots</h3><small id="subsystemScope"></small></div>
+  <p class="hint">Current build · Full routes, regardless of filters. Each sample counts once by leaf module. Other includes unknown symbols. Module boundaries differ across cores. Compare time-weighted share with the equal-game mean to spot concentrated work.</p>
+  <div class="scroll"><table id="subsystemShares" aria-label="Sampled subsystems ranked by time-weighted share"></table></div>
+  <h3 id="subsystemTitle" aria-live="polite"></h3>
+  <p class="hint">Only games with hits. Estimated time per frame = game sample share × mean frame time. These are sampling estimates, not measured cycles or potential savings. Select a function to inspect its stacks.</p>
+  <div class="scroll"><table id="subsystemRoutes" aria-label="Subsystem hotspots by game"></table></div>
 </section>
 <section class="panel pad" id="shared" hidden>
   <div class="row"><h3>Shared leads</h3><small id="coverage"></small></div>
@@ -148,14 +255,14 @@ canvas { width:100%; display:block }
     <summary>Time-weighted exposure</summary>
     <p class="hint" id="exposureScope"></p>
     <div class="scroll"><table id="affected" aria-label="Time in routes with repeated associations"></table></div>
-    <p class="hint" id="sampleScope"></p>
+    <p class="hint" id="suiteSampleScope"></p>
     <div class="split">
       <div class="scroll"><table id="weightedSelf" aria-label="Time-weighted self shares"></table></div>
       <div class="scroll"><table id="weightedInclusive" aria-label="Time-weighted inclusive shares"></table></div>
     </div>
   </details>
 </section>
-<section class="panel pad" id="volume" hidden>
+<section class="panel pad" id="volume" tabindex="-1" hidden>
   <div class="row">
     <h3>Work by game</h3>
     <select id="volumeKey" aria-label="Compare counter across games"></select>
@@ -166,7 +273,7 @@ canvas { width:100%; display:block }
 </section>
 <section id="detail" hidden>
   <div class="row">
-    <div><div class="eyebrow">Frame inspector</div><h2 id="name" tabindex="-1"></h2></div>
+    <div><div class="eyebrow">Frame inspector · <a class="link" href="#worklist">Back to worklist</a></div><h2 id="name" tabindex="-1"></h2></div>
     <div id="result"></div>
   </div>
   <p class="hint" id="method" hidden>Change is the median of paired trial-total changes, not the difference of frame means. Bounds show the 95% confidence interval (observed range below six pairs). A verdict requires at least six pairs and bounds entirely beyond ±2%.</p>
@@ -178,15 +285,48 @@ canvas { width:100%; display:block }
         <span class="base" id="baseLabel">Base</span><span class="current" id="currentLabel">Current</span>
         <span class="count" id="counterLabel"><label for="counter">Counter</label></span>
         <select id="counter" aria-label="Timeline counter"></select>
+        <button id="useCounter" hidden>Where to test ↑</button>
       </div>
     </div>
     <div id="drilldown" class="group pad" hidden></div>
     <div id="plot"><canvas id="timeline" role="img" aria-label="Step time by frame"></canvas><div id="brush" hidden></div><div id="crosshair" hidden></div><div id="tip" hidden></div></div>
     <form id="range" class="row">
-      <div class="group"><label>First <input id="first" type="number" required></label><label>Last <input id="last" type="number" required></label><button class="primary">Zoom</button><button type="button" id="reset">Full range</button></div>
+      <div class="group"><label>First <input id="first" type="number" required></label><label>Last <input id="last" type="number" required></label><button class="primary">Zoom</button><button type="button" id="reset">Full range</button><button type="button" id="pinA">Pin selection as A</button></div>
       <div class="group"><small id="cursor"></small><button id="slowest" type="button"></button></div>
     </form>
   </div>
+  <section class="panel pad" id="pairView" hidden>
+    <div class="row">
+      <h3>Compare selections · current build</h3>
+      <div class="group"><button id="swapAB">Swap A and B</button><button id="clearA">Clear pin</button></div>
+    </div>
+    <div class="split"><article id="pairA"></article><article id="pairB"></article></div>
+    <strong id="pairDelta" aria-live="polite"></strong>
+    <p class="hint">B follows the selected frames or game. Bars compare mean frame time. Descriptive only: no build verdict or window-specific stack samples.</p>
+    <div id="pairWork">
+      <div class="row">
+        <h3>Match work per frame</h3>
+        <div class="group">
+          <input type="search" id="pairSearch" aria-label="Filter comparison counters" placeholder="Filter counters…">
+          <label>Tolerance <select id="pairTolerance"><option>0%</option><option>2%</option><option>5%</option><option selected>10%</option><option>20%</option></select></label>
+        </div>
+      </div>
+      <p class="hint">Choose counters to check. Gap is the absolute difference as a share of the larger mean. Missing is not zero. Select a counter name to plot it in B.</p>
+      <div id="pairStatus" aria-live="polite"></div>
+      <div class="scroll"><table id="pairTable" aria-label="Compare work per frame"></table></div>
+      <div class="scroll" id="pairRates"><table id="pairRatioTable" aria-label="Compare counter ratios"></table></div>
+    </div>
+  </section>
+  <section class="panel pad" id="ratios" hidden>
+    <div class="row"><h3>Work per event</h3><small id="ratioScope"></small></div>
+    <p id="workMix"></p>
+    <div class="scroll"><table id="ratioTable" aria-label="Counter ratios for selection"></table></div>
+    <details id="customRatio"><summary>Compare any two counters</summary>
+      <div class="group"><select id="numerator" aria-label="Numerator"></select> / <select id="denominator" aria-label="Denominator"></select>
+      <strong id="customValue" aria-live="polite"></strong></div>
+    </details>
+    <p class="hint">Ratios divide totals, not frame averages. A dash means no denominator events. Workload labels compare counts/frame with this route’s average, not time spent. Select a counter to plot it.</p>
+  </section>
   <section class="panel pad" id="evidence" hidden>
     <div class="row"><h3>Slow vs typical frames</h3><small>Current build · Full interval · Unchanged by zoom</small></div>
     <ul class="hint" id="warnings"></ul>
@@ -213,7 +353,7 @@ canvas { width:100%; display:block }
   </section>
   <section id="samples" tabindex="-1">
     <div class="row">
-      <div><h2>Stack samples</h2><p class="hint" id="sampleScope"></p></div>
+      <div><h2>Stack samples</h2><a class="link" href="#worklist">Back to worklist</a><p class="hint" id="sampleScope"></p></div>
       <div class="group" id="stackControls"><input id="search" type="search" placeholder="Find a function…" aria-label="Search flame graph and hotspots"><button id="up">Up one level</button><button id="root">Show all</button></div>
     </div>
     <div id="stackBody">
@@ -407,12 +547,322 @@ function exposure(data) {
     row(table,[s.counter,s.direction,`${s.games} / ${s.observed_games}`,integer(s.frames),time(Number(s.time_ns)),s.time_pct.toFixed(2)+'%']);
   }
   if (!data.signals.length) empty(table,6,'No repeated associations.');
-  $('sampleScope').textContent = `Sample shares weighted by route time · ${data.sampled_games} sampled games · ${time(Number(data.sampled_time_ns))}. Inclusive shares overlap. Samples are not assigned to counters.`;
+  $('suiteSampleScope').textContent = `Sample shares weighted by route time · ${data.sampled_games} sampled games · ${time(Number(data.sampled_time_ns))}. Inclusive shares overlap. Samples are not assigned to counters.`;
   if (!data.sampled_games) return;
   for (const [id,kind,shares] of [['weightedSelf','Self',data.self_shares],['weightedInclusive','Inclusive',data.inclusive_shares]]) {
     row($(id),['Function','Games seen',kind+' %'],'th');
     for (const s of shares) row($(id),[s.symbol,integer(s.games),s.share_pct.toFixed(2)]);
   }
+}
+function showRoute(c) {
+  $('filter').value = $('verdict').value = '';
+  choose(c);
+  filter();
+}
+function inspectLead(c, item) {
+  showRoute(c);
+  if (item.counter !== undefined) overlay(item.counter);
+  else {
+    $('search').value = item.symbol;
+    search();
+    jump('samples');
+  }
+}
+function zoom(c,key,w) {
+  showRoute(c);
+  if (key) $('counter').value = key;
+  select(w.first-c.first,w.last-c.first);
+  jump('name');
+}
+const quantity = n => n == null ? 'missing' : n.toLocaleString('en-US',{maximumSignificantDigits:6});
+function signature(work) {
+  return (work?.markers ?? []).slice(0,2).map(m => m.group+' · '+m.counter+' '+m.factor.toFixed(2)+'× route avg').join(' · ');
+}
+function showPlan(key) {
+  const plan = report.experiments[key];
+  $('plan').replaceChildren();
+  $('compareAll').hidden = report.cases.length < 2 || !plan;
+  if (!plan) {
+    $('expNote').textContent = 'Pick a counter to find a high-exposure test and check for slowdowns elsewhere.';
+    return;
+  }
+  const picks = plan.windows;
+  const notes = [plan.recorded+' / '+report.cases.length+' games recorded · '+plan.eligible+' with ≥120 frames.'];
+  for (const w of picks) {
+    const c = report.cases.find(c => c.name === w.game);
+    const button = element('button','',w.role === 'Stress' ? 'primary' : '');
+    const track = element('span','','track');
+    const bar = element('span','');
+    bar.style.width = 100*w.per_frame/picks[0].per_frame+'%';
+    track.append(bar);
+    button.append(element('strong',w.role+' · '+w.game),
+      element('span',quantity(w.per_frame)+' events/frame · '+w.active+'/120 active'),track,
+      element('span',`Frames ${w.first}–${w.last} · ${time(w.mean_ns)}/frame`,'meta'),
+      element('span','Route average: '+quantity(w.route_per_frame)+' events/frame','meta'));
+    const mix = signature(w.workload);
+    if (mix) button.append(element('span',mix,'meta'));
+    const ratio = w.workload?.ratios.find(r => r.numerator === key || r.denominator === key);
+    if (ratio?.value != null) button.append(element('span',ratio.numerator+' / '+ratio.denominator+' = '+quantity(ratio.value),'meta'));
+    button.onclick = () => zoom(c,key,w);
+    $('plan').append(button);
+  }
+  if (!picks.length) notes.push('No active 120-frame window. Record a longer or busier route.');
+  else {
+    notes.push('Test old/new builds on the peak window.');
+    notes.push(picks.some(w => w.role === 'Repeat') ? 'Repeat on the other route with the highest average volume.' : 'No second active route.');
+    notes.push(picks.some(w => w.role === 'Guard') ? 'Guard checks for slowdowns at ≤10% exposure, not matched work.' : 'No disjoint low-exposure window on this route.');
+    notes.push('Select a window to inspect it. Confirm on full routes.');
+  }
+  $('expNote').textContent = notes.join(' ');
+}
+const study = report.window_contrast?.repeatability;
+if (study) {
+  $('repeats').hidden = false;
+  $('repeatSummary').textContent = study.summary;
+  const table = $('repeatRuns');
+  row(table,['Run','Target','Control','Measured gap/frame','Trials','Samples','Top estimated increase'],'th');
+  study.runs.forEach((run,i) => row(table,[i+1,...run.mean_ns.map(time),
+    (run.delta_ns < 0 ? '−' : '+')+time(Math.abs(run.delta_ns)),run.trials.join(' / '),
+    run.samples.map(integer).join(' / '),run.top ?? '—']));
+}
+function repeatTrace(trace) {
+  const box = element('div','','repeatTrace meta');
+  box.append(element('strong',trace.summary));
+  trace.observations.forEach((o,i) => {
+    const rank = o.rank ? '#'+o.rank : 'unranked';
+    const gap = o.delta_ns == null ? 'no samples' : (o.delta_ns>0 ? '+' : '')+(o.delta_ns/1000).toFixed(2)+' µs/frame';
+    box.append(element('div',`Run ${i+1} · ${rank} · ${gap} · ${o.hits.join(' / ')} hits`));
+  });
+  return box;
+}
+let rateLead = report.focus_lead;
+let rateKey = report.focus_counter;
+function showRates(key) {
+  if (key !== rateKey) rateLead = null;
+  rateKey = key;
+  const counts = report.window_contrast.counters[key];
+  const volume = counts?.target && counts.control ? ' · '+(counts.target/counts.control).toFixed(2)+'× volume' : '';
+  $('expNote').textContent = counts ?
+    `${quantity(counts.target)} vs ${quantity(counts.control)} events/frame${volume}. Select one leaf below that performs this work. Estimates use a proxy, not a measured event cost.` :
+    'Pick a counter that measures the work a leaf performs. Compare estimated time per event, not just total cost.';
+  document.querySelectorAll('#leads .rate').forEach((node,i) => {
+    const rate = counts?.per_event?.[i];
+    const button = node.querySelector('button');
+    const value = node.querySelector('span');
+    node.hidden = !counts;
+    const selected = rateLead === i+1;
+    button.setAttribute('aria-pressed', String(selected));
+    button.textContent = selected ? 'Remove ns/event' : 'Estimate ns/event';
+    button.onclick = () => {
+      rateLead = selected ? null : i+1;
+      showRates(key);
+    };
+    value.hidden = !selected;
+    value.textContent = !selected ? '' : rate ? `${rate.time_ratio.toFixed(2)}× self time · ${rate.ratio.toFixed(2)}× per event (${quantity(rate.target_ns)} vs ${quantity(rate.control_ns)} ns/event)` :
+      'Need positive work and ≥10 leaf hits on both sides.';
+    if (study && selected && counts) {
+      const ratios = study.leads[i].observations.map(o => {
+        if (!counts.target || !counts.control || o.hits.some(h => h < 10)) return null;
+        return o.self_ns[0]/counts.target/(o.self_ns[1]/counts.control);
+      });
+      const supported = ratios.filter(r => r != null);
+      const direction = supported.some(r=>r>1) && supported.some(r=>r<1) ? 'direction reversed' :
+        supported.length < 2 ? 'insufficient repeats' :
+        supported.every(r=>r>1) ? 'higher in all supported runs' :
+        supported.every(r=>r<1) ? 'lower in all supported runs' : 'includes equal estimates';
+      value.append(element('div','Per event by run: '+ratios.map(r => r == null ? '—' : r.toFixed(3)+'×').join(' · ')),
+        element('strong',direction+' · '+supported.length+'/'+ratios.length+' supported'));
+    }
+  });
+}
+function experiments() {
+  const diff = report.window_contrast;
+  const data = diff ? diff.counters : report.experiments;
+  if (!data || !Object.keys(data).length) return;
+  $('experiment').hidden = false;
+  $('expTitle').textContent = diff ? 'Check cost against work volume' : 'Where to test';
+  const picker = $('experimentKey'), search = $('experimentFilter');
+  const keys = Object.keys(data).sort();
+  search.hidden = keys.length < 12;
+  $('rankLabel').hidden = !!diff;
+  function options(value) {
+    const choices = keys.filter(k => matches(k,search.id));
+    picker.replaceChildren(new Option(choices.length ? 'Choose a counter…' : 'No matches',''));
+    for (const key of choices) picker.add(new Option(key,key));
+    picker.value = choices.includes(value) ? value : '';
+    if (!picker.value && choices.length === 1 && search.value) picker.value = choices[0];
+    picker.onchange();
+  }
+  picker.onchange = () => diff ? showRates(picker.value) : showPlan(picker.value);
+  search.oninput = () => options(picker.value);
+  options(report.focus_counter);
+  $('useCounter').textContent = diff ? 'Check ns/event ↑' : 'Where to test ↑';
+  $('useCounter').onclick = () => {
+    search.value = '';
+    options($('counter').value);
+    jump('experiment');
+  };
+  $('compareAll').onclick = () => {
+    $('volumeKey').value = picker.value;
+    $('volumeKey').onchange();
+    jump('volume');
+  };
+}
+function worklist(leads, signals) {
+  if (!leads?.length) return;
+  $('worklist').hidden = false;
+  const route = name => report.cases.find(c => c.name === name);
+  $('leadScope').textContent = 'Evidence covers full routes; select frames to zoom or a leaf to inspect stacks.' +
+    (report.cases.some(c => c.trial_count === 1) ? ' Single-trial timings present. Repeat before drawing conclusions.' : '');
+  const diff = report.window_contrast;
+  if (diff) {
+    $('order').textContent = diff.summary;
+    $('leadScope').textContent = 'Estimates from sampled leaves. Timelines, stacks and ordinary rollups cover the target only.';
+    $('windowDiff').hidden = false;
+    row($('costDiff'),['Subsystem','Target µs/frame','Control µs/frame','Δ µs/frame'],'th');
+    const us = n => (n/1000).toFixed(2);
+    for (const d of diff.subsystems) {
+      row($('costDiff'),[d.name,us(d.target_ns),us(d.control_ns),(d.delta_ns>0?'+':'')+us(d.delta_ns)]);
+    }
+    row($('workDiff'),['Counter','Target','Control'],'th');
+    const events = n => n == null ? 'missing' : n.toLocaleString('en-US',{maximumSignificantDigits:7});
+    for (const [counter, d] of Object.entries(diff.counters)) {
+      if (d.target === 0 && d.control === 0) continue;
+      const label = d.target == null ? counter : link(counter, () => inspectLead(report.cases[0],{counter}));
+      row($('workDiff'),[label,events(d.target),events(d.control)]);
+    }
+    $('workFilter').oninput = () => {
+      for (const tr of $('workDiff').rows) {
+        if (tr.rowIndex) tr.hidden = !matches(tr.cells[0].textContent, 'workFilter');
+      }
+    };
+  }
+  leads.forEach((lead, i) => {
+    const c = route(lead.game);
+    const item = element('li','');
+    const why = element('div','');
+    why.append(element('h3',lead.title),element('p',lead.game,'meta'),element('p',lead.evidence));
+    if (lead.symbol) {
+      why.append(element('div',lead.symbol,'meta'));
+      if (study) why.append(repeatTrace(study.leads[i]));
+      const paths = diff?.caller_changes?.[i];
+      if (paths?.length) {
+        const details = element('details','');
+        details.append(element('summary','Caller changes · target vs control'));
+        for (const p of paths) {
+          const change = (p.delta_ns > 0 ? '+' : '')+(p.delta_ns/1000).toFixed(2);
+          const line = element('div','','meta');
+          line.append(element('span',change+' µs/frame · '+p.hits.join(' vs ')+' hits'), ' ← '+p.name);
+          details.append(line);
+        }
+        why.append(details);
+      } else if (lead.caller) why.append(element('div','← '+lead.caller,'meta'));
+      if (diff) {
+        const rate = element('div','','meta rate group');
+        rate.hidden = true;
+        rate.append(element('button','Estimate ns/event'),element('span',''));
+        why.append(rate);
+      }
+    }
+    const steps = element('div','','steps');
+    steps.append(element('div','Next test','eyebrow'),element('p',lead.action));
+    const actions = element('div','','group');
+    if (lead.symbol) {
+      const inspect = element('button','Inspect leaf','primary');
+      inspect.onclick = () => inspectLead(c,lead);
+      actions.append(inspect);
+      if (lead.other_game) {
+        const other = element('button','Compare '+lead.other_game);
+        other.onclick = () => inspectLead(route(lead.other_game),lead);
+        actions.append(other);
+      }
+    }
+    if (lead.counter) {
+      const plot = element('button','Plot full route','primary');
+      plot.onclick = () => inspectLead(c,lead);
+      actions.append(plot);
+    }
+    steps.append(actions);
+    const windows = element('div','');
+    const max = Math.max(...lead.windows.map(w => w.mean_ns));
+    for (const w of lead.windows) {
+      const events = w.events == null ? '' : ' · '+integer(BigInt(w.events))+' events';
+      const button = element('button',`Frames ${w.first}–${w.last} · ${time(w.mean_ns)}/frame`+events,'range');
+      const bar = element('span','');
+      bar.style.width = 100*w.mean_ns/max+'%';
+      button.append(bar);
+      button.onclick = () => zoom(c,lead.counter,w);
+      windows.append(button);
+      const mix = signature(w.workload);
+      if (mix) windows.append(element('div',mix,'meta'));
+      if (w.alternatives?.length) {
+        const box = element('div','Local signals · frames '+w.first+'–'+w.last+' · plot to investigate','local');
+        for (const s of w.alternatives) {
+          const plot = element('button',s.counter+' · r '+correlation(s.r)+' · Δr '+correlation(s.delta_r));
+          plot.onclick = () => zoom(c,s.counter,w);
+          box.append(plot);
+          if (s.same_counts.length) {
+            const same = element('div','Identical counts here: ','hint');
+            for (const key of s.same_counts) same.append(link(key,()=>zoom(c,key,w)),' ');
+            box.append(same);
+          }
+        }
+        windows.append(box);
+      }
+    }
+    steps.append(windows);
+    item.append(element('span',String(i+1).padStart(2,'0'),'rank'),why,steps);
+    $('leads').append(item);
+  });
+  if (!signals?.length) return;
+  $('moving').hidden = false;
+  const table = $('movingTable');
+  row(table,['Counter','Hits / recorded','Game · r / Δr'],'th');
+  for (const s of signals) {
+    const games = element('div','');
+    for (const hit of s.hits) {
+      const label = `${hit.game} · ${correlation(hit.r)} / ${correlation(hit.delta_r)}`;
+      games.append(link(label, () => inspectLead(route(hit.game),s)));
+    }
+    row(table,[s.counter,s.games+' / '+s.observed_games,games]);
+  }
+}
+function subsystemHotspots(data) {
+  if (!data?.subsystems?.length) return;
+  $('subsystems').hidden = false;
+  $('subsystemScope').textContent = `${data.sampled_games} / ${data.games} games sampled`;
+  const table = $('subsystemShares');
+  row(table,['Subsystem','Time-weighted','Equal-game mean','Games with hits','Peak share','Peak game'],'th');
+  const pct = n => n.toFixed(2)+'%';
+  const fraction = r => 100*r.samples/r.total_samples;
+  const draw = sortable('subsystemRoutes', [
+    ['Game',r=>r.game],['Est. / frame',r=>r.estimated_ns_per_frame],['Share',fraction],
+    ['Hits / samples',r=>r.samples],['Top leaves · % of game',r=>r.leaves[0].symbol]
+  ],1,(body,r) => {
+    const leads = element('div','');
+    const c = report.cases.find(c => c.name === r.game);
+    for (const leaf of r.leaves) {
+      leads.append(link(pct(100*leaf.samples/r.total_samples)+'  '+leaf.symbol, () => inspectLead(c,leaf)));
+    }
+    row(body,[r.game,time(r.estimated_ns_per_frame),pct(fraction(r)),integer(r.samples)+' / '+integer(r.total_samples),leads]);
+  });
+  for (const group of data.subsystems) {
+    const peak = group.routes.reduce((a,b) => fraction(a) >= fraction(b) ? a : b);
+    const weighted = element('span',pct(group.share_pct));
+    const bar = element('span','','bar');
+    bar.style.width = group.share_pct+'px';
+    weighted.prepend(bar);
+    const button = link(group.name, () => {
+      for (const tr of Array.from(table.rows).slice(1)) {
+        tr.classList.toggle('active', tr === current);
+        tr.cells[0].firstChild.setAttribute('aria-pressed', tr === current);
+      }
+      $('subsystemTitle').textContent = group.name+' by game';
+      draw(group.routes);
+    });
+    const current = row(table,[button,weighted,pct(group.mean_pct),integer(group.routes.length),pct(fraction(peak)),peak.game]);
+  }
+  table.rows[1].cells[0].firstChild.click();
 }
 function sharedLeads(data) {
   if (!data || data.games < 2) return;
@@ -424,17 +874,7 @@ function sharedLeads(data) {
     const button = element('button', '', 'lead');
     button.append(element('strong', item.counter ?? item.symbol), element('small', summary), `↳ ${item.example} · ${example}`);
     button.disabled = !c;
-    button.onclick = () => {
-      $('filter').value = $('verdict').value = '';
-      choose(c);
-      filter();
-      if (item.counter !== undefined) overlay(item.counter);
-      else {
-        $('search').value = item.symbol;
-        search();
-        jump('samples');
-      }
-    };
+    button.onclick = () => inspectLead(c,item);
     $(id).append(button);
   }
   for (const s of data.signals) {
@@ -498,9 +938,60 @@ function choose(c, selectedRow) {
     input.min = c.first;
     input.max = c.first + (c.ns.length - 1);
   }
+  $('ratios').hidden = keys.length < 2 && !c.workload?.markers.length;
+  $('customRatio').hidden = keys.length < 2;
+  const pair = [$('numerator').value, $('denominator').value];
+  const keep = pair.every(key => keys.includes(key));
+  for (const [i,id] of ['numerator','denominator'].entries()) {
+    $(id).replaceChildren(...keys.map(k => new Option(k,k)));
+    $(id).value = keep ? pair[i] : c.workload?.ratios[0]?.[id] ?? keys[i] ?? '';
+    $(id).onchange = () => {
+      showCustomRatio();
+      selections.refreshRatios();
+    };
+  }
   evidence(c.insights);
   select(0,c.ns.length - 1);
   samples(c.stacks);
+}
+function total(key) {
+  let sum = 0n;
+  const series = game.counters[key];
+  for (let i=start;i<=end;i++) sum += BigInt(series[i]);
+  return sum;
+}
+function quotient(n,d) {
+  return d ? quantity(Number(n)/Number(d)) : '—';
+}
+function showCustomRatio() {
+  if ($('customRatio').hidden) return;
+  const n = total($('numerator').value), d = total($('denominator').value);
+  $('customValue').textContent = integer(n)+' / '+integer(d)+' = '+quotient(n,d);
+}
+function showWork() {
+  if ($('ratios').hidden) return;
+  $('ratioScope').textContent = 'Frames '+integer(game.first+start)+'–'+integer(game.first+end);
+  const markers = [];
+  for (const m of game.workload?.markers ?? []) {
+    const factor = Number(total(m.counter))/(end-start+1)/m.per_frame;
+    if (factor < 1.5) continue;
+    let active = 0;
+    for (let i=start;i<=end && active<5;i++) if (game.counters[m.counter][i]) active++;
+    if (active>=5) markers.push({...m,factor});
+  }
+  markers.sort((a,b)=>b.factor-a.factor);
+  const unique = markers.filter((m,i) => markers.findIndex(x=>x.group===m.group)===i);
+  $('workMix').textContent = signature({markers:unique});
+  const table = $('ratioTable');
+  table.replaceChildren();
+  table.hidden = !game.workload?.ratios.length;
+  if (!table.hidden) row(table,['Work','Per','Totals','Selection','Route'],'th');
+  for (const r of game.workload?.ratios ?? []) {
+    const n=total(r.numerator), d=total(r.denominator);
+    row(table,[link(r.numerator,()=>overlay(r.numerator)),link(r.denominator,()=>overlay(r.denominator)),
+      integer(n)+' / '+integer(d),quotient(n,d),r.value == null ? '—' : quantity(r.value)]);
+  }
+  showCustomRatio();
 }
 function select(a,b) {
   start = a;
@@ -533,7 +1024,9 @@ function select(a,b) {
   }
   if (counters.rows.length === 1) empty(counters,6,'No frame counters recorded.');
   buckets(groups);
-  distribution();
+  showWork();
+  const timing = distribution();
+  selections.update(timing);
   drawTimeline();
 }
 function drilldown() {
@@ -609,6 +1102,7 @@ function drawTimeline() {
   drilldown();
   const {ctx,w,h} = canvas('timeline');
   const counter = game.counters[$('counter').value];
+  $('useCounter').hidden = !Object.hasOwn(report.window_contrast?.counters ?? report.experiments ?? {}, $('counter').value);
   const base = game.comparison?.base_ns;
   const top = Math.max(extent(game.ns)[1],base ? extent(base)[1] : 0);
   const countTop = counter && extent(counter)[1];
@@ -735,12 +1229,13 @@ function distribution() {
   const table = $('times');
   table.replaceChildren();
   row(table,['Build','Mean','Min','P50','P95','Max'],'th');
-  let peak = 0;
+  let peak = 0, timing;
   const counts = groups.map(([label,series]) => {
     const values = series.slice(start,end+1).sort((a,b)=>a-b);
     const n = values.length;
     const percentile = p => values[Math.ceil(n*p/100)-1];
     const mean = values.reduce((sum,v)=>sum+v,0)/n;
+    if (series === game.ns) timing = {mean,p95:percentile(95)};
     row(table,[element('span',label,label.toLowerCase()), ...[mean,values[0],percentile(50),percentile(95),values[n-1]].map(time)]);
     const bars = Array(bins).fill(0);
     for (const value of values) {
@@ -762,6 +1257,7 @@ function distribution() {
   ctx.fillText(time(min),0,h-3);
   ctx.textAlign = 'right';
   if (min !== max) ctx.fillText(time(max),w,h-3);
+  return timing;
 }
 let root, focusNode, functions;
 const share = n => (100*n/root.total).toFixed(2)+'%';
@@ -845,6 +1341,11 @@ function search() {
 $('search').oninput = search;
 $('root').onclick = () => { focusNode = root; flame(); };
 $('up').onclick = () => { focusNode = focusNode.parent; flame(); };
+__SELECTION_SCRIPT__
+const selections = selectionPanel();
+worklist(report.worklist,report.opportunities?.moving_counters);
+experiments();
+subsystemHotspots(report.opportunities?.exposure);
 sharedLeads(report.opportunities);
 if (report.cases.length) choose(report.cases[0]);
 filter();

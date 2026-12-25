@@ -4,6 +4,107 @@
 diagnostic core and pinned binaries of Gambatte, Nestopia, Mesen2 and Snes9x. The [candidate matrix](../PLAN.md#candidate-real-core-matrix)
 is a list of targets, not a support claim.
 
+## Host, SDK and export coverage
+
+A feature in the **host** lets Retroflux use it with a third-party core. For
+our own cores, the **SDK** must expose it to Rust emulators, and the **exporter**
+must translate it for libretro frontends such as RetroArch. A host check
+alone proves neither. This is a code inventory, not a conformance audit or
+an assertion that every frontend offers the same controls.
+
+| Capability | [Libretro host](../crates/retroflux-libretro/src/loader/session.rs) | [Native SDK](../crates/retroflux-sdk/src/lib.rs) | [Libretro export](../crates/retroflux-libretro-export/src/lib.rs) |
+|---|---|---|---|
+| Content and firmware | Memory and full-path loading, system directory | Content, path and firmware hooks | Loads content and resolves declared firmware |
+| Options and input | Legacy, v1/v2 options and controller choices | Option metadata, input descriptors and joypad subclasses | Negotiates option version and publishes controller metadata |
+| Runtime AV changes, frame repeats and rumble | Routes to capable sinks | [Frame hooks](../crates/retroflux-sdk/src/frame.rs) | [Frontend callbacks](../crates/retroflux-libretro-export/src/ffi/callbacks.rs) |
+| [Hardware video](sdk-video.md) | GL Core and Vulkan on Linux and macOS; GLES on Linux | Typed renderers and host-owned devices | Negotiates declared renderers and optional pixel fallback |
+| Save RAM, RTC and states | Persistence and restore | Memory and serialization hooks | Memory and state entry points |
+| Messages and logging | Console messages and logging | Frame messages | Basic messages; firmware diagnostics use frontend logging or stderr |
+| Disc switching and metadata | Legacy and extended control, optional labels and paths | No shared drive API | Neither callback table registered |
+| Performance interface, performance level and achievement declaration | Provides callbacks and records hints | No shared hooks | Not exposed |
+| Throttle, execution phase and target sample rate | Answers from host state when available | No shared queries | Not queried |
+| Subsystem loading | Unsupported | No shared hook | `retro_load_game_special` returns false |
+| Cheats | No host controls | No shared hook | Entry points are no-ops |
+
+For the next SDK/export audit, check the [pinned ABI](clean-room.md#libretro-api-1),
+compare native and exported behavior on the same fixture, then record which
+cases also ran against RetroArch. [Pulse parity](#phase-7d-sdk-and-export-parity)
+only covers the paths it exercises. Prioritize gaps with a core that needs them.
+
+### Standard disk control for PSX
+
+**Open SDK/export gap.** The PSX port already handles M3U playlists, disc
+changes and drive state across saves. Its `retroflux_psx_disc` option sends
+commands; the last command is not the current drive state. RetroArch's disk
+menu cannot use that option as a callback table. Our host's [disc support](../crates/retroflux-libretro/src/loader/disc.rs)
+works in the opposite direction.
+
+- [ ] Add an optional SDK drive API for image count, selected index and tray
+  state. Keep eject, select and close separate so a game can run with the
+  tray open. Distinguish an open tray from a closed, empty one. Use the
+  [ABI's zero-based indices and no-image convention](../crates/retroflux-libretro-sys/libretro.h#L7281-L7342),
+  not the PSX option's one-based numbering.
+- [ ] In `retro_init`, [query the interface version](../crates/retroflux-libretro-sys/libretro.h#L2050-L2082).
+  Register `SET_DISK_CONTROL_EXT_INTERFACE` for v1 or later, otherwise
+  `SET_DISK_CONTROL_INTERFACE`. Supply the [five switching callbacks](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/disk_control_interface.c#L124-L144)
+  and optional labels and paths. Defer playlist editing and initial-image restore.
+- [ ] Exercise a synthetic two-disc core natively, through our loader and in
+  RetroArch. Check an open-tray frame, selection while ejected, rejection
+  while closed, empty close, disc 2 and state restore. Test legacy fallback
+  separately: [RetroArch 1.22.2 reports v1](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L2194-L2224).
+- [ ] Update the PSX dependency pin and wire the port to the shared API.
+  Verify a swap through the standard menu without using the command option.
+  Check the existing [frontend disc commands](../crates/retroflux-frontend/src/playback/worker/transport.rs)
+  against the packaged export, not just a native SDK fixture.
+
+## Optional libretro features by decision difficulty
+
+For the **host**, the question is how confidently we can choose behavior,
+not how small the patch would be. Protect user data and memory safety first,
+then follow the pinned ABI, observed RetroArch behavior, upstream source and
+finally local preferences. A successful query need not mean a device, path
+or service exists. See [known differences from RetroArch](retroarch-differences.md)
+for reasons and when to revisit them, and [source evidence](clean-room.md#optional-host-queries)
+for the pinned comparisons.
+
+### 1. Answerable from the ABI and existing state — implemented
+
+| Capability | What a core or host can rely on |
+|---|---|
+| Core assets, playlist and file browser start directories | Queries with a valid output slot succeed with a null path. No new directories are created; the core chooses a fallback. |
+| Performance | Monotonic timers, detected CPU features on x86 and AArch64, core-owned counters and a quiet log hook. The session exposes the core's advisory performance level. |
+| Throttle and execution phase | Report applied pacing: normal, paused/stepping, capped or unlimited fast-forward, or unblocked. Runs are retained, not speculative or rollback corrections. |
+| Target sample rate | The worker reports the last negotiated device rate across mute and fast-forward. No target before setup or in headless runs, including recording and replay. Never substitute the core's source rate. |
+| Extended disc metadata | Hosts can request an existing image's optional label or path without switching discs or opening the path. |
+| Achievement declaration | Record the core's explicit yes/no separately from no declaration. This does not enable an achievements service. |
+
+### 2. Clear intent, missing integration or policy
+
+- **Rotation, keyboard events and on-screen messages:** coordinate display
+  orientation with pointer mapping, key transitions with shortcuts and focus,
+  and message priority and duration with the existing menu. Keyboard polling
+  and console messages are already separate capabilities.
+- **Refresh rate, audio latency and device power:** obtain the actual display
+  target, negotiate queue changes and read device status. A game's FPS is
+  not a monitor measurement. Unknown values should stay unavailable.
+- **Disc editing and initial selection, subsystem loading, localization and
+  more archive formats:** decide how to persist selections, identify multi-file
+  saves, select language fallbacks and handle ambiguous content.
+- **Software framebuffer and memory maps:** specify buffer ownership, access
+  flags, invalidation and address translation before exposing borrowed memory.
+
+### 3. Requires a trust, lifecycle or product decision
+
+- **VFS and writable paths:** decide which locations, writes, renames and
+  deletes are permitted. A path returned by a core is not authorization.
+- **JIT, shared hardware contexts and asynchronous audio:** verify platform
+  privileges, thread ownership and teardown before advertising support.
+- **Sensors, microphone, camera, MIDI, location and LEDs:** choose device
+  backends, permissions and recording behavior.
+- **Achievements, networking, rollback and runahead:** decide service and
+  identity boundaries, replay guarantees and how to isolate speculative
+  state and side effects.
+
 ## Linux x86-64 playback
 
 The following measurements predate the move to the shared playback worker.
@@ -22,7 +123,18 @@ The two GPU readback tests now run serially. Running them concurrently in
 one process repeatedly crashed inside `vkEnumerateInstanceExtensionProperties`
 with Vulkan loader 1.4.370. The player opens a single instance.
 
-### Flycast on Linux
+### OpenGL Core on macOS
+
+The desktop player and Lab can host libretro OpenGL Core requests through
+4.1 on Macs with a compatible CGL renderer. Frames use CPU readback, even
+in a window. Vulkan uses a separate [MoltenVK path](cli.md#video-output).
+GLES and legacy OpenGL are unsupported.
+The [synthetic core](../tests/test-core/src/hardware.rs) exercises headless
+readback, orientation, repeats, context teardown, comparison in two Lab
+workers and rejection of 4.3. The [buildbot survey](#macos-arm64-buildbot-survey)
+predates this backend. It is not a current Flycast compatibility result.
+
+## Flycast on Linux
 
 The signed Linux x86-64 Flycast build `fbe185a` loaded Crazy Taxi 2 (USA)
 from CHD using its built-in REIOS, without an external Dreamcast BIOS.
@@ -49,20 +161,34 @@ time was 4.63 ms on GL and 4.55 ms on Vulkan; p99 start lateness was under
 0.24 ms on both. These are local observations with neutral input, not
 measurements of GPU time or tests of gameplay, physical input or in-game saves.
 
-The [Linux GL path](architecture.md) requires EGL 1.5 with
+The offscreen [Linux GL path](architecture.md) requires EGL 1.5 with
 `EGL_MESA_platform_surfaceless` and desktop GL 3.3 or newer, even headless.
-Linux also supports native libretro Vulkan with a graphics/compute queue.
-The desktop host offers neither GLES nor compatibility profiles. The separate
-[handheld host](handheld.md#trusted-libretro-core) can offer GLES 2. Desktop automatic selection
-prefers GL Core. For [GPU transfer](architecture.md#hardware-transfer-and-effects)
+Linux and macOS support libretro Vulkan with a graphics/compute queue.
+On macOS, [MoltenVK](cli.md#video-output) runs the core's GPU work on Metal;
+the frontend reads the finished frames back into its ordinary display path.
+Linux desktop and Lab also accept GLES 2.0, 3.0, 3.1 and 3.2 with
+surfaceless Mesa EGL and a GLES pbuffer. These frames use CPU readback,
+not the Wayland or external-FD fast paths. Desktop GL compatibility
+profiles and GLES on macOS aren't supported. The
+[handheld host](handheld.md#trusted-libretro-core) requires a working
+share group for GLES. Automatic selection on Linux prefers desktop GL Core,
+then Vulkan, then the highest verified GLES tag.
+For Linux [offscreen GPU transfer](architecture.md#hardware-transfer-and-effects)
 the display must use Vulkan 1.1+ with external memory and semaphore FD
 extensions on the same device and driver as the core. GL also requires the
 corresponding EXT memory object and semaphore extensions, including FD import,
-and a renderable linear RGBA8 image. Otherwise use CPU readback.
+and a renderable linear RGBA8 image. Otherwise offscreen rendering uses CPU readback.
+On Wayland, `ui` automatically tries [same-device composition](cli.md#video-output)
+for eligible GL Core and Vulkan cores.
+Native GL needs desktop EGL 1.5, Wayland EGL and an opaque RGB8 window
+config supporting interval zero. Native Vulkan needs a single
+graphics/compute/presentation queue, KHR swapchain and sampled 2D RGBA8
+or BGRA8 UNORM/sRGB views. Neither direct path needs external FDs.
 
 To check context lifetime, colors, orientation and repeats without a game,
 run the GPU tests **serially**. The second command requires sharing support
-on the default device. See also the [headless benchmark](hardware-bench.md).
+on the default device and a Wayland desktop for the native lifecycle test;
+see also the [presentation gate](hardware-bench.md#presentation-gate).
 
 ```sh
 mise exec -- cargo test --locked -p retroflux --test diagnostic -- --ignored --exact offscreen_gl
@@ -560,7 +686,8 @@ of state, 160×144 RGB565 at ~59.7275 fps, 32,768 Hz, 40 polls and 40 joypad
 masks. The core registered 32 options and 12 control labels, but no alternate
 controller types.
 
-Requests returning false included rumble, VFS, memory maps, achievements,
+In that 0.1.0 run, requests returning false included rumble, VFS, memory maps,
+achievements (the [declaration](#optional-libretro-features-by-decision-difficulty) is now accepted),
 fast-forward override and an unknown experimental command (`0x1006d` in this
 build). These didn't prevent the test from completing. Don't infer the
 unknown command's meaning from its number. The [roadmap](../PLAN.md#console-first-roadmap)

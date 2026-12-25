@@ -43,6 +43,20 @@ whole row can become clickable with `on_click`. The toolkit reports the
 application's message without knowing whether it opens a folder, starts a
 game or changes a preference. A new screen doesn't require a new widget.
 
+### Trace a capability across the platform
+
+Start with two small examples: how a core author uses the capability and how
+an application supplies it without importing our desktop player. Trace them
+through native playback, libretro import **and export**, and headless Lab
+verification. Identify who negotiates, owns and releases each resource, what
+happens on rejection or loss, and how existing cores keep working.
+
+Not every adapter needs every feature. Mark each path supported, planned,
+unsupported or inapplicable, with evidence and a reason. Prove the common
+contract with the same core in more than one host before stabilizing it.
+For example, [hardware video](sdk-video.md) separates producing a game
+image from transporting, testing and displaying it.
+
 ## Our emulators and yours
 
 For each system we take on, aim for one Retroflux emulator we can recommend
@@ -71,6 +85,10 @@ automatic device profiles still leaves three behaviors to verify.
 Experiment freely in development. Ship one implementation per job. When we find
 a better one, replace the old one rather than turning it into a legacy mode.
 Keep useful reference implementations in tests and diagnostics.
+
+For example, a faster video transport that skips the compositor is an
+experiment, not a player option. [Verify the ordinary playback path](hardware-bench.md#presentation-gate)
+with effects and menus before counting a speedup.
 
 ## Choose the oracle
 

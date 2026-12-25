@@ -1,6 +1,8 @@
 //! Libretro playback for event-driven hosts. No window or OS
 //! handles cross this boundary; the host provides storage and a wake callback.
 mod worker;
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+pub use worker::native::NativeDisplay;
 pub use worker::{restore_ram, save_directory};
 
 use std::path::{Path, PathBuf};
@@ -38,6 +40,10 @@ pub struct Resources {
     library: Option<PathBuf>,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     gpu: Option<(wgpu::Device, wgpu::Queue, wgpu::TextureFormat)>,
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    require_gpu: bool,
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    native: Option<worker::native::Changes>,
 }
 
 impl From<&Path> for Resources {
@@ -50,6 +56,10 @@ impl From<&Path> for Resources {
             library: None,
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             gpu: None,
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            require_gpu: false,
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            native: None,
         }
     }
 }
@@ -69,6 +79,10 @@ impl From<crate::emulators::desktop::Resolved> for Resources {
             library: Some(paths.core),
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             gpu: None,
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            require_gpu: false,
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            native: None,
         }
     }
 }
@@ -77,6 +91,23 @@ impl From<crate::emulators::desktop::Resolved> for Resources {
 impl Resources {
     pub fn with_gpu(mut self, context: (wgpu::Device, wgpu::Queue, wgpu::TextureFormat)) -> Self {
         self.gpu = Some(context);
+        self.require_gpu = false;
+        self
+    }
+
+    /// Require GPU transfer instead of falling back to CPU readback.
+    pub fn require_gpu(
+        mut self,
+        context: (wgpu::Device, wgpu::Queue, wgpu::TextureFormat),
+    ) -> Self {
+        self.gpu = Some(context);
+        self.require_gpu = true;
+        self
+    }
+
+    /// Pair a session requesting a dedicated Wayland surface with its UI.
+    pub fn with_native(mut self, display: &NativeDisplay) -> Self {
+        self.native = Some(display.changes.clone());
         self
     }
 }
@@ -139,6 +170,12 @@ impl Game {
         Self {
             screen: GameScreen::new(platform, title, frames, None, control),
         }
+    }
+
+    /// Schedule the latest native overlay or resize, including during pause.
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn redraw_native(&self) {
+        self.screen.control.player.redraw_native();
     }
 
     /// Video can be presented behind the library before controls are live.

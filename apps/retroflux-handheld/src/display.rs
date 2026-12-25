@@ -25,6 +25,7 @@ pub struct Screen {
     blitter: Blitter,
     frame: Texture,
     first_frame: bool,
+    showing_shared_frame: bool,
     shared: [Texture; 4],
     scale: Scale,
     scanlines: bool,
@@ -105,6 +106,7 @@ impl Screen {
             blitter: Blitter::new(gl.clone())?,
             frame: Texture::new(gl.clone())?,
             first_frame: true,
+            showing_shared_frame: false,
             shared: [
                 Texture::new(gl.clone())?,
                 Texture::new(gl.clone())?,
@@ -141,6 +143,11 @@ impl Screen {
         }
     }
 
+    /// Include launch transitions and pause, which draw through the UI path.
+    pub fn showing_shared_frame(&self) -> bool {
+        self.showing_shared_frame
+    }
+
     fn begin(&self) {
         // SAFETY: The current GLES context has the default framebuffer bound.
         unsafe {
@@ -155,6 +162,9 @@ impl Screen {
         video: &mut SoftwareVideo,
         geometry: Geometry,
     ) -> AppResult<()> {
+        if self.first_frame {
+            log_launch("first frame acquired");
+        }
         if let Some(frame) = video.gles_frame() {
             let viewport = Viewport::fit(size, frame.size, geometry, self.scale)
                 .ok_or("Invalid GLES viewport")?;
@@ -188,7 +198,10 @@ impl Screen {
         Ok(())
     }
 
-    fn present(&self, before_present: impl FnOnce()) -> AppResult<()> {
+    fn present(&mut self, has_video: bool, before_present: impl FnOnce()) -> AppResult<()> {
+        if has_video && self.first_frame {
+            log_launch("first frame drawn, swapping");
+        }
         // SAFETY: Query errors before swapping the current SDL drawable.
         let error = unsafe { self.gl.get_error() };
         if error != glow::NO_ERROR {
@@ -196,6 +209,12 @@ impl Screen {
         }
         before_present();
         self.window.gl_swap_window();
+        // Only a shared draw retires the cached software upload in video().
+        self.showing_shared_frame = has_video && self.frame.empty();
+        if has_video && self.first_frame {
+            log_launch("first swap returned");
+            self.first_frame = false;
+        }
         Ok(())
     }
 }
@@ -203,6 +222,7 @@ impl Screen {
 impl Presentation for Screen {
     fn clear_frame(&mut self) {
         self.first_frame = true;
+        self.showing_shared_frame = false;
         self.scale = Scale::Fit;
         self.scanlines = false;
         self.frame.clear();
@@ -224,19 +244,9 @@ impl Presentation for Screen {
         let Some((video, geometry)) = frames.latest() else {
             return Ok(false);
         };
-        if self.first_frame {
-            log_launch("first frame acquired");
-        }
         self.begin();
         self.video(size, video, geometry)?;
-        if self.first_frame {
-            log_launch("first frame drawn, swapping");
-        }
-        self.present(before_present)?;
-        if self.first_frame {
-            log_launch("first swap returned");
-            self.first_frame = false;
-        }
+        self.present(true, before_present)?;
         Ok(true)
     }
 
@@ -249,11 +259,12 @@ impl Presentation for Screen {
         before_present: impl FnOnce(),
     ) -> AppResult<bool> {
         self.begin();
+        let has_video = background.is_some();
         if let Some((video, geometry)) = background {
             self.video(size, video, geometry)?;
         }
         self.ui.draw(ui, frame)?;
-        self.present(before_present)?;
+        self.present(has_video, before_present)?;
         Ok(false)
     }
 }
