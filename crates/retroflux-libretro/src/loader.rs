@@ -22,9 +22,9 @@ mod input;
 mod native;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use native::{NativeComposition, NativeOverlay, NativePresentation, NativeWindow};
-#[cfg(any(
-    all(feature = "gl", any(target_os = "linux", target_os = "macos")),
-    all(feature = "vulkan", target_os = "linux")
+#[cfg(all(
+    any(feature = "gl", feature = "vulkan"),
+    any(target_os = "linux", target_os = "macos")
 ))]
 pub(crate) mod offscreen;
 mod options;
@@ -32,7 +32,7 @@ mod perf;
 mod report;
 mod rumble;
 mod session;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod vulkan;
 
 pub use disc::DiscStatus;
@@ -55,7 +55,7 @@ struct Libraries {
 
 static LIBRARIES: LazyLock<Mutex<Libraries>> = LazyLock::new(Mutex::default);
 
-/// Automatic selection prefers desktop GL and also accepts Vulkan on Linux.
+/// Automatic selection prefers desktop GL and also accepts Vulkan on Linux and macOS.
 /// Explicit selections restrict hardware negotiation, not software rendering.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HardwareApi {
@@ -68,7 +68,7 @@ pub enum HardwareApi {
     Gles2(GlesOutput),
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl HardwareApi {
     fn allows_vulkan(self) -> bool {
         matches!(self, Self::Auto | Self::Vulkan)

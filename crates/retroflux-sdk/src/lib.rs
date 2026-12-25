@@ -171,6 +171,14 @@ pub trait Emulator: Sized {
         &[]
     }
 
+    /// Whether this load draws on a GPU if the host has one that suits it.
+    /// Sampled once after configured load. Return false when an option selects
+    /// software: hosts then leave their graphics alone and expect the declared
+    /// [`Self::VIDEO`] pixel fallback, without which declining fails the load.
+    fn wants_hardware(&self) -> bool {
+        true
+    }
+
     /// How much larger than the core's ordinary frames this load may present,
     /// per axis. Sampled once after configured load, and always positive.
     /// Override when an option raises the internal resolution; the libretro

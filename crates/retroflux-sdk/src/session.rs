@@ -179,6 +179,13 @@ impl<E: Emulator> NativeSession<E> {
         if video_scale == 0 {
             return Err("video scale must be positive".into());
         }
+        let selection = if E::VIDEO.hardware() && emulator.wants_hardware() {
+            Selection::Unselected
+        } else if E::VIDEO.hardware() && E::VIDEO.pixels().is_none() {
+            return Err("declined hardware video without a pixel fallback".into());
+        } else {
+            Selection::Pixels
+        };
         let save_ram_bytes = emulator.save_ram_bytes();
         let rtc_bytes = emulator.rtc_bytes();
         let state_bytes = emulator.state_bytes();
@@ -200,7 +207,7 @@ impl<E: Emulator> NativeSession<E> {
             can_repeat: false,
             work_generation: None,
             graphics_id: SessionId::new(),
-            selection: Selection::Unselected,
+            selection,
             battery,
             rtc,
             state_bytes,
@@ -211,6 +218,11 @@ impl<E: Emulator> NativeSession<E> {
     /// Bind a host's graphics provider to this load, independently of its address.
     pub fn graphics_id(&self) -> SessionId {
         self.graphics_id
+    }
+
+    /// Whether this load may still use a graphics provider, or already does.
+    pub fn wants_hardware(&self) -> bool {
+        !matches!(self.selection, Selection::Pixels)
     }
 
     /// Query the loaded machine without advancing it or configuring a host.
@@ -411,7 +423,7 @@ impl<E: Emulator> NativeSession<E> {
 
     fn prepare_video(&mut self, host: &mut Host<'_>) -> Result<Submission, CoreError> {
         let video = E::VIDEO;
-        if !video.hardware() || matches!(self.selection, Selection::Pixels) {
+        if matches!(self.selection, Selection::Pixels) {
             return Ok(Submission::Pixels(video.pixels()));
         }
         let size = self.mode.geometry;

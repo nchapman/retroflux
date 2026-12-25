@@ -1,4 +1,4 @@
-//! Handwritten ABI for the Linux subset of libretro_vulkan.h (libretro-common
+//! Handwritten ABI for the desktop subset of libretro_vulkan.h (libretro-common
 //! ae22debd425c33fe355ac2e51d9a140d7e8b3fa6). See docs/clean-room.md.
 
 use std::ffi::{c_char, c_void};

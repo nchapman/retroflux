@@ -269,7 +269,6 @@ impl LibretroSession {
             let reset = hardware.prepare(
                 geometry.max_width,
                 geometry.max_height,
-                #[cfg(target_os = "linux")]
                 self.env.negotiation,
             )?;
             #[cfg(all(target_os = "linux", feature = "gpu"))]

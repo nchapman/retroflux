@@ -73,6 +73,17 @@ if test "$(uname -s)" = Linux; then
 fi
 '''
 
+[tasks."sdk:graphics:macos-vulkan"]
+description = "Check native, exported and windowed Vulkan on a Mac with MoltenVK"
+run = '''
+set -eu
+test "$(uname -s)" = Darwin || { echo 'Requires macOS and MoltenVK' >&2; exit 1; }
+cargo build --release --locked -p retroflux-pulse-libretro --features vulkan
+cargo test --release --locked -p retroflux-pulse-libretro --features vulkan --test graphics -- --ignored --nocapture
+cargo test --release --locked -p retroflux-libretro --features vulkan --lib loader::vulkan:: -- --include-ignored --test-threads=1
+cargo test --release --locked -p retroflux --test hardware_bench compiled_pulse_macos_vulkan -- --ignored --exact --nocapture
+'''
+
 [tasks.check]
 run = [
     { task = "docs:check" },

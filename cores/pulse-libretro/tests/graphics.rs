@@ -1,22 +1,17 @@
 //! `mise run sdk:graphics` builds this checkout's trusted Pulse cdylib first.
-#![cfg(any(
-    all(feature = "gl", any(target_os = "macos", target_os = "linux")),
-    all(feature = "vulkan", target_os = "linux")
+#![cfg(all(
+    any(feature = "gl", feature = "vulkan"),
+    any(target_os = "macos", target_os = "linux")
 ))]
 #![allow(unsafe_code)]
 
 use retroflux_audio::AudioRecorder;
-use retroflux_core::{Host, PixelFormat, SaveRam, SaveState, Session, Step, VideoFrame};
-use retroflux_input::ScriptedInput;
-use retroflux_libretro::{Directories, HardwareApi, LibretroCore, OffscreenVideo};
+use retroflux_core::{PixelFormat, VideoFrame};
+use retroflux_libretro::{HardwareApi, OffscreenVideo};
 use retroflux_pulse::{Pulse, REVERSE};
 use retroflux_sdk::{Api, Content};
-use retroflux_test_host::{LatestAv, TestHost};
+use retroflux_test_host::TestHost;
 use retroflux_video::FrameRecorder;
-use std::env::{
-    consts::{DLL_PREFIX, DLL_SUFFIX},
-    current_exe,
-};
 
 fn colors(frame: VideoFrame<'_>) -> Vec<u32> {
     assert_eq!((frame.width, frame.height), (16, 8));
@@ -45,6 +40,15 @@ fn colors(frame: VideoFrame<'_>) -> Vec<u32> {
 }
 
 fn compare(api: HardwareApi) {
+    use retroflux_core::{Host, SaveRam, SaveState, Session, Step};
+    use retroflux_input::ScriptedInput;
+    use retroflux_libretro::{Directories, LibretroCore};
+    use retroflux_test_host::LatestAv;
+    use std::env::{
+        consts::{DLL_PREFIX, DLL_SUFFIX},
+        current_exe,
+    };
+
     let mut software = TestHost::<Pulse>::load(Content::None).unwrap();
     let mut native = TestHost::<Pulse>::load_streaming(
         Content::None,
@@ -145,6 +149,6 @@ fn compare(api: HardwareApi) {
 fn native_and_exported_match_software() {
     #[cfg(feature = "gl")]
     compare(HardwareApi::GlCore);
-    #[cfg(all(feature = "vulkan", target_os = "linux"))]
+    #[cfg(feature = "vulkan")]
     compare(HardwareApi::Vulkan);
 }

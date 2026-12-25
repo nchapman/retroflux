@@ -9,9 +9,9 @@ use ash::{Device, Entry, Instance, vk};
 
 use super::abi::{DestroyDevice, DeviceContext, Negotiation};
 
-#[cfg(feature = "gpu")]
+#[cfg(any(target_os = "macos", feature = "gpu"))]
 mod legacy;
-#[cfg(feature = "gpu")]
+#[cfg(all(target_os = "linux", feature = "gpu"))]
 mod surface;
 
 pub(super) struct Context {
@@ -27,7 +27,7 @@ pub(super) struct Context {
 struct InstanceOwner {
     instance: Instance,
     cleanup: Option<DestroyDevice>,
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     surface: Option<surface::Surface>,
 }
 
@@ -44,11 +44,10 @@ impl InstanceOwner {
 impl Drop for InstanceOwner {
     fn drop(&mut self) {
         self.cleanup();
-        #[cfg(feature = "gpu")]
-        {
-            legacy::unregister(self.instance.handle());
-            drop(self.surface.take());
-        }
+        #[cfg(any(target_os = "macos", feature = "gpu"))]
+        legacy::unregister(self.instance.handle());
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        drop(self.surface.take());
         // SAFETY: Owned device (if any) has already been released.
         unsafe { self.instance.destroy_instance(None) };
     }
@@ -75,7 +74,7 @@ impl Context {
         Self::with_instance(entry, hooks, InstanceOwner::new(entry, hooks, false)?)
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub fn new_native(
         entry: &Entry,
         hooks: Negotiation,
@@ -86,7 +85,7 @@ impl Context {
         Self::with_instance(entry, hooks, owner)
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub fn surface(&self) -> vk::SurfaceKHR {
         self.owner.surface_handle()
     }
@@ -104,7 +103,7 @@ impl Context {
         let surface = owner.surface_handle();
         let request = DeviceRequest {
             instance: instance.clone(),
-            #[cfg(feature = "gpu")]
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
             native: (surface != vk::SurfaceKHR::null()).then(Default::default),
         };
         if let Some((raw, _candidate)) = negotiate_device(entry, &request, hooks, gpu, surface) {
@@ -134,7 +133,7 @@ impl Context {
             if !families.get(raw.family as usize).is_some_and(usable) {
                 return Err("core supplied an incompatible Vulkan queue family".into());
             }
-            #[cfg(feature = "gpu")]
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
             if let Some(surface) = &context.owner.surface {
                 request
                     .native
@@ -178,7 +177,7 @@ fn usable(properties: &vk::QueueFamilyProperties) -> bool {
 
 impl InstanceOwner {
     fn surface_handle(&self) -> vk::SurfaceKHR {
-        #[cfg(feature = "gpu")]
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
         if let Some(surface) = &self.surface {
             return surface.handle;
         }
@@ -195,7 +194,7 @@ impl InstanceOwner {
                 self.instance
                     .get_physical_device_queue_family_properties(gpu)
             };
-            #[cfg(feature = "gpu")]
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
             if self.surface.is_some() {
                 // SAFETY: Same live physical device.
                 let extensions =
@@ -213,7 +212,7 @@ impl InstanceOwner {
                     continue;
                 }
                 let family = family as u32;
-                #[cfg(feature = "gpu")]
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
                 if let Some(surface) = &self.surface
                     && !surface.supports(gpu, family)?
                 {
@@ -243,11 +242,12 @@ impl InstanceOwner {
             .api_version(vk::API_VERSION_1_0);
         // SAFETY: The core lends its application description through creation.
         let app = unsafe { app.as_ref() }.unwrap_or(&default_app);
-        #[cfg(feature = "gpu")]
+        #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "gpu")))]
         let app = &{
             let mut app = *app;
             // Libretro permits raising the minimum instance version. Vulkan
-            // 1.1 provides device IDs and the dependencies of both FD extensions.
+            // 1.1 provides device IDs and the instance dependencies of both
+            // Linux FD sharing and the macOS portability subset.
             // SAFETY: The loader is live; a 1.0 loader returns None.
             if unsafe { entry.try_enumerate_instance_version() }
                 .ok()
@@ -282,7 +282,7 @@ impl InstanceOwner {
             let owner = Self {
                 instance,
                 cleanup: hooks.base.destroy_device,
-                #[cfg(feature = "gpu")]
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
                 surface: None,
             };
             if native
@@ -303,7 +303,7 @@ impl InstanceOwner {
         Ok(Self {
             instance,
             cleanup: None,
-            #[cfg(feature = "gpu")]
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
             surface: None,
         })
     }
@@ -324,7 +324,7 @@ fn negotiate_device(
         for candidate in [gpu, vk::PhysicalDevice::null()] {
             let mut out = DeviceContext::default();
             // A failed attempt must not vouch for the retry's device.
-            #[cfg(feature = "gpu")]
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
             if let Some(created) = &request.native {
                 *created.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
             }
@@ -346,13 +346,14 @@ fn negotiate_device(
     } else if let Some(create) = hooks.base.create_device {
         let mut out = DeviceContext::default();
         // v1 has no device wrapper. Supply the same advertised extensions
-        // explicitly, otherwise legacy cores create CPU-only devices.
+        // explicitly, including the mandatory portability subset on MoltenVK.
         let names = request
             .extensions(gpu)
+            .ok()?
             .iter()
             .map(|name| name.as_ptr())
             .collect::<Vec<_>>();
-        #[cfg(feature = "gpu")]
+        #[cfg(any(target_os = "macos", feature = "gpu"))]
         let proc = if !names.is_empty() && legacy::register(request, gpu) {
             legacy::lookup as vk::PFN_vkGetInstanceProcAddr
         } else {
@@ -436,9 +437,50 @@ impl InstanceRequest<'_> {
                     .entry
                     .create_instance(&(*info).enabled_extension_names(&names), None);
             }
+            #[cfg(target_os = "macos")]
+            {
+                // Loaders hide portability drivers unless asked. A driver opened
+                // directly need not offer the enumeration extension.
+                let offered = self.entry.enumerate_instance_extension_properties(None)?;
+                let version = info
+                    .p_application_info
+                    .as_ref()
+                    .map_or(0, |app| app.api_version);
+                let required = portability_extensions(version, &offered);
+                let names = extend_names(
+                    info.pp_enabled_extension_names,
+                    info.enabled_extension_count,
+                    &required,
+                )?;
+                let mut info = (*info).enabled_extension_names(&names);
+                if required.contains(&ash::khr::portability_enumeration::NAME) {
+                    info.flags |= vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR;
+                }
+                self.entry.create_instance(&info, None)
+            }
+            #[cfg(not(target_os = "macos"))]
             self.entry.create_instance(info, None)
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn portability_extensions(version: u32, offered: &[vk::ExtensionProperties]) -> Vec<&'static CStr> {
+    let supports = |name| {
+        offered
+            .iter()
+            .any(|e| e.extension_name_as_c_str() == Ok(name))
+    };
+    let mut names = Vec::new();
+    // VK_KHR_portability_subset requires properties2, promoted to core in 1.1.
+    // A missing application description or zero version also means Vulkan 1.0.
+    if version < vk::API_VERSION_1_1 && supports(ash::khr::get_physical_device_properties2::NAME) {
+        names.push(ash::khr::get_physical_device_properties2::NAME);
+    }
+    if supports(ash::khr::portability_enumeration::NAME) {
+        names.push(ash::khr::portability_enumeration::NAME);
+    }
+    names
 }
 
 unsafe extern "C" fn create_instance(
@@ -472,11 +514,12 @@ unsafe extern "C" fn create_device(
         .map_or(vk::Device::null(), |device| device.handle())
 }
 
+#[cfg(target_os = "linux")]
 fn sharing_extensions(
     instance: &Instance,
     gpu: vk::PhysicalDevice,
 ) -> &'static [&'static std::ffi::CStr] {
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     // SAFETY: The physical device belongs to this instance.
     unsafe {
         const REQUIRED: &[&std::ffi::CStr] = &[
@@ -494,7 +537,7 @@ fn sharing_extensions(
             return REQUIRED;
         }
     }
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(all(target_os = "linux", feature = "gpu")))]
     let _ = (instance, gpu);
     &[]
 }
@@ -502,17 +545,34 @@ fn sharing_extensions(
 #[derive(Clone)]
 struct DeviceRequest {
     instance: Instance,
-    #[cfg(feature = "gpu")]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     native: Option<std::sync::Arc<Mutex<surface::CreatedDevice>>>,
 }
 
 impl DeviceRequest {
-    fn extensions(&self, gpu: vk::PhysicalDevice) -> &'static [&'static CStr] {
-        #[cfg(feature = "gpu")]
-        if self.native.is_some() {
-            return &[ash::khr::swapchain::NAME];
+    fn extensions(&self, gpu: vk::PhysicalDevice) -> Result<&'static [&'static CStr], vk::Result> {
+        #[cfg(target_os = "macos")]
+        {
+            // Vulkan requires enabling the portability subset whenever offered.
+            // SAFETY: The physical device belongs to this instance.
+            let offered = unsafe { self.instance.enumerate_device_extension_properties(gpu)? };
+            const NAME: &CStr = ash::khr::portability_subset::NAME;
+            if offered
+                .iter()
+                .any(|e| e.extension_name_as_c_str() == Ok(NAME))
+            {
+                return Ok(&[NAME]);
+            }
+            Ok(&[])
         }
-        sharing_extensions(&self.instance, gpu)
+        #[cfg(target_os = "linux")]
+        {
+            #[cfg(feature = "gpu")]
+            if self.native.is_some() {
+                return Ok(&[ash::khr::swapchain::NAME]);
+            }
+            Ok(sharing_extensions(&self.instance, gpu))
+        }
     }
 
     unsafe fn make_device(
@@ -520,38 +580,68 @@ impl DeviceRequest {
         gpu: vk::PhysicalDevice,
         info: &vk::DeviceCreateInfo<'_>,
     ) -> Result<Device, vk::Result> {
-        #[cfg(feature = "gpu")]
         // SAFETY: The caller lends all names, queue infos and feature chains through creation.
         unsafe {
-            let required = self.extensions(gpu);
-            if !required.is_empty() {
-                let names = extend_names(
-                    info.pp_enabled_extension_names,
-                    info.enabled_extension_count,
-                    required,
-                )?;
-                let extended = (*info).enabled_extension_names(&names);
-                let device = self.instance.create_device(gpu, &extended, None);
-                if let Some(created) = &self.native {
-                    // Never retry without the mandatory swapchain extension.
-                    let device = device?;
-                    *created.lock().unwrap_or_else(|e| e.into_inner()) =
-                        surface::CreatedDevice::record(gpu, &device, info);
-                    return Ok(device);
-                }
-                if device.is_ok() {
-                    return device;
-                }
+            let required = self.extensions(gpu)?;
+            if required.is_empty() {
+                return self.instance.create_device(gpu, info, None);
             }
+            let names = extend_names(
+                info.pp_enabled_extension_names,
+                info.enabled_extension_count,
+                required,
+            )?;
+            let extended = (*info).enabled_extension_names(&names);
+            let device = self.instance.create_device(gpu, &extended, None);
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            if let Some(created) = &self.native {
+                let device = device?;
+                *created.lock().unwrap_or_else(|e| e.into_inner()) =
+                    surface::CreatedDevice::record(gpu, &device, info);
+                return Ok(device);
+            } else if device.is_err() {
+                // Only Linux offscreen FD sharing is optional. Never retry
+                // without a required swapchain or portability extension.
+                return self.instance.create_device(gpu, info, None);
+            }
+            device
         }
-        // SAFETY: Original unmodified device request, also used for CPU fallback.
-        unsafe { self.instance.create_device(gpu, info, None) }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn portability_subset_has_its_instance_dependency_with_or_without_a_loader() {
+        use ash::khr::{
+            get_physical_device_properties2::NAME as PROPERTIES,
+            portability_enumeration::NAME as ENUMERATE,
+        };
+
+        let offered = [PROPERTIES, ENUMERATE].map(|name| {
+            vk::ExtensionProperties::default()
+                .extension_name(name)
+                .unwrap()
+        });
+        let direct = &offered[..1];
+        assert_eq!(
+            portability_extensions(vk::API_VERSION_1_0, direct),
+            [PROPERTIES]
+        );
+        assert_eq!(
+            portability_extensions(vk::API_VERSION_1_0, &offered),
+            [PROPERTIES, ENUMERATE]
+        );
+        assert!(portability_extensions(vk::API_VERSION_1_1, direct).is_empty());
+        assert_eq!(
+            portability_extensions(vk::API_VERSION_1_1, &offered),
+            [ENUMERATE]
+        );
+        assert!(portability_extensions(vk::API_VERSION_1_0, &[]).is_empty());
+    }
 
     #[test]
     fn reject_missing_or_unbounded_extension_lists() {

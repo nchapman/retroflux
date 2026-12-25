@@ -49,12 +49,12 @@ fn kind(api: Api) -> u32 {
 }
 
 fn supported(api: Api) -> bool {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return false;
+    }
     match api {
-        Api::Gl(_) => cfg!(all(
-            feature = "gl",
-            any(target_os = "linux", target_os = "macos")
-        )),
-        Api::Vulkan(_) => cfg!(all(feature = "vulkan", target_os = "linux")),
+        Api::Gl(_) => cfg!(feature = "gl"),
+        Api::Vulkan(_) => cfg!(feature = "vulkan"),
     }
 }
 

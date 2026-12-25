@@ -19,7 +19,7 @@ pub(super) fn arguments(run: Command) -> Command {
         Arg::new("hw-render")
             .long("hw-render")
             .value_parser(["auto", "glcore", "vulkan"])
-            .help("Limit hardware cores to OpenGL Core (macOS/Linux) or Vulkan (Linux); default: auto"),
+            .help("Limit hardware cores to OpenGL Core or Vulkan (macOS/Linux); default: auto"),
     )
     .arg(
         Arg::new("shader")
@@ -35,7 +35,9 @@ pub(super) fn arguments(run: Command) -> Command {
             .long("video-transfer")
             .value_parser(["auto", "cpu", "gpu"])
             .conflicts_with("headless")
-            .help("Hardware transfer diagnostics: force CPU readback or GPU sharing (default: auto)"),
+            .help(
+                "Hardware transfer diagnostics: force CPU readback or GPU sharing (default: auto)",
+            ),
     )
     .arg(
         Arg::new("list-options")

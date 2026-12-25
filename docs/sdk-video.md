@@ -1,6 +1,6 @@
 # Hardware video for Rust cores
 
-Render directly with **GL Core on macOS and Linux** or **Vulkan on Linux**.
+Render directly with **GL Core or Vulkan on macOS and Linux**.
 The host selects among the renderers you register. The base [SDK](../CORE_SDK.md)
 and [host contract](../crates/retroflux-core/src/graphics.rs) have no driver
 dependencies. Existing software cores don't need to change.
@@ -155,6 +155,12 @@ Device recreation must not advance or reset the machine. If GPU results
 affect guest-visible memory, the emulator must preserve those semantics
 through save, restore and recovery; a presentation cache is not guest state.
 
+A core that draws on the GPU only when a player asks can return `false` from
+[`Emulator::wants_hardware`](../crates/retroflux-sdk/src/lib.rs) after loading.
+That load then uses the pixel fallback without opening a device; without a
+declared fallback it fails. The default is `true`. The choice holds until the
+next load.
+
 Fallback is allowed only before committing to hardware, only for declared
 alternatives, and never by rerunning a guest step. A readback is a transport
 choice, not software emulation. Report the failed phase, backend, required
@@ -224,7 +230,9 @@ adapter and `retroflux-video`, then call
 before stepping. Use `true` in tests to require GPU transfer for hardware
 cores. A declined
 lease can be read back in automatic mode; this is not a switch to software
-rendering. macOS uses readback. The [window example](../crates/retroflux-window/examples/custom_player.rs)
+rendering. On macOS both native SDK sessions and imported libretro cores can
+render with Vulkan through [MoltenVK](cli.md#video-output). The host reads
+the finished image back for presentation. The [window example](../crates/retroflux-window/examples/custom_player.rs)
 keeps the same controls, timing, overlay and display loop.
 
 ## Mapping the export onto real frontends
@@ -296,6 +304,10 @@ Use the [pinned Vulkan ABI and independent probes](clean-room.md#linux-hardware-
   Linux also checks [GPU delivery and snapshot capture](../crates/retroflux-window/tests/sdk_graphics.rs),
   discarded Vulkan resizes and [all six compiled desktop paths](hardware-bench.md#presentation-gate).
   Use a trusted build and matching devices. A missing device is not a pass.
+- On macOS, `mise run sdk:graphics` covers GL Core. With MoltenVK, also run
+  `mise run sdk:graphics:macos-vulkan`. It repeats the comparison with a
+  Vulkan-only export, exercises device negotiation and runs the
+  [windowed frontend](hardware-bench.md#presentation-gate) in automatic mode.
 - Keep the independent [GL](../tools/hardware-bench.c) and [Vulkan](../tools/vulkan-bench.c)
   C fixtures and [presentation gate](hardware-bench.md#presentation-gate).
   Pulse's full-height column alone cannot detect a vertical flip. Use the

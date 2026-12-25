@@ -66,9 +66,6 @@ pub(in crate::loader) fn create(
 // Requires the owning context to be current. Never retire the previous FBO
 // until the replacement and all its attachments are complete.
 fn resize(hardware: &mut Hardware, (width, height): (u32, u32)) -> Result<(), GraphicsError> {
-    #[cfg(target_os = "macos")]
-    let Hardware::Gl(gl) = hardware;
-    #[cfg(target_os = "linux")]
     let Hardware::Gl(gl) = hardware else {
         unreachable!()
     };

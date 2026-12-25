@@ -280,7 +280,7 @@ adapter observed public ABI calls, not internal core state.
 The [Vulkan header](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro_vulkan.h)
 at the same pin as libretro.h has SHA-256
 `8c17fe6647069e22779cc5126cef43f8f5f0c83debf2ca2726385b5c8f493f9d`,
-MIT, copyright (C) 2010–2020 The RetroArch team. The Linux
+MIT, copyright (C) 2010–2020 The RetroArch team. The Linux and macOS
 [negotiation subset](../crates/retroflux-libretro/src/loader/vulkan/abi.rs)
 and shared [render interface](../crates/retroflux-libretro-sys/src/vulkan.rs)
 are handwritten, not generated or vendored. [LP64 assertions and device tests](../crates/retroflux-libretro/src/loader/vulkan/tests.rs)

@@ -27,9 +27,9 @@ mod loader;
 
 #[cfg(all(target_os = "linux", feature = "gles"))]
 pub use loader::GlesOutput;
-#[cfg(any(
-    all(feature = "gl", any(target_os = "linux", target_os = "macos")),
-    all(feature = "vulkan", target_os = "linux")
+#[cfg(all(
+    any(feature = "gl", feature = "vulkan"),
+    any(target_os = "linux", target_os = "macos")
 ))]
 pub use loader::offscreen::OffscreenVideo;
 pub use loader::{
