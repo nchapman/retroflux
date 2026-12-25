@@ -253,12 +253,8 @@ impl Readback {
         // SAFETY: The transfer wrote exactly size bytes into coherent mapped
         // memory. The host barrier and fence completed before this read, and
         // the next transfer cannot start until this owner-thread call returns.
-        unsafe {
-            staging
-                .mapped
-                .copy_to_nonoverlapping(pixels.as_mut_ptr(), size)
-        };
-        order.convert(pixels);
+        let mapped = unsafe { std::slice::from_raw_parts(staging.mapped, size) };
+        order.copy_xrgb(mapped, pixels);
         Ok(())
     }
 
@@ -588,20 +584,28 @@ impl Source {
 }
 
 impl Order {
-    fn convert(self, pixels: &mut [u8]) {
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            if matches!(self, Self::Rgba) {
-                pixel.swap(0, 2);
-            }
-            pixel[3] = 0xff;
-            #[cfg(target_endian = "big")]
-            pixel.reverse();
+    fn copy_xrgb(self, mapped: &[u8], pixels: &mut [u8]) {
+        debug_assert_eq!(mapped.len(), pixels.len());
+        debug_assert_eq!(mapped.len() % 4, 0);
+        for (&src, dst) in mapped
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(pixels.as_chunks_mut::<4>().0)
+        {
+            // Assemble 0xXXRRGGBB before forcing opaque alpha in native byte order.
+            let rgb = match self {
+                Self::Rgba => u32::from_be_bytes(src) >> 8,
+                Self::Bgra => u32::from_le_bytes(src),
+            };
+            *dst = (rgb | 0xff00_0000).to_ne_bytes();
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    mod conversion;
     mod native_failures;
 
     use super::*;
@@ -630,6 +634,14 @@ mod tests {
 
     #[test]
     fn readback_validates_source_and_produces_native_xrgb() {
+        let converted = |source: Source| {
+            let mut pixel = [0; 4];
+            source
+                .validate(1)
+                .unwrap()
+                .copy_xrgb(&[1, 2, 3, 4], &mut pixel);
+            pixel
+        };
         let mut source = Source {
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             view: vk::ImageView::from_raw(2),
@@ -645,21 +657,15 @@ mod tests {
                 .layer_count(1),
             family: vk::QUEUE_FAMILY_IGNORED,
         };
-        let mut pixel = [1, 2, 3, 4];
-        source.validate(1).unwrap().convert(&mut pixel);
-        assert_eq!(pixel, 0xff010203_u32.to_ne_bytes());
+        assert_eq!(converted(source), 0xff010203_u32.to_ne_bytes());
         source.format = vk::Format::B8G8R8A8_UNORM;
         source.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         source.family = 1;
-        let mut pixel = [1, 2, 3, 4];
-        source.validate(1).unwrap().convert(&mut pixel);
-        assert_eq!(pixel, 0xff030201_u32.to_ne_bytes());
+        assert_eq!(converted(source), 0xff030201_u32.to_ne_bytes());
         source.components.r = vk::ComponentSwizzle::B;
         assert!(source.validate(1).is_err(), "replicated blue isn't a swap");
         source.components.b = vk::ComponentSwizzle::R;
-        let mut pixel = [1, 2, 3, 4];
-        source.validate(1).unwrap().convert(&mut pixel);
-        assert_eq!(pixel, 0xff010203_u32.to_ne_bytes());
+        assert_eq!(converted(source), 0xff010203_u32.to_ne_bytes());
         assert!(source.validate(2).is_err());
         source.layout = vk::ImageLayout::UNDEFINED;
         assert!(source.validate(1).is_err());

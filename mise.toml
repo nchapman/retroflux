@@ -109,6 +109,7 @@ run = [
     "python3 -B tools/test_check_frontend.py",
     "python3 -B tools/check_frontend.py",
     "python3 -B tools/test_native_bench.py",
+    "python3 -B tools/test_frontend_bench.py",
     { task = "dsp:check" },
     { task = "saves:recovery" },
     "python3 -B -m unittest discover -s tools/cpu_gate -t .",
@@ -402,6 +403,14 @@ run = """
 test "$(uname -s)" = Linux || { echo 'vulkan:bench requires Linux' >&2; exit 1; }
 WGPU_BACKEND=vulkan cargo test --locked --release -p retroflux-libretro --features gpu --lib loader::vulkan::bench:: -- --ignored --nocapture --test-threads=1
 """
+
+[tasks."frontend:bench"]
+description = "Compare frontend release performance with a trusted checkout (--base PATH)"
+run = "python3 -B tools/frontend_bench.py"
+
+[tasks."vulkan:bench:copy"]
+description = "Compare host Vulkan pixel conversions without a GPU"
+run = "cargo test --locked --release -p retroflux-libretro --lib loader::vulkan::readback::tests::conversion::bench_copy_xrgb -- --exact --ignored --nocapture"
 
 [tasks."audio:bench"]
 description = "Measure streaming resampler and stereo queue throughput without an audio device"
