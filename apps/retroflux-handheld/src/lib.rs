@@ -83,7 +83,7 @@ pub struct Session<F> {
     size: (u32, u32),
     ready: Option<PathBuf>,
     pad: Pad,
-    pub focused: bool,
+    focused: bool,
     pub dirty: bool,
 }
 
@@ -147,6 +147,29 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         }
     }
 
+    pub fn focused(&self) -> bool {
+        self.focused
+    }
+
+    // SDL can deliver loss and regain in one batch. Forward each edge before
+    // the next input event rather than sampling only the final focus state.
+    pub fn set_focused(&mut self, focused: bool) {
+        if self.focused == focused {
+            return;
+        }
+        self.focused = focused;
+        self.sync_activity();
+        if !focused {
+            // set_activity cancelled frontend input; release the physical pad too.
+            self.pad = Pad::default();
+            self.sample();
+        }
+    }
+
+    fn sync_activity(&mut self) {
+        self.dirty |= self.app.set_activity(Activity::window(self.focused, true));
+    }
+
     pub fn reset(&mut self) {
         self.pad = Pad::default();
         self.app.reset_input();
@@ -164,7 +187,8 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
             self.app.finished(Some(screen));
             self.dirty = true;
         }
-        self.dirty |= self.app.set_activity(Activity::window(self.focused, true));
+        // A launch or teardown can change the activity recipient without a focus event.
+        self.sync_activity();
         let now = Instant::now();
         if self.focused
             && self
@@ -263,6 +287,37 @@ pub fn verify_state(game: &mut Game, end: Instant, mut wait: impl FnMut()) -> Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_round_trip_before_advance_resumes_the_library() -> AppResult<()> {
+        use retroflux_frontend::{Platform, menu::Menu};
+
+        let theme = tempfile::tempdir()?;
+        std::fs::write(
+            theme.path().join("capabilities.xml"),
+            "<themeCapabilities/>",
+        )?;
+        for (platform, size) in [
+            (Platform::TrimuiBrick, (1024, 768)),
+            (Platform::MiyooMini, (640, 480)),
+        ] {
+            let mut menu = Menu::new(None, true);
+            menu.set_theme(theme.path(), Default::default())?;
+            let app = Application::new(platform, menu);
+            let mut host = Session::new(app, size, None, |_| unreachable!());
+
+            let mut held = Pad::default();
+            held.buttons[Button::Down as usize] = true;
+            host.handle(Action::Pad(held));
+            host.set_focused(false);
+            assert_eq!(host.pad, Pad::default());
+            host.dirty = false;
+            host.set_focused(true);
+            assert!(host.dirty, "resuming suspended theme media needs a repaint");
+            assert!(!host.app.set_menu_active(true), "already resumed");
+        }
+        Ok(())
+    }
 
     #[test]
     fn ready_follows_the_first_successful_presentation_only() -> AppResult<()> {

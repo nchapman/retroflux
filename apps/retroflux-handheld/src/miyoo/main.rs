@@ -73,15 +73,14 @@ fn events(
             Some(sdl::Event::Quit) => return false,
             Some(sdl::Event::Expose) => host.dirty = true,
             Some(sdl::Event::Focus(focused)) => {
-                host.focused = focused;
+                host.set_focused(focused);
                 if !focused {
                     *controls = Controls::default();
-                    host.reset();
                 }
                 host.dirty = true;
             }
             Some(sdl::Event::Key(key, down)) => {
-                if host.focused
+                if host.focused()
                     && let Some(action) = controls.key(key, down, plus, !host.app.playing())
                     && !host.handle(action)
                 {

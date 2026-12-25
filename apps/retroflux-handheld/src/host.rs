@@ -180,7 +180,7 @@ pub fn run(
             .drawable
             .input_active(screens.window_id(), keyboard.focused_window_id())
     };
-    host.focused = input_active(&screens);
+    host.set_focused(input_active(&screens));
     // Cancel pending requests before Game's join on every exit, including
     // propagation of a draw error. The actual windows outlive both.
     let launches = queued;
@@ -212,8 +212,10 @@ pub fn run(
             if screens.window_id() != previous_window {
                 screens.drawable.reset();
                 controls = Controls::new(device);
-                host.focused = input_active(&screens);
-                host.reset();
+                host.set_focused(input_active(&screens));
+                if host.focused() {
+                    host.reset();
+                }
                 host.dirty = true;
                 refresh_millihertz = screens.refresh();
                 host.app.set_display_refresh_millihertz(refresh_millihertz);
@@ -262,14 +264,15 @@ pub fn run(
                             | WindowEvent::Exposed
                             | WindowEvent::Restored
                             | WindowEvent::Maximized => input_active(&screens),
-                            WindowEvent::SizeChanged(..) | WindowEvent::Resized(..) => host.focused,
+                            WindowEvent::SizeChanged(..) | WindowEvent::Resized(..) => {
+                                host.focused()
+                            }
                             _ => continue,
                         };
-                        if host.focused && !focused {
+                        if host.focused() && !focused {
                             controls = Controls::new(device);
-                            host.reset();
                         }
-                        host.focused = focused;
+                        host.set_focused(focused);
                         host.dirty = true;
                     }
                     SdlEvent::JoyDeviceRemoved { which, .. } if Some(which) == id => {
@@ -281,7 +284,7 @@ pub fn run(
                         stick = open(device, &joysticks, which)
                     }
                     _ if wakes.received(&event) => host.dirty |= host.app.playing(),
-                    _ if host.focused => {
+                    _ if host.focused() => {
                         if let Some(action) = controls.handle(&event, id)
                             && !host.handle(action)
                         {
