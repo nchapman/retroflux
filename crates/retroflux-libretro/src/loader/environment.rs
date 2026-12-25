@@ -595,7 +595,10 @@ impl Environment {
                     data.cast::<u32>().write(self.target_sample_rate);
                 }
                 RETRO_ENVIRONMENT_GET_CAN_DUPE => {
-                    self.can_dupe = host.is_some_and(|h| h.video.supports_repeat());
+                    // Disc hooks borrow no host, but still query the same sink.
+                    if let Some(host) = host {
+                        self.can_dupe = host.video.supports_repeat();
+                    }
                     data.cast::<bool>().write(self.can_dupe);
                 }
                 RETRO_ENVIRONMENT_SET_PIXEL_FORMAT => {
