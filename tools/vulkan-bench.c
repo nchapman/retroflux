@@ -1,7 +1,11 @@
-/* Contentless Linux fixture. Build with -DWIDTH=640 -DHEIGHT=480, for example.
+/* Synthetic Vulkan fixture. Build with -DWIDTH=640 -DHEIGHT=480, for example.
  * RetroArch 69a4f0e gfx/drivers/vulkan.c batches core commands before its own;
  * the libretro Vulkan v5 interface defines the synchronization contract. */
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#else
 #define _POSIX_C_SOURCE 200809L
+#endif
 #define VK_NO_PROTOTYPES
 #include <libretro.h>
 #include <libretro_vulkan.h>
@@ -277,7 +281,7 @@ void retro_set_environment(retro_environment_t cb)
 void retro_get_system_info(struct retro_system_info *info)
 {
     *info = (struct retro_system_info){
-        .library_name = "Vulkan benchmark", .library_version = "1", .valid_extensions = ""
+        .library_name = "Vulkan benchmark", .library_version = "1", .valid_extensions = "pulse"
     };
 }
 
@@ -296,7 +300,9 @@ bool retro_load_game(const struct retro_game_info *game)
         .bottom_left_origin = false, .context_reset = context_reset, .context_destroy = context_destroy
     };
     frame = 0;
-    return !game && environment(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw);
+    /* Like hardware-bench.c, allow a library launch with a dummy save identity. */
+    (void)game;
+    return environment(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw);
 }
 
 unsigned retro_api_version(void) { return RETRO_API_VERSION; }

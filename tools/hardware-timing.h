@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#ifdef __APPLE__
+#include <sys/resource.h>
+#endif
 
 enum { WARMUP = 30, INTERVAL = 180 };
 static double wall_start, cpu_start, previous, intervals[INTERVAL];
@@ -43,5 +46,12 @@ static void measure_frame(uint64_t frame)
                 "%.2f fps, %.3f ms process CPU/frame, %.3f ms p95 interval\n", WIDTH, HEIGHT,
                 (unsigned long long)n, WARMUP, n / elapsed, cpu * 1000 / n,
                 intervals[INTERVAL * 95 / 100 - 1]);
+#ifdef __APPLE__
+        struct rusage usage;
+        if (getrusage(RUSAGE_SELF, &usage))
+            abort();
+        fprintf(stderr, "hardware-bench: %ld bytes peak process RSS through frame %llu\n",
+                usage.ru_maxrss, (unsigned long long)frame);
+#endif
     }
 }

@@ -95,6 +95,14 @@ cargo test --release --locked -p retroflux-libretro --features vulkan --lib load
 cargo test --release --locked -p retroflux --test hardware_macos compiled_pulse_macos_vulkan -- --ignored --exact --nocapture
 '''
 
+[tasks."vulkan:bench:macos"]
+description = "Measure windowed Vulkan readback with the C fixture on macOS"
+run = '''
+set -eu
+test "$(uname -s)" = Darwin || { echo 'Requires macOS and MoltenVK' >&2; exit 1; }
+cargo test --release --locked -p retroflux --test hardware_macos vulkan_readback_baseline -- --ignored --exact --nocapture
+'''
+
 [tasks.check]
 run = [
     { task = "docs:check" },

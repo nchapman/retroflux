@@ -225,6 +225,23 @@ per-run sample-to-present-call p50 in ms, not GPU or display latency.
 Compare within rows. The small samples and overlapping GL effects ranges
 don't support claims about shader cost or parity with RetroArch.
 
+## macOS Vulkan readback baseline
+
+On a logged-in macOS desktop with MoltenVK, Python 3 and the Vulkan SDK
+headers, set `CPATH` to include both the SDK include directory and
+`libretro-common/include` from RetroArch
+`69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576` (for `libretro_vulkan.h`).
+Run `mise run vulkan:bench:macos`. No ROM is needed.
+
+Each child runs the [synthetic core](../tools/vulkan-bench.c) through the
+windowed player at 320×240, 1280×960 or 2560×1920, with scanlines off or on.
+Require GPU command execution and one readback per output frame. Compare
+process CPU/frame, paced frame interval p95 and peak process RSS through
+frame 210 (including startup). Timing covers 180 intervals after 30 warmup
+frames, not GPU execution alone or capture-to-display latency. RSS is not
+a GPU allocation count. Repeat on the same idle machine before comparing a
+sharing prototype; confirm with authorized PSX workloads separately.
+
 ## Vulkan transfer benchmark
 
 On Linux, run `mise run vulkan:bench` with a Vulkan GPU that supports external

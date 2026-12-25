@@ -75,6 +75,14 @@ pub fn isolated(test: &str, case: &str, run: impl FnOnce()) {
         "{case} ({}): {stdout}{stderr}",
         output.status
     );
+    if test == "vulkan_readback_baseline" {
+        assert!(
+            stderr.contains("GPU command executed (sync index ")
+                && stderr.contains("180 frames after 30 warmup:")
+                && stderr.contains("bytes peak process RSS"),
+            "missing Vulkan benchmark evidence for {case}: {stderr}"
+        );
+    }
     println!("{case}: {stdout}{stderr}");
 }
 
@@ -342,7 +350,7 @@ pub fn play(
             move || {
                 #[allow(unsafe_code)]
                 // SAFETY: Only this checkout's synchronous Pulse export or the
-                // locally compiled hardware-bench.c fixture enters this process.
+                // locally compiled GL or Vulkan benchmark fixture enters this process.
                 let mut core = unsafe { LibretroCore::open(core) }.map_err(|e| e.to_string())?;
                 core.set_hardware_api(api);
                 core.on_compatibility_report(|report| REPORT.set(report.to_string()).unwrap());
