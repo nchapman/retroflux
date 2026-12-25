@@ -33,6 +33,96 @@ fn menu_selections_are_scoped_persistent_and_cannot_authorize_new_libraries() {
 }
 
 #[test]
+fn game_scope_precedes_system_and_clearing_menu_choices_reveals_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("retroflux.toml"),
+        "[systems]\ngb = 'system_core'\n[games]\n'gb/nested/a.gb' = 'game_core'",
+    )
+    .unwrap();
+    let configured_system = install(root, "system_core");
+    let configured_game = install(root, "game_core");
+    let menu_system = install(root, "sameboy");
+    let menu_game = install(root, "gambatte");
+    let a = game("gb", "nested/a.gb");
+    let b = game("gb", "a.gb");
+    let menu = resolver(root).unwrap();
+    let launcher = resolver(root).unwrap();
+
+    menu.choose(&b, true, Some("sameboy")).unwrap();
+    assert_eq!(launcher.resolve(&a).unwrap().path(), configured_game);
+    assert_eq!(launcher.resolve(&b).unwrap().path(), menu_system);
+    menu.choose(&a, false, Some("gambatte")).unwrap();
+    assert_eq!(launcher.resolve(&a).unwrap().path(), menu_game);
+    assert_eq!(launcher.resolve(&b).unwrap().path(), menu_system);
+
+    menu.choose(&a, false, None).unwrap();
+    menu.choose(&b, true, None).unwrap();
+    assert_eq!(launcher.resolve(&a).unwrap().path(), configured_game);
+    assert_eq!(launcher.resolve(&b).unwrap().path(), configured_system);
+}
+
+#[test]
+fn a_desktop_choice_cannot_authorize_an_unbundled_core_on_managed_hosts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let roms = root.join("ROMs");
+    let saves = root.join("Saves");
+    let package = root.join("apk");
+    let card = root.join("card");
+    for folder in [&roms, &package, &card.join("Cores")] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let target = game("gb", "a.gb");
+    install(&root, "sameboy");
+    let desktop = resolver(&root).unwrap();
+    for (host, directory, prefix) in [
+        (Resolver::package(&package, &saves), package, "lib"),
+        (
+            Resolver::beside_executable(&card.join("host"), &roms, &saves, None),
+            card.join("Cores"),
+            "",
+        ),
+    ] {
+        for id in ["sameboy", "retroflux_gb"] {
+            fs::write(directory.join(format!("{prefix}{id}_libretro.so")), []).unwrap();
+        }
+        desktop.choose(&target, false, Some("sameboy")).unwrap();
+        assert_eq!(host.choices(&target).unwrap(), ["retroflux_gb"]);
+        assert!(host.resolve(&target).unwrap_err().contains("unavailable"));
+        assert!(host.choose(&target, false, Some("sameboy")).is_err());
+        assert_eq!(
+            host.choice(&target, false).unwrap().as_deref(),
+            Some("sameboy")
+        );
+        host.choose(&target, false, None).unwrap();
+        assert_eq!(
+            host.resolve(&target).unwrap().path(),
+            directory.join(format!("{prefix}retroflux_gb_libretro.so"))
+        );
+    }
+}
+
+#[test]
+fn malformed_menu_preferences_neither_fall_back_nor_get_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let target = game("gb", "a.gb");
+    install(root, "gambatte");
+    fs::create_dir(root.join("Saves")).unwrap();
+    let path = root.join("Saves/emulators.toml");
+    let damaged = "unclosed = [";
+    fs::write(&path, damaged).unwrap();
+
+    let host = resolver(root).unwrap();
+    assert!(host.resolve(&target).is_err());
+    assert!(host.choose(&target, true, Some("gambatte")).is_err());
+    assert!(host.choose(&target, true, None).is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), damaged);
+}
+
+#[test]
 fn automatic_firmware_preflight_can_skip_a_core_but_explicit_choices_cannot() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

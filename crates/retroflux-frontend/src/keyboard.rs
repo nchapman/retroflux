@@ -221,6 +221,66 @@ mod tests {
     use Context::*;
 
     #[test]
+    fn gameplay_keys_combine_and_release_independently_across_pause() {
+        let mut pad = Pad::default();
+        let mut expected = Pad::default();
+        for (key, button) in [
+            (KeyZ, Button::B),
+            (KeyA, Button::Y),
+            (KeyX, Button::A),
+            (KeyS, Button::X),
+            (ShiftRight, Button::Select),
+            (Enter, Button::Start),
+            (KeyQ, Button::L),
+            (KeyW, Button::R),
+            (ArrowUp, Button::Up),
+            (ArrowDown, Button::Down),
+            (ArrowLeft, Button::Left),
+            (ArrowRight, Button::Right),
+        ] {
+            assert!(key.action(Playing, &mut pad, true, false, false).is_none());
+            expected.buttons[button as usize] = true;
+            assert_eq!(pad, expected, "{key:?}");
+            assert!(key.action(Paused, &mut pad, false, false, true).is_none());
+            expected.buttons[button as usize] = false;
+            assert_eq!(pad, expected, "{key:?}");
+            key.action(Playing, &mut pad, true, false, false);
+            expected.buttons[button as usize] = true;
+        }
+    }
+
+    #[test]
+    fn pause_navigation_never_dispatches_game_shortcuts_or_latches_buttons() {
+        let mut pad = Pad::default();
+        for (code, key) in [
+            (Backspace, Key::Back),
+            (ArrowUp, Key::Up),
+            (ArrowDown, Key::Down),
+            (ArrowLeft, Key::Left),
+            (ArrowRight, Key::Right),
+            (PageUp, Key::PageUp),
+            (KeyQ, Key::PageUp),
+            (PageDown, Key::PageDown),
+            (KeyE, Key::PageDown),
+            (Home, Key::First),
+            (End, Key::Last),
+            (Enter, Key::Accept),
+            (Space, Key::Accept),
+            (KeyX, Key::Clear),
+        ] {
+            assert!(
+                matches!(code.action(Paused, &mut pad, true, false, false),
+                Some(Action::Pause(actual)) if actual == key),
+                "{code:?}"
+            );
+            assert_eq!(pad, Pad::default());
+        }
+        for code in [KeyH, KeyF, F2, F4, F6, F7, F9] {
+            assert!(code.action(Paused, &mut pad, true, false, false).is_none());
+        }
+    }
+
+    #[test]
     fn page_keys_use_list_paging_even_on_horizontal_themes() {
         for (code, expected) in [
             (PageUp, Button::L2),

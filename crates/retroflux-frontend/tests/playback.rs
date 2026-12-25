@@ -427,6 +427,63 @@ fn retained_audio_is_silent_during_rapid_advances() {
 }
 
 #[test]
+fn function_keys_follow_the_live_application_from_library_to_pause_and_back() {
+    use retroflux_frontend::keyboard::{Code::*, Response};
+    use retroflux_frontend::{Application, menu::Menu};
+
+    let (_guard, dir) = fixture();
+    let mut app = Application::<Game>::new(Platform::Desktop, Menu::default());
+    assert!(matches!(
+        app.keyboard(F2, true, false, false),
+        Some(Response::Resize(640, 480))
+    ));
+    assert!(app.keyboard(F2, true, true, false).is_none());
+    assert!(app.keyboard(F2, true, false, true).is_none());
+
+    let rom = dir.0.join("keyboard.pulse");
+    std::fs::write(&rom, [3]).unwrap();
+    let mut request = launch(&rom);
+    request.platform = Platform::Desktop;
+    let (wake, wakes) = mpsc::channel();
+    app.start(Game::start_libretro_with_audio(
+        request,
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        |_, _| None,
+    ));
+    let game = app.game().unwrap();
+    game.set_active(true);
+    next(game, &wakes);
+    for (code, message) in [(F2, "Saved state 0"), (F4, "Loaded state 0")] {
+        assert!(matches!(
+            app.keyboard(code, true, false, false),
+            Some(Response::Redraw)
+        ));
+        assert_eq!(next(app.game().unwrap(), &wakes).message, message);
+    }
+
+    assert!(matches!(
+        app.keyboard(F1, true, false, false),
+        Some(Response::Redraw)
+    ));
+    assert!(app.game().unwrap().menu_open());
+    assert!(app.keyboard(F1, true, true, false).is_none());
+    assert!(app.keyboard(F2, true, false, false).is_none());
+    assert!(matches!(
+        app.keyboard(KeyP, true, false, false),
+        Some(Response::Redraw)
+    ));
+    assert!(!app.game().unwrap().menu_open());
+
+    app.close().unwrap();
+    assert!(matches!(
+        app.keyboard(F1, true, false, false),
+        Some(Response::Resize(320, 240))
+    ));
+}
+
+#[test]
 fn losing_focus_releases_momentary_fast_forward_even_without_a_key_up() {
     let (_guard, dir) = fixture();
     let rom = dir.0.join("focus.pulse");

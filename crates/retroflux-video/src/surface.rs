@@ -157,11 +157,54 @@ fn only_one_self_scheduled_redraw_until_success() {
     assert!(redraw.take());
 }
 
-#[cfg(all(test, feature = "vulkan"))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "vulkan")]
     use ash::vk::Result as Vk;
 
+    #[test]
+    fn success_rearms_redraw_without_erasing_an_unpolled_request() {
+        let mut redraw = Redraw::default();
+        redraw.missed();
+        redraw.presented();
+        assert!(redraw.pending());
+        assert!(redraw.take());
+        assert!(!redraw.pending());
+        redraw.missed();
+        assert!(redraw.take());
+    }
+
+    #[test]
+    fn abandoned_images_force_rebuild_without_downgrading_surface_loss() {
+        let mut recovery = Recovery::default();
+        recovery.abandon();
+        let acquire = |state: &mut Recovery| state.acquire(Ok::<_, Failure>, |failure| *failure);
+        assert_eq!(acquire(&mut recovery), Ok(Some(Rebuild::Chain)));
+
+        assert_eq!(
+            recovery.presented(Err(Failure::Lost), |failure| *failure),
+            Ok(false)
+        );
+        recovery.abandon();
+        assert_eq!(acquire(&mut recovery), Ok(Some(Rebuild::Surface)));
+    }
+
+    #[test]
+    fn fatal_failure_during_replacement_is_not_a_transient_miss() {
+        let mut recovery = Recovery::default();
+        let result = recovery.acquire::<(), _>(
+            |work| match work {
+                Rebuild::None => Err(Failure::Lost),
+                Rebuild::Surface => Err(Failure::Fatal),
+                Rebuild::Chain => panic!("lost surface needs replacement"),
+            },
+            |failure| *failure,
+        );
+        assert_eq!(result, Err(Failure::Fatal));
+    }
+
+    #[cfg(feature = "vulkan")]
     #[test]
     fn raw_and_wrapped_vulkan_providers_report_the_same_failures() {
         for (code, expected) in [
@@ -183,14 +226,14 @@ mod tests {
     #[test]
     fn scripted_providers_share_rebuild_order_and_bound_stale_acquires() {
         use Rebuild::*;
-        let stale = Vk::ERROR_OUT_OF_DATE_KHR;
-        let lost = Vk::ERROR_SURFACE_LOST_KHR;
+        let stale = Failure::Outdated;
+        let lost = Failure::Lost;
         let mut recovery = Recovery::default();
         let mut calls = Vec::new();
         for (results, expected) in [
             (vec![Err(stale), Err(stale)], vec![None, Chain]),
-            (vec![Err(Vk::NOT_READY)], vec![Chain]),
-            (vec![Err(Vk::TIMEOUT)], vec![None]),
+            (vec![Err(Failure::Busy)], vec![Chain]),
+            (vec![Err(Failure::Busy)], vec![None]),
             (vec![Err(lost), Err(stale)], vec![None, Surface]),
             (vec![Ok(7)], vec![Chain]),
         ] {
@@ -201,15 +244,16 @@ mod tests {
                         calls.push(work);
                         script.next().unwrap()
                     },
-                    vulkan,
+                    |failure| *failure,
                 )
                 .unwrap();
             assert_eq!(calls, expected);
             calls.clear();
+            assert!(script.next().is_none());
             if image.is_some() {
                 assert_eq!(image, Some(7));
                 // No successful presentation on the replacement yet.
-                assert_eq!(recovery.presented(Err(lost), vulkan), Err(lost));
+                assert_eq!(recovery.presented(Err(lost), |failure| *failure), Err(lost));
             }
         }
     }
@@ -220,7 +264,7 @@ mod tests {
         for _ in 0..2 {
             assert!(
                 !recovery
-                    .presented(Err(Vk::ERROR_SURFACE_LOST_KHR), vulkan)
+                    .presented(Err(Failure::Lost), |failure| *failure)
                     .unwrap()
             );
             for (expected, suboptimal) in [
@@ -232,17 +276,22 @@ mod tests {
                     .acquire(
                         |work| {
                             assert_eq!(work, expected);
-                            Ok(())
+                            Ok::<_, Failure>(())
                         },
-                        vulkan,
+                        |failure| *failure,
                     )
                     .unwrap();
                 recovery.abandon();
-                assert!(recovery.presented(Ok(suboptimal), vulkan).unwrap());
+                assert!(
+                    recovery
+                        .presented(Ok::<_, Failure>(suboptimal), |failure| *failure)
+                        .unwrap()
+                );
             }
         }
     }
 
+    #[cfg(feature = "vulkan")]
     #[test]
     fn fatal_device_and_allocation_errors_never_retry() {
         for error in [

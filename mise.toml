@@ -98,6 +98,7 @@ cargo test --release --locked -p retroflux --test hardware_macos compiled_pulse_
 [tasks.check]
 run = [
     { task = "docs:check" },
+    "python3 -B tools/test_check_frontend.py",
     "python3 -B tools/check_frontend.py",
     "python3 -B tools/test_native_bench.py",
     { task = "dsp:check" },
