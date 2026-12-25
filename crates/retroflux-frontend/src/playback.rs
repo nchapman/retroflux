@@ -158,6 +158,7 @@ impl Resources {
 }
 
 pub struct Game {
+    pub(crate) keys: Pad,
     screen: GameScreen<PlaybackControl>,
 }
 
@@ -204,6 +205,7 @@ impl Game {
             state: Default::default(),
         };
         Self {
+            keys: Pad::default(),
             screen: GameScreen::new(platform, title, frames, None, control),
         }
     }
@@ -245,6 +247,7 @@ impl Game {
 
     pub fn set_active(&mut self, active: bool) {
         if !active {
+            self.keys = Pad::default();
             self.screen.portal.interrupt(&mut self.screen.control);
             self.screen.cancel_pointer();
             self.screen.cancel_reset();
@@ -274,6 +277,13 @@ impl Game {
             return false;
         }
         let paused = self.screen.menu_open();
+        if paused {
+            self.keys = Pad::default();
+        } else {
+            for (down, key) in pads[0].buttons.iter_mut().zip(self.keys.buttons) {
+                *down |= key;
+            }
+        }
         let control = &mut self.screen.control;
         if control.pad.sample(&mut pads[0], paused) {
             // Don't coalesce down/up pairs or let a chord enter the game.

@@ -5,8 +5,9 @@ use std::time::Duration;
 use std::time::Instant;
 
 use retroflux_frontend::WgpuDisplay;
+use retroflux_frontend::keyboard::{Code, Response};
 use retroflux_frontend::{Activity, Application, Event, Platform, WakeSources, menu::Menu};
-use retroflux_input::{Button, Gamepads, Pad};
+use retroflux_input::Gamepads;
 use retroflux_video::{Presenter, Scale};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -21,7 +22,7 @@ use retroflux_frontend::playback::Game;
 #[cfg(target_os = "linux")]
 use retroflux_frontend::playback::{GpuContext, NativeDisplay};
 use retroflux_libretro::LibretroCore;
-use retroflux_window::{KeyAction, PendingFrame};
+use retroflux_window::PendingFrame;
 #[cfg(target_os = "linux")]
 use std::sync::mpsc;
 
@@ -105,7 +106,6 @@ struct Launcher {
     check_display: bool,
     refresh_millihertz: Option<u32>,
     pads: Option<Gamepads>,
-    keys: Pad,
 }
 
 // winit 0.30.13 on X11 caches the window's monitor until ConfigureNotify.
@@ -146,38 +146,23 @@ fn display_may_have_changed(
     }
 }
 
-fn pad_key(key: KeyCode) -> Option<Button> {
-    use KeyCode::*;
-    Some(match key {
-        KeyZ => Button::B,
-        KeyA => Button::Y,
-        ShiftRight => Button::Select,
-        Enter => Button::Start,
-        ArrowUp => Button::Up,
-        ArrowDown => Button::Down,
-        ArrowLeft => Button::Left,
-        ArrowRight => Button::Right,
-        KeyX => Button::A,
-        KeyS => Button::X,
-        KeyQ => Button::L,
-        KeyW => Button::R,
-        _ => return None,
-    })
-}
-
-fn navigation(key: KeyCode) -> Option<Button> {
-    use KeyCode::*;
-    Some(match key {
-        ArrowUp => Button::Up,
-        ArrowDown => Button::Down,
-        ArrowLeft => Button::Left,
-        ArrowRight => Button::Right,
-        PageUp => Button::L2,
-        PageDown => Button::R2,
-        KeyQ => Button::L,
-        KeyE => Button::R,
-        _ => return None,
-    })
+fn code(key: KeyCode) -> Option<Code> {
+    // Native keypad aliases represent the same key on compact keyboards.
+    macro_rules! translate {
+        ($($name:ident),*) => {
+            match key {
+                $(KeyCode::$name => Some(Code::$name),)*
+                KeyCode::NumpadAdd => Some(Code::Equal),
+                KeyCode::NumpadSubtract => Some(Code::Minus),
+                _ => None,
+            }
+        };
+    }
+    translate!(
+        ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown, Home, End, Enter, Space,
+        Escape, Backspace, ShiftRight, Equal, Minus, Digit0, KeyA, KeyE, KeyF, KeyH, KeyL, KeyP,
+        KeyQ, KeyS, KeyW, KeyX, KeyY, KeyZ, F1, F2, F3, F4, F5, F6, F7, F8, F9
+    )
 }
 
 impl Launcher {
@@ -221,7 +206,6 @@ impl Launcher {
             pads: Gamepads::new()
                 .map_err(|e| eprintln!("Gamepad input unavailable: {e}"))
                 .ok(),
-            keys: Pad::default(),
         };
         launcher.refresh();
         Ok(launcher)
@@ -353,7 +337,6 @@ impl Launcher {
                 {
                     self.native = None;
                 }
-                self.keys = Pad::default();
                 self.window.set_title(TITLE);
             }
             self.refresh();
@@ -402,7 +385,6 @@ impl Launcher {
     fn active(&mut self, focused: bool) {
         let activity = Activity::window(focused, !self.occluded);
         if !activity.interactive() {
-            self.keys = Pad::default();
             self.cursor = None;
         }
         if self.frontend.set_activity(activity) {
@@ -410,99 +392,16 @@ impl Launcher {
         }
     }
 
-    fn game_key(&mut self, action: KeyAction) {
-        use KeyCode::*;
-        use retroflux_frontend::{Command, pause::Key};
-        let Some(game) = self.frontend.game() else {
-            return;
-        };
-        match action {
-            KeyAction::Ignore => return,
-            KeyAction::Exit => game.shortcut(Command::Quit),
-            KeyAction::Forward(KeyL, pressed) => game.shortcut(Command::HoldFast(pressed)),
-            KeyAction::Forward(key, pressed) => {
-                if let Some(button) = pad_key(key) {
-                    self.keys.buttons[button as usize] = pressed && !game.menu_open();
-                }
-                if !pressed {
-                    return;
-                }
-                if game.menu_open() || matches!(key, F1 | KeyP) {
-                    let key = match key {
-                        F1 | KeyP => Key::Toggle,
-                        Backspace => Key::Back,
-                        ArrowUp => Key::Up,
-                        ArrowDown => Key::Down,
-                        ArrowLeft => Key::Left,
-                        ArrowRight => Key::Right,
-                        PageUp | KeyQ => Key::PageUp,
-                        PageDown | KeyE => Key::PageDown,
-                        Home => Key::First,
-                        End => Key::Last,
-                        Enter | Space => Key::Accept,
-                        KeyX => Key::Clear,
-                        _ => return,
-                    };
-                    game.menu_key(key);
-                } else {
-                    let command = match key {
-                        KeyF => return retroflux_window::toggle_fullscreen(&self.window),
-                        KeyH => Command::Reset,
-                        Space => Command::ToggleFast,
-                        F9 => Command::Mute,
-                        F2 => Command::Save,
-                        F4 => Command::Load,
-                        F6 => Command::Slot(false),
-                        F7 => Command::Slot(true),
-                        _ => return,
-                    };
-                    game.shortcut(command);
-                }
+    fn key(&mut self, code: Code, pressed: bool, repeat: bool, synthetic: bool) {
+        match self.frontend.keyboard(code, pressed, repeat, synthetic) {
+            Some(Response::Library(event)) => self.input(event),
+            Some(Response::Redraw) => self.refresh(),
+            Some(Response::Fullscreen) => retroflux_window::toggle_fullscreen(&self.window),
+            Some(Response::Resize(w, h)) => {
+                let _ = self.window.request_inner_size(PhysicalSize::new(w, h));
             }
+            None => (),
         }
-        self.refresh();
-    }
-
-    fn key(&mut self, key: KeyCode, repeat: bool) {
-        use KeyCode::*;
-        let button = |b| Event::Button(b, repeat);
-        if let Some(direction) = navigation(key) {
-            return self.input(button(direction));
-        }
-        let event = match key {
-            Home => Event::First,
-            End => Event::Last,
-
-            Equal | NumpadAdd => Event::Zoom(5),
-            Minus | NumpadSubtract => Event::Zoom(-5),
-            Digit0 => Event::Zoom(0),
-            _ if repeat => return,
-            Enter | Space => button(Button::A),
-            Escape | Backspace => Event::Back,
-            KeyS => button(Button::Start),
-            KeyY => button(Button::Y),
-            KeyX => button(Button::X),
-            KeyF => return retroflux_window::toggle_fullscreen(&self.window),
-            _ => {
-                let sizes = [
-                    (F1, 320, 240),
-                    (F2, 640, 480),
-                    (F3, 720, 720),
-                    (F4, 720, 480),
-                    (F5, 1280, 720),
-                    (F6, 1280, 800),
-                    (F7, 1920, 1080),
-                    (F8, 3840, 2160),
-                ];
-                if let Some((_, w, h)) = sizes.into_iter().find(|s| s.0 == key) {
-                    let _ = self
-                        .window
-                        .request_inner_size(PhysicalSize::new(w as u32, h as u32));
-                }
-                return;
-            }
-        };
-        self.input(event);
     }
 }
 
@@ -558,18 +457,10 @@ impl ApplicationHandler<()> for App {
                 is_synthetic,
                 ..
             } if input_active(app.window.has_focus(), app.occluded) => {
-                if app.frontend.playing() {
-                    app.game_key(retroflux_window::key_action(
-                        event.physical_key,
-                        event.state,
-                        is_synthetic,
-                        event.repeat,
-                    ));
-                } else if !is_synthetic
-                    && event.state.is_pressed()
-                    && let PhysicalKey::Code(key) = event.physical_key
+                if let PhysicalKey::Code(key) = event.physical_key
+                    && let Some(key) = code(key)
                 {
-                    app.key(key, event.repeat);
+                    app.key(key, event.state.is_pressed(), event.repeat, is_synthetic);
                 }
             }
             WindowEvent::Resized(_) => app.refresh(),
@@ -637,17 +528,11 @@ impl ApplicationHandler<()> for App {
         if let Some(game) = app.frontend.game() {
             let now = Instant::now();
             if active {
-                let mut pads = app
+                let pads = app
                     .pads
                     .as_mut()
                     .map(|pads| pads.sample())
                     .unwrap_or_default();
-                if game.menu_open() {
-                    app.keys = Pad::default();
-                }
-                for (down, key) in pads[0].buttons.iter_mut().zip(app.keys.buttons) {
-                    *down |= key;
-                }
                 if game.pads(pads) {
                     app.window.request_redraw();
                 }
@@ -696,11 +581,9 @@ mod tests {
     }
 
     #[test]
-    fn page_keys_use_list_paging_even_on_horizontal_themes() {
-        assert_eq!(navigation(KeyCode::PageUp), Some(Button::L2));
-        assert_eq!(navigation(KeyCode::PageDown), Some(Button::R2));
-        assert_eq!(navigation(KeyCode::ArrowLeft), Some(Button::Left));
-        assert_eq!(navigation(KeyCode::ArrowRight), Some(Button::Right));
+    fn keypad_aliases_report_the_same_physical_actions() {
+        assert_eq!(code(KeyCode::NumpadAdd), Some(Code::Equal));
+        assert_eq!(code(KeyCode::NumpadSubtract), Some(Code::Minus));
     }
 
     #[test]

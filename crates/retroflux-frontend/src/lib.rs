@@ -16,6 +16,8 @@ pub mod playback;
 pub use application::{Activity, Application, Backend, Event, Launch, WakeSources};
 mod game;
 pub use game::{Control, Draw, GameScreen};
+#[cfg(feature = "playback")]
+pub mod keyboard;
 pub mod menu;
 pub mod pad;
 pub mod pause;
@@ -45,6 +47,7 @@ pub enum Command {
     ChangeDisc(u32),
     EffectUnavailable,
     Quit,
+    Advance,
     Reset,
     Save,
     Load,

@@ -69,10 +69,14 @@ same decisions with equivalent facts from different host layouts.
 
 ### 3. Interaction and presentation
 
-- [ ] **C1 Controls** (P6–P9). Move shortcut, Back, navigation, repeat and
+- [x] **C1 Controls** (P6–P9). Move shortcut, Back, navigation, repeat and
   chord decisions out of host key handlers. Share repeat machinery between
   `Application::poll` and `MenuPad` while preserving context-specific actions.
   Test press/hold/release across library, game, pause and focus changes.
+  [Keyboard](../crates/retroflux-frontend/src/keyboard.rs) and
+  [controller](../crates/retroflux-frontend/src/pad.rs) tests cover context
+  switching and release barriers. Physical device brightness chords stay in
+  adapters because the OS intercepts them.
 - [ ] **C2 Settings** (P15, P16). Supply capabilities for actions and hints
   instead of product checks on platform names. Add compatible-core selection
   and preferences UI; verify unsupported choices cannot enable native loading.
@@ -138,18 +142,23 @@ same decisions with equivalent facts from different host layouts.
 - [ ] **P5 Rotation.** Implement `SET_ROTATION` (`runloop.c:1872–1892`,
   `gfx/video_driver.c:1963–1964`). Check all quarter turns, odd-turn aspect,
   live changes, software and GPU presentation, screenshots and previews.
-- [ ] **P6 Frame advance.** Expose a shared paused-step action (`runloop.c:6583–6589`);
+- [x] **P6 Frame advance.** Expose a shared paused-step action (`runloop.c:6583–6589`);
   run exactly once, report stepping throttle during the run, refresh the preview,
   suppress audible output and remain paused. The player primitive alone is not UI.
-- [ ] **P7 Paused reset/load.** Invalidate stale previews or show a known snapshot.
+- [x] **P7 Paused reset/load.** Invalidate stale previews or show a known snapshot.
   Preserve zero hidden runs unless deliberately changing policy; RetroArch runs
   extra frames (`retroarch.c:3397–3403,3456–3461`). Decide how paused fast-forward
   toggles affect resume and test held-key release.
-- [ ] **P8 Controls.** Offer opt-in stick-to-D-pad modes with analog-aware
+- [x] **P8 Controls.** Offer opt-in stick-to-D-pad modes with analog-aware
   suppression (`input/input_driver.c:1887–1905`); check rumble availability vs
   active ports and physical delivery. Keep polling base IDs.
-- [ ] **P9 Rewind.** Evaluate bounded interactive rewind separately from seek;
+- [x] **P9 Rewind.** Evaluate bounded interactive rewind separately from seek;
   test memory limits, audio reset, save consistency and unsupported cores.
+
+  Evidence: [frame stepping and preview invalidation](frontend-stepping.md),
+  [stick conversion and rumble routing](frontend-stick.md), and
+  [rewind experiments](frontend-rewind.md). Keep rewind unavailable because
+  live restores can persist inconsistent battery regions.
 - [x] **P10 Software repeats.** Compare unnegotiated null frames after first
   video against RetroArch with a diagnostic core before relaxing strict handling. [Paired results](frontend-repeats.md) support keeping strict negotiation.
 

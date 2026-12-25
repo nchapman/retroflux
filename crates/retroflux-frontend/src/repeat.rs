@@ -7,6 +7,23 @@ pub(crate) struct Held<T> {
     next: Instant,
 }
 
+/// Both library and pause controls start on an edge and repeat only
+/// navigation. Changing the selected button starts a fresh hold.
+pub(crate) fn sample<T: Copy + Eq>(
+    held: &mut Option<Held<T>>,
+    button: T,
+    navigation: bool,
+    now: Instant,
+) -> Option<bool> {
+    if let Some(previous) = held
+        && previous.button == button
+    {
+        return (navigation && previous.repeat(now)).then_some(true);
+    }
+    *held = Some(Held::new(button, now));
+    Some(false)
+}
+
 impl<T> Held<T> {
     pub fn new(button: T, now: Instant) -> Self {
         Self {

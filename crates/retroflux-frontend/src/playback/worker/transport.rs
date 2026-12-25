@@ -52,7 +52,7 @@ impl Actions {
         } else {
             Pacing::Normal
         });
-        session.set_fast_forward_ratio(self.speed());
+        session.set_fast_forward_ratio(if paused { None } else { self.speed() });
         visible != self.show_fast_forward()
     }
 
@@ -127,6 +127,7 @@ impl Actions {
         input: &mut LiveInput<()>,
     ) -> Result<Status, CoreError> {
         let paused = player.state() == State::Paused;
+        let reset = action == Command::Reset;
         let mut loaded = false;
         let number = self.slot.number;
         let message = match action {
@@ -166,9 +167,9 @@ impl Actions {
             Command::HoldFast(_) | Command::ToggleFast => {
                 self.keys.command(action, paused, self.request).into()
             }
+            Command::Advance => "Pause to advance".into(),
             Command::Reset => {
                 session.reset(&mut player.host(&mut Discard, input))?;
-                player.video_sink_mut().invalidate();
                 "Reset".into()
             }
             Command::Slot(next) => {
@@ -184,6 +185,14 @@ impl Actions {
                 self.state(action, session, player, input, &mut loaded)?
             }
         };
+        if reset || loaded {
+            // The live backdrop belongs to the old timeline. Only the slot
+            // card can show a saved image without running the core again.
+            player.video_sink_mut().invalidate();
+            if paused && let Some(slots) = &self.slots {
+                self.slot.preview = Preview::read(slots, number);
+            }
+        }
         Ok(Status {
             message,
             loaded,
@@ -247,7 +256,6 @@ impl Actions {
                 Ok(bytes) => {
                     // A failed core restore may leave memory partially mutated.
                     session.restore_state(&mut player.host(&mut Discard, input), &bytes)?;
-                    player.video_sink_mut().invalidate();
                     *loaded = true;
                     format!("Loaded state {number}")
                 }

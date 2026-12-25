@@ -6,7 +6,7 @@ mod live;
 
 #[cfg(feature = "gamepads")]
 pub use gamepads::Gamepads;
-pub use live::{Bindings, Button, Keyboard, LiveInput, PLAYERS, Pad, Trigger};
+pub use live::{Bindings, Button, Keyboard, LiveInput, PLAYERS, Pad, StickDpad, Trigger};
 
 use std::collections::{HashMap, VecDeque};
 

@@ -257,10 +257,18 @@ fn paused_reset_and_restore_retire_displayed_frames() {
     use retroflux_frontend::{AppResult, Presentation, preview::Preview};
     use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
 
-    struct Display(bool);
+    fn column((frame, _): (&mut SoftwareVideo, retroflux_core::Geometry)) -> usize {
+        let (_, _, rgba) = frame.take_upload_if_needed(true).unwrap().unwrap();
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .position(|p| p[1] != 0)
+            .unwrap()
+    }
+    struct Display(Option<usize>);
     impl Presentation for Display {
         fn clear_frame(&mut self) {
-            self.0 = false;
+            self.0 = None;
         }
         fn set_scale(&mut self, _: Scale) {}
         fn set_scanlines(&mut self, _: bool) -> AppResult<()> {
@@ -272,8 +280,8 @@ fn paused_reset_and_restore_retire_displayed_frames() {
             frames: &mut FrameReceiver,
             _: impl FnOnce(),
         ) -> AppResult<bool> {
-            self.0 = frames.latest().is_some();
-            Ok(self.0)
+            self.0 = frames.latest().map(column);
+            Ok(self.0.is_some())
         }
         fn draw_ui<M>(
             &mut self,
@@ -283,7 +291,7 @@ fn paused_reset_and_restore_retire_displayed_frames() {
             background: Option<(&mut SoftwareVideo, retroflux_core::Geometry)>,
             _: impl FnOnce(),
         ) -> AppResult<bool> {
-            self.0 = background.is_some();
+            self.0 = background.map(column);
             Ok(false)
         }
     }
@@ -304,26 +312,117 @@ fn paused_reset_and_restore_retire_displayed_frames() {
         next(&mut game, &wakes);
         game.set_active(false);
         assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
-        let mut display = Display(false);
+        let mut display = Display(None);
         game.screen()
             .unwrap()
             .draw(&mut display, (320, 240), || {})
             .unwrap();
-        assert!(display.0);
+        assert!(display.0.is_some());
         game.screen().unwrap().control.command(Command::Save);
         assert!(matches!(
             next(&mut game, &wakes).slot.preview,
             Preview::Image(..)
         ));
+        // A replaced slot's old thumbnail must not survive a discontinuity.
+        retroflux_runtime::StateSlots::new(
+            &dir.0,
+            "Pulse",
+            env!("CARGO_PKG_VERSION"),
+            Some(&[3][..]),
+        )
+        .unwrap()
+        .save(0, &[7])
+        .unwrap();
         game.screen().unwrap().control.command(action.clone());
         let status = next(&mut game, &wakes);
         assert!(status.loaded || status.message == "Reset");
+        assert!(matches!(status.slot.preview, Preview::Legacy));
         game.screen()
             .unwrap()
             .draw(&mut display, (320, 240), || {})
             .unwrap();
-        assert!(!display.0, "old frame still visible after {action:?}");
+        assert!(
+            display.0.is_none(),
+            "old frame still visible after {action:?}"
+        );
     }
+    // Exercise the actual pause backdrop, including steps after discontinuities.
+    use retroflux_frontend::pause::Key;
+    game.menu_key(Key::Toggle);
+    game.set_active(true);
+    let draw = |game: &mut Game| {
+        let mut display = Display(None);
+        game.screen()
+            .unwrap()
+            .draw(&mut display, (320, 240), || {})
+            .unwrap();
+        assert!(game.menu_open() && !game.running());
+        display.0
+    };
+    assert_eq!(draw(&mut game), None);
+    for key in [Key::Last, Key::Up, Key::Up] {
+        game.menu_key(key);
+    }
+    for (command, column) in [
+        (Command::Reset, None),
+        (Command::Advance, Some(3)),
+        (Command::Save, Some(3)),
+        (Command::Advance, Some(4)),
+        (Command::Advance, Some(5)),
+        (Command::Load, None),
+        (Command::Advance, Some(4)),
+    ] {
+        if command == Command::Advance {
+            game.menu_key(Key::Accept);
+        } else {
+            game.screen().unwrap().control.command(command);
+        }
+        assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+        assert_eq!(draw(&mut game), column);
+    }
+    game.finish().unwrap();
+}
+
+#[test]
+fn retained_audio_is_silent_during_rapid_advances() {
+    use retroflux_audio::{Output, Sound};
+    use retroflux_frontend::pause::Key;
+
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("tone.pulse");
+    std::fs::write(&rom, [3]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let (opened, devices) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        move |mode, volume| {
+            let output = Output::custom(mode.sample_rate_hz, 48_000, 32, volume, 512, |reader| {
+                opened.send(reader).unwrap();
+            })
+            .unwrap();
+            Some(Sound::new(output, mode))
+        },
+    )
+    .unwrap();
+    game.set_active(true);
+    let mut reader = devices.recv_timeout(TIMEOUT).unwrap();
+    next(&mut game, &wakes);
+    game.menu_key(Key::Toggle);
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+    let mut samples = [0; 1024];
+    reader.render(&mut samples);
+    for _ in 0..8 {
+        game.screen().unwrap().control.command(Command::Advance);
+    }
+    for _ in 0..8 {
+        assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+    }
+    reader.render(&mut samples);
+    assert!(samples.iter().all(|sample| *sample == 0));
+    assert!(game.menu_open() && !game.running());
     game.finish().unwrap();
 }
 
@@ -592,4 +691,73 @@ fn interrupted_fresh_launch_before_first_step_preserves_resume() {
     assert_eq!(next(&mut game, &wakes).message, "Saved state 0");
     game.finish().unwrap();
     assert_eq!(slots.load(0).unwrap(), [9]);
+}
+
+#[test]
+fn rapid_advances_use_the_stepping_clock_and_stop_on_failure() {
+    const CHILD: &str = "RETROFLUX_ADVANCE_FIXTURE";
+    let Ok(scenario) = std::env::var(CHILD) else {
+        for scenario in ["descriptor-pads", "save-bad-step"] {
+            let dir = support::TestDir::new("advance");
+            let trace = dir.0.join("trace");
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "rapid_advances_use_the_stepping_clock_and_stop_on_failure",
+                ])
+                .env(CHILD, scenario)
+                .env("RETROFLUX_SCENARIO", scenario)
+                .env("RETROFLUX_TRACE", &trace)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let log = std::fs::read_to_string(trace).unwrap();
+            assert_eq!(log.lines().filter(|line| *line == "run").count(), 2);
+            if scenario == "descriptor-pads" {
+                assert_eq!(log.matches("throttle mode=1 rate=0 ").count(), 2);
+                assert_eq!(log.matches("frame-time usec=16666").count(), 2);
+            }
+        }
+        return;
+    };
+    let core = support::build_core("retroflux-test-core");
+    let dir = support::TestDir::new("step");
+    let rom = dir.0.join("game.diag");
+    std::fs::write(&rom, b"test").unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        move || {
+            #[allow(unsafe_code)]
+            // SAFETY: One synchronous workspace diagnostic core in an isolated process.
+            unsafe { LibretroCore::open(core) }.map_err(|e| e.to_string())
+        },
+        move || wake.send(()).unwrap(),
+        |_, _| panic!("advance opened audio"),
+    )
+    .unwrap();
+    game.menu_key(retroflux_frontend::pause::Key::Toggle);
+    game.set_active(true);
+    let failing = scenario == "save-bad-step";
+    for _ in 0..if failing { 3 } else { 2 } {
+        game.screen().unwrap().control.command(Command::Advance);
+    }
+    if failing {
+        assert!(game.finish().is_err());
+        assert!(
+            !dir.0.read_dir().unwrap().any(|e| e
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|s| s == "srm"))
+        );
+    } else {
+        // The second run repeats the image; it still gets its own acknowledgement.
+        for _ in 0..2 {
+            assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+        }
+        assert!(game.menu_open() && !game.running());
+        game.finish().unwrap();
+    }
 }

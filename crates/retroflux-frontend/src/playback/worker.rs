@@ -333,7 +333,16 @@ fn run(
             player.set_speed(menu.speed(), Instant::now());
             announce = true;
         }
-        match controls.next(player.deadline()) {
+        // Consume a manual tick in the same FIFO turn as its request. Waiting
+        // for a deadline would let another advance, save or resume overtake it.
+        let event = match controls.next(player.deadline()) {
+            Event::Action(Action::Advance) if player.state() == State::Paused => {
+                player.command(Transport::Advance, Instant::now());
+                Event::Control(Command::Pads([Pad::default(); PLAYERS]))
+            }
+            event => event,
+        };
+        match event {
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             Event::Redraw => {
                 if session.presents_natively()
@@ -436,7 +445,8 @@ fn run(
             }
             Event::Control(Command::Pads(pads)) => {
                 let now = Instant::now();
-                let audible = menu.audible();
+                let manual = player.state() == State::Advancing;
+                let audible = !manual && menu.audible();
                 if audible
                     && let Some(delay) = sound.as_mut().and_then(|(s, _)| s.pressure_delay(now))
                 {
@@ -475,9 +485,9 @@ fn run(
                         &mut player.host(&mut Discard, input),
                     )?;
                 }
-                let announce_now = announce && tick.stepped;
+                let announce_now = (manual || announce) && tick.stepped;
                 if announce_now {
-                    controls.publish(menu.status(false));
+                    controls.publish(menu.status(manual));
                     announce = false;
                 }
                 if published || announce_now {

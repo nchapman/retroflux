@@ -351,13 +351,13 @@ impl<B: Backend> Application<B> {
             self.held = None;
             return None;
         };
-        if let Some(held) = &mut self.held
-            && held.button == button
-        {
-            return held.repeat(now).then_some(Event::Button(button, true));
-        }
-        self.held = Some(Held::new(button, now));
-        Some(Event::Button(button, false))
+        let repeat = crate::repeat::sample(
+            &mut self.held,
+            button,
+            matches!(button, Up | Down | Left | Right | L | R | L2 | R2),
+            now,
+        )?;
+        Some(Event::Button(button, repeat))
     }
 
     fn navigate(&mut self, movement: Movement, repeat: bool) -> Option<Launch> {

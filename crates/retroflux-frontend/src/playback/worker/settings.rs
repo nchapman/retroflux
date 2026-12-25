@@ -137,7 +137,7 @@ impl Settings {
                 self.core.insert(key, value);
                 session.refresh_option_visibility(host)?;
             }
-            Edit::Set(Field::Pad(port, _), _) if port >= PLAYERS => {
+            Edit::Set(Field::Pad(port, _) | Field::StickDpad(port), _) if port >= PLAYERS => {
                 return Ok("Invalid port".into());
             }
             Edit::Set(Field::Shortcut(i), _) if i >= self.front.shortcuts.buttons.len() => {

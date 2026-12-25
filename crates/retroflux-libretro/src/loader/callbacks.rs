@@ -432,6 +432,10 @@ pub(super) unsafe extern "C" fn set_rumble_state(
         let (Some(mailbox), Some(host)) = (&r.env.input.rumble, &mut r.host) else {
             return Ok(false);
         };
+        // Synchronous feedback must respect the active user count too.
+        if host.input.max_users().is_some_and(|limit| port >= limit) {
+            return Ok(false);
+        }
         mailbox.supersede(port, motor);
         Ok(host.av.set_rumble(port, motor, strength))
     })

@@ -44,6 +44,7 @@ enum Action {
     Resume,
     Save,
     Load,
+    Advance,
     Reset,
     Quit,
     Edit(Edit),
@@ -396,7 +397,7 @@ impl Menu {
         None
     }
 
-    /// Only resume and a confirmed reset return control to gameplay.
+    /// Only explicit resume returns control to gameplay.
     pub fn dispatch(&mut self, code: Key, repeat: bool, mut command: impl FnMut(Command)) -> bool {
         self.invalidate_frame();
         let selecting = self.selecting_slot();
@@ -406,10 +407,8 @@ impl Menu {
         }
         match self.key(code, repeat) {
             Some(Action::Resume) => return true,
-            Some(Action::Reset) => {
-                command(Command::Reset);
-                return true;
-            }
+            Some(Action::Advance) => command(Command::Advance),
+            Some(Action::Reset) => command(Command::Reset),
             Some(Action::Save) => command(Command::Save),
             Some(Action::Load) => command(Command::Load),
             Some(Action::Quit) => command(Command::Quit),

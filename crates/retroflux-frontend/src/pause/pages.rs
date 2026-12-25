@@ -197,6 +197,7 @@ pub(super) fn rows(
         if settings.is_some() {
             rows.push(Row::open("Game Settings", "", Frontend));
         }
+        rows.push(Row::run("Frame Advance", "", Action::Advance));
         rows.push(Row::run("Reset", "", Action::Reset));
         rows.push(Row::run("Quit Game", "", Action::Quit));
         return rows;
@@ -348,6 +349,16 @@ pub(super) fn rows(
                 }
             }
             rows.extend(other);
+            rows.push(Row::choice(
+                "Stick to D-pad",
+                "Automatic unless the game reads a stick. Forced reserves the chosen stick.",
+                Field::StickDpad(player),
+                front.stick_mode(player),
+                "Off",
+                crate::settings::STICK_MODES
+                    .map(|(_, label)| (label.into(), label.into()))
+                    .into(),
+            ));
             rows
         }
         Shortcuts => {

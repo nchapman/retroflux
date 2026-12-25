@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::hash::Hash;
 
@@ -118,6 +119,30 @@ impl<K: Eq + Hash> Keyboard<K> {
     }
 }
 
+/// Automatic mappings yield to stick-aware cores. Forced mappings reserve
+/// just the chosen stick for directions, leaving the other analog controls live.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StickDpad {
+    #[default]
+    Off,
+    Left,
+    Right,
+    ForceLeft,
+    ForceRight,
+}
+
+impl StickDpad {
+    fn mapping(self, requested: bool) -> Option<(usize, bool)> {
+        match self {
+            Self::Left if !requested => Some((0, false)),
+            Self::Right if !requested => Some((1, false)),
+            Self::ForceLeft => Some((0, true)),
+            Self::ForceRight => Some((1, true)),
+            _ => None,
+        }
+    }
+}
+
 /// Physical changes are pending until the core polls. No operating-system
 /// functions are called from the input callbacks.
 pub struct LiveInput<K> {
@@ -125,6 +150,8 @@ pub struct LiveInput<K> {
     keyboard: Keyboard<K>,
     pads: [Pad; PLAYERS],
     current: Snapshot,
+    stick_dpad: [StickDpad; PLAYERS],
+    stick_requested: [Cell<bool>; PLAYERS],
 }
 
 impl<K: Eq + Hash> LiveInput<K> {
@@ -134,6 +161,8 @@ impl<K: Eq + Hash> LiveInput<K> {
             keyboard: Keyboard::default(),
             pads: [Pad::default(); PLAYERS],
             current: Snapshot::new(),
+            stick_dpad: Default::default(),
+            stick_requested: Default::default(),
         }
     }
 
@@ -162,6 +191,10 @@ impl<K: Eq + Hash> LiveInput<K> {
 
     pub fn bind_pad(&mut self, port: usize, target: Button, source: Option<Button>) {
         self.bindings[port].bind_pad(target, source);
+    }
+
+    pub fn set_stick_dpad(&mut self, port: usize, mode: StickDpad) {
+        self.stick_dpad[port] = mode;
     }
 
     pub fn set_pads(&mut self, pads: [Pad; PLAYERS]) {
@@ -223,7 +256,25 @@ impl<K: Eq + Hash> InputSource for LiveInput<K> {
                     record(Device::Analog, 2, i as u32, travel);
                 }
             }
+            let mapping = self.stick_dpad[port].mapping(self.stick_requested[port].get());
+            if let Some((stick, _)) = mapping {
+                let [x, y] = pad.sticks[stick];
+                const HALF: i16 = i16::MAX / 2;
+                for (button, pressed) in [
+                    (Button::Left, x < -HALF),
+                    (Button::Right, x > HALF),
+                    (Button::Up, y < -HALF),
+                    (Button::Down, y > HALF),
+                ] {
+                    if pressed {
+                        record(Device::Joypad, 0, button as u32, 1);
+                    }
+                }
+            }
             for (stick, axes) in pad.sticks.iter().enumerate() {
+                if mapping == Some((stick, true)) {
+                    continue;
+                }
                 for (axis, &value) in axes.iter().enumerate() {
                     record(Device::Analog, stick as u32, axis as u32, value);
                 }
@@ -232,12 +283,61 @@ impl<K: Eq + Hash> InputSource for LiveInput<K> {
     }
 
     fn state(&self, port: u32, control: Control) -> i16 {
+        // RetroArch 69a4f0e input_driver.c:6497–6502. Take effect at
+        // the next poll so the current snapshot stays replayable.
+        if control.device == Device::Analog
+            && control.index < 2
+            && control.id < 2
+            && let Some(requested) = self.stick_requested.get(port as usize)
+        {
+            requested.set(true);
+        }
         self.current.get(&(port, control)).copied().unwrap_or(0)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stick_mapping_is_per_port_and_only_stick_queries_disable_automatic_conversion() {
+        let mut input = LiveInput::<()>::new(Default::default());
+        let mut pads = [Pad::default(); PLAYERS];
+        for pad in &mut pads {
+            pad.sticks = [[i16::MIN, 16384], [i16::MAX, -16383]];
+            pad.buttons[Button::Up as usize] = true;
+        }
+        input.set_pads(pads);
+        input.set_stick_dpad(0, StickDpad::Left);
+        input.set_stick_dpad(1, StickDpad::Right);
+        input.set_stick_dpad(2, StickDpad::ForceLeft);
+        let axis = |index| Control {
+            device: Device::Analog,
+            index,
+            id: 0,
+        };
+        input.poll();
+        assert_eq!(input.state(3, Button::Left.control()), 0);
+        assert_eq!(input.state(0, Button::Left.control()), 1);
+        assert_eq!(input.state(0, Button::Down.control()), 1);
+        assert_eq!(input.state(1, Button::Right.control()), 1);
+        assert_eq!(input.state(1, axis(2)), 0);
+        assert_eq!(input.state(0, axis(0)), i16::MIN);
+        assert_eq!(input.state(2, axis(0)), 0);
+        assert_eq!(input.state(2, axis(1)), i16::MAX);
+        // Within one snapshot neither read order nor repeated reads change the mask.
+        assert_eq!(input.state(0, Button::Left.control()), 1);
+        input.poll();
+        assert_eq!(input.state(0, Button::Left.control()), 0);
+        assert_eq!(input.state(0, Button::Up.control()), 1);
+        assert_eq!(input.state(1, Button::Right.control()), 1);
+        assert_eq!(input.state(2, Button::Left.control()), 1);
+        input.poll();
+        assert_eq!(input.state(0, Button::Left.control()), 0);
+        input.focus(false);
+        input.poll();
+        assert!(input.snapshot().is_empty());
+    }
+
     use super::*;
     use crate::ScriptedInput;
 

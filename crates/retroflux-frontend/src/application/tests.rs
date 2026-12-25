@@ -696,7 +696,7 @@ fn persistent_indicator_yields_to_the_pause_menu_and_returns_on_resume() {
 }
 
 #[test]
-fn shortcuts_stay_blocked_until_the_load_succeeds() {
+fn paused_load_keeps_shortcuts_blocked_until_explicit_resume() {
     use pad::Input;
 
     let (mut app, _) = running_game();
@@ -720,7 +720,9 @@ fn shortcuts_stay_blocked_until_the_load_succeeds() {
         ..Status::default()
     });
     screen.draw(&mut surface, (1024, 768), || {}).unwrap();
-    assert!(!screen.menu_open());
+    assert!(screen.menu_open());
+    assert_eq!(screen.control.paused, [true]);
+    screen.key(Key::Back, false);
     assert_eq!(screen.control.paused, [true, false]);
     screen
         .control
