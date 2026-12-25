@@ -128,6 +128,117 @@ fn readback_is_tightly_packed_and_restores_core_state() {
 
 #[test]
 #[cfg_attr(target_os = "linux", ignore = "requires desktop EGL")]
+fn count_only_refresh_skips_pixels_but_probes_and_pixel_sinks_still_read() {
+    use crate::loader::{Directories, environment::Environment};
+    use retroflux_core::{
+        AudioSink, AvInfo, AvSink, Control, Host, InputSource, StereoSample, VideoFrame, VideoSink,
+    };
+
+    #[derive(Default)]
+    struct Sink {
+        count_only: bool,
+        notifications: usize,
+        images: usize,
+    }
+    impl VideoSink for Sink {
+        fn accepts_without_pixels(&self) -> bool {
+            self.count_only
+        }
+        fn submit_without_pixels(&mut self) {
+            self.notifications += 1;
+        }
+        fn submit_frame(&mut self, frame: VideoFrame<'_>) {
+            assert_eq!(frame.data.len(), 16);
+            self.images += 1;
+        }
+    }
+    impl AudioSink for Sink {
+        fn write_samples(&mut self, _: &[StereoSample]) -> usize {
+            unreachable!()
+        }
+    }
+    impl AvSink for Sink {
+        fn configure(&mut self, _: AvInfo) -> bool {
+            unreachable!()
+        }
+    }
+    impl InputSource for Sink {
+        fn poll(&mut self) {
+            unreachable!()
+        }
+        fn state(&self, _: u32, _: Control) -> i16 {
+            unreachable!()
+        }
+    }
+
+    unsafe extern "C" fn reset() {}
+    // SAFETY: Only integers, bools and optional callbacks.
+    let mut request: retro_hw_render_callback = unsafe { std::mem::zeroed() };
+    request.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
+    request.context_reset = Some(reset);
+    let mut core = Gl::create(request).unwrap();
+    let _ = core.prepare(2, 2).unwrap();
+    let mut env = Environment::new(
+        Directories {
+            system: ".".into(),
+            save: ".".into(),
+        },
+        Default::default(),
+    )
+    .unwrap();
+    env.hardware = Some(Hardware::Gl(Box::new(core)));
+    env.av = Some(retro_system_av_info {
+        geometry: retro_game_geometry {
+            base_width: 2,
+            base_height: 2,
+            max_width: 2,
+            max_height: 2,
+            aspect_ratio: 1.0,
+        },
+        timing: retro_system_timing {
+            fps: 60.0,
+            sample_rate: 48000.0,
+        },
+    });
+    for (width, count_only, report) in [
+        (0, true, false),
+        (2, true, false),
+        (2, true, true),
+        (2, false, false),
+    ] {
+        let mut video = Sink {
+            count_only,
+            ..Default::default()
+        };
+        let mut host = Host {
+            video: &mut video,
+            input: &mut Sink::default(),
+            audio: &mut Sink::default(),
+            av: &mut Sink::default(),
+        };
+        env.report = report.then(Default::default);
+        env.video_scratch.clear();
+        // SAFETY: Hardware refresh sentinel with a prepared, current target.
+        let result = callbacks::run(&mut env, Some(&mut host), || unsafe {
+            callbacks::video(std::ptr::without_provenance(usize::MAX), width, 2, 0);
+        });
+        if width == 0 {
+            assert!(result.is_err());
+            assert!(!env.has_video);
+            assert_eq!((video.notifications, video.images), (0, 0));
+            continue;
+        }
+        result.unwrap();
+        let skipped = count_only && !report;
+        assert!(env.has_video);
+        assert_eq!(env.video_scratch.is_empty(), skipped);
+        assert_eq!(video.notifications, usize::from(skipped));
+        assert_eq!(video.images, usize::from(!skipped));
+    }
+}
+
+#[test]
+#[cfg_attr(target_os = "linux", ignore = "requires desktop EGL")]
 fn context_loss_stops_readback_and_revokes_teardown() {
     use std::cell::Cell;
 
@@ -164,8 +275,11 @@ fn context_loss_stops_readback_and_revokes_teardown() {
     let mut pixels = Vec::new();
     ERROR.set(glow::INVALID_ENUM);
     hw.read(1, 1, &mut pixels).unwrap();
+    hw.finish_without_pixels(1, 1).unwrap();
+    assert!(hw.finish_without_pixels(2, 1).is_err());
     ERROR.set(glow::CONTEXT_LOST);
     assert!(hw.read(1, 1, &mut pixels).is_err());
+    assert!(hw.finish_without_pixels(1, 1).is_err());
     // A fallback transfer in the same callback must not retry the lost target.
     assert!(hw.read(1, 1, &mut pixels).is_err());
     drop(current);

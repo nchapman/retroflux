@@ -276,6 +276,20 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             if !shared && r.env.require_gpu {
                 return Err("required GPU frame transfer unavailable");
             }
+            // Only untransferred frames can finish here. Even a declined
+            // display lease has queued the source work; never resubmit it or
+            // treat that asynchronous handoff as synchronous completion.
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            let untransferred = external.is_none();
+            #[cfg(not(all(target_os = "linux", feature = "gpu")))]
+            let untransferred = true;
+            // Compatibility probes intentionally exercise the full transfer.
+            if untransferred && r.env.report.is_none() && host.video.accepts_without_pixels() {
+                hw.finish_without_pixels(width, height)?;
+                host.video.submit_without_pixels();
+                r.env.has_video = true;
+                return Ok(());
+            }
             if !shared {
                 let scratch = &mut r.env.video_scratch;
                 #[cfg(all(target_os = "linux", feature = "gpu"))]

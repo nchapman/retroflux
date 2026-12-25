@@ -443,8 +443,12 @@ alone. Profiler overhead affects timings; use a separate run for comparisons.
 ### What the numbers mean
 
 - Individual samples surround the unpaced session step, including the
-  libretro host and callbacks. Video is discarded with repeat support, audio
-  is accepted without playback, and no renderer or audio device is opened.
+  libretro host and callbacks. Video is discarded with repeat support and
+  audio is accepted without playback. No window or audio device is opened.
+  Hardware cores still render and synchronize, but the timing worker no
+  longer downloads pixels it would discard. Remeasure both sides with
+  the same Lab build; don't compare older hardware timings that include
+  [readback](hardware-bench.md#when-frames-cross-to-the-cpu) against these.
 - Elapsed time covers the entire measured loop, including clock reads,
   iteration and storing samples. Loading, pre-roll, input decoding, option
   checks, hashing, IPC, teardown and statistics are outside this interval.

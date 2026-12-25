@@ -211,12 +211,27 @@ impl VideoSink for Video {
     fn submit_frame(&mut self, _: VideoFrame<'_>) {
         self.presented = true;
     }
+    fn accepts_without_pixels(&self) -> bool {
+        true
+    }
+    fn submit_without_pixels(&mut self) {
+        self.presented = true;
+    }
     fn supports_repeat(&self) -> bool {
         true
     }
     fn repeat_frame(&mut self) -> bool {
         self.presented
     }
+}
+
+#[test]
+fn benchmark_discards_hardware_pixels_without_losing_repeat_support() {
+    let mut video = Video::default();
+    assert!(!video.repeat_frame());
+    assert!(video.accepts_without_pixels());
+    video.submit_without_pixels();
+    assert!(video.repeat_frame());
 }
 
 struct Discard;

@@ -246,12 +246,25 @@ impl Vulkan {
         height: u32,
         pixels: &mut Vec<u8>,
     ) -> Result<(), &'static str> {
+        self.finish(width, height, Some(pixels))
+    }
+
+    pub(super) fn finish(
+        &self,
+        width: u32,
+        height: u32,
+        pixels: Option<&mut Vec<u8>>,
+    ) -> Result<(), &'static str> {
         #[cfg(all(target_os = "linux", feature = "gpu"))]
         self.output.borrow().check_read()?;
         let active = self.active.as_ref().ok_or("Vulkan frame before reset")?;
         check_dimensions(width, height)?;
         active.shared.refresh(false, |frame| {
-            active.readback.borrow_mut().read(
+            let mut readback = active.readback.borrow_mut();
+            let Some(pixels) = pixels else {
+                return readback.finish_without_pixels(&active.context, &active.shared, frame);
+            };
+            readback.read(
                 &active.context,
                 &active.shared,
                 frame,

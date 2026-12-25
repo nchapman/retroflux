@@ -180,8 +180,13 @@ On Linux and macOS, `run --headless` accepts `--hw-render glcore` or
 option disables software rendering. Leave the default `auto` for Linux
 GLES. See the [Linux graphics requirements](compatibility.md#flycast-on-linux).
 On macOS, OpenGL Core goes up to 4.1 and Vulkan requires a Vulkan loader
-with a driver or MoltenVK directly (`brew install molten-vk`). Both use
-CPU readback. Headless execution doesn't test presentation.
+with a driver or MoltenVK directly (`brew install molten-vk`). Windowed
+macOS playback reads hardware frames back to the CPU for presentation.
+
+Ordinary headless runs count hardware frames and wait for rendering without
+copying pixels. Add `--compatibility-report` to exercise and measure the
+full CPU readback path. Neither mode tests window presentation. See
+[when frames cross to the CPU](hardware-bench.md#when-frames-cross-to-the-cpu).
 
 ## Controls
 

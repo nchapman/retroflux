@@ -258,6 +258,22 @@ impl Readback {
         Ok(())
     }
 
+    pub(super) fn finish_without_pixels(
+        &self,
+        ctx: &Context,
+        shared: &Shared,
+        frame: Frame,
+    ) -> Result<(), &'static str> {
+        // Validate even discarded images, but retire the core's commands and
+        // one-shot sync objects before returning any image error.
+        let valid = frame
+            .source
+            .ok_or("Vulkan frame without set_image")
+            .and_then(|source| source.validate(ctx.family));
+        self.submit(ctx, shared, frame)?;
+        valid.map(|_| ())
+    }
+
     pub fn submit(&self, ctx: &Context, shared: &Shared, frame: Frame) -> Result<(), &'static str> {
         self.submit_signaling(ctx, shared, frame, None)
     }
@@ -309,7 +325,9 @@ impl Readback {
         done: Option<vk::Semaphore>,
     ) -> Result<(), &'static str> {
         debug_assert!(!self.pending.get());
-        if !frame.has_work() && done.is_none() {
+        // An image alone can follow a direct submission by the core on our
+        // queue. Fence that work too; only a work-free duplicate can skip it.
+        if frame.source.is_none() && !frame.has_work() && done.is_none() {
             return Ok(());
         }
         // SAFETY: This slot has no pending submission.

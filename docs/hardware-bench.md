@@ -47,6 +47,30 @@ game menu enabled. Automatic negotiation must deliver the Vulkan interface,
 at least 30 readbacks and a live window. Software fallback does not pass. This test
 does not exercise menu interactions or claim GPU sharing.
 
+## When frames cross to the CPU
+
+- Native Linux GL/Vulkan presentation, the Linux GPU bridge and shared
+  handheld GLES keep display frames on the GPU. A GPU blit or mailbox copy
+  is not a host readback. Repeats reuse the last image; Vulkan still retires
+  commands and signals any reuse semaphore.
+- macOS GL/Vulkan, desktop GLES and unshared fallback displays still need
+  CPU pixels. If a sink declines a transferred GPU frame, capture the
+  display lease rather than reading the core image after returning it.
+- Manual state saves can request an unfiltered preview. Opening the menu
+  or reading an existing preview doesn't capture a new frame. Software
+  frames start in CPU memory; uploading them isn't readback.
+- The [libretro callback](../crates/retroflux-libretro/src/loader/callbacks.rs)
+  lets the headless CLI and Lab timing worker count a new frame without
+  fetching pixels. GL finishes rendering; Vulkan validates the image,
+  submits core work and waits on a fence even for direct queue submissions.
+  This isn't a duplicate or a skipped guest step. Pixel sinks, verification,
+  SDK offscreen capture and `--compatibility-report` retain their transfers.
+
+This is host policy. At RetroArch `69a4f0ea`, [GL screenshots](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl3.c#L4152-L4175)
+and [Vulkan readback](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/vulkan.c#L5089-L5110)
+are also separate from ordinary display. The [Vulkan interface](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/libretro-common/include/libretro_vulkan.h#L442-L479)
+still requires command submission and queue synchronization.
+
 ## Frontend regression checks
 
 Use two **trusted Git checkouts** on the same idle machine, with the same

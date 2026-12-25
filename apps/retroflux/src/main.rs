@@ -190,6 +190,13 @@ impl VideoSink for VideoCount {
         self.0 += 1;
     }
 
+    fn accepts_without_pixels(&self) -> bool {
+        true
+    }
+    fn submit_without_pixels(&mut self) {
+        self.0 += 1;
+    }
+
     fn supports_repeat(&self) -> bool {
         true
     }
@@ -345,6 +352,16 @@ fn shutdown_counts_the_final_step_even_without_video() {
         av: &mut AvHistory::default(),
     };
     assert_eq!(count_frames(10, || Quit.step(&mut host)), Ok(1));
+}
+
+#[test]
+fn headless_video_counts_hardware_without_pixels_and_allows_repeats() {
+    let mut video = VideoCount::default();
+    assert!(!video.repeat_frame());
+    assert!(video.accepts_without_pixels());
+    video.submit_without_pixels();
+    assert!(video.repeat_frame());
+    assert_eq!(video.0, 2);
 }
 
 #[test]

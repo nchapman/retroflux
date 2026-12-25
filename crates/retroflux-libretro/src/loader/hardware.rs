@@ -363,6 +363,36 @@ impl Hardware {
         Ok(())
     }
 
+    /// Keep timing sinks synchronous without staging or mapping an image.
+    pub(super) fn finish_without_pixels(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> Result<(), &'static str> {
+        if !self.fits(width, height) {
+            return Err("invalid hardware frame dimensions");
+        }
+        match self {
+            Self::Gl(gl) => {
+                let target = gl.read_target()?;
+                target.clear_errors()?;
+                // SAFETY: The owning context is current. Finish core rendering
+                // before returning its target, as synchronous readback would.
+                unsafe { target.gl.finish() };
+                target
+                    .no_error()?
+                    .then_some(())
+                    .ok_or("GL frame completion failed")
+            }
+            Self::Vulkan {
+                backend,
+                ready: true,
+                ..
+            } => backend.finish(width, height, None),
+            _ => Err("hardware frame before reset"),
+        }
+    }
+
     pub(super) fn read(
         &self,
         width: u32,
@@ -376,14 +406,7 @@ impl Hardware {
         pixels.resize(pitch * height as usize, 0);
         let flip = match self {
             Self::Gl(gl) => {
-                let target = gl.target.as_ref().ok_or("hardware frame before reset")?;
-                if !gl.is_current() {
-                    return Err("invalid GL context");
-                }
-                #[cfg(all(target_os = "linux", feature = "gles"))]
-                if gl.gles.as_ref().is_some_and(gles::Surface::shared) {
-                    return Err("GLES requires shared texture presentation");
-                }
+                let target = gl.read_target()?;
                 let flip = gl.request.bottom_left_origin;
                 #[cfg(all(target_os = "linux", feature = "gles"))]
                 if gl.embedded() {
@@ -533,6 +556,18 @@ impl Gl {
             return Some(surface.pbuffer);
         }
         None
+    }
+
+    fn read_target(&self) -> Result<&Target, &'static str> {
+        let target = self.target.as_ref().ok_or("hardware frame before reset")?;
+        if !self.is_current() {
+            return Err("invalid GL context");
+        }
+        #[cfg(all(target_os = "linux", feature = "gles"))]
+        if self.gles.as_ref().is_some_and(gles::Surface::shared) {
+            return Err("GLES requires shared texture presentation");
+        }
+        Ok(target)
     }
 
     fn lost(&self) -> bool {

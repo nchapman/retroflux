@@ -698,6 +698,11 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
         let mut pixels = Vec::new();
         (api.set_command_buffers)(api.handle, 1, &command);
         (api.set_image)(api.handle, &descriptor, 0, ptr::null(), api.family);
+        // A count-only frame still executes the command buffer and advances
+        // the sync index. Reusing the image must not resubmit those commands.
+        let before = (api.get_sync_index)(api.handle);
+        backend.finish(1, 1, None).unwrap();
+        assert_ne!((api.get_sync_index)(api.handle), before);
         backend.read(1, 1, &mut pixels).unwrap();
         assert_eq!(pixels, 0xffff8000_u32.to_ne_bytes());
         (api.set_signal_semaphore)(api.handle, signal);

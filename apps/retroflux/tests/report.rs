@@ -55,6 +55,12 @@ fn offscreen_gl_headless_presents_the_repeat() {
         "{stdout}"
     );
     assert!(stderr.contains("Output: 2 frames, 1 repeats"), "{stderr}");
+    assert!(
+        stderr.contains("Transfer: 0 GPU frames, 2 readbacks,"),
+        "{stderr}"
+    );
+    let count = run("gl-core", &["--hw-render", "glcore"], 0);
+    assert_eq!(count.stdout, stdout);
 }
 
 #[cfg(target_os = "macos")]
