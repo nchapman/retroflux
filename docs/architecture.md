@@ -474,11 +474,9 @@ bytes per advertised extension. The first match wins, ignoring ASCII case.
 During `retro_load_game`, `GET_GAME_INFO_EXT` exposes the selected file's
 directory, stem, lowercase extension and buffer lifetime. A full-path core that
 advertises `game` may use an empty `.game` file to locate adjacent assets.
-This exception does not apply to in-memory loads or ZIP members.
-Retroflux does not extract 7z. It passes that container unchanged to a core
-that advertises 7z or blocks extraction; otherwise it asks the user to unpack it.
-A ZIP is passed unchanged if
-the core advertises ZIP support or sets `block_extract`. Otherwise exactly one
+This exception does not apply to in-memory loads or archive members.
+ZIP and 7z archives are passed unchanged if the core advertises that
+archive format or sets `block_extract`. Otherwise exactly one
 file must match a listed extension, ignoring case. Memory cores get the decoded
 bytes and an `archive#member` path. The extended descriptor also identifies
 the archive and member separately and uses the archive stem as the name.
@@ -491,6 +489,12 @@ rejected. Omitting content requires `SET_SUPPORT_NO_GAME`.
 Files read into memory, archives opened for extraction and decoded members
 are limited to 256 MiB each. Direct path-only files are not subject to the
 memory limit. Use trusted local files that remain unchanged during loading.
+The [7z reader](../crates/retroflux-libretro/src/content/seven_zip.rs) supports
+unencrypted archives including LZMA, LZMA2, Deflate and stored data. It limits
+metadata to 16 MiB, decoder dictionaries to 96 MiB each and the index to
+4,096 entries. The 256 MiB decoded limit applies to the entire selected solid
+block, including files discarded while checking the block checksum.
+
 Before the ZIP library builds its index, Retroflux checks the directory layout,
 counts physical entries (up to 4,096), and limits the encoded central directory
 to 8 MiB. These are input limits, not a process memory quota. Extraction requires

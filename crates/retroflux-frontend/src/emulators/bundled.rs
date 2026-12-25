@@ -35,28 +35,28 @@ pub fn fixture_system(folder: &str, extension: &str) -> Option<&'static str> {
 // Genesis is recognized for separate installs, not part
 // of the GPL bundle.
 const CORES: &[(&str, &[&str], &[&str])] = &[
-    ("retroflux_pulse", &["pulse"], &["pulse", "zip"]),
+    ("retroflux_pulse", &["pulse"], &["pulse", "zip", "7z"]),
     // Pico v0.1.1 advertises PNG cartridges, not plain .p8 source.
     ("retroflux_pico", &["pico8"], &["png"]),
-    ("retroflux_gb", &["gb", "gbc"], &["gb", "gbc", "zip"]),
-    ("retroflux_gba", &["gba"], &["gba", "zip"]),
-    ("retroflux_nes", &["nes", "famicom"], &["nes", "zip"]),
+    ("retroflux_gb", &["gb", "gbc"], &["gb", "gbc", "zip", "7z"]),
+    ("retroflux_gba", &["gba"], &["gba", "zip", "7z"]),
+    ("retroflux_nes", &["nes", "famicom"], &["nes", "zip", "7z"]),
     (
         "retroflux_snes",
         &["snes", "sfc", "snesna"],
-        &["sfc", "smc", "swc", "fig", "bs", "st", "zip"],
+        &["sfc", "smc", "swc", "fig", "bs", "st", "zip", "7z"],
     ),
     (
         "retroflux_genesis",
         &["genesis", "megadrive", "megadrivejp"],
-        &["md", "gen", "bin", "zip"],
+        &["md", "gen", "bin", "zip", "7z"],
     ),
     (
         "retroflux_genesis",
         &["mastersystem", "mark3"],
-        &["sms", "zip"],
+        &["sms", "zip", "7z"],
     ),
-    ("retroflux_genesis", &["gamegear"], &["gg", "zip"]),
+    ("retroflux_genesis", &["gamegear"], &["gg", "zip", "7z"]),
     (
         "retroflux_psx",
         &["psx"],
@@ -130,6 +130,8 @@ mod tests {
         );
         assert_eq!(bundled_core("megadrive", "bin"), Some("retroflux_genesis"));
         assert_eq!(bundled_core("psx", "zip"), None);
+        assert_eq!(bundled_core("psx", "7z"), None);
+        assert_eq!(bundled_core("gb", "7Z"), Some("retroflux_gb"));
         assert_eq!(bundled_core("segacd", "chd"), None);
         assert_eq!(bundled_core("../gb", "gb"), None);
         assert_eq!(bundled_core("nes", "fds"), None);

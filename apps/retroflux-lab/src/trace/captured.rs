@@ -154,6 +154,31 @@ pub(crate) fn decode(file: File, window: &Window<'_>, request_id: &str) -> AppRe
     portable(reader, window, request_id).map(Stream::Bus)
 }
 
+fn cartridge(content: &Path) -> AppResult<Vec<u8>> {
+    const MAX: u64 = 8 * 1024 * 1024;
+    let rom = if content
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(retroflux_libretro::is_archive_extension)
+    {
+        retroflux_libretro::read_archive_member_checked(content, &[], |_, size| {
+            if size > MAX {
+                return Err(std::io::Error::other("SM83 cartridge exceeds 8 MiB"));
+            }
+            Ok(())
+        })?
+        .1
+    } else {
+        let mut rom = Vec::new();
+        File::open(content)?.take(MAX + 1).read_to_end(&mut rom)?;
+        rom
+    };
+    if rom.len() as u64 > MAX {
+        return Err("SM83 cartridge exceeds 8 MiB".into());
+    }
+    Ok(rom)
+}
+
 // Existing binary traces carry their own recording and cartridge identities.
 fn sm83(reader: BufReader<File>, window: &Window<'_>) -> AppResult<Bus> {
     let size = reader.get_ref().metadata()?.len();
@@ -163,28 +188,8 @@ fn sm83(reader: BufReader<File>, window: &Window<'_>) -> AppResult<Bus> {
         .recording
         .ok_or("expected recording-driven bus trace")?;
     let content = window.content.ok_or("missing cartridge for SM83 capture")?;
-    let file = File::open(content)?;
-    let mut archive;
-    let reader: Box<dyn Read> = if content
-        .extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("zip"))
-    {
-        archive = zip::ZipArchive::new(BufReader::new(file))?;
-        let mut members =
-            (0..archive.len()).filter(|&i| archive.by_index_data(i).is_ok_and(|e| !e.is_dir()));
-        let index = members.next().ok_or("empty cartridge archive")?;
-        if members.next().is_some() {
-            return Err("expected one cartridge".into());
-        }
-        Box::new(archive.by_index(index)?)
-    } else {
-        Box::new(file)
-    };
-    let mut rom = Vec::new();
-    const MAX: u64 = 8 * 1024 * 1024;
-    reader.take(MAX + 1).read_to_end(&mut rom)?;
-    if rom.len() as u64 > MAX
-        || header.rom_hash != *blake3::hash(&rom).as_bytes()
+    let rom = cartridge(content)?;
+    if header.rom_hash != *blake3::hash(&rom).as_bytes()
         || blake3::Hash::from(retroflux_recording::content_id(Some(rom.as_slice()))?).to_string()
             != window.content_id
         || blake3::Hash::from_bytes(input.checksum).to_string() != window.checksum
@@ -295,4 +300,18 @@ fn portable(mut reader: BufReader<File>, window: &Window<'_>, id: &str) -> AppRe
         clock: header.clock,
         events: Box::new(events),
     })
+}
+
+#[test]
+fn cartridge_never_hashes_an_invalid_archive_as_raw_content() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["game.gb", "game.ZIP", "game.7Z"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, b"raw cartridge").unwrap();
+        if name == "game.gb" {
+            assert_eq!(cartridge(&path).unwrap(), b"raw cartridge");
+        } else {
+            assert!(cartridge(&path).is_err(), "{name}");
+        }
+    }
 }

@@ -231,5 +231,5 @@ mise run run -- run --core target/compatibility/gambatte/gambatte_libretro.dylib
   --headless --frames 600 path/to/game.gb
 ```
 
-A ZIP containing one matching game also works. See [content handling](architecture.md#content)
+A ZIP or 7z archive containing one matching game also works. See [content handling](architecture.md#content)
 for limits and extraction rules.

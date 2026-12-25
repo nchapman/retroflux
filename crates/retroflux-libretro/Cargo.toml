@@ -17,6 +17,7 @@ gpu = ["dep:retroflux-gpu", "dep:wgpu", "dep:naga", "dep:winit", "dep:retroflux-
 libloading.workspace = true
 thiserror.workspace = true
 zip.workspace = true
+sevenz-rust2.workspace = true
 retroflux-core.workspace = true
 retroflux-libretro-sys.workspace = true
 
@@ -36,6 +37,9 @@ retroflux-libretro-sys = { workspace = true, features = ["vulkan"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 pollster.workspace = true
+
+[dev-dependencies]
+sevenz-rust2 = { workspace = true, features = ["compress"] }
 
 [build-dependencies]
 cc.workspace = true

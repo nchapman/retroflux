@@ -63,6 +63,7 @@ fn published_cores_take_priority_only_for_matching_cartridges() {
         ("gba", "Game.ZIP", "retroflux_gba", "mgba"),
         ("nes", "Game.zip", "retroflux_nes", "nestopia"),
         ("snes", "Game.zip", "retroflux_snes", "snes9x"),
+        ("snes", "Other.7Z", "retroflux_snes", "snes9x"),
         ("megadrive", "Game.MD", "retroflux_genesis", "picodrive"),
         ("mastersystem", "Game.sms", "retroflux_genesis", "picodrive"),
         ("gamegear", "Game.gg", "retroflux_genesis", "picodrive"),
@@ -73,7 +74,7 @@ fn published_cores_take_priority_only_for_matching_cartridges() {
     }
     for (system, name, id) in [
         ("nes", "Disk.fds", "nestopia"),
-        ("snes", "Other.7z", "snes9x"),
+        ("snes", "Other.bml", "snes9x"),
         ("segacd", "Disc.cue", "picodrive"),
     ] {
         let path = install(dir.path(), id);

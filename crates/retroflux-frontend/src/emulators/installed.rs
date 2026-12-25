@@ -30,8 +30,9 @@ impl SelectedCore {
     ) -> Result<LibretroCore, String> {
         let core = load(&self.path)?;
         let info = core.system_info().map_err(|e| e.to_string())?;
-        // The loader can select an advertised cartridge member from a ZIP.
-        let extract = self.extension == "zip" && !info.block_extract;
+        // The loader can select an advertised cartridge member from an archive.
+        let extract =
+            retroflux_libretro::is_archive_extension(&self.extension) && !info.block_extract;
         if !extract
             && !info
                 .extensions

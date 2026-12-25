@@ -39,7 +39,7 @@ pub fn command(single: Arg) -> Command {
             Arg::new("zip-extension").long("zip-extension")
                 .value_name("EXT")
                 .action(ArgAction::Append)
-                .help("Match one ZIP member by extension (repeatable; default: only regular file)"),
+                .help("Match one ZIP or 7z member by extension (repeatable; default: only regular file)"),
         )
 }
 
@@ -52,9 +52,10 @@ fn identity(path: Option<&Path>, extensions: &[String]) -> AppResult<([u8; 32], 
     }
     if path
         .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        .and_then(|ext| ext.to_str())
+        .is_some_and(retroflux_libretro::is_archive_extension)
     {
-        let (name, data) = retroflux_libretro::read_zip_member(path, extensions)?;
+        let (name, data) = retroflux_libretro::read_archive_member(path, extensions)?;
         Ok((content_id(Some(data.as_slice()))?, Some(name)))
     } else {
         Ok((content_id(Some(File::open(path)?))?, None))

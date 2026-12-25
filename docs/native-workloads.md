@@ -2,7 +2,7 @@
 
 Pipe a trusted [Lab workload v1 export](projects.md#export-inputs-for-a-native-benchmark)
 directly to the tool. **Keep the JSON private.** It names absolute local
-files. Report routes by `suite` and `id`, never by path or ZIP member.
+files. Report routes by `suite` and `id`, never by path or archive member.
 Lab verifies the private locks; `retroflux_test_host::workload` checks the
 selection and rechecks the inputs on disk. It doesn't authenticate arbitrary
 JSON, sandbox file access or prevent concurrent edits. Use stable local files.
@@ -53,12 +53,12 @@ also rejects mixed groups, wrong modes and missing or extra cases.
 
 ```rust
 for route in &routes {
-    let (rom, frames) = route.load(|path| retroflux_libretro::read_zip_member(path, &[]))?;
+    let (rom, frames) = route.load(|path| retroflux_libretro::read_archive_member(path, &[]))?;
     // Pass &rom and &frames to the native runner before loading the next route.
 }
 ```
 
-The ZIP resolver belongs to the caller. It must safely select exactly one
+The archive resolver belongs to the caller. It must safely select exactly one
 member and bound decompression **before** returning `(String, Vec<u8>)`.
 Match Lab's `--zip-extension` filters, e.g. `&["gb".into(), "gbc".into()]`
 instead of `&[]`. Raw cartridges bypass the resolver. The host checks the

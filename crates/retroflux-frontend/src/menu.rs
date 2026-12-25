@@ -24,7 +24,7 @@ use retroflux_ui::{ListState, Navigation};
 pub const EXTENSIONS: &[&str] = &[
     "*", "gb", "gbc", "gba", "nes", "fds", "sfc", "smc", "n64", "v64", "z64", "md", "gen", "sms",
     "gg", "pce", "ws", "wsc", "ngp", "ngc", "neo", "cue", "gdi", "chd", "iso", "pbp", "m3u", "zip",
-    "pulse",
+    "7z", "pulse",
 ];
 
 const SYSTEMS: [(&str, &str); 10] = [

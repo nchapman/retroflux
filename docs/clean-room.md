@@ -249,8 +249,11 @@ diagnostic core, not external games or a paired RetroArch run.
 - **Archives.** `libretro-common/file/file_path.c:296–303` recognizes 7z
   and `tasks/task_content.c:820–864` selects a member when extraction is
   permitted. Our [loader](../crates/retroflux-libretro/src/content.rs)
-  only extracts ZIP. Keep native archive handling and report unsupported
-  7z extraction rather than treating compressed bytes as a cartridge.
+  preserves native handling for both ZIP and 7z. Compare
+  `libretro-common/file/archive_file_7z.c:192–245` (open and extract by
+  index) with our [7z decoder](../crates/retroflux-libretro/src/content/seven_zip.rs).
+  Retroflux selects one matching file before decoding its block, streams
+  only that file to the host and rejects ambiguous archives.
 
 ### macOS OpenGL Core
 

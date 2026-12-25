@@ -230,7 +230,7 @@ is required for the following v0.2.0 cores:
 | Genesis / Master System / Game Gear | [retroflux_genesis](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.2.0) (noncommercial preview; not Sega CD) |
 
 Explicit mappings below take precedence. Otherwise, for matching cartridges
-and ZIPs, the launcher checks these IDs and then the [other defaults](../crates/retroflux-frontend/src/emulators/desktop.rs)
+and ZIP or 7z archives, the launcher checks these IDs and then the [other defaults](../crates/retroflux-frontend/src/emulators/desktop.rs)
 in your library first. Only known Retroflux IDs are tried beside the executable.
 The launcher does not try another core after a load failure. Back up any
 saves from earlier built-in cores before switching. State formats and save
