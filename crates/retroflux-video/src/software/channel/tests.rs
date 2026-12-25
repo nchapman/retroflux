@@ -102,6 +102,16 @@ fn capture_pins_only_a_published_texture_and_its_final_geometry() {
     assert!(tx.repeat_frame());
     assert!(tx.publish(WIDE).unwrap());
     assert_eq!(rx.latest().unwrap().1, WIDE);
+    assert!(tx.set_rotation(1));
+    assert_eq!(tx.rotation().turns(), 0);
+    assert!(tx.publish(WIDE).unwrap());
+    assert_eq!(tx.rotation().turns(), 1);
+    let (rotated, _) = rx.latest().unwrap();
+    assert_eq!(rotated.rotation(), tx.rotation());
+    assert!(Arc::ptr_eq(
+        &rotated.gles_frame().unwrap().texture,
+        &frame.texture
+    ));
     let (held, geometry) = tx.snapshot_gles().unwrap();
     assert_eq!(geometry, WIDE);
     assert_eq!(held.size, frame.size);

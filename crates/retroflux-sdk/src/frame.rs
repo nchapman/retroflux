@@ -202,6 +202,12 @@ impl FrameContext<'_> {
         true
     }
 
+    /// Request counter-clockwise quarter turns for presentation only. Keep
+    /// submitting pixels in core order; a host may decline the transform.
+    pub fn set_rotation(&mut self, turns: u32) -> bool {
+        self.video.set_rotation(turns % 4)
+    }
+
     /// Request a temporary frontend notification, if supported.
     pub fn message(&mut self, text: &str, frames: u32) -> bool {
         self.av.message(text, frames)

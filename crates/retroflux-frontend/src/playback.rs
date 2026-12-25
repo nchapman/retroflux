@@ -194,7 +194,7 @@ impl Game {
         player: Playback,
         frames: FrameReceiver,
     ) -> Self {
-        if platform == crate::Platform::MiyooMini {
+        if platform.capabilities().rgb565_only {
             frames.prefer_rgb565();
         }
         let (pad, inputs) = pad::channel();

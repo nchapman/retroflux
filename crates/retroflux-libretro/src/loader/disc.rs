@@ -181,10 +181,13 @@ pub(super) fn change(env: &mut Environment, index: u32) -> Result<(), CoreError>
             }
         }
         let selected = old == index || disc.call(env, || (disc.set_index)(index))?;
-        // Even if insertion failed, try to leave the original disc mounted.
-        if !selected
+        // A failed insertion can partially change the drive. Also roll back a
+        // different valid image reported despite success. Some drives report
+        // no image while open, so verify the final index after closing too.
+        let actual = disc.call(env, || (disc.index)())?;
+        if (!selected || (actual < count && actual != index))
             && old < count
-            && disc.call(env, || (disc.index)())? != old
+            && actual != old
             && disc.call(env, || (disc.ejected)())?
         {
             disc.call(env, || (disc.set_index)(old))?;

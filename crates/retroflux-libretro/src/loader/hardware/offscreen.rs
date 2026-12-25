@@ -238,6 +238,41 @@ mod tests {
         }
     }
 
+    #[test]
+    #[cfg_attr(target_os = "linux", ignore = "requires desktop EGL")]
+    fn resize_retires_framebuffer_and_packed_attachments_only_after_success() {
+        // SAFETY: Only integers, bools and optional callbacks.
+        let mut request: retro_hw_render_callback = unsafe { std::mem::zeroed() };
+        request.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
+        request.depth = true;
+        request.stencil = true;
+        let mut hardware = Hardware::Gl(Box::new(Gl::create(request).unwrap()));
+        let _current = hardware.bind().unwrap();
+        resize(&mut hardware, (2, 2)).unwrap();
+        let Hardware::Gl(core) = &hardware else {
+            unreachable!()
+        };
+        let old = core.target.as_ref().unwrap();
+        let fbo = old.framebuffer;
+        let attachments = old.attachments.clone();
+        assert_eq!(attachments.len(), 2);
+        assert!(resize(&mut hardware, (u32::MAX, 2)).is_err());
+        hardware.read(2, 2, &mut Vec::new()).unwrap();
+        resize(&mut hardware, (3, 2)).unwrap();
+        let Hardware::Gl(core) = &hardware else {
+            unreachable!()
+        };
+        let gl = &core.target.as_ref().unwrap().gl;
+        // SAFETY: Query the old names in their still-current owning context.
+        unsafe {
+            assert!(!gl.is_framebuffer(fbo));
+            for attachment in attachments {
+                assert!(!gl.is_renderbuffer(attachment));
+            }
+        }
+        hardware.read(3, 2, &mut Vec::new()).unwrap();
+    }
+
     struct Capture(Vec<u8>);
     impl VideoSink for Capture {
         fn submit_frame(&mut self, frame: VideoFrame<'_>) {

@@ -234,6 +234,7 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
                 } else {
                     geometry.base_width as f32 / geometry.base_height as f32
                 };
+                window.set_rotation(r.env.rotation);
                 hw.present_native(width, height, Some(aspect))
                     .map_err(|error| {
                         eprintln!("Hardware video: {error}");

@@ -30,6 +30,16 @@ fn redraw(
     composition: &NativeComposition,
     width: u32,
 ) -> Vec<[u8; 4]> {
+    redraw_rotated(session, scene, composition, width, 0)
+}
+
+fn redraw_rotated(
+    session: &Session,
+    scene: &mut Scene,
+    composition: &NativeComposition,
+    width: u32,
+    turns: u32,
+) -> Vec<[u8; 4]> {
     let ctx = &session.context;
     let before = session.shared.index();
     let layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
@@ -44,6 +54,7 @@ fn redraw(
         },
     };
     let output = Output {
+        rotation: retroflux_video::Rotation::new(turns),
         overlay: &overlay,
         format: RGBA,
         layout,
@@ -172,6 +183,18 @@ fn retained_active_frame_survives_core_teardown_resize_multipass_and_overlay() {
         &plain[4..12],
         &[BLACK, BLUE, BLUE, BLACK, BLACK, ORANGE, ORANGE, BLACK]
     );
+    for turns in 0..4 {
+        let pixels = redraw_rotated(session, &mut scene, &NativeComposition::default(), 6, turns);
+        for y in 0..4 {
+            for x in 0..4 {
+                let blue = [y == 0, x == 0, y == 3, x == 3][turns as usize];
+                assert_eq!(
+                    pixels[(y + 1) * 6 + x + 1],
+                    if blue { BLUE } else { ORANGE }
+                );
+            }
+        }
+    }
     // Detect sampling the oversized fixture or running passes out of order.
     let effects = [
         "fn effect(uv: vec2f) -> vec4f {

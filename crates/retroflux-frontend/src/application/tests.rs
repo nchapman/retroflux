@@ -463,7 +463,7 @@ fn library_playtime_accumulates_once_on_return_and_shutdown() {
 }
 
 #[test]
-fn android_close_persists_playtime_once_without_another_menu_poll() {
+fn android_destroy_without_terminate_persists_playtime_once_without_another_menu_poll() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = library_app(temp.path());
     app.platform = Platform::Android;
@@ -476,8 +476,13 @@ fn android_close_persists_playtime_once_without_another_menu_poll() {
         panic!("expected a successful first frame");
     };
     *start -= Duration::from_secs(30);
-    app.close().unwrap();
-    app.close().unwrap();
+    // Destroy can arrive with the game still active and its surface live.
+    // Mirror Host::release_surface before shutdown, with no intervening suspend.
+    app.reset_graphics();
+    assert!(app.playing());
+    app.shutdown(Ok(())).unwrap();
+    assert!(!app.playing());
+    app.shutdown(Ok(())).unwrap();
     drop(app);
 
     let mut reopened = library_app(temp.path());

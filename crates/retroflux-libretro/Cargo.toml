@@ -11,7 +11,7 @@ test-composition = []
 gl = ["retroflux-graphics/gl"]
 vulkan = ["retroflux-graphics/vulkan"]
 gles = ["retroflux-graphics/gles", "dep:retroflux-video", "retroflux-video/gles"]
-gpu = ["dep:retroflux-gpu", "dep:wgpu", "dep:naga", "dep:winit", "dep:retroflux-video"]
+gpu = ["dep:retroflux-gpu", "dep:wgpu", "dep:naga", "dep:winit", "dep:retroflux-video", "retroflux-video/vulkan"]
 
 [dependencies]
 libloading.workspace = true

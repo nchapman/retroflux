@@ -17,6 +17,7 @@ pub const SET_PERFORMANCE_LEVEL: u32 = 8;
 pub const GET_SYSTEM_DIRECTORY: u32 = 9;
 pub const SET_PIXEL_FORMAT: u32 = 10;
 pub const SET_INPUT_DESCRIPTORS: u32 = 11;
+pub const SET_DISK_CONTROL_INTERFACE: u32 = 13;
 pub const GET_VARIABLE: u32 = 15;
 pub const SET_VARIABLES: u32 = 16;
 pub const GET_VARIABLE_UPDATE: u32 = 17;
@@ -186,10 +187,6 @@ extern "C" fn retro_api_version() -> u32 {
 extern "C" fn retro_cheat_reset() {}
 #[unsafe(no_mangle)]
 extern "C" fn retro_cheat_set(_: u32, _: bool, _: *const c_char) {}
-#[unsafe(no_mangle)]
-extern "C" fn retro_load_game_special(_: u32, _: *const GameInfo, _: usize) -> bool {
-    false
-}
 #[unsafe(no_mangle)]
 extern "C" fn retro_get_region() -> u32 {
     0

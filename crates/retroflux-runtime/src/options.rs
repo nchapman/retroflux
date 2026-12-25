@@ -31,6 +31,11 @@ impl OptionFile {
         Self::load(self.path.with_extension("menu.toml"))
     }
 
+    /// Frontend emulator selections, independent of any one loaded core.
+    pub fn open_emulators(directory: &Path) -> io::Result<Self> {
+        Self::load(directory.join("emulators.toml"))
+    }
+
     fn load(path: PathBuf) -> io::Result<Self> {
         let original = read(&path)?;
         let values = match &original {

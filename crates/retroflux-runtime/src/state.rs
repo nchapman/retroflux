@@ -47,13 +47,6 @@ impl StateSlots {
         version: &str,
         content: Option<impl Read>,
     ) -> io::Result<Self> {
-        let directory = directory.canonicalize()?;
-        if !directory.metadata()?.is_dir() {
-            return Err(io::Error::new(
-                ErrorKind::NotADirectory,
-                "expected a save directory",
-            ));
-        }
         let mut key = Hasher::new();
         key.update(&(core.len() as u64).to_le_bytes());
         key.update(core.as_bytes());
@@ -61,7 +54,27 @@ impl StateSlots {
         if let Some(reader) = content {
             key.update_reader(reader)?;
         }
-        let key = key.finalize();
+        Self::from_key(directory, version, key.finalize())
+    }
+
+    pub fn for_subsystem(
+        directory: &Path,
+        core: &str,
+        version: &str,
+        identity: crate::SubsystemIdentity,
+    ) -> io::Result<Self> {
+        Self::from_key(directory, version, identity.save_key(core))
+    }
+
+    fn from_key(directory: &Path, version: &str, key: Hash) -> io::Result<Self> {
+        let directory = directory.canonicalize()?;
+        if !directory.metadata()?.is_dir() {
+            return Err(io::Error::new(
+                ErrorKind::NotADirectory,
+                "expected a save directory",
+            ));
+        }
+
         let mut compatibility = Hasher::new();
         compatibility.update(key.as_bytes());
         for field in [version, OS, ARCH] {

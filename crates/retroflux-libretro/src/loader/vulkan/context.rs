@@ -705,6 +705,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lost_device_teardown_calls_core_once_before_destroying_device_and_instance() {
+        use vk::Handle;
+        static EVENTS: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+
+        unsafe extern "system" fn idle(_: vk::Device) -> vk::Result {
+            EVENTS.lock().unwrap().push("idle");
+            vk::Result::ERROR_DEVICE_LOST
+        }
+        unsafe extern "C" fn cleanup() {
+            EVENTS.lock().unwrap().push("core");
+        }
+        unsafe extern "system" fn device(_: vk::Device, _: *const vk::AllocationCallbacks<'_>) {
+            EVENTS.lock().unwrap().push("device");
+        }
+        unsafe extern "system" fn instance(_: vk::Instance, _: *const vk::AllocationCallbacks<'_>) {
+            EVENTS.lock().unwrap().push("instance");
+        }
+        let lookup = |name: &CStr| match name.to_bytes() {
+            b"vkDeviceWaitIdle" => idle as vk::PFN_vkDeviceWaitIdle as *const c_void,
+            b"vkDestroyDevice" => device as vk::PFN_vkDestroyDevice as *const c_void,
+            b"vkDestroyInstance" => instance as vk::PFN_vkDestroyInstance as *const c_void,
+            _ => ptr::null(),
+        };
+        // SAFETY: The fake handles are used only by Context::drop, with the
+        // correctly typed Vulkan entry points above. No driver is loaded.
+        let (instance, device) = unsafe {
+            (
+                Instance::load_with(lookup, vk::Instance::from_raw(1)),
+                Device::load_with(lookup, vk::Device::from_raw(2)),
+            )
+        };
+        drop(Context {
+            owner: InstanceOwner {
+                instance,
+                cleanup: Some(cleanup),
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
+                surface: None,
+            },
+            device,
+            gpu: vk::PhysicalDevice::null(),
+            queue: vk::Queue::null(),
+            family: 0,
+        });
+        assert_eq!(
+            *EVENTS.lock().unwrap(),
+            ["idle", "core", "device", "instance"]
+        );
+    }
+
+    #[test]
     fn retirement_retries_an_inconclusive_wait_but_never_reuses_a_lost_device() {
         let mut results = [Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY), Ok(())].into_iter();
         assert_eq!(retire(|| results.next().unwrap()), Ok(()));

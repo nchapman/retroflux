@@ -23,7 +23,7 @@ an assertion that every frontend offers the same controls.
 | Disc switching and metadata | Legacy and extended control, optional labels and paths | No shared drive API | Neither callback table registered |
 | Performance interface, performance level and achievement declaration | Provides callbacks and records hints | No shared hooks | Not exposed |
 | Throttle, execution phase and target sample rate | Answers from host state when available | No shared queries | Not queried |
-| Subsystem loading | Unsupported | No shared hook | `retro_load_game_special` returns false |
+| [Subsystem loading](frontend-subsystems.md) | Explicit headless launch and per-component saves | No shared hook | `retro_load_game_special` returns false |
 | Cheats | No host controls | No shared hook | Entry points are no-ops |
 
 For the next SDK/export audit, check the [pinned ABI](clean-room.md#libretro-api-1),
@@ -87,9 +87,10 @@ for the pinned comparisons.
 - **Refresh rate, audio latency and device power:** obtain the actual display
   target, negotiate queue changes and read device status. A game's FPS is
   not a monitor measurement. Unknown values should stay unavailable.
-- **Disc editing and initial selection, subsystem loading, localization and
-  more archive formats:** decide how to persist selections, identify multi-file
-  saves, select language fallbacks and handle ambiguous content.
+- **Disc editing and initial selection, interactive subsystem selection,
+  localization and more archive formats:** decide how to persist selections,
+  identify multi-file saves in the library, select language fallbacks and
+  handle ambiguous content.
 - **Software framebuffer and memory maps:** specify buffer ownership, access
   flags, invalidation and address translation before exposing borrowed memory.
 

@@ -80,6 +80,10 @@ See the [Gambatte probe](compatibility.md#phase-8-gambatte-cartridge-probe).
 Use `--system-dir` and `--save-dir` to override the default `.retroflux/system`
 and `.retroflux/saves` directories in the working directory.
 
+To [load a subsystem](frontend-subsystems.md), replace positional content with
+`--subsystem IDENT` and repeat `--component PATH` in slot order, using
+`--component -` for each empty optional slot.
+
 ## Development tools
 
 Use `retroflux` for library play, inspection and [headless recording and replay](recordings.md).

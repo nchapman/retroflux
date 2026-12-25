@@ -92,6 +92,9 @@ fn setup(args: &ArgMatches) -> crate::AppResult<(Menu, Option<Resolver>)> {
             Mode::RequestLaunch => Some(resolver(&root)?),
         };
         let mut menu = Menu::catalog(library, root.path().to_owned(), &policy);
+        if let Some(resolver) = &resolver {
+            menu.set_resolver(resolver.clone());
+        }
         #[cfg(target_os = "linux")]
         menu.set_battery_reader(linux_power::battery);
         match root.theme_dirs() {

@@ -1,10 +1,10 @@
 # Frontend consolidation and RetroArch parity
 
-Working checklist, starting at Retroflux `37bda10`. One frontend owns product
+Completed checklist, starting at Retroflux `37bda10`. One frontend owns product
 behavior; hosts supply resources, capabilities, events and platform operations.
 This is a source audit against [RetroArch 1.22.2](https://github.com/libretro/RetroArch/tree/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576), not a claim of paired runtime parity.
 See [provenance](clean-room.md) and [intentional differences](retroarch-differences.md).
-Unchecked items include feature decisions and experiments, not just bugs.
+Checked evaluations record a decision, not necessarily a new feature.
 
 ## Architecture investigation and change order
 
@@ -77,15 +77,15 @@ same decisions with equivalent facts from different host layouts.
   [controller](../crates/retroflux-frontend/src/pad.rs) tests cover context
   switching and release barriers. Physical device brightness chords stay in
   adapters because the OS intercepts them.
-- [ ] **C2 Settings** (P15, P16). Supply capabilities for actions and hints
+- [x] **C2 Settings** (P15, P16). Supply capabilities for actions and hints
   instead of product checks on platform names. Add compatible-core selection
   and preferences UI; verify unsupported choices cannot enable native loading.
-- [ ] **C3 Video** (P5, P10, P12, P13). Give frame transforms, preview
+- [x] **C3 Video** (P5, P10, P12, P13). Give frame transforms, preview
   availability and retry decisions shared owners. Surface adapters report
   classified failures and perform recreation. Distinguish recoverable surface
   loss from fatal device errors. Test equivalent pixels, retries and shutdown
   with fake providers before hardware probes.
-- [ ] **C4 Core protocols** (P11, P14, P17). Keep ABI handling in the loader,
+- [x] **C4 Core protocols** (P11, P14, P17). Keep ABI handling in the loader,
   audio mechanisms in audio, and user-facing fallback in the frontend. Verify
   with diagnostic cores and paired upstream runs where behavior is uncertain.
 
@@ -93,11 +93,11 @@ same decisions with equivalent facts from different host layouts.
 
 - [x] **D1 Guardrails.** Keep selection behind a shared API; enforce host and
   reusable-crate dependency direction in [check_frontend.py](../tools/check_frontend.py).
-- [ ] **D1b Follow-up.**
+- [x] **D1b Follow-up.**
   Require behavioral matrices for new hosts and cross-host actions. Review target-specific
   branches and remove redundant direct dependencies after tracing all features.
   Don't ban native surface, device, or CLI dependencies by name alone.
-- [ ] **D2 Verification.** Run workspace checks, coverage, feature builds,
+- [x] **D2 Verification.** Run workspace checks, coverage, feature builds,
   trusted Linux graphics probes, ARM cross-builds and Android checks where
   available. Distinguish simulated layout tests from physical device results.
   Review each batch and record any remaining blockers here.
@@ -106,7 +106,39 @@ same decisions with equivalent facts from different host layouts.
   Mesa Vulkan, GLES and software fallback probes. Brick and RG40XX V cross-builds
   and the QEMU smoke check passed. Android lint passed with NDK 28.2 via
   `ANDROID_NDK_HOME`. These checks do not cover physical handhelds or Android
-  devices. The next implementation batch starts with B1.
+  devices. B1–B4 repeated these gates with 90.7% workspace line coverage.
+  D1b: classified apps in the dependency check and documented the required
+  matrices in [architecture](architecture.md). The manifest audit found
+  direct host edges used by CLI, adapters, feature-specific paths or tests;
+  retained those dependencies. Pause rows consume video and shortcut
+  capabilities instead of identifying hosts.
+
+  C1 (`e9bf9f6`): workspace checks and coverage passed (90.8%), as did
+  Android lint, Linux launcher tests and ARM builds. For the remaining batch:
+
+  - The integrated `mise run check` and `mise run coverage` passed with
+    44,269 of 48,773 production lines covered (90.8%, 90% threshold).
+    Coverage serialized fixture-heavy test executables on macOS.
+  - On macOS arm64, `bindings:check` verified header and ABI layouts;
+    `video:check` exercised GPU readback, UI rendering and a window smoke
+    test. `sdk:graphics` compared native and exported GL Core against software.
+    `video:bench` passed both CPU presentation benchmarks.
+  - On Linux Wayland with Intel graphics and Mesa, `sdk:graphics`,
+    `hardware:check` and `handheld:vulkan` passed. The native Wayland
+    resize/duplicate test and SDL retained-video test ran, not just compiled.
+    Pulse exercised GL Core, Vulkan, GLES 2.0–3.2 requests and fallback paths.
+    The desktop launcher suite passed 14 tests. `audio:bench`, `hardware:bench`
+    and all four `vulkan:bench` tests passed. The synthetic 1280×960 GPU
+    transfer run presented 210 GL frames with no readbacks or stalls.
+    These are device observations, not general performance guarantees.
+  - Brick and RG40XX V cross-builds passed without a dynamic Vulkan dependency.
+    The QEMU smoke run and Android NDK 28.2 lint passed. No physical Android
+    or handheld run, motor feedback, power measurement or actual GPU reset
+    is claimed. Device loss tests inject failures.
+  - Review regressions failed first, then passed: automatic preflight can
+    skip missing firmware without retrying a launched core, and subsystem
+    registration rejects nonpersistent standard IDs. Custom storage follows
+    the [trusted-core writable memory contract](frontend-subsystems.md).
 
 ## Parity inventory
 
@@ -139,7 +171,7 @@ same decisions with equivalent facts from different host layouts.
 
 ### Presentation, input and transport
 
-- [ ] **P5 Rotation.** Implement `SET_ROTATION` (`runloop.c:1872–1892`,
+- [x] **P5 Rotation.** Implement `SET_ROTATION` (`runloop.c:1872–1892`,
   `gfx/video_driver.c:1963–1964`). Check all quarter turns, odd-turn aspect,
   live changes, software and GPU presentation, screenshots and previews.
 - [x] **P6 Frame advance.** Expose a shared paused-step action (`runloop.c:6583–6589`);
@@ -164,29 +196,49 @@ same decisions with equivalent facts from different host layouts.
 
 ### Core and platform compatibility
 
-- [ ] **P11 Subsystems.** Copy subsystem descriptions and launch ordered,
+- [x] **P11 Subsystems.** Copy subsystem descriptions and launch ordered,
   optional components with `retro_load_game_special` (`runloop.c:7909–7912`).
   Check extension overrides, content identity and per-component saves.
-- [ ] **P12 GL.** Evaluate legacy compatibility-profile contexts separately
+- [x] **P12 GL.** Evaluate legacy compatibility-profile contexts separately
   from GL Core (`runloop.c:2239–2245`). Test context loss, repeated reset,
   repeated negotiation and resource teardown; evaluate caching only on restart.
-- [ ] **P13 Vulkan.** Exercise repeated swapchain invalidation, frame retention
+- [x] **P13 Vulkan.** Exercise repeated swapchain invalidation, frame retention
   and device-loss teardown. Keep retries bounded; investigate stalled idle waits
   without freeing in-flight resources (`gfx/common/vulkan_common.c:1875–1888`).
 - [x] **P14 Audio.** Probe rates outside 8–192 kHz, underrun prediction vs
   RetroArch's 25% threshold (`runloop.c:7247–7286`) and hostless batch returns.
   Keep current bounds until quality, cost and a real incompatibility are measured. See [audio probes](frontend-audio.md).
-- [ ] **P15 Library UX.** Explain missing cores/firmware before launch, show
+- [x] **P15 Library UX.** Explain missing cores/firmware before launch, show
   compatible choices and persist game/system preferences. Evaluate optional
   trusted `.info` metadata, explicit archive member selection and ZIP64 directory
   support. Preserve single-member safety and 7z solid-block budgets.
-- [ ] **P16 Options and diagnostics.** Document malformed re-registration policy;
+- [x] **P16 Options and diagnostics.** Document malformed re-registration policy;
   test visibility refresh ordering. Evaluate localization, username and on-screen
   messages instead of hardcoded English/console-only reporting.
-- [ ] **P17 Lifecycle.** Verify explicit close on all exits, Android destroy
+- [x] **P17 Lifecycle.** Verify explicit close on all exits, Android destroy
   without a preceding surface termination, idle power when SDL loses focus,
   enable flags for muted/headless hosts, disc index restoration and stable
   per-game keys across alternate path spellings.
+
+### Verification notes
+
+- P5: [rotation and presentation](frontend-rotation.md).
+- P11–12: [ordered subsystem launches](frontend-subsystems.md) and
+  [GL negotiation and loss](frontend-gl.md).
+- P13: [bounded surface recovery and idle-wait limits](frontend-vulkan.md).
+- P15: [Game Actions and preference priority](library.md) and
+  [firmware probes](../crates/retroflux-frontend/src/emulators/metadata/firmware.rs).
+  RetroArch `69a4f0e` checks extensions and firmware in `core_info.c:2210–2290`
+  and recognizes archive-delimited paths in `menu/cbs/menu_cbs_ok.c:2648–2669`.
+  Keep unambiguous extraction: member selection would need a stable member
+  identity across browsing, saves, recordings and full-path loads, not a
+  delimiter guessed from a real path. The [archive tests](../crates/retroflux-libretro/src/content.rs)
+  accept ZIP64 member fields within an ordinary directory. Don't add ZIP64
+  directories: the 4096-entry, 8 MiB directory and 256 MiB archive caps
+  already fit classic fields. Extra locator/end records would need separate
+  validation before allocation. Retain the independent 7z solid-block cap.
+- P16–17: [options, language and messages](frontend-options.md) and
+  [close, idle, disc and identity probes](frontend-lifecycle.md).
 
 ### Findings not to implement as reported
 

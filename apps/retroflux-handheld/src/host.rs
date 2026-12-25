@@ -154,6 +154,8 @@ pub fn run(
         .map(|(path, types)| Mapping::new(&path, &types, &storage.roms))
         .transpose()?;
     let mut app = storage.application(mapping.iter().flat_map(Mapping::extensions))?;
+    let resolver = retroflux_handheld::resolver(&storage, mapping.as_ref())?;
+    app.set_resolver(resolver.clone());
     let mut screens = Screens::open(device, fullscreen, &mut app)?;
     let events = sdl.event()?;
     let mut pump = sdl.event_pump()?;
@@ -167,7 +169,7 @@ pub fn run(
     let wakes = Wakes::default();
     let mut controls = Controls::new(device);
     let mut host = Session::new(app, device.size(), ready, |launch| {
-        let plan = retroflux_handheld::launch_plan(&storage, launch, mapping.as_ref())?;
+        let plan = resolver.plan(launch)?;
         let (game, display) = drivers::start(plan, library_vulkan.get(), wakes.sender(&events))?;
         started.send(display).map_err(|_| "display closed")?;
         Ok(game)

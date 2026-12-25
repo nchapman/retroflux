@@ -136,6 +136,16 @@ impl Actions {
                 let message =
                     self.settings
                         .edit(edit, session, &mut player.host(&mut Discard, input))?;
+                // An option visibility callback may rotate the retained game
+                // while paused. Publish that change without a hidden step.
+                if player.video().rotation().turns() != session.rotation()
+                    && let Some(mode) = player.mode()
+                {
+                    player
+                        .video_sink_mut()
+                        .publish(mode.geometry)
+                        .map_err(CoreError::Callback)?;
+                }
                 self.settings.front.apply_pads(input);
                 self.snapshot = self.settings.snapshot(session)?;
                 message
@@ -170,6 +180,7 @@ impl Actions {
             Command::Advance => "Pause to advance".into(),
             Command::Reset => {
                 session.reset(&mut player.host(&mut Discard, input))?;
+                self.snapshot = self.settings.snapshot(session)?;
                 "Reset".into()
             }
             Command::Slot(next) => {
@@ -256,6 +267,7 @@ impl Actions {
                 Ok(bytes) => {
                     // A failed core restore may leave memory partially mutated.
                     session.restore_state(&mut player.host(&mut Discard, input), &bytes)?;
+                    self.snapshot = self.settings.snapshot(session)?;
                     *loaded = true;
                     format!("Loaded state {number}")
                 }
@@ -276,7 +288,13 @@ fn thumbnail(_session: &mut LibretroSession, player: &Player) -> Option<Vec<u8>>
             .capture_native()
             .inspect_err(|e| eprintln!("Capturing native save preview: {e}"))
             .ok()??;
-        return crate::preview::capture_rgba(width, height, &rgba, player.mode()?.geometry);
+        return crate::preview::capture_rotated(
+            width,
+            height,
+            &rgba,
+            player.mode()?.geometry,
+            retroflux_video::Rotation::new(_session.rotation()),
+        );
     }
     #[cfg(all(target_os = "linux", feature = "gles"))]
     if let Some((frame, geometry)) = player.video().snapshot_gles() {
@@ -284,7 +302,13 @@ fn thumbnail(_session: &mut LibretroSession, player: &Player) -> Option<Vec<u8>>
             .capture_gles(&frame)
             .inspect_err(|e| eprintln!("Capturing GLES save preview: {e}"))
             .ok()?;
-        return crate::preview::capture_rgba(frame.size.0, frame.size.1, &rgba, geometry);
+        return crate::preview::capture_rotated(
+            frame.size.0,
+            frame.size.1,
+            &rgba,
+            geometry,
+            player.video().rotation(),
+        );
     }
     capture(player.video())
 }

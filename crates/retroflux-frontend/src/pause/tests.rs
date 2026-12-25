@@ -72,7 +72,7 @@ fn mini_omits_the_effect_picker_even_with_saved_scanlines() {
     let mut settings = settings();
     settings.front.video.scanlines = Some(true);
     for platform in [Platform::MiyooMini, Platform::TrimuiBrick] {
-        let rows = pages::rows(&Page::Frontend, Some(&settings), 0, platform);
+        let rows = pages::rows(&Page::Frontend, Some(&settings), 0, platform.capabilities());
         assert!(rows.iter().any(|row| row.label == "Screen Scaling"));
         assert_eq!(
             rows.iter().any(|row| row.label == "Screen Effect"),
@@ -170,7 +170,12 @@ fn a_refresh_clamps_the_picker_and_dismisses_it_when_its_setting_disappears() {
 fn uncategorized_and_empty_cores_have_a_safe_return_path() {
     let mut snapshot = settings();
     snapshot.categories.clear();
-    let rows = pages::rows(&Page::Emulator, Some(&snapshot), 0, Platform::Desktop);
+    let rows = pages::rows(
+        &Page::Emulator,
+        Some(&snapshot),
+        0,
+        Platform::Desktop.capabilities(),
+    );
     assert_eq!(rows[0].label, "Video: color");
     snapshot.options.clear();
     let mut menu = options();
@@ -682,7 +687,12 @@ fn controls_prioritize_the_current_ports_layout_without_losing_other_bindings() 
             port: 1,
             ..descriptor(X, "Player two")
         });
-        let rows = pages::rows(&Page::Controls, Some(&snapshot), 0, Platform::Android);
+        let rows = pages::rows(
+            &Page::Controls,
+            Some(&snapshot),
+            0,
+            Platform::Android.capabilities(),
+        );
         assert_eq!(rows.len(), 2 + Button::ALL.len());
         let Target::Choose(stick) = &rows.last().unwrap().target else {
             panic!()
@@ -702,7 +712,12 @@ fn controls_prioritize_the_current_ports_layout_without_losing_other_bindings() 
         if extra.contains(&(X, "Turbo A")) {
             assert_eq!(rows[7].label, "Button X · Turbo A");
         }
-        let second = pages::rows(&Page::Controls, Some(&snapshot), 1, Platform::MiyooMini);
+        let second = pages::rows(
+            &Page::Controls,
+            Some(&snapshot),
+            1,
+            Platform::MiyooMini.capabilities(),
+        );
         assert_eq!(second[1].label, "Button X · Player two");
         assert_eq!(second.len(), rows.len());
     }

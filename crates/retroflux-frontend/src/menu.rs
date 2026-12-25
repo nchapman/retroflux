@@ -1,6 +1,7 @@
 mod appearance;
 mod browser_view;
 mod demo;
+mod emulator;
 mod organize;
 mod panels;
 mod theme;
@@ -83,6 +84,10 @@ pub enum Message {
     Favorite(usize, usize),
     ToggleFavorite,
     Actions,
+    Emulator,
+    EmulatorStatus,
+    EmulatorScope(bool),
+    EmulatorChoice(usize),
     Organize,
     Arrange(usize),
     Details,
@@ -171,6 +176,8 @@ pub struct Menu {
     system: Option<usize>,
     favorites: HashSet<(usize, usize)>,
     actions: Option<ListState>,
+    resolver: Option<crate::emulators::Resolver>,
+    emulator: Option<emulator::Panel>,
     organizer: Option<organize::Organizer>,
     sizes: Option<(ListState, u16)>,
     zoom: Option<u16>,
@@ -236,6 +243,12 @@ impl Menu {
             play,
             ..Self::default()
         }
+    }
+
+    /// Offer emulator preferences only for a launch-enabled catalog.
+    pub fn set_resolver(&mut self, resolver: crate::emulators::Resolver) {
+        self.emulator = None;
+        self.resolver = self.play.then_some(resolver);
     }
 
     /// Read the host battery off the UI thread for library and pause headers.
@@ -444,7 +457,13 @@ impl Menu {
 
     // A swipe never changes tabs, applies a picker value or reaches behind an overlay.
     pub(super) fn swipe(&mut self, forward: bool) -> bool {
-        if self.error.is_some() || self.showing_details() || self.actions.is_some() {
+        if self.error.is_some() || self.showing_details() {
+            return false;
+        }
+        if let Some(panel) = &mut self.emulator {
+            return panel.swipe(forward);
+        }
+        if self.actions.is_some() {
             return false;
         }
         if let Some((sizes, _)) = &mut self.sizes {
@@ -472,6 +491,9 @@ impl Menu {
     fn move_cursor(&mut self, movement: Movement, repeat: bool) -> bool {
         if self.error.is_some() || self.showing_details() {
             return false;
+        }
+        if let Some(panel) = &mut self.emulator {
+            return panel.navigate(movement, repeat);
         }
         if let Some(organizer) = &mut self.organizer {
             return organizer.navigate(movement, repeat);
@@ -576,6 +598,25 @@ impl Menu {
             return None;
         }
         if let Some(actions) = &mut self.actions {
+            if let Some(panel) = &mut self.emulator {
+                match message {
+                    Message::Actions => {
+                        self.emulator = None;
+                        self.actions = None;
+                    }
+                    Message::Back => {
+                        if !panel.back() {
+                            self.emulator = None;
+                        }
+                    }
+                    _ => {
+                        if let Err(error) = panel.apply(message, self.resolver.as_ref()?) {
+                            self.error = Some(("Emulator settings", error));
+                        }
+                    }
+                }
+                return None;
+            }
             if let Some(organizer) = &mut self.organizer {
                 match message {
                     Message::AppDefault if organizer.searching() => {
@@ -609,12 +650,19 @@ impl Menu {
                 return None;
             }
             match message {
-                Message::Organize => {
-                    // A tap can enter the organizer without first moving the highlight.
-                    let rows = browser_view::action_rows(self.browser.as_ref()?, self.play);
-                    actions.select(rows.iter().position(|row| row.2 == Message::Organize)?);
+                Message::Organize | Message::Emulator => {
+                    // A tap can enter a panel without first moving the highlight.
+                    let browser = self.browser.as_ref()?;
+                    let rows =
+                        browser_view::action_rows(browser, self.play, self.resolver.is_some());
+                    actions.select(rows.iter().position(|row| row.2 == message)?);
+                    if message == Message::Emulator {
+                        self.emulator =
+                            Some(emulator::Panel::open(browser, self.resolver.as_ref()?)?);
+                        return None;
+                    }
                     let mut organizer = organize::Organizer::default();
-                    organizer.system = browser_view::action_title(self.browser.as_ref()?).1.into();
+                    organizer.system = browser_view::action_title(browser).1.into();
                     self.organizer = Some(organizer);
                     return None;
                 }
@@ -714,6 +762,10 @@ impl Menu {
             | Message::SelectTheme(_)
             | Message::ThemeOption(_)
             | Message::ThemeValue(_)
+            | Message::Emulator
+            | Message::EmulatorStatus
+            | Message::EmulatorScope(_)
+            | Message::EmulatorChoice(_)
             | Message::Organize
             | Message::Arrange(_) => (),
             Message::Actions => {
@@ -894,7 +946,9 @@ impl Menu {
                 header,
                 self.theme.is_none(),
             );
-            if let Some(organizer) = &mut self.organizer {
+            if let Some(panel) = &mut self.emulator {
+                panel.draw(&mut screen);
+            } else if let Some(organizer) = &mut self.organizer {
                 organizer.draw(&mut screen, browser.arrangement());
             } else if let Some(game) = browser.details() {
                 panels::details(&mut screen, game, self.play);
@@ -905,7 +959,7 @@ impl Menu {
                     actions,
                     title,
                     system,
-                    &browser_view::action_rows(browser, self.play),
+                    &browser_view::action_rows(browser, self.play, self.resolver.is_some()),
                 );
             }
         } else {

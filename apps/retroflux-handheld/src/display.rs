@@ -10,7 +10,7 @@ use retroflux_frontend::playback::log_launch;
 use retroflux_frontend::{AppResult, Presentation};
 use retroflux_libretro::GlesOutput;
 use retroflux_ui::{Frame, GlesRenderer, Ui};
-use retroflux_video::{FrameReceiver, Scale, SoftwareVideo, Viewport};
+use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
 use sdl2::video::{GLContext, GLProfile, SwapInterval, Window};
 
 mod texture;
@@ -170,8 +170,10 @@ impl Screen {
         if self.first_frame {
             log_launch("first frame acquired");
         }
+        let rotation = video.rotation();
         if let Some(frame) = video.gles_frame() {
-            let viewport = Viewport::fit(size, frame.size, geometry, self.scale)
+            let viewport = rotation
+                .fit(size, frame.size, geometry, self.scale)
                 .ok_or("Invalid GLES viewport")?;
             self.blitter.draw(
                 glow::NativeTexture(*frame.texture),
@@ -179,7 +181,7 @@ impl Screen {
                 size.1,
                 viewport,
                 self.scanlines,
-                frame.bottom_left,
+                (rotation, frame.bottom_left),
             );
             // SAFETY: Complete sampling before releasing the lease back to
             // the worker. The GLES 2 baseline doesn't include fence sync.
@@ -190,7 +192,8 @@ impl Screen {
         if let Some((w, h, rgba)) = video.take_upload_if_needed(self.frame.empty())? {
             self.frame.upload((w, h), rgba)?;
         }
-        let viewport = Viewport::fit(size, self.frame.size(), geometry, self.scale)
+        let viewport = rotation
+            .fit(size, self.frame.size(), geometry, self.scale)
             .ok_or("Invalid video viewport")?;
         self.blitter.draw(
             self.frame.id,
@@ -198,7 +201,7 @@ impl Screen {
             size.1,
             viewport,
             self.scanlines,
-            false,
+            (rotation, false),
         );
         Ok(())
     }

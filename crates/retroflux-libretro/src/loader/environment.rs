@@ -65,10 +65,12 @@ pub(super) struct Environment {
     pub(super) supports_achievements: Option<bool>,
     pub(super) performance_level: Option<u32>,
     pub(super) content_overrides: Option<ContentOverrides>,
-    pub(super) game_info_ext: Box<retro_game_info_ext>,
+    pub(super) subsystems: Vec<super::Subsystem>,
+    pub(super) game_info_ext: Vec<retro_game_info_ext>,
     pub(super) shutdown: bool,
     pub(super) can_dupe: bool,
     pub(super) has_video: bool,
+    pub(super) rotation: u32,
     pub(super) format: PixelFormat,
     pub(super) av: Option<retro_system_av_info>,
     pub(super) video_scratch: Vec<u8>,
@@ -148,10 +150,12 @@ impl Environment {
             performance_level: None,
             content_overrides: None,
             // SAFETY: The no-game descriptor contains only null pointers, zero size and false flags.
-            game_info_ext: Box::new(unsafe { std::mem::zeroed() }),
+            game_info_ext: vec![unsafe { std::mem::zeroed() }],
+            subsystems: Vec::new(),
             shutdown: false,
             can_dupe: false,
             has_video: false,
+            rotation: 0,
             format: PixelFormat::Xrgb1555,
             av: None,
             video_scratch: Vec::new(),
@@ -401,6 +405,16 @@ impl Environment {
                     }
                     return accepted;
                 }
+                RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO => {
+                    if self.content_overrides.is_none() {
+                        return false;
+                    }
+                    let Some(table) = super::subsystem::copy(data.cast()) else {
+                        return false;
+                    };
+                    self.subsystems = table;
+                    return true;
+                }
                 RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE => {
                     if data.is_null() {
                         return true;
@@ -427,7 +441,7 @@ impl Environment {
                 }
                 RETRO_ENVIRONMENT_GET_GAME_INFO_EXT if !data.is_null() => {
                     let info = if self.loading {
-                        std::ptr::from_ref(self.game_info_ext.as_ref())
+                        self.game_info_ext.as_ptr()
                     } else {
                         std::ptr::null()
                     };
@@ -509,6 +523,16 @@ impl Environment {
         // specified input or output type. No reference to core storage escapes.
         unsafe {
             match cmd {
+                RETRO_ENVIRONMENT_SET_ROTATION => {
+                    let turns = data.cast::<u32>().read() % 4;
+                    let accepted = host.is_some_and(|h| h.video.set_rotation(turns));
+                    #[cfg(all(target_os = "linux", feature = "gpu"))]
+                    let accepted = accepted || self.native.is_some();
+                    if !accepted {
+                        return false;
+                    }
+                    self.rotation = turns;
+                }
                 RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION => data.cast::<u32>().write(1),
                 RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK => {
                     let cb = data.cast::<retro_frame_time_callback>();
@@ -657,6 +681,95 @@ mod tests {
     }
 
     #[test]
+    fn live_rotation_is_independent_of_av_and_uses_the_sink_reply() {
+        use retroflux_core::{
+            AudioSink, Control, InputSource, StereoSample, VideoFrame, VideoSink,
+        };
+        #[derive(Default)]
+        struct Sink(Option<u32>);
+        impl AudioSink for Sink {
+            fn write_samples(&mut self, _: &[StereoSample]) -> usize {
+                unreachable!()
+            }
+        }
+        impl InputSource for Sink {
+            fn poll(&mut self) {
+                unreachable!()
+            }
+            fn state(&self, _: u32, _: Control) -> i16 {
+                unreachable!()
+            }
+        }
+        impl AvSink for Sink {
+            fn configure(&mut self, info: AvInfo) -> bool {
+                assert_eq!(info.geometry.width, 320);
+                true
+            }
+        }
+        impl VideoSink for Sink {
+            fn submit_frame(&mut self, _: VideoFrame<'_>) {
+                unreachable!()
+            }
+            fn set_rotation(&mut self, turns: u32) -> bool {
+                if self.0.is_none() {
+                    return false;
+                }
+                self.0 = Some(turns);
+                true
+            }
+        }
+        let mut env = environment();
+        let mut video = Sink(Some(0));
+        let mut host = Host {
+            video: &mut video,
+            input: &mut Sink::default(),
+            av: &mut Sink::default(),
+            audio: &mut Sink::default(),
+        };
+        let cmd = RETRO_ENVIRONMENT_SET_ROTATION;
+        let mut av = retro_system_av_info {
+            geometry: retro_game_geometry {
+                base_width: 320,
+                base_height: 240,
+                max_width: 320,
+                max_height: 240,
+                aspect_ratio: 0.,
+            },
+            timing: retro_system_timing {
+                fps: 60.,
+                sample_rate: 48000.,
+            },
+        };
+        // SAFETY: Each command borrows its declared payload or tests null rejection.
+        unsafe {
+            let mut turns = 5u32;
+            assert!(env.command(Some(&mut host), false, cmd, (&raw mut turns).cast()));
+            assert!(env.command(
+                Some(&mut host),
+                true,
+                RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO,
+                (&raw mut av).cast()
+            ));
+            assert_eq!(env.rotation, 1);
+            turns = 3;
+            assert!(env.command(Some(&mut host), true, cmd, (&raw mut turns).cast()));
+            assert!(env.command(
+                Some(&mut host),
+                true,
+                RETRO_ENVIRONMENT_SET_GEOMETRY,
+                (&raw mut av.geometry).cast()
+            ));
+            assert!(!env.command(Some(&mut host), true, cmd, std::ptr::null_mut()));
+            let mut raw = Sink::default();
+            host.video = &mut raw;
+            turns = 2;
+            assert!(!env.command(Some(&mut host), true, cmd, (&raw mut turns).cast()));
+        }
+        assert_eq!(env.rotation, 3);
+        assert_eq!(video.0, Some(3));
+    }
+
+    #[test]
     fn optional_directories_are_supported_but_unset() {
         let mut env = environment();
         for cmd in [
@@ -716,6 +829,27 @@ mod tests {
                 )
             });
             assert_eq!(env.performance_level, Some(level));
+        }
+    }
+
+    #[test]
+    fn requested_output_survives_headless_and_muted_playback() {
+        let mut env = environment();
+        let cmd = RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE;
+        for (pacing, target) in [
+            (Pacing::Unblocked, 0),
+            (Pacing::Normal, 48000),
+            (Pacing::Normal, 0),
+        ] {
+            env.pacing = pacing;
+            env.target_sample_rate = target;
+            let mut flags = u32::MAX;
+            // SAFETY: Null probe before playback, then writable flags during a run.
+            unsafe {
+                assert!(env.command(None, false, cmd, std::ptr::null_mut()));
+                assert!(env.command(None, true, cmd, (&raw mut flags).cast()));
+            }
+            assert_eq!(flags, RETRO_AV_ENABLE_VIDEO | RETRO_AV_ENABLE_AUDIO);
         }
     }
 
@@ -788,6 +922,81 @@ mod tests {
     }
 
     #[test]
+    fn subsystem_registration_is_owned_atomic_and_limited_to_the_setter() {
+        let mut env = environment();
+        let mut name = *b"cart\0";
+        let memory = retro_subsystem_memory_info {
+            extension: c"sav".as_ptr(),
+            type_: 0x111,
+        };
+        let rom = retro_subsystem_rom_info {
+            desc: name.as_ptr().cast(),
+            valid_extensions: c"gb|gbc".as_ptr(),
+            need_fullpath: true,
+            block_extract: false,
+            required: false,
+            memory: &raw const memory,
+            num_memory: 1,
+        };
+        let mut table = [
+            retro_subsystem_info {
+                desc: c"Link".as_ptr(),
+                ident: c"link".as_ptr(),
+                roms: &raw const rom,
+                num_roms: 1,
+                id: 17,
+            },
+            // SAFETY: The ABI terminator consists of null pointers and zero counts.
+            unsafe { std::mem::zeroed() },
+        ];
+        let register = |env: &mut Environment, table: &mut [retro_subsystem_info]| {
+            // SAFETY: The counted arrays and strings remain live during the callback.
+            unsafe {
+                env.command(
+                    None,
+                    false,
+                    RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO,
+                    table.as_mut_ptr().cast(),
+                )
+            }
+        };
+        assert!(!register(&mut env, &mut table));
+        env.content_overrides = Some(Default::default());
+        assert!(register(&mut env, &mut table));
+        name.fill(0);
+        let bad = retro_subsystem_memory_info {
+            extension: c"../sav".as_ptr(),
+            ..memory
+        };
+        let invalid = retro_subsystem_rom_info {
+            memory: &bad,
+            ..rom
+        };
+        table[0].roms = &invalid;
+        assert!(!register(&mut env, &mut table));
+        let missing = retro_subsystem_rom_info {
+            memory: std::ptr::null(),
+            ..rom
+        };
+        table[0].roms = &missing;
+        assert!(!register(&mut env, &mut table));
+        table[0].roms = &rom;
+        table[0].ident = c"Bad".as_ptr();
+        assert!(!register(&mut env, &mut table));
+        table[0].ident = c"other".as_ptr();
+        table[0].roms = std::ptr::null();
+        assert!(!register(&mut env, &mut table));
+        let saved = &env.subsystems[0];
+        assert_eq!(saved.ident, "link");
+        assert_eq!(saved.roms[0].description, "cart");
+        assert_eq!(saved.roms[0].extensions, ["gb", "gbc"]);
+        assert_eq!(saved.roms[0].memory[0].extension, "sav");
+        assert_eq!(saved.roms[0].memory[0].id, 0x111);
+        assert!(register(&mut env, &mut table[1..]));
+        assert!(env.subsystems.is_empty());
+    }
+
+    #[test]
     fn content_probes_and_no_game_load() {
         let mut env = environment();
         let set = RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE;
@@ -849,7 +1058,7 @@ mod tests {
         };
         let content = crate::content::Content::prepare(&path, &system, &overrides).unwrap();
         let game = content.game_info();
-        *env.game_info_ext = content.extended();
+        env.game_info_ext[0] = content.extended();
         env.loading = true;
         let mut info = std::ptr::null::<retro_game_info_ext>();
         // SAFETY: Writable output, with descriptor and backing content still alive.

@@ -126,9 +126,12 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
     // playback for a polling interval, and pump physical keys at least every 8 ms.
     let (notify, wakes) = mpsc::sync_channel(1);
     // Drop the application (and join the audio worker) before SDL on all paths.
-    let mut host = Session::new(storage.application([])?, size, None, |launch| {
+    let mut app = storage.application([])?;
+    let resolver = retroflux_handheld::resolver(&storage, None)?;
+    app.set_resolver(resolver.clone());
+    let mut host = Session::new(app, size, None, |launch| {
         let sender = notify.clone();
-        retroflux_handheld::launch_plan(&storage, launch, None)?.start_with_audio(
+        resolver.plan(launch)?.start_with_audio(
             move |path| {
                 #[allow(unsafe_code)]
                 // SAFETY: The trusted installation supplies only reusable cores.

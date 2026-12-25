@@ -191,6 +191,10 @@ impl Content {
         })
     }
 
+    pub(super) fn matches(&self, info: &SystemInfo) -> bool {
+        info.extensions.is_empty() || supports(info, self.ext.to_str().expect("UTF-8 extension"))
+    }
+
     pub(super) fn extended(&self) -> retro_game_info_ext {
         let game = self.game_info();
         let (archive_path, archive_file) = match &self.archive {

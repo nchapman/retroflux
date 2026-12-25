@@ -32,6 +32,7 @@ struct Effects {
 }
 
 pub(super) struct Output<'a> {
+    pub rotation: retroflux_video::Rotation,
     pub overlay: &'a Pipeline,
     pub format: vk::Format,
     pub layout: vk::ImageLayout,
@@ -158,7 +159,14 @@ impl Scene {
         // change or transfer usage required on the core's image.
         unsafe {
             pipeline.begin(cmd, texture.framebuffer, extent);
-            pipeline.draw(cmd, slot, extent.into(), &source, constants);
+            pipeline.draw(
+                cmd,
+                slot,
+                extent.into(),
+                &source,
+                constants,
+                Default::default(),
+            );
             ctx.device.cmd_end_render_pass(cmd);
         }
         self.dirty = true;
@@ -217,7 +225,9 @@ impl Scene {
             }
             let effects = self.effects.as_ref().unwrap();
             let passes = &effects.offscreen;
-            let extent = output.viewport.extent;
+            let viewport = output.viewport.extent;
+            let (width, height) = output.rotation.size((viewport.width, viewport.height));
+            let extent = vk::Extent2D { width, height };
             for (i, image) in self.intermediate.iter_mut().enumerate() {
                 if let Some(pipeline) = passes.get(i) {
                     self.dirty |= target(image, ctx, extent, pipeline.render_pass())?;
@@ -232,7 +242,14 @@ impl Scene {
                     // dependencies order sampling and reuse across submissions.
                     unsafe {
                         pipeline.begin(cmd, image.framebuffer, extent);
-                        pipeline.draw(cmd, slot, extent.into(), &input.source, [0; 4]);
+                        pipeline.draw(
+                            cmd,
+                            slot,
+                            extent.into(),
+                            &input.source,
+                            [0; 4],
+                            Default::default(),
+                        );
                         ctx.device.cmd_end_render_pass(cmd);
                     }
                 }
@@ -249,7 +266,7 @@ impl Scene {
         unsafe {
             output.overlay.begin(cmd, output.framebuffer, output.extent);
             if let Some((pipeline, source)) = final_draw {
-                pipeline.draw(cmd, slot, output.viewport, source, [0; 4]);
+                pipeline.draw(cmd, slot, output.viewport, source, [0; 4], output.rotation);
             }
             if let Some((overlay, area)) = ui {
                 let (_, image) = self.overlay.as_ref().unwrap();
@@ -259,6 +276,7 @@ impl Scene {
                     area,
                     &image.source,
                     [overlay.rect.0, overlay.rect.1, 0, 0],
+                    Default::default(),
                 );
             }
             ctx.device.cmd_end_render_pass(cmd);

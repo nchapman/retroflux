@@ -96,7 +96,7 @@ pub trait Presentation {
 pub struct WgpuDisplay {
     video: retroflux_video::Presenter,
     renderer: Option<retroflux_ui::Renderer>,
-    retrying: bool,
+    redraw: retroflux_video::surface::Redraw,
 }
 
 #[cfg(feature = "display")]
@@ -105,7 +105,7 @@ impl WgpuDisplay {
         Self {
             video,
             renderer: None,
-            retrying: false,
+            redraw: Default::default(),
         }
     }
 
@@ -139,7 +139,10 @@ impl Presentation for WgpuDisplay {
         frames: &mut FrameReceiver,
         before_present: impl FnOnce(),
     ) -> AppResult<bool> {
-        self.video.draw_latest(size, frames, before_present)
+        self.video.draw_latest(size, frames, || {
+            self.redraw.presented();
+            before_present();
+        })
     }
 
     fn draw_ui<M>(
@@ -168,10 +171,10 @@ impl Presentation for WgpuDisplay {
         )?;
         // Retry a stale surface even for a static page, but never spin if hidden.
         if drawn {
-            self.retrying = false;
-        } else if !self.retrying && size.0 != 0 && size.1 != 0 {
-            self.retrying = true;
-            return Ok(true);
+            self.redraw.presented();
+        } else if size.0 != 0 && size.1 != 0 {
+            self.redraw.missed();
+            return Ok(self.redraw.take());
         }
         Ok(false)
     }

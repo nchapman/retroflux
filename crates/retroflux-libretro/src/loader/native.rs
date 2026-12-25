@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use ash::{Entry, Instance, khr, vk};
 use retroflux_core::Geometry;
-use retroflux_video::{Scale, Viewport};
+use retroflux_video::{Rotation, Scale};
 use winit::raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
 };
@@ -98,6 +98,7 @@ enum Display {
 pub struct NativeWindow {
     display: Display,
     scale: Rc<Cell<Scale>>,
+    rotation: Rc<Cell<Rotation>>,
     composition: Rc<RefCell<NativeComposition>>,
     feedback: Rc<Cell<NativePresentation>>,
     #[cfg(feature = "test-composition")]
@@ -137,6 +138,7 @@ impl NativeWindow {
         Self {
             display,
             scale: Rc::new(Cell::new(scale)),
+            rotation: Rc::default(),
             composition: Rc::default(),
             feedback: Rc::default(),
             #[cfg(feature = "test-composition")]
@@ -206,6 +208,14 @@ impl NativeWindow {
         }
     }
 
+    pub(super) fn request_redraw(&self) {
+        match &self.display {
+            Display::Wayland(window) => window.request_redraw(),
+            #[cfg(any(feature = "gles", test))]
+            Display::Handheld(surface) => surface.request_redraw(),
+        }
+    }
+
     pub(super) fn drawable_size(&self) -> Option<(u32, u32)> {
         #[cfg(test)]
         if self.suspended.get() {
@@ -216,6 +226,15 @@ impl NativeWindow {
             #[cfg(any(feature = "gles", test))]
             Display::Handheld(surface) => surface.size(),
         })
+    }
+
+    pub(super) fn set_rotation(&self, turns: u32) -> bool {
+        let rotation = Rotation::new(turns);
+        self.rotation.replace(rotation) != rotation
+    }
+
+    pub(super) fn rotation(&self) -> Rotation {
+        self.rotation.get()
     }
 
     pub(super) fn viewport(
@@ -231,7 +250,9 @@ impl NativeWindow {
         };
         // Both backends validate frame dimensions. The video callback uses
         // the validated base dimensions for nonpositive core aspect ratios.
-        let v = Viewport::fit(output, source, geometry, self.scale.get())
+        let v = self
+            .rotation()
+            .fit(output, source, geometry, self.scale.get())
             .expect("nonempty native frame");
         (v.x, v.y, v.width, v.height)
     }

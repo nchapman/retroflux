@@ -38,8 +38,17 @@ pub fn launch_plan<D>(
     launch: Launch,
     extra: Option<&Mapping>,
 ) -> Result<LaunchPlan, String> {
+    resolver(storage, extra)?.plan(launch)
+}
+
+pub fn resolver<D>(storage: &Storage<D>, extra: Option<&Mapping>) -> Result<Resolver, String> {
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-    Resolver::beside_executable(&executable, &storage.roms, &storage.saves, extra).plan(launch)
+    Ok(Resolver::beside_executable(
+        &executable,
+        &storage.roms,
+        &storage.saves,
+        extra,
+    ))
 }
 
 fn draw(

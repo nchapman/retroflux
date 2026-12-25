@@ -261,7 +261,24 @@ library mapped until exit. Quit before updating a library, even if it failed
 validation. In particular, avoid MAME 2015 and MAME 2016 builds that fail
 on repeated initialization. A successful standalone launch doesn’t test reuse.
 
-To override either kind of default, create `retroflux.toml` at the root.
+Open **Game Actions → Emulator** to check what would launch without
+opening native code. Choose a game override or a system default. The list
+contains installed candidates for this system and format, not every file in
+a plugin directory. Choose **Default** to clear a menu choice. A missing or
+incompatible saved choice stops launch until you change it. The frontend
+stores IDs in `emulators.toml` in the save directory; editing that file
+cannot authorize an arbitrary library. Browse-only mode has no chooser.
+
+A trusted desktop core's optional sibling `.info` can declare required
+firmware. Before launch the frontend checks complete, unambiguous numbered
+tables with explicit optional flags. Install required regular files relative
+to `BIOS/`, without symlinks. Automatic selection skips candidates with
+known missing firmware before opening any core. An explicit choice reports
+the missing file instead. Passing this check does not verify file contents
+or prove a core will load. Unknown requirements still belong to the core.
+
+To supply explicit desktop mappings, create `retroflux.toml` at the root.
+Menu choices win at the same scope; a game mapping beats a system menu choice.
 A game setting overrides a system setting. Keys under `games` are exact
 ROM-relative paths, including the system directory and filename extension.
 

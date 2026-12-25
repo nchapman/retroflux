@@ -163,7 +163,7 @@ impl Blitter {
         height: u32,
         rect: Viewport,
         scanlines: bool,
-        bottom_left: bool,
+        (rotation, bottom_left): (retroflux_video::Rotation, bool),
     ) {
         let gl = &self.gl;
         // SAFETY: All resources belong to the current context. Attribute 0
@@ -178,11 +178,15 @@ impl Blitter {
             gl.use_program(Some(self.program));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            gl.uniform_1_f32(Some(&self.direction), if bottom_left { 0.5 } else { -0.5 });
+            gl.uniform_matrix_2_f32_slice(
+                Some(&self.direction),
+                false,
+                &rotation.texture_matrix(bottom_left),
+            );
             gl.uniform_2_f32(
                 Some(&self.rows),
                 if scanlines { rows as f32 } else { 0. },
-                rect.height as f32,
+                rotation.size((rect.width, rect.height)).1 as f32,
             );
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vertices));
             gl.enable_vertex_attrib_array(0);

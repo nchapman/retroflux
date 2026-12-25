@@ -119,3 +119,53 @@ impl Capture {
         })
     }
 }
+
+/// Orient a requested screenshot without changing replay observations or
+/// paying for a second image on every comparison step. Preserve the count.
+pub fn screenshot(screen: &[u8], turns: u32) -> Result<std::borrow::Cow<'_, [u8]>, &'static str> {
+    let rotation = retroflux_video::Rotation::new(turns);
+    if screen.is_empty() || rotation.turns() == 0 {
+        return Ok(screen.into());
+    }
+    let (header, rgba) = screen
+        .split_first_chunk::<12>()
+        .ok_or("short screen header")?;
+    let w = u32::from_le_bytes(header[..4].try_into().unwrap());
+    let h = u32::from_le_bytes(header[4..8].try_into().unwrap());
+    let size = rotation.size((w, h));
+    let mut image = Vec::with_capacity(screen.len());
+    image.extend(size.0.to_le_bytes());
+    image.extend(size.1.to_le_bytes());
+    image.extend(&header[8..]);
+    rotation
+        .append_rgba((w, h), rgba, size, &mut image)
+        .ok_or("invalid screen image")?;
+    Ok(image.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshots_rotate_without_mutating_replay_pixels() {
+        let mut screen = [3u32, 2, 7].map(u32::to_le_bytes).as_flattened().to_vec();
+        screen.extend([1u32, 2, 3, 4, 5, 6].map(u32::to_le_bytes).as_flattened());
+        for (turns, expected) in [
+            [3u32, 2, 7, 1, 2, 3, 4, 5, 6],
+            [2, 3, 7, 3, 6, 2, 5, 1, 4],
+            [3, 2, 7, 6, 5, 4, 3, 2, 1],
+            [2, 3, 7, 4, 1, 5, 2, 6, 3],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                screenshot(&screen, turns as u32).unwrap().as_ref(),
+                expected.map(u32::to_le_bytes).as_flattened()
+            );
+        }
+        assert!(screenshot(&screen[0..13], 1).is_err());
+        assert!(screenshot(&[], 3).unwrap().is_empty());
+    }
+}

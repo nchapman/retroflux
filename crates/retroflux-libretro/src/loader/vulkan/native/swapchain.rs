@@ -80,21 +80,15 @@ pub(in crate::loader::vulkan) fn query_target(
         vk::SurfaceFormatKHR,
         vk::PresentModeKHR,
     ),
-    String,
+    Box<dyn std::error::Error>,
 > {
     // SAFETY: This device and surface belong to the same live instance;
     // a graphics and compute family was checked for presentation support.
     let (caps, formats, modes) = unsafe {
         (
-            query
-                .get_physical_device_surface_capabilities(gpu, surface)
-                .map_err(|e| e.to_string())?,
-            query
-                .get_physical_device_surface_formats(gpu, surface)
-                .map_err(|e| e.to_string())?,
-            query
-                .get_physical_device_surface_present_modes(gpu, surface)
-                .map_err(|e| e.to_string())?,
+            query.get_physical_device_surface_capabilities(gpu, surface)?,
+            query.get_physical_device_surface_formats(gpu, surface)?,
+            query.get_physical_device_surface_present_modes(gpu, surface)?,
         )
     };
     let format = choose_format(&formats)?;
@@ -157,7 +151,7 @@ impl Swapchain {
         entry: &Entry,
         ctx: &Context,
         size: (u32, u32),
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Self>, Box<dyn std::error::Error>> {
         let surface = ctx.surface();
         let query = khr::surface::Instance::new(entry, ctx.instance());
         let (caps, format, mode) = query_target(&query, ctx.gpu, surface)?;
@@ -187,11 +181,7 @@ impl Swapchain {
         let loader = khr::swapchain::Device::new(ctx.instance(), &ctx.device);
         // SAFETY: No previous chain remains on this dedicated surface. All
         // capabilities above were queried for the selected physical device.
-        let handle = match unsafe { loader.create_swapchain(&info, None) } {
-            Ok(handle) => handle,
-            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => return Ok(None),
-            Err(e) => return Err(format!("creating Vulkan swapchain: {e}")),
-        };
+        let handle = unsafe { loader.create_swapchain(&info, None) }?;
         let mut chain = Self {
             device: ctx.device.clone(),
             loader,

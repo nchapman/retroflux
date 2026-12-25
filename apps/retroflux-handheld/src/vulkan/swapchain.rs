@@ -5,6 +5,9 @@ use std::sync::{Arc, OnceLock};
 use ash::{khr, vk};
 use retroflux_frontend::AppResult;
 use retroflux_video::Presenter;
+use retroflux_video::surface::{
+    Rebuild, Recovery as SurfaceRecovery, Redraw, vulkan, vulkan_error,
+};
 use wgpu::hal::api::Vulkan;
 
 use super::Surface;
@@ -38,49 +41,20 @@ impl Drop for Swapchain {
     }
 }
 
-// Allow one replacement between successful presents. A permanently
-// disconnected display must not spin the SDL thread creating surfaces.
-#[derive(Default, PartialEq)]
-enum SurfaceState {
-    #[default]
-    Live,
-    Lost,
-    Replaced,
-}
-
 #[derive(Default)]
 struct Recovery {
-    surface: SurfaceState,
-    rebuild: bool,
-    suboptimal: bool,
-    retry: bool,
+    surface: SurfaceRecovery,
+    redraw: Redraw,
 }
 
 impl Recovery {
     fn take_retry(&mut self) -> bool {
-        std::mem::take(&mut self.retry)
+        self.redraw.take()
     }
 
     fn missed(&mut self) -> AppResult<bool> {
-        self.retry = true;
+        self.redraw.missed();
         Ok(false)
-    }
-
-    fn replace_surface(&mut self, replace: impl FnOnce() -> AppResult<()>) -> AppResult<()> {
-        if self.surface == SurfaceState::Lost {
-            replace()?;
-            self.surface = SurfaceState::Replaced;
-        }
-        Ok(())
-    }
-
-    fn surface_lost(&mut self) -> AppResult<bool> {
-        if self.surface != SurfaceState::Live {
-            return Err("replacement Vulkan surface lost before first present".into());
-        }
-        self.surface = SurfaceState::Lost;
-        self.rebuild = true;
-        self.missed()
     }
 
     fn presented(
@@ -89,44 +63,17 @@ impl Recovery {
         result: Result<bool, vk::Result>,
         notify: impl FnOnce(),
     ) -> AppResult<bool> {
-        match result {
-            Ok(suboptimal) => {
-                // Some WSI implementations report SUBOPTIMAL indefinitely.
-                // Rearm only after an entirely optimal acquire/present pair.
-                self.surface = SurfaceState::Live;
-                let suboptimal = acquired_suboptimal || suboptimal;
-                self.rebuild = suboptimal && !self.suboptimal;
-                self.suboptimal = suboptimal;
-                notify();
-                Ok(true)
-            }
-            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
-                self.rebuild = true;
-                self.missed()
-            }
-            Err(vk::Result::ERROR_SURFACE_LOST_KHR) => self.surface_lost(),
-            Err(error) => Err(error.into()),
+        if self.surface.presented(
+            result.map(|suboptimal| acquired_suboptimal || suboptimal),
+            vulkan,
+        )? {
+            self.redraw.presented();
+            notify();
+            Ok(true)
+        } else {
+            self.missed()
         }
     }
-}
-
-fn acquire(
-    rebuild: &mut bool,
-    mut attempt: impl FnMut(bool) -> AppResult<(u32, bool)>,
-) -> AppResult<Option<(u32, bool)>> {
-    // A changing surface can invalidate even a brand new chain. Retry
-    // once here, then leave the next rebuild to the host's next redraw.
-    for _ in 0..2 {
-        match attempt(std::mem::take(rebuild)) {
-            Ok(image) => return Ok(Some(image)),
-            Err(error) => match error.downcast_ref::<vk::Result>() {
-                Some(&vk::Result::TIMEOUT | &vk::Result::NOT_READY) => return Ok(None),
-                Some(&vk::Result::ERROR_OUT_OF_DATE_KHR) => *rebuild = true,
-                _ => return Err(error),
-            },
-        }
-    }
-    Ok(None)
 }
 
 // DEVICE_LOST retires work for destruction but never permits reuse.
@@ -146,8 +93,13 @@ fn submit_acquired<T>(
     drain: impl FnOnce() -> Result<(), vk::Result>,
 ) -> AppResult<Option<T>> {
     let result = draw().and_then(|ready| ready.then(submit).transpose());
-    if !matches!(result, Ok(Some(_))) {
-        drain()?;
+    match &result {
+        Ok(Some(_)) => {}
+        // Device loss retires the signal for destruction. Never submit
+        // a wait-only command to an already lost device.
+        Err(error)
+            if error.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_DEVICE_LOST) => {}
+        _ => drain()?,
     }
     result
 }
@@ -229,7 +181,12 @@ impl Swapchain {
             texture,
             error,
         };
-        chain.configure()?;
+        let mut surface = SurfaceRecovery::default();
+        surface.acquire(
+            |work| chain.configure(work),
+            |error| vulkan_error(error.as_ref()),
+        )?;
+        chain.recovery.surface = surface;
         Ok(chain)
     }
 
@@ -252,14 +209,13 @@ impl Swapchain {
         }
     }
 
-    fn configure(&mut self) -> AppResult<()> {
+    fn configure(&mut self, rebuild: Rebuild) -> AppResult<()> {
         self.release_images()?;
-        self.recovery.replace_surface(|| {
+        if rebuild == Rebuild::Surface {
             let size = (self.texture.width(), self.texture.height());
             self.surface.recreate(size, self.family)?;
             self.surface.choose_format(Some(self.texture.format()))?;
-            Ok(())
-        })?;
+        }
         let surface = &self.surface;
         let texture = &self.texture;
         // SAFETY: Same retained instance, surface and presentation queue.
@@ -309,6 +265,10 @@ impl Swapchain {
             .unwrap();
     }
 
+    pub fn retry_pending(&self) -> bool {
+        self.recovery.redraw.pending()
+    }
+
     pub fn take_retry(&mut self) -> bool {
         self.recovery.take_retry()
     }
@@ -333,37 +293,32 @@ impl Swapchain {
                 Err(error) => return Err(error.into()),
             }
         }
-        let mut rebuild = self.recovery.rebuild;
-        let image = acquire(&mut rebuild, |configure| {
-            if configure {
-                self.configure()?;
-            }
-            // SAFETY: No pending wait or signal on this acquire semaphore.
-            Ok(unsafe {
-                self.loader.acquire_next_image(
-                    self.handle,
-                    50_000_000,
-                    self.acquired,
-                    vk::Fence::null(),
-                )?
-            })
-        });
-        self.recovery.rebuild = rebuild;
-        let (index, suboptimal) = match image {
-            Ok(Some(image)) => image,
-            Ok(None) => return self.recovery.missed(),
-            Err(error)
-                if error.downcast_ref::<vk::Result>()
-                    == Some(&vk::Result::ERROR_SURFACE_LOST_KHR) =>
-            {
-                return self.recovery.surface_lost();
-            }
-            Err(error) => return Err(error),
+        let mut surface = std::mem::take(&mut self.recovery.surface);
+        let image = surface.acquire(
+            |rebuild| -> AppResult<_> {
+                if rebuild != Rebuild::None {
+                    self.configure(rebuild)?;
+                }
+                // SAFETY: No pending wait or signal on this acquire semaphore.
+                Ok(unsafe {
+                    self.loader.acquire_next_image(
+                        self.handle,
+                        50_000_000,
+                        self.acquired,
+                        vk::Fence::null(),
+                    )?
+                })
+            },
+            |error| vulkan_error(error.as_ref()),
+        );
+        self.recovery.surface = surface;
+        let Some((index, suboptimal)) = image? else {
+            return self.recovery.missed();
         };
 
         // No release-images extension: retire the chain if the acquired
         // image never makes it to present, including on composition errors.
-        self.recovery.rebuild = true;
+        self.recovery.surface.abandon();
         let (image, finished) = self.images[index as usize];
         let submission = submit_acquired(
             draw,
@@ -560,6 +515,14 @@ mod tests {
             assert_eq!(result.unwrap_err().to_string(), error);
         }
         assert_eq!(drains, 4);
+        assert!(
+            submit_acquired::<()>(
+                || Ok(true),
+                || Err(vk::Result::ERROR_DEVICE_LOST.into()),
+                || panic!("cannot submit another wait on a lost device"),
+            )
+            .is_err()
+        );
         let lost = submit_acquired::<()>(
             || Ok(false),
             || panic!(),
@@ -573,72 +536,48 @@ mod tests {
     }
 
     #[test]
-    fn retry_only_one_stale_acquisition_and_defer_busy_surfaces() {
-        for code in [
-            vk::Result::TIMEOUT,
-            vk::Result::NOT_READY,
-            vk::Result::ERROR_OUT_OF_DATE_KHR,
-        ] {
-            let mut rebuild = false;
-            let mut attempts = Vec::new();
-            let image = acquire(&mut rebuild, |configure| {
-                attempts.push(configure);
-                Err(code.into())
-            })
-            .unwrap();
-            assert_eq!(image, None);
-            if code == vk::Result::ERROR_OUT_OF_DATE_KHR {
-                assert_eq!(attempts, [false, true]);
-                assert!(rebuild);
-            } else {
-                assert_eq!(attempts, [false]);
-                assert!(!rebuild);
-            }
-        }
-        assert!(acquire(&mut false, |_| Err(vk::Result::ERROR_DEVICE_LOST.into())).is_err());
-        let image = acquire(&mut false, |configure| {
-            if configure {
-                Ok((2, true))
-            } else {
-                Err(vk::Result::ERROR_OUT_OF_DATE_KHR.into())
-            }
-        })
-        .unwrap();
-        assert_eq!(image, Some((2, true)));
-    }
-
-    #[test]
     fn failed_surface_validation_never_allows_a_swapchain_on_the_bad_handle() {
         let mut recovery = Recovery::default();
-        recovery.surface_lost().unwrap();
-        assert!(
-            recovery
-                .replace_surface(|| Err("unsupported queue".into()))
-                .is_err()
-        );
-        assert!(recovery.surface == SurfaceState::Lost);
-        recovery.replace_surface(|| Ok(())).unwrap();
-        assert!(recovery.surface == SurfaceState::Replaced);
+        recovery
+            .presented(false, Err(vk::Result::ERROR_SURFACE_LOST_KHR), || panic!())
+            .unwrap();
+        assert!(recovery.take_retry());
+        for _ in 0..2 {
+            let result = recovery.surface.acquire(
+                |work| -> AppResult<()> {
+                    assert_eq!(work, Rebuild::Surface);
+                    Err("unsupported queue".into())
+                },
+                |e| vulkan_error(e.as_ref()),
+            );
+            assert!(result.is_err());
+        }
     }
 
     #[test]
     fn surface_loss_retries_without_counting_a_present_but_device_loss_is_fatal() {
         let mut recovery = Recovery::default();
-        assert!(
-            !recovery
-                .presented(false, Err(vk::Result::ERROR_SURFACE_LOST_KHR), || panic!())
-                .unwrap()
-        );
+        let lost = vk::Result::ERROR_SURFACE_LOST_KHR;
+        assert!(!recovery.presented(false, Err(lost), || panic!()).unwrap());
         assert!(recovery.take_retry());
-        recovery.surface = SurfaceState::Replaced;
-        assert!(recovery.surface_lost().is_err());
-        recovery.presented(false, Ok(false), || {}).unwrap();
-        assert!(recovery.surface_lost().is_ok());
+        assert!(recovery.presented(false, Err(lost), || panic!()).is_err());
         assert!(
             recovery
                 .presented(false, Err(vk::Result::ERROR_DEVICE_LOST), || panic!())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_disconnected_panel_cannot_keep_scheduling_its_own_redraws() {
+        let mut recovery = Recovery::default();
+        for expected in [true, false, false] {
+            recovery.missed().unwrap();
+            assert_eq!(recovery.take_retry(), expected);
+        }
+        recovery.presented(false, Ok(false), || {}).unwrap();
+        recovery.missed().unwrap();
+        assert!(recovery.take_retry());
     }
 
     #[test]
@@ -669,14 +608,23 @@ mod tests {
                     .presented(acquired, Ok(presented), || calls += 1)
                     .unwrap()
             );
-            assert_eq!(std::mem::take(&mut recovery.rebuild), rebuild);
+            recovery
+                .surface
+                .acquire(
+                    |work| {
+                        assert_eq!(work == Rebuild::Chain, rebuild);
+                        Ok(())
+                    },
+                    vulkan,
+                )
+                .unwrap();
         }
         assert!(
             !recovery
                 .presented(false, Err(vk::Result::ERROR_OUT_OF_DATE_KHR), || calls += 1)
                 .unwrap()
         );
-        assert!(recovery.rebuild);
+        assert!(recovery.take_retry());
         assert!(
             recovery
                 .presented(false, Err(vk::Result::ERROR_DEVICE_LOST), || calls += 1)
@@ -711,13 +659,26 @@ mod tests {
             .is_err()
         );
         for current in [vk::Extent2D::default(), vk::Extent2D { width: 0, ..extent }] {
-            let mut rebuild = true;
-            let image = acquire(&mut rebuild, |_| {
-                image_count(caps.current_extent(current), extent)?;
-                panic!("cannot acquire a minimized surface")
-            });
+            let mut surface = SurfaceRecovery::default();
+            surface.abandon();
+            let image = surface.acquire(
+                |work| -> AppResult<()> {
+                    assert_eq!(work, Rebuild::Chain);
+                    image_count(caps.current_extent(current), extent)?;
+                    panic!("cannot acquire a minimized surface")
+                },
+                |e| vulkan_error(e.as_ref()),
+            );
             assert_eq!(image.unwrap(), None);
-            assert!(rebuild, "restore must configure a new chain");
+            surface
+                .acquire(
+                    |work| {
+                        assert_eq!(work, Rebuild::Chain);
+                        Ok(())
+                    },
+                    vulkan,
+                )
+                .unwrap();
         }
         assert!(
             image_count(

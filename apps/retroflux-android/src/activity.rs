@@ -72,8 +72,7 @@ fn packaged_libraries() -> Result<PathBuf> {
 
 struct Host {
     frontend: Application<Game>,
-    saves: PathBuf,
-    libraries: PathBuf,
+    resolver: Resolver,
     controls: Controls,
     surface: Option<WgpuDisplay>,
     refresh_checked: Option<Instant>,
@@ -85,10 +84,11 @@ struct Host {
 
 impl Host {
     fn new(storage: PathBuf, external: Option<PathBuf>) -> Result<Self> {
-        let (frontend, saves) = managed::android(storage, external.as_deref())?;
+        let (mut frontend, saves) = managed::android(storage, external.as_deref())?;
+        let resolver = Resolver::package(&packaged_libraries()?, &saves);
+        frontend.set_resolver(resolver.clone());
         Ok(Self {
-            saves,
-            libraries: packaged_libraries()?,
+            resolver,
             frontend,
             controls: Controls::default(),
             surface: None,
@@ -103,19 +103,17 @@ impl Host {
     fn dispatch(&mut self, app: &AndroidApp, event: Event) {
         if let Some(launch) = self.frontend.input(event) {
             let waker = app.create_waker();
-            let game = Resolver::package(&self.libraries, &self.saves)
-                .plan(launch)
-                .and_then(|plan| {
-                    plan.start(
-                        move |path| {
-                            #[allow(unsafe_code)]
-                            // SAFETY: The installation is the signed APK's extracted library
-                            // directory. It contains trusted, reusable cores only.
-                            unsafe { LibretroCore::open_reusable(path) }.map_err(|e| e.to_string())
-                        },
-                        move || waker.wake(),
-                    )
-                });
+            let game = self.resolver.plan(launch).and_then(|plan| {
+                plan.start(
+                    move |path| {
+                        #[allow(unsafe_code)]
+                        // SAFETY: The installation is the signed APK's extracted library
+                        // directory. It contains trusted, reusable cores only.
+                        unsafe { LibretroCore::open_reusable(path) }.map_err(|e| e.to_string())
+                    },
+                    move || waker.wake(),
+                )
+            });
             self.frontend.start(game);
             if let Some(game) = self.frontend.game() {
                 game.pad(self.controls.pad);

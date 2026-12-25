@@ -63,11 +63,6 @@ impl SaveFile {
         size: usize,
         extension: &str,
     ) -> io::Result<Self> {
-        if !(1..=16 * 1024 * 1024).contains(&size) {
-            return Err(io::Error::other(
-                "expected 1 byte to 16 MiB of battery data",
-            ));
-        }
         let mut key = blake3::Hasher::new();
         key.update(&(core.len() as u64).to_le_bytes());
         key.update(core.as_bytes());
@@ -75,6 +70,15 @@ impl SaveFile {
         let path = directory
             .canonicalize()?
             .join(format!("{}.{extension}", key.finalize().to_hex()));
+        Self::open_path(path, size)
+    }
+
+    pub(crate) fn open_path(path: PathBuf, size: usize) -> io::Result<Self> {
+        if !(1..=16 * 1024 * 1024).contains(&size) {
+            return Err(io::Error::other(
+                "expected 1 byte to 16 MiB of battery data",
+            ));
+        }
         let lock = storage::lock(&path)?;
         let mut original = read_existing(&path, size)?;
         let empty = original.as_deref() == Some(&[]);
@@ -139,7 +143,7 @@ impl SaveFile {
         self.restore_with(|bytes| session.restore_rtc(host, bytes))
     }
 
-    fn restore_with<E>(&self, restore: impl FnOnce(&[u8]) -> Result<(), E>) -> Result<(), E> {
+    pub fn restore_with<E>(&self, restore: impl FnOnce(&[u8]) -> Result<(), E>) -> Result<(), E> {
         if let Some(bytes) = &self.original {
             restore(bytes)?;
         }

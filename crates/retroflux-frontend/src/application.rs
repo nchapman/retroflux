@@ -153,6 +153,10 @@ impl<B: Backend> Application<B> {
         self.menu.cadence = crate::cadence::Cadence::from_millihertz(rate);
     }
 
+    pub fn set_resolver(&mut self, resolver: crate::emulators::Resolver) {
+        self.menu.set_resolver(resolver);
+    }
+
     pub fn set_battery_reader(&mut self, read: fn() -> Option<crate::menu::Battery>) {
         self.menu.set_battery_reader(read);
     }

@@ -61,6 +61,7 @@ pub fn frame_channel() -> (FramePublisher, FrameReceiver) {
         latest: SoftwareVideo::default(),
         spare: Default::default(),
         geometry: None,
+        rotation: Default::default(),
         dirty: false,
         sequence: 0,
     };
@@ -80,6 +81,7 @@ pub struct FramePublisher {
     spare: [Arc<Pixels>; 2],
     prefer_rgb565: Arc<AtomicBool>,
     geometry: Option<Geometry>,
+    rotation: crate::Rotation,
     dirty: bool,
     sequence: u64,
 }
@@ -107,7 +109,9 @@ impl FramePublisher {
         let latest = &self.latest;
         latest.check()?;
         let empty = latest.dimensions.is_none() && latest.external.is_none();
-        if empty || (!self.dirty && self.geometry == Some(geometry)) {
+        if empty
+            || (!self.dirty && self.geometry == Some(geometry) && self.rotation == latest.rotation)
+        {
             return Ok(false);
         }
         self.sequence += 1;
@@ -116,6 +120,7 @@ impl FramePublisher {
             sampled,
             published: Instant::now(),
         });
+        self.rotation = latest.rotation;
         self.send(Some(latest.clone()), geometry, timing);
         self.geometry = Some(geometry);
         self.dirty = false;
@@ -145,6 +150,11 @@ impl FramePublisher {
         // Release the recycled slot's reference immediately. Only the visible
         // and waiting slots can now pin buffers, leaving one free to write.
         *self.input.input_buffer_mut() = None;
+    }
+
+    /// Orientation paired with the last published snapshot, not a pending change.
+    pub fn rotation(&self) -> crate::Rotation {
+        self.rotation
     }
 
     /// Borrow the last published pixels and display geometry for a snapshot.
@@ -185,6 +195,10 @@ impl FramePublisher {
 }
 
 impl VideoSink for FramePublisher {
+    fn set_rotation(&mut self, turns: u32) -> bool {
+        self.latest.set_rotation(turns)
+    }
+
     fn submit_frame(&mut self, frame: VideoFrame<'_>) {
         // Multiple submissions in one step overwrite the same unpublished image.
         if !self.dirty

@@ -38,6 +38,8 @@ mod perf;
 mod report;
 mod rumble;
 mod session;
+mod subsystem;
+pub use subsystem::{Subsystem, SubsystemMemory, SubsystemRom};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod vulkan;
 
@@ -198,10 +200,11 @@ impl LibretroCore {
     /// during submission, and frontend strings must not be modified or freed.
     /// Serialization must leave initialized bytes on success. State buffers
     /// are valid only for the synchronous call; restore input is read-only.
-    /// Non-null standard memory regions must provide the reported count of
+    /// Non-null standard and subsystem memory regions must provide the reported count of
     /// initialized, readable bytes in one allocation until the next core call.
     /// They must not alias frontend storage or be accessed asynchronously.
-    /// Save RAM and RTC storage must additionally be exclusively writable for restores.
+    /// Save RAM, RTC and declared subsystem save storage must additionally
+    /// be exclusively writable for restores.
     /// Performance counters must be initialized and exclusively writable during
     /// each register, start or stop callback, including on worker threads.
     /// No callbacks may outlive deinitialization. Symbol names and API version

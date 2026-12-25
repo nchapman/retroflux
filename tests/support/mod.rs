@@ -34,12 +34,21 @@ pub fn build_core(package: &str) -> PathBuf {
 }
 
 pub fn build_cdylib(package: &str, example: Option<&str>) -> PathBuf {
+    build_cdylib_profile(package, example, false)
+}
+
+pub fn build_cdylib_profile(package: &str, example: Option<&str>, release: bool) -> PathBuf {
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cores");
     let mut build = Command::new(env!("CARGO"));
     build
         .args(["build", "--locked", "-p", package, "--target-dir"])
         .arg(&target);
-    let mut output = target.join("debug");
+    let mut output = if release {
+        build.arg("--release");
+        target.join("release")
+    } else {
+        target.join("debug")
+    };
     if let Some(example) = example {
         build.args(["--example", example]);
         output.push("examples");

@@ -60,7 +60,7 @@ impl Hardware {
                     (width, height),
                     gl.request.bottom_left_origin,
                 );
-                if result.is_err() {
+                if result.is_err() && !target.lost.get() {
                     gl.disconnect();
                 }
                 result.map(Some)

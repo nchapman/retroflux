@@ -1,6 +1,62 @@
 use super::*;
 use retroflux_library::System;
 
+#[test]
+fn menu_selections_are_scoped_persistent_and_cannot_authorize_new_libraries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir(root.join("ROMs")).unwrap();
+    let automatic = install(&root, "gambatte");
+    let other = install(&root, "sameboy");
+    install(&root, "unknown");
+    let a = game("gb", "a.gb");
+    let b = game("gb", "b.gb");
+    let r = resolver(&root).unwrap();
+    assert_eq!(r.choices(&a).unwrap(), ["gambatte", "sameboy"]);
+    assert!(r.choose(&a, false, Some("unknown")).is_err());
+    assert!(!root.join("Saves").exists());
+    r.choose(&a, true, Some("sameboy")).unwrap();
+    r.choose(&a, false, Some("gambatte")).unwrap();
+    let r = resolver(&root).unwrap();
+    assert_eq!(r.resolve(&a).unwrap().path(), automatic);
+    assert_eq!(r.resolve(&b).unwrap().path(), other);
+    r.choose(&a, false, None).unwrap();
+    assert_eq!(r.resolve(&a).unwrap().path(), other);
+    fs::write(
+        root.join("Saves/emulators.toml"),
+        r#""system:gb" = "../unknown""#,
+    )
+    .unwrap();
+    assert!(r.resolve(&a).unwrap_err().contains("unavailable"));
+    r.choose(&a, true, None).unwrap();
+    assert_eq!(r.resolve(&a).unwrap().path(), automatic);
+}
+
+#[test]
+fn automatic_firmware_preflight_can_skip_a_core_but_explicit_choices_cannot() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir(root.join("ROMs")).unwrap();
+    let first = install(&root, "gambatte");
+    fs::write(
+        first.with_extension("info"),
+        r#"firmware_count = "1"
+firmware0_path = "required.bin"
+firmware0_opt = "false""#,
+    )
+    .unwrap();
+    let target = game("gb", "a.gb");
+    let r = resolver(&root).unwrap();
+    assert!(r.resolve(&target).unwrap_err().contains("required.bin"));
+    let second = install(&root, "sameboy");
+    assert_eq!(r.resolve(&target).unwrap().path(), second);
+    r.choose(&target, false, Some("gambatte")).unwrap();
+    assert!(r.resolve(&target).unwrap_err().contains("required.bin"));
+    fs::create_dir(root.join("BIOS")).unwrap();
+    fs::write(root.join("BIOS/required.bin"), []).unwrap();
+    assert_eq!(r.resolve(&target).unwrap().path(), first);
+}
+
 fn game(system: &str, file: &str) -> Game {
     let root = Path::new("roms").join(system);
     Game::new(root.join(file), System::new(root, "data".into()).into())

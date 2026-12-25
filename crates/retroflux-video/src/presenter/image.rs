@@ -109,6 +109,7 @@ impl Image {
         pass: &mut wgpu::RenderPass<'_>,
         pipeline: &wgpu::RenderPipeline,
         rect: Viewport,
+        rotation: crate::Rotation,
     ) {
         pass.set_pipeline(pipeline);
         pass.set_viewport(
@@ -120,6 +121,7 @@ impl Image {
             1.0,
         );
         pass.set_bind_group(0, &self.binding, &[]);
-        pass.draw(0..3, 0..1);
+        let first = rotation.first_vertex();
+        pass.draw(first..first + 3, 0..1);
     }
 }

@@ -40,6 +40,7 @@ pub(crate) enum Storage {
     Managed(PathBuf),
 }
 
+#[derive(Clone)]
 pub struct Resolver {
     sources: Vec<Source>,
     storage: Storage,
@@ -47,11 +48,13 @@ pub struct Resolver {
     extra: Option<Mapping>,
 }
 
+#[derive(Clone)]
 struct Source {
     directory: PathBuf,
     layout: Layout,
 }
 
+#[derive(Clone)]
 enum Layout {
     // Only a trusted user library permits arbitrary configured identifiers.
     Library,
@@ -60,7 +63,7 @@ enum Layout {
     BesideExecutable { roms: PathBuf },
 }
 
-#[derive(Default, serde::Deserialize)]
+#[derive(Clone, Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Preferences {
     systems: BTreeMap<String, String>,
@@ -109,13 +112,12 @@ impl Preferences {
         Ok(preferences)
     }
 
-    fn emulator(&self, game: &Game) -> Option<&str> {
+    fn game(&self, game: &Game) -> Option<&str> {
         game.system
             .root
             .parent()
             .and_then(|root| game.path.strip_prefix(root).ok())
             .and_then(|key| self.games.get(key))
-            .or_else(|| self.systems.get(&game.system.id))
             .map(String::as_str)
     }
 }
@@ -181,6 +183,14 @@ fn defaults(system: &str) -> &'static [&'static str] {
     }
 }
 
+fn extension(game: &Game) -> String {
+    game.path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
 impl Resolver {
     /// The host authorizes the root and supplies the trusted installation's
     /// Cores directory beside the canonical executable.
@@ -240,19 +250,105 @@ impl Resolver {
         }
     }
 
+    fn save_root(&self) -> &Path {
+        match &self.storage {
+            Storage::Library { save, .. } | Storage::Managed(save) => save,
+        }
+    }
+
+    fn selections(&self) -> Result<retroflux_runtime::OptionFile, String> {
+        let root = self.save_root();
+        directory_exists(root)?;
+        retroflux_runtime::OptionFile::open_emulators(root).map_err(|e| e.to_string())
+    }
+
+    fn key(game: &Game, system: bool) -> String {
+        if system {
+            return format!("system:{}", game.system.id);
+        }
+        let relative = game
+            .path
+            .strip_prefix(&game.system.root)
+            .unwrap_or(&game.path);
+        let hash = blake3::hash(relative.as_os_str().as_encoded_bytes());
+        format!("game:{}:{hash}", game.system.id)
+    }
+
+    pub fn choice(&self, game: &Game, system: bool) -> Result<Option<String>, String> {
+        Ok(self
+            .selections()?
+            .values()
+            .get(&Self::key(game, system))
+            .cloned())
+    }
+
+    pub fn choose(&self, game: &Game, system: bool, id: Option<&str>) -> Result<(), String> {
+        let file = self.selections()?;
+        let key = Self::key(game, system);
+        let mut values = file.values().clone();
+        if let Some(id) = id {
+            if !self.choices(game)?.iter().any(|candidate| candidate == id) {
+                return Err(format!("Not an installed compatible emulator: {id}"));
+            }
+            values.insert(key, id.to_owned());
+            if !directory_exists(self.save_root())? {
+                fs::create_dir(self.save_root()).map_err(|e| e.to_string())?;
+                directory_exists(self.save_root())?;
+            }
+        } else {
+            values.remove(&key);
+        }
+        file.commit(&values).map_err(|e| e.to_string())
+    }
+
+    // A writable save file can narrow the automatic list, never expand
+    // executable authority beyond the trusted mapping and built-in policy.
+    pub fn choices(&self, game: &Game) -> Result<Vec<String>, String> {
+        let extension = extension(game);
+        let system = &game.system.id;
+        let ids = bundled_core(system, &extension)
+            .into_iter()
+            .chain(defaults(system).iter().copied())
+            .chain(self.preferences.systems.get(system).map(String::as_str));
+        let mut result = Vec::new();
+        for source in &self.sources {
+            if directory_exists(&source.directory)? {
+                for id in ids.clone() {
+                    if !result.iter().any(|known| known == id)
+                        && source.find(id, Some(&extension))?.is_some()
+                    {
+                        result.push(id.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
+
     pub fn resolve(&self, game: &Game) -> Result<SelectedCore, String> {
         if let Storage::Library { system, save } = &self.storage {
             directory_exists(system)?;
             directory_exists(save)?;
         }
-        let preferred = self.preferences.emulator(game);
+        let file = self.selections()?;
+        let saved_game = file.values().get(&Self::key(game, false));
+        let saved_system = file.values().get(&Self::key(game, true));
+        let configured_game = self.preferences.game(game);
+        let saved =
+            saved_game.or_else(|| configured_game.is_none().then_some(saved_system).flatten());
+        if let Some(id) = saved
+            && !self.choices(game)?.contains(id)
+        {
+            return Err("Saved emulator unavailable. Change or clear it in Game Actions.".into());
+        }
+        let preferred = saved.map(String::as_str).or(configured_game).or_else(|| {
+            self.preferences
+                .systems
+                .get(&game.system.id)
+                .map(String::as_str)
+        });
         let system = &game.system.id;
-        let extension = game
-            .path
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let extension = extension(game);
         let builtin = bundled_core(system, &extension);
         let candidates: Vec<_> = match preferred {
             Some(id) => vec![id],
@@ -267,16 +363,29 @@ impl Resolver {
             // An explicit per-game/system choice can intentionally use an
             // unadvertised format, e.g. a playlist handled by a mapped core.
             #[cfg(feature = "playback")]
-            extension: preferred.is_none().then(|| extension.clone()),
+            extension: (preferred.is_none() || saved.is_some()).then(|| extension.clone()),
         };
+        let mut missing_firmware = None;
         for source in &self.sources {
             if !directory_exists(&source.directory)? {
                 continue;
             }
             for &id in &candidates {
-                if let Some(path) =
-                    source.find(id, preferred.is_none().then_some(extension.as_str()))?
-                {
+                if let Some(path) = source.find(
+                    id,
+                    (preferred.is_none() || saved.is_some()).then_some(extension.as_str()),
+                )? {
+                    if let (Layout::Library, Storage::Library { system, .. }) =
+                        (&source.layout, &self.storage)
+                        && let Err(error) = metadata::check_firmware(&path, system)
+                    {
+                        if preferred.is_some() {
+                            return Err(error);
+                        }
+                        // Still in preflight: no core has been opened.
+                        missing_firmware.get_or_insert(error);
+                        continue;
+                    }
                     return Ok(selected(path));
                 }
             }
@@ -287,6 +396,9 @@ impl Resolver {
             && mapping.extensions().any(|ext| ext == extension)
         {
             return Ok(selected(mapping.path.clone()));
+        }
+        if let Some(error) = missing_firmware {
+            return Err(error);
         }
         if candidates.is_empty() {
             return Err(format!(

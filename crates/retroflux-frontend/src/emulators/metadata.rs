@@ -5,10 +5,27 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+mod firmware;
+
 const MAX_BYTES: u64 = 64 * 1024;
 
 /// Only an unambiguous list can rule out a candidate. Never open the library.
 pub(super) fn supports(library: &Path, extension: &str) -> Option<bool> {
+    if !valid_extension(extension) {
+        return None;
+    }
+    parse(&read_info(library)?, extension)
+}
+
+/// Missing or uncertain metadata leaves the decision to the selected core.
+pub(super) fn check_firmware(library: &Path, system: &Path) -> Result<(), String> {
+    let Some(text) = read_info(library) else {
+        return Ok(());
+    };
+    firmware::check(&text, system)
+}
+
+fn read_info(library: &Path) -> Option<String> {
     let id = library
         .file_name()?
         .to_str()?
@@ -18,7 +35,6 @@ pub(super) fn supports(library: &Path, extension: &str) -> Option<bool> {
         || !id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        || !valid_extension(extension)
     {
         return None;
     }
@@ -37,7 +53,7 @@ pub(super) fn supports(library: &Path, extension: &str) -> Option<bool> {
     if bytes as u64 != meta.len() {
         return None;
     }
-    parse(&text, extension)
+    Some(text)
 }
 
 fn valid_extension(value: &str) -> bool {
@@ -46,6 +62,23 @@ fn valid_extension(value: &str) -> bool {
 
 fn parse(text: &str, extension: &str) -> Option<bool> {
     let mut result = None;
+    for (key, value) in fields(text)? {
+        if key.eq_ignore_ascii_case("supported_extensions") {
+            if result.is_some() || !value.split('|').all(valid_extension) {
+                return None;
+            }
+            result = Some(
+                value
+                    .split('|')
+                    .any(|ext| ext.eq_ignore_ascii_case(extension)),
+            );
+        }
+    }
+    result
+}
+
+fn fields(text: &str) -> Option<Vec<(&str, &str)>> {
+    let mut fields = Vec::new();
     for line in text.lines() {
         if line.bytes().any(|b| b.is_ascii_control() && b != b'\t') {
             return None;
@@ -64,18 +97,9 @@ fn parse(text: &str, extension: &str) -> Option<bool> {
             return None;
         }
         let value = field(value.trim_ascii_start())?;
-        if key.eq_ignore_ascii_case("supported_extensions") {
-            if result.is_some() || !value.split('|').all(valid_extension) {
-                return None;
-            }
-            result = Some(
-                value
-                    .split('|')
-                    .any(|ext| ext.eq_ignore_ascii_case(extension)),
-            );
-        }
+        fields.push((key, value));
     }
-    result
+    Some(fields)
 }
 
 fn field(value: &str) -> Option<&str> {

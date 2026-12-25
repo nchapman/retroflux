@@ -16,17 +16,40 @@ pub struct MenuPreferences {
     defaults: Choices,
     file: OptionFile,
     game: Option<String>,
+    legacy_game: Option<String>,
 }
 
 impl MenuPreferences {
     pub fn open(file: OptionFile, content: Option<&Path>, defaults: Choices) -> io::Result<Self> {
-        let game = content.map(std::path::absolute).transpose()?.map(|path| {
-            let key = blake3::hash(path.as_os_str().as_encoded_bytes());
-            format!("game.{key}.")
-        });
+        let mut legacy_game = None;
+        let game = if let Some(content) = content {
+            let absolute = std::path::absolute(content)?;
+            // Preferences can also be opened before content exists.
+            let path = match absolute.canonicalize() {
+                Ok(path) => path,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => absolute.clone(),
+                Err(e) => return Err(e),
+            };
+            let scope = |path: &Path| {
+                let key = blake3::hash(path.as_os_str().as_encoded_bytes());
+                format!("game.{key}.")
+            };
+            if absolute != path {
+                legacy_game = Some(scope(&absolute));
+            }
+            Some(scope(&path))
+        } else {
+            None
+        };
         let mut frontend = fields(file.values(), SYSTEM, "frontend.");
         let mut overrides = fields(file.values(), SYSTEM, "core.");
         if let Some(scope) = &game {
+            // Prefer the resolved key as a unit. An old spelling is a fallback,
+            // never a second layer of overrides on top of a newer save.
+            let scope = match &legacy_game {
+                Some(old) if !file.values().keys().any(|key| key.starts_with(scope)) => old,
+                _ => scope,
+            };
             frontend.extend(fields(file.values(), scope, "frontend."));
             for key in fields(file.values(), scope, "core-default.").keys() {
                 overrides.remove(key);
@@ -42,6 +65,7 @@ impl MenuPreferences {
             defaults,
             file,
             game,
+            legacy_game,
         })
     }
 
@@ -56,7 +80,7 @@ impl MenuPreferences {
     pub fn save(&mut self, for_game: bool, frontend: &Choices, core: &Choices) -> io::Result<()> {
         let mut values = self.file.values().clone();
         // Either replace this game's differences or promote them to the system.
-        if let Some(game) = &self.game {
+        for game in self.game.iter().chain(&self.legacy_game) {
             values.retain(|key, _| !key.starts_with(game));
         }
         let mut inherited_frontend = self.frontend_defaults.clone();
@@ -125,6 +149,54 @@ mod tests {
 
     fn choice(value: &str) -> Choices {
         Choices::from([("mode.音".into(), value.into())])
+    }
+
+    #[test]
+    fn game_keys_follow_resolved_content_across_path_spellings() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = OptionFile::open(dir.path(), dir.path()).unwrap();
+        let open = |path: &Path| {
+            MenuPreferences::open(cli.open_menu().unwrap(), Some(path), Choices::new()).unwrap()
+        };
+        let path = dir.path().join("game.rom");
+        std::fs::write(&path, b"game").unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let alternate = dir.path().join("sub/../game.rom");
+        open(&alternate)
+            .save(true, &choice("wide"), &choice("fast"))
+            .unwrap();
+        assert_eq!(open(&path).core, choice("fast"));
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("alias.rom");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert_eq!(open(&link).frontend, choice("wide"));
+        }
+        let other = dir.path().join("sub/game.rom");
+        std::fs::write(&other, b"game").unwrap();
+        assert!(open(&other).core.is_empty());
+    }
+
+    #[test]
+    fn saving_from_an_old_spelling_migrates_its_game_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = OptionFile::open(dir.path(), dir.path()).unwrap();
+        let open = |path: &Path| {
+            MenuPreferences::open(cli.open_menu().unwrap(), Some(path), Choices::new()).unwrap()
+        };
+        let path = dir.path().join("game.rom");
+        let alternate = dir.path().join("sub/../game.rom");
+        // Missing content uses the original absolute (unresolved) key.
+        open(&alternate)
+            .save(true, &Choices::new(), &choice("fast"))
+            .unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(&path, b"game").unwrap();
+        let mut prefs = open(&alternate);
+        assert_eq!(prefs.core, choice("fast"));
+        prefs.save(true, &Choices::new(), &choice("slow")).unwrap();
+        assert_eq!(open(&path).core, choice("slow"));
+        assert_eq!(cli.open_menu().unwrap().values().len(), 1);
     }
 
     #[test]

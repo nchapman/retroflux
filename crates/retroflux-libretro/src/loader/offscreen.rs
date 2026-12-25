@@ -165,6 +165,10 @@ impl<S> std::borrow::BorrowMut<S> for OffscreenVideo<S> {
 }
 
 impl<S: VideoSink> VideoSink for OffscreenVideo<S> {
+    fn set_rotation(&mut self, turns: u32) -> bool {
+        self.inner.set_rotation(turns)
+    }
+
     fn graphics(&mut self) -> Option<&mut dyn Graphics> {
         Some(self)
     }

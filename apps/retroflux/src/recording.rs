@@ -44,6 +44,13 @@ pub(super) fn arguments(run: Command) -> Command {
 
 /// Hash the selected archive member, distinguishing no content from an empty file.
 pub(super) fn content_id(session: &LibretroSession) -> AppResult<[u8; 32]> {
+    if let Some(subsystem) = session.subsystem() {
+        return Ok(retroflux_runtime::SubsystemIdentity::new(
+            &subsystem.ident,
+            session.component_readers(),
+        )?
+        .content_id());
+    }
     Ok(retroflux_recording::content_id(session.content_reader()?)?)
 }
 

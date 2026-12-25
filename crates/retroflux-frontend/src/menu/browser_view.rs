@@ -322,7 +322,11 @@ fn entry_row<'a>(browser: &Browser, entry: &'a Entry, index: usize) -> CleanRow<
         .trailing(trailing)
 }
 
-pub(super) fn action_rows(browser: &Browser, play: bool) -> Vec<(&'static str, Icon, Message)> {
+pub(super) fn action_rows(
+    browser: &Browser,
+    play: bool,
+    emulator: bool,
+) -> Vec<(&'static str, Icon, Message)> {
     let details = if browser.linked_selected() {
         ("Open folder", Icon::Folder)
     } else {
@@ -338,6 +342,9 @@ pub(super) fn action_rows(browser: &Browser, play: bool) -> Vec<(&'static str, I
     }
     if play {
         rows.push(("Start Fresh", Icon::Reset, Message::StartFresh));
+        if emulator {
+            rows.push(("Emulator", Icon::Controller, Message::Emulator));
+        }
     }
     rows.push(("Sort & filter", Icon::Sliders, Message::Organize));
     rows.push(("Settings", Icon::Gear, Message::Settings));

@@ -7,8 +7,17 @@ struct Vertex {
 @vertex fn vertex(@builtin(vertex_index) index: u32) -> Vertex {
     // Avoid a dynamically indexed local array: Naga 31 emits ArrayStride
     // on the function-local SPIR-V variable, invalid on Vulkan.
-    let uv = vec2f(select(0., 2., index == 1u), select(0., 2., index == 2u));
-    return Vertex(vec4f(uv * vec2f(2, -2) + vec2f(-1, 1), 0, 1), uv);
+    // first_vertex selects a triangle without another binding or pipeline.
+    let corner = index % 3u;
+    let uv = vec2f(select(0., 2., corner == 1u), select(0., 2., corner == 2u));
+    var source = uv;
+    switch index / 3u {
+        case 1u: { source = vec2f(1. - uv.y, uv.x); }
+        case 2u: { source = vec2f(1.) - uv; }
+        case 3u: { source = vec2f(uv.y, 1. - uv.x); }
+        default: {}
+    }
+    return Vertex(vec4f(uv * vec2f(2, -2) + vec2f(-1, 1), 0, 1), source);
 }
 
 @group(0) @binding(0) var pixels: texture_2d<f32>;

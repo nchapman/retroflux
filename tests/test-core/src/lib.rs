@@ -4,6 +4,7 @@ mod capabilities;
 mod hardware;
 mod observe;
 mod options;
+mod subsystem;
 
 use std::cell::{Cell, RefCell};
 use std::env;
@@ -30,6 +31,7 @@ struct Core {
     save: *const c_char,
     frame: u32,
     firmware_color: u16,
+    persistent: *const u8,
 }
 
 fn scenario() -> String {
@@ -176,6 +178,9 @@ extern "C" fn retro_set_environment(callback: Environment) {
             };
             assert!(core.request(GET_VARIABLE, &mut missing));
             assert!(missing.value.is_null());
+        }
+        if core.scenario.starts_with("save-subsystem") {
+            core.register_subsystem();
         }
         core.register_options();
         if core.scenario != "requires-content" {
@@ -370,6 +375,9 @@ extern "C" fn retro_get_system_av_info(out: *mut AvInfo) {
 extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
     // Cell permits frontend writes between calls without borrowing Core.
     with_core(|core| match id {
+        257..=259 if core.scenario.starts_with("save-subsystem") => {
+            SAVE_RAM.with(|ram| ram[(id - 256) as usize].as_ptr().cast())
+        }
         RETRO_MEMORY_SYSTEM_RAM
             if matches!(core.scenario.as_str(), "diff-null" | "state-memory-invalid")
                 && core.frame == 2 =>
@@ -399,6 +407,11 @@ extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
 #[unsafe(no_mangle)]
 extern "C" fn retro_get_memory_size(id: u32) -> usize {
     with_core(|core| match id {
+        257..=259 if core.scenario.starts_with("save-subsystem") => {
+            trace(&format!("memory={id}"));
+            usize::from(!(id == 258 && core.frame > 0 && core.scenario == "save-subsystem-resize"))
+        }
+        RETRO_MEMORY_SAVE_RAM if core.scenario.starts_with("save-subsystem") => 1,
         RETRO_MEMORY_SYSTEM_RAM if core.scenario == "diff-missing" && core.frame == 2 => 0,
         RETRO_MEMORY_SYSTEM_RAM
             if core.scenario.starts_with("diff") || core.scenario.starts_with("state-memory") =>
@@ -706,6 +719,11 @@ extern "C" fn retro_unload_game() {
 extern "C" fn retro_deinit() {
     with_core(|core| {
         trace("deinit");
+        if !core.persistent.is_null() {
+            // SAFETY: The persistent left-hand component is valid through deinit.
+            let first = unsafe { *core.persistent };
+            trace(&format!("persistent={first}"));
+        }
         core.probe_storage(None);
         if core.scenario == "off-thread-deinit" {
             core.check_off_thread();

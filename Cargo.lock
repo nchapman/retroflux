@@ -2748,6 +2748,7 @@ dependencies = [
 name = "retroflux-video"
 version = "0.2.0"
 dependencies = [
+ "ash",
  "pollster",
  "retroflux-core",
  "retroflux-gpu",

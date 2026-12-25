@@ -218,6 +218,7 @@ impl Renderer {
         gl: &glow::Context,
         size: Size,
         viewport: Option<Rect>,
+        rotation: retroflux_video::Rotation,
         composition: &NativeComposition,
     ) -> Result<(), String> {
         if viewport.is_some() {
@@ -229,25 +230,26 @@ impl Renderer {
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
             gl.clear(glow::COLOR_BUFFER_BIT);
             if let Some((x, y, w, h)) = viewport {
+                let filtered = rotation.size((w, h));
                 let mut input = self.retained.texture;
                 let (&last, intermediate) =
                     self.programs.split_last().unwrap_or((&self.nearest, &[]));
                 for (i, &program) in intermediate.iter().enumerate() {
                     let target = &mut self.scratch[i % 2];
                     // Menu-only redraws can reuse the previous offscreen result.
-                    if self.filtered_size != Some((w, h)) {
+                    if self.filtered_size != Some(filtered) {
                         self.filtered_size = None;
-                        target.resize(gl, (w, h))?;
+                        target.resize(gl, filtered)?;
                         target.attach(gl, self.output)?;
-                        gl.viewport(0, 0, w as i32, h as i32);
+                        gl.viewport(0, 0, filtered.0 as i32, filtered.1 as i32);
                         gl.clear(glow::COLOR_BUFFER_BIT);
-                        triangle(gl, program, input);
+                        triangle(gl, program, input, Default::default());
                     }
                     input = target.texture;
                 }
                 gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
                 gl.viewport(x as i32, (size.1 - y - h) as i32, w as i32, h as i32);
-                triangle(gl, last, input);
+                triangle(gl, last, input, rotation);
             }
         }
         if let Some(overlay) = &composition.overlay {
@@ -257,7 +259,7 @@ impl Renderer {
             self.overlay.resize(gl, (0, 0))?;
         }
         check(gl, "drawing GL composition")?;
-        self.filtered_size = viewport.map(|(_, _, w, h)| (w, h));
+        self.filtered_size = viewport.map(|(_, _, w, h)| rotation.size((w, h)));
         Ok(())
     }
 
@@ -303,20 +305,25 @@ impl Renderer {
         unsafe {
             gl.viewport(x as i32, (size.1 - y) as i32 - height, width, height);
             gl.enable(glow::BLEND);
-            triangle(gl, self.nearest, self.overlay.texture);
+            triangle(gl, self.nearest, self.overlay.texture, Default::default());
             gl.disable(glow::BLEND);
         }
         Ok(())
     }
 }
 
-fn triangle(gl: &glow::Context, program: glow::Program, input: glow::Texture) {
+fn triangle(
+    gl: &glow::Context,
+    program: glow::Program,
+    input: glow::Texture,
+    rotation: retroflux_video::Rotation,
+) {
     // SAFETY: Private context with a bound VAO. The shared vertex shader
     // generates all three vertices from gl_VertexID.
     unsafe {
         gl.use_program(Some(program));
         gl.bind_texture(glow::TEXTURE_2D, Some(input));
-        gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        gl.draw_arrays(glow::TRIANGLES, rotation.first_vertex() as i32, 3);
     }
 }
 

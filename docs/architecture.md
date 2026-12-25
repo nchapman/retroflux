@@ -15,7 +15,13 @@ For public API examples and host responsibilities, see [Build your own frontend]
 `retroflux-frontend`. Each platform hosts it; each supporting package provides
 one capability. Lab, SDK consumers and explicit CLI tools can use the packages
 independently. They don't define a second set of interactive launch rules.
-See the [consolidation checklist](frontend-plan.md) for outstanding work.
+See the [consolidation checklist](frontend-plan.md) for decisions and evidence.
+When adding an interactive app, register it in [the boundary check](../tools/check_frontend.py).
+New hosts and cross-host actions must extend the
+[application matrix](../crates/retroflux-frontend/src/application/tests.rs) and
+[selection tests](../crates/retroflux-frontend/src/emulators/resolver/tests.rs)
+where applicable. Exercise behavior, including unsupported capabilities,
+rather than testing that two wrappers happen to call the same helper.
 
 All interactive hosts use the same [resolver](../crates/retroflux-frontend/src/emulators/resolver.rs).
 Locations supply file naming, authorization and storage layout. One candidate

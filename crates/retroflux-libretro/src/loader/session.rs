@@ -12,7 +12,7 @@ use retroflux_libretro_sys::{retro_game_geometry, retro_system_av_info, retro_sy
 use super::callbacks::{self, invoke};
 use super::disc;
 use super::environment::Environment;
-use super::{CoreOption, CoreOptionCategory, LibretroCore};
+use super::{CoreOption, CoreOptionCategory, LibretroCore, Subsystem, SubsystemMemory};
 use crate::CoreError;
 use crate::content::Content;
 
@@ -28,7 +28,7 @@ pub enum MemoryRegion {
 
 enum MemoryTransfer<'a> {
     Size,
-    Snapshot(&'a mut Vec<u8>),
+    Snapshot(MemoryRegion, &'a mut Vec<u8>),
     Read(&'a mut [u8]),
     Restore(&'a [u8]),
 }
@@ -46,7 +46,8 @@ pub struct Directories {
 pub struct LibretroSession {
     core: LibretroCore,
     env: Environment,
-    content: Option<Content>,
+    content: Vec<Option<Content>>,
+    subsystem: Option<usize>,
     initialized: bool,
     loaded: bool,
     state: State,
@@ -59,6 +60,11 @@ enum State {
     Active,
     Shutdown,
     Failed,
+}
+
+enum Launch<'a> {
+    Ordinary(Option<&'a Path>),
+    Subsystem(&'a str, &'a [Option<&'a Path>]),
 }
 
 impl LibretroCore {
@@ -82,6 +88,28 @@ impl LibretroCore {
         directories: Directories,
         options: BTreeMap<String, String>,
     ) -> Result<LibretroSession, CoreError> {
+        self.launch(host, Launch::Ordinary(content), directories, options)
+    }
+
+    /// Load exactly one entry per advertised ROM, using None for optional gaps.
+    pub fn start_with_subsystem(
+        self,
+        host: &mut Host<'_>,
+        ident: &str,
+        slots: &[Option<&Path>],
+        directories: Directories,
+        options: BTreeMap<String, String>,
+    ) -> Result<LibretroSession, CoreError> {
+        self.launch(host, Launch::Subsystem(ident, slots), directories, options)
+    }
+
+    fn launch(
+        self,
+        host: &mut Host<'_>,
+        content: Launch<'_>,
+        directories: Directories,
+        options: BTreeMap<String, String>,
+    ) -> Result<LibretroSession, CoreError> {
         let mut env = Environment::new(directories, options)?;
         env.path = self.path.clone();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -95,7 +123,8 @@ impl LibretroCore {
         let mut session = LibretroSession {
             core: self,
             env,
-            content: None,
+            content: Vec::new(),
+            subsystem: None,
             initialized: false,
             loaded: false,
             state: State::Active,
@@ -120,6 +149,11 @@ impl LibretroCore {
 }
 
 impl LibretroSession {
+    /// Accepted counter-clockwise quarter turns. Raw captures stay in core order.
+    pub fn rotation(&self) -> u32 {
+        self.env.rotation
+    }
+
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub fn presents_natively(&self) -> bool {
         self.env.native.is_some()
@@ -138,6 +172,7 @@ impl LibretroSession {
             .native
             .as_ref()
             .ok_or_else(|| CoreError::Hardware("no native window".into()))?;
+        window.set_rotation(self.env.rotation);
         window.update(scale, composition);
         if redraw && let Some(hw) = &mut self.env.hardware {
             hw.redraw_native()?;
@@ -210,7 +245,7 @@ impl LibretroSession {
         Ok(())
     }
 
-    fn initialize(&mut self, host: &mut Host<'_>, path: Option<&Path>) -> Result<(), CoreError> {
+    fn initialize(&mut self, host: &mut Host<'_>, launch: Launch<'_>) -> Result<(), CoreError> {
         // The environment setter can make requests immediately. Check for failure
         // and shutdown between exports, not just at the end of initialization.
         macro_rules! register {
@@ -250,28 +285,61 @@ impl LibretroSession {
         register!(retro_set_input_poll, poll);
         register!(retro_set_input_state, input);
 
-        self.content = match path {
-            Some(path) => Some(Content::prepare(path, &info, &overrides)?),
-            None if self.env.no_game => None,
-            None => return Err(CoreError::ContentRequired),
+        self.content = match launch {
+            Launch::Ordinary(Some(path)) => vec![Some(Content::prepare(path, &info, &overrides)?)],
+            Launch::Ordinary(None) if self.env.no_game => Vec::new(),
+            Launch::Ordinary(None) => return Err(CoreError::ContentRequired),
+            Launch::Subsystem(ident, paths) => {
+                let index = self
+                    .env
+                    .subsystems
+                    .iter()
+                    .position(|s| s.ident == ident)
+                    .ok_or_else(|| CoreError::Content(format!("unknown subsystem {ident:?}")))?;
+                self.subsystem = Some(index);
+                self.env.subsystems[index].prepare(paths, &info, &overrides)?
+            }
         };
         self.core_name = info.name;
         self.core_version = info.version;
-        let game = self.content.as_ref().map(|content| {
-            *self.env.game_info_ext = content.extended();
-            content.game_info()
-        });
+        let special = self.subsystem().map(|s| s.id);
+        let mut games = Vec::new();
+        if !self.content.is_empty() {
+            self.env.game_info_ext.clear();
+            for slot in &self.content {
+                let (game, ext) = match slot {
+                    Some(content) => (content.game_info(), content.extended()),
+                    // SAFETY: Both descriptors contain only pointers, sizes and flags.
+                    None => unsafe { std::mem::zeroed() },
+                };
+                games.push(game);
+                self.env.game_info_ext.push(ext);
+            }
+        }
         self.env.loading = true;
         let load = invoke(&mut self.env, Some(host), false, || {
-            let pointer = game.as_ref().map_or(ptr::null(), ptr::from_ref);
-            // SAFETY: The descriptor lives through this call and the session owns
-            // the backing storage through teardown. Null is negotiated above.
-            self.loaded = unsafe { (self.core.exports.retro_load_game)(pointer) };
+            // SAFETY: Both arrays preserve slot order and borrow session-owned
+            // storage through teardown. Only negotiated no-game passes null.
+            self.loaded = unsafe {
+                match special {
+                    Some(id) => {
+                        (self.core.exports.retro_load_game_special)(id, games.as_ptr(), games.len())
+                    }
+                    None => (self.core.exports.retro_load_game)(
+                        games.first().map_or(ptr::null(), ptr::from_ref),
+                    ),
+                }
+            };
         });
         self.env.loading = false;
         load?;
         self.check_shutdown()?;
         if !self.loaded {
+            if special.is_some() {
+                return Err(CoreError::Content(
+                    "the core rejected the content in retro_load_game_special".into(),
+                ));
+            }
             return Err(CoreError::LoadRejected);
         }
         #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -606,7 +674,84 @@ impl LibretroSession {
     /// Selected content bytes for identification. Full-path content must
     /// remain unchanged while loaded. No-content runs have no reader.
     pub fn content_reader(&self) -> std::io::Result<Option<Box<dyn std::io::Read + '_>>> {
-        self.content.as_ref().map(Content::reader).transpose()
+        if self.subsystem.is_some() {
+            return Err(std::io::Error::other(
+                "use component_readers for subsystem content",
+            ));
+        }
+        self.content
+            .first()
+            .and_then(Option::as_ref)
+            .map(Content::reader)
+            .transpose()
+    }
+
+    pub fn subsystems(&self) -> &[Subsystem] {
+        &self.env.subsystems
+    }
+
+    pub fn subsystem(&self) -> Option<&Subsystem> {
+        self.subsystem.map(|index| &self.env.subsystems[index])
+    }
+
+    /// Selected bytes in slot order, preserving absent optional components.
+    pub fn component_readers(
+        &self,
+    ) -> impl Iterator<Item = std::io::Result<Option<Box<dyn std::io::Read + '_>>>> {
+        self.content
+            .iter()
+            .map(|slot| slot.as_ref().map(Content::reader).transpose())
+    }
+
+    /// Persistent memory for present slots only. Slot indices are zero-based.
+    pub fn subsystem_memory(&self) -> impl Iterator<Item = (usize, &SubsystemMemory)> {
+        self.subsystem()
+            .into_iter()
+            .flat_map(|s| s.roms.iter())
+            .zip(&self.content)
+            .enumerate()
+            .filter(|(_, (_, slot))| slot.is_some())
+            .flat_map(|(index, (rom, _))| rom.memory.iter().map(move |m| (index, m)))
+    }
+
+    pub fn subsystem_memory_size(
+        &mut self,
+        host: &mut Host<'_>,
+        id: u32,
+    ) -> Result<usize, CoreError> {
+        self.transfer_subsystem(host, id, MemoryTransfer::Size)
+    }
+
+    pub fn read_subsystem_memory(
+        &mut self,
+        host: &mut Host<'_>,
+        id: u32,
+        bytes: &mut [u8],
+    ) -> Result<(), CoreError> {
+        self.transfer_subsystem(host, id, MemoryTransfer::Read(bytes))?;
+        Ok(())
+    }
+
+    pub fn restore_subsystem_memory(
+        &mut self,
+        host: &mut Host<'_>,
+        id: u32,
+        bytes: &[u8],
+    ) -> Result<(), CoreError> {
+        self.transfer_subsystem(host, id, MemoryTransfer::Restore(bytes))?;
+        Ok(())
+    }
+
+    fn transfer_subsystem(
+        &mut self,
+        host: &mut Host<'_>,
+        id: u32,
+        transfer: MemoryTransfer<'_>,
+    ) -> Result<usize, CoreError> {
+        if !self.subsystem_memory().any(|(_, memory)| memory.id == id) {
+            return Err(CoreError::SaveRam("undeclared subsystem memory"));
+        }
+        self.transfer_memory(host, id, transfer)
     }
 
     // Final reads may follow a clean shutdown, but must never revive the session.
@@ -629,7 +774,11 @@ impl LibretroSession {
         region: MemoryRegion,
     ) -> Result<Vec<u8>, CoreError> {
         let mut bytes = Vec::new();
-        self.transfer_memory(host, region, MemoryTransfer::Snapshot(&mut bytes))?;
+        self.transfer_memory(
+            host,
+            region as u32,
+            MemoryTransfer::Snapshot(region, &mut bytes),
+        )?;
         Ok(bytes)
     }
 
@@ -638,14 +787,13 @@ impl LibretroSession {
     fn transfer_memory(
         &mut self,
         host: &mut Host<'_>,
-        region: MemoryRegion,
+        id: u32,
         transfer: MemoryTransfer<'_>,
     ) -> Result<usize, CoreError> {
         if matches!(transfer, MemoryTransfer::Restore(_)) && self.state != State::Active {
             return Err(CoreError::Ended);
         }
         let state = self.begin_read()?;
-        let id = region as u32;
         let size = invoke(&mut self.env, Some(host), false, || {
             // SAFETY: The content is loaded, even after a shutdown step.
             unsafe { (self.core.exports.retro_get_memory_size)(id) }
@@ -654,13 +802,13 @@ impl LibretroSession {
             self.check_shutdown()?;
         }
         if let Some(report) = &mut self.env.report {
-            match region {
-                MemoryRegion::SaveRam => report.ram = Some(size),
-                MemoryRegion::Rtc => report.rtc = Some(size),
+            match id {
+                RETRO_MEMORY_SAVE_RAM => report.ram = Some(size),
+                RETRO_MEMORY_RTC => report.rtc = Some(size),
                 _ => {}
             }
         }
-        transfer.check_size(region, size)?;
+        transfer.check_size(size)?;
         if size != 0 {
             let data = invoke(&mut self.env, Some(host), false, || {
                 // SAFETY: Query the same region on the owner thread.
@@ -670,11 +818,11 @@ impl LibretroSession {
                 self.check_shutdown()?;
             }
             if data.is_null() {
-                return Err(transfer.invalid(region, "nonempty region has a null pointer"));
+                return Err(transfer.invalid("nonempty region has a null pointer"));
             }
             // SAFETY: The open contract guarantees initialized readable bytes
             // until the next export. Only persistent regions support restoration.
-            unsafe { transfer.apply(region, data.cast(), size) };
+            unsafe { transfer.apply(data.cast(), size) };
         }
         self.state = state;
         Ok(size)
@@ -871,22 +1019,32 @@ impl Session for LibretroSession {
             self.state = State::Shutdown;
             return Ok(Step::Shutdown);
         }
+        // A request after refresh (or on a repeat/skipped frame) still
+        // changes the retained image. Never run the core to repaint it.
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        if let Some(window) = &self.env.native
+            && window.set_rotation(self.env.rotation)
+            && self.env.has_video
+            && let Some(hw) = &mut self.env.hardware
+        {
+            hw.redraw_native()?;
+        }
         self.state = State::Active;
         Ok(Step::Continue)
     }
 }
 
 impl MemoryTransfer<'_> {
-    fn invalid(&self, region: MemoryRegion, reason: &'static str) -> CoreError {
+    fn invalid(&self, reason: &'static str) -> CoreError {
         match self {
-            MemoryTransfer::Snapshot(_) => CoreError::Memory(region, reason),
+            MemoryTransfer::Snapshot(region, _) => CoreError::Memory(*region, reason),
             _ => CoreError::SaveRam(reason),
         }
     }
 
-    fn check_size(&self, region: MemoryRegion, size: usize) -> Result<(), CoreError> {
+    fn check_size(&self, size: usize) -> Result<(), CoreError> {
         if size > 16 * 1024 * 1024 {
-            return Err(self.invalid(region, "region exceeds 16 MiB"));
+            return Err(self.invalid("region exceeds 16 MiB"));
         }
         let expected = match self {
             MemoryTransfer::Read(bytes) => bytes.len(),
@@ -894,7 +1052,7 @@ impl MemoryTransfer<'_> {
             _ => size,
         };
         if expected != size {
-            return Err(self.invalid(region, "region size changed or buffer length differs"));
+            return Err(self.invalid("region size changed or buffer length differs"));
         }
         Ok(())
     }
@@ -902,15 +1060,14 @@ impl MemoryTransfer<'_> {
     /// # Safety
     /// `data` must be readable for `size` initialized bytes, exclusively writable
     /// for restores, and disjoint from any matching-length transfer buffer.
-    unsafe fn apply(self, region: MemoryRegion, data: *mut u8, size: usize) {
+    unsafe fn apply(self, data: *mut u8, size: usize) {
         match self {
             Self::Size => {}
             Self::Restore(bytes) => {
-                assert!(matches!(region, MemoryRegion::SaveRam | MemoryRegion::Rtc));
                 // SAFETY: Only restores require exclusive writable core memory.
                 unsafe { std::slice::from_raw_parts_mut(data, size) }.copy_from_slice(bytes);
             }
-            Self::Snapshot(bytes) => {
+            Self::Snapshot(_, bytes) => {
                 // SAFETY: The caller guarantees a readable region through this copy.
                 bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(data, size) });
             }
@@ -924,32 +1081,32 @@ impl MemoryTransfer<'_> {
 
 impl SaveRam for LibretroSession {
     fn save_ram_size(&mut self, host: &mut Host<'_>) -> Result<usize, CoreError> {
-        self.transfer_memory(host, MemoryRegion::SaveRam, MemoryTransfer::Size)
+        self.transfer_memory(host, RETRO_MEMORY_SAVE_RAM, MemoryTransfer::Size)
     }
 
     fn read_save_ram(&mut self, host: &mut Host<'_>, bytes: &mut [u8]) -> Result<(), CoreError> {
-        self.transfer_memory(host, MemoryRegion::SaveRam, MemoryTransfer::Read(bytes))?;
+        self.transfer_memory(host, RETRO_MEMORY_SAVE_RAM, MemoryTransfer::Read(bytes))?;
         Ok(())
     }
 
     fn restore_save_ram(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
-        self.transfer_memory(host, MemoryRegion::SaveRam, MemoryTransfer::Restore(bytes))?;
+        self.transfer_memory(host, RETRO_MEMORY_SAVE_RAM, MemoryTransfer::Restore(bytes))?;
         Ok(())
     }
 }
 
 impl Rtc for LibretroSession {
     fn rtc_size(&mut self, host: &mut Host<'_>) -> Result<usize, CoreError> {
-        self.transfer_memory(host, MemoryRegion::Rtc, MemoryTransfer::Size)
+        self.transfer_memory(host, RETRO_MEMORY_RTC, MemoryTransfer::Size)
     }
 
     fn read_rtc(&mut self, host: &mut Host<'_>, bytes: &mut [u8]) -> Result<(), CoreError> {
-        self.transfer_memory(host, MemoryRegion::Rtc, MemoryTransfer::Read(bytes))?;
+        self.transfer_memory(host, RETRO_MEMORY_RTC, MemoryTransfer::Read(bytes))?;
         Ok(())
     }
 
     fn restore_rtc(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
-        self.transfer_memory(host, MemoryRegion::Rtc, MemoryTransfer::Restore(bytes))?;
+        self.transfer_memory(host, RETRO_MEMORY_RTC, MemoryTransfer::Restore(bytes))?;
         Ok(())
     }
 }
@@ -1109,9 +1266,9 @@ mod tests {
     fn memory_snapshot_copies_read_only_storage() {
         static DATA: [u8; 4] = [0, 1, 128, 255];
         let mut bytes = Vec::new();
-        let transfer = MemoryTransfer::Snapshot(&mut bytes);
+        let transfer = MemoryTransfer::Snapshot(MemoryRegion::VideoRam, &mut bytes);
         // SAFETY: DATA is initialized, immutable, and independent of the destination.
-        unsafe { transfer.apply(MemoryRegion::VideoRam, DATA.as_ptr().cast_mut(), DATA.len()) };
+        unsafe { transfer.apply(DATA.as_ptr().cast_mut(), DATA.len()) };
         assert_eq!(bytes, DATA);
         assert_ne!(bytes.as_ptr(), DATA.as_ptr());
     }
@@ -1119,17 +1276,16 @@ mod tests {
     #[test]
     fn memory_sizes_are_checked_before_access() {
         let mut bytes = Vec::new();
-        let snapshot = MemoryTransfer::Snapshot(&mut bytes);
-        let region = MemoryRegion::SystemRam;
-        snapshot.check_size(region, 0).unwrap();
-        snapshot.check_size(region, 16 * 1024 * 1024).unwrap();
+        let snapshot = MemoryTransfer::Snapshot(MemoryRegion::SystemRam, &mut bytes);
+        snapshot.check_size(0).unwrap();
+        snapshot.check_size(16 * 1024 * 1024).unwrap();
         assert!(matches!(
-            snapshot.check_size(region, 16 * 1024 * 1024 + 1),
+            snapshot.check_size(16 * 1024 * 1024 + 1),
             Err(CoreError::Memory(MemoryRegion::SystemRam, _))
         ));
-        assert!(snapshot.check_size(region, usize::MAX).is_err());
+        assert!(snapshot.check_size(usize::MAX).is_err());
         assert!(matches!(
-            MemoryTransfer::Restore(&[1]).check_size(MemoryRegion::Rtc, 0),
+            MemoryTransfer::Restore(&[1]).check_size(0),
             Err(CoreError::SaveRam(_))
         ));
     }

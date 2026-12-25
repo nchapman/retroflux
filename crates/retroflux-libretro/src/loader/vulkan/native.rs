@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use ash::{Device, Entry, vk};
+use retroflux_video::surface::{Rebuild, Recovery, Redraw, vulkan, vulkan_error};
 
 use super::super::NativeWindow;
 use super::context::Context;
@@ -50,18 +51,12 @@ pub(super) struct Presenter {
     normalize: Pipeline,
     slots: Vec<Slot>,
     chain: Option<Swapchain>,
-    outdated: bool,
-    surface: SurfaceState,
+    recovery: Recovery,
+    redraw: Redraw,
+    suboptimal: bool,
     missed: bool,
     #[cfg(test)]
-    pub(super) acquire_error: Option<vk::Result>,
-}
-
-#[derive(PartialEq)]
-enum SurfaceState {
-    Live,
-    Lost,
-    Replaced,
+    pub(super) acquire_errors: std::collections::VecDeque<vk::Result>,
 }
 
 impl Drop for Presenter {
@@ -81,23 +76,39 @@ impl Presenter {
         window: NativeWindow,
         shared: Arc<Shared>,
     ) -> Result<Self, String> {
+        let mut recovery = Recovery::default();
+        let chain = if let Some(size) = window.drawable_size() {
+            recovery
+                .acquire(
+                    |work| {
+                        if work == Rebuild::Surface {
+                            ctx.recreate_surface(entry)?;
+                        }
+                        Swapchain::try_create(entry, ctx, size)
+                    },
+                    |error| vulkan_error(error.as_ref()),
+                )
+                .map_err(|e| e.to_string())?
+                .flatten()
+        } else {
+            None
+        };
         let mut output = Self {
             entry,
             device: ctx.device.clone(),
             queue: ctx.queue,
             shared,
-            chain: window
-                .drawable_size()
-                .map_or(Ok(None), |size| Swapchain::try_create(entry, ctx, size))?,
+            chain,
             window,
             scene: Scene::default(),
             normalize: Pipeline::normalize(&ctx.device)?,
             slots: Vec::with_capacity(SLOT_COUNT),
-            outdated: false,
-            surface: SurfaceState::Live,
+            recovery,
+            redraw: Redraw::default(),
+            suboptimal: false,
             missed: false,
             #[cfg(test)]
-            acquire_error: None,
+            acquire_errors: Default::default(),
         };
         for _ in 0..SLOT_COUNT {
             let commands = Readback::new(ctx)?;
@@ -130,15 +141,6 @@ impl Presenter {
         result
     }
 
-    fn lost_surface(&mut self) -> Result<(), &'static str> {
-        if self.surface != SurfaceState::Live {
-            return Err("replacement Vulkan surface lost before first present");
-        }
-        self.surface = SurfaceState::Lost;
-        self.outdated = true;
-        Ok(())
-    }
-
     pub fn retire_next(&self) -> Result<(), &'static str> {
         self.slots[self.shared.next_index() as usize]
             .commands
@@ -150,7 +152,26 @@ impl Presenter {
             // Still submit core work and retain the frame for restoration.
             return Ok(None);
         };
-        if self.outdated || self.chain.as_ref().is_none_or(|chain| chain.size != size) {
+        let mut recovery = std::mem::take(&mut self.recovery);
+        let result = recovery.acquire(
+            |work| self.try_acquire(ctx, slot, size, work),
+            |error| vulkan_error(error.as_ref()),
+        );
+        self.recovery = recovery;
+        result.map(Option::flatten).map_err(|error| {
+            eprintln!("Hardware video: {error}");
+            "acquiring Vulkan swapchain image"
+        })
+    }
+
+    fn try_acquire(
+        &mut self,
+        ctx: &Context,
+        slot: usize,
+        size: (u32, u32),
+        work: Rebuild,
+    ) -> Result<Option<u32>, Box<dyn std::error::Error>> {
+        if work != Rebuild::None || self.chain.as_ref().is_none_or(|chain| chain.size != size) {
             self.drain()?;
             // A resize can happen while paused. Don't keep superseded targets
             // alive in dormant core slots; the current scene stays independent.
@@ -159,18 +180,10 @@ impl Presenter {
                 slot.upload = None;
             }
             self.chain = None;
-            if self.surface == SurfaceState::Lost {
-                ctx.recreate_surface(self.entry).map_err(|e| {
-                    eprintln!("Hardware video: {e}");
-                    "recreating Vulkan surface"
-                })?;
-                self.surface = SurfaceState::Replaced;
+            if work == Rebuild::Surface {
+                ctx.recreate_surface(self.entry)?;
             }
-            self.chain = Swapchain::try_create(self.entry, ctx, size).map_err(|e| {
-                eprintln!("Hardware video: {e}");
-                "recreating Vulkan swapchain"
-            })?;
-            self.outdated = false;
+            self.chain = Swapchain::try_create(self.entry, ctx, size)?;
         }
         let Some(chain) = self.chain.as_ref() else {
             return Ok(None);
@@ -194,28 +207,12 @@ impl Presenter {
             }
         };
         #[cfg(test)]
-        let result = self.acquire_error.take().map_or_else(acquire, Err);
+        let result = self.acquire_errors.pop_front().map_or_else(acquire, Err);
         #[cfg(not(test))]
         let result = acquire();
-        match result {
-            Ok((index, suboptimal)) => {
-                // Fixed panels may remain suboptimal indefinitely. Like RetroArch
-                // 909983a vulkan_common.c:8102–8121, wait for an actual size
-                // change or OUT_OF_DATE rather than rebuilding every frame.
-                self.outdated = suboptimal && self.window.handheld_surface().is_none();
-                Ok(Some(index))
-            }
-            Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => Ok(None),
-            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
-                self.outdated = true;
-                Ok(None)
-            }
-            Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
-                self.lost_surface()?;
-                Ok(None)
-            }
-            Err(_) => Err("acquiring Vulkan swapchain image"),
-        }
+        let (index, suboptimal) = result?;
+        self.suboptimal = suboptimal;
+        Ok(Some(index))
     }
 
     pub fn capture(
@@ -252,11 +249,11 @@ impl Presenter {
             // Retry a one-shot UI change once, without consuming core work.
             self.render(ctx, REDRAW, Frame::default(), None)?;
         }
-        if self.missed
-            && self.window.drawable_size().is_some()
-            && let Some(host) = self.window.handheld_surface()
-        {
-            host.request_redraw();
+        if self.missed && self.window.drawable_size().is_some() {
+            self.redraw.missed();
+            if self.redraw.take() {
+                self.window.request_redraw();
+            }
         }
         Ok(())
     }
@@ -297,22 +294,25 @@ impl Presenter {
         // Normally already retired by retire_next. Redraw uses its own slot;
         // also cover a retry after queue_present failed before index advance.
         self.slots[index].commands.wait(&self.shared)?;
-        let recorded = self.record(ctx, index, &mut frame, fresh);
-        let slot = &self.slots[index];
-        let image = match recorded {
-            Ok(image) => image,
-            Err(error) => {
-                // Consume any acquisition, valid core commands and signals even
-                // on rejection. Recreate before reusing an unpresented image.
-                self.outdated = true;
-                slot.commands.submit(ctx, &self.shared, frame)?;
-                return Err(error);
-            }
-        };
-        self.missed = self.window.handheld_surface().is_some();
-        if image.is_none() && fresh.is_none() {
+        // Fatal acquisition errors (including device loss) must not take the
+        // recording-error path and submit more work on a failed device.
+        let image = self.acquire(ctx, index)?;
+        self.missed = true;
+        if image.is_some() {
+            frame.waits.push(self.slots[index].available);
+        } else if fresh.is_none() {
             return Ok(false);
         }
+        if let Err(error) = self.record(ctx, index, image, &mut frame, fresh) {
+            // Consume any acquisition, valid core commands and signals even
+            // on rejection. Recreate before reusing an unpresented image.
+            self.recovery.abandon();
+            self.slots[index]
+                .commands
+                .submit(ctx, &self.shared, frame)?;
+            return Err(error);
+        }
+        let slot = &self.slots[index];
         // Only reacquiring THIS image lets us signal this semaphore again.
         let finished = image.map(|i| self.chain.as_ref().unwrap().targets[i as usize].finished);
         slot.commands
@@ -328,9 +328,10 @@ impl Presenter {
         &mut self,
         ctx: &Context,
         index: usize,
+        image: Option<u32>,
         frame: &mut Frame,
         fresh: Option<Fresh>,
-    ) -> Result<Option<u32>, &'static str> {
+    ) -> Result<(), &'static str> {
         if let Some(fresh) = fresh {
             super::check_dimensions(fresh.extent.width, fresh.extent.height)?;
             frame
@@ -338,16 +339,7 @@ impl Presenter {
                 .ok_or("Vulkan frame without set_image")?
                 .validate_native(ctx.family)?;
         }
-        let mut image = self.acquire(ctx, index)?;
-        if image.is_none() && self.outdated {
-            image = self.acquire(ctx, index)?;
-        }
         let slot = &mut self.slots[index];
-        if image.is_some() {
-            frame.waits.push(slot.available);
-        } else if fresh.is_none() {
-            return Ok(None);
-        }
         // The slot is retired before publication (or explicitly above
         // for UI). Keep old GPU resources alive only in in-flight slots.
         slot.scene = self.scene.clone();
@@ -385,6 +377,7 @@ impl Presenter {
                     }
                 });
             let output = Output {
+                rotation: self.window.rotation(),
                 overlay: &chain.overlay,
                 format: chain.format,
                 layout: vk::ImageLayout::PRESENT_SRC_KHR,
@@ -409,7 +402,7 @@ impl Presenter {
         unsafe { self.device.end_command_buffer(cmd) }
             .map_err(|_| "recording Vulkan presentation")?;
         frame.commands.push(cmd);
-        Ok(image)
+        Ok(())
     }
 
     fn present_image(&mut self, image: u32, finished: vk::Semaphore) -> Result<bool, &'static str> {
@@ -426,27 +419,21 @@ impl Presenter {
                 chain.loader.queue_present(self.queue, &info)
             })
         });
-        match result {
-            Ok(suboptimal) => {
-                self.surface = SurfaceState::Live;
-                self.missed = false;
-                self.window.presented(call);
-                self.outdated |= suboptimal && self.window.handheld_surface().is_none();
-                Ok(false)
-            }
-            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
-                self.outdated = true;
-                Ok(true)
-            }
-            Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
-                self.lost_surface()?;
-                Ok(true)
-            }
-            Err(_) => {
-                self.outdated = true;
-                Err("presenting Vulkan swapchain image")
-            }
+        // A fixed panel can stay suboptimal indefinitely. Rebuild it only
+        // for an actual resize or invalidation, not a successful swap.
+        let result = result.map(|suboptimal| {
+            (self.suboptimal || suboptimal) && self.window.handheld_surface().is_none()
+        });
+        let shown = self.recovery.presented(result, vulkan).map_err(|error| {
+            eprintln!("Hardware video: {error}");
+            "presenting Vulkan swapchain image"
+        })?;
+        if shown {
+            self.missed = false;
+            self.redraw.presented();
+            self.window.presented(call);
         }
+        Ok(!shown)
     }
 }
 

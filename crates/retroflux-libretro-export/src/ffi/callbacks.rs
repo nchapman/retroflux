@@ -428,6 +428,20 @@ pub(super) struct VideoBridge<'a> {
 }
 
 impl VideoSink for VideoBridge<'_> {
+    fn set_rotation(&mut self, turns: u32) -> bool {
+        let Some(env) = self.bridge.cb.environment else {
+            return false;
+        };
+        let mut rotation = turns % 4;
+        // SAFETY: The registered callback borrows one unsigned integer synchronously.
+        unsafe {
+            env(
+                sys::RETRO_ENVIRONMENT_SET_ROTATION,
+                (&raw mut rotation).cast(),
+            )
+        }
+    }
+
     fn graphics(&mut self) -> Option<&mut dyn retroflux_core::graphics::Graphics> {
         self.bridge.hardware.borrow().as_ref()?;
         Some(self)

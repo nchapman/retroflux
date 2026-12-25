@@ -113,3 +113,118 @@ fn readback_is_tightly_packed_and_restores_core_state() {
         );
     }
 }
+
+#[test]
+#[cfg_attr(target_os = "linux", ignore = "requires desktop EGL")]
+fn context_loss_stops_readback_and_revokes_teardown() {
+    use std::cell::Cell;
+
+    thread_local! {
+        static ERROR: Cell<u32> = const { Cell::new(glow::NO_ERROR) };
+    }
+    extern "system" fn get_error() -> u32 {
+        ERROR.take()
+    }
+    unsafe extern "C" fn callback() {}
+    // SAFETY: Only integers, bools and optional callbacks.
+    let mut request: retro_hw_render_callback = unsafe { std::mem::zeroed() };
+    request.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
+    request.context_reset = Some(callback);
+    request.context_destroy = Some(callback);
+    let mut core = Gl::create(request).unwrap();
+    let _ = core.prepare(1, 1).unwrap();
+    let current = core.bind().unwrap();
+    // SAFETY: Use the current driver's dispatch except for the matching
+    // glGetError ABI. Inject a single loss report, not a wedged driver.
+    let gl = unsafe {
+        glow::Context::from_loader_function_cstr(|name| {
+            if name == c"glGetError" {
+                get_error as *const _
+            } else {
+                core.proc_address(name)
+                    .map_or(std::ptr::null(), |f| f as *const _)
+            }
+        })
+    };
+    core.target.as_mut().unwrap().gl = gl;
+    let hw = Hardware::Gl(Box::new(core));
+    assert!(hw.destroy_callback().is_some());
+    let mut pixels = Vec::new();
+    ERROR.set(glow::INVALID_ENUM);
+    hw.read(1, 1, &mut pixels).unwrap();
+    ERROR.set(glow::CONTEXT_LOST);
+    assert!(hw.read(1, 1, &mut pixels).is_err());
+    // A fallback transfer in the same callback must not retry the lost target.
+    assert!(hw.read(1, 1, &mut pixels).is_err());
+    drop(current);
+    assert!(hw.bind().is_err());
+    assert!(hw.destroy_callback().is_none());
+}
+
+#[test]
+#[cfg_attr(target_os = "linux", ignore = "requires desktop EGL")]
+fn gl_negotiation_commits_only_the_first_success_during_load() {
+    use crate::loader::{Directories, environment::Environment};
+
+    unsafe extern "C" fn callback() {}
+    let set = |env: &mut Environment, request: &mut retro_hw_render_callback| {
+        // SAFETY: The descriptor is initialized and writable for this command.
+        unsafe {
+            env.command(
+                None,
+                false,
+                RETRO_ENVIRONMENT_SET_HW_RENDER,
+                std::ptr::from_mut(request).cast(),
+            )
+        }
+    };
+    for api in [HardwareApi::Auto, HardwareApi::GlCore] {
+        let mut env = Environment::new(
+            Directories {
+                system: ".".into(),
+                save: ".".into(),
+            },
+            Default::default(),
+        )
+        .unwrap();
+        env.api = api;
+        // SAFETY: Only integers, bools and optional callbacks.
+        let mut request: retro_hw_render_callback = unsafe { std::mem::zeroed() };
+        request.context_reset = Some(callback);
+        request.context_destroy = Some(callback);
+        request.cache_context = true;
+        request.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
+        assert!(!set(&mut env, &mut request));
+        env.loading = true;
+        request.context_type = RETRO_HW_CONTEXT_OPENGL;
+        assert!(!set(&mut env, &mut request));
+        assert!(request.get_current_framebuffer.is_none() && request.get_proc_address.is_none());
+        assert!(env.hardware.is_none());
+        request.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
+        let mut replacement = request;
+        replacement.context_destroy = None;
+        assert!(set(&mut env, &mut request));
+        assert!(request.get_current_framebuffer.is_some() && request.get_proc_address.is_some());
+        assert!(!set(&mut env, &mut replacement));
+        assert!(
+            replacement.get_current_framebuffer.is_none() && replacement.get_proc_address.is_none()
+        );
+        env.loading = false;
+        let hw = env.hardware.as_mut().unwrap();
+        assert!(hw.destroy_callback().is_none());
+        let reset = hw.prepare(2, 2, env.negotiation).unwrap();
+        assert!(hw.prepare(2, 2, env.negotiation).is_err());
+        let _current = hw.bind().unwrap();
+        // SAFETY: The test callback has no arguments and its context is current.
+        unsafe { reset() };
+        assert_ne!(hw.framebuffer(), 0);
+        assert!(hw.destroy_callback().is_some());
+        let Hardware::Gl(core) = hw else {
+            panic!("expected GL")
+        };
+        let gl = &core.target.as_ref().unwrap().gl;
+        // SAFETY: Both hosts request desktop GL >= 3.3, current above.
+        let profile = unsafe { gl.get_parameter_i32(glow::CONTEXT_PROFILE_MASK) };
+        assert_ne!(profile as u32 & glow::CONTEXT_CORE_PROFILE_BIT, 0);
+    }
+}

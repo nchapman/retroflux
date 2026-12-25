@@ -492,6 +492,58 @@ fn checkpoint_conflict_is_visible_and_a_rejected_load_never_publishes_battery() 
 }
 
 #[test]
+fn paused_load_and_reset_report_the_restored_disc_immediately() {
+    const CHILD: &str = "RETROFLUX_DISC_FIXTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "paused_load_and_reset_report_the_restored_disc_immediately",
+            ])
+            .env(CHILD, "1")
+            .env("RETROFLUX_SCENARIO", "state-disc")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = support::TestDir::new("drive");
+    let core = support::build_cdylib_profile("retroflux-test-core", None, true);
+    let rom = dir.0.join("game.diag");
+    std::fs::write(&rom, b"test").unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        move || {
+            #[allow(unsafe_code)]
+            // SAFETY: One synchronous workspace diagnostic core in an isolated process.
+            unsafe { LibretroCore::open(core) }.map_err(|e| e.to_string())
+        },
+        move || wake.send(()).unwrap(),
+        |_, _| panic!("unexpected resume"),
+    )
+    .unwrap();
+    for (command, expected) in [
+        (Command::ChangeDisc(1), 1),
+        (Command::Save, 1),
+        (Command::ChangeDisc(0), 0),
+        (Command::Load, 1),
+        (Command::Reset, 0),
+    ] {
+        game.screen().unwrap().control.command(command);
+        let status = next(&mut game, &wakes);
+        assert_eq!(
+            status.settings.unwrap().disc.unwrap().current,
+            Some(expected),
+            "{}",
+            status.message
+        );
+    }
+    game.finish().unwrap();
+}
+
+#[test]
 fn failed_teardown_preserves_the_last_pause_checkpoint() {
     const CHILD: &str = "RETROFLUX_TEARDOWN_FIXTURE";
     if std::env::var_os(CHILD).is_none() {

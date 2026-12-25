@@ -115,7 +115,7 @@ impl Chain {
         &'a mut self,
         encoder: &mut wgpu::CommandEncoder,
         frame: &'a Frame,
-        rect: Viewport,
+        viewport_size: (u32, u32),
         create: impl Fn((u32, u32)) -> Image,
     ) -> (&'a Image, Option<&'a wgpu::RenderPipeline>) {
         let source = self.source.run(
@@ -125,13 +125,9 @@ impl Chain {
             frame.fresh,
             &create,
         );
-        let image = self.viewport.run(
-            encoder,
-            source,
-            (rect.width, rect.height),
-            frame.fresh,
-            create,
-        );
+        let image = self
+            .viewport
+            .run(encoder, source, viewport_size, frame.fresh, create);
         (image, self.output.as_ref())
     }
 }
@@ -175,7 +171,12 @@ impl Stage {
         };
         for (index, pipeline) in self.pipelines.iter().enumerate() {
             let target = &self.targets[index % 2];
-            input.draw(&mut render_pass(encoder, &target.view), pipeline, rect);
+            input.draw(
+                &mut render_pass(encoder, &target.view),
+                pipeline,
+                rect,
+                Default::default(),
+            );
             input = target;
         }
         input

@@ -52,6 +52,23 @@ fn cli() -> Command {
                         .help("Content file (omit only if the core supports it)"),
                 )
                 .arg(
+                    Arg::new("subsystem")
+                        .long("subsystem")
+                        .value_name("IDENT")
+                        .requires("component")
+                        .conflicts_with("content")
+                        .help("Load a named libretro subsystem instead of ordinary content"),
+                )
+                .arg(
+                    Arg::new("component")
+                        .long("component")
+                        .value_name("PATH")
+                        .requires("subsystem")
+                        .action(ArgAction::Append)
+                        .value_parser(value_parser!(PathBuf))
+                        .help("Repeat once per subsystem slot, in order; use - for an empty optional slot"),
+                )
+                .arg(
                     Arg::new("headless")
                         .long("headless")
                         .action(ArgAction::SetTrue)
@@ -84,7 +101,7 @@ fn cli() -> Command {
                     Arg::new("no-save-ram")
                         .long("no-save-ram")
                         .action(ArgAction::SetTrue)
-                        .help("Skip frontend save RAM and RTC loading and saving"),
+                        .help("Skip frontend battery saves, including RTC and subsystem memory"),
                 )
                 .arg(
                     Arg::new("save-dir")

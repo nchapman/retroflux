@@ -365,6 +365,20 @@ fn negotiation_generation_and_commit_through_foreign_callbacks() {
         retro_unload_game();
         retro_deinit();
 
+        // Back-to-back lost contexts may reuse names. Even if the final
+        // replacement fails, no earlier renderer can receive destroy.
+        start();
+        reset();
+        reset();
+        FAIL_CREATE.set(true);
+        reset();
+        destroy();
+        retro_run();
+        retro_unload_game();
+        retro_deinit();
+        assert_eq!(LOG.take(), [Register, Create, Create, Create, Shutdown]);
+        FAIL_CREATE.set(false);
+
         start();
         FAIL_CREATE.set(true);
         reset();

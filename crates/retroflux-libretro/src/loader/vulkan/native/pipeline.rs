@@ -363,6 +363,7 @@ impl Pipeline {
         viewport: vk::Rect2D,
         source: &Source,
         constants: [u32; 4],
+        rotation: retroflux_video::Rotation,
     ) {
         let set = self.sets[slot];
         let image = [vk::DescriptorImageInfo::default()
@@ -397,7 +398,7 @@ impl Pipeline {
                 0,
                 frame.as_flattened(),
             );
-            device.cmd_draw(cmd, 3, 1, 0, 0);
+            device.cmd_draw(cmd, 3, 1, rotation.first_vertex(), 0);
         }
     }
 }
