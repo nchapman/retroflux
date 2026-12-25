@@ -23,6 +23,25 @@ fn controller_samples_keep_ports_separate_and_clear_together_on_suspend() {
 }
 
 #[test]
+fn quit_dequeues_save_then_stop_instead_of_pending_resume() {
+    let playback = Playback {
+        controls: Arc::default(),
+        worker: None,
+    };
+    playback.send(Command::Resume);
+    playback.command(Action::Save);
+    playback.command(Action::Quit);
+    assert!(matches!(
+        playback.controls.next(None),
+        Event::Action(Action::Save)
+    ));
+    assert!(matches!(
+        playback.controls.next(None),
+        Event::Control(Command::Stop)
+    ));
+}
+
+#[test]
 fn video_only_resume_primes_the_converter_without_overriding_audio_rates() {
     let mut mode = AvInfo {
         geometry: retroflux_core::Geometry {
