@@ -157,7 +157,9 @@ both GL families in one build. Keep EGL out of the SDK and exporter.
 
 1. Choose an EGL config for the requested API and surface. Request the
    minor version where EGL 1.5 or `EGL_KHR_create_context` permits it.
-   Otherwise request the major and verify the result. On the owner thread,
+   Otherwise request the major and verify the result. If the ES 3 config
+   bit is unknown or matches nothing, try an ES 2-compatible config without
+   reducing the requested client major. On the owner thread,
    make the candidate current and check actual GLES version, dispatch and
    requested capabilities. Restore the previous API and current bindings.
    On refusal release the candidate; never terminate another owner's display.

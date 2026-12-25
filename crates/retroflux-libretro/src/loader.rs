@@ -119,7 +119,9 @@ pub struct LibretroCore {
 }
 
 impl LibretroCore {
-    /// Request a surface only if the core negotiates hardware rendering.
+    /// Request a surface during hardware negotiation. If headless desktop GL
+    /// is unavailable, a preference query can also request the window to probe
+    /// Wayland GL. The same window is retained for subsequent negotiation.
     /// Returning None leaves presentation to the ordinary video sink.
     ///
     /// # Safety

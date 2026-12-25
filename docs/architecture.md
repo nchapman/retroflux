@@ -681,7 +681,10 @@ Standalone playback has one [window loop](../apps/retroflux/src/windowed.rs)
 and one [GameScreen](../crates/retroflux-frontend/src/game.rs). During
 `SET_HW_RENDER` on Linux the session can request a dedicated window before
 device creation. If Wayland is available the session thread presents on
-the core device. Software cores never request a surface during load.
+the core device. If headless GL is unavailable, a hardware preference query
+can request the window early to probe Wayland GL. The probe releases its
+temporary surface, and negotiation reuses the window. Cores that never
+query or request hardware still load without a surface.
 The launcher already owns a renderer and doesn't lend its surface.
 If Wayland GL setup fails, or frontend-owned Vulkan setup fails before
 reset, use offscreen rendering. Never replay a core's device negotiation

@@ -208,6 +208,49 @@ impl Environment {
         accepted
     }
 
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    fn request_native_window(&mut self) {
+        if let Some(request) = self.request_window.take() {
+            self.native = request();
+        }
+    }
+
+    // Probe before the first reply or immediately after negotiation, whichever
+    // comes first. A first query from context_reset already has EGL current.
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    fn probe_preference(&mut self, accepted: Option<u32>) {
+        use super::{HardwareApi, hardware::gles};
+
+        if self.preference.is_some() {
+            return;
+        }
+        self.preference = match self.api {
+            HardwareApi::Auto => {
+                let tag = accepted.unwrap_or_else(|| {
+                    gles::desktop_preference(
+                        #[cfg(feature = "gpu")]
+                        || {
+                            self.request_native_window();
+                            self.native.clone()
+                        },
+                    )
+                });
+                Some((tag, true))
+            }
+            HardwareApi::SharedGles(_) => {
+                let (tag, flexible) = gles::preference(self.api);
+                // The accepted worker still proves support even if the driver
+                // cannot allocate another context for probing.
+                Some(if tag == RETRO_HW_CONTEXT_NONE {
+                    (accepted.unwrap_or(tag), false)
+                } else {
+                    (tag, flexible)
+                })
+            }
+            _ => None,
+        };
+    }
+
     /// The caller guarantees the public header's pointer contract for this command.
     pub(super) unsafe fn command(
         &mut self,
@@ -222,19 +265,12 @@ impl Environment {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER if !data.is_null() => {
                     #[cfg(all(target_os = "linux", feature = "gles"))]
-                    if matches!(
-                        self.api,
-                        super::HardwareApi::Auto | super::HardwareApi::SharedGles(_)
-                    ) {
-                        let (preferred, flexible) = *self.preference.get_or_insert_with(|| {
-                            if self.api == super::HardwareApi::Auto {
-                                (super::hardware::gles::desktop_preference(), true)
-                            } else {
-                                super::hardware::gles::preference(self.api)
-                            }
-                        });
-                        data.cast::<u32>().write(preferred);
-                        return flexible;
+                    {
+                        self.probe_preference(None);
+                        if let Some((preferred, flexible)) = self.preference {
+                            data.cast::<u32>().write(preferred);
+                            return flexible;
+                        }
                     }
                     data.cast::<u32>().write(match self.api {
                         super::HardwareApi::Vulkan => RETRO_HW_CONTEXT_VULKAN,
@@ -284,9 +320,7 @@ impl Environment {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 RETRO_ENVIRONMENT_SET_HW_RENDER if self.loading && self.hardware.is_none() => {
                     #[cfg(all(target_os = "linux", feature = "gpu"))]
-                    if let Some(request) = self.request_window.take() {
-                        self.native = request();
-                    }
+                    self.request_native_window();
                     let accepted = super::hardware::negotiate(
                         &mut self.hardware,
                         self.api,
@@ -295,6 +329,10 @@ impl Environment {
                         &mut self.native,
                     );
                     if accepted {
+                        #[cfg(all(target_os = "linux", feature = "gles"))]
+                        self.probe_preference(Some(
+                            (*data.cast::<retro_hw_render_callback>()).context_type,
+                        ));
                         // Flycast sends null between hardware frames without first
                         // querying GET_CAN_DUPE. Still require a repeat-capable sink.
                         self.can_dupe = host.is_some_and(|h| h.video.supports_repeat());

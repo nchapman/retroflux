@@ -88,7 +88,9 @@ pub struct GlesOutput {
 
 /// A preference is a hint, not a commitment. Never run a core's stateful
 /// negotiation hooks or touch its callback slots during a capability probe.
-pub(in crate::loader) fn desktop_preference() -> u32 {
+pub(in crate::loader) fn desktop_preference(
+    #[cfg(feature = "gpu")] window: impl FnOnce() -> Option<crate::NativeWindow>,
+) -> u32 {
     let desktop = retro_hw_render_callback {
         context_type: retroflux_libretro_sys::RETRO_HW_CONTEXT_OPENGL_CORE,
         version_major: 3,
@@ -96,6 +98,26 @@ pub(in crate::loader) fn desktop_preference() -> u32 {
         ..descriptor(GlesRequirements::new(GlesVersion::Es20))
     };
     if Gl::create(desktop).is_ok() {
+        return desktop.context_type;
+    }
+    without_headless_gl(
+        #[cfg(feature = "gpu")]
+        desktop,
+        #[cfg(feature = "gpu")]
+        window().as_ref(),
+    )
+}
+
+pub(super) fn without_headless_gl(
+    #[cfg(feature = "gpu")] desktop: retro_hw_render_callback,
+    #[cfg(feature = "gpu")] native: Option<&crate::NativeWindow>,
+) -> u32 {
+    // The Wayland platform can be available without MESA_platform_surfaceless.
+    // Drop the probe (including its temporary surface) before actual negotiation.
+    #[cfg(feature = "gpu")]
+    if let Some(window) = native
+        && super::native::create(desktop, window).is_ok()
+    {
         return desktop.context_type;
     }
     if super::Vulkan::new()
@@ -148,6 +170,46 @@ impl GlesOutput {
     }
 }
 
+fn pbuffer_config<C>(
+    major: u8,
+    mut choose: impl FnMut(egl::Int) -> Result<Option<C>, egl::Error>,
+) -> Result<C, String> {
+    // EGL 1.4 without KHR_create_context may not recognize the ES3 bit.
+    // A compatible config is not proof of the tier: GlesContext checks GL_VERSION.
+    if major == 3 {
+        match choose(egl::OPENGL_ES3_BIT) {
+            Ok(Some(config)) => return Ok(config),
+            Ok(None) | Err(egl::Error::BadAttribute) => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    choose(egl::OPENGL_ES2_BIT)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "no matching GLES pbuffer config".into())
+}
+
+fn worker_context<C>(
+    major: u8,
+    minor: u8,
+    mut create: impl FnMut(&[egl::Int]) -> Result<C, egl::Error>,
+) -> Result<C, egl::Error> {
+    let attrs = [
+        egl::CONTEXT_MAJOR_VERSION,
+        major.into(),
+        egl::CONTEXT_MINOR_VERSION,
+        minor.into(),
+        egl::NONE,
+    ];
+    let legacy = [egl::CONTEXT_CLIENT_VERSION, major.into(), egl::NONE];
+    if minor != 0 {
+        match create(&attrs) {
+            Err(egl::Error::BadAttribute | egl::Error::BadMatch) => {}
+            result => return result,
+        }
+    }
+    create(&legacy)
+}
+
 pub(super) fn create(
     api: HardwareApi,
     version: GlesVersion,
@@ -175,13 +237,8 @@ pub(super) fn create(
         (Gl::headless_display()?, None)
     };
     let (major, minor) = version.numbers();
-    let renderable = if major == 2 {
-        egl::OPENGL_ES2_BIT
-    } else {
-        egl::OPENGL_ES3_BIT
-    };
-    let config = egl
-        .choose_first_config(
+    let config = pbuffer_config(major, |renderable| {
+        egl.choose_first_config(
             display,
             &[
                 egl::SURFACE_TYPE,
@@ -191,27 +248,15 @@ pub(super) fn create(
                 egl::NONE,
             ],
         )
-        .map_err(|e| e.to_string())?
-        .ok_or("no matching GLES pbuffer config")?;
+    })?;
     let pbuffer = egl
         .create_pbuffer_surface(display, config, &[egl::WIDTH, 1, egl::HEIGHT, 1, egl::NONE])
         .map_err(|e| e.to_string())?;
     let previous = egl.query_api();
-    let attrs = [
-        egl::CONTEXT_MAJOR_VERSION,
-        major.into(),
-        egl::CONTEXT_MINOR_VERSION,
-        minor.into(),
-        egl::NONE,
-    ];
-    let legacy = [egl::CONTEXT_CLIENT_VERSION, major.into(), egl::NONE];
     let context = egl.bind_api(egl::OPENGL_ES_API).and_then(|()| {
-        egl.create_context(
-            display,
-            config,
-            share,
-            if minor == 0 { &legacy } else { &attrs },
-        )
+        worker_context(major, minor, |attrs| {
+            egl.create_context(display, config, share, attrs)
+        })
     });
     let _ = egl.bind_api(previous);
     let context = context.map_err(|e| {

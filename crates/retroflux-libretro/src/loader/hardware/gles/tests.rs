@@ -32,6 +32,79 @@ fn dedicated_tags_ignore_version_fields_but_explicit_versions_must_be_known() {
 }
 
 #[test]
+fn legacy_egl_can_offer_es3_without_minor_attributes_or_es3_configs() {
+    for unavailable in [Ok(None), Err(egl::Error::BadAttribute)] {
+        let config = pbuffer_config(3, |bit| match bit {
+            egl::OPENGL_ES3_BIT => unavailable,
+            egl::OPENGL_ES2_BIT => Ok(Some(7)),
+            _ => unreachable!(),
+        });
+        assert_eq!(config.unwrap(), 7);
+    }
+    let mut attempts = Vec::new();
+    let context = worker_context(3, 2, |attrs| {
+        attempts.push(attrs.to_vec());
+        if attrs == [egl::CONTEXT_CLIENT_VERSION, 3, egl::NONE] {
+            Ok(42)
+        } else {
+            Err(egl::Error::BadAttribute)
+        }
+    });
+    assert_eq!(context, Ok(42));
+    assert_eq!(
+        attempts[0],
+        [
+            egl::CONTEXT_MAJOR_VERSION,
+            3,
+            egl::CONTEXT_MINOR_VERSION,
+            2,
+            egl::NONE
+        ]
+    );
+    assert_eq!(attempts.len(), 2);
+}
+
+fn first_preference_with_current_worker(output: GlesOutput) {
+    use crate::loader::{Directories, environment::Environment};
+    use retroflux_libretro_sys::{
+        RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, RETRO_ENVIRONMENT_SET_HW_RENDER,
+    };
+
+    let mut env = Environment::new(
+        Directories {
+            system: ".".into(),
+            save: ".".into(),
+        },
+        Default::default(),
+    )
+    .unwrap();
+    env.api = HardwareApi::SharedGles(output);
+    let expected = preference(env.api);
+    assert_ne!(expected.0, retroflux_libretro_sys::RETRO_HW_CONTEXT_NONE);
+    env.loading = true;
+    let mut req = request();
+    req.context_type = RETRO_HW_CONTEXT_OPENGLES2;
+    // SAFETY: The request and output live through their respective callbacks.
+    unsafe {
+        assert!(env.command(
+            None,
+            true,
+            RETRO_ENVIRONMENT_SET_HW_RENDER,
+            (&raw mut req).cast()
+        ));
+        let _worker = env.hardware.as_ref().unwrap().bind().unwrap();
+        let mut tag = 0u32;
+        let flexible = env.command(
+            None,
+            true,
+            RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER,
+            (&raw mut tag).cast(),
+        );
+        assert_eq!((tag, flexible), expected);
+    }
+}
+
+#[test]
 #[ignore = "requires headless EGL with GLES texture sharing"]
 fn shared_frames_pin_their_slots_and_capture_only_on_request() {
     use crate::OffscreenVideo;
@@ -95,6 +168,7 @@ fn shared_frames_pin_their_slots_and_capture_only_on_request() {
             GlesOutput::current(textures).unwrap()
         }
     };
+    first_preference_with_current_worker(output);
     let mut host = OffscreenVideo::with_api(Leases(Vec::new()), HardwareApi::SharedGles(output));
     let video = Renderers::new().with::<GlesContext, Pattern>().video();
     let size = (3, 2);

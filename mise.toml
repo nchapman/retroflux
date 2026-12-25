@@ -329,7 +329,7 @@ set -eu
 test "$(uname -s)" = Linux || { echo 'hardware:check requires Linux Wayland' >&2; exit 1; }
 exec 9>>"$XDG_RUNTIME_DIR/retroflux-gpu.lock"
 flock -w 120 9
-cargo test --locked --release -p retroflux-libretro --features gpu --lib native -- --ignored --nocapture --test-threads=1
+cargo test --locked --release -p retroflux-libretro --features gpu,gles --lib native -- --ignored --nocapture --test-threads=1
 cargo test --locked --release -p retroflux --bin retroflux paused_menu_redraw -- --ignored --nocapture
 cargo test --locked --release -p retroflux --test hardware_bench ordinary_playback -- --ignored --nocapture
 """
