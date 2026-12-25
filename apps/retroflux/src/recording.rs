@@ -80,7 +80,7 @@ impl RecordingMode {
 
     pub fn budget(&self, limit: Option<usize>) -> AppResult<usize> {
         if let Self::Play(replay) = self {
-            let frames = usize::try_from(replay.frames)?;
+            let frames = usize::try_from(replay.frames())?;
             return Ok(limit.unwrap_or(frames).min(frames));
         }
         limit.ok_or_else(|| "headless playback requires --frames or --replay-input".into())
@@ -105,7 +105,7 @@ impl RecordingMode {
                 out.publish(steps, |_| Ok(()))?;
                 println!("Recorded {steps} input frames: {}", path.display());
             }
-            Self::Play(replay) => println!("Replayed {steps} of {} input frames", replay.frames),
+            Self::Play(replay) => println!("Replayed {steps} of {} input frames", replay.frames()),
             Self::Off => {}
         }
         Ok(())

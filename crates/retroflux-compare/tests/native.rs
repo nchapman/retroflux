@@ -337,7 +337,7 @@ fn rejects_invalid_selection_content_and_consumed_input() {
     );
     assert!(matches!(result, Err(Error::Recording(_))));
     let mut exhausted = replay();
-    for _ in 0..exhausted.frames {
+    for _ in 0..exhausted.frames() {
         exhausted.read_frame().unwrap();
     }
     let result = compare::<Reference, Candidate>(exhausted, Content::None, ALL, &[], &[]);

@@ -51,13 +51,13 @@ impl Recording {
         let mut replay = Replay::open(path)?;
         replay.check_controllers(false)?;
         replay.check_content(content_id(Some(rom))?)?;
-        if replay.frames > 10_000_000 {
+        if replay.frames() > 10_000_000 {
             return Err(invalid("trace input exceeds 10 million frames"));
         }
         let window = Window {
-            checksum: replay.checksum,
+            checksum: replay.checksum(),
             first,
-            frames: replay.frames as u32,
+            frames: replay.frames() as u32,
         };
         window.validate()?;
         let mut buttons = Vec::with_capacity(window.frames as usize);

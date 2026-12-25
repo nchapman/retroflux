@@ -191,17 +191,37 @@ impl InputSource for Frame {
     }
 }
 
+/// A verified recording whose identity and controller configuration are read-only.
+///
+/// ```compile_fail
+/// fn rewrite_identity(replay: &mut retroflux_recording::Replay) {
+///     replay.checksum[0] ^= 1;
+/// }
+/// ```
+/// ```compile_fail
+/// fn change_length(replay: &mut retroflux_recording::Replay) {
+///     replay.frames = 1;
+/// }
+/// ```
+/// ```compile_fail
+/// fn change_controllers(replay: &mut retroflux_recording::Replay) {
+///     replay.single_pad = false;
+/// }
+/// ```
+/// ```compile_fail
+/// fn remove_overrides(replay: &mut retroflux_recording::Replay) {
+///     replay.layout.reference.clear();
+/// }
+/// ```
 pub struct Replay {
     input: BufReader<File>,
     decoder: Option<blocks::Decoder>,
     remaining: u64,
     content: [u8; 32],
-    /// Select a digital joypad on port one and disconnect port two before stepping.
-    pub single_pad: bool,
-    /// Explicit overrides in ascending port order, empty for legacy, v1 and v2.
-    pub layout: ControllerLayout,
-    pub checksum: [u8; 32],
-    pub frames: u64,
+    single_pad: bool,
+    layout: ControllerLayout,
+    checksum: [u8; 32],
+    frames: u64,
 }
 
 impl Replay {
@@ -288,6 +308,26 @@ impl Replay {
             decoder,
             remaining: frames,
         })
+    }
+
+    /// Select a digital joypad on port one and disconnect port two before stepping.
+    pub fn single_pad(&self) -> bool {
+        self.single_pad
+    }
+
+    /// Explicit overrides in ascending port order, empty for legacy, v1 and v2.
+    pub fn layout(&self) -> &ControllerLayout {
+        &self.layout
+    }
+
+    /// Verified logical recording identity.
+    pub fn checksum(&self) -> [u8; 32] {
+        self.checksum
+    }
+
+    /// Total number of input steps, including those already consumed.
+    pub fn frames(&self) -> u64 {
+        self.frames
     }
 
     /// Number of whole input steps not yet consumed.
@@ -494,7 +534,7 @@ mod tests {
             assert!(!path.exists());
             let mut replay = Replay::open(tmp)?;
             replay.check_content(id)?;
-            assert_eq!(replay.frames, 1);
+            assert_eq!(replay.frames(), 1);
             assert_eq!(replay.read_frame()?, frame.0);
             Ok(())
         })?;

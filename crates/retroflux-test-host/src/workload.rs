@@ -260,8 +260,8 @@ impl Route {
         replay.check_controllers(false)?;
         replay.check_content(id)?;
         if replay.encoding() != self.encoding
-            || replay.frames != self.frames
-            || blake3::Hash::from(replay.checksum).to_string() != self.recording_checksum
+            || replay.frames() != self.frames
+            || blake3::Hash::from(replay.checksum()).to_string() != self.recording_checksum
         {
             return Err("recording differs from workload".into());
         }
@@ -276,8 +276,8 @@ impl Route {
     ) -> Result<(Vec<u8>, Vec<Frame>), CoreError> {
         let (content, mut replay) = self.open(resolve_archive)?;
         let mut frames = Vec::new();
-        frames.try_reserve_exact(usize::try_from(replay.frames)?)?;
-        for _ in 0..replay.frames {
+        frames.try_reserve_exact(usize::try_from(replay.frames())?)?;
+        for _ in 0..replay.frames() {
             frames.push(Frame(replay.read_frame()?));
         }
         Ok((content, frames))

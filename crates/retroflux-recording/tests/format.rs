@@ -20,7 +20,7 @@ fn create(path: &Path, count: usize) -> Result {
     }
     writer.publish(count, |tmp| {
         let replay = Replay::open(tmp)?;
-        assert_eq!(replay.frames, count as u64);
+        assert_eq!(replay.frames(), count as u64);
         Ok(())
     })
 }
@@ -43,7 +43,7 @@ fn encoding_is_repeatable_and_identity_survives_conversion_at_block_boundaries()
         assert_eq!(replay.encoding(), "zstd");
         let old = Replay::open(&legacy)?;
         assert_eq!(old.encoding(), "raw");
-        assert_eq!(replay.checksum, old.checksum);
+        assert_eq!(replay.checksum(), old.checksum());
         assert_eq!(replay.content(), [42; 32]);
         for step in 0..count {
             assert_eq!(replay.read_frame()?, sample(step).0);
@@ -118,13 +118,13 @@ fn single_pad_is_part_of_verified_input_identity() -> Result {
     assert!(Recording::create_with_controllers(&legacy, [42; 32], true).is_err());
     create(&legacy, 1)?;
     let defaults = Replay::open(&legacy)?;
-    assert!(!defaults.single_pad);
+    assert!(!defaults.single_pad());
     let mut writer = Recording::create_with_controllers(&path, [42; 32], true)?;
     writer.push(sample(0))?;
     writer.publish(1, |_| Ok(()))?;
     let mut replay = Replay::open(&path)?;
-    assert!(replay.single_pad);
-    assert_ne!(replay.checksum, defaults.checksum);
+    assert!(replay.single_pad());
+    assert_ne!(replay.checksum(), defaults.checksum());
     assert_eq!(replay.read_frame()?, sample(0).0);
     let mut bytes = fs::read(&path)?;
     assert_eq!(&bytes[..8], b"RFXRECD\x02");
@@ -158,7 +158,7 @@ fn empty_layout_preserves_v1_and_v2_headers_payloads_and_pins() -> Result {
         let path = dir.path().join(format!("{single_pad}.rfr"));
         record_layout(&path, single_pad, &empty)?;
         let replay = Replay::open(&path)?;
-        assert_eq!(replay.layout, empty);
+        assert_eq!(replay.layout(), &empty);
         replay.check_layout(single_pad, &empty)?;
         let version = if single_pad { 2 } else { 1 };
         let mut logical = b"RFXINPT".to_vec();
@@ -168,7 +168,7 @@ fn empty_layout_preserves_v1_and_v2_headers_payloads_and_pins() -> Result {
             logical.push(1);
         }
         logical.extend_from_slice(&sample(0).0);
-        assert_eq!(&replay.checksum, blake3::hash(&logical).as_bytes());
+        assert_eq!(&replay.checksum(), blake3::hash(&logical).as_bytes());
         if !single_pad {
             assert_eq!(&raw[..80], logical);
         }
@@ -183,7 +183,7 @@ fn empty_layout_preserves_v1_and_v2_headers_payloads_and_pins() -> Result {
         expected.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         expected.extend_from_slice(&payload);
         expected.extend_from_slice(&1u64.to_le_bytes());
-        expected.extend_from_slice(&replay.checksum);
+        expected.extend_from_slice(&replay.checksum());
         assert_eq!(fs::read(path)?, expected);
     }
     Ok(())
@@ -201,15 +201,15 @@ fn v3_canonicalizes_per_side_ports_and_verifies_the_entire_layout() -> Result {
     record_layout(&path, false, &layout)?;
     let mut replay = Replay::open(&path)?;
     assert_eq!(replay.encoding(), "zstd");
-    assert!(!replay.single_pad);
-    assert_eq!(replay.layout.reference, [(0, 0), (3, 0x87654321)]);
-    assert_eq!(replay.layout.candidate, layout.candidate);
+    assert!(!replay.single_pad());
+    assert_eq!(replay.layout().reference, [(0, 0), (3, 0x87654321)]);
+    assert_eq!(replay.layout().candidate, layout.candidate);
     assert_eq!(replay.read_frame()?, sample(0).0);
     replay.check_layout(false, &layout)?;
     assert!(replay.check_layout(true, &layout).is_err());
     assert!(replay.check_controllers(false).is_err());
     assert!(replay.check_controllers(true).is_err());
-    record_layout(&other, false, &replay.layout)?;
+    record_layout(&other, false, replay.layout())?;
     let good = fs::read(&path)?;
     assert_eq!(good, fs::read(other)?);
     assert_eq!(&good[..8], b"RFXRECD\x03");
@@ -220,7 +220,7 @@ fn v3_canonicalizes_per_side_ports_and_verifies_the_entire_layout() -> Result {
         .update(&[42; 32])
         .update(&config)
         .update(&sample(0).0);
-    assert_eq!(hash.finalize().as_bytes(), &replay.checksum);
+    assert_eq!(hash.finalize().as_bytes(), &replay.checksum());
     for (offset, value) in [(41, 10), (42, 1), (50, 2), (54, 0)] {
         let mut bad = good.clone();
         bad[offset] = value;
@@ -256,9 +256,9 @@ fn one_sided_disconnects_are_distinct_and_invalid_overrides_fail_closed() -> Res
     record_layout(&other, false, &candidate)?;
     let replay = Replay::open(&path)?;
     let second = Replay::open(&other)?;
-    assert_eq!(replay.layout, reference);
-    assert_eq!(second.layout, candidate);
-    assert_ne!(replay.checksum, second.checksum);
+    assert_eq!(replay.layout(), &reference);
+    assert_eq!(second.layout(), &candidate);
+    assert_ne!(replay.checksum(), second.checksum());
     assert!(replay.check_layout(false, &candidate).is_err());
     let bad = dir.path().join("bad.rfr");
     assert!(record_layout(&bad, true, &reference).is_err());

@@ -126,7 +126,7 @@ impl Peer {
                         .get_one::<Vec<Channel>>("compare")
                         .unwrap()
                         .contains(&Channel::Rumble),
-                single_pad: replay.is_some_and(|r| r.single_pad),
+                single_pad: replay.is_some_and(super::Replay::single_pad),
                 ..Default::default()
             },
             firmware,

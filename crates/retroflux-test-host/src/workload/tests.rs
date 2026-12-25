@@ -136,7 +136,7 @@ fn fixture(filename: &str) -> (Fixture, Value) {
     row["content"] = json!(cart);
     row["encoding"] = json!(movie.encoding());
     row["content_id"] = json!(blake3::Hash::from(id).to_string());
-    row["recording_checksum"] = json!(blake3::Hash::from(movie.checksum).to_string());
+    row["recording_checksum"] = json!(blake3::Hash::from(movie.checksum()).to_string());
     (root, data)
 }
 

@@ -17,6 +17,7 @@ const MISSING_PIXELS: u8 = 6;
 const CHANGED_MODE: u8 = 7;
 const EARLY_EXIT: u8 = 8;
 const STEP_ERROR: u8 = 9;
+const NEEDS_BOOT: u8 = 10;
 
 thread_local! {
     static CALLS: Cell<usize> = const { Cell::new(0) };
@@ -45,6 +46,28 @@ impl<const FAULT: u8> Emulator for Machine<FAULT> {
         default: "1",
         values: &["1", "2"],
     }];
+
+    const FIRMWARE: &'static [retroflux_sdk::FirmwareRequirement] = if FAULT == NEEDS_BOOT {
+        &[retroflux_sdk::FirmwareRequirement {
+            name: "boot.bin",
+            size: 1,
+            required: true,
+        }]
+    } else {
+        &[]
+    };
+
+    fn load_with_firmware(
+        content: Content<'_>,
+        options: &[(&str, &str)],
+        firmware: retroflux_sdk::Firmware<'_>,
+    ) -> Result<Self, CoreError> {
+        let mut machine = Self::load_configured(content, options)?;
+        if FAULT == NEEDS_BOOT {
+            machine.stride += firmware.get("boot.bin").unwrap()[0];
+        }
+        Ok(machine)
+    }
 
     fn load(_: Content<'_>) -> Result<Self, CoreError> {
         Ok(Self {
@@ -291,6 +314,29 @@ fn content_input_and_options_are_bound_at_build() {
     assert!(Index::<NORMAL>::build(&path, Content::None, &[], limits()).is_err());
     assert_eq!(default.seek(8).unwrap().diagnostic.video_ram, [73]);
     assert_eq!(faster.seek(8).unwrap().diagnostic.video_ram, [74]);
+}
+
+#[test]
+fn firmware_and_options_are_used_for_indexing_cold_and_restored_seeks() {
+    let (_dir, path) = route("rfr");
+    let options = &[("stride", "2")];
+    assert!(Index::<NEEDS_BOOT>::build(&path, Content::None, options, limits()).is_err());
+    let boot = [5];
+    let files = [("boot.bin", boot.as_slice())];
+    let mut index = SeekIndex::<Machine<NEEDS_BOOT>>::build_with_firmware(
+        &path,
+        Content::None,
+        options,
+        &files,
+        limits(),
+    )
+    .unwrap();
+    let cold = index.seek(1).unwrap();
+    assert_eq!(cold.skipped, 0);
+    assert_eq!(cold.diagnostic.video_ram, [9]);
+    let restored = index.seek(8).unwrap();
+    assert_eq!(restored.skipped, 6);
+    assert_eq!(restored.diagnostic.video_ram, [79]);
 }
 
 #[test]

@@ -240,8 +240,8 @@ fn replay(
 ) -> AppResult<Measurement> {
     let path = |name| args.get_one::<PathBuf>(name).unwrap();
     let mut recording = Replay::open(path("recording"))?;
-    if recording.frames != interval.recording_frames
-        || blake3::Hash::from(recording.checksum).to_string() != interval.recording_checksum
+    if recording.frames() != interval.recording_frames
+        || blake3::Hash::from(recording.checksum()).to_string() != interval.recording_checksum
     {
         return Err("recording differs from frozen lock".into());
     }
@@ -252,7 +252,7 @@ fn replay(
     if interval.frames == 0
         || pre_roll
             .checked_add(interval.frames)
-            .is_none_or(|end| end > recording.frames)
+            .is_none_or(|end| end > recording.frames())
     {
         return Err("invalid benchmark interval for recording".into());
     }
@@ -287,13 +287,13 @@ fn replay(
         session.validate_options(&requested)?;
         let id = recording::content_id(&session)?;
         recording.check_content(id)?;
-        if recording.single_pad {
+        if recording.single_pad() {
             session.set_single_pad(&mut host)?;
         }
         let devices = if interval.reference {
-            &recording.layout.reference
+            &recording.layout().reference
         } else {
-            &recording.layout.candidate
+            &recording.layout().candidate
         };
         for &(port, device) in devices {
             session.set_controller(&mut host, port, device)?;

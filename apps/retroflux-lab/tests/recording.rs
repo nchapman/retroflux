@@ -58,15 +58,15 @@ fn help_and_verified_conversion_without_overwrite() {
     let mut new = Replay::open(&path).unwrap();
     assert_eq!(old.encoding(), "raw");
     assert_ne!(old.encoding(), new.encoding());
-    assert_eq!(old.checksum, new.checksum);
+    assert_eq!(old.checksum(), new.checksum());
     assert_eq!(new.content(), [7; 32]);
-    assert_eq!(new.frames, 5);
-    for _ in 0..new.frames {
+    assert_eq!(new.frames(), 5);
+    for _ in 0..new.frames() {
         assert_eq!(old.read_frame().unwrap(), new.read_frame().unwrap());
     }
     assert!(success(dir, &["verify", "new.rfr"]).contains("Verified"));
     let info = success(dir, &["info", "new.rfr"]);
-    assert!(info.contains(&blake3::Hash::from(old.checksum).to_string()));
+    assert!(info.contains(&blake3::Hash::from(old.checksum()).to_string()));
     let before = fs::read(&path).unwrap();
     invalid(dir, &args);
     assert_eq!(fs::read(path).unwrap(), before);

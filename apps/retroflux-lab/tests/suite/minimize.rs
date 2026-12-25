@@ -113,10 +113,10 @@ fn publishes_only_the_rechecked_prefix_and_preserves_frozen_files() {
     assert_eq!(evidence["frame"], 2);
     assert_eq!(evidence["rechecked"], true);
     let replay = Replay::open(&root.join("private-result.rfr")).unwrap();
-    assert_eq!(replay.frames, 2);
+    assert_eq!(replay.frames(), 2);
     assert_eq!(
         evidence["recording_checksum"],
-        blake3::Hash::from(replay.checksum).to_string()
+        blake3::Hash::from(replay.checksum()).to_string()
     );
     assert_eq!(snapshot(), before);
 }
@@ -129,7 +129,7 @@ fn rejects_a_different_first_pixel_even_on_the_same_channel() {
     assert!(result["attempts"].as_u64().unwrap() > 1);
     let mut replay = Replay::open(&root.join("private-result.rfr")).unwrap();
     // Removing B on either step changes the bar position or its color.
-    assert_eq!(replay.frames, 2);
+    assert_eq!(replay.frames(), 2);
     for _ in 0..2 {
         assert_ne!(replay.read_frame().unwrap()[0] & 1, 0);
     }

@@ -144,7 +144,7 @@ fn pending(path: &Path) -> AppResult<NamedTempFile> {
 pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
     let mut replay = Replay::open(args.get_one::<PathBuf>("replay-input").unwrap())?;
     let frames = replay
-        .frames
+        .frames()
         .min(args.get_one::<u64>("frames").copied().unwrap_or(u64::MAX));
     let firmware = firmware::Firmware::standalone(args)?;
     let path = args.get_one::<PathBuf>("pcm");
@@ -157,12 +157,12 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
         &[Channel::Audio, Channel::Av],
         WorkerSettings {
             devices: if args.get_flag("candidate") {
-                &replay.layout.candidate
+                &replay.layout().candidate
             } else {
-                &replay.layout.reference
+                &replay.layout().reference
             },
             recording: true,
-            single_pad: replay.single_pad,
+            single_pad: replay.single_pad(),
             audio_probe: true,
             ..Default::default()
         },

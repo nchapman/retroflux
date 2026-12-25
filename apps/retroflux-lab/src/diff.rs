@@ -300,18 +300,14 @@ fn compare(args: &ArgMatches) -> AppResult<bool> {
         .map(|path| Replay::open(path))
         .transpose()?;
     let layout = match &replay {
-        Some(recording) => recording.layout.clone(),
+        Some(recording) => recording.layout().clone(),
         None => controllers::from_args(args)?,
     };
     let limit = args
         .get_one::<u64>("frames")
         .copied()
         .unwrap_or(u64::MAX)
-        .min(
-            replay
-                .as_ref()
-                .map_or(u64::MAX, |recording| recording.frames),
-        );
+        .min(replay.as_ref().map_or(u64::MAX, Replay::frames));
     let presses: Vec<_> = args
         .get_many::<Press>("press")
         .into_iter()
