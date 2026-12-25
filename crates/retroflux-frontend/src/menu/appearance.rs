@@ -752,7 +752,7 @@ impl Menu {
                 // keep the menu open and refresh the available theme options.
                 match self.switch_theme(next) {
                     Ok(()) => self.open_settings(),
-                    Err(error) => self.error = Some(error.to_string()),
+                    Err(error) => self.error = Some(("Could not load theme", error.to_string())),
                 }
             }
             Message::ThemeOption(index) => {

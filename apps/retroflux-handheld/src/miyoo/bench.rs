@@ -31,7 +31,7 @@ fn prepare(device: Device, root: &Path, source: &Path) -> AppResult<Storage<Devi
         .filter(|_| source.is_file())
         .ok_or("Expected a supported game file (put ZIP or BIN under its system folder)")?;
     // No Pulse seeding, user settings, prior history or adjacent saves.
-    let storage = Storage::card(device, root);
+    let storage = Storage::card(device, root)?;
     std::fs::create_dir(&storage.roms)?;
     let system = storage.roms.join(system);
     std::fs::create_dir(&system)?;

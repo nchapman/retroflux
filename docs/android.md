@@ -57,6 +57,21 @@ and verify they support repeated initialization on successive playback
 threads and coexistence with other loaded cores. Review each core's license,
 notices and corresponding source requirements before distributing an APK.
 
+## Upgrade from a loose-file library
+
+Back up your games and saves first. Update in place with the same signing
+key; **don't uninstall or clear app data**. [Include the separate cores](#package-additional-cores)
+your games need in the new APK. Loose games in the old `files/Library/` or
+under `files/ROMs/` aren't listed. Retroflux leaves them in place and shows
+a reminder for recognized files. Tap **Back** to continue.
+
+Quit the app. Under `/sdcard/Android/data/org.retroflux.handheld/files/`,
+copy each game into its system folder: for example, `Library/Game.gb` goes
+to `ROMs/gb/Game.gb` and `Library/Pulse.pulse` to `ROMs/pulse/Pulse.pulse`.
+Keep both copies if a name is taken (the app seeds its own Pulse demo).
+Restart and verify the games. The [example below](#add-a-game) also works
+with original copies on your computer.
+
 ## Add a game
 
 Launch the app once to create its library. Quit any running game before

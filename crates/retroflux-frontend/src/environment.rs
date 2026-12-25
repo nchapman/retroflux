@@ -67,6 +67,12 @@ impl Root {
         }
     }
 
+    fn directory(&self, name: &str) -> AppResult<PathBuf> {
+        let path = self.child(name)?;
+        directory_exists(&path)?;
+        Ok(path)
+    }
+
     pub fn theme_dirs(&self) -> AppResult<(PathBuf, PathBuf)> {
         let default = self.child("Theme")?;
         let collection = self.child("Themes")?;
@@ -80,8 +86,7 @@ impl Root {
         if !directory_exists(&root)? {
             return Err(format!("Missing ROMs directory: {}", root.display()).into());
         }
-        let data = self.child("ES-DE")?;
-        directory_exists(&data)?;
+        let data = self.directory("ES-DE")?;
         Ok(Library {
             root,
             options: ListingOptions {

@@ -22,12 +22,12 @@ pub fn lessui<D: Profile>(device: D) -> AppResult<Storage<D>> {
         Ok(path)
     }
 
-    Ok(Storage::split(
+    Storage::split(
         device,
         &directory("SDCARD_PATH")?,
         &directory("USERDATA_PATH")?,
         &directory("SAVES_PATH")?,
-    ))
+    )
 }
 
 pub fn select_core<D>(

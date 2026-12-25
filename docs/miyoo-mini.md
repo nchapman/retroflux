@@ -240,6 +240,13 @@ on a LessUI card. This private test build includes the executable,
 Only install trusted ARMv7 hard-float cores in the pak's `Cores/` directory.
 Don't bundle the SDK or firmware; review each core's license before sharing. Move any customized staging pak aside before packaging again.
 
+**Upgrading?** [Back up the card and keep its existing library spelling](handheld.md#upgrade-an-existing-card).
+If it has `Roms/`, copy `Roms/Pulse.pulse` into `Roms/pulse/` and loose Game
+Boy games into `Roms/gb/`. Don't create `ROMs/` alongside it or overwrite an
+existing demo. Press **Back** to dismiss the loose-game reminder. Install the
+whole pak, not just the binary: supply [separate ARMv7 cores](handheld.md#trusted-libretro-core)
+on each rebuild. Unexpected files in the staged `Cores/` stop the build.
+
 Launch from **Tools → Retroflux**. The host requires a recognized
 `LESSUI_DEVICE` and an existing library in `$SDCARD_PATH/ROMs`. It never
 seeds Pulse on-device. For a no-ROM test copy the one-byte local Pulse file

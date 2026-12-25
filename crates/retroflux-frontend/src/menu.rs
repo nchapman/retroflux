@@ -149,7 +149,7 @@ pub struct Menu {
     picker: Option<appearance::Picker>,
     preferences: appearance::Preferences,
     play: bool,
-    error: Option<String>,
+    error: Option<(&'static str, String)>,
     demo_details: Option<retroflux_library::Game>,
     systems: ListState,
     games: [ListState; SYSTEMS.len()],
@@ -448,9 +448,14 @@ impl Menu {
         movement.apply(state, repeat)
     }
 
+    #[cfg(feature = "playback")]
+    pub(crate) fn library_notice(&mut self, message: String) {
+        self.error = Some(("Library layout changed", message));
+    }
+
     pub fn failed(&mut self, message: String) {
         eprintln!("Launch failed: {message}");
-        self.error = Some(message);
+        self.error = Some(("Could not play game", message));
     }
 
     /// Resolve `Confirm` and `Fresh` to the focused row action in the host before calling this.
@@ -594,7 +599,7 @@ impl Menu {
                     if !self.themes.available() && index == 0 {
                         picker.back();
                     } else if let Err(err) = self.switch_theme(index) {
-                        self.error = Some(err.to_string());
+                        self.error = Some(("Could not load theme", err.to_string()));
                     }
                     return None;
                 }
@@ -775,12 +780,7 @@ impl Menu {
         let header = crate::ui::status(self.power.battery, &clock);
         if self.starting() {
             screen.message("Loading library…");
-        } else if let Some(message) = &self.error {
-            let title = if self.picker.is_some() {
-                "Could not load theme"
-            } else {
-                "Could not play game"
-            };
+        } else if let Some((title, message)) = &self.error {
             screen.header(Header {
                 title,
                 context: "Retroflux",

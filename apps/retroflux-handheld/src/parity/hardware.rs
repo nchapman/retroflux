@@ -167,7 +167,7 @@ fn exercise() {
         .unwrap()
         .join("libretroflux_test_core.so");
     let temp = tempfile::tempdir().unwrap();
-    let storage = Storage::card(crate::Device::Brick, temp.path());
+    let storage = Storage::card(crate::Device::Brick, temp.path()).unwrap();
     std::fs::create_dir_all(storage.roms.join("diagnostics")).unwrap();
     let path = storage.roms.join("diagnostics/Hardware.diag");
     std::fs::write(&path, b"test").unwrap();

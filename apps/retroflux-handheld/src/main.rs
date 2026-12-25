@@ -53,7 +53,7 @@ impl Device {
         if !root.is_absolute() {
             return Err("RETROFLUX_STORAGE must be an absolute card root".into());
         }
-        Ok(Storage::card(device, root))
+        Storage::card(device, root)
     }
 }
 
@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn playlist_keeps_individual_discs_visible() -> AppResult<()> {
         let root = tempfile::tempdir()?;
-        let storage = Storage::card(Device::Brick, root.path());
+        let storage = Storage::card(Device::Brick, root.path())?;
         let system = storage.roms.join("psx");
         std::fs::create_dir_all(&system)?;
         std::fs::write(system.join("First.chd"), [])?;

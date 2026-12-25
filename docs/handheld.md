@@ -27,6 +27,25 @@ Both build scripts stage `Cores/retroflux_pulse_libretro.so` beside the
 executable. **Copy `Cores/` with the executable**, including on Miyoo. The
 one-byte `Pulse.pulse` in the library selects the test pattern; it isn't the core.
 
+## Upgrade an existing card
+
+1. Quit Retroflux and back up the card, including saves. Direct launches,
+   LessUI and local runs use the existing spelling of `Roms/` or `ROMs/`.
+   **Don't create a second directory.** If both exist, startup stops rather
+   than guessing. Compare both backups and prepare a card with a single
+   library root, keeping conflicting files separate.
+2. Copy loose games into [system folders](library.md#library-layout) under
+   that same root. For example, copy `Roms/Pulse.pulse` to
+   `Roms/pulse/Pulse.pulse` and Game Boy games to `Roms/gb/`. Don't overwrite
+   existing files; use another filename if a local demo was already seeded.
+3. Install the new executable **with its separate `Cores/` directory** or
+   install the complete LessUI pak. Include [target-specific cores](#trusted-libretro-core)
+   for your games. Restart and verify the copies before relying on them.
+
+Retroflux doesn't move or delete your files. Recognized loose games trigger a
+startup reminder; press **Back** to continue. Only games in system folders
+appear in the library.
+
 ## Try the handheld build on Linux
 
 Install mise, Mesa, and the SDL2 and ALSA development packages. Use a graphical
@@ -154,6 +173,12 @@ Use `retroflux_<id>_libretro.so` with `gb`, `gba`, `nes`, `snes`, `genesis`,
 Pulse always comes from this build. Use matching system folders such as
 `ROMs/nes`, `ROMs/gba`, `ROMs/snes`, `ROMs/megadrive`, `ROMs/pico8` and `ROMs/psx`.
 This naming convention doesn't guarantee performance or compatibility.
+
+Supply the desired cores on **every** device build or package run. Both
+refuse unexpected entries in the output `Cores/`, including previously staged
+cores no longer requested, hidden files and links. They don't clean it for
+you. Back up the affected build output and set the staged `Cores/` or pak
+aside before retrying. Keep the source libraries outside the staging area.
 
 On SDL2 only, to map additional system and extension pairs,
 specify one trusted shared library outside `ROMs` and a comma-separated list

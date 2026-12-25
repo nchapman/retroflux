@@ -21,6 +21,14 @@ reject() {
     grep -q 'Retroflux.pak' "$out/error"
 }
 
+reject_build() {
+    if sh tools/handheld-cores.sh "$out" 2>"$out/error"; then
+        echo "Unexpectedly staged $1" >&2
+        exit 1
+    fi
+    grep -q 'Refusing to stage' "$out/error"
+}
+
 check_miyoo_launcher() {
     # Exercise the real launcher with a stand-in for the ARM binary.
     cat >"$out/$app" <<'EOF'
@@ -85,7 +93,34 @@ check_package() {
     test ! -e "$pak/Cores/other_libretro.so"
     unset RETROFLUX_HANDHELD_CORES
     reject 'no longer requested core'
+    printf replacement >"$out/lib$pulse"
+    reject_build 'no longer requested core'
+    printf pulse | cmp - "$out/Cores/$pulse"
+    printf gb | cmp - "$out/Cores/$gb"
+    printf pico | cmp - "$out/Cores/$pico"
     rm "$pak/Cores/$gb" "$out/Cores/$gb" "$pak/Cores/$pico" "$out/Cores/$pico"
+    for extra in unknown.so .hidden ..private; do
+        printf keep >"$out/Cores/$extra"
+        reject_build "$extra"
+        printf keep | cmp - "$out/Cores/$extra"
+        rm "$out/Cores/$extra"
+    done
+    mkdir "$out/Cores/unexpected"
+    reject_build 'unexpected directory'
+    rmdir "$out/Cores/unexpected"
+    ln -s missing "$out/Cores/dangling"
+    reject_build 'dangling link'
+    rm "$out/Cores/dangling"
+    rm "$out/Cores/$pulse"
+    ln "$out/lib$pulse" "$out/Cores/$pulse"
+    reject_build 'hard-linked Pulse'
+    test "$out/lib$pulse" -ef "$out/Cores/$pulse"
+    rm "$out/Cores/$pulse"
+    ln -s "$out/lib$pulse" "$out/Cores/$pulse"
+    reject_build 'symlinked Pulse'
+    test -L "$out/Cores/$pulse"
+    rm "$out/Cores/$pulse"
+    sh tools/handheld-cores.sh "$out"
     rm "$pak/Cores/$pulse"
     ln -s "$out/lib$pulse" "$pak/Cores/$pulse"
     reject 'symlinked core file'
