@@ -4,6 +4,8 @@ Render directly with **GL Core or Vulkan on macOS and Linux**.
 The host selects among the renderers you register. The base [SDK](../CORE_SDK.md)
 and [host contract](../crates/retroflux-core/src/graphics.rs) have no driver
 dependencies. Existing software cores don't need to change.
+The [OpenGL ES plan](sdk-gles-plan.md) describes proposed SDK support;
+the existing handheld GLES 2 host is for imported cores.
 
 **Share the lifecycle, not a drawing language.** The SDK arranges a usable
 device, calls the core's renderer and hands the result to the host. No SDK
