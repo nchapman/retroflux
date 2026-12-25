@@ -78,10 +78,13 @@ fn ready_marker(path: OsString) -> Option<PathBuf> {
 
 fn main() -> AppResult<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Usage: retroflux-handheld (--local SD_DIRECTORY | --lessui | --device) [--trusted-core LIBRARY EXT[,EXT...]] | --smoke | --probe | --probe-software";
+    let usage = "Usage: retroflux-handheld (--local SD_DIRECTORY | --lessui | --device) [--trusted-core LIBRARY EXT[,EXT...]] | --smoke | --probe | --probe-offscreen | --probe-software";
     let (storage, fullscreen, ready) = match args.next().as_deref().and_then(|s| s.to_str()) {
         Some("--smoke") if args.next().is_none() => return smoke::run(smoke::Mode::Headless),
         Some("--probe") if args.next().is_none() => return smoke::run(smoke::Mode::Hardware),
+        Some("--probe-offscreen") if args.next().is_none() => {
+            return smoke::run(smoke::Mode::Offscreen);
+        }
         Some("--probe-software") if args.next().is_none() => {
             return smoke::run(smoke::Mode::Software);
         }

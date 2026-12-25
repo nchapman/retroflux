@@ -17,8 +17,17 @@ pub fn open(device: Device, fullscreen: bool, app: &mut Application<Game>) -> Ap
     // Set before the first SDL video subsystem, even if Vulkan tries it first.
     display::egl_hints();
     let preference = std::env::var("RETROFLUX_RENDERER").ok();
+    open_preferred(device, fullscreen, app, preference.as_deref())
+}
+
+pub fn open_preferred(
+    device: Device,
+    fullscreen: bool,
+    app: &mut Application<Game>,
+    preference: Option<&str>,
+) -> AppResult<Renderer> {
     select(
-        preference.as_deref(),
+        preference,
         || vulkan::open(device, fullscreen, app).map(|screen| Renderer::Vulkan(Box::new(screen))),
         || display::Screen::new(device, fullscreen).map(|screen| Renderer::Gles(Box::new(screen))),
     )

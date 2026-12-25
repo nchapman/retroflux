@@ -18,6 +18,7 @@ use crate::{Storage, host};
 pub enum Mode {
     Headless,
     Hardware,
+    Offscreen,
     Software,
 }
 
@@ -26,6 +27,11 @@ fn check_frame(screens: &Screens, mode: &Mode) -> AppResult<()> {
         && !panel.showing_video()
     {
         return Err("Vulkan lost the Pulse frame".into());
+    }
+    if *mode == Mode::Offscreen
+        && !matches!(&screens.panel, Some(Renderer::Gles(p)) if p.showing_uploaded_frame())
+    {
+        return Err("Missing offscreen GLES upload".into());
     }
     let shared = matches!(&screens.panel, Some(Renderer::Gles(p)) if p.showing_shared_frame());
     if shared != (*mode == Mode::Hardware) {
@@ -43,6 +49,11 @@ pub fn run(mode: Mode) -> AppResult<()> {
     let mut screens = window
         .then(|| Screens::open(storage.device, false, &mut library))
         .transpose()?;
+    if let Some(screens) = &mut screens
+        && mode == Mode::Offscreen
+    {
+        screens.gles_output = |_| Err("probe: no EGL share group".into());
+    }
     // Drop pending replies before joining the worker, then release the panel.
     let mut app = library;
     let count = if window { 180 } else { 5 };
@@ -60,12 +71,13 @@ pub fn run(mode: Mode) -> AppResult<()> {
         None => fixture_launch(&mut app, &mut Headless, size, end, wait)?,
     };
     let core = retroflux_handheld::select_core(&storage, &launch, None)?;
-    let mut pending = if let Some(screens) = &screens {
+    let initial_vulkan = screens.as_ref().is_some_and(|s| s.library_vulkan.get());
+    let mut pending = if screens.is_some() {
         let (game, pending) = drivers::start(
             &storage,
             launch,
             core,
-            screens.preferred_vulkan,
+            initial_vulkan,
             wakes.sender(&events),
         )?;
         app.start(Ok(game));
@@ -99,7 +111,9 @@ pub fn run(mode: Mode) -> AppResult<()> {
             if !screens.service(pending, &mut app)? {
                 continue;
             }
-            if pending.display.uses_hardware() != (mode == Mode::Hardware) {
+            if pending.display.uses_hardware() != matches!(mode, Mode::Hardware | Mode::Offscreen)
+                || (mode == Mode::Offscreen && pending.display.active() != Some(false))
+            {
                 return Err("Unexpected Pulse hardware negotiation".into());
             }
             if pending.display.active() == Some(true) {
@@ -139,7 +153,13 @@ pub fn run(mode: Mode) -> AppResult<()> {
                 if Instant::now() >= end {
                     return Err("Native pause was not presented".into());
                 }
-                pump.wait_event_timeout(10);
+                if let Some(event) = pump.wait_event_timeout(10) {
+                    wakes.received(&event);
+                }
+                screens.service(pending, &mut app)?;
+                if pending.display.redraws() == redraws {
+                    screens.draw(Some(pending), &mut app, || {})?;
+                }
             }
         } else {
             if draw.retry || !swapped {
@@ -151,6 +171,9 @@ pub fn run(mode: Mode) -> AppResult<()> {
         app.draw(&mut Headless, size, || {})?;
     }
     retroflux_handheld::verify_state(app.game().unwrap(), end, || {
+        if let (Some(screens), Some(pending)) = (&mut screens, &mut pending) {
+            screens.requests(pending, |_| unreachable!("negotiation finished"));
+        }
         if let Some(event) = pump.wait_event_timeout(50) {
             wakes.received(&event);
         }
@@ -159,7 +182,7 @@ pub fn run(mode: Mode) -> AppResult<()> {
     app.close()?;
     if let Some(screens) = &mut screens {
         screens.restore(&mut app)?;
-        if matches!(screens.panel, Some(Renderer::Vulkan(_))) != screens.preferred_vulkan
+        if matches!(screens.panel, Some(Renderer::Vulkan(_))) != initial_vulkan
             || screens.draw(None, &mut app, || {})?.retry
         {
             return Err("Library driver was not restored".into());

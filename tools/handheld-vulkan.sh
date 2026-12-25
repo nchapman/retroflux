@@ -6,6 +6,12 @@ cargo build --release --locked -p retroflux-handheld --features handheld
 tmp=$(mktemp -d "$out/handheld.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/Cores"
+RETROFLUX_RENDERER=vulkan cargo test --locked --release -p retroflux-handheld --features parity \
+    restore_prefers_the_actual_library -- --ignored --nocapture
+# Older loaders only honor VK_ICD_FILENAMES.
+VK_ICD_FILENAMES="$tmp/missing.json" VK_DRIVER_FILES="$tmp/missing.json" RETROFLUX_RENDERER=vulkan \
+    cargo test --locked --release -p retroflux-handheld --features parity \
+    fallback_updates_launch_preference -- --ignored --nocapture
 cp "$out/retroflux-handheld" "$tmp/"
 
 stage() {
@@ -27,9 +33,10 @@ probe() {
 # Vulkan-only build must be allowed to supply pixels instead of hardware.
 stage gles
 probe vulkan 'shared GLES'
+probe gles 'offscreen GLES' --probe-offscreen
 stage vulkan
 probe gles 'native Vulkan'
-VK_DRIVER_FILES="$tmp/missing.json" probe gles software --probe-software
+VK_ICD_FILENAMES="$tmp/missing.json" VK_DRIVER_FILES="$tmp/missing.json" probe gles software --probe-software
 stage gles,vulkan
 probe gles 'shared GLES'
 probe vulkan 'native Vulkan'

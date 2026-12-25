@@ -168,6 +168,10 @@ fn vulkan_composes_and_presents_retained_video() {
     let mut app = storage.application([]).unwrap();
     let mut screen = crate::vulkan::open(device, false, &mut app).unwrap();
     let (gpu, queue, texture) = screen.composed_frame();
+    // Inject only the WSI result. The next frame must rebuild the actual
+    // SDL surface and swapchain on the original device and texture.
+    screen.lose_surface();
+    assert!(screen.take_retry());
     check_video(&mut screen, |out| {
         // Compare the exact source of the swapchain copy with the GLES
         // assertions below, including GL's bottom-first row order.

@@ -53,12 +53,26 @@ impl Drop for InstanceOwner {
     }
 }
 
+// Lost devices count as retired for destruction, not for future work.
+// Retry a failed idle query once. Unwinding through Drop without proof of
+// retirement would allow live core resources to be freed.
+pub(super) fn retire(mut idle: impl FnMut() -> Result<(), vk::Result>) -> Result<(), &'static str> {
+    for _ in 0..2 {
+        match idle() {
+            Ok(()) => return Ok(()),
+            Err(vk::Result::ERROR_DEVICE_LOST) => return Err("Vulkan device lost"),
+            Err(error) => eprintln!("waiting for Vulkan retirement: {error}"),
+        }
+    }
+    std::process::abort();
+}
+
 impl Drop for Context {
     fn drop(&mut self) {
         // SAFETY: The core is quiescent and the frontend's device children
         // have been dropped. Allow auxiliary core cleanup before vkDestroyDevice.
         unsafe {
-            let _ = self.device.device_wait_idle();
+            let _ = retire(|| self.device.device_wait_idle());
             self.owner.cleanup();
             self.device.destroy_device(None);
         }
@@ -83,56 +97,31 @@ impl Context {
         hooks: Negotiation,
         window: &super::super::native::NativeWindow,
     ) -> Result<Self, String> {
-        let extensions = window.vulkan_extensions()?;
-        let names = extensions
-            .iter()
-            .map(|name| name.as_c_str())
-            .collect::<Vec<_>>();
-        let mut owner = InstanceOwner::new(entry, hooks, &names)?;
-        let devices = owner.devices()?;
-        if let Some(host) = window.handheld_surface() {
-            // KHR_display planes belong to a physical device. Try hardware
-            // candidates before negotiating once with the resulting surface.
-            let mut error =
-                "no non-CPU Vulkan physical device for handheld presentation".to_string();
-            for &gpu in &devices {
-                // SAFETY: Enumerated from this live instance.
-                let properties = unsafe { owner.instance.get_physical_device_properties(gpu) };
-                if properties.device_type == vk::PhysicalDeviceType::CPU {
-                    continue;
-                }
-                // SAFETY: This instance enabled the host's extensions and
-                // enumerated this physical device. It outlives the surface.
-                let candidate =
-                    unsafe { host.create(entry, &owner.instance, gpu) }.and_then(|handle| {
-                        owner.surface = Some(surface::Surface::adopt(
-                            entry,
-                            &owner.instance,
-                            window,
-                            handle,
-                        )?);
-                        owner.select_queue(&[gpu])
-                    });
-                match candidate {
-                    // Also constrain the v2 null-candidate retry: never adopt
-                    // a CPU device or a different GPU's display plane.
-                    Ok(queue) => return Self::with_queue(entry, hooks, owner, &[gpu], queue),
-                    Err(reason) => {
-                        owner.surface = None;
-                        error = format!("handheld Vulkan surface: {reason}");
-                    }
-                }
-            }
-            return Err(error);
-        }
-        owner.surface = Some(surface::Surface::wayland(entry, &owner.instance, window)?);
-        let queue = owner.select_queue(&devices)?;
-        Self::with_queue(entry, hooks, owner, &devices, queue)
+        let (owner, candidates) = InstanceOwner::native(entry, hooks, window)?;
+        Self::with_queue(entry, hooks, owner, &candidates.devices, candidates.queue)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
+    pub fn preflight(
+        entry: &Entry,
+        window: &super::super::native::NativeWindow,
+    ) -> Result<(), String> {
+        // Do not invoke the core's stateful hooks until after retro_load_game.
+        InstanceOwner::native(entry, Negotiation::default(), window).map(|_| ())
     }
 
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub fn surface(&self) -> vk::SurfaceKHR {
         self.owner.surface_handle()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn recreate_surface(&self, entry: &Entry) -> Result<(), String> {
+        self.owner
+            .surface
+            .as_ref()
+            .ok_or("missing native Vulkan surface")?
+            .recreate(entry, self.instance(), self.gpu, self.family)
     }
 
     fn with_queue(
@@ -219,6 +208,56 @@ fn usable(properties: &vk::QueueFamilyProperties) -> bool {
 }
 
 impl InstanceOwner {
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    fn native(
+        entry: &Entry,
+        hooks: Negotiation,
+        window: &super::super::native::NativeWindow,
+    ) -> Result<(Self, surface::Candidates), String> {
+        let extensions = window.vulkan_extensions()?;
+        let names = extensions
+            .iter()
+            .map(|name| name.as_c_str())
+            .collect::<Vec<_>>();
+        let mut owner = Self::new(entry, hooks, &names)?;
+        let mut devices = owner.devices()?;
+        let Some(host) = window.handheld_surface() else {
+            owner.surface = Some(surface::Surface::wayland(entry, &owner.instance, window)?);
+            let queue = owner.select_queue(&devices)?;
+            return Ok((owner, surface::Candidates { devices, queue }));
+        };
+        devices.retain(|&gpu| {
+            // SAFETY: Enumerated from this live instance.
+            let properties = unsafe { owner.instance.get_physical_device_properties(gpu) };
+            surface::hardware(&properties)
+        });
+        let direct = names.contains(&ash::khr::display::NAME);
+        let candidates = surface::candidates(&devices, direct, |gpu| {
+            if direct {
+                owner.surface = None;
+            }
+            if owner.surface.is_none() {
+                // SAFETY: This instance enabled the host's extensions and
+                // enumerated this physical device. It outlives the surface.
+                let handle = unsafe { host.create(entry, &owner.instance, gpu) }?;
+                owner.surface = Some(surface::Surface::adopt(
+                    entry,
+                    &owner.instance,
+                    window,
+                    handle,
+                )?);
+            }
+            let (_, family) = owner.select_queue(&[gpu])?;
+            owner
+                .surface
+                .as_ref()
+                .ok_or("missing handheld surface")?
+                .check_target(gpu)?;
+            Ok(family)
+        })?;
+        Ok((owner, candidates))
+    }
+
     fn devices(&self) -> Result<Vec<vk::PhysicalDevice>, String> {
         // SAFETY: The instance is live through device negotiation.
         unsafe { self.instance.enumerate_physical_devices() }
@@ -228,7 +267,7 @@ impl InstanceOwner {
     fn surface_handle(&self) -> vk::SurfaceKHR {
         #[cfg(all(target_os = "linux", feature = "gpu"))]
         if let Some(surface) = &self.surface {
-            return surface.handle;
+            return surface.handle();
         }
         vk::SurfaceKHR::null()
     }
@@ -664,6 +703,14 @@ impl DeviceRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retirement_retries_an_inconclusive_wait_but_never_reuses_a_lost_device() {
+        let mut results = [Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY), Ok(())].into_iter();
+        assert_eq!(retire(|| results.next().unwrap()), Ok(()));
+        let mut lost = [Err(vk::Result::ERROR_DEVICE_LOST)].into_iter();
+        assert_eq!(retire(|| lost.next().unwrap()), Err("Vulkan device lost"));
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

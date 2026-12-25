@@ -11,8 +11,13 @@ use retroflux_browser::raster;
 use retroflux_library::Media;
 
 const MAX_PATH_BYTES: usize = 4096;
-// Native GPU textures don't compete for space in the handheld glyph atlas.
-const RASTER_LIMIT: u32 = if cfg!(all(feature = "gpu", target_pointer_width = "64")) {
+// Cached artwork survives driver switches, so even a Vulkan-first handheld
+// must fit the GLES glyph atlas without rerasterizing the library.
+const RASTER_LIMIT: u32 = if cfg!(all(
+    feature = "gpu",
+    not(feature = "gles"),
+    target_pointer_width = "64"
+)) {
     1024
 } else {
     512

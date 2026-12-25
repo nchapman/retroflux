@@ -120,7 +120,7 @@ impl Default for CoreLogLevel {
 }
 
 #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
-type RequestGles = Box<dyn FnMut() -> Result<GlesOutput, String>>;
+type RequestGles = Box<dyn FnMut() -> Result<Option<GlesOutput>, String>>;
 
 /// One owner-thread handle. Dropping it does not unload the native library.
 pub struct LibretroCore {
@@ -159,13 +159,15 @@ impl LibretroCore {
 
     /// Request the matching presenter only when a core asks for hardware.
     /// Queries don't change the display. A rejected request may be followed
-    /// by a request for a different API or a software fallback.
+    /// by a request for a different API or a software fallback. Return `Ok(None)`
+    /// for a GLES panel that accepts uploads but cannot share textures, and
+    /// `Err` only when no GLES presenter is available.
     #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
     pub fn request_handheld_drivers(
         &mut self,
         prefer_vulkan: bool,
         vulkan: impl FnOnce() -> Option<std::sync::Arc<dyn HandheldSurface>> + 'static,
-        gles: impl FnMut() -> Result<GlesOutput, String> + 'static,
+        gles: impl FnMut() -> Result<Option<GlesOutput>, String> + 'static,
     ) {
         self.api = HardwareApi::Handheld { prefer_vulkan };
         self.request_window = Some(Box::new(move || vulkan().map(NativeWindow::handheld)));

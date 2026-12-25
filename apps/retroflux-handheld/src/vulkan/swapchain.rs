@@ -19,6 +19,7 @@ pub(super) struct Swapchain {
     handle: vk::SwapchainKHR,
     raw: ash::Device,
     graphics: vk::Queue,
+    family: u32,
     acquired: vk::Semaphore,
     last: Option<wgpu::SubmissionIndex>,
     recovery: Recovery,
@@ -31,14 +32,25 @@ pub(super) struct Swapchain {
 
 impl Drop for Swapchain {
     fn drop(&mut self) {
-        self.release_images();
+        let _ = self.release_images();
         // SAFETY: release_images drained the only queue.
         unsafe { self.raw.destroy_semaphore(self.acquired, None) }
     }
 }
 
+// Allow one replacement between successful presents. A permanently
+// disconnected display must not spin the SDL thread creating surfaces.
+#[derive(Default, PartialEq)]
+enum SurfaceState {
+    #[default]
+    Live,
+    Lost,
+    Replaced,
+}
+
 #[derive(Default)]
 struct Recovery {
+    surface: SurfaceState,
     rebuild: bool,
     suboptimal: bool,
     retry: bool,
@@ -54,6 +66,23 @@ impl Recovery {
         Ok(false)
     }
 
+    fn replace_surface(&mut self, replace: impl FnOnce() -> AppResult<()>) -> AppResult<()> {
+        if self.surface == SurfaceState::Lost {
+            replace()?;
+            self.surface = SurfaceState::Replaced;
+        }
+        Ok(())
+    }
+
+    fn surface_lost(&mut self) -> AppResult<bool> {
+        if self.surface != SurfaceState::Live {
+            return Err("replacement Vulkan surface lost before first present".into());
+        }
+        self.surface = SurfaceState::Lost;
+        self.rebuild = true;
+        self.missed()
+    }
+
     fn presented(
         &mut self,
         acquired_suboptimal: bool,
@@ -64,6 +93,7 @@ impl Recovery {
             Ok(suboptimal) => {
                 // Some WSI implementations report SUBOPTIMAL indefinitely.
                 // Rearm only after an entirely optimal acquire/present pair.
+                self.surface = SurfaceState::Live;
                 let suboptimal = acquired_suboptimal || suboptimal;
                 self.rebuild = suboptimal && !self.suboptimal;
                 self.suboptimal = suboptimal;
@@ -74,6 +104,7 @@ impl Recovery {
                 self.rebuild = true;
                 self.missed()
             }
+            Err(vk::Result::ERROR_SURFACE_LOST_KHR) => self.surface_lost(),
             Err(error) => Err(error.into()),
         }
     }
@@ -98,19 +129,35 @@ fn acquire(
     Ok(None)
 }
 
+// DEVICE_LOST retires work for destruction but never permits reuse.
+fn retire(mut wait: impl FnMut() -> Result<(), vk::Result>) -> Result<(), vk::Result> {
+    for _ in 0..2 {
+        match wait() {
+            result @ (Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST)) => return result,
+            Err(error) => eprintln!("waiting for Vulkan retirement: {error}"),
+        }
+    }
+    std::process::abort();
+}
+
 fn submit_acquired<T>(
     draw: impl FnOnce() -> AppResult<bool>,
     submit: impl FnOnce() -> AppResult<T>,
-    drain: impl FnOnce(),
+    drain: impl FnOnce() -> Result<(), vk::Result>,
 ) -> AppResult<Option<T>> {
     let result = draw().and_then(|ready| ready.then(submit).transpose());
     if !matches!(result, Ok(Some(_))) {
-        drain();
+        drain()?;
     }
     result
 }
 
 fn image_count(caps: vk::SurfaceCapabilitiesKHR, extent: vk::Extent2D) -> AppResult<u32> {
+    // WSI can beat the SDL minimize event. Defer rebuilding just as for a
+    // stale acquire (RetroArch 69a4f0e, vulkan_common.c:1970).
+    if caps.current_extent.width == 0 || caps.current_extent.height == 0 {
+        return Err(vk::Result::ERROR_OUT_OF_DATE_KHR.into());
+    }
     if !caps.supported_usage_flags.contains(COPY)
         || !caps.supported_transforms.contains(IDENTITY)
         || !caps.supported_composite_alpha.contains(OPAQUE)
@@ -172,6 +219,7 @@ impl Swapchain {
             handle: vk::SwapchainKHR::null(),
             raw,
             graphics,
+            family,
             acquired,
             last: None,
             recovery: Recovery::default(),
@@ -185,31 +233,33 @@ impl Swapchain {
         Ok(chain)
     }
 
-    fn release_images(&mut self) {
+    fn release_images(&mut self) -> Result<(), vk::Result> {
         if self.handle == vk::SwapchainKHR::null() {
-            return;
+            return Ok(());
         }
         // SAFETY: No other submitters. As on desktop, a submit fence alone
-        // doesn't cover the presentation engine's semaphore waits.
+        // doesn't cover the presentation engine's semaphore waits. Device
+        // idle has no timeout: a wedged driver can still stall teardown.
         unsafe {
-            if let Err(error) = self.raw.device_wait_idle() {
-                eprintln!("Cannot drain Vulkan swapchain: {error}");
-                if error != vk::Result::ERROR_DEVICE_LOST {
-                    // No proof of safe retirement; never free live resources.
-                    std::process::abort();
-                }
-            }
+            let idle = retire(|| self.raw.device_wait_idle());
             for (_, finished) in self.images.drain(..) {
                 self.raw.destroy_semaphore(finished, None);
             }
             self.loader.destroy_swapchain(self.handle, None);
             self.handle = vk::SwapchainKHR::null();
             self.last = None;
+            idle
         }
     }
 
     fn configure(&mut self) -> AppResult<()> {
-        self.release_images();
+        self.release_images()?;
+        self.recovery.replace_surface(|| {
+            let size = (self.texture.width(), self.texture.height());
+            self.surface.recreate(size, self.family)?;
+            self.surface.choose_format(Some(self.texture.format()))?;
+            Ok(())
+        })?;
         let surface = &self.surface;
         let texture = &self.texture;
         // SAFETY: Same retained instance, surface and presentation queue.
@@ -252,6 +302,13 @@ impl Swapchain {
         Ok(())
     }
 
+    #[cfg(all(test, feature = "parity"))]
+    pub fn lose_surface(&mut self) {
+        self.recovery
+            .presented(false, Err(vk::Result::ERROR_SURFACE_LOST_KHR), || panic!())
+            .unwrap();
+    }
+
     pub fn take_retry(&mut self) -> bool {
         self.recovery.take_retry()
     }
@@ -292,8 +349,16 @@ impl Swapchain {
             })
         });
         self.recovery.rebuild = rebuild;
-        let Some((index, suboptimal)) = image? else {
-            return self.recovery.missed();
+        let (index, suboptimal) = match image {
+            Ok(Some(image)) => image,
+            Ok(None) => return self.recovery.missed(),
+            Err(error)
+                if error.downcast_ref::<vk::Result>()
+                    == Some(&vk::Result::ERROR_SURFACE_LOST_KHR) =>
+            {
+                return self.recovery.surface_lost();
+            }
+            Err(error) => return Err(error),
         };
 
         // No release-images extension: retire the chain if the acquired
@@ -347,7 +412,7 @@ impl Swapchain {
         }
     }
 
-    fn drain_acquire(&self) {
+    fn drain_acquire(&self) -> Result<(), vk::Result> {
         // Device idle alone does not cover a pending WSI acquire signal.
         // Even when wgpu consumed its pending-wait list, a None result means
         // no submission started. Consume that binary signal exactly once.
@@ -366,22 +431,22 @@ impl Swapchain {
                         .raw
                         .queue_submit(self.graphics, &[wait], fence)
                         .and_then(|()| {
-                            // A stalled drain can't be retried with the same semaphore.
-                            // Fail closed rather than hanging the event thread forever.
-                            self.raw.wait_for_fences(&[fence], true, 5_000_000_000)
+                            // Retry only the wait, never resubmit the binary semaphore.
+                            retire(|| self.raw.wait_for_fences(&[fence], true, 2_500_000_000))
                         });
                     if result.is_ok() || result == Err(vk::Result::ERROR_DEVICE_LOST) {
                         self.raw.destroy_fence(fence, None);
                     }
                     result
                 });
-            if let Err(error) = result {
+            if let Err(error) = result
+                && error != vk::Result::ERROR_DEVICE_LOST
+            {
+                // Fence creation or submission failed. No proof of safe retirement.
                 eprintln!("Cannot drain Vulkan acquisition: {error}");
-                if error != vk::Result::ERROR_DEVICE_LOST {
-                    // As in release_images, never destroy live sync objects.
-                    std::process::abort();
-                }
+                std::process::abort();
             }
+            result
         }
     }
 
@@ -474,13 +539,33 @@ mod tests {
     fn drain_each_abandoned_acquisition_but_not_submitted_work() {
         let mut drains = 0;
         for draw in [Ok(false), Err("draw failed".into())] {
-            let _ = submit_acquired::<()>(|| draw, || panic!(), || drains += 1);
+            let _ = submit_acquired::<()>(
+                || draw,
+                || panic!(),
+                || {
+                    drains += 1;
+                    Ok(())
+                },
+            );
         }
         for error in ["record failed", "submit failed"] {
-            let result = submit_acquired::<()>(|| Ok(true), || Err(error.into()), || drains += 1);
+            let result = submit_acquired::<()>(
+                || Ok(true),
+                || Err(error.into()),
+                || {
+                    drains += 1;
+                    Ok(())
+                },
+            );
             assert_eq!(result.unwrap_err().to_string(), error);
         }
         assert_eq!(drains, 4);
+        let lost = submit_acquired::<()>(
+            || Ok(false),
+            || panic!(),
+            || Err(vk::Result::ERROR_DEVICE_LOST),
+        );
+        assert!(lost.is_err());
         assert_eq!(
             submit_acquired(|| Ok(true), || Ok(42), || panic!()).unwrap(),
             Some(42)
@@ -520,6 +605,40 @@ mod tests {
         })
         .unwrap();
         assert_eq!(image, Some((2, true)));
+    }
+
+    #[test]
+    fn failed_surface_validation_never_allows_a_swapchain_on_the_bad_handle() {
+        let mut recovery = Recovery::default();
+        recovery.surface_lost().unwrap();
+        assert!(
+            recovery
+                .replace_surface(|| Err("unsupported queue".into()))
+                .is_err()
+        );
+        assert!(recovery.surface == SurfaceState::Lost);
+        recovery.replace_surface(|| Ok(())).unwrap();
+        assert!(recovery.surface == SurfaceState::Replaced);
+    }
+
+    #[test]
+    fn surface_loss_retries_without_counting_a_present_but_device_loss_is_fatal() {
+        let mut recovery = Recovery::default();
+        assert!(
+            !recovery
+                .presented(false, Err(vk::Result::ERROR_SURFACE_LOST_KHR), || panic!())
+                .unwrap()
+        );
+        assert!(recovery.take_retry());
+        recovery.surface = SurfaceState::Replaced;
+        assert!(recovery.surface_lost().is_err());
+        recovery.presented(false, Ok(false), || {}).unwrap();
+        assert!(recovery.surface_lost().is_ok());
+        assert!(
+            recovery
+                .presented(false, Err(vk::Result::ERROR_DEVICE_LOST), || panic!())
+                .is_err()
+        );
     }
 
     #[test]
@@ -591,6 +710,24 @@ mod tests {
             )
             .is_err()
         );
-        assert!(image_count(caps.current_extent(vk::Extent2D::default()), extent).is_err());
+        for current in [vk::Extent2D::default(), vk::Extent2D { width: 0, ..extent }] {
+            let mut rebuild = true;
+            let image = acquire(&mut rebuild, |_| {
+                image_count(caps.current_extent(current), extent)?;
+                panic!("cannot acquire a minimized surface")
+            });
+            assert_eq!(image.unwrap(), None);
+            assert!(rebuild, "restore must configure a new chain");
+        }
+        assert!(
+            image_count(
+                caps.current_extent(vk::Extent2D {
+                    width: 320,
+                    ..extent
+                }),
+                extent
+            )
+            .is_err()
+        );
     }
 }

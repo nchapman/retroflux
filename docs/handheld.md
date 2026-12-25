@@ -62,11 +62,13 @@ use the first working presenter. A core can query that preference and
 request a different API. The [session driver](../apps/retroflux-handheld/src/drivers.rs)
 follows the [RetroArch switching policy](clean-room.md#handheld-driver-selection-and-frame-lifetime):
 
-- GLES requests use shared EGL textures even if the library used Vulkan.
+- GLES requests prefer shared EGL textures even if the library used Vulkan.
+  If sharing is unavailable, the host can upload pixels from offscreen GLES.
 - Vulkan requests use the negotiated device for game frames and overlays,
-  even if the library used GLES. Neither path reads back frames for display.
+  even if the library used GLES. Native Vulkan and shared GLES avoid display readback.
 - A rejected request lets the core try another API or provide pixels.
-  After unload the worker joins before the library driver is restored.
+  After unload the worker joins before the host tries the previous library driver first.
+  The next launch reports the driver that actually opened, including fallback.
 
 Look for `Retroflux library:` and `Retroflux session:` on stderr. A launcher
 can set the variable for a particular platform without changing the core
@@ -79,8 +81,15 @@ still gets a capability check. The host tries an SDL window first, then
 compositor needs an opaque RGBA8 or BGRA8 unorm FIFO swapchain with copy
 support on its own graphics queue. It submits the actual library UI and
 checks the present result **before** committing to that renderer. Failed
-candidates release their resources before the next attempt. A later fatal
-display error ends the run rather than relaunching the core.
+candidates release their resources before the next attempt.
+
+The handheld keeps cached theme artwork within the GLES atlas limit (512 pixels
+per side) across driver switches. Minimized windows suspend presentation.
+If Vulkan reports surface loss during acquisition or presentation, the host
+retires the swapchain and tries one replacement surface on the same device
+and queue. SDL creates it on the event thread, even during a native session.
+A successful present resets the retry limit. Device loss or a failed recovery
+ends rendering rather than relaunching the core.
 
 | Environment | Evidence |
 | --- | --- |
@@ -273,7 +282,9 @@ on the Brick. Test first with disposable data.
 - The SDL2 package's Pulse export offers both APIs and a pixel fallback.
   `--probe` requires native Vulkan or shared GLES through pause.
   `--probe-software` requires pixels on the selected library presenter.
-  Headless `--smoke` checks software uploads. All three verify that the
+  `--probe-offscreen` simulates missing EGL sharing with a GLES core and
+  checks that the host uploads the rendered pixels.
+  Headless `--smoke` checks software uploads. All four verify that the
   saved preview contains the unfiltered game image, without scanlines or
   menus. Reading the retained texture for a manual save isn't a per-frame
   display transfer.

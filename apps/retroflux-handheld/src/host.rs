@@ -14,6 +14,37 @@ use crate::{Device, Storage};
 use retroflux_handheld::{Mapping, Session};
 use retroflux_libretro::HardwareApi;
 
+// SDL can report the normal panel size even while minimized. Keep this
+// separate from input focus: an unfocused window can still be visible.
+#[derive(Default)]
+pub struct Drawable {
+    minimized: bool,
+    empty: bool,
+    pub suspended: Arc<AtomicBool>,
+}
+
+impl Drawable {
+    fn reset(&mut self) {
+        // A new native session may already hold this flag.
+        self.minimized = false;
+        self.empty = false;
+        self.suspended.store(false, Ordering::Release);
+    }
+
+    fn update(&mut self, event: WindowEvent) {
+        match event {
+            WindowEvent::Minimized => self.minimized = true,
+            WindowEvent::Restored | WindowEvent::Maximized => self.minimized = false,
+            WindowEvent::SizeChanged(w, h) | WindowEvent::Resized(w, h) => {
+                self.empty = w <= 0 || h <= 0;
+            }
+            _ => return,
+        }
+        self.suspended
+            .store(self.minimized || self.empty, Ordering::Release);
+    }
+}
+
 /// The triple buffer retains the latest image. Queue only one notice so
 /// unlimited fast-forward can't fill SDL's input queue during a swap.
 #[derive(Default)]
@@ -132,14 +163,19 @@ pub fn run(
     if fullscreen && stick.is_none() {
         return Err(format!("Missing {device:?} controller").into());
     }
-    let prefer_vulkan = screens.preferred_vulkan;
+    let library_vulkan = screens.library_vulkan.clone();
     let (started, queued) = std::sync::mpsc::channel();
     let wakes = Wakes::default();
     let mut controls = Controls::new(device);
     let mut host = Session::new(app, device.size(), ready, |launch| {
         let core = retroflux_handheld::select_core(&storage, &launch, mapping.as_ref())?;
-        let (game, display) =
-            drivers::start(&storage, launch, core, prefer_vulkan, wakes.sender(&events))?;
+        let (game, display) = drivers::start(
+            &storage,
+            launch,
+            core,
+            library_vulkan.get(),
+            wakes.sender(&events),
+        )?;
         started.send(display).map_err(|_| "display closed")?;
         Ok(game)
     });
@@ -171,6 +207,7 @@ pub fn run(
             None => true,
         };
         if screens.window_id() != previous_window {
+            screens.drawable.reset();
             controls = Controls::new(device);
             host.focused = true;
             host.reset();
@@ -178,7 +215,10 @@ pub fn run(
             refresh_millihertz = screens.refresh();
             host.app.set_display_refresh_millihertz(refresh_millihertz);
         }
-        let timeout = if ready {
+        let timeout = if ready && screens.drawable.suspended.load(Ordering::Acquire) {
+            // Keep dirty work for restoration without spinning on a past deadline.
+            1000
+        } else if ready {
             host.render_with(|app, _, before| screens.draw(pending.as_mut(), app, before))?
         } else {
             // Also service requests when an SDL notice couldn't be queued.
@@ -200,6 +240,7 @@ pub fn run(
                 } => break 'main,
                 SdlEvent::Display { .. } => check_display = true,
                 SdlEvent::Window { win_event, .. } => {
+                    screens.drawable.update(win_event);
                     check_display |= matches!(
                         win_event,
                         WindowEvent::DisplayChanged(_)
@@ -216,7 +257,11 @@ pub fn run(
                             host.reset();
                         }
                         WindowEvent::FocusGained => host.focused = true,
-                        WindowEvent::Exposed | WindowEvent::Restored => (),
+                        WindowEvent::Exposed
+                        | WindowEvent::Restored
+                        | WindowEvent::Maximized
+                        | WindowEvent::SizeChanged(..)
+                        | WindowEvent::Resized(..) => (),
                         _ => continue,
                     }
                     host.dirty = true;
@@ -257,6 +302,32 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimized_suspends_host_and_worker_until_drawable_again() {
+        let mut drawable = Drawable::default();
+        let worker = drawable.suspended.clone();
+        drawable.update(WindowEvent::FocusLost);
+        assert!(!worker.load(Ordering::Acquire));
+        drawable.update(WindowEvent::Minimized);
+        for event in [
+            WindowEvent::Exposed,
+            WindowEvent::FocusGained,
+            WindowEvent::SizeChanged(640, 480),
+        ] {
+            drawable.update(event);
+            assert!(worker.load(Ordering::Acquire));
+        }
+        drawable.update(WindowEvent::Restored);
+        assert!(!worker.load(Ordering::Acquire));
+        drawable.update(WindowEvent::Resized(0, 480));
+        assert!(worker.load(Ordering::Acquire));
+        drawable.update(WindowEvent::SizeChanged(640, 480));
+        assert!(!worker.load(Ordering::Acquire));
+        drawable.update(WindowEvent::Minimized);
+        drawable.reset();
+        assert!(!worker.load(Ordering::Acquire));
+    }
 
     #[test]
     fn anbernic_requires_its_builtin_pad_with_menu_and_dpad() {

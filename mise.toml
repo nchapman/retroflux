@@ -147,7 +147,7 @@ run = [
     "cargo test --locked -p retroflux-frontend --no-default-features --features device-audio --test playback",
     "cargo build --locked -p retroflux-pulse-libretro --features gles",
     "cargo test --locked -p retroflux-video --no-default-features --features gles",
-    "cargo test --locked -p retroflux-handheld --features parity -- --include-ignored --skip vulkan_composes_and_presents_retained_video --test-threads=1",
+    "cargo test --locked -p retroflux-handheld --features parity -- --include-ignored --skip vulkan_composes_and_presents_retained_video --skip fallback_updates_launch_preference --skip restore_prefers_the_actual_library --test-threads=1",
     "RETROFLUX_RENDERER=gles cargo run --locked --release -p retroflux-handheld --features handheld -- --probe",
 ]
 

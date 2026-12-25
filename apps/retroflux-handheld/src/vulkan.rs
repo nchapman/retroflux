@@ -105,12 +105,16 @@ pub fn probe_window(
     choose(
         adapters.into_iter().map(|adapter| {
             let info = adapter.get_info();
-            (info.name, info.device_type, adapter)
+            (
+                format!("{} {}", info.name, info.driver),
+                info.device_type,
+                adapter,
+            )
         }),
         |adapter| {
             let probe = |direct| {
                 let mut surface = Surface::new(&adapter, device, fullscreen, direct)?;
-                surface.format()?;
+                surface.probe_native()?;
                 let rate = surface.refresh();
                 Ok((surface.window.take(), rate))
             };
@@ -191,6 +195,11 @@ impl Panel for Screen {
 }
 
 impl Screen {
+    #[cfg(all(test, feature = "parity"))]
+    pub fn lose_surface(&mut self) {
+        self.chain.lose_surface();
+    }
+
     #[cfg(all(test, feature = "parity"))]
     pub fn composed_frame(&self) -> (wgpu::Device, wgpu::Queue, wgpu::Texture) {
         let (device, queue, _) = self.display.video().gpu_context();

@@ -18,7 +18,7 @@ use texture::Upload;
 
 mod pipeline;
 mod scene;
-mod swapchain;
+pub(super) mod swapchain;
 mod texture;
 
 const RGBA: vk::Format = vk::Format::R8G8B8A8_UNORM;
@@ -51,7 +51,17 @@ pub(super) struct Presenter {
     slots: Vec<Slot>,
     chain: Option<Swapchain>,
     outdated: bool,
+    surface: SurfaceState,
     missed: bool,
+    #[cfg(test)]
+    pub(super) acquire_error: Option<vk::Result>,
+}
+
+#[derive(PartialEq)]
+enum SurfaceState {
+    Live,
+    Lost,
+    Replaced,
 }
 
 impl Drop for Presenter {
@@ -78,14 +88,16 @@ impl Presenter {
             shared,
             chain: window
                 .drawable_size()
-                .map(|size| Swapchain::new(entry, ctx, size))
-                .transpose()?,
+                .map_or(Ok(None), |size| Swapchain::try_create(entry, ctx, size))?,
             window,
             scene: Scene::default(),
             normalize: Pipeline::normalize(&ctx.device)?,
             slots: Vec::with_capacity(SLOT_COUNT),
             outdated: false,
+            surface: SurfaceState::Live,
             missed: false,
+            #[cfg(test)]
+            acquire_error: None,
         };
         for _ in 0..SLOT_COUNT {
             let commands = Readback::new(ctx)?;
@@ -111,17 +123,20 @@ impl Presenter {
             result = result.and(slot.commands.wait(&self.shared));
         }
         // Submit fences cover the core's resources, not WSI's semaphore waits.
-        match self.shared.with_queue(|| {
+        self.shared.with_queue(|| {
             // SAFETY: The single negotiated queue is externally synchronized.
-            unsafe { self.device.queue_wait_idle(self.queue) }
-        }) {
-            Ok(()) => result,
-            Err(vk::Result::ERROR_DEVICE_LOST) => Err("Vulkan device lost"),
-            Err(_) => {
-                eprintln!("cannot safely retire Vulkan presentations after queue failure");
-                std::process::abort();
-            }
+            super::context::retire(|| unsafe { self.device.queue_wait_idle(self.queue) })
+        })?;
+        result
+    }
+
+    fn lost_surface(&mut self) -> Result<(), &'static str> {
+        if self.surface != SurfaceState::Live {
+            return Err("replacement Vulkan surface lost before first present");
         }
+        self.surface = SurfaceState::Lost;
+        self.outdated = true;
+        Ok(())
     }
 
     pub fn retire_next(&self) -> Result<(), &'static str> {
@@ -144,13 +159,22 @@ impl Presenter {
                 slot.upload = None;
             }
             self.chain = None;
-            self.chain = Some(Swapchain::new(self.entry, ctx, size).map_err(|e| {
+            if self.surface == SurfaceState::Lost {
+                ctx.recreate_surface(self.entry).map_err(|e| {
+                    eprintln!("Hardware video: {e}");
+                    "recreating Vulkan surface"
+                })?;
+                self.surface = SurfaceState::Replaced;
+            }
+            self.chain = Swapchain::try_create(self.entry, ctx, size).map_err(|e| {
                 eprintln!("Hardware video: {e}");
                 "recreating Vulkan swapchain"
-            })?);
+            })?;
             self.outdated = false;
         }
-        let chain = self.chain.as_ref().unwrap();
+        let Some(chain) = self.chain.as_ref() else {
+            return Ok(None);
+        };
         // A paused redraw may be the only wake for a menu change. Allow a
         // display interval or two, still bounding the wait on an occluded FIFO.
         let timeout = if slot == REDRAW {
@@ -158,15 +182,22 @@ impl Presenter {
         } else {
             4_000_000
         };
-        // SAFETY: The slot's submit fence has retired its previous acquire wait.
-        match unsafe {
-            chain.loader.acquire_next_image(
-                chain.handle,
-                timeout,
-                self.slots[slot].available,
-                vk::Fence::null(),
-            )
-        } {
+        let acquire = || {
+            // SAFETY: The slot's submit fence has retired its previous acquire wait.
+            unsafe {
+                chain.loader.acquire_next_image(
+                    chain.handle,
+                    timeout,
+                    self.slots[slot].available,
+                    vk::Fence::null(),
+                )
+            }
+        };
+        #[cfg(test)]
+        let result = self.acquire_error.take().map_or_else(acquire, Err);
+        #[cfg(not(test))]
+        let result = acquire();
+        match result {
             Ok((index, suboptimal)) => {
                 // Fixed panels may remain suboptimal indefinitely. Like RetroArch
                 // 909983a vulkan_common.c:8102–8121, wait for an actual size
@@ -177,6 +208,10 @@ impl Presenter {
             Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => Ok(None),
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 self.outdated = true;
+                Ok(None)
+            }
+            Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
+                self.lost_surface()?;
                 Ok(None)
             }
             Err(_) => Err("acquiring Vulkan swapchain image"),
@@ -207,12 +242,18 @@ impl Presenter {
     }
 
     pub fn redraw(&mut self, ctx: &Context) -> Result<(), &'static str> {
+        // Restoration requests a new draw. Don't retry a paused UI swap
+        // (or wake the host for it) while there is no drawable.
+        if self.window.drawable_size().is_none() {
+            return Ok(());
+        }
         if self.render(ctx, REDRAW, Frame::default(), None)? {
             // A resize may invalidate the image between acquire and present.
             // Retry a one-shot UI change once, without consuming core work.
             self.render(ctx, REDRAW, Frame::default(), None)?;
         }
         if self.missed
+            && self.window.drawable_size().is_some()
             && let Some(host) = self.window.handheld_surface()
         {
             host.request_redraw();
@@ -387,6 +428,7 @@ impl Presenter {
         });
         match result {
             Ok(suboptimal) => {
+                self.surface = SurfaceState::Live;
                 self.missed = false;
                 self.window.presented(call);
                 self.outdated |= suboptimal && self.window.handheld_surface().is_none();
@@ -394,6 +436,10 @@ impl Presenter {
             }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 self.outdated = true;
+                Ok(true)
+            }
+            Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
+                self.lost_surface()?;
                 Ok(true)
             }
             Err(_) => {

@@ -270,16 +270,22 @@ impl Environment {
         match kind {
             RETRO_HW_CONTEXT_VULKAN => {
                 self.request_native_window();
-                self.native.as_ref()?.handheld_surface()?;
+                // A refused target must not mark a software fallback as native.
+                let window = self.native.take()?;
+                window.handheld_surface()?;
+                super::vulkan::Vulkan::preflight(&window)
+                    .inspect_err(|error| eprintln!("Native Vulkan unavailable: {error}"))
+                    .ok()?;
+                self.native = Some(window);
                 Some(HardwareApi::Vulkan)
             }
             RETRO_HW_CONTEXT_OPENGLES2
             | RETRO_HW_CONTEXT_OPENGLES3
             | RETRO_HW_CONTEXT_OPENGLES_VERSION => {
                 let output = self.request_gles.as_mut()?()
-                    .inspect_err(|error| eprintln!("GLES sharing unavailable: {error}"))
+                    .inspect_err(|error| eprintln!("GLES driver unavailable: {error}"))
                     .ok()?;
-                Some(HardwareApi::SharedGles(output))
+                Some(output.map_or(HardwareApi::OffscreenGles, HardwareApi::SharedGles))
             }
             _ => None,
         }
@@ -952,6 +958,36 @@ mod tests {
 
     #[cfg(all(target_os = "linux", feature = "gles", feature = "gpu"))]
     #[test]
+    fn handheld_rejects_an_unusable_library_target_before_accepting_vulkan() {
+        struct MissingSurface;
+        // SAFETY: Missing required extensions prevent any native calls.
+        unsafe impl crate::HandheldSurface for MissingSurface {
+            fn extensions(&self) -> Vec<CString> {
+                Vec::new()
+            }
+            fn size(&self) -> (u32, u32) {
+                (640, 480)
+            }
+            unsafe fn create(
+                &self,
+                _: &ash::Entry,
+                _: &ash::Instance,
+                _: ash::vk::PhysicalDevice,
+            ) -> Result<ash::vk::SurfaceKHR, String> {
+                panic!("missing VK_KHR_surface")
+            }
+        }
+        let mut env = environment();
+        env.native = Some(crate::NativeWindow::handheld(std::sync::Arc::new(
+            MissingSurface,
+        )));
+        assert_eq!(env.handheld_driver(RETRO_HW_CONTEXT_VULKAN), None);
+        assert!(env.native.is_none());
+        assert!(env.hardware.is_none());
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gles", feature = "gpu"))]
+    #[test]
     fn handheld_preference_allows_a_different_core_driver_without_opening_one() {
         use super::super::HardwareApi;
         let mut env = environment();
@@ -971,6 +1007,23 @@ mod tests {
         assert_eq!(tag, RETRO_HW_CONTEXT_VULKAN);
         assert!(flexible);
         assert!(env.hardware.is_none());
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gles", feature = "gpu"))]
+    #[test]
+    fn handheld_gles_readback_requires_a_panel_but_not_a_share_group() {
+        use super::super::HardwareApi;
+        let mut env = environment();
+        env.request_gles = Some(Box::new(|| Err("display closed".into())));
+        assert_eq!(env.handheld_driver(RETRO_HW_CONTEXT_OPENGLES2), None);
+        env.request_gles = Some(Box::new(|| Ok(None)));
+        for kind in [
+            RETRO_HW_CONTEXT_OPENGLES2,
+            RETRO_HW_CONTEXT_OPENGLES3,
+            RETRO_HW_CONTEXT_OPENGLES_VERSION,
+        ] {
+            assert_eq!(env.handheld_driver(kind), Some(HardwareApi::OffscreenGles));
+        }
     }
 
     #[cfg(all(target_os = "linux", feature = "gles"))]

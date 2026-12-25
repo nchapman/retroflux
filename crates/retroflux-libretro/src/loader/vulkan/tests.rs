@@ -521,6 +521,13 @@ pub(in crate::loader) fn wayland_frame(
             // next core sync slot. Neither effects nor UI enter previews.
             let before = backend.capture_native().unwrap().unwrap();
             let slot = session.shared.index();
+            // Lose the surface, not just the chain, during a one-shot redraw.
+            session.native.as_ref().unwrap().borrow_mut().acquire_error =
+                Some(vk::Result::ERROR_SURFACE_LOST_KHR);
+            backend.redraw_native().unwrap();
+            assert_eq!(target.take_feedback().draws, 1);
+            assert_eq!(session.shared.index(), slot);
+            assert_eq!(backend.capture_native().unwrap().unwrap(), before);
             target.update(
                 retroflux_video::Scale::Integer,
                 crate::NativeComposition {
@@ -737,7 +744,7 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
 
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 #[test]
-fn handheld_negotiates_host_extensions_skips_cpu_and_never_retries_offscreen() {
+fn handheld_negotiates_host_extensions_skips_software_and_never_retries_offscreen() {
     use crate::HandheldSurface;
     use ash::{khr, vk::Handle};
     use std::ffi::{CStr, CString};
@@ -757,7 +764,7 @@ fn handheld_negotiates_host_extensions_skips_cpu_and_never_retries_offscreen() {
             _: &Instance,
             gpu: vk::PhysicalDevice,
         ) -> Result<vk::SurfaceKHR, String> {
-            assert_eq!(gpu.as_raw(), 2);
+            assert_eq!(gpu.as_raw(), 3);
             Err("no display plane".into())
         }
     }
@@ -785,12 +792,13 @@ fn handheld_negotiates_host_extensions_skips_cpu_and_never_retries_offscreen() {
         count: *mut u32,
         devices: *mut vk::PhysicalDevice,
     ) -> vk::Result {
-        // SAFETY: Ash requests the count first, then allocates two slots.
+        // SAFETY: Ash requests the count first, then allocates three slots.
         unsafe {
-            count.write(2);
+            count.write(3);
             if !devices.is_null() {
                 devices.write(vk::PhysicalDevice::from_raw(1));
                 devices.add(1).write(vk::PhysicalDevice::from_raw(2));
+                devices.add(2).write(vk::PhysicalDevice::from_raw(3));
             }
         }
         vk::Result::SUCCESS
@@ -799,12 +807,18 @@ fn handheld_negotiates_host_extensions_skips_cpu_and_never_retries_offscreen() {
         gpu: vk::PhysicalDevice,
         out: *mut vk::PhysicalDeviceProperties,
     ) {
-        let properties =
-            vk::PhysicalDeviceProperties::default().device_type(if gpu.as_raw() == 1 {
+        let properties = vk::PhysicalDeviceProperties::default()
+            .device_type(if gpu.as_raw() == 1 {
                 vk::PhysicalDeviceType::CPU
             } else {
                 vk::PhysicalDeviceType::INTEGRATED_GPU
-            });
+            })
+            .device_name(if gpu.as_raw() == 2 {
+                c"Mesa LLVMpipe"
+            } else {
+                c"GPU"
+            })
+            .unwrap();
         // SAFETY: Ash provides writable storage for one physical device.
         unsafe { out.write(properties) };
     }
@@ -844,6 +858,12 @@ fn handheld_negotiates_host_extensions_skips_cpu_and_never_retries_offscreen() {
     let window = crate::NativeWindow::handheld(Arc::new(Display));
     assert_eq!(window.drawable_size(), Some((640, 480)));
     assert!(window.handles().is_err());
+    #[cfg(feature = "gles")]
+    assert!(
+        Context::preflight(&STUB, &window)
+            .unwrap_err()
+            .contains("no display plane")
+    );
     let mut backend = Vulkan {
         entry: &STUB,
         output: RefCell::default(),

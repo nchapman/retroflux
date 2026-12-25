@@ -1,7 +1,9 @@
 //! The library owns the preferred driver. During load the worker can ask the
-//! SDL thread for a share group or a dedicated Vulkan window, never both at
+//! SDL thread for a GLES panel or a dedicated Vulkan window, never both at
 //! once. Drop Pending before joining; drop Screens only after the join.
+use std::cell::Cell;
 use std::ffi::CString;
+use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 
 use ash::{khr, vk, vk::Handle};
@@ -17,7 +19,7 @@ use crate::{Device, Storage, display, host, vulkan};
 type Reply<T> = mpsc::Sender<Result<T, String>>;
 
 enum Request {
-    Gles(Reply<GlesOutput>),
+    Gles(Reply<Option<GlesOutput>>),
     Vulkan(Reply<Target>),
     Surface(usize, Reply<vk::SurfaceKHR>),
 }
@@ -25,6 +27,7 @@ enum Request {
 struct Target {
     extensions: Vec<CString>,
     direct: bool,
+    suspended: Arc<std::sync::atomic::AtomicBool>,
     size: (u32, u32),
 }
 
@@ -54,7 +57,11 @@ unsafe impl HandheldSurface for Surface {
     }
 
     fn size(&self) -> (u32, u32) {
-        self.0.size
+        if !self.0.direct && self.0.suspended.load(std::sync::atomic::Ordering::Acquire) {
+            (0, 0)
+        } else {
+            self.0.size
+        }
     }
 
     fn request_redraw(&self) {
@@ -83,6 +90,7 @@ pub struct Pending {
     receive: mpsc::Receiver<Request>,
     pub display: NativeDisplay,
     connected: bool,
+    shared_gles: bool,
 }
 
 pub fn start(
@@ -126,15 +134,20 @@ pub fn start(
             receive,
             display,
             connected: false,
+            shared_gles: false,
         },
     ))
 }
 
 pub struct Screens {
+    pub drawable: host::Drawable,
     device: Device,
     fullscreen: bool,
-    pub preferred_vulkan: bool,
+    // The configured startup order lives in renderer::open. Share only the
+    // effective library driver with the launch callback, not a game's override.
+    pub library_vulkan: Rc<Cell<bool>>,
     pub panel: Option<Renderer>,
+    pub gles_output: fn(&display::Screen) -> Result<GlesOutput, String>,
     window: Option<Window>,
     rate: Option<u32>,
 }
@@ -153,8 +166,10 @@ impl Screens {
         Ok(Self {
             device,
             fullscreen,
-            preferred_vulkan: matches!(panel, Renderer::Vulkan(_)),
+            library_vulkan: Rc::new(Cell::new(matches!(panel, Renderer::Vulkan(_)))),
             panel: Some(panel),
+            gles_output: display::Screen::output,
+            drawable: host::Drawable::default(),
             window: None,
             rate: None,
         })
@@ -180,32 +195,38 @@ impl Screens {
         }
     }
 
-    fn gles(&mut self) -> AppResult<GlesOutput> {
-        if let Some(Renderer::Gles(panel)) = &self.panel {
-            return Ok(panel.output()?);
-        }
-        self.panel = None;
-        self.window = None;
-        let panel = display::Screen::new(self.device, self.fullscreen)?;
-        let output = panel.output()?;
-        self.panel = Some(Renderer::Gles(Box::new(panel)));
-        Ok(output)
+    fn gles(&mut self) -> AppResult<Option<GlesOutput>> {
+        // A panel without an EGL share group still accepts readback uploads.
+        let output = if let Some(Renderer::Gles(panel)) = &self.panel {
+            (self.gles_output)(panel)
+        } else {
+            let panel = display::Screen::new(self.device, self.fullscreen)?;
+            let output = (self.gles_output)(&panel);
+            self.window = None;
+            self.panel = Some(Renderer::Gles(Box::new(panel)));
+            output
+        };
+        Ok(output
+            .inspect_err(|e| eprintln!("GLES sharing unavailable: {e}; trying readback"))
+            .ok())
     }
 
     fn vulkan(&mut self) -> AppResult<Target> {
         // Retire the library swapchain before lending the SDL window. With
         // a GLES library, probe WSI without running any core callback twice.
-        (self.window, self.rate) = match self.panel.take() {
+        let (window, rate) = match self.panel.take() {
             Some(Renderer::Vulkan(panel)) => {
                 let rate = panel.refresh_millihertz();
                 (panel.into_window(), rate)
             }
             other => {
-                drop(other);
+                // Probe while EGL is still usable. No ICD, unsupported WSI or
+                // missing extensions must not cost us the working GLES window.
+                self.panel = other;
                 vulkan::probe_window(self.device, self.fullscreen)?
             }
         };
-        let extensions = match &self.window {
+        let extensions = match &window {
             Some(window) => window
                 .vulkan_instance_extensions()?
                 .into_iter()
@@ -213,10 +234,14 @@ impl Screens {
                 .collect::<Result<_, _>>()?,
             None => vec![khr::surface::NAME.into(), khr::display::NAME.into()],
         };
+        self.panel = None;
+        self.window = window;
+        self.rate = rate;
         Ok(Target {
             extensions,
             direct: self.window.is_none(),
             size: self.device.size(),
+            suspended: self.drawable.suspended.clone(),
         })
     }
 
@@ -224,7 +249,7 @@ impl Screens {
     pub fn restore(&mut self, app: &mut Application<Game>) -> AppResult<()> {
         self.window = None;
         if let Some(panel) = &mut self.panel
-            && matches!(panel, Renderer::Vulkan(_)) == self.preferred_vulkan
+            && matches!(panel, Renderer::Vulkan(_)) == self.library_vulkan.get()
         {
             match panel {
                 Renderer::Gles(p) => p.clear_frame(),
@@ -232,7 +257,16 @@ impl Screens {
             }
         } else {
             self.panel = None;
-            self.panel = Some(renderer::open(self.device, self.fullscreen, app)?);
+            let preferred = if self.library_vulkan.get() {
+                "vulkan"
+            } else {
+                "gles"
+            };
+            let panel =
+                renderer::open_preferred(self.device, self.fullscreen, app, Some(preferred))?;
+            self.library_vulkan
+                .set(matches!(panel, Renderer::Vulkan(_)));
+            self.panel = Some(panel);
         }
         Ok(())
     }
@@ -242,16 +276,42 @@ impl Screens {
         pending: &mut Pending,
         app: &mut Application<Game>,
     ) -> AppResult<bool> {
+        let size = self.device.size();
+        self.requests(pending, |display| app.prepare_native_launch(display, size));
         if pending.connected {
             return Ok(true);
         }
+        let Some(native) = pending.display.active() else {
+            return Ok(false);
+        };
+        if native {
+            eprintln!("Retroflux session: native Vulkan");
+        } else if pending.display.uses_hardware() {
+            if pending.shared_gles {
+                eprintln!("Retroflux session: shared GLES");
+            } else {
+                eprintln!("Retroflux session: offscreen GLES");
+            }
+        } else {
+            self.restore(app)?;
+            eprintln!("Retroflux session: software");
+        }
+        pending.connected = true;
+        Ok(true)
+    }
+
+    pub fn requests(&mut self, pending: &mut Pending, mut prepare: impl FnMut(&mut NativeDisplay)) {
+        // Even after startup, a lost Vulkan surface may require the SDL
+        // thread to create a replacement on the same instance.
         while let Ok(request) = pending.receive.try_recv() {
             match request {
                 Request::Gles(reply) => {
-                    let _ = reply.send(self.gles().map_err(|e| e.to_string()));
+                    let output = self.gles().map_err(|e| e.to_string());
+                    pending.shared_gles = matches!(output, Ok(Some(_)));
+                    let _ = reply.send(output);
                 }
                 Request::Vulkan(reply) => {
-                    app.prepare_native_launch(&mut pending.display, self.device.size());
+                    prepare(&mut pending.display);
                     let _ = reply.send(self.vulkan().map_err(|e| e.to_string()));
                 }
                 Request::Surface(instance, reply) => {
@@ -265,19 +325,6 @@ impl Screens {
                 }
             }
         }
-        let Some(native) = pending.display.active() else {
-            return Ok(false);
-        };
-        if native {
-            eprintln!("Retroflux session: native Vulkan");
-        } else if pending.display.uses_hardware() {
-            eprintln!("Retroflux session: shared GLES");
-        } else {
-            self.restore(app)?;
-            eprintln!("Retroflux session: software");
-        }
-        pending.connected = true;
-        Ok(true)
     }
 
     pub fn draw(
@@ -304,4 +351,50 @@ impl Screens {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires SDL GLES and Vulkan; run handheld:vulkan"]
+fn restore_prefers_the_actual_library_even_when_vulkan_is_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let device = Device::Brick;
+    let storage = Storage::local(device, dir.path()).unwrap();
+    let mut app = storage.application([]).unwrap();
+    let mut screens = Screens::open(device, false, &mut app).unwrap();
+    assert!(screens.library_vulkan.get());
+    // Simulate a previous GLES fallback followed by a Vulkan game.
+    screens.library_vulkan.set(false);
+    screens.restore(&mut app).unwrap();
+    assert!(matches!(screens.panel, Some(Renderer::Gles(_))));
+    assert!(!screens.library_vulkan.get());
+}
+
+#[test]
+#[ignore = "requires SDL GLES with no Vulkan ICD; run handheld:vulkan"]
+fn fallback_updates_launch_preference_and_refused_probe_preserves_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let device = Device::Brick;
+    let storage = Storage::local(device, dir.path()).unwrap();
+    let mut app = storage.application([]).unwrap();
+    let mut screens = Screens::open(device, false, &mut app).unwrap();
+    let launch = screens.library_vulkan.clone();
+    assert!(!launch.get());
+    // Simulate a Vulkan game giving the display back after the ICD disappeared.
+    screens.panel = None;
+    screens.library_vulkan.set(true);
+    screens.restore(&mut app).unwrap();
+    let next_prefers_vulkan = launch.get();
+    let id = screens.window_id().unwrap();
+    assert!(screens.vulkan().is_err());
+    screens.restore(&mut app).unwrap();
+    assert_eq!(
+        screens.window_id(),
+        Some(id),
+        "unnecessary window replacement"
+    );
+    assert!(
+        !next_prefers_vulkan,
+        "next launch must prefer the restored GLES driver"
+    );
+    screens.gles().unwrap();
 }

@@ -3,6 +3,13 @@ use raster::{MAX_FILE, MAX_SIDE};
 use std::fs;
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "gles")]
+#[test]
+fn theme_art_fits_the_handheld_atlas_after_driver_switches() {
+    let size = Size::new([1024, 1024], 1024., 1024.);
+    assert_eq!([size.width, size.height], [512, 512]);
+}
+
 fn request(path: &Path) -> Request {
     Request {
         source: Source::Theme(path.into()),

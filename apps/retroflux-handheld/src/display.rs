@@ -25,7 +25,7 @@ pub struct Screen {
     blitter: Blitter,
     frame: Texture,
     first_frame: bool,
-    showing_shared_frame: bool,
+    showing_video: bool,
     shared: [Texture; 4],
     scale: Scale,
     scanlines: bool,
@@ -112,7 +112,7 @@ impl Screen {
             blitter: Blitter::new(gl.clone())?,
             frame: Texture::new(gl.clone())?,
             first_frame: true,
-            showing_shared_frame: false,
+            showing_video: false,
             shared: [
                 Texture::new(gl.clone())?,
                 Texture::new(gl.clone())?,
@@ -145,7 +145,12 @@ impl Screen {
 
     /// Include launch transitions and pause, which draw through the UI path.
     pub fn showing_shared_frame(&self) -> bool {
-        self.showing_shared_frame
+        // Only a shared draw retires the cached software upload in video().
+        self.showing_video && self.frame.empty()
+    }
+
+    pub fn showing_uploaded_frame(&self) -> bool {
+        self.showing_video && !self.frame.empty()
     }
 
     fn begin(&self) {
@@ -209,8 +214,7 @@ impl Screen {
         }
         before_present();
         self.window.gl_swap_window();
-        // Only a shared draw retires the cached software upload in video().
-        self.showing_shared_frame = has_video && self.frame.empty();
+        self.showing_video = has_video;
         if has_video && self.first_frame {
             log_launch("first swap returned");
             self.first_frame = false;
@@ -232,7 +236,7 @@ impl crate::renderer::Panel for Screen {
 impl Presentation for Screen {
     fn clear_frame(&mut self) {
         self.first_frame = true;
-        self.showing_shared_frame = false;
+        self.showing_video = false;
         self.scale = Scale::Fit;
         self.scanlines = false;
         self.frame.clear();

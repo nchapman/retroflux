@@ -84,6 +84,36 @@ impl Surface {
         })
     }
 
+    /// The old chain and its presentation waits must be retired first.
+    pub fn recreate(&mut self, size: (u32, u32), family: u32) -> AppResult<()> {
+        // SAFETY: The same HAL adapter retains the instance, enabled
+        // extensions and physical device for the life of both surfaces.
+        let raw = unsafe { self.adapter.as_hal::<Vulkan>() }.ok_or("not Vulkan")?;
+        let shared = raw.shared_instance();
+        let instance = shared.raw_instance();
+        // SAFETY: No swapchain or borrowers remain. A null handle is valid
+        // for Drop if recreating the native surface fails.
+        unsafe { self.loader.destroy_surface(self.handle, None) };
+        self.handle = vk::SurfaceKHR::null();
+        if let Some(window) = &self.window {
+            self.handle = vk::SurfaceKHR::from_raw(
+                window.vulkan_create_surface(instance.handle().as_raw() as usize)?,
+            );
+        } else {
+            // SAFETY: This direct display already enabled KHR_display.
+            (self.handle, self.refresh) =
+                unsafe { super::direct::create(shared.entry(), instance, self.gpu, size)? };
+        }
+        // SAFETY: Same live GPU, original compositor queue family, new surface.
+        if !unsafe {
+            self.loader
+                .get_physical_device_surface_support(self.gpu, family, self.handle)?
+        } {
+            return Err("replacement surface cannot present on the compositor queue".into());
+        }
+        Ok(())
+    }
+
     pub fn refresh(&self) -> Option<u32> {
         self.window
             .as_ref()
@@ -92,6 +122,24 @@ impl Surface {
     }
 
     pub fn format(&self) -> AppResult<TextureFormat> {
+        self.choose_format(None)
+    }
+
+    pub fn choose_format(&self, required: Option<TextureFormat>) -> AppResult<TextureFormat> {
+        self.probe(required, false)
+    }
+
+    // While the GLES panel is still available, continue to the next adapter
+    // or display plane if this target can only present library copies.
+    pub fn probe_native(&self) -> AppResult<()> {
+        self.probe(None, true).map(|_| ())
+    }
+
+    fn probe(&self, required: Option<TextureFormat>, native: bool) -> AppResult<TextureFormat> {
+        let mut flags = vk::QueueFlags::GRAPHICS;
+        if native {
+            flags |= vk::QueueFlags::COMPUTE;
+        }
         // SAFETY: Both handles belong to the retained instance. Vulkan
         // requires some queue to support this surface before querying formats.
         let formats = unsafe {
@@ -102,7 +150,8 @@ impl Surface {
                 .get_physical_device_queue_family_properties(self.gpu);
             let mut supported = false;
             for (index, family) in families.iter().enumerate() {
-                if family.queue_flags.contains(vk::QueueFlags::GRAPHICS)
+                if family.queue_count > 0
+                    && family.queue_flags.contains(flags)
                     && self.loader.get_physical_device_surface_support(
                         self.gpu,
                         index as u32,
@@ -114,7 +163,21 @@ impl Surface {
                 }
             }
             if !supported {
-                return Err("no graphics queue with presentation support".into());
+                return Err(format!("no {flags:?} queue with presentation support").into());
+            }
+            if native {
+                let caps = self
+                    .loader
+                    .get_physical_device_surface_capabilities(self.gpu, self.handle)?;
+                if !caps
+                    .supported_usage_flags
+                    .contains(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+                    || !caps
+                        .supported_composite_alpha
+                        .contains(vk::CompositeAlphaFlagsKHR::OPAQUE)
+                {
+                    return Err("no opaque Vulkan color attachment target".into());
+                }
             }
             self.loader
                 .get_physical_device_surface_formats(self.gpu, self.handle)?
@@ -129,7 +192,10 @@ impl Surface {
                     vk::Format::R8G8B8A8_UNORM => Some(TextureFormat::Rgba8Unorm),
                     _ => None,
                 }
-                .filter(|_| f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR)
+                .filter(|format| {
+                    required.is_none_or(|wanted| wanted == *format)
+                        && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
+                })
             })
             .ok_or_else(|| "no BGRA8 or RGBA8 unorm presentation format".into())
     }
