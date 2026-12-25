@@ -348,7 +348,7 @@ fn run(
                 if session.presents_natively()
                     && let Some(display) = &controls.native
                 {
-                    display.redraw(session)?;
+                    display.redraw(session, controls)?;
                 }
             }
             Event::Action(action) => {
@@ -469,11 +469,11 @@ fn run(
                     .map_err(|e| e.to_string())?;
                 let published = tick.published;
                 #[cfg(all(target_os = "linux", feature = "gpu"))]
-                let published = controls
-                    .native
-                    .as_ref()
-                    .is_some_and(|display| display.record(session, tick.stepped))
-                    || published;
+                let published = controls.native.as_ref().is_some_and(|display| {
+                    session.take_native_presentation().is_some_and(|activity| {
+                        display.record(controls, activity, tick.stepped, false)
+                    })
+                }) || published;
                 if published && first_frame {
                     log_launch("first frame published");
                     first_frame = false;

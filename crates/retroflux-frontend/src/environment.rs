@@ -72,7 +72,45 @@ impl Root {
         Ok(path)
     }
 
-    pub fn theme_dirs(&self) -> AppResult<(PathBuf, PathBuf)> {
+    /// Build a catalog from a trusted library layout. None means browse-only:
+    /// neither executable locations nor core preferences are needed.
+    pub fn menu(
+        &self,
+        resolver: Option<&crate::emulators::Resolver>,
+        group_discs: bool,
+        theme: Option<&Path>,
+        settings: Option<crate::menu::ThemeSettings>,
+    ) -> AppResult<crate::menu::Menu> {
+        use catalog::{Mode, Policy};
+        let mode = if resolver.is_some() {
+            Mode::RequestLaunch
+        } else {
+            Mode::BrowseOnly
+        };
+        let mut policy = Policy::new(mode, []);
+        if group_discs {
+            policy = policy.group_discs();
+        }
+        let mut menu =
+            crate::menu::Menu::catalog(self.library(&policy)?, self.path.clone(), &policy);
+        if let Some(resolver) = resolver {
+            menu.set_resolver(resolver.clone());
+        }
+        match self.theme_dirs() {
+            Ok((default, collection)) => {
+                menu.load_themes(&default, &collection, theme, settings)?
+            }
+            Err(error) => {
+                // An explicit override doesn't require a usable automatic layout.
+                let Some(path) = theme else { return Err(error) };
+                eprintln!("Skipping theme discovery: {error}");
+                menu.set_theme(path, settings.unwrap_or_default())?;
+            }
+        }
+        Ok(menu)
+    }
+
+    fn theme_dirs(&self) -> AppResult<(PathBuf, PathBuf)> {
         let default = self.child("Theme")?;
         let collection = self.child("Themes")?;
         directory_exists(&default)?;

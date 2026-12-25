@@ -1,7 +1,7 @@
 //! App-managed storage. Hosts supply accessible locations, not game or theme paths.
 use crate::{
     Application, Library, Platform,
-    environment::catalog::{DiscSwitching, Mode, Policy},
+    environment::catalog::{Mode, Policy},
     menu::Menu,
     playback::Game,
 };
@@ -68,12 +68,7 @@ pub(super) fn library_menu(root: PathBuf, storage: PathBuf) -> Menu {
 }
 
 pub(super) fn policy<'a>(extra: impl IntoIterator<Item = &'a str>) -> Policy<'a> {
-    Policy::new(
-        Mode::RequestLaunch,
-        DiscSwitching::Unconfirmed,
-        false,
-        extra,
-    )
+    Policy::new(Mode::RequestLaunch, extra)
 }
 
 pub(super) fn menu(

@@ -3,14 +3,14 @@
 use super::{
     CleanRow, Icon, ListState, Message, Movement, Screen, appearance, checked, swipe_list,
 };
-use crate::emulators::Resolver;
+use crate::emulators::{Candidate, Resolver};
 use retroflux_browser::{Browser, Entry, Listing, Location};
 use retroflux_library::Game;
 use retroflux_ui::clean::PanelRow;
 
 pub(super) struct Panel {
     game: Game,
-    choices: Result<Vec<String>, String>,
+    choices: Result<Vec<Candidate>, String>,
     saved: [Result<Option<String>, String>; 2],
     resolved: Result<String, String>,
     cursor: ListState,
@@ -38,24 +38,8 @@ impl Panel {
 
     // Snapshot on entry and after a write, never during animated redraws.
     fn load(game: &Game, resolver: &Resolver) -> Self {
-        let choices = resolver.choices(game);
-        let resolved = resolver.resolve(game).map(|core| {
-            let stem = core
-                .path()
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy();
-            let name = stem.strip_suffix("_libretro").unwrap_or(&stem);
-            // Some packages prefix the library filename, not the chooser ID.
-            if let Ok(ids) = &choices
-                && !ids.iter().any(|id| id == name)
-                && let Some(id) = name.strip_prefix("lib")
-                && ids.iter().any(|candidate| candidate == id)
-            {
-                return id.to_owned();
-            }
-            name.to_owned()
-        });
+        let choices = resolver.candidates(game);
+        let resolved = resolver.resolve(game).map(|core| core.name);
         Self {
             game: game.clone(),
             choices,
@@ -104,7 +88,7 @@ impl Panel {
                 if ids.is_empty() && saved.is_none() {
                     self.page = Page::Status;
                 } else {
-                    let selected = ids.iter().position(|id| Some(id) == saved.as_ref());
+                    let selected = ids.iter().position(|core| Some(&core.id) == saved.as_ref());
                     self.page = Page::Choose {
                         system,
                         cursor: ListState::new(selected.map_or(0, |i| i + 1)),
@@ -116,7 +100,7 @@ impl Panel {
                 if index > ids.len() {
                     return Ok(());
                 }
-                let id = index.checked_sub(1).map(|i| ids[i].as_str());
+                let id = index.checked_sub(1).map(|i| ids[i].id.as_str());
                 resolver.choose(&self.game, *system, id)?;
                 let focus = usize::from(*system);
                 *self = Self::load(&self.game, resolver);
@@ -200,8 +184,15 @@ impl Panel {
                     cursor,
                     ids.len() + 1,
                     |i| {
-                        let id = i.checked_sub(1).map(|i| ids[i].as_str());
-                        CleanRow::new(id.unwrap_or("Default"), Message::EmulatorChoice(i))
+                        let core = i.checked_sub(1).map(|i| &ids[i]);
+                        let id = core.map(|c| c.id.as_str());
+                        let label = match core {
+                            Some(c) if c.missing_firmware.is_some() => {
+                                format!("{} (missing firmware)", c.id).into()
+                            }
+                            _ => std::borrow::Cow::Borrowed(id.unwrap_or("Default")),
+                        };
+                        CleanRow::new(label, Message::EmulatorChoice(i))
                             .trailing(checked(saved == id))
                     },
                     appearance::picker_controls(),

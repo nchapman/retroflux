@@ -23,6 +23,7 @@ mod native;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use native::{
     HandheldSurface, NativeComposition, NativeOverlay, NativePresentation, NativeWindow,
+    WaylandWindow,
 };
 #[cfg(all(
     any(
@@ -83,6 +84,9 @@ pub enum HardwareApi {
     /// Permit any compatible GLES tier with this presentation share group.
     #[cfg(all(target_os = "linux", feature = "gles"))]
     SharedGles(GlesOutput),
+    /// Vulkan-only host surface, installed by [LibretroCore::request_handheld_vulkan].
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    HandheldVulkan,
     /// Session-specific driver selection. Install both providers with
     /// [LibretroCore::request_handheld_drivers] before loading content.
     #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
@@ -96,6 +100,8 @@ impl HardwareApi {
     fn allows_vulkan(self) -> bool {
         match self {
             Self::Auto | Self::Vulkan => true,
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            Self::HandheldVulkan => true,
             #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
             Self::Handheld { .. } => true,
             _ => false,
@@ -148,15 +154,31 @@ impl LibretroCore {
     /// Returning None leaves presentation to the ordinary video sink.
     ///
     /// # Safety
-    /// The returned window must be dedicated to this session. Do not create
-    /// another renderer until startup reports no native presenter or teardown
-    /// has finished.
+    /// The returned window must be dedicated to this session. Its Wayland
+    /// display and surface must stay paired, valid and usable on the session
+    /// thread while retained. Do not create another renderer until startup
+    /// reports no native presenter or teardown has finished.
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub unsafe fn request_native_window(
         &mut self,
         request: impl FnOnce() -> Option<NativeWindow> + 'static,
     ) {
         self.request_window = Some(Box::new(request));
+    }
+
+    /// Request a host-owned Vulkan surface only if a core asks for Vulkan.
+    /// Reject unavailable targets during negotiation so software can take over.
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn request_handheld_vulkan(
+        &mut self,
+        vulkan: impl FnOnce() -> Option<std::sync::Arc<dyn HandheldSurface>> + 'static,
+    ) {
+        self.api = HardwareApi::HandheldVulkan;
+        self.request_window = Some(Box::new(move || vulkan().map(NativeWindow::handheld)));
+        #[cfg(feature = "gles")]
+        {
+            self.request_gles = None;
+        }
     }
 
     /// Request the matching presenter only when a core asks for hardware.
@@ -171,8 +193,8 @@ impl LibretroCore {
         vulkan: impl FnOnce() -> Option<std::sync::Arc<dyn HandheldSurface>> + 'static,
         gles: impl FnMut() -> Result<Option<GlesOutput>, String> + 'static,
     ) {
+        self.request_handheld_vulkan(vulkan);
         self.api = HardwareApi::Handheld { prefer_vulkan };
-        self.request_window = Some(Box::new(move || vulkan().map(NativeWindow::handheld)));
         self.request_gles = Some(Box::new(gles));
     }
 

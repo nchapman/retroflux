@@ -28,7 +28,7 @@ pub struct ShaderPass<'a> {
     pub wgsl: &'a str,
 }
 
-pub(super) const NEAREST: &str = "fn effect(uv: vec2f) -> vec4f { return nearest(uv); }";
+pub(super) use crate::frame_shader::NEAREST;
 
 pub(super) fn pipeline(
     device: &wgpu::Device,
@@ -40,9 +40,7 @@ pub(super) fn pipeline(
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Frame effect"),
-        source: wgpu::ShaderSource::Wgsl(
-            format!("{}\n{effect}", include_str!("../frame.wgsl")).into(),
-        ),
+        source: wgpu::ShaderSource::Wgsl(crate::frame_shader::source(effect).into()),
     });
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("Frame effect"),

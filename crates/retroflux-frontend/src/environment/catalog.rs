@@ -9,11 +9,6 @@ pub enum Mode {
     RequestLaunch,
 }
 
-pub enum DiscSwitching {
-    Available,
-    Unconfirmed,
-}
-
 pub struct Policy<'a> {
     pub(crate) mode: Mode,
     pub(crate) extensions: Vec<&'a str>,
@@ -21,12 +16,7 @@ pub struct Policy<'a> {
 }
 
 impl<'a> Policy<'a> {
-    pub fn new(
-        mode: Mode,
-        switching: DiscSwitching,
-        show_discs: bool,
-        extra: impl IntoIterator<Item = &'a str>,
-    ) -> Self {
+    pub fn new(mode: Mode, extra: impl IntoIterator<Item = &'a str>) -> Self {
         let mut extensions = EXTENSIONS.to_vec();
         #[cfg(feature = "playback")]
         extensions.extend(crate::emulators::bundled_extensions());
@@ -37,8 +27,15 @@ impl<'a> Policy<'a> {
             mode,
             extensions,
             // Don't hide a launch target when switching isn't known to work.
-            show_discs: show_discs || matches!(switching, DiscSwitching::Unconfirmed),
+            show_discs: true,
         }
+    }
+
+    /// Only group when explicitly requested: core capabilities are not
+    /// known when browsing and direct images can have their own saves.
+    pub fn group_discs(mut self) -> Self {
+        self.show_discs = false;
+        self
     }
 
     pub(super) fn listing(&self, data_dir: Option<PathBuf>) -> ListingOptions {

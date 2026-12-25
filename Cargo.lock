@@ -2546,6 +2546,7 @@ dependencies = [
  "libloading 0.9.1",
  "naga",
  "pollster",
+ "raw-window-handle",
  "retroflux-core",
  "retroflux-gpu",
  "retroflux-graphics",

@@ -50,6 +50,11 @@ fn game_scope_precedes_system_and_clearing_menu_choices_reveals_config() {
     let menu = resolver(root).unwrap();
     let launcher = resolver(root).unwrap();
 
+    assert_eq!(
+        menu.choices(&a).unwrap(),
+        ["gambatte", "sameboy", "system_core"]
+    );
+    assert!(menu.choose(&a, true, Some("game_core")).is_err());
     menu.choose(&b, true, Some("sameboy")).unwrap();
     assert_eq!(launcher.resolve(&a).unwrap().path(), configured_game);
     assert_eq!(launcher.resolve(&b).unwrap().path(), menu_system);
@@ -140,11 +145,57 @@ firmware0_opt = "false""#,
     assert!(r.resolve(&target).unwrap_err().contains("required.bin"));
     let second = install(&root, "sameboy");
     assert_eq!(r.resolve(&target).unwrap().path(), second);
+    let choices = r.candidates(&target).unwrap();
+    assert_eq!(choices[0].id, "gambatte");
+    assert!(
+        choices[0]
+            .missing_firmware
+            .as_deref()
+            .unwrap()
+            .contains("required.bin")
+    );
+    assert_eq!(choices[1].id, "sameboy");
+    assert!(choices[1].missing_firmware.is_none());
     r.choose(&target, false, Some("gambatte")).unwrap();
     assert!(r.resolve(&target).unwrap_err().contains("required.bin"));
+    fs::write(
+        root.join("retroflux.toml"),
+        "[games]\n'gb/b.gb' = 'gambatte'",
+    )
+    .unwrap();
+    let configured = resolver(&root).unwrap();
+    assert!(
+        configured
+            .resolve(&game("gb", "b.gb"))
+            .unwrap_err()
+            .contains("required.bin")
+    );
     fs::create_dir(root.join("BIOS")).unwrap();
     fs::write(root.join("BIOS/required.bin"), []).unwrap();
     assert_eq!(r.resolve(&target).unwrap().path(), first);
+}
+
+#[test]
+fn picker_reports_the_copy_a_manual_choice_will_use_not_an_automatic_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let local = install(&root, "retroflux_gb");
+    let bundled = install(&root.join("package"), "retroflux_gb");
+    fs::write(
+        local.with_extension("info"),
+        "firmware_count = \"1\"\nfirmware0_path = \"local.bin\"\nfirmware0_opt = \"false\"",
+    )
+    .unwrap();
+    let target = game("gb", "a.gb");
+    let resolver = resolver(&root).unwrap();
+    assert_eq!(resolver.resolve(&target).unwrap().path(), bundled);
+    let choices = resolver.candidates(&target).unwrap();
+    assert_eq!(choices.len(), 1);
+    let reason = choices[0].missing_firmware.as_ref().unwrap();
+    resolver
+        .choose(&target, false, Some(&choices[0].id))
+        .unwrap();
+    assert_eq!(&resolver.resolve(&target).unwrap_err(), reason);
 }
 
 fn game(system: &str, file: &str) -> Game {
@@ -536,4 +587,26 @@ fn missing_and_indirect_preferences_never_fall_back() {
         std::os::unix::fs::symlink(core, chosen).unwrap();
         rejected();
     }
+}
+
+#[test]
+fn saved_selection_only_probes_the_requested_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let target = game("gb", "a.gb");
+    let selected = install(root, "sameboy");
+    let r = resolver(root).unwrap();
+    r.choose(&target, true, Some("sameboy")).unwrap();
+    let broken = selected.with_file_name(format!("gambatte_libretro{DLL_SUFFIX}"));
+    fs::create_dir(&broken).unwrap();
+    assert_eq!(r.resolve(&target).unwrap().path(), selected);
+    r.choose(&target, false, Some("sameboy")).unwrap();
+    assert!(r.choose(&target, false, Some("gambatte")).is_err());
+    assert_eq!(r.resolve(&target).unwrap().path(), selected);
+    fs::write(
+        selected.with_extension("info"),
+        "supported_extensions = gbc",
+    )
+    .unwrap();
+    assert!(r.resolve(&target).unwrap_err().contains("unavailable"));
 }

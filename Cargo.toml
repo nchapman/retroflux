@@ -33,6 +33,7 @@ zune-jpeg = "0.5"
 proc-macro2 = "1"
 quote = "1"
 pollster = "0.4"
+raw-window-handle = "0.6"
 rtrb = "0.4.1"
 sdl2 = "0.38"
 serde = { version = "1", features = ["derive"] }

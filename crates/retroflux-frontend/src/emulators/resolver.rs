@@ -16,6 +16,7 @@ use crate::environment::{Root, directory_exists};
 /// Selection is pure with respect to native code: only the worker may open it.
 #[derive(Debug)]
 pub struct SelectedCore {
+    pub(crate) name: String,
     pub(crate) path: PathBuf,
     pub(crate) storage: Storage,
     #[cfg(feature = "playback")]
@@ -123,7 +124,7 @@ impl Preferences {
 }
 
 impl Source {
-    fn find(&self, id: &str, automatic_extension: Option<&str>) -> Result<Option<PathBuf>, String> {
+    fn find(&self, id: &str, checked_extension: Option<&str>) -> Result<Option<PathBuf>, String> {
         if !matches!(self.layout, Layout::Library) && !is_bundled_id(id) {
             return Ok(None);
         }
@@ -150,7 +151,7 @@ impl Source {
         // An archive can supply a matching inner extension. A sidecar cannot
         // rule it out just because the core doesn't accept the container.
         if matches!(self.layout, Layout::Library)
-            && let Some(ext) = automatic_extension
+            && let Some(ext) = checked_extension
             && !matches!(ext, "zip" | "7z")
             && metadata::supports(&path, ext) == Some(false)
         {
@@ -189,6 +190,21 @@ fn extension(game: &Game) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase()
+}
+
+/// The first matching installation for a manual choice. A saved choice
+/// never falls through to another installation when firmware is missing.
+pub struct Candidate {
+    pub id: String,
+    pub missing_firmware: Option<String>,
+}
+
+enum Probe<'a> {
+    List(&'a mut Vec<Candidate>),
+    Installed(&'a str),
+    Saved(&'a str),
+    Configured(&'a str),
+    Automatic,
 }
 
 impl Resolver {
@@ -287,9 +303,7 @@ impl Resolver {
         let key = Self::key(game, system);
         let mut values = file.values().clone();
         if let Some(id) = id {
-            if !self.choices(game)?.iter().any(|candidate| candidate == id) {
-                return Err(format!("Not an installed compatible emulator: {id}"));
-            }
+            self.evaluate(game, Probe::Installed(id))?;
             values.insert(key, id.to_owned());
             if !directory_exists(self.save_root())? {
                 fs::create_dir(self.save_root()).map_err(|e| e.to_string())?;
@@ -301,114 +315,142 @@ impl Resolver {
         file.commit(&values).map_err(|e| e.to_string())
     }
 
-    // A writable save file can narrow the automatic list, never expand
-    // executable authority beyond the trusted mapping and built-in policy.
     pub fn choices(&self, game: &Game) -> Result<Vec<String>, String> {
-        let extension = extension(game);
-        let system = &game.system.id;
-        let ids = bundled_core(system, &extension)
-            .into_iter()
-            .chain(defaults(system).iter().copied())
-            .chain(self.preferences.systems.get(system).map(String::as_str));
-        let mut result = Vec::new();
-        for source in &self.sources {
-            if directory_exists(&source.directory)? {
-                for id in ids.clone() {
-                    if !result.iter().any(|known| known == id)
-                        && source.find(id, Some(&extension))?.is_some()
-                    {
-                        result.push(id.to_owned());
-                    }
-                }
-            }
-        }
-        Ok(result)
+        Ok(self.candidates(game)?.into_iter().map(|c| c.id).collect())
+    }
+
+    pub fn candidates(&self, game: &Game) -> Result<Vec<Candidate>, String> {
+        let mut choices = Vec::new();
+        self.evaluate(game, Probe::List(&mut choices))?;
+        Ok(choices)
     }
 
     pub fn resolve(&self, game: &Game) -> Result<SelectedCore, String> {
-        if let Storage::Library { system, save } = &self.storage {
+        if let Storage::Library { system, .. } = &self.storage {
             directory_exists(system)?;
-            directory_exists(save)?;
         }
         let file = self.selections()?;
-        let saved_game = file.values().get(&Self::key(game, false));
-        let saved_system = file.values().get(&Self::key(game, true));
-        let configured_game = self.preferences.game(game);
-        let saved =
-            saved_game.or_else(|| configured_game.is_none().then_some(saved_system).flatten());
-        if let Some(id) = saved
-            && !self.choices(game)?.contains(id)
-        {
-            return Err("Saved emulator unavailable. Change or clear it in Game Actions.".into());
-        }
-        let preferred = saved.map(String::as_str).or(configured_game).or_else(|| {
-            self.preferences
-                .systems
-                .get(&game.system.id)
-                .map(String::as_str)
-        });
+        let probe = if let Some(id) = file.values().get(&Self::key(game, false)) {
+            Probe::Saved(id)
+        } else if let Some(id) = self.preferences.game(game) {
+            Probe::Configured(id)
+        } else if let Some(id) = file.values().get(&Self::key(game, true)) {
+            Probe::Saved(id)
+        } else if let Some(id) = self.preferences.systems.get(&game.system.id) {
+            Probe::Configured(id)
+        } else {
+            Probe::Automatic
+        };
+        self.evaluate(game, probe)?
+            .ok_or_else(|| "No emulator selected".into())
+    }
+
+    // Only an automatic launch may pass over a known missing requirement.
+    fn evaluate(&self, game: &Game, mut probe: Probe<'_>) -> Result<Option<SelectedCore>, String> {
         let system = &game.system.id;
         let extension = extension(game);
         let builtin = bundled_core(system, &extension);
-        let candidates: Vec<_> = match preferred {
-            Some(id) => vec![id],
-            None => builtin
-                .into_iter()
-                .chain(defaults(system).iter().copied())
-                .collect(),
+        let automatic = builtin.into_iter().chain(defaults(system).iter().copied());
+        // A writable save can narrow the chooser's trusted IDs, never add one.
+        let mut menu = automatic
+            .clone()
+            .chain(self.preferences.systems.get(system).map(String::as_str));
+        let ids: Vec<_> = match probe {
+            Probe::List(_) => menu.collect(),
+            Probe::Installed(id) | Probe::Saved(id) => {
+                menu.find(|&known| known == id).into_iter().collect()
+            }
+            Probe::Configured(id) => vec![id],
+            Probe::Automatic => automatic.collect(),
         };
-        let selected = |path| SelectedCore {
-            path,
-            storage: self.storage.clone(),
-            // An explicit per-game/system choice can intentionally use an
-            // unadvertised format, e.g. a playlist handled by a mapped core.
-            #[cfg(feature = "playback")]
-            extension: (preferred.is_none() || saved.is_some()).then(|| extension.clone()),
+        // Only trusted mappings may intentionally use an unadvertised format.
+        let checked_extension =
+            (!matches!(probe, Probe::Configured(_))).then_some(extension.as_str());
+        let selected = |path, name| {
+            Some(SelectedCore {
+                name,
+                path,
+                storage: self.storage.clone(),
+                #[cfg(feature = "playback")]
+                extension: checked_extension.map(str::to_owned),
+            })
         };
         let mut missing_firmware = None;
         for source in &self.sources {
             if !directory_exists(&source.directory)? {
                 continue;
             }
-            for &id in &candidates {
-                if let Some(path) = source.find(
-                    id,
-                    (preferred.is_none() || saved.is_some()).then_some(extension.as_str()),
-                )? {
-                    if let (Layout::Library, Storage::Library { system, .. }) =
-                        (&source.layout, &self.storage)
-                        && let Err(error) = metadata::check_firmware(&path, system)
-                    {
-                        if preferred.is_some() {
-                            return Err(error);
-                        }
-                        // Still in preflight: no core has been opened.
-                        missing_firmware.get_or_insert(error);
-                        continue;
-                    }
-                    return Ok(selected(path));
+            for &id in &ids {
+                if let Probe::List(choices) = &probe
+                    && choices.iter().any(|known| known.id == id)
+                {
+                    continue;
                 }
+                let Some(path) = source.find(id, checked_extension)? else {
+                    continue;
+                };
+                if matches!(probe, Probe::Installed(_)) {
+                    return Ok(None);
+                }
+                let missing = match (&source.layout, &self.storage) {
+                    (Layout::Library, Storage::Library { system, .. }) => {
+                        metadata::check_firmware(&path, system).err()
+                    }
+                    _ => None,
+                };
+                if let Probe::List(choices) = &mut probe {
+                    choices.push(Candidate {
+                        id: id.to_owned(),
+                        missing_firmware: missing,
+                    });
+                    continue;
+                }
+                if let Some(error) = missing {
+                    if !matches!(probe, Probe::Automatic) {
+                        return Err(error);
+                    }
+                    missing_firmware.get_or_insert(error);
+                    continue;
+                }
+                return Ok(selected(path, id.to_owned()));
             }
         }
-        if preferred.is_none()
-            && builtin.is_none()
-            && let Some(mapping) = &self.extra
-            && mapping.extensions().any(|ext| ext == extension)
-        {
-            return Ok(selected(mapping.path.clone()));
+        match probe {
+            Probe::List(_) => return Ok(None),
+            Probe::Installed(id) => {
+                return Err(format!("Not an installed compatible emulator: {id}"));
+            }
+            Probe::Saved(_) => {
+                return Err(
+                    "Saved emulator unavailable. Change or clear it in Game Actions.".into(),
+                );
+            }
+            Probe::Configured(_) | Probe::Automatic => {}
         }
         if let Some(error) = missing_firmware {
             return Err(error);
         }
-        if candidates.is_empty() {
+        if matches!(probe, Probe::Automatic)
+            && builtin.is_none()
+            && let Some(mapping) = &self.extra
+            && mapping.extensions().any(|ext| ext == extension)
+        {
+            let stem = mapping
+                .path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy();
+            let name = stem.strip_suffix("_libretro").unwrap_or(&stem);
+            return Ok(selected(mapping.path.clone(), name.to_owned()));
+        }
+        if ids.is_empty() {
             return Err(format!(
                 "No default emulator for {system}; set a mapping in retroflux.toml."
             ));
         }
         Err(format!(
             "No compatible installed emulator for {system} .{extension} (tried {} in trusted Cores/ locations)",
-            candidates
-                .iter()
+            ids.iter()
                 .map(|id| format!("{id}_libretro{DLL_SUFFIX}"))
                 .collect::<Vec<_>>()
                 .join(", ")

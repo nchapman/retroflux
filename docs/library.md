@@ -264,7 +264,8 @@ on repeated initialization. A successful standalone launch doesn’t test reuse.
 Open **Game Actions → Emulator** to check what would launch without
 opening native code. Choose a game override or a system default. The list
 contains installed candidates for this system and format, not every file in
-a plugin directory. Choose **Default** to clear a menu choice. A missing or
+a plugin directory. The picker marks missing firmware; you can still save
+a preference before installing it. Choose **Default** to clear a menu choice. A missing or
 incompatible saved choice stops launch until you change it. The frontend
 stores IDs in `emulators.toml` in the save directory; editing that file
 cannot authorize an arbitrary library. Browse-only mode has no chooser.
@@ -339,16 +340,16 @@ restored memory. Use Fresh to recover. Headless `run` never auto-resumes.
 
 **Previously launched a disc directly?** Launch that same image to use its
 existing saves and resume point. A playlist is a different launch target.
-When disc switching isn't known to be available, the launcher keeps the
-images visible beside the playlist. Desktop normally groups matching sibling
-images. To show them for one invocation without editing the library:
+The launcher shows individual images alongside playlists by default because
+it doesn't yet know whether the selected core can switch discs. On desktop,
+you can group matching sibling images for one invocation:
 
 ```sh
-mise run ui -- "$HOME/Retroflux" --show-discs
+mise run ui -- "$HOME/Retroflux" --group-discs
 ```
 
-Star the disc under **Actions** to keep it accessible from Favorites when you go
-back to the default grouped view. Explicit lists still launch the exact file.
+Omit the flag to see the images again. `--show-discs` remains accepted for
+compatibility. Favorites and explicit lists still launch the exact file.
 
 **Previously launched a playlist?** Two games can have identical playlist
 text. Retroflux now keeps frontend saves for each M3U path in a separate

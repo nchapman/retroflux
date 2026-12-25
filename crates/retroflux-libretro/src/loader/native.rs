@@ -7,12 +7,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ash::{Entry, Instance, khr, vk};
+use raw_window_handle::{
+    DisplayHandle, HandleError, RawDisplayHandle, RawWindowHandle, WindowHandle,
+};
 use retroflux_core::Geometry;
 use retroflux_video::{Rotation, Scale};
-use winit::raw_window_handle::{
-    HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
-};
-use winit::window::Window;
 
 pub type Capture = (u32, u32, Vec<u8>);
 pub(super) type RequestWindow = Box<dyn FnOnce() -> Option<NativeWindow>>;
@@ -49,12 +48,7 @@ impl NativeOverlay {
     }
 }
 
-pub(super) fn shader(effect: &str) -> String {
-    format!(
-        "{}\n{effect}",
-        include_str!("../../../retroflux-video/src/frame.wgsl")
-    )
-}
+pub(super) mod effect;
 
 /// Host-owned window or display used by the session's Vulkan device.
 ///
@@ -87,10 +81,22 @@ pub unsafe trait HandheldSurface: Send + Sync {
     ) -> Result<vk::SurfaceKHR, String>;
 }
 
+/// Owned host window for session-thread presentation.
+///
+/// # Safety
+/// EGL and Vulkan retain raw pointers beyond the borrow in `handles`.
+/// Return the same paired display and surface on every successful call and
+/// keep both live for session-thread use until this provider is dropped.
+pub unsafe trait WaylandWindow {
+    fn handles(&self) -> Result<(DisplayHandle<'_>, WindowHandle<'_>), HandleError>;
+    /// Physical drawable dimensions. A zero dimension suspends presentation.
+    fn size(&self) -> (u32, u32);
+    fn request_redraw(&self);
+}
+
 #[derive(Clone)]
 enum Display {
-    Wayland(Arc<Window>),
-    #[cfg(any(feature = "gles", test))]
+    Wayland(Arc<dyn WaylandWindow>),
     Handheld(Arc<dyn HandheldSurface>),
 }
 
@@ -113,6 +119,8 @@ pub struct NativeWindow {
 /// multiple refreshes, only a repeat, or no drawable surface.
 #[derive(Default, Clone, Copy)]
 pub struct NativePresentation {
+    /// A requested shader chain was replaced with plain presentation.
+    pub effect_unavailable: bool,
     pub submissions: usize,
     pub draws: usize,
     pub last_call: Option<Instant>,
@@ -123,13 +131,12 @@ fn drawable_size((width, height): (u32, u32)) -> Option<(u32, u32)> {
 }
 
 impl NativeWindow {
-    pub fn new(window: Arc<Window>, scale: Scale) -> Result<Self, String> {
+    pub fn new(window: Arc<dyn WaylandWindow>, scale: Scale) -> Result<Self, String> {
         let target = Self::with_display(Display::Wayland(window), scale);
         target.handles()?;
         Ok(target)
     }
 
-    #[cfg(any(feature = "gles", test))]
     pub(super) fn handheld(surface: Arc<dyn HandheldSurface>) -> Self {
         Self::with_display(Display::Handheld(surface), Scale::Fit)
     }
@@ -151,7 +158,6 @@ impl NativeWindow {
     pub(super) fn handheld_surface(&self) -> Option<&dyn HandheldSurface> {
         match &self.display {
             Display::Wayland(_) => None,
-            #[cfg(any(feature = "gles", test))]
             Display::Handheld(surface) => Some(surface.as_ref()),
         }
     }
@@ -193,11 +199,7 @@ impl NativeWindow {
 
     pub(super) fn handles(&self) -> Result<(*mut c_void, *mut c_void), String> {
         let (display, window) = match &self.display {
-            Display::Wayland(window) => (
-                window.display_handle().map_err(|e| e.to_string())?,
-                window.window_handle().map_err(|e| e.to_string())?,
-            ),
-            #[cfg(any(feature = "gles", test))]
+            Display::Wayland(window) => window.handles().map_err(|e| e.to_string())?,
             Display::Handheld(_) => return Err("native GL requires Wayland".into()),
         };
         match (display.as_raw(), window.as_raw()) {
@@ -211,7 +213,6 @@ impl NativeWindow {
     pub(super) fn request_redraw(&self) {
         match &self.display {
             Display::Wayland(window) => window.request_redraw(),
-            #[cfg(any(feature = "gles", test))]
             Display::Handheld(surface) => surface.request_redraw(),
         }
     }
@@ -222,8 +223,7 @@ impl NativeWindow {
             return drawable_size((0, 0));
         }
         drawable_size(match &self.display {
-            Display::Wayland(window) => window.inner_size().into(),
-            #[cfg(any(feature = "gles", test))]
+            Display::Wayland(window) => window.size(),
             Display::Handheld(surface) => surface.size(),
         })
     }
@@ -266,6 +266,14 @@ impl NativeWindow {
         self.feedback.set(feedback);
     }
 
+    pub(super) fn reject_effect(&self) {
+        // More refreshes may follow before the worker samples feedback.
+        self.composition.borrow_mut().effects = Arc::default();
+        let mut feedback = self.feedback.get();
+        feedback.effect_unavailable = true;
+        self.feedback.set(feedback);
+    }
+
     pub(super) fn submitted(&self) {
         let mut feedback = self.feedback.get();
         feedback.submissions += 1;
@@ -277,11 +285,29 @@ impl NativeWindow {
     }
 }
 
+#[cfg(test)]
+// SAFETY: the test window owns the Wayland surface and its display connection.
+unsafe impl WaylandWindow for winit::window::Window {
+    fn handles(&self) -> Result<(DisplayHandle<'_>, WindowHandle<'_>), HandleError> {
+        use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+        Ok((self.display_handle()?, self.window_handle()?))
+    }
+
+    fn size(&self) -> (u32, u32) {
+        self.inner_size().into()
+    }
+
+    fn request_redraw(&self) {
+        self.request_redraw();
+    }
+}
+
 #[test]
 #[ignore = "requires desktop GL and Vulkan on Wayland; run mise run hardware:check"]
 fn native_wayland_negotiation_resize_and_duplicate_retirement() {
     use winit::event_loop::EventLoop;
     use winit::platform::wayland::EventLoopBuilderExtWayland;
+    use winit::window::Window;
 
     // winit permits only one event loop per process.
     let events = EventLoop::builder()
@@ -297,16 +323,15 @@ fn native_wayland_negotiation_resize_and_duplicate_retirement() {
                     .with_inner_size(winit::dpi::LogicalSize::new(320, 240)),
             )
             .unwrap();
-        NativeWindow::new(Arc::new(window), Scale::Fit).unwrap()
+        let window = Arc::new(window);
+        let target = NativeWindow::new(window.clone(), Scale::Fit).unwrap();
+        (window, target)
     };
-    super::hardware::tests::suspended_wayland_frame(window());
+    super::hardware::tests::suspended_wayland_frame(window().1);
     for (version, suspended) in [(1, false), (2, false), (2, true)] {
-        let target = window();
+        let (window, target) = window();
         target.suspended.set(suspended);
-        let Display::Wayland(window) = &target.display else {
-            unreachable!()
-        };
-        super::vulkan::tests::wayland_frame(version, window, &target);
+        super::vulkan::tests::wayland_frame(version, &window, &target);
     }
 }
 

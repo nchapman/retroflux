@@ -1,5 +1,6 @@
 //! Headless capture, software pixel conversion and CPU or GPU presentation.
 
+pub mod frame_shader;
 pub mod notification;
 #[cfg(feature = "gpu")]
 mod presenter;

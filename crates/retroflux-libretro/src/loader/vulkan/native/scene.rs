@@ -9,9 +9,9 @@ use ash::vk;
 use super::pipeline::{Pipeline, encode_mask};
 use super::texture::{Texture, Upload};
 use super::{Context, Frame, Fresh, RGBA, Readback, Shared, Source};
-use crate::loader::native::{Capture, NativeComposition, NativeOverlay};
+use crate::loader::native::{Capture, NativeComposition, NativeOverlay, effect};
 
-const NEAREST: &str = "fn effect(uv: vec2f) -> vec4f { return nearest(uv); }";
+use retroflux_video::frame_shader::NEAREST;
 
 #[derive(Clone, Default)]
 pub(super) struct Scene {
@@ -42,7 +42,11 @@ pub(super) struct Output<'a> {
 }
 
 impl Effects {
-    fn new(ctx: &Context, output: &Output<'_>, texts: &Arc<[String]>) -> Result<Self, String> {
+    fn new(
+        ctx: &Context,
+        output: &Output<'_>,
+        texts: &Arc<[String]>,
+    ) -> Result<Self, effect::Error> {
         let (last, passes) = texts
             .split_last()
             .map_or((NEAREST, &[][..]), |(text, rest)| (text.as_str(), rest));
@@ -56,7 +60,7 @@ impl Effects {
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     text,
                 )
-                .map_err(|error| format!("shader pass {}: {error}", i + 1))
+                .map_err(|error| error.pass(i))
             })
             .collect::<Result<_, _>>()?;
         Ok(Self {
@@ -64,7 +68,7 @@ impl Effects {
             format: output.format,
             offscreen,
             output: Pipeline::effect(&ctx.device, output.format, output.layout, last)
-                .map_err(|error| format!("shader pass {}: {error}", passes.len() + 1))?,
+                .map_err(|error| error.pass(passes.len()))?,
         })
     }
 }
@@ -184,7 +188,8 @@ impl Scene {
         upload: &mut Option<Upload>,
         composition: &NativeComposition,
         output: Output<'_>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<bool, &'static str> {
+        let mut rejected = false;
         let ui = composition
             .overlay
             .as_ref()
@@ -215,12 +220,15 @@ impl Scene {
             if self.effects.as_ref().is_none_or(|e| {
                 e.format != output.format || (!Arc::ptr_eq(&e.texts, texts) && e.texts != *texts)
             }) {
-                self.effects = Some(Rc::new(Effects::new(ctx, &output, texts).map_err(
-                    |error| {
-                        eprintln!("Hardware video: {error}");
-                        "creating Vulkan effects"
-                    },
-                )?));
+                let (effects, fallback) =
+                    effect::install(texts, |chain| Effects::new(ctx, &output, chain)).map_err(
+                        |error| {
+                            eprintln!("Hardware video: {error}");
+                            "creating Vulkan effects"
+                        },
+                    )?;
+                rejected = fallback;
+                self.effects = Some(Rc::new(effects));
                 self.dirty = true;
             }
             let effects = self.effects.as_ref().unwrap();
@@ -281,7 +289,7 @@ impl Scene {
             }
             ctx.device.cmd_end_render_pass(cmd);
         }
-        Ok(())
+        Ok(rejected)
     }
 }
 

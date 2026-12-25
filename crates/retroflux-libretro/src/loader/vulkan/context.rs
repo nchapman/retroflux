@@ -101,7 +101,7 @@ impl Context {
         Self::with_queue(entry, hooks, owner, &candidates.devices, candidates.queue)
     }
 
-    #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub fn preflight(
         entry: &Entry,
         window: &super::super::native::NativeWindow,

@@ -27,24 +27,9 @@ impl Output {
     /// device's sample rate to follow a core.
     #[cfg(feature = "device")]
     pub fn open(id: Option<&str>, input_rate: f64, latency_ms: u32, volume: u8) -> Result<Self> {
-        let host = cpal::default_host();
-        let device = match id {
-            Some(id) => host
-                .device_by_id(&id.parse()?)
-                .ok_or("unknown output device")?,
-            None => host
-                .default_output_device()
-                .ok_or("no default output device")?,
-        };
-        #[cfg(target_os = "linux")]
-        let default_alsa = id.is_none() && host.id() == cpal::HostId::Alsa;
-        #[cfg(not(target_os = "linux"))]
-        let default_alsa = false;
-        negotiate(
-            default_alsa,
-            || device.default_output_config(),
-            |config, format| Self::start(&device, config, format, input_rate, latency_ms, volume),
-        )
+        open_output_device(id, |device, config, format| {
+            Self::start(device, config, format, input_rate, latency_ms, volume)
+        })
     }
 
     #[cfg(feature = "device")]
@@ -179,6 +164,33 @@ impl Output {
         self.writer.flush(fade);
         self.converter.reset();
     }
+}
+
+/// Open the requested device and negotiate its format. The callback may
+/// be retried with the driver's preferred format after a CPAL stream error.
+#[cfg(feature = "device")]
+pub fn open_output_device<T>(
+    id: Option<&str>,
+    mut start: impl FnMut(&Device, StreamConfig, SampleFormat) -> Result<T>,
+) -> Result<T> {
+    let host = cpal::default_host();
+    let device = match id {
+        Some(id) => host
+            .device_by_id(&id.parse()?)
+            .ok_or("unknown output device")?,
+        None => host
+            .default_output_device()
+            .ok_or("no default output device")?,
+    };
+    #[cfg(target_os = "linux")]
+    let default_alsa = id.is_none() && host.id() == cpal::HostId::Alsa;
+    #[cfg(not(target_os = "linux"))]
+    let default_alsa = false;
+    negotiate(
+        default_alsa,
+        || device.default_output_config(),
+        |config, format| start(&device, config, format),
+    )
 }
 
 #[cfg(feature = "device")]

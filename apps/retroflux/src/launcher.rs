@@ -3,13 +3,12 @@
 use std::path::PathBuf;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
-use retroflux_frontend::environment::{
-    Root,
-    catalog::{DiscSwitching, Mode, Policy},
-};
+use retroflux_frontend::environment::Root;
 use retroflux_frontend::menu::{Menu, ThemeSettings};
 
 mod host;
+#[cfg(target_os = "linux")]
+mod wayland;
 use retroflux_frontend::emulators::Resolver;
 #[cfg(target_os = "linux")]
 #[path = "../../linux_power.rs"]
@@ -40,6 +39,9 @@ pub fn command() -> Command {
             .help("Start the launcher in borderless fullscreen"))
         .arg(Arg::new("show-discs").long("show-discs").action(ArgAction::SetTrue).requires("root")
             .help("Show individual disc images alongside playlists to access direct-disc saves"))
+        .arg(Arg::new("group-discs").long("group-discs").action(ArgAction::SetTrue).requires("root")
+            .conflicts_with("show-discs")
+            .help("Group matching sibling disc images under their playlists for this invocation"))
         .arg(Arg::new("theme").long("theme").value_name("DIR")
             .value_parser(value_parser!(PathBuf))
             .help("Load a trusted ES-DE theme directory containing capabilities.xml"))
@@ -75,39 +77,21 @@ fn setup(args: &ArgMatches) -> crate::AppResult<(Menu, Option<Resolver>)> {
         });
     if let Some(path) = args.get_one::<PathBuf>("root") {
         let root = Root::open(path)?;
-        let mode = if args.get_flag("browse-only") {
-            Mode::BrowseOnly
-        } else {
-            Mode::RequestLaunch
-        };
-        let policy = Policy::new(
-            mode,
-            DiscSwitching::Available,
-            args.get_flag("show-discs"),
-            [],
-        );
-        let library = root.library(&policy)?;
-        let resolver = match mode {
-            Mode::BrowseOnly => None,
-            Mode::RequestLaunch => Some(resolver(&root)?),
-        };
-        let mut menu = Menu::catalog(library, root.path().to_owned(), &policy);
-        if let Some(resolver) = &resolver {
-            menu.set_resolver(resolver.clone());
-        }
+        let resolver = (!args.get_flag("browse-only"))
+            .then(|| resolver(&root))
+            .transpose()?;
+        let menu = root.menu(
+            resolver.as_ref(),
+            args.get_flag("group-discs"),
+            theme,
+            settings,
+        )?;
         #[cfg(target_os = "linux")]
-        menu.set_battery_reader(linux_power::battery);
-        match root.theme_dirs() {
-            Ok((default, collection)) => {
-                menu.load_themes(&default, &collection, theme, settings)?
-            }
-            Err(error) => {
-                // An explicit override doesn't require a usable automatic layout.
-                let Some(path) = theme else { return Err(error) };
-                eprintln!("Skipping theme discovery: {error}");
-                menu.set_theme(path, settings.unwrap_or_default())?;
-            }
-        }
+        let menu = {
+            let mut menu = menu;
+            menu.set_battery_reader(linux_power::battery);
+            menu
+        };
         return Ok((menu, resolver));
     }
     let mut menu = Menu::new(None, false);

@@ -268,7 +268,7 @@ impl Environment {
         };
     }
 
-    #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     fn handheld_driver(&mut self, kind: u32) -> Option<super::HardwareApi> {
         use super::HardwareApi;
         match kind {
@@ -283,6 +283,7 @@ impl Environment {
                 self.native = Some(window);
                 Some(HardwareApi::Vulkan)
             }
+            #[cfg(feature = "gles")]
             RETRO_HW_CONTEXT_OPENGLES2
             | RETRO_HW_CONTEXT_OPENGLES3
             | RETRO_HW_CONTEXT_OPENGLES_VERSION => {
@@ -318,6 +319,8 @@ impl Environment {
                     }
                     data.cast::<u32>().write(match self.api {
                         super::HardwareApi::Vulkan => RETRO_HW_CONTEXT_VULKAN,
+                        #[cfg(all(target_os = "linux", feature = "gpu"))]
+                        super::HardwareApi::HandheldVulkan => RETRO_HW_CONTEXT_VULKAN,
                         #[cfg(all(target_os = "linux", feature = "gles"))]
                         super::HardwareApi::Gles2(_) => RETRO_HW_CONTEXT_OPENGLES2,
                         #[cfg(all(target_os = "linux", feature = "gles"))]
@@ -366,8 +369,13 @@ impl Environment {
                     let api = self.api;
                     #[cfg(all(target_os = "linux", feature = "gpu"))]
                     let api = {
-                        #[cfg(feature = "gles")]
-                        if matches!(api, super::HardwareApi::Handheld { .. }) {
+                        let handheld = match api {
+                            super::HardwareApi::HandheldVulkan => true,
+                            #[cfg(feature = "gles")]
+                            super::HardwareApi::Handheld { .. } => true,
+                            _ => false,
+                        };
+                        if handheld {
                             // Output slots may be uninitialized. Read only the core's inputs.
                             let req = data.cast::<retro_hw_render_callback>();
                             if req.is_null() || (*req).context_reset.is_none() {
@@ -378,11 +386,6 @@ impl Environment {
                             };
                             driver
                         } else {
-                            self.request_native_window();
-                            api
-                        }
-                        #[cfg(not(feature = "gles"))]
-                        {
                             self.request_native_window();
                             api
                         }
@@ -1161,7 +1164,51 @@ mod tests {
         assert_eq!(throttle(&mut env), (RETRO_THROTTLE_UNBLOCKED, 0.0));
     }
 
-    #[cfg(all(target_os = "linux", feature = "gles", feature = "gpu"))]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[test]
+    fn handheld_vulkan_only_reports_a_fixed_preference_without_requesting_a_surface() {
+        let mut env = environment();
+        env.api = super::super::HardwareApi::HandheldVulkan;
+        env.request_window = Some(Box::new(|| None));
+        let mut tag = RETRO_HW_CONTEXT_NONE;
+        // SAFETY: One writable API tag.
+        let flexible = unsafe {
+            env.command(
+                None,
+                true,
+                RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER,
+                (&raw mut tag).cast(),
+            )
+        };
+        assert_eq!(tag, RETRO_HW_CONTEXT_VULKAN);
+        assert!(!flexible);
+        assert!(env.request_window.is_some());
+
+        env.loading = true;
+        unsafe extern "C" fn reset() {}
+        // SAFETY: The descriptor contains only integers, bools and optional callbacks.
+        let mut req: retro_hw_render_callback = unsafe { std::mem::zeroed() };
+        req.context_reset = Some(reset);
+        for kind in [RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_VULKAN] {
+            req.context_type = kind;
+            // SAFETY: The in/out descriptor remains valid throughout the call.
+            assert!(!unsafe {
+                env.command(
+                    None,
+                    true,
+                    RETRO_ENVIRONMENT_SET_HW_RENDER,
+                    (&raw mut req).cast(),
+                )
+            });
+            assert_eq!(
+                env.request_window.is_some(),
+                kind != RETRO_HW_CONTEXT_VULKAN
+            );
+            assert!(env.native.is_none());
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     #[test]
     fn handheld_rejects_an_unusable_library_target_before_accepting_vulkan() {
         struct MissingSurface;

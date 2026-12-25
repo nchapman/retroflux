@@ -12,4 +12,4 @@ mod resolver;
 pub use installed::Mapping;
 #[cfg(feature = "playback")]
 pub(crate) use resolver::Storage;
-pub use resolver::{Resolver, SelectedCore};
+pub use resolver::{Candidate, Resolver, SelectedCore};

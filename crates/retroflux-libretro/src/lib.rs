@@ -47,6 +47,7 @@ pub use loader::{
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use loader::{
     HandheldSurface, NativeComposition, NativeOverlay, NativePresentation, NativeWindow,
+    WaylandWindow,
 };
 
 /// An owned snapshot; no strings or slices borrow memory from the core.

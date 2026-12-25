@@ -275,11 +275,7 @@ impl Launcher {
                                     let (reply, window) = mpsc::channel();
                                     request.send(Request::Window(reply)).ok()?;
                                     proxy.send_event(()).ok()?;
-                                    retroflux_libretro::NativeWindow::new(
-                                        window.recv().ok()?,
-                                        Scale::Fit,
-                                    )
-                                    .ok()
+                                    super::wayland::native_window(window.recv().ok()?).ok()
                                 });
                             }
                         }

@@ -237,6 +237,16 @@ fn retained_active_frame_survives_core_teardown_resize_multipass_and_overlay() {
             .unwrap(),
         expected
     );
+    // Reject the entire replacement, including its valid first pass, while
+    // recording this same paused redraw. Neither stale filtering nor lost UI.
+    let rejected = NativeComposition {
+        effects: Arc::from([effects[0].into(), "not WGSL".into()]),
+        overlay: Some(menu()),
+    };
+    let fallback = redraw(session, &mut scene, &rejected, 4);
+    assert_eq!(fallback[5], BLUE);
+    assert_eq!(fallback[6], [0, 128, 127, 255]);
+    assert_eq!(fallback[9], ORANGE);
     scene.invalidate_frame();
     let paused = redraw(session, &mut scene, &ui, 6);
     assert_eq!(paused[7], BLACK);

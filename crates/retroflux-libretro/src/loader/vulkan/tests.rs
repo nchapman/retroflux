@@ -560,6 +560,17 @@ pub(in crate::loader) fn wayland_frame(
             assert_eq!(target.take_feedback().draws, 1);
             assert_eq!(session.shared.index(), slot);
             assert_eq!(backend.capture_native().unwrap().unwrap(), before);
+            let mut bad = target.composition();
+            bad.effects = Arc::from(["invalid WGSL".into()]);
+            target.update(retroflux_video::Scale::Integer, bad);
+            backend.redraw_native().unwrap();
+            let activity = target.take_feedback();
+            assert_eq!(activity.draws, 1);
+            assert!(activity.effect_unavailable);
+            assert!(target.composition().effects.is_empty());
+            assert!(target.composition().overlay.is_some());
+            assert_eq!(session.shared.index(), slot);
+            assert_eq!(backend.capture_native().unwrap().unwrap(), before);
             backend.drain().unwrap();
             backend.invalidate_native();
             backend.redraw_native().unwrap();
@@ -883,7 +894,6 @@ fn handheld_negotiates_host_extensions_skips_software_and_never_retries_offscree
     let window = crate::NativeWindow::handheld(Arc::new(Display));
     assert_eq!(window.drawable_size(), Some((640, 480)));
     assert!(window.handles().is_err());
-    #[cfg(feature = "gles")]
     assert!(
         Context::preflight(&STUB, &window)
             .unwrap_err()

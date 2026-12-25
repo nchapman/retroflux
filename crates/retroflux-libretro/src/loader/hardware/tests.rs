@@ -31,8 +31,20 @@ pub(in crate::loader) fn suspended_wayland_frame(window: crate::NativeWindow) {
     let frame = core.capture_native().unwrap().unwrap();
     assert_eq!(frame, (3, 2, [255, 0, 0, 255].repeat(6)));
     window.suspended.set(false);
+    window.update(
+        retroflux_video::Scale::Fit,
+        crate::NativeComposition {
+            effects: ["invalid WGSL".to_owned()].into(),
+            overlay: None,
+        },
+    );
     core.redraw_native().unwrap();
-    assert_eq!(window.take_feedback().draws, 1);
+    let activity = window.take_feedback();
+    assert_eq!(activity.draws, 1);
+    assert!(activity.effect_unavailable);
+    assert!(window.composition().effects.is_empty());
+    core.redraw_native().unwrap();
+    assert!(!window.take_feedback().effect_unavailable);
     assert_eq!(core.capture_native().unwrap().unwrap(), frame);
     core.invalidate_native();
     core.redraw_native().unwrap();

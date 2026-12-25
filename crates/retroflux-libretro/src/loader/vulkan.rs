@@ -75,7 +75,7 @@ struct Session {
 }
 
 impl Vulkan {
-    #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub(super) fn preflight(window: &super::NativeWindow) -> Result<(), String> {
         Context::preflight(ENTRY.as_ref().map_err(Clone::clone)?, window)
     }

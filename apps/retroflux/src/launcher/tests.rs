@@ -22,7 +22,8 @@ fn discovered_games_use_installed_defaults_and_only_trusted_overrides() {
         .unwrap();
     }
     let root = Root::open(&base).unwrap();
-    let policy = Policy::new(Mode::RequestLaunch, DiscSwitching::Available, true, []);
+    use retroflux_frontend::environment::catalog::{Mode, Policy};
+    let policy = Policy::new(Mode::RequestLaunch, []);
     let library = root.library(&policy).unwrap();
     assert!(library.options.show_discs);
     let catalog = Catalog::new(library.root, library.options);
@@ -68,7 +69,7 @@ fn settle(menu: &mut Menu) {
 }
 
 #[test]
-fn show_discs_overrides_grouping_for_this_invocation_only() {
+fn unconfirmed_disc_switching_keeps_direct_saves_accessible_unless_grouping_is_requested() {
     let dir = tempfile::tempdir().unwrap();
     let system = dir.path().join("ROMs/psx");
     fs::create_dir_all(&system).unwrap();
@@ -90,7 +91,8 @@ fn show_discs_overrides_grouping_for_this_invocation_only() {
             .collect::<Vec<_>>()
     };
     assert_eq!(names(&["--show-discs"]), ["First", "Second", "Set"]);
-    assert_eq!(names(&[]), ["Set"]);
+    assert_eq!(names(&[]), ["First", "Second", "Set"]);
+    assert_eq!(names(&["--group-discs"]), ["Set"]);
 }
 
 #[test]

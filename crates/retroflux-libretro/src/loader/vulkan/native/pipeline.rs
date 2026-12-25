@@ -2,10 +2,12 @@
 //! 4942–4963), use the core's view and layout with the refresh dimensions,
 //! and clear the whole backbuffer before drawing just the viewport.
 
+use crate::loader::native::effect::{self, Error};
 use ash::{Device, vk};
 use naga::back::spv;
 use naga::proc::{BoundsCheckPolicies, BoundsCheckPolicy};
-use naga::valid::{Capabilities, ValidationFlags, Validator};
+use naga::valid::Capabilities;
+use retroflux_video::frame_shader;
 
 use super::super::frame::Source;
 use super::{RGBA, SLOT_COUNT};
@@ -13,28 +15,12 @@ use super::{RGBA, SLOT_COUNT};
 const BLIT: &str = include_str!("pipeline.wgsl");
 
 fn shader(text: &str) -> Result<Vec<u32>, String> {
-    let module = naga::front::wgsl::parse_str(text).map_err(|e| e.emit_to_string(text))?;
-    // Validation is per entry point: an effect that never reads `pixels`
-    // could otherwise redeclare binding zero as an incompatible descriptor.
-    if module
-        .global_variables
-        .iter()
-        .filter(|(_, var)| var.binding.is_some())
-        .count()
-        != 1
-    {
-        return Err("Vulkan frame effects cannot declare additional resources".into());
-    }
-    let info = Validator::new(
-        ValidationFlags::all(),
-        if text == BLIT {
-            Capabilities::IMMEDIATES
-        } else {
-            Capabilities::empty()
-        },
-    )
-    .validate(&module)
-    .map_err(|e| e.emit_to_string(text))?;
+    let capabilities = if text == BLIT {
+        Capabilities::IMMEDIATES
+    } else {
+        Capabilities::empty()
+    };
+    let (module, info) = effect::validate(text, capabilities)?;
     let mut options = spv::Options {
         lang_version: (1, 0), // Also valid on a Vulkan 1.0 device.
         flags: spv::WriterFlags::ADJUST_COORDINATE_SPACE,
@@ -102,6 +88,14 @@ impl Drop for Pipeline {
     }
 }
 
+fn pipeline_error(error: vk::Result) -> Error {
+    let message = format!("creating Vulkan presentation pipeline: {error}");
+    match error {
+        vk::Result::ERROR_INVALID_SHADER_NV => Error::Rejected(message),
+        _ => Error::Device(message),
+    }
+}
+
 impl Pipeline {
     pub(super) fn normalize(device: &Device) -> Result<Self, String> {
         Self::new(
@@ -111,6 +105,7 @@ impl Pipeline {
             BLIT,
             false,
         )
+        .map_err(|e| e.to_string())
     }
 
     pub(super) fn overlay(
@@ -118,7 +113,7 @@ impl Pipeline {
         format: vk::Format,
         layout: vk::ImageLayout,
     ) -> Result<Self, String> {
-        Self::new(device, format, layout, BLIT, true)
+        Self::new(device, format, layout, BLIT, true).map_err(|e| e.to_string())
     }
 
     pub(super) fn effect(
@@ -126,14 +121,8 @@ impl Pipeline {
         format: vk::Format,
         layout: vk::ImageLayout,
         effect: &str,
-    ) -> Result<Self, String> {
-        Self::new(
-            device,
-            format,
-            layout,
-            &crate::loader::native::shader(effect),
-            false,
-        )
+    ) -> Result<Self, Error> {
+        Self::new(device, format, layout, &frame_shader::source(effect), false)
     }
 
     fn new(
@@ -142,8 +131,8 @@ impl Pipeline {
         layout: vk::ImageLayout,
         text: &str,
         overlay: bool,
-    ) -> Result<Self, String> {
-        let code = shader(text)?;
+    ) -> Result<Self, Error> {
+        let code = shader(text).map_err(Error::Rejected)?;
         let mut result = Self {
             device: device.clone(),
             pass: vk::RenderPass::null(),
@@ -155,7 +144,7 @@ impl Pipeline {
         };
         result
             .create(format, SLOT_COUNT as u32, &code, layout, overlay)
-            .map_err(|e| format!("creating Vulkan presentation pipeline: {e}"))?;
+            .map_err(pipeline_error)?;
         Ok(result)
     }
 
@@ -411,12 +400,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_explicit_shader_rejection_is_recoverable() {
+        assert!(matches!(
+            pipeline_error(vk::Result::ERROR_INVALID_SHADER_NV),
+            Error::Rejected(_)
+        ));
+        for error in [
+            vk::Result::ERROR_DEVICE_LOST,
+            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+            vk::Result::ERROR_UNKNOWN,
+        ] {
+            assert!(matches!(pipeline_error(error), Error::Device(_)));
+        }
+    }
+
+    #[test]
     fn compile_presentation_shader() {
         let words = shader(BLIT).unwrap();
-        shader(&crate::loader::native::shader(
-            "fn effect(uv: vec2f) -> vec4f { return nearest(uv); }",
-        ))
-        .unwrap();
+        shader(&frame_shader::source(frame_shader::NEAREST)).unwrap();
         assert_eq!(words[1], 0x0001_0000);
     }
 
@@ -428,7 +429,7 @@ mod tests {
              fn effect(uv: vec2f) -> vec4f {{ return extra; }}"
             );
             assert!(
-                shader(&crate::loader::native::shader(&effect)).is_err(),
+                shader(&frame_shader::source(&effect)).is_err(),
                 "binding {binding}"
             );
         }

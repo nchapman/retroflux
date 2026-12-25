@@ -25,7 +25,9 @@ rather than testing that two wrappers happen to call the same helper.
 
 All interactive hosts use the same [resolver](../crates/retroflux-frontend/src/emulators/resolver.rs).
 Locations supply file naming, authorization and storage layout. One candidate
-loop applies preferences and format hints without opening native code. The
+loop handles the chooser, saved IDs and launch without opening native code.
+Only trusted mappings can override format hints. Missing firmware can change
+automatic launch order, never the authority of a saved choice. The
 selection supplies playback paths and a checked opener. Keep the opener on
 the worker; a host may attach a surface but must not retry or rerank cores.
 
@@ -113,7 +115,9 @@ interprets the supplied locations, [emulators](../crates/retroflux-frontend/src/
 resolves a game to a trusted candidate, and [playback](../crates/retroflux-frontend/src/playback.rs)
 owns the single interactive worker used by every host. The `playback`
 feature accepts a host audio callback; `device-audio` adds the standard
-output. A platform can supply a battery reader, but the frontend schedules
+output. Neither `gles` nor `gpu` selects device audio. Theme sounds and game
+playback use the same device negotiation but own different callbacks.
+A platform can supply a battery reader, but the frontend schedules
 polls and decides how to present the result.
 
 Screens pass layouts, video and effects to a host-owned
@@ -525,6 +529,13 @@ persistence. The [SDK test host](../crates/retroflux-test-host/src/lib.rs) uses
 and stop at the budget, shutdown or first error. Never resume stepping after
 shutdown or failure.
 
+Libretro's `retro_run` has no return value. On a failed emulator step the
+Retroflux exporter logs the error and sends a private, payload-free
+[`STEP_FAILED` marker](../crates/retroflux-libretro-sys/src/lib.rs) before
+requesting standard shutdown. The Retroflux loader reports a failed step
+rather than finalizing a recording. Other frontends may ignore the marker;
+ordinary shutdown alone still means a clean stop.
+
 Frame data is borrowed only for the call. The recorder owns a copy, including
 row spacing (pitch is in bytes). The libretro bridge copies only initialized
 pixel bytes, zeroing gaps between rows. Audio counts are stereo frames. AV
@@ -717,6 +728,8 @@ run.
 The [desktop launcher](../apps/retroflux/src/launcher/host.rs) supplies the
 window for automatic hardware negotiation. On Linux Wayland, eligible GL
 Core and Vulkan sessions present on the core device on the existing worker.
+The [desktop adapter](../apps/retroflux/src/launcher/wayland.rs) owns the
+winit window. A host can supply a Vulkan surface without enabling GLES.
 This changes the presenter, not the launch path, input handling or
 [game screen](../crates/retroflux-frontend/src/game.rs). Software and
 Linux desktop GLES use the regular wgpu presenter. Offscreen GL Core or
@@ -734,6 +747,9 @@ This extra GPU pass is deliberate: redrawing while paused, changing effects,
 resizing and taking a save preview must work even after the core overwrites
 or destroys its source. Only an explicit capture reads pixels back. Redraws
 wake the owner without running a core step or advancing a sync index.
+The [frame shader](../crates/retroflux-video/src/frame_shader.rs) defines
+the effect input. A rejected optional chain falls back to the stock pipeline
+and reports the failure to the frontend. Device errors remain fatal.
 The final viewport pass precedes overlays. Driver stalls during presentation
 can delay the next step; there is no separate display submission thread.
 

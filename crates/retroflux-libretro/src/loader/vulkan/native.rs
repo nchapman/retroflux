@@ -387,7 +387,7 @@ impl Presenter {
             };
             // SAFETY: Wait on this acquisition and keep both the scene
             // and the chain alive at least until this slot's fence.
-            unsafe {
+            let rejected = unsafe {
                 slot.scene.compose(
                     ctx,
                     cmd,
@@ -397,6 +397,9 @@ impl Presenter {
                     output,
                 )?
             };
+            if rejected {
+                self.window.reject_effect();
+            }
         }
         // SAFETY: Recording succeeded with all render passes closed.
         unsafe { self.device.end_command_buffer(cmd) }

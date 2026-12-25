@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn catalog_and_preferences_follow_their_respective_roots() -> AppResult<()> {
-        use crate::environment::catalog::{DiscSwitching, Mode};
+        use crate::environment::catalog::Mode;
         use crate::menu::Message;
         let root = tempfile::tempdir()?;
         let private = tempfile::tempdir()?;
@@ -227,7 +227,7 @@ mod tests {
         std::fs::write(split.roms.join("retroflux.toml"), "[invalid")?;
         std::fs::write(system.join("custom.info"), "supported_extensions = fake")?;
         let desktop = Root::open(root.path())?;
-        let policy = Policy::new(Mode::RequestLaunch, DiscSwitching::Available, true, []);
+        let policy = Policy::new(Mode::RequestLaunch, []);
         let open_card = || split.menu([]);
         let open_private = || {
             Ok(managed::library_menu(

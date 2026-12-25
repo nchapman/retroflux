@@ -269,6 +269,11 @@ fn native_redraw_uses_retained_frame_and_composites_after_viewport_effects() {
 fn invalid_effect_restores_context_and_keeps_the_new_unfiltered_frame() {
     pbuffer(|target, compositor, surface| {
         let gl = &target.gl;
+        // SAFETY: The prepared core framebuffer is current.
+        unsafe {
+            gl.clear_color(1., 0., 0., 1.);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
         let bad = NativeComposition {
             effects: Arc::from([shader::NEAREST.into(), "not WGSL".into()]),
             overlay: None,
@@ -278,12 +283,13 @@ fn invalid_effect_restores_context_and_keeps_the_new_unfiltered_frame() {
             bottom_left: true,
             aspect: None,
         };
-        let err = compositor
+        compositor
             .run(target, surface, Some(frame), |renderer| {
-                renderer.draw(gl, SIZE, Some(VIEWPORT), Default::default(), &bad)
+                assert!(renderer.draw(gl, SIZE, Some(VIEWPORT), Default::default(), &bad)?);
+                assert_eq!(pixel(gl, 1, 1), [255, 0, 0]);
+                Ok(())
             })
-            .unwrap_err();
-        assert!(err.contains("GL shader pass 2"), "{err}");
+            .unwrap();
         // SAFETY: Even a rejected composition restores the original context.
         unsafe {
             assert_eq!(
@@ -295,7 +301,7 @@ fn invalid_effect_restores_context_and_keeps_the_new_unfiltered_frame() {
         }
         compositor
             .run(target, surface, None, |renderer| {
-                assert_eq!(renderer.capture(gl)?, Some((1, 1, vec![0, 0, 0, 255])));
+                assert_eq!(renderer.capture(gl)?, Some((1, 1, vec![255, 0, 0, 255])));
                 Ok(())
             })
             .unwrap();

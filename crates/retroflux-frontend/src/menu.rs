@@ -22,7 +22,7 @@ use retroflux_ui::{ListState, Navigation};
 
 #[cfg(test)]
 use crate::environment::catalog::EXTENSIONS;
-use crate::environment::catalog::{DiscSwitching, Mode, Policy};
+use crate::environment::catalog::{Mode, Policy};
 
 const SYSTEMS: [(&str, &str); 10] = [
     ("gb", "Game Boy"),
@@ -201,7 +201,7 @@ impl Menu {
                 } else {
                     Mode::BrowseOnly
                 };
-                let policy = Policy::new(mode, DiscSwitching::Unconfirmed, false, []);
+                let policy = Policy::new(mode, []);
                 Self::catalog(library, ".".into(), &policy)
             }
             None => Self {
