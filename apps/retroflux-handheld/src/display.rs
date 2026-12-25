@@ -6,11 +6,11 @@ use std::rc::Rc;
 
 use glow::HasContext;
 use retroflux_core::Geometry;
+use retroflux_frontend::playback::log_launch;
 use retroflux_frontend::{AppResult, Presentation};
 use retroflux_libretro::GlesOutput;
-use retroflux_native::log_launch;
 use retroflux_ui::{Frame, GlesRenderer, Ui};
-use retroflux_video::{FrameReceiver, Scale, SoftwareVideo, Viewport, notification};
+use retroflux_video::{FrameReceiver, Scale, SoftwareVideo, Viewport};
 use sdl2::video::{GLContext, GLProfile, SwapInterval, Window};
 
 mod texture;
@@ -25,14 +25,20 @@ pub struct Screen {
     blitter: Blitter,
     frame: Texture,
     first_frame: bool,
-    notice: Texture,
+    showing_shared_frame: bool,
     shared: [Texture; 4],
-    message: Option<String>,
     scale: Scale,
     scanlines: bool,
     gl: Rc<glow::Context>,
     _context: GLContext,
     window: Window,
+}
+
+fn millihertz(hertz: i32) -> Option<u32> {
+    u32::try_from(hertz)
+        .ok()?
+        .checked_mul(1000)
+        .filter(|&rate| rate > 0)
 }
 
 impl Screen {
@@ -100,20 +106,25 @@ impl Screen {
             blitter: Blitter::new(gl.clone())?,
             frame: Texture::new(gl.clone())?,
             first_frame: true,
-            notice: Texture::new(gl.clone())?,
+            showing_shared_frame: false,
             shared: [
                 Texture::new(gl.clone())?,
                 Texture::new(gl.clone())?,
                 Texture::new(gl.clone())?,
                 Texture::new(gl.clone())?,
             ],
-            message: None,
             scale: Scale::Fit,
             scanlines: false,
             gl,
             _context: context,
             window,
         })
+    }
+
+    pub fn refresh_millihertz(&self) -> Option<u32> {
+        let display = self.window.display_index().ok()?;
+        let mode = self.window.subsystem().current_display_mode(display).ok()?;
+        millihertz(mode.refresh_rate)
     }
 
     #[cfg(all(test, feature = "parity"))]
@@ -132,10 +143,9 @@ impl Screen {
         }
     }
 
-    /// The window probe must not pass on SDK pixel fallback. A shared draw
-    /// retires the cached software upload; clearing the game resets first_frame.
+    /// Include launch transitions and pause, which draw through the UI path.
     pub fn showing_shared_frame(&self) -> bool {
-        !self.first_frame && self.frame.empty()
+        self.showing_shared_frame
     }
 
     fn begin(&self) {
@@ -152,6 +162,9 @@ impl Screen {
         video: &mut SoftwareVideo,
         geometry: Geometry,
     ) -> AppResult<()> {
+        if self.first_frame {
+            log_launch("first frame acquired");
+        }
         if let Some(frame) = video.gles_frame() {
             let viewport = Viewport::fit(size, frame.size, geometry, self.scale)
                 .ok_or("Invalid GLES viewport")?;
@@ -185,7 +198,10 @@ impl Screen {
         Ok(())
     }
 
-    fn present(&self, before_present: impl FnOnce()) -> AppResult<()> {
+    fn present(&mut self, has_video: bool, before_present: impl FnOnce()) -> AppResult<()> {
+        if has_video && self.first_frame {
+            log_launch("first frame drawn, swapping");
+        }
         // SAFETY: Query errors before swapping the current SDL drawable.
         let error = unsafe { self.gl.get_error() };
         if error != glow::NO_ERROR {
@@ -193,6 +209,12 @@ impl Screen {
         }
         before_present();
         self.window.gl_swap_window();
+        // Only a shared draw retires the cached software upload in video().
+        self.showing_shared_frame = has_video && self.frame.empty();
+        if has_video && self.first_frame {
+            log_launch("first swap returned");
+            self.first_frame = false;
+        }
         Ok(())
     }
 }
@@ -200,10 +222,10 @@ impl Screen {
 impl Presentation for Screen {
     fn clear_frame(&mut self) {
         self.first_frame = true;
+        self.showing_shared_frame = false;
         self.scale = Scale::Fit;
         self.scanlines = false;
         self.frame.clear();
-        self.set_notification(None);
     }
 
     fn set_scale(&mut self, scale: Scale) {
@@ -213,13 +235,6 @@ impl Presentation for Screen {
         self.scanlines = enabled;
         Ok(())
     }
-    fn set_notification(&mut self, message: Option<&str>) {
-        self.notice.clear();
-        self.message = message
-            .filter(|s| !s.is_empty())
-            .map(|s| s.chars().take(80).collect());
-    }
-
     fn draw_latest(
         &mut self,
         size: (u32, u32),
@@ -229,33 +244,9 @@ impl Presentation for Screen {
         let Some((video, geometry)) = frames.latest() else {
             return Ok(false);
         };
-        if self.first_frame {
-            log_launch("first frame acquired");
-        }
         self.begin();
         self.video(size, video, geometry)?;
-        if let Some(text) = self.message.take() {
-            let (w, h, pixels) = notification::rasterize(&text);
-            self.notice.upload((w, h), bytemuck::cast_slice(&pixels))?;
-        }
-        if !self.notice.empty() {
-            self.blitter.draw(
-                self.notice.id,
-                self.notice.size().1,
-                size.1,
-                notification::viewport(size, self.notice.size()),
-                false,
-                false,
-            );
-        }
-        if self.first_frame {
-            log_launch("first frame drawn, swapping");
-        }
-        self.present(before_present)?;
-        if self.first_frame {
-            log_launch("first swap returned");
-            self.first_frame = false;
-        }
+        self.present(true, before_present)?;
         Ok(true)
     }
 
@@ -268,11 +259,21 @@ impl Presentation for Screen {
         before_present: impl FnOnce(),
     ) -> AppResult<bool> {
         self.begin();
+        let has_video = background.is_some();
         if let Some((video, geometry)) = background {
             self.video(size, video, geometry)?;
         }
         self.ui.draw(ui, frame)?;
-        self.present(before_present)?;
+        self.present(has_video, before_present)?;
         Ok(false)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn sdl_refresh_is_whole_hertz_or_unknown() {
+    assert_eq!(millihertz(120), Some(120_000));
+    assert_eq!(millihertz(0), None);
+    assert_eq!(millihertz(-1), None);
+    assert_eq!(millihertz(i32::MAX), None);
 }

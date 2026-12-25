@@ -38,7 +38,7 @@ void retro_set_environment(retro_environment_t cb)
 void retro_get_system_info(struct retro_system_info *info)
 {
     *info = (struct retro_system_info){
-        .library_name = "GL benchmark", .library_version = "1", .valid_extensions = ""
+        .library_name = "GL benchmark", .library_version = "1", .valid_extensions = "pulse"
     };
 }
 
@@ -58,7 +58,9 @@ bool retro_load_game(const struct retro_game_info *game)
         .bottom_left_origin = true, .context_reset = context_reset
     };
     frame = 0;
-    return !game && environment(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw);
+    /* Library launches supply an identity for save slots; headless runs need none. */
+    (void)game;
+    return environment(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw);
 }
 
 void retro_run(void)

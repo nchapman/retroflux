@@ -1,345 +1,297 @@
-use super::files;
-use crate::collections::*;
-use crate::game;
-use std::path::PathBuf;
-use std::{fs, io};
+use super::*;
 
 #[test]
-fn discover_direct_lists_with_shared_aliases_and_natural_order() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("Custom");
-    fs::create_dir(&root).unwrap();
-    assert!(discover(&root).unwrap().is_empty());
-    let lists = dir.path().join("Collections");
-    files(
-        &lists,
+fn lists_only_read_custom_cfgs_and_resolve_visible_games_inside_the_root() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(
+        home.path(),
         &[
-            "Mix 10.txt",
-            "renamed.TXT",
-            "hidden.txt",
-            ".private.txt",
-            "nested.txt/sub.txt",
-            "notes.md",
+            "gb/A.gb",
+            "gb/Aux.gb",
+            "gb/B.gb",
+            "gb/Hidden/C.gb",
+            "gb/D.gb",
+            "gb/.dot.gb",
+            "gb/Foreign.nes",
+            "gb/Skip/noload.txt",
+            "gb/Skip/E.gb",
+            "Outside.gb",
         ],
     );
-    fs::write(
-        lists.join("map.txt"),
-        "renamed.TXT\tmix 2\r\nhidden.txt\t.hidden\r\nmalformed\n",
-    )
-    .unwrap();
-    assert_eq!(
-        discover(&root).unwrap(),
-        [
-            Collection {
-                name: "mix 2".into(),
-                path: lists.join("renamed.TXT")
-            },
-            Collection {
-                name: "Mix 10".into(),
-                path: lists.join("Mix 10.txt")
-            },
-        ]
+    gamelist(home.path(), "<game><path>./A.gb</path><favorite>true</favorite><collectionsortname>Zulu</collectionsortname></game>
+        <game><path>./Aux.gb</path><nogamecount>true</nogamecount></game>
+        <folder><path>./Hidden</path><hidden>true</hidden></folder>
+        <game><path>./D.gb</path><hidden>true</hidden></game>");
+    let dir = home.path().join("ES-DE/collections");
+    files(
+        &dir,
+        &["custom-.cfg", "custom-Test.cfg", "custom-X.txt", "raw.cfg"],
     );
-}
-
-#[test]
-fn preserve_order_and_duplicates_until_a_visible_game_is_aliased() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("My games");
-    let lists = dir.path().join("Collections");
-    let rom = "Game Boy (gb)/Sub (wrong)/Zèbre, The (USA).ZIP";
-    files(&root, &[rom, "Alpha.zip", "Hidden.zip"]);
-    files(&lists, &["Mix.txt"]);
-    fs::write(
-        lists.join("Mix.txt"),
-        format!(
-            "\r\n/Roms/{rom}\r\n/Roms/Hidden.zip\n/Roms/Missing.zip\n/Roms/Alpha.zip\n/Roms/{rom}"
-        ),
-    )
-    .unwrap();
-    let map = lists.join("map.txt");
-    let labels = "Mix.txt\tPlaylist\nHidden.zip\t.private\nMissing.zip\tA\nAlpha\tIgnored\n";
-    fs::write(&map, labels).unwrap();
-    let list = discover(&root).unwrap().pop().unwrap();
-    let games = list.read(&root, &["zip"]).unwrap();
-    assert_eq!(games.len(), 3);
-    assert_eq!(games[0], games[2]);
-    assert_eq!(games[0].name, "The Zèbre");
-    assert_eq!(games[0].path, root.join(rom));
-    assert_eq!(games[0].emulator.as_deref(), Some("gb"));
-    assert_eq!(system_label(&root, &games[0]), "Game Boy");
-    assert_eq!(games[1].name, "Alpha");
-    assert_eq!(games[1].emulator, None);
-    assert_eq!(system_label(&root, &games[1]), "");
-
-    fs::write(
-        map,
-        format!("{labels}Zèbre, The (USA).ZIP\tPart 10, The\r\nAlpha.zip\tThe Part 2 (Demo)\r\n"),
-    )
-    .unwrap();
-    let games = list.read(&root, &["zip"]).unwrap();
+    fs::write(dir.join("custom-Test.cfg"), format!("\u{feff}%ROMPATH%/gb/A.gb\r\n{}\r\n%ROMPATH%/gb/Hidden/C.gb\n%ROMPATH%/gb/D.gb\n%ROMPATH%/gb/.dot.gb\n%ROMPATH%/gb/Skip/E.gb\n%ROMPATH%/gb/Foreign.nes\n%ROMPATH%/gb/Aux.gb\n%ROMPATH%/gb/../Outside.gb\n%ROMPATH%/gb/Missing.gb\n%ROMPATH%/gb/A.gb\n", catalog.root.join("gb/B.gb").display())).unwrap();
+    let lists = catalog.discover_collections().unwrap();
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0].name, "Test");
+    let games = catalog.read_collection(&lists[0], &["gb", "nes"]).unwrap();
     assert_eq!(
         games.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
-        ["The Part 2 (Demo)", "Part 10, The", "Part 10, The"]
+        ["B", "A"]
     );
-}
-
-#[test]
-fn favorites_use_library_labels_without_consulting_collection_aliases() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("Roms");
-    let paths = [
-        "Other (b)/Star (USA).gb",
-        "Plain/Sub (wrong)/Part 10.gb",
-        "System (a)/Star (USA).gb",
-        "Part 2, A.gb",
-    ];
-    files(&root, &paths);
-    files(dir.path(), &["Collections/map.txt"]);
-    fs::write(
-        dir.path().join("Collections/map.txt"),
-        "Star (USA).gb\t.hide",
-    )
-    .unwrap();
-    let games = favorites(&root, &paths.map(PathBuf::from), &["GB"]).unwrap();
     assert_eq!(
-        games.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
-        ["A Part 2", "Part 10", "Star (a)", "Star (b)"]
+        catalog
+            .favorites(&["gb"])
+            .unwrap()
+            .into_iter()
+            .map(|game| game.path)
+            .collect::<Vec<_>>(),
+        [catalog.root.join("gb/A.gb")]
     );
-    assert_eq!(games[1].emulator, None);
-    assert_eq!(system_label(&root, &games[1]), "Plain");
 }
 
 #[test]
-fn listed_games_snapshot_visible_system_aliases_for_merged_sources() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("Roms");
+fn resolving_a_stale_collection_after_removing_the_root_skips_missing_games() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb"]);
+    fs::remove_dir_all(&catalog.root).unwrap();
+    let report = catalog
+        .resolve_report(&["gb/A.gb".into()], &["gb"], false)
+        .unwrap();
+    assert!(report.games.is_empty());
+}
+
+#[test]
+fn input_order_survives_system_grouping_and_missing_or_duplicate_paths() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb", "nes/B.nes", "gb/C.gb"]);
     let paths = [
-        "02) Pocket (first)/Sub/Zoo.gb",
-        "Other (second)/Ant.gb",
-        "03) Private (third)/Bee.gb",
-    ];
-    files(&root, &paths);
-    fs::write(
-        root.join("map.txt"),
-        "02) Pocket (first)\t10) Handheld (Classic)\nOther (second)\t1) Handheld (Classic)\n03) Private (third)\t.hide",
-    )
-    .unwrap();
-    let entries = crate::read_root(&root, &[]).unwrap();
-    let [crate::Entry::Folder(folder)] = entries.as_slice() else {
-        panic!("expected one merged folder");
+        "gb/C.gb",
+        "nes/B.nes",
+        "gb/missing.gb",
+        "gb/A.gb",
+        "gb/C.gb",
+        "../A.gb",
+        "loose.gb",
+    ]
+    .map(PathBuf::from);
+    let names = |sorted| {
+        catalog
+            .resolve(&paths, &["*"], sorted)
+            .unwrap()
+            .into_iter()
+            .map(|g| g.name)
+            .collect::<Vec<_>>()
     };
-    assert_eq!(folder.name, "Handheld (Classic)");
-    assert_eq!(folder.sources.len(), 2);
-    let lists = dir.path().join("Collections");
-    files(&lists, &["Mix.txt"]);
-    fs::write(
-        lists.join("Mix.txt"),
-        paths.map(|p| format!("/Roms/{p}\n")).concat(),
-    )
-    .unwrap();
-    let list = discover(&root).unwrap().pop().unwrap();
-    let targets = paths.map(PathBuf::from);
-    let recent = recent(&root, &targets, &["gb"]).unwrap();
-    let favorites = favorites(&root, &targets, &["gb"]).unwrap();
-    let collection = list.read(&root, &["gb"]).unwrap();
-    fs::remove_file(root.join("map.txt")).unwrap();
-
-    assert_eq!(collection, recent);
-    assert_eq!(
-        favorites,
-        [recent[1].clone(), recent[2].clone(), recent[0].clone()]
-    );
-    for ((game, path), (hint, label)) in recent.iter().zip(paths).zip([
-        ("first", folder.name.as_str()),
-        ("second", folder.name.as_str()),
-        ("third", "Private"),
-    ]) {
-        assert_eq!(game.path, root.join(path));
-        assert_eq!(game.emulator.as_deref(), Some(hint));
-        assert_eq!(system_label(&root, game), label);
-    }
-}
-
-#[test]
-fn both_views_skip_invalid_or_ineligible_targets() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("Roms");
-    let paths = [
-        ".dot.zip",
-        ".dir/a.zip",
-        "off.disabled/a.zip",
-        "__MACOSX/a.zip",
-        "app.pak/a.zip",
-        "other.PAK",
-        "core.so",
-        "core.DLL",
-        "core.dylib",
-        "art.png",
-        "dir.zip/inside.zip",
-        "ok.zip",
-    ];
-    files(&root, &paths);
-    files(dir.path(), &["outside.zip", "Collections/list.txt"]);
-    let mut targets = paths.map(PathBuf::from).to_vec();
-    targets.extend(
-        [
-            "missing.zip",
-            "../outside.zip",
-            "dir.zip/../ok.zip",
-            "dir.zip",
-            "ok.zip/sub.zip",
-            "ok.zip/",
-            "ok.zip/.",
-            "/Roms/ok.zip",
-        ]
-        .map(PathBuf::from),
-    );
-    targets.push(root.join("ok.zip"));
-    targets.push(format!("{}.zip", "z".repeat(5000)).into());
-    let mut text = String::from("ok.zip\n/Other/ok.zip\n");
-    for path in &targets {
-        text.push_str(&format!("/Roms/{}\n", path.display()));
-    }
-    fs::write(dir.path().join("Collections/list.txt"), text).unwrap();
-    let extensions = ["zip", "pak", "so", "dll", "dylib"];
-    let list = discover(&root).unwrap().pop().unwrap();
-    let expected = [
-        game(root.join("dir.zip/inside.zip"), None),
-        game(root.join("ok.zip"), None),
-    ];
-    assert_eq!(list.read(&root, &extensions).unwrap(), expected);
-    assert_eq!(favorites(&root, &targets, &extensions).unwrap(), expected);
+    assert_eq!(names(false), ["C", "B", "A"]);
+    assert_eq!(names(true), ["A", "B", "C"]);
 }
 
 #[cfg(unix)]
 #[test]
-fn reject_symlinks_at_each_level_and_special_files() {
-    use std::os::unix::{fs::symlink, net::UnixListener};
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("Roms");
-    let lists = dir.path().join("Collections");
-    files(&root, &["sub/a.zip"]);
-    files(&lists, &["list.txt"]);
-    symlink(root.join("sub"), root.join("alias")).unwrap();
-    symlink(root.join("sub/a.zip"), root.join("link.zip")).unwrap();
-    let _socket = UnixListener::bind(root.join("special.zip")).unwrap();
-    let _special = UnixListener::bind(lists.join("special.txt")).unwrap();
-    let list = lists.join("list.txt");
-    fs::write(
-        &list,
-        "/Roms/alias/a.zip\n/Roms/link.zip\n/Roms/special.zip",
-    )
-    .unwrap();
-    symlink(&list, lists.join("alias.txt")).unwrap();
-    symlink(&list, lists.join("map.txt")).unwrap();
-    let paths = ["alias/a.zip", "link.zip", "special.zip"].map(PathBuf::from);
-    assert!(favorites(&root, &paths, &["zip"]).unwrap().is_empty());
-    let found = discover(&root).unwrap();
-    assert_eq!(found.len(), 1);
-    assert!(found[0].read(&root, &["zip"]).unwrap().is_empty());
-    fs::remove_file(&list).unwrap();
-    symlink(root.join("sub/a.zip"), &list).unwrap();
-    assert!(found[0].read(&root, &["zip"]).is_err());
-    fs::rename(&lists, dir.path().join("other")).unwrap();
-    symlink(dir.path().join("other"), &lists).unwrap();
-    assert!(discover(&root).unwrap().is_empty());
-    assert!(found[0].read(&root, &["zip"]).is_err());
-}
-
-#[test]
-fn bound_text_and_reject_invalid_utf8_and_forged_lists() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("Roms");
-    files(dir.path(), &["Roms/other.txt", "Collections/list.txt"]);
-    let mut list = discover(&root).unwrap().pop().unwrap();
-    for bytes in [vec![0xff], vec![b' '; 1024 * 1024 + 1]] {
-        fs::write(&list.path, bytes).unwrap();
-        assert_eq!(
-            list.read(&root, &[]).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
+fn links_never_authorize_collection_rom_or_gamelist_reads() {
+    use std::os::unix::fs::symlink;
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb"]);
+    let external = home.path().join("elsewhere");
+    files(&external, &["X.gb", "custom-Sneaky.cfg", "gb/gamelist.xml"]);
+    fs::write(external.join("gb/gamelist.xml"), "<malformed>").unwrap();
+    fs::create_dir(&catalog.data).unwrap();
+    for link in ["collections", "gamelists"] {
+        symlink(&external, catalog.data.join(link)).unwrap();
     }
-    list.path = root.join("other.txt");
-    assert!(list.read(&root, &[]).is_err());
-    fs::write(
-        dir.path().join("Collections/map.txt"),
-        vec![b' '; 1024 * 1024 + 1],
-    )
-    .unwrap();
-    assert_eq!(
-        discover(&root).unwrap_err().kind(),
-        io::ErrorKind::InvalidData
-    );
+    symlink(&external, catalog.root.join("gb/sub")).unwrap();
+    symlink(&external, catalog.root.join("other")).unwrap();
+    symlink(external.join("X.gb"), catalog.root.join("gb/Link.gb")).unwrap();
+    assert!(catalog.discover_collections().unwrap().is_empty());
+    let paths = ["gb/sub/X.gb", "other/X.gb", "gb/Link.gb", "gb/A.gb"].map(PathBuf::from);
+    let games = catalog.resolve(&paths, &["gb"], false).unwrap();
+    assert_eq!(games.len(), 1);
+    assert_eq!(games[0].name, "A");
 }
 
 #[test]
-fn recent_retains_order_and_duplicates_with_the_same_local_aliases_as_favorites() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let system = "01) Console (core)";
-    files(&root.join(system), &["game.gb", "hidden.gb"]);
-    files(root, &["02) Zoo.gb"]);
+fn non_games_keep_the_favorite_flag_but_are_excluded_from_virtual_pages() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb"]);
+    gamelist(
+        home.path(),
+        "<game><path>./A.gb</path><favorite>true</favorite><nogamecount>true</nogamecount>
+            <playcount>1</playcount><lastplayed>20250101T000000</lastplayed></game>",
+    );
+    let games = catalog
+        .resolve(&["gb/A.gb".into()], &["gb"], false)
+        .unwrap();
+    assert!(games[0].is_favorite());
+    assert!(catalog.favorites(&["gb"]).unwrap().is_empty());
+    assert!(catalog.recent_report(&["gb"], 10).unwrap().games.is_empty());
+}
+
+#[test]
+fn imported_recents_limit_visible_games_across_systems_newest_first() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(
+        home.path(),
+        &[
+            "gb/A.gb",
+            "gb/B.gb",
+            "gb/C.gb",
+            "gb/Cleared.gb",
+            "gb/Hidden.gb",
+            "gb/Secret/D.gb",
+            "gb/Disabled/noload.txt",
+            "gb/Disabled/E.gb",
+            "nes/Z.nes",
+        ],
+    );
+    gamelist(home.path(), "
+        <game><path>./A.gb</path><playcount>1</playcount><lastplayed>20240101T000000</lastplayed></game>
+        <game><path>./B.gb</path><playcount>1</playcount><lastplayed>20250101T000001</lastplayed></game>
+        <game><path>./C.gb</path><playcount>1</playcount><lastplayed>20250101T000001</lastplayed></game>
+        <game><path>./Cleared.gb</path><playcount>4</playcount><lastplayed>0</lastplayed></game>
+        <game><path>./Missing.gb</path><playcount>1</playcount><lastplayed>20260101T000000</lastplayed></game>
+        <game><path>./Hidden.gb</path><hidden>true</hidden><playcount>1</playcount><lastplayed>20260101T000000</lastplayed></game>
+        <folder><path>./Secret</path><hidden>true</hidden></folder>
+        <game><path>./Secret/D.gb</path><playcount>1</playcount><lastplayed>20260101T000000</lastplayed></game>
+        <game><path>./Disabled/E.gb</path><playcount>1</playcount><lastplayed>20260101T000000</lastplayed></game>");
+    let nes = catalog.data.join("gamelists/nes");
+    fs::create_dir_all(&nes).unwrap();
     fs::write(
-        root.join(system).join("map.txt"),
-        "game.gb\t01) Last, The\nhidden.gb\t.hidden",
+        nes.join("gamelist.xml"),
+        "<gameList><game><path>./Z.nes</path>
+        <playcount>1</playcount><lastplayed>20250101T000002</lastplayed></game></gameList>",
+    )
+    .unwrap();
+    let names = |extensions: &[&str], limit| {
+        let read = catalog.recent_report(extensions, limit).unwrap();
+        assert_eq!(read.skipped_systems, 0);
+        read.games.into_iter().map(|g| g.name).collect::<Vec<_>>()
+    };
+    assert!(names(&["*"], 0).is_empty());
+    assert_eq!(names(&["*"], 2), ["Z", "B"]);
+    assert_eq!(names(&["*"], 10), ["Z", "B", "C", "A", "Cleared"]);
+    assert_eq!(names(&["gb"], 10), ["B", "C", "A", "Cleared"]);
+}
+
+#[test]
+fn virtual_pages_skip_unreadable_systems() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb", "nes/B.nes", "snes/C.sfc"]);
+    gamelist(
+        home.path(),
+        "<game><path>./A.gb</path><favorite>true</favorite><playcount>1</playcount><lastplayed>20250101T000000</lastplayed></game>",
+    );
+    files(
+        &catalog.data,
+        &[
+            "gamelists/nes/gamelist.xml",
+            "gamelists/snes/gamelist.xml",
+            "collections/custom-Mixed.cfg",
+        ],
+    );
+    fs::write(catalog.data.join("gamelists/nes/gamelist.xml"), "<broken>").unwrap();
+    fs::File::create(catalog.data.join("gamelists/snes/gamelist.xml"))
+        .unwrap()
+        .set_len(96 * 1024 * 1024 + 1)
+        .unwrap();
+    let list = catalog.discover_collections().unwrap().pop().unwrap();
+    fs::write(
+        &list.path,
+        "%ROMPATH%/nes/B.nes\n%ROMPATH%/gb/A.gb\n%ROMPATH%/snes/C.sfc\n",
+    )
+    .unwrap();
+    let paths = ["nes/B.nes", "gb/A.gb", "snes/C.sfc"].map(PathBuf::from);
+    for result in [
+        catalog.favorites_report(&["*"]),
+        catalog.recent_report(&["*"], 10),
+        catalog.resolve_report(&paths, &["*"], false),
+        catalog.read_collection_report(&list, &["*"]),
+    ] {
+        let read = result.unwrap();
+        assert_eq!(read.skipped_systems, 2);
+        assert_eq!(read.games.len(), 1);
+        assert_eq!(read.games[0].name, "A");
+    }
+    for entry in catalog.read_root(&["*"]).unwrap() {
+        let folder = folder(&entry);
+        if folder.system.id != "gb" {
+            assert_eq!(
+                catalog.read_folder(folder, &["*"]).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+}
+
+#[test]
+fn collections_require_physical_spelling_from_system_to_playlist() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(
+        home.path(),
+        &["psx/Set/Game.m3u", "psx/Hidden/Disc.m3u", "psx/Secret.m3u"],
+    );
+    let dir = catalog.data.join("gamelists/psx");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("gamelist.xml"),
+        "<gameList>
+        <game><path>./Set/Game.m3u</path><name>Title</name></game>
+        <folder><path>./Hidden</path><hidden>true</hidden></folder>
+        <game><path>./Secret.m3u</path><hidden>true</hidden></game>
+        <game><path>./Set/game.m3u</path><favorite>true</favorite><playcount>1</playcount></game>
+        </gameList>",
     )
     .unwrap();
     let paths = [
-        "02) Zoo.gb",
-        "01) Console (core)/hidden.gb",
-        "missing.gb",
-        "../escape.gb",
-        "01) Console (core)/game.gb",
-        "02) Zoo.gb",
+        "PSX/Set/Game.m3u",
+        "psx/set/Game.m3u",
+        "psx/Set/game.m3u",
+        "psx/hidden/Disc.m3u",
+        "psx/secret.m3u",
+        "psx/Set/./Game.m3u",
+        "psx/Set/Game.m3u",
     ]
     .map(PathBuf::from);
-    let games = recent(root, &paths, &["gb"]).unwrap();
+    let games = catalog.resolve(&paths, &["m3u"], false).unwrap();
+    assert_eq!(games.len(), 1);
+    assert_eq!(games[0].name, "Title");
     assert_eq!(
-        games.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
-        ["Zoo", "Last, The", "Zoo"]
+        games[0].path.as_os_str(),
+        catalog
+            .root
+            .join("psx")
+            .join("Set")
+            .join("Game.m3u")
+            .as_os_str()
     );
-    assert_eq!(games[1].emulator.as_deref(), Some("core"));
-    assert_eq!(system_label(root, &games[1]), "Console");
-    assert_eq!(
-        favorites(root, &paths, &["gb"]).unwrap(),
-        [games[1].clone(), games[0].clone(), games[2].clone()]
+    assert!(catalog.favorites(&["m3u"]).unwrap().is_empty());
+    assert!(
+        catalog
+            .recent_report(&["m3u"], 10)
+            .unwrap()
+            .games
+            .is_empty()
     );
 }
 
 #[test]
-fn collection_prefixes_sort_before_display_and_shared_aliases_remain_independent() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("Roms");
-    let lists = dir.path().join("Collections");
-    files(&root, &["2) Zoo.gb", "10) Ant.gb"]);
-    fs::write(root.join("map.txt"), "2) Zoo.gb\t.hidden").unwrap();
-    files(&lists, &["10) Ant.txt", "2) Zoo.txt", "Extra.txt"]);
-    fs::write(
-        lists.join("2) Zoo.txt"),
-        "/Roms/10) Ant.gb\n/Roms/2) Zoo.gb",
-    )
-    .unwrap();
-    fs::write(lists.join("map.txt"), "Extra.txt\t03) Zoo").unwrap();
-    let found = discover(&root).unwrap();
-    assert_eq!(
-        found.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
-        ["Zoo", "Zoo #2", "Ant"]
+fn recents_use_numeric_play_counts_without_rewriting_imported_text() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb", "gb/B.gb", "gb/C.gb"]);
+    gamelist(
+        home.path(),
+        "
+        <game><path>./A.gb</path><playcount>000</playcount></game>
+        <game><path>./B.gb</path><playcount>oops</playcount></game>
+        <game><path>./C.gb</path><playcount>007</playcount></game>",
     );
-    assert_eq!(found[0].read(&root, &["gb"]).unwrap()[0].name, "Ant");
-    fs::write(lists.join("map.txt"), "2) Zoo.gb\t1) Zebras").unwrap();
-    assert_eq!(found[0].read(&root, &["gb"]).unwrap()[0].name, "Zebras");
-}
-
-#[test]
-fn recent_order_does_not_reassign_collision_suffixes() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = ["z.gb", "a.gb", "z.gb"];
-    files(dir.path(), &paths);
-    fs::write(dir.path().join("map.txt"), "z.gb\tShared\na.gb\tShared").unwrap();
-    let paths = paths.map(PathBuf::from);
-    let games = recent(dir.path(), &paths, &["gb"]).unwrap();
-    assert_eq!(games[0].name, "Shared [gb]");
-    assert_eq!(games[1].name, "Shared");
-    assert_eq!(games[2], games[0]);
+    let games = catalog
+        .games(&["gb"])
+        .collect::<io::Result<Vec<_>>>()
+        .unwrap();
+    for (game, (raw, count)) in games.iter().zip([("000", 0), ("oops", 0), ("007", 7)]) {
+        assert_eq!(game.metadata.get("playcount"), Some(raw));
+        assert_eq!(game.play_count(), count);
+    }
+    assert_eq!(
+        catalog.recent_report(&["gb"], 10).unwrap().games,
+        games[2..]
+    );
 }

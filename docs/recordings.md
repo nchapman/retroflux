@@ -6,23 +6,25 @@ reach a bug without playing through the game again.
 
 **Making recordings for a port?** Use the port's suite tasks or
 [Lab `suite generate`](suites.md#record-a-new-route) to create verified recordings
-automatically. The steps below capture a human session.
+automatically. The desktop library doesn't capture or play recording files.
 
-## Record, watch, compare
+## Record, replay and compare
 
 After `mise run build`, set `CORE` and `GAME` to a trusted libretro library
 and a game you can use. Omit `"$GAME"` for a no-content core like Pulse.
+For an existing gameplay route, skip `--record-input` and use its path
+instead of `target/route.rfr`. Set `OTHER_CORE` to a second trusted build
+for the comparison.
 
 ```sh
 rf=target/debug/retroflux
 lab=target/debug/retroflux-lab
 
-# Play normally. Press Esc to finish recording.
-"$rf" run --core "$CORE" --record-input target/route.rfr "$GAME"
+# Record 900 neutral steps, without reading a keyboard or gamepad.
+"$rf" run --headless --core "$CORE" --frames 900 --record-input target/route.rfr "$GAME"
 
-# Watch the same inputs, or replay the first 900 steps without a window.
-"$rf" run --core "$CORE" --replay-input target/route.rfr "$GAME"
-"$rf" run --core "$CORE" --replay-input target/route.rfr --headless --frames 900 "$GAME"
+# Replay without a display. Add --frames N to stop earlier.
+"$rf" run --headless --core "$CORE" --replay-input target/route.rfr "$GAME"
 
 # Feed the full recording to two builds (Unix).
 "$lab" diff --reference "$CORE" --candidate "$OTHER_CORE" \
@@ -38,12 +40,9 @@ lab=target/debug/retroflux-lab
   Check `recording info` for the layout.
   `--set-option KEY=VALUE` is per-run in these modes;
   repeat it on replay and use the corresponding side options for `diff`.
-- **One step, one snapshot.** Recording includes four players' mapped joypad
-  buttons and both sticks, after bindings, focus changes and gamepad sampling.
-  Holds and releases are recorded even when a core skips a poll or doesn't
-  submit video. A second poll never advances the recording. `--headless` recording
-  supplies neutral input. Windowed replay ignores physical game controls;
-  Esc, P (pause/resume), K (single step) and F (fullscreen) still work.
+- **One step, one snapshot.** Each step stores four players' virtual joypad
+  buttons and both sticks, even when a core skips a poll or doesn't submit
+  video. A second poll never advances the recording.
 - **Bounded playback.** Replay stops at the last recorded step, core shutdown
   or an earlier `--frames` cap. There's no implicit neutral tail. `diff` accepts
   a recording *instead of* `--press` and gives both workers the same snapshots.

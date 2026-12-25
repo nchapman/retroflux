@@ -314,8 +314,9 @@ the suite bench discard sink alone cannot establish equality. In
 `retroflux-audio/src`, `sound.rs` handles opening silence and rate changes,
 `resample.rs` streams f32 through a variable-ratio sinc converter retaining
 partial chunks, and a ring feeds the device callback. Measure CPAL desktop and
-SDL handheld separately. Android's `activity.rs` starts `retroflux-native::Game`
-with the `device` feature; `playback.rs::open_sound` opens CPAL. Device tests
+SDL handheld separately. In the current [Android host](../apps/retroflux-android/src/activity.rs),
+`retroflux_frontend::playback::Game` loads a separate libretro package;
+`device-audio` enables [CPAL output](../crates/retroflux-frontend/src/playback/worker.rs). Device tests
 remain outstanding; no browser audio backend was identified here. Queue fill, correction, underruns,
 latency and device clipping are playback metrics, not guest state.
 [RetroArch 69a4f0ea](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/audio/audio_driver.c#L448-L579)

@@ -48,7 +48,7 @@ jobs:
           mise exec -- cargo build --locked --release --target ${{ matrix.target }}
           -p retroflux -p retroflux-lab -p retroflux-pulse-libretro
 
-      - name: Check Pulse conformance and headless playback
+      - name: Check launcher help, Pulse conformance and headless playback
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -60,5 +60,6 @@ jobs:
           smoke=$(mktemp -d)
           trap 'rm -rf "$smoke"' EXIT
           cd "$smoke"
+          "$bin/retroflux$EXE" ui --help
           "$bin/retroflux-lab$EXE" conformance --core "$core" --require-state --require-save
           "$bin/retroflux$EXE" run --core "$core" --headless --frames 5

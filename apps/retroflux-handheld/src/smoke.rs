@@ -3,10 +3,10 @@
 use std::time::{Duration, Instant};
 
 use retroflux_core::Geometry;
-use retroflux_frontend::{AppResult, Event, Presentation};
+use retroflux_frontend::playback::Game;
+use retroflux_frontend::{AppResult, Application, Event, Launch, Presentation};
 use retroflux_input::Button;
 use retroflux_libretro::GlesOutput;
-use retroflux_native::Game;
 use retroflux_ui::{Frame, Ui};
 use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
 
@@ -37,28 +37,22 @@ fn exercise<P: Presentation>(
     let storage = Storage::local(crate::Device::Brick, temp.path())?;
     let mut app = storage.application([])?;
     let end = Instant::now() + Duration::from_secs(30);
-    while !app.playable() {
-        if Instant::now() >= end {
-            return Err("Pulse discovery timed out".into());
-        }
-        app.update();
+    let launch = fixture_launch(&mut app, surface, storage.device.size(), end, || {
         pump.wait_event_timeout(10);
-    }
-    app.draw(surface, storage.device.size(), || {})?;
-    let launch = app
-        .input(Event::Button(Button::A, false))
-        .ok_or("Cannot open Pulse")?;
-    let wake = wakes.sender(&events);
-    let game = match output {
-        Some(output) => Game::start_gles(launch, &storage.saves, wake, output)?,
-        None => Game::start(launch, &storage.saves, wake)?,
-    };
-    app.start(Ok(game));
+    })?;
+    let core = retroflux_handheld::select_core(&storage, &launch, None)?;
+    app.start(Ok(host::start(
+        &storage,
+        launch,
+        core,
+        output,
+        wakes.sender(&events),
+    )?));
     app.game().unwrap().set_active(true);
     let mut sequence = 0;
     let mut presented = 0;
     let start = Instant::now();
-    while sequence < count {
+    while sequence < count || app.game().unwrap().transitioning() {
         if Instant::now() >= end {
             return Err("Pulse playback timed out".into());
         }
@@ -101,14 +95,43 @@ fn exercise<P: Presentation>(
     Ok(())
 }
 
+pub(super) fn fixture_launch(
+    app: &mut Application<Game>,
+    surface: &mut impl Presentation,
+    size: (u32, u32),
+    end: Instant,
+    mut wait: impl FnMut(),
+) -> AppResult<Launch> {
+    loop {
+        if Instant::now() >= end {
+            return Err("Fixture discovery timed out".into());
+        }
+        if app.update() {
+            app.draw(surface, size, || {})?;
+        }
+        if app.playable() {
+            return app
+                .input(Event::Button(Button::A, false))
+                .ok_or_else(|| "Cannot open fixture".into());
+        }
+        wait();
+    }
+}
+
 pub(super) struct Headless;
 impl Presentation for Headless {
+    fn game_transition(
+        &self,
+        _: retroflux_ui::clean::Transition,
+    ) -> retroflux_ui::clean::Transition {
+        // No overlay renderer. Verify the actual Pulse upload on every draw.
+        retroflux_ui::clean::Transition::Instant
+    }
     fn clear_frame(&mut self) {}
     fn set_scale(&mut self, _: Scale) {}
     fn set_scanlines(&mut self, _: bool) -> AppResult<()> {
         Ok(())
     }
-    fn set_notification(&mut self, _: Option<&str>) {}
     fn draw_latest(
         &mut self,
         _: (u32, u32),

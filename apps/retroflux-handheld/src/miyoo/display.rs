@@ -10,7 +10,6 @@ pub struct Screen {
     ui: SoftwareRenderer,
     scale: Scale,
     scaler: Rgb565Scaler,
-    notice: Option<String>,
     /// Smoke only. Capture active rows before SDL takes ownership again.
     pub capture: Option<Vec<u16>>,
 }
@@ -22,7 +21,6 @@ impl Screen {
             ui: SoftwareRenderer::default(),
             scale: Scale::Fit,
             scaler: Rgb565Scaler::default(),
-            notice: None,
             capture: None,
         })
     }
@@ -41,9 +39,6 @@ impl Screen {
                 let mut surface = Rgb565::new(size, pixels, stride)?;
                 if let Some((video, geometry)) = background {
                     surface.video(video, geometry, self.scale, &mut self.scaler)?;
-                    if let Some(message) = &self.notice {
-                        surface.notification(message)?;
-                    }
                 } else {
                     surface.clear();
                 }
@@ -64,7 +59,6 @@ impl Screen {
 impl Presentation for Screen {
     fn clear_frame(&mut self) {
         self.scale = Scale::Fit;
-        self.notice = None;
     }
     fn set_scale(&mut self, scale: Scale) {
         self.scale = scale;
@@ -73,8 +67,32 @@ impl Presentation for Screen {
         // Ignore effects saved by GPU hosts without rewriting their preferences.
         Ok(())
     }
-    fn set_notification(&mut self, message: Option<&str>) {
-        self.notice = message.map(|s| s.chars().take(80).collect());
+    fn draw_overlay<M>(
+        &mut self,
+        size: (u32, u32),
+        ui: &mut Ui,
+        frame: &Frame<M>,
+        frames: &mut FrameReceiver,
+        before: impl FnOnce(),
+    ) -> AppResult<retroflux_frontend::Draw> {
+        let Some((video, geometry, timing)) = frames.latest_timed() else {
+            self.draw_ui(size, ui, frame, None, before)?;
+            return Ok(Default::default());
+        };
+        self.present(
+            size,
+            Some((video, geometry)),
+            timing,
+            |renderer, pixels, stride| {
+                renderer.draw(ui, frame, pixels, stride)?;
+                Ok(())
+            },
+            before,
+        )?;
+        Ok(retroflux_frontend::Draw {
+            retry: false,
+            presented: timing,
+        })
     }
     fn draw_latest(
         &mut self,

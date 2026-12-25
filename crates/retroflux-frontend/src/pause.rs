@@ -2,17 +2,15 @@
 mod pages;
 #[cfg(test)]
 mod tests;
+mod view;
 
 use crate::Presentation;
 use crate::preview::{Preview, SLOT_COUNT, Slot};
 use crate::settings::{DiscStatus, Edit, Field, Snapshot};
-use crate::ui::{self, HINT_HEIGHT, INK, PAPER, hint, hint_group, menu_list};
 use crate::{AppResult, Command, Platform};
-use pages::{Page, Row, Target};
-use retroflux_ui::{
-    Color, Element, Frame, ListState, Navigation, Press, Ui, Viewport, column, image, paragraph,
-    row, spacer, text,
-};
+use pages::{Choice, Page, Row, TABS, Target};
+use retroflux_input::PLAYERS;
+use retroflux_ui::{Frame, ListState, Navigation, Press, Ui, Viewport};
 use retroflux_video::FrameReceiver;
 use std::sync::Arc;
 
@@ -35,6 +33,9 @@ pub enum Key {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hit {
     Row(usize),
+    Step(usize, Key),
+    Slot(u8),
+    Tab(usize),
     Key(Key),
 }
 
@@ -54,122 +55,164 @@ struct Panel {
     page: Page,
     rows: Vec<Row>,
     cursor: ListState,
-    width: Option<f32>,
 }
 
 impl Panel {
+    fn new(
+        name: String,
+        page: Page,
+        settings: Option<&Snapshot>,
+        player: usize,
+        platform: Platform,
+    ) -> Self {
+        Self {
+            name: match page {
+                Page::Pause | Page::Category(_) => name,
+                _ => "Game settings".into(),
+            },
+            rows: pages::rows(&page, settings, player, platform),
+            page,
+            cursor: ListState::default(),
+        }
+    }
+
     fn selected(&self) -> Option<&Row> {
         let index = self.cursor.selected().unwrap_or(0);
         self.rows.get(index)
     }
 
-    fn rebuild(&mut self, settings: &Snapshot, player: usize, platform: Platform) {
+    fn rebuild(&mut self, settings: &Snapshot, player: usize, platform: Platform) -> bool {
         let rows = pages::rows(&self.page, Some(settings), player, platform);
         // Dependencies may insert or hide rows above the setting that changed.
-        if let Some(selected) = self.selected() {
-            let index = rows
-                .iter()
+        let index = self.selected().and_then(|selected| {
+            rows.iter()
                 .position(|r| match (&r.target, &selected.target) {
                     (Target::Choose(a), Target::Choose(b)) => a.field == b.field,
                     (Target::Open(a), Target::Open(b)) => a == b,
-                    _ => r.label == selected.label,
-                });
-            if let Some(index) = index
-                && Some(index) != self.cursor.selected()
-            {
-                self.cursor = ListState::new(index);
-            }
+                    (Target::Run(a), Target::Run(b)) => a == b,
+                    (Target::Discs(_), Target::Discs(_)) | (Target::Player, Target::Player) => true,
+                    _ => false,
+                })
+        });
+        self.cursor.fit(rows.len(), self.cursor.visible().len());
+        if let Some(index) = index {
+            self.cursor.select(index);
         }
         self.rows = rows;
-        self.width = None;
+        index.is_some()
     }
 }
 
 pub struct Menu {
     platform: Platform,
     frame: Option<Frame<Hit>>,
+    pub(crate) cadence: crate::cadence::Cadence,
+    pub(crate) next_motion: Option<std::time::Instant>,
     pressed: Option<(Press<Hit>, f32)>,
     ui: Ui,
+    pub(crate) accent: retroflux_ui::Color,
+    pub(crate) zoom: f32,
+    pub(crate) system: Option<String>,
+    pub(crate) battery: Option<crate::power::Battery>,
     panel: Panel,
     parents: Vec<Panel>,
     settings: Option<Arc<Snapshot>>,
     player: usize,
-    confirming: bool,
+    confirming: Option<Action>,
+    picker: Option<ListState>,
     pub slot: Slot,
+    // Only the worker knows which slots have saves. Remember observed previews
+    // for this pause session, never infer a successful save from a command.
+    saved: [bool; SLOT_COUNT as usize],
+    requested_slot: Option<u8>,
 }
 
-// Six actions, a title and a footer leave two 12-unit gaps at 480p.
-const PAUSE_HEIGHT: f32 = HINT_HEIGHT;
-
-fn pause_label<'a>(label: impl Into<std::borrow::Cow<'a, str>>) -> Element<'a, Hit> {
-    text(label, 30.0)
-        .height(PAUSE_HEIGHT)
-        .padding_x(20.0)
-        .pill()
+// Keep the committed choice on the parent. Only the highlight moves until Apply.
+#[derive(Clone, Copy)]
+enum Picker<'a> {
+    Values(&'a Choice),
+    Discs(DiscStatus),
+    Players(usize),
 }
 
-const OPTION_HEIGHT: f32 = 40.0;
-const LABEL: f32 = 26.0;
-const VALUE: f32 = 22.0;
-const PAD: f32 = 16.0;
-
-// Size the whole group, not the current selection. Changing a value or
-// scrolling past the widest label shouldn't shift the columns.
-fn option_width(ui: &mut Ui, rows: &[Row]) -> f32 {
-    let mut label = 0.0_f32;
-    let mut values = std::collections::BTreeSet::new();
-    for entry in rows {
-        if let Target::Choose(choice) = &entry.target {
-            if matches!(choice.field, Field::Core(_)) {
-                return f32::INFINITY;
-            }
-            values.extend(choice.values.iter().map(|(_, v)| v.as_str()));
-        } else if !entry.value.is_empty() {
-            values.insert(entry.value.as_str());
+impl Picker<'_> {
+    fn count(self) -> usize {
+        match self {
+            Self::Values(choice) => choice.values.len(),
+            Self::Discs(status) => status.count as usize,
+            Self::Players(_) => PLAYERS,
         }
-        label = label.max(ui.text_width(&entry.label, LABEL, true));
     }
-    let value = values
-        .into_iter()
-        .map(|v| ui.text_width(v, VALUE, true) + PAD * 2.0)
-        .fold(0.0, f32::max);
-    (label + PAD * 2.0 + value).ceil()
+
+    fn current(self) -> Option<usize> {
+        match self {
+            Self::Values(choice) => Some(choice.current),
+            Self::Discs(status) => status.current.map(|n| n as usize),
+            Self::Players(player) => Some(player),
+        }
+    }
 }
 
-fn option_row(label: String, value: &str, selected: bool) -> Element<'_, Hit> {
-    let mut name = text(label, LABEL).padding_x(PAD).height(OPTION_HEIGHT);
-    if selected {
-        name = name.background(PAPER).color(Color::BLACK).pill();
+impl Row {
+    fn picker(&self, player: usize) -> Option<Picker<'_>> {
+        match &self.target {
+            Target::Choose(choice) if choice.field != Field::Sound => Some(Picker::Values(choice)),
+            Target::Discs(status) => Some(Picker::Discs(*status)),
+            Target::Player => Some(Picker::Players(player)),
+            _ => None,
+        }
     }
-    if value.is_empty() {
-        return row([name, spacer()]);
+}
+
+impl Action {
+    fn confirmation(&self) -> Option<&'static str> {
+        match self {
+            Self::Reset => Some("Reset?"),
+            Self::Quit => Some("Quit Game?"),
+            Self::Edit(Edit::Restore) => Some("Restore Defaults?"),
+            _ => None,
+        }
     }
-    let mut line = row([name, spacer(), text(value, VALUE).padding_x(PAD)]);
-    if selected {
-        line = line.background(INK).pill();
+}
+
+fn step(index: usize, count: usize, forward: bool) -> usize {
+    if forward {
+        (index + 1) % count
+    } else {
+        index.checked_sub(1).unwrap_or(count - 1)
     }
-    line
 }
 
 impl Menu {
     pub fn new(game_title: &str, platform: Platform) -> Self {
+        Self::with_ui(game_title, platform, crate::ui::new())
+    }
+
+    pub(crate) fn into_ui(self) -> Ui {
+        self.ui
+    }
+
+    pub(crate) fn with_ui(game_title: &str, platform: Platform, ui: Ui) -> Self {
         Self {
             platform,
             frame: None,
+            cadence: Default::default(),
+            next_motion: None,
             pressed: None,
-            ui: ui::new(),
-            panel: Panel {
-                name: game_title.into(),
-                page: Page::Pause,
-                rows: pages::rows(&Page::Pause, None, 0, platform),
-                cursor: ListState::default(),
-                width: None,
-            },
+            ui,
+            accent: retroflux_ui::clean::MINT,
+            zoom: 1.,
+            system: None,
+            battery: None,
+            panel: Panel::new(game_title.into(), Page::Pause, None, 0, platform),
             parents: Vec::new(),
             settings: None,
             player: 0,
-            confirming: false,
+            confirming: None,
+            picker: None,
             slot: Slot::default(),
+            saved: [false; SLOT_COUNT as usize],
+            requested_slot: None,
         }
     }
 
@@ -182,22 +225,45 @@ impl Menu {
             return;
         }
         self.invalidate_frame();
-        for panel in self.parents.iter_mut().chain([&mut self.panel]) {
-            if !matches!(panel.page, Page::Values(_)) {
-                panel.rebuild(&settings, self.player, self.platform);
-            }
+        for panel in &mut self.parents {
+            panel.rebuild(&settings, self.player, self.platform);
+        }
+        if !self.panel.rebuild(&settings, self.player, self.platform) {
+            self.picker = None;
+            self.confirming = None;
+        } else if let Some(cursor) = &mut self.picker
+            && cursor.selected().is_some()
+        {
+            // A refreshed option can lose values while its picker is open.
+            let picker = self.panel.selected().unwrap().picker(self.player).unwrap();
+            cursor.fit(picker.count(), cursor.visible().len());
         }
         self.settings = Some(settings);
-        if self.panel.rows.is_empty() && self.disc_picker().is_none() {
+        if self.panel.rows.is_empty() {
             self.back();
         }
     }
 
-    fn disc_picker(&self) -> Option<DiscStatus> {
-        if self.panel.page != Page::Discs {
-            return None;
-        }
-        self.settings.as_ref()?.disc_picker()
+    fn active_picker(&self) -> Option<Picker<'_>> {
+        self.picker.as_ref()?;
+        self.panel.selected()?.picker(self.player)
+    }
+
+    fn tab(&self) -> Option<usize> {
+        let root = self.parents.get(1).unwrap_or(&self.panel);
+        TABS.iter().position(|(_, page)| *page == root.page)
+    }
+
+    fn switch_tab(&mut self, index: usize) {
+        let page = TABS[index].1.clone();
+        self.parents.truncate(1);
+        self.panel = Panel::new(
+            self.parents[0].selected().unwrap().label.clone(),
+            page,
+            self.settings.as_deref(),
+            self.player,
+            self.platform,
+        );
     }
 
     fn back(&mut self) -> Option<Action> {
@@ -209,27 +275,43 @@ impl Menu {
         }
     }
 
-    fn open(&mut self, page: Page, rows: Vec<Row>, selected: usize) {
-        let name = self.panel.selected().unwrap().label.clone();
-        let next = Panel {
-            name,
-            page,
-            rows,
-            cursor: ListState::new(selected),
-            width: None,
-        };
-        self.parents.push(std::mem::replace(&mut self.panel, next));
+    fn set_player(&mut self, player: usize) {
+        self.player = player;
+        self.panel
+            .rebuild(self.settings.as_ref().unwrap(), player, self.platform);
     }
 
     fn key(&mut self, code: Key, repeat: bool) -> Option<Action> {
         use Key::*;
-        let confirming = std::mem::take(&mut self.confirming);
+        if code == Toggle {
+            return Some(Action::Resume);
+        }
+        if self.confirming.is_some() {
+            match code {
+                Back => self.confirming = None,
+                Accept if !repeat => return self.confirming.take(),
+                _ => (),
+            }
+            return None;
+        }
+        if code == Back {
+            if self.picker.take().is_some() {
+                return None;
+            }
+            return self.back();
+        }
+        if self.picker.is_none()
+            && matches!(code, PageUp | PageDown)
+            && let Some(tab) = self.tab()
+        {
+            self.switch_tab(step(tab, TABS.len(), code == PageDown));
+            return None;
+        }
         let movement = match code {
-            Toggle => return Some(Action::Resume),
-            Back if confirming => return None,
-            Back => return self.back(),
             Up => Some(Navigation::Up),
             Down => Some(Navigation::Down),
+            Left if self.picker.is_some() => Some(Navigation::Up),
+            Right if self.picker.is_some() => Some(Navigation::Down),
             PageUp => Some(Navigation::PageUp),
             PageDown => Some(Navigation::PageDown),
             First => Some(Navigation::First),
@@ -237,45 +319,59 @@ impl Menu {
             _ => None,
         };
         if let Some(movement) = movement {
-            if repeat {
-                self.panel.cursor.navigate(movement);
-            } else {
-                self.panel.cursor.navigate_wrapping(movement);
+            let cursor = self.picker.as_mut().unwrap_or(&mut self.panel.cursor);
+            cursor.navigate_animated(movement, !repeat, std::time::Instant::now());
+            return None;
+        }
+        let accept = code == Accept && !repeat;
+        let adjust = matches!(code, Left | Right);
+        let forward = code != Left;
+        let row = self.panel.selected()?;
+        if let Some(cursor) = &self.picker {
+            if !accept {
+                return None;
+            }
+            // A queued second press cannot commit a picker before its first layout.
+            let index = cursor.selected()?;
+            self.picker = None;
+            match row.picker(self.player)? {
+                Picker::Discs(_) => return Some(Action::ChangeDisc(index as u32)),
+                Picker::Values(c) => return Some(c.set(index)),
+                Picker::Players(_) => self.set_player(index),
             }
             return None;
         }
-        let accept = code == Accept;
-        let adjust = matches!(code, Left | Right);
-        let forward = code != Left;
-        if self.panel.page == Page::Discs && accept && !repeat {
-            let index = self.panel.cursor.selected()?;
-            self.back();
-            return Some(Action::ChangeDisc(index as u32));
+        if let Some(picker) = row.picker(self.player)
+            && (accept || (adjust && matches!(picker, Picker::Discs(_))))
+        {
+            let mut index = picker.current().unwrap_or(0);
+            if adjust {
+                index = step(index, picker.count(), forward);
+            }
+            self.picker = Some(ListState::new(index));
+            return None;
         }
-        let row = self.panel.selected()?;
         match &row.target {
             Target::Open(page) if accept => {
-                let rows = pages::rows(page, self.settings.as_deref(), self.player, self.platform);
-                let selected = if *page == Page::Discs {
-                    self.settings.as_ref()?.disc_picker()?.current.unwrap_or(0) as usize
-                } else {
-                    0
-                };
-                self.open(page.clone(), rows, selected);
-            }
-            Target::Choose(c) if accept => {
-                self.open(
-                    Page::Values(c.field.clone()),
-                    pages::picker(row, c),
-                    c.current,
+                let next = Panel::new(
+                    row.label.clone(),
+                    page.clone(),
+                    self.settings.as_deref(),
+                    self.player,
+                    self.platform,
                 );
+                self.parents.push(std::mem::replace(&mut self.panel, next));
             }
             Target::Choose(c) if code == Clear => {
                 return Some(Action::Edit(Edit::Set(c.field.clone(), c.reset.clone())));
             }
+            Target::Choose(c) if c.field == Field::Sound && (accept || adjust) => {
+                if !repeat {
+                    return Some(c.set(1 - c.current));
+                }
+            }
             Target::Choose(c) if adjust => {
-                let count = c.values.len();
-                let next = (c.current + if forward { 1 } else { count - 1 }) % count;
+                let next = step(c.current, c.values.len(), forward);
                 if !repeat
                     || (if forward {
                         next > c.current
@@ -286,21 +382,14 @@ impl Menu {
                     return Some(c.set(next));
                 }
             }
-            Target::Player if adjust || accept => {
-                self.player = pages::next_player(self.player, forward);
-                self.panel
-                    .rebuild(self.settings.as_ref()?, self.player, self.platform);
-            }
+            Target::Player if code == Clear => self.set_player(0),
+            Target::Player if adjust => self.set_player(step(self.player, PLAYERS, forward)),
             Target::Run(action) if accept => {
-                if matches!(action, Action::Reset | Action::Edit(Edit::Restore)) && !confirming {
-                    self.confirming = true;
-                    return None;
+                if action.confirmation().is_some() {
+                    self.confirming = Some(action.clone());
+                } else {
+                    return Some(action.clone());
                 }
-                let action = action.clone();
-                if matches!(self.panel.page, Page::Values(_)) {
-                    self.back();
-                }
-                return Some(action);
             }
             _ => (),
         }
@@ -312,8 +401,7 @@ impl Menu {
         self.invalidate_frame();
         let selecting = self.selecting_slot();
         if selecting && matches!(code, Key::Left | Key::Right) {
-            self.slot.preview = Preview::Pending;
-            command(Command::Slot(code == Key::Right));
+            self.step_slot(code == Key::Right, &mut command);
             return false;
         }
         match self.key(code, repeat) {
@@ -336,8 +424,18 @@ impl Menu {
         false
     }
 
+    // Command::Slot is relative. Base rapid taps on the FIFO destination,
+    // not a possibly older thumbnail still being delivered by the worker.
+    fn step_slot(&mut self, next: bool, command: &mut impl FnMut(Command)) {
+        let from = self.requested_slot.unwrap_or(self.slot.number);
+        self.requested_slot = Some(step(from.into(), SLOT_COUNT.into(), next) as u8);
+        self.slot.preview = Preview::Pending;
+        command(Command::Slot(next));
+    }
+
     fn invalidate_frame(&mut self) {
         self.frame = None;
+        self.next_motion = None;
         self.cancel_pointer();
     }
 
@@ -365,33 +463,58 @@ impl Menu {
             return false;
         };
         let Some(hit) = press.release(frame, x, y) else {
-            if self.panel.page == Page::Pause || (start - y).abs() < 40.0 {
+            if self.confirming.is_some()
+                || self.panel.page == Page::Pause
+                || (start - y).abs() < 40.0
+            {
                 return false;
             }
-            // Page from the visible edge, not from the controller cursor. A
-            // swipe from the first row would otherwise reveal just one item.
-            let visible = self.panel.cursor.visible();
+            // Swipe from the visible edge, independently of shoulder tab navigation.
             let count = self
-                .disc_picker()
-                .map_or(self.panel.rows.len(), |d| d.count as usize);
+                .active_picker()
+                .map_or(self.panel.rows.len(), Picker::count);
+            let cursor = self.picker.as_mut().unwrap_or(&mut self.panel.cursor);
+            let visible = cursor.visible();
             if visible.len() == count {
                 return false;
             }
-            let (edge, key) = if start > y {
-                (visible.end.saturating_sub(1), Key::PageDown)
+            if start > y {
+                cursor.select(visible.end.saturating_sub(1));
+                cursor.navigate(Navigation::PageDown);
             } else {
-                (visible.start, Key::PageUp)
-            };
-            self.panel.cursor.select(edge);
-            return self.dispatch(key, false, command);
+                cursor.select(visible.start);
+                cursor.navigate(Navigation::PageUp);
+            }
+            self.invalidate_frame();
+            return false;
         };
         let key = match hit {
             Hit::Key(key) => key,
+            Hit::Slot(number) => {
+                self.invalidate_frame();
+                let from = self.requested_slot.unwrap_or(self.slot.number);
+                let forward = (number + SLOT_COUNT - from) % SLOT_COUNT;
+                let backward = SLOT_COUNT - forward;
+                for _ in 0..forward.min(backward) {
+                    self.step_slot(forward <= backward, &mut command);
+                }
+                return false;
+            }
+            Hit::Tab(index) => {
+                self.invalidate_frame();
+                self.switch_tab(index);
+                return false;
+            }
+            Hit::Step(index, key) => {
+                self.panel.cursor.select(index);
+                key
+            }
             Hit::Row(index) => {
-                if self.panel.cursor.selected() != Some(index) {
+                if let Some(cursor) = &mut self.picker {
+                    cursor.select(index);
+                } else if self.panel.cursor.selected() != Some(index) {
                     let selecting = self.selecting_slot();
                     self.panel.cursor.select(index);
-                    self.confirming = false;
                     // Show the slot before a tap can overwrite or load it.
                     if self.selecting_slot() {
                         self.invalidate_frame();
@@ -415,219 +538,6 @@ impl Menu {
         )
     }
 
-    fn preview<'a>(&self, width: f32) -> Element<'a, Hit> {
-        let inner = width - 16.0;
-        let height = inner * 0.75;
-        let content = match &self.slot.preview {
-            Preview::Image(w, h, pixels) => {
-                let scale = (inner / *w as f32).min(height / *h as f32);
-                image(*w, *h, pixels.clone())
-                    .width(*w as f32 * scale)
-                    .height(*h as f32 * scale)
-            }
-            Preview::Legacy => text("No Preview", 24.0),
-            Preview::Unavailable => text("Unavailable", 24.0),
-            Preview::Empty => text("Empty Slot", 24.0),
-            Preview::Pending => text("…", 24.0),
-        };
-        let picture = row([spacer(), content, spacer()])
-            .height(height)
-            .background(Color::BLACK);
-        // Keep each marker in its own cell so changing slots never shifts the strip.
-        // Leave at least a 32-unit tap target on either side.
-        let indicator = if inner >= 22.0 * SLOT_COUNT as f32 + 64.0 {
-            row((0..SLOT_COUNT).map(|i| {
-                let mark = if i == self.slot.number {
-                    text(i.to_string(), 17.0)
-                        .center_text()
-                        .width(22.0)
-                        .height(22.0)
-                        .color(Color::BLACK)
-                        .background(PAPER)
-                        .pill()
-                } else {
-                    row([])
-                        .width(7.0)
-                        .height(7.0)
-                        .background(Color::rgb(132, 139, 134))
-                        .pill()
-                };
-                row([spacer(), mark, spacer()]).width(22.0)
-            }))
-        } else {
-            text(format!("Slot {}", self.slot.number), 20.0)
-        };
-        column([
-            picture,
-            row([
-                row([text("‹", 26.0), spacer()])
-                    .grow()
-                    .height(32.0)
-                    .on_click(Hit::Key(Key::Left)),
-                indicator,
-                row([spacer(), text("›", 26.0)])
-                    .grow()
-                    .height(32.0)
-                    .on_click(Hit::Key(Key::Right)),
-            ])
-            .height(32.0),
-        ])
-        .width(width)
-        .gap(4.0)
-        .padding(8.0)
-        .background(INK)
-        .radius(14.0)
-    }
-
-    fn layout(&mut self, viewport: Viewport, status: Option<&str>) {
-        let (width, height) = viewport.logical_size();
-        let paused = self.panel.page == Page::Pause;
-        let preview = (self.selecting_slot() && width.round() >= 440.0)
-            .then(|| self.preview((width - 260.0).min(304.0)));
-        let discs = self.disc_picker();
-        let panel = &mut self.panel;
-        let row_height = if paused { PAUSE_HEIGHT } else { OPTION_HEIGHT };
-        let notice = status.filter(|label| *label != "Paused");
-        let selected = panel.selected();
-        let help = if discs.is_some() {
-            "Press A to insert this disc or B to cancel.".into()
-        } else {
-            selected.map_or(String::new(), |r| r.help.clone())
-        };
-        let confirming = self.confirming;
-        let confirm_width = selected
-            .filter(|_| confirming && !paused)
-            .map_or(0.0, |entry| {
-                self.ui
-                    .text_width(&format!("Confirm {}", entry.label), LABEL, true)
-                    + PAD * 2.0
-            });
-        let rows = &panel.rows;
-        let count = discs.map_or(rows.len(), |d| d.count as usize);
-        let actions = menu_list(&mut panel.cursor, count, row_height, move |i, selected| {
-            if let Some(DiscStatus { current, .. }) = discs {
-                let value = if Some(i as u32) == current {
-                    "Current"
-                } else {
-                    ""
-                };
-                return option_row(format!("Disc {}", i + 1), value, selected)
-                    .on_click(Hit::Row(i));
-            }
-            let entry = &rows[i];
-            let label = if confirming && selected {
-                format!("Confirm {}", entry.label)
-            } else {
-                entry.label.clone()
-            };
-            if paused {
-                let mut action = pause_label(label);
-                if selected {
-                    action = action.background(PAPER).color(Color::BLACK);
-                }
-                return row([action.on_click(Hit::Row(i)), spacer()]);
-            }
-            option_row(label, &entry.value, selected).on_click(Hit::Row(i))
-        });
-        let mut body = Vec::new();
-        if paused {
-            let game = pause_label(&panel.name).background(Color::BLACK);
-            body.push(row([game, spacer()]));
-            let height = rows.len() as f32 * row_height;
-            let mut middle = vec![column([actions]).grow().height(height)];
-            if let Some(preview) = preview {
-                middle.push(preview);
-            }
-            body.extend([spacer(), row(middle).height(height), spacer()]);
-            let mut footer = Vec::new();
-            if let Some(message) = notice {
-                footer.push(
-                    text(message, 18.0)
-                        .padding_x(16.0)
-                        .height(PAUSE_HEIGHT)
-                        .background(Color::BLACK)
-                        .pill(),
-                );
-            }
-            let (back, accept) = if confirming {
-                ("Cancel", "Confirm")
-            } else {
-                ("Back", "Okay")
-            };
-            footer.push(spacer());
-            footer.push(
-                hint_group([
-                    hint("B", back, false).on_click(Hit::Key(Key::Back)),
-                    hint("A", accept, false).on_click(Hit::Key(Key::Accept)),
-                ])
-                .background(Color::BLACK),
-            );
-            body.push(row(footer).gap(8.0).height(PAUSE_HEIGHT));
-        } else {
-            let group_width = *panel.width.get_or_insert_with(|| {
-                if discs.is_some() {
-                    self.ui.text_width(&format!("Disc {count}"), LABEL, true)
-                        + self.ui.text_width("Current", VALUE, true)
-                        + PAD * 4.0
-                } else {
-                    option_width(&mut self.ui, rows)
-                }
-            });
-            let inset = ((width - 40.0 - group_width.max(confirm_width)) / 2.0).max(0.0);
-            let heading = if panel.page == Page::Options {
-                ""
-            } else {
-                &panel.name
-            };
-            body.push(
-                row([
-                    text("‹", 30.0)
-                        .width(48.0)
-                        .height(48.0)
-                        .center_text()
-                        .on_click(Hit::Key(Key::Back)),
-                    text(notice.unwrap_or(heading), 22.0).center_text().grow(),
-                    row([]).width(48.0),
-                ])
-                .height(48.0),
-            );
-            body.push(
-                column([
-                    spacer(),
-                    column([actions])
-                        .padding_x(inset)
-                        .height((count as f32 * row_height).min(height)),
-                    spacer(),
-                ])
-                .grow(),
-            );
-            // Settings reserve the bottom edge for the selected row's help.
-            let help = if confirming {
-                "Press A to confirm or B to cancel.".to_owned()
-            } else {
-                help
-            };
-            body.push(
-                paragraph(
-                    help,
-                    19.0,
-                    if matches!(panel.page, Page::Values(Field::Core(_))) {
-                        5
-                    } else {
-                        2
-                    },
-                )
-                .center_text()
-                .color(Color::rgb(205, 211, 206)),
-            );
-        }
-        let mut body = column(body).padding(20.0).color(PAPER).bold();
-        if paused {
-            body = body.background(Color([0, 0, 0, 224]));
-        }
-        self.frame = Some(self.ui.layout(viewport, body));
-    }
-
     pub fn reset_graphics(&mut self) {
         self.invalidate_frame();
     }
@@ -641,8 +551,7 @@ impl Menu {
         frames: &mut FrameReceiver,
         before_present: impl FnOnce(),
     ) -> AppResult<bool> {
-        let height = 480.0_f32.max(440.0 * size.1 as f32 / size.0.max(1) as f32);
-        let Some(viewport) = Viewport::new(size.0, size.1, height, 1.0) else {
+        let Some(viewport) = Viewport::new(size.0, size.1, 480.0, self.zoom) else {
             self.invalidate_frame();
             return Ok(false);
         };

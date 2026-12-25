@@ -98,8 +98,7 @@ def main():
     require_minimum(report("routine"))
     if args.devices:
         test("-p", "retroflux-video", "--", "--ignored", "presenter::")
-        test("-p", "retroflux", "--test", "windowed", "--test", "saves", "--test", "states", "--", "--ignored")
-        test("-p", "retroflux", "--test", "audio", "--", "--ignored")
+        test("-p", "retroflux-ui", "--test", "renderer", "--", "--ignored", "--test-threads=1")
         report("combined")
 
 

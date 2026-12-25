@@ -1,10 +1,15 @@
 # Retroflux changelog
 
+## Unreleased
+
+- Use separate libretro libraries for all emulator playback, including Pulse,
+  on desktop, Android and Linux handhelds. Remove the `--native` mode and
+  built-in emulator features. See [launching games](docs/library.md#launch-games).
+
 ## 0.2.0 — 2026-12-21
 
 - Play supported cartridges with built-in cores on desktop and Android.
   Desktop also accepts a ZIP containing a single supported cartridge.
-  See [native playback](docs/native-playback.md) for profiles and limitations.
 - Update the Android launcher icon and support selecting the installed Android
   resource platform at build time.
 

@@ -17,6 +17,7 @@ an assertion that every frontend offers the same controls.
 | Content and firmware | Memory and full-path loading, system directory | Content, path and firmware hooks | Loads content and resolves declared firmware |
 | Options and input | Legacy, v1/v2 options and controller choices | Option metadata, input descriptors and joypad subclasses | Negotiates option version and publishes controller metadata |
 | Runtime AV changes, frame repeats and rumble | Routes to capable sinks | [Frame hooks](../crates/retroflux-sdk/src/frame.rs) | [Frontend callbacks](../crates/retroflux-libretro-export/src/ffi/callbacks.rs) |
+| [Hardware video](sdk-video.md) | GL Core and Vulkan on Linux and macOS; GLES on Linux | Typed renderers and host-owned devices | Negotiates declared renderers and optional pixel fallback |
 | Save RAM, RTC and states | Persistence and restore | Memory and serialization hooks | Memory and state entry points |
 | Messages and logging | Console messages and logging | Frame messages | Basic messages; firmware diagnostics use frontend logging or stderr |
 | Disc switching and metadata | Legacy and extended control, optional labels and paths | No shared drive API | Neither callback table registered |
@@ -53,8 +54,8 @@ works in the opposite direction.
   separately: [RetroArch 1.22.2 reports v1](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L2194-L2224).
 - [ ] Update the PSX dependency pin and wire the port to the shared API.
   Verify a swap through the standard menu without using the command option.
-  [Native menu wiring](../crates/retroflux-native/src/playback/transport.rs)
-  is a separate step; exporting callbacks doesn't enable it.
+  Check the existing [frontend disc commands](../crates/retroflux-frontend/src/playback/worker/transport.rs)
+  against the packaged export, not just a native SDK fixture.
 
 ## Optional libretro features by decision difficulty
 
@@ -73,7 +74,7 @@ for the pinned comparisons.
 | Core assets, playlist and file browser start directories | Queries with a valid output slot succeed with a null path. No new directories are created; the core chooses a fallback. |
 | Performance | Monotonic timers, detected CPU features on x86 and AArch64, core-owned counters and a quiet log hook. The session exposes the core's advisory performance level. |
 | Throttle and execution phase | Report applied pacing: normal, paused/stepping, capped or unlimited fast-forward, or unblocked. Runs are retained, not speculative or rollback corrections. |
-| Target sample rate | Live playback reports the last negotiated device rate across mute, fast-forward and manual steps. No target before setup, in headless runs or during desktop input recording/replay. Never substitute the core's source rate. |
+| Target sample rate | The worker reports the last negotiated device rate across mute and fast-forward. No target before setup or in headless runs, including recording and replay. Never substitute the core's source rate. |
 | Extended disc metadata | Hosts can request an existing image's optional label or path without switching discs or opening the path. |
 | Achievement declaration | Record the core's explicit yes/no separately from no declaration. This does not enable an achievements service. |
 
@@ -106,20 +107,16 @@ for the pinned comparisons.
 
 ## Linux x86-64 playback
 
+The following measurements predate the move to the shared playback worker.
+They document the tested builds, not current library playback performance.
 On CachyOS (Linux 7.3.9, GNOME Wayland, Intel Lunar Lake graphics, Mesa
-26.3.2, PipeWire 1.6.12), `mise run check`, `mise run pulse:check` and
-`mise run saves:check` passed. Both window backends passed GPU readback,
-windowed Pulse and diagnostic runs, recording/replay, battery and state
-round trips, and [zero-gain audio output](#phase-6-audio-and-timing).
-To check each backend on a desktop offering both:
+26.3.2, PipeWire 1.6.12), Wayland and XWayland passed GPU readback,
+Pulse and diagnostic runs, recording/replay, battery and state round trips,
+and zero-gain audio output. To exercise each backend with a trusted library:
 
 ```sh
-# Native Wayland
-env -u DISPLAY mise run video:check
-env -u DISPLAY mise run audio:check
-# X11 via XWayland
-env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET mise run video:check
-env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET mise run audio:check
+env -u DISPLAY retroflux ui "$HOME/Retroflux"
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET retroflux ui "$HOME/Retroflux"
 ```
 
 The two GPU readback tests now run serially. Running them concurrently in
@@ -130,7 +127,8 @@ with Vulkan loader 1.4.370. The player opens a single instance.
 
 The desktop player and Lab can host libretro OpenGL Core requests through
 4.1 on Macs with a compatible CGL renderer. Frames use CPU readback, even
-in a window. This does not add Vulkan, GLES or legacy OpenGL support.
+in a window. Vulkan uses a separate [MoltenVK path](cli.md#video-output).
+GLES and legacy OpenGL are unsupported.
 The [synthetic core](../tests/test-core/src/hardware.rs) exercises headless
 readback, orientation, repeats, context teardown, comparison in two Lab
 workers and rejection of 4.3. The [buildbot survey](#macos-arm64-buildbot-survey)
@@ -175,12 +173,13 @@ profiles and GLES on macOS aren't supported. The
 [handheld host](handheld.md#trusted-libretro-core) requires a working
 share group for GLES. Automatic selection on Linux prefers desktop GL Core,
 then Vulkan, then the highest verified GLES tag.
-For Linux [GPU transfer](architecture.md#hardware-transfer-and-effects)
+For Linux [offscreen GPU transfer](architecture.md#hardware-transfer-and-effects)
 the display must use Vulkan 1.1+ with external memory and semaphore FD
 extensions on the same device and driver as the core. GL also requires the
 corresponding EXT memory object and semaphore extensions, including FD import,
 and a renderable linear RGBA8 image. Otherwise offscreen rendering uses CPU readback.
-Standalone Wayland playback first tries [same-device composition](cli.md#video-output).
+On Wayland, `ui` automatically tries [same-device composition](cli.md#video-output)
+for eligible GL Core and Vulkan cores.
 Native GL needs desktop EGL 1.5, Wayland EGL and an opaque RGB8 window
 config supporting interval zero. Native Vulkan needs a single
 graphics/compute/presentation queue, KHR swapchain and sampled 2D RGBA8
@@ -189,7 +188,7 @@ or BGRA8 UNORM/sRGB views. Neither direct path needs external FDs.
 To check context lifetime, colors, orientation and repeats without a game,
 run the GPU tests **serially**. The second command requires sharing support
 on the default device and a Wayland desktop for the native lifecycle test;
-see also the [benchmark](hardware-bench.md).
+see also the [presentation gate](hardware-bench.md#presentation-gate).
 
 ```sh
 mise exec -- cargo test --locked -p retroflux --test diagnostic -- --ignored --exact offscreen_gl
@@ -220,16 +219,6 @@ SHA-256: `7339d598c247ea0147cdee11e53cb37bdef40e5055dfcea1669bb68c8e046541`.
   Window title and geometry changes confirmed feedback, resizing and fullscreen
   transitions. This didn't test a physical keyboard, controller, standalone
   Xorg session or third-party Linux core.
-
-To repeat the fullscreen run, use the same `env` prefix as above to select a
-backend. For the startup probe, omit `--fullscreen --integer-scale` and use
-`--frames 30` first with the output suspended, then immediately again.
-
-```sh
-mise exec -- cargo build --locked --release -p retroflux -p retroflux-pulse-libretro
-target/release/retroflux run --core target/release/libretroflux_pulse_libretro.so \
-  --volume 0 --frames 600 --fullscreen --integer-scale
-```
 
 ## macOS ARM64 buildbot survey
 
@@ -342,8 +331,8 @@ lawful test file, run `mise run gambatte:check` and follow the [CLI example](cli
 
 ### Windowed smoke test
 
-On macOS ARM64 the same pinned build completed 300 windowed steps with one
-local Game Boy ZIP, `--integer-scale`, neutral inputs and no firmware. It
+On macOS ARM64 the former standalone player completed 300 steps with the
+same pinned build, a local Game Boy ZIP, integer scaling, neutral inputs and no firmware. It
 submitted 300 frames at 160×144 and 164,757 stereo frames. This checks the
 windowed path, not game controls, audio playback or game-specific pixel accuracy.
 
@@ -462,31 +451,12 @@ watchdog offline. Use `mise run pulse:check` separately for pixel and sample par
 
 ### Paired core playback
 
-On macOS ARM64, use an original conformance cartridge and a trusted release
-library with save states. This runs native code and opens four windows with
-muted audio. Leave the keyboard alone during the check. For example, from
-this checkout, after building a sibling NES port:
-
-```sh
-mkdir -p target/fixtures
-cargo run --manifest-path ../retroflux-nes/Cargo.toml --locked --release \
-  --example conformance -- "$PWD/target/fixtures/probe.nes"
-mise run oracle:playback -- ../retroflux-nes/target/release/libretroflux_nes_libretro.dylib \
-  target/fixtures/probe.nes
-```
-
-The [runner](../tools/oracle/src/playback.rs) uses the same library and
-fixture in both hosts. Each saves, exits, then loads its own state in a new
-process. It requests 120 frames per run. Retroflux reports an exact frame
-count. RetroArch's limit isn't proof of an equal number of core calls:
-the runner checks its Metal and CoreAudio startup, nonzero reported runtime,
-auto-state file, save/load messages, errors and early shutdown instead.
-This is a smoke test, not pixel, sample or input parity. Inspect audio queue
-statistics separately; the NES probe intentionally produces silence.
-
-The printed capture directory under `target/oracle` contains hashes and
-`playback/{retroflux,retroarch}/{save,load}.{stdout,stderr}`. It does not
-replace the latest v1 capture. Keep the directory private.
+Use the same trusted library and original conformance cartridge in both
+hosts. In [Retroflux](library.md#launch-games), launch the cartridge with
+**X** to skip automatic resume. Open the game menu, save a manual state,
+quit, then start fresh again and load that slot. In RetroArch, repeat with
+its own save directory and state. Check video, audio and restored progress.
+This is a smoke test, not pixel, sample or input parity.
 
 **On a failure**, inspect both logs even if only one host failed. Compare
 the same core, settings and fixture, then run the independent diagnostic
@@ -499,25 +469,23 @@ on macOS; keep those controls separate from windowed verification.
 
 ## Phase 4: Windowed video
 
-`mise run video:check` requires a desktop session and GPU. It reads back a
-known pattern from linear and sRGB render targets to check channel values,
-orientation, nearest scaling and black bars. Then it opens local Pulse and
-diagnostic windows in separate processes. Pulse stops at the step budget;
-the diagnostic changes geometry and timing, repeats a frame, then requests
-shutdown. No external content or RetroArch is needed. Ordinary `mise run check`
-tests conversion, viewport calculations and pacing without opening a window.
+Use the [Pulse library example](../README.md#quick-start) to check the game,
+menu overlay and return to the browser in one desktop window. Check scaling
+in **Options → Frontend**. `mise run video:check` runs GPU and UI readback
+tests and opens the [custom player example](frontends.md), not the library.
+Ordinary `mise run check` tests conversion, viewport calculations and pacing
+without opening a window.
 
 ## Phase 5: Controls
 
 The offline [input tests](../crates/retroflux-input/src/live.rs) check port and
-axis identity, polling, focus changes, release and replay. The [desktop binding
-tests](../apps/retroflux/src/controls/tests.rs) check defaults and CLI overrides.
-An [integration test](../apps/retroflux/tests/physical.rs) sends mapped keys and
-simulated pad samples through the exported Pulse core and checks the returned pixels.
-To check a physical device, run [Pulse in a window](cli.md#controls).
-Hold Z or the bottom face button to reverse the bar, then release, switch focus
-or unplug the pad. Check that the bar resumes moving right when no other source
-holds B. Use the D-pad for Game Boy directions.
+axis identity, polling, focus changes, release and replay. An [integration
+test](../apps/retroflux/tests/physical.rs) sends mapped keys and simulated
+pad samples through the exported Pulse core and checks the returned pixels.
+To check a physical device, launch [Pulse from the library](../README.md#quick-start).
+Hold Z or the bottom face button to reverse the bar, then release the button
+or unplug the pad. Check that the bar resumes moving right when no other
+source holds B. Use the D-pad for Game Boy directions.
 
 Two local 900-step runs of the pinned Gambatte build on macOS ARM64 used the
 same Game Boy ZIP. Both produced matching frame hashes at step 600. Injecting a
@@ -540,10 +508,7 @@ same host, converter and callback as windowed playback, with a fast device
 clock, an in-step sample-rate change, a stall and eventual device loss.
 `mise run audio:bench` measures release-mode stereo throughput without a device.
 
-`mise run audio:check` opens a window and plays 180 steps of exported Pulse
-at zero gain. It checks the source budget and that a real device callback
-consumed converted frames. It does not verify analog output or measure
-end-to-end latency. For a listening check, run Pulse at low volume with
+For a listening check, launch [Pulse](../README.md#quick-start) at low volume with
 stereo speakers or headphones. Expect a steady 480 Hz square wave. The
 channels have opposite polarity, so Pulse cancels on a mono downmix.
 
@@ -557,15 +522,13 @@ These are local observations, not a latency guarantee.
 
 ## Display-independent playback
 
-The [blocked-display test](../apps/retroflux/src/windowed/tests.rs) holds the
-first Pulse upload while the playback worker consumes a focus change and
-completes the remaining steps and audio submissions. The
+The [shared worker](../crates/retroflux-frontend/src/playback/worker.rs)
+steps the game independently of redraws. The
 [handoff tests](../crates/retroflux-video/src/software/channel/tests.rs)
 also cover skipped frames, geometry-only updates and pixel storage reuse.
 Run `cargo test --locked -p retroflux-video --no-default-features` to test
 without a GPU backend and `mise run video:bench` for conversion and handoff
-throughput. `mise run video:check` exercises real window completion and an
-error on the first core step, including teardown.
+throughput.
 
 A separate macOS ARM64 probe held the first frame inside the native draw
 handler until the worker finished 180 native Pulse steps. During the 2.995 s
@@ -580,8 +543,7 @@ implies that a blocked UI can process keyboard events during a draw.
 The [CLI tests](../apps/retroflux/tests/saves.rs) use a diagnostic four-byte
 region and separate processes to verify load before the first step, saving
 on budget completion or shutdown, ZIP identity, opt-out, and preservation
-after step, size and teardown failures. `mise run video:check` also repeats
-the round trip through the windowed host. The [storage tests](../crates/retroflux-runtime/src/save/tests.rs)
+after step, size and teardown failures. The [storage tests](../crates/retroflux-runtime/src/save/tests.rs)
 exercise competing writers, external edits and invalid destinations.
 
 On macOS ARM64, the pinned Gambatte build exposed 8,192 bytes of save RAM
@@ -608,7 +570,7 @@ checks preservation of previously saved bytes outside the detected region.
 frame counter across processes, branch to another slot, and check the resulting
 shutdown step and audio count. They also cover rejected transfers, size changes,
 and single-session restrictions. Only the `observe*` scenarios are for the
-external oracle. `mise run video:check` checks cross-mode restoration.
+external oracle.
 
 On macOS ARM64 with the pinned Gambatte build, one local game, neutral input
 and `--no-save-ram`, the state after 300 steps, a fresh process restore and

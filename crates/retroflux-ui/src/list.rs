@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use crate::{Element, element::Content};
 
@@ -20,6 +21,32 @@ pub struct ListState {
     selected: usize,
     first: usize,
     page: usize,
+    slide: Option<Slide>,
+}
+
+// Relative distances in rows, not absolute f32 indices into a large library.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Slide {
+    pub time: Instant,
+    pub scroll: f32,
+    pub highlight: f32,
+}
+
+impl Slide {
+    pub const DURATION: Duration = Duration::from_millis(95);
+
+    fn sample(self, now: Instant) -> Option<Self> {
+        let elapsed = now.saturating_duration_since(self.time);
+        if elapsed >= Self::DURATION {
+            return None;
+        }
+        let remaining = (1. - elapsed.as_secs_f32() / Self::DURATION.as_secs_f32()).powi(3);
+        Some(Self {
+            scroll: self.scroll * remaining,
+            highlight: self.highlight * remaining,
+            ..self
+        })
+    }
 }
 
 impl ListState {
@@ -41,6 +68,11 @@ impl ListState {
 
     /// Select an index in the last laid-out collection, keeping it in view.
     pub fn select(&mut self, index: usize) {
+        self.slide = None;
+        self.place(index);
+    }
+
+    fn place(&mut self, index: usize) {
         self.selected = index.min(self.count.saturating_sub(1));
         let earliest = self.selected.saturating_sub(self.page.saturating_sub(1));
         self.first = self
@@ -75,10 +107,51 @@ impl ListState {
         before != self.selected
     }
 
-    pub(crate) fn fit(&mut self, count: usize, page: usize) {
+    /// Move focus immediately, letting Clean animate adjacent rows. Jumps and
+    /// wrapping snap instead of running through unrelated items.
+    pub fn navigate_animated(&mut self, movement: Navigation, wrap: bool, now: Instant) -> bool {
+        let (index, first, slide) = (self.selected, self.first, self.slide);
+        let moved = if wrap {
+            self.navigate_wrapping(movement)
+        } else {
+            self.navigate(movement)
+        };
+        if !moved {
+            self.slide = slide;
+            return false;
+        }
+        let adjacent = match movement {
+            Navigation::Up => self.selected < index,
+            Navigation::Down => self.selected > index,
+            _ => false,
+        };
+        if adjacent {
+            let previous = slide.and_then(|s| s.sample(now));
+            let delta = if index > self.selected { 1. } else { -1. };
+            let scroll = if first == self.first { 0. } else { delta };
+            // Retarget from the interpolated position, bounding lag under bursts.
+            self.slide = Some(Slide {
+                time: now,
+                scroll: (previous.map_or(0., |s| s.scroll) + scroll).clamp(-1.5, 1.5),
+                highlight: (previous.map_or(0., |s| s.highlight) + (delta - scroll))
+                    .clamp(-1.5, 1.5),
+            });
+        }
+        true
+    }
+
+    pub(crate) fn slide(&self, now: Instant) -> Option<Slide> {
+        self.slide?.sample(now)
+    }
+
+    /// Refresh item count and page capacity for a custom, virtualized layout.
+    pub fn fit(&mut self, count: usize, page: usize) {
+        if self.count != count || self.page != page.max(1) {
+            self.slide = None;
+        }
         self.count = count;
         self.page = page.max(1);
-        self.select(self.selected);
+        self.place(self.selected);
     }
 }
 

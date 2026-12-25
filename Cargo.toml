@@ -15,15 +15,21 @@ base64 = "0.23"
 blake3 = "1.8"
 bytemuck = "1"
 cc = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = "4.6"
 cosmic-text = { version = "0.19", default-features = false }
 dotenvy = "0.15.7"
 cpal = "0.18.2"
 gilrs = "0.11.2"
 glow = "0.18"
+image-webp = "0.2.5"
 khronos-egl = { version = "6", features = ["dynamic"] }
 libloading = "=0.9.1"
 png = "0.18"
+resvg = { version = "0.51", default-features = false }
+quick-xml = "0.41"
+roxmltree = "0.21"
+zune-jpeg = "0.5"
 proc-macro2 = "1"
 quote = "1"
 pollster = "0.4"
@@ -68,9 +74,9 @@ retroflux-audio = { path = "crates/retroflux-audio", default-features = false }
 retroflux-input = { path = "crates/retroflux-input", default-features = false }
 retroflux-library = { path = "crates/retroflux-library" }
 retroflux-browser = { path = "crates/retroflux-browser" }
+retroflux-theme = { path = "crates/retroflux-theme" }
 retroflux-ui = { path = "crates/retroflux-ui", default-features = false }
 retroflux-frontend = { path = "crates/retroflux-frontend", default-features = false }
-retroflux-native = { path = "crates/retroflux-native", default-features = false }
 retroflux-window = { path = "crates/retroflux-window" }
 
 # Share SDK types and a single CPU toolkit with the embedded cores.

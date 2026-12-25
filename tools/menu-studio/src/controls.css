@@ -1,0 +1,199 @@
+.picture .toggle {
+  align-self: center;
+  width: 2.1em;
+  height: 1.22em;
+  background: #ffffff38;
+  border-radius: 2em;
+  margin-right: 1em;
+  padding: 0.15em;
+  flex: none;
+}
+.toggle span {
+  background: white;
+  width: 0.92em;
+  height: 0.92em;
+  border-radius: 50%;
+  box-shadow: 0 0.05em 0.16em #12132235;
+}
+.picture [data-current="true"] .toggle {
+  background: #0003;
+}
+.picture .toggle[aria-checked="true"] {
+  background: var(--accent-color);
+}
+.picture .toggle[aria-checked="true"] span {
+  transform: translateX(0.88em);
+  background: var(--ink);
+}
+.picture [data-current="true"] .toggle[aria-checked="true"] {
+  background: var(--ink);
+}
+.picture [data-current="true"] .toggle[aria-checked="true"] span {
+  background: var(--accent-color);
+}
+.friendly .toggle {
+  outline: 0.1em solid var(--ink);
+}
+.friendly .picture .toggle[aria-checked="false"] {
+  background: #0003;
+}
+.retro .toggle,
+.retro .toggle span {
+  border-radius: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .toggle span {
+    transition: transform 120ms ease-out;
+  }
+}
+.picture .value .current-value {
+  padding: 0.25em 0.08em;
+  gap: 0.45em;
+  white-space: nowrap;
+}
+.current-value b {
+  font-size: 0.9em;
+  min-width: 1.9em;
+  padding: 0.18em 0.44em;
+  border: 1px solid currentColor;
+  border-radius: 0.36em;
+}
+.tone {
+  width: 1em;
+  height: 1em;
+  flex: none;
+  border-radius: 50%;
+  box-shadow: 0 0 0 0.095em currentColor;
+}
+.picture .fav {
+  position: absolute;
+  right: 2.6em;
+  width: 0.9em;
+  pointer-events: none;
+}
+.help-line {
+  font-size: 0.78em;
+  color: #e1e3ed;
+  line-height: 1.35;
+  margin-bottom: 1.5cqh;
+  max-width: 100%;
+  text-wrap: pretty;
+}
+.empty {
+  position: absolute;
+  top: 55%;
+  align-self: center;
+}
+.picture .picker section {
+  width: min(85%, 21em);
+  max-height: 86cqh;
+  display: flex;
+  flex-direction: column;
+  padding: 1em;
+}
+.picture .picker h2 {
+  text-align: left;
+  font-size: 1.14em;
+  margin: 0 0.4em 0.8em;
+  font-weight: 650;
+}
+.pick-list {
+  display: grid;
+  gap: 0.15em;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff40 transparent;
+}
+.pick-list button {
+  display: flex;
+  align-items: center;
+  gap: 0.7em;
+  text-align: left;
+  min-height: 2.35em;
+  padding: 0.38em 0.72em;
+  border-radius: 0.48em;
+  font-size: 0.95em;
+  outline-offset: -0.15em;
+}
+.pick-list button:hover {
+  background: #fff1;
+}
+.pick-list button[data-current="true"] {
+  background: var(--accent-color);
+  color: var(--ink);
+}
+.pick-list button svg {
+  margin-left: auto;
+  stroke-width: 2.5;
+}
+.picture .picker .legend {
+  margin-top: 0.85em;
+  padding: 0.8em 0.4em 0;
+}
+.retro .picture .picker section,
+.retro .pick-list button {
+  border-radius: 0;
+}
+.friendly .picture .picker section {
+  background: #fffaed;
+  color: var(--ink);
+}
+.slots {
+  position: absolute;
+  top: 50%;
+  right: var(--edge);
+  transform: translateY(-44%);
+  background: #121321e8;
+  padding: 0.58em;
+  border-radius: 0.9em;
+  font-size: min(0.88em, 2.32cqw);
+  box-shadow: 0 0.3em 1.5em #0004;
+  width: min(34%, 48cqh);
+  border: 1px solid #ffffff28;
+}
+.slots > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.slots > div:first-child {
+  aspect-ratio: 4/3;
+  background: #ffffff0f;
+  flex-direction: column;
+  gap: 0.5em;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 0.5em;
+  color: #d7d7e2;
+}
+.slots img {
+  width: 100%;
+  image-rendering: pixelated;
+}
+.slots button {
+  display: grid;
+  place-items: center;
+  padding: 0.48em 0.2em;
+}
+.slots > div:last-child button {
+  flex: 1;
+  padding: 0.36em 0;
+}
+.slots i {
+  border-radius: 100%;
+  width: 0.42em;
+  height: 0.42em;
+  background: #ffffff42;
+}
+.slots i[data-saved="true"] {
+  background: white;
+}
+.slots [aria-pressed="true"] i {
+  background: var(--accent-color);
+  outline: 0.08em solid var(--accent-color);
+  outline-offset: 0.13em;
+}
+.retro .slots {
+  border-radius: 0;
+  border: 0.11em solid white;
+}

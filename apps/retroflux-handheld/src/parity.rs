@@ -1,8 +1,9 @@
+mod bench;
 mod hardware;
 
 use glow::HasContext;
 use retroflux_frontend::{Presentation, ui};
-use retroflux_ui::{Frame, Renderer, Ui, Viewport, column, image, row, text};
+use retroflux_ui::{Frame, ListState, Renderer, Ui, Viewport, column, image};
 
 const WIDTH: u32 = crate::Device::Brick.size().0;
 const HEIGHT: u32 = crate::Device::Brick.size().1;
@@ -14,28 +15,69 @@ const BYTES: usize = (STRIDE * HEIGHT) as usize;
 fn gles_matches_wgpu_and_composites_frame_uploads() {
     let mut ui = ui::new();
     let viewport = Viewport::new(WIDTH, HEIGHT, 480.0, 1.0).unwrap();
-    // The shorter row clips both ends of the centered thumbnail.
+    use retroflux_ui::clean::{Header, Icon, Row, Screen, Style, Trailing};
+    let mut menu = Screen::new(&mut ui, viewport, Style::Pause);
+    menu.header(Header {
+        title: "Pulse",
+        context: "Paused",
+        icon: Icon::Controller,
+        status: "12:00",
+        battery: None,
+        charging: false,
+    });
+    let actions = [
+        ("Resume", Icon::Play),
+        ("Save state", Icon::Save),
+        ("Load state", Icon::Load),
+    ];
+    menu.list(&mut ListState::new(1), actions.len(), |i| {
+        let (label, icon) = actions[i];
+        Row::new(label, ()).icon(icon).trailing(Trailing::Chevron)
+    });
+    let mut frame = menu.finish();
+    // Clip both ends of a translucent thumbnail beside the Clean menu.
     let pixels = [
         255, 128, 0, 255, 0, 192, 255, 128, 96, 0, 255, 255, 0, 0, 0, 0,
     ];
-    let menu = column([
-        ui::title("Save states"),
-        row([
-            image(2, 2, pixels.into()).width(100.0).height(100.0),
-            text("Pulse", 32.0).bold(),
-        ])
-        .height(70.0)
-        .gap(16.0),
-        ui::item("Load state", true, "Slot 1"),
-        ui::item("Save state", false, "Slot 2"),
-    ])
-    .padding(24.0)
-    .gap(16.0)
-    .background(ui::INK);
-    let frame = ui.layout(viewport, menu);
+    // Force two atlas pages with artwork drawn over the menu. Return to
+    // the first page for the last card to check paint order across bindings.
+    let mut art = ui.canvas(viewport);
+    let tile = retroflux_ui::Rect {
+        x: 460.,
+        y: 120.,
+        width: 100.,
+        height: 100.,
+    };
+    art.set_clip(Some(retroflux_ui::Rect {
+        y: 135.,
+        height: 70.,
+        ..tile
+    }));
+    art.image(tile, 2, 2, pixels.into());
+    art.set_clip(None);
+    let cards: Vec<std::sync::Arc<[u8]>> = (0..5)
+        .map(|i| [30 * i, 180, 255, 128].repeat(512 * 384).into())
+        .collect();
+    for (i, pixels) in cards.iter().chain(cards.first()).enumerate() {
+        art.image(
+            retroflux_ui::Rect {
+                x: 30. + 75. * i as f32,
+                y: 330.,
+                width: 120.,
+                height: 90.,
+            },
+            512,
+            384,
+            pixels.clone(),
+        );
+    }
+    frame.overlay(art.finish());
     let expected = wgpu_pixels(&mut ui, &frame);
 
     let mut screen = crate::display::Screen::new(crate::Device::Brick, false).unwrap();
+    screen
+        .draw_ui((WIDTH, HEIGHT), &mut ui, &frame, None, || {})
+        .unwrap();
     let gl = screen.context();
     let mut actual = vec![0; BYTES];
     let read = |out: &mut [u8]| {
@@ -87,11 +129,12 @@ fn gles_matches_wgpu_and_composites_frame_uploads() {
 }
 
 fn check_ui_limits(screen: &mut crate::display::Screen, ui: &mut Ui, viewport: Viewport) {
-    // Seventeen 512-square images need a fifth atlas. Reuse one input
-    // allocation so that only the renderer is under memory pressure.
-    let source: std::sync::Arc<[u8]> = vec![255; 512 * 512 * 4].into();
-    let images =
-        column((0..17).map(|_| image::<()>(512, 512, source.clone()).width(8.).height(8.)));
+    // Shared allocations deduplicate. Use unique images to require a fifth page.
+    let images = column((0..17).map(|i| {
+        image::<()>(512, 512, vec![i; 512 * 512 * 4].into())
+            .width(8.)
+            .height(8.)
+    }));
     let frame = ui.layout(viewport, images);
     let err = screen
         .draw_ui((WIDTH, HEIGHT), ui, &frame, None, || {})
@@ -151,18 +194,40 @@ fn check_video(screen: &mut crate::display::Screen, read: impl Fn(&mut [u8])) {
     );
     assert_eq!(&pixels[pixel(320, 600)..pixel(321, 600)], &[255, 0, 0, 255]);
 
-    // No new publication: reuse the last image and composite an opaque notice.
+    // No new publication: reuse the last image and composite a Clean toast.
     screen.set_scanlines(true).unwrap();
-    screen.set_notification(Some("A"));
-    draw(screen, &mut frames, &mut pixels);
+    use retroflux_ui::clean::{Icon, Screen, Style};
+    let mut ui = ui::new();
+    let viewport = Viewport::new(WIDTH, HEIGHT, 480., 1.).unwrap();
+    let mut toast = Screen::<()>::new(&mut ui, viewport, Style::Overlay);
+    toast.toast("Saved", Icon::Check);
+    let toast = toast.finish();
+    screen
+        .draw_overlay((WIDTH, HEIGHT), &mut ui, &toast, &mut frames, || {
+            read(&mut pixels)
+        })
+        .unwrap();
     assert!((1..255).contains(&pixels[pixel(512, 600)]));
-    assert_eq!(&pixels[pixel(14, 24)..pixel(15, 24)], &[255; 4]);
+    let toast_area = pixel(805, 695)..pixel(965, 695);
+    assert!(
+        pixels[toast_area.clone()]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[1] > 150)
+    );
     // A subsequent external core supplies no video settings. It must start
     // with the same defaults as a fresh window, not the last game's effects.
     screen.set_scale(retroflux_video::Scale::Integer);
     screen.clear_frame();
     draw(screen, &mut frames, &mut pixels);
-    assert_eq!(&pixels[pixel(14, 24)..pixel(15, 24)], &[0, 0, 0, 255]);
+    assert!(
+        pixels[toast_area]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [0, 0, 0, 255])
+    );
     assert_eq!(pixels[pixel(512, 600)], 255);
 
     // Five rows leave black bars at integer scale, but fill the height at Fit.

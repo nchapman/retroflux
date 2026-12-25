@@ -10,10 +10,7 @@ fn large_type_can_span_multiple_glyph_pages_in_one_overlay() {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let mut renderer = Renderer::new(&device, format);
-    let mut ui = Ui::with_font(
-        "Inter Tight",
-        include_bytes!("../fonts/InterTight.ttf").to_vec(),
-    );
+    let mut ui = Ui::with_font("Geist", include_bytes!("../fonts/Geist.ttf").to_vec());
     let viewport = Viewport::new(3840, 2160, 480.0, 1.25).unwrap();
     let lines = [
         "ABCDEFGHIJK",
@@ -91,10 +88,7 @@ fn software_matches_unorm_preview_and_notification() {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut renderer = Renderer::new(&device, format);
-    let mut ui = Ui::with_font(
-        "Inter Tight",
-        include_bytes!("../fonts/InterTight.ttf").to_vec(),
-    );
+    let mut ui = Ui::with_font("Geist", include_bytes!("../fonts/Geist.ttf").to_vec());
     let frame = ui.layout(
         Viewport::new(256, 96, 96.0, 1.0).unwrap(),
         column([
@@ -116,9 +110,15 @@ fn software_matches_unorm_preview_and_notification() {
         .draw(&mut ui, &frame, &mut cpu, 256)
         .unwrap();
 
+    assert_matches_rgb565(&cpu, &gpu);
+}
+
+#[cfg(feature = "software")]
+fn assert_matches_rgb565(cpu: &[u16], gpu: &[u8]) {
+    assert_eq!(cpu.len() * 4, gpu.len());
     // Allow one RGB565 step per channel for intermediate quantization when
     // compositing translucent ink over the rounded notification background.
-    for (i, (pixel, rgba)) in cpu.into_iter().zip(gpu.as_chunks::<4>().0).enumerate() {
+    for (i, (&pixel, rgba)) in cpu.iter().zip(gpu.as_chunks::<4>().0).enumerate() {
         let rgb = [pixel >> 11, (pixel >> 5) & 63, pixel & 31];
         for ((channel, &reference), max) in rgb.into_iter().zip(rgba).zip([31, 63, 31]) {
             let expected = (u16::from(reference) * max + 127) / 255;
@@ -207,4 +207,114 @@ fn render_strip(
         })
         .unwrap();
     strip.slice(..).get_mapped_range().unwrap().to_vec()
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn canvas_artwork_keeps_its_pixels_and_paint_order_when_scrolled() {
+    use retroflux_ui::{Color, Rect};
+    use std::sync::Arc;
+
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = Renderer::new(&device, format);
+    let mut ui = Ui::default();
+    let viewport = Viewport::new(256, 1, 1., 1.).unwrap();
+    let images: Vec<Arc<[u8]>> = (0..32)
+        .map(|i| [i, 99, 0, 255].repeat(256 * 256).into())
+        .collect();
+    let rect = |x, width| Rect {
+        x,
+        y: 0.,
+        width,
+        height: 1.,
+    };
+    for offset in [0, 3] {
+        let mut canvas = ui.canvas::<()>(viewport);
+        canvas.fill(rect(0., 256.), Color::WHITE, 0.);
+        for i in 0..32 {
+            let x = (i * 8) as f32;
+            canvas.set_clip(Some(rect(x, 7.)));
+            canvas.image(rect(x, 8.), 256, 256, images[(i + offset) % 32].clone());
+            canvas.fill(rect(x, 1.), Color::BLACK, 0.);
+        }
+        let frame = canvas.finish();
+        renderer.prepare(&device, &queue, &mut ui, &frame).unwrap();
+        let pixels = render_strip(&device, &queue, &renderer, format, 256, 1);
+        for (i, cell) in pixels.as_chunks::<32>().0.iter().enumerate() {
+            let rgba = cell.as_chunks::<4>().0;
+            assert_eq!(rgba[0], Color::BLACK.0);
+            assert_eq!(rgba[1..7], [[((i + offset) % 32) as u8, 99, 0, 255]; 6]);
+            assert_eq!(rgba[7], Color::WHITE.0);
+        }
+    }
+}
+
+#[cfg(feature = "software")]
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn carousel_screenshot_matches_rgb565_at_rotated_and_reflected_edges() {
+    use retroflux_ui::{ImageTransform, Rect, SoftwareRenderer};
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = Renderer::new(&device, format);
+    let mut ui = Ui::default();
+    let mut canvas = ui.canvas::<()>(Viewport::new(256, 64, 64., 1.).unwrap());
+    let artwork: std::sync::Arc<[u8]> = [
+        0, 255, 0, 255, 0, 0, 255, 128, 0, 0, 255, 255, 255, 255, 255, 255,
+    ]
+    .into();
+    canvas.set_clip(Some(Rect {
+        x: 0.,
+        y: 1.,
+        width: 250.,
+        height: 62.,
+    }));
+    for (x, degrees, flip_y) in [
+        (10., 90., false),
+        (64., 0., true),
+        (140., -28., true),
+        (220., 37., false),
+    ] {
+        canvas.transformed_image(
+            Rect {
+                x,
+                y: 10.,
+                width: 40.,
+                height: 44.,
+            },
+            2,
+            2,
+            artwork.clone(),
+            ImageTransform {
+                degrees,
+                flip_y,
+                opacity: if flip_y { [0.8, 0.] } else { [1.; 2] },
+                ..Default::default()
+            },
+        );
+    }
+    let mut frame = canvas.finish();
+    frame.translate(-2., 1.);
+    renderer.prepare(&device, &queue, &mut ui, &frame).unwrap();
+    let gpu = render_strip(&device, &queue, &renderer, format, 256, 64);
+    let rgba = gpu.as_chunks::<4>().0;
+    // Quarter turn: exact half-open edges and the two source rows reversed across x.
+    let red = [255, 0, 0, 255];
+    assert_eq!(rgba[12 * 256 + 6], red);
+    let row = &rgba[13 * 256..14 * 256];
+    assert_eq!(row[5], red);
+    assert_eq!(row[6..28], [[0, 0, 255, 255]; 22]);
+    assert_eq!(row[28..50], [[0, 255, 0, 255]; 22]);
+    assert_eq!(row[50], red);
+    assert_eq!(rgba[53 * 256 + 6], red);
+    let mut cpu = vec![0xf800; 256 * 64];
+    SoftwareRenderer::default()
+        .draw(&mut ui, &frame, &mut cpu, 256)
+        .unwrap();
+    assert_matches_rgb565(&cpu, &gpu);
 }

@@ -55,7 +55,7 @@ jobs:
           fi
           python -B tools/build_binaries.py --output target/candidates --probes target/probes "${args[@]}"
 
-      # Preserve exact staged bytes for investigation even if a windowed check fails.
+      # Preserve exact staged bytes for investigation even if a reload check fails.
       # Only the encrypted candidates leave the runner, never fixtures or logs.
       - name: Encrypt private candidates
         if: inputs.recipient != ''
@@ -87,7 +87,7 @@ jobs:
           retention-days: 3
           compression-level: 0
 
-      - name: Check Linux windowed save and reload under Xvfb
+      - name: Check Linux headless save and reload against RetroArch under Xvfb
         if: runner.os == 'Linux'
         timeout-minutes: 12
         run: |
@@ -106,7 +106,7 @@ jobs:
           xvfb-run -a python -B tools/desktop_smoke.py target/candidates/linux-x86_64 target/probes \
             /usr/bin/retroarch --control target/control_libretro.so
 
-      - name: Check Windows save and reload with RetroArch 1.22.2
+      - name: Check Windows headless save and reload against RetroArch 1.22.2
         if: runner.os == 'Windows'
         run: |
           curl -qfsSL --proto '=https' --max-time 180 -o RetroArch.7z https://buildbot.libretro.com/stable/1.22.2/windows/x86_64/RetroArch.7z

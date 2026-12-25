@@ -170,7 +170,16 @@ impl Probe {
             self.initial_height,
             [self.boot, 39],
         );
-        let settings = cli("run", &[self.file, "--save-dir", "saves", "--list-options"]);
+        let settings = cli(
+            "run",
+            &[
+                self.file,
+                "--headless",
+                "--save-dir",
+                "saves",
+                "--list-options",
+            ],
+        );
         assert!(settings.contains(self.option), "{settings}");
         run(10, &[], self.initial_height, [self.boot + 1, 9]);
         // These pinned builds embed RAM in the snapshot, rolling back the boot

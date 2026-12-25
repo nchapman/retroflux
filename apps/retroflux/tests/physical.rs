@@ -7,7 +7,6 @@ use retroflux_input::{Bindings, Button, LiveInput, PLAYERS, Pad};
 use retroflux_libretro::{Directories, LibretroCore};
 use retroflux_runtime::PlaybackClock;
 use retroflux_video::FrameRecorder;
-use retroflux_window::KeyCode::{self, KeyZ, Space};
 
 #[test]
 fn mapped_input_controls_exported_pulse_across_the_abi() {
@@ -16,8 +15,8 @@ fn mapped_input_controls_exported_pulse_across_the_abi() {
     #[allow(unsafe_code)]
     // SAFETY: The only plugin in this test process is the workspace Pulse export.
     let core = unsafe { LibretroCore::open(library) }.unwrap();
-    let mut bindings: [Bindings<KeyCode>; PLAYERS] = std::array::from_fn(|_| Bindings::default());
-    bindings[0].bind_key(Button::B, Some(Space));
+    let mut bindings: [Bindings<char>; PLAYERS] = std::array::from_fn(|_| Bindings::default());
+    bindings[0].bind_key(Button::B, Some(' '));
     bindings[0].bind_pad(Button::B, Some(Button::A));
     let mut input = LiveInput::new(bindings);
     let mut video = FrameRecorder::default();
@@ -40,7 +39,7 @@ fn mapped_input_controls_exported_pulse_across_the_abi() {
         .unwrap();
     let mut pads = [Pad::default(); PLAYERS];
     // Red moves left; green moves right. No display, OS input or gamepad required.
-    let mut step = |input: &mut LiveInput<KeyCode>, column: usize, color: u16| {
+    let mut step = |input: &mut LiveInput<char>, column: usize, color: u16| {
         let mut host = Host {
             input,
             video: &mut video,
@@ -54,9 +53,9 @@ fn mapped_input_controls_exported_pulse_across_the_abi() {
             color.to_ne_bytes()
         );
     };
-    input.key(KeyZ, true);
+    input.key('z', true);
     step(&mut input, 0, 0x07e0);
-    input.key(Space, true);
+    input.key(' ', true);
     step(&mut input, 1, 0xf800);
     input.focus(false);
     step(&mut input, 0, 0x07e0);

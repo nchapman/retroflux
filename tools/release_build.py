@@ -200,13 +200,21 @@ def notices(src, product):
     return files
 
 
+def launcher_instructions(target):
+    command = r".\retroflux.exe" if target.startswith("windows") else "./retroflux"
+    return ("To play, replace ROOT with the path to your trusted library containing ROMs/ and BIOS/:\n\n"
+            f"    {command} ui ROOT\n\n")
+
+
 def install(product, version, target, core):
     text = f"# {product} {version} ({target})\n\nExtract into a new directory. "
     if product == FRONTEND:
         prefix, exe = (".\\", ".exe") if target.startswith("windows") else ("./", "")
-        text += (f"Keep Retroflux, Lab and Pulse together. Test without a game:\n\n"
+        core = "Cores/" + core
+        text += "Keep Retroflux, Lab and Pulse together. " + launcher_instructions(target)
+        text += ("Test Pulse without a game or display:\n\n"
                  f"    {prefix}retroflux{exe} run --core {prefix}{core} --headless --frames 60\n\n"
-                 f"Omit --headless --frames 60 for a window. Run {prefix}retroflux-lab{exe} --help for Lab. "
+                 f"Run {prefix}retroflux-lab{exe} --help for Lab. "
                  "Load only trusted libretro cores. Emulator cores are separate downloads.\n")
     else:
         text += (f"Load {core} with a matching libretro frontend. "
@@ -275,7 +283,7 @@ def armv7_env(env, sdk):
                 CARGO_ENCODED_RUSTFLAGS="\x1f".join([env["CARGO_ENCODED_RUSTFLAGS"], *flags]))
 
 
-def build(src, output, product, version, ndk, work, miyoo_sdk=None):
+def build_files(src, output, product, version, ndk, work, miyoo_sdk=None):
     validate_source(src, output, product, version)
     src = src.resolve()
     rust = subprocess.check_output(["rustc", "-vV"], cwd=src, text=True, timeout=30).splitlines()
@@ -312,45 +320,52 @@ def build(src, output, product, version, ndk, work, miyoo_sdk=None):
         packages = ["--lib", "-p", product + "-libretro"]
         meta = tomllib.loads((src / "libretro/core-info.toml").read_text(encoding="utf-8"))
 
-    # Build native first. Android borrows desktop metadata; never load the cross build.
+    # Build native first. Cross builds borrow desktop metadata; never load them.
+    for triple, target in targets.items():
+        folder = work / target
+        folder.mkdir()
+        files = common.copy()
+        build_env = env
+        if triple == ARMV7:
+            build_env = armv7_env(env, miyoo_sdk)
+        elif triple == desktop.ANDROID:
+            build_env = dict(env, CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=cc,
+                             CC_aarch64_linux_android=cc, AR_aarch64_linux_android=str(tools / "llvm-ar"))
+        desktop.run("cargo", "build", "--frozen", "--release", "--target", triple,
+                    *packages, env=build_env, cwd=src)
+        release = work / "target" / triple / "release"
+        core = desktop.library(release, stem, folder, target)
+        files[core.name] = core
+        if triple in (desktop.ANDROID, ARMV7):
+            nm = tools / "llvm-nm" if triple == desktop.ANDROID else "llvm-nm"
+            symbols = subprocess.check_output(
+                [nm, "-D", "--defined-only", "--extern-only", core],
+                text=True, timeout=30)
+            desktop.check_exports(symbols)
+        else:
+            abi = probe(core, product, src, work, env)
+        if product == FRONTEND:
+            if abi[:2] != ["Pulse", version]:
+                raise ValueError("wrong Pulse name or version")
+            for app in ("retroflux", "retroflux-lab"):
+                name = app + (".exe" if host.endswith("msvc") else "")
+                files[name] = release / name
+            desktop.probe(release, core, work)
+        else:
+            files[stem + ".info"] = render_info(meta, product, version, target, abi)
+        if target == "macos-arm64":
+            for name in (core.name, "retroflux", "retroflux-lab"):
+                if name in files:
+                    desktop.run("codesign", "--verify", "--strict", files[name], cwd=folder)
+        if product == FRONTEND:
+            files["Cores/" + core.name] = files.pop(core.name)
+        files["INSTALL.md"] = install(product, version, target, core.name)
+        yield target, files
+
+
+def build(src, output, product, version, ndk, work, miyoo_sdk=None):
     with ExitStack() as rollback:
-        for triple, target in targets.items():
-            folder = work / target
-            folder.mkdir()
-            files = common.copy()
-            build_env = env
-            if triple == ARMV7:
-                build_env = armv7_env(env, miyoo_sdk)
-            elif triple == desktop.ANDROID:
-                build_env = dict(env, CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=cc,
-                                 CC_aarch64_linux_android=cc, AR_aarch64_linux_android=str(tools / "llvm-ar"))
-            desktop.run("cargo", "build", "--frozen", "--release", "--target", triple,
-                        *packages, env=build_env, cwd=src)
-            release = work / "target" / triple / "release"
-            core = desktop.library(release, stem, folder, target)
-            files[core.name] = core
-            if triple in (desktop.ANDROID, ARMV7):
-                nm = tools / "llvm-nm" if triple == desktop.ANDROID else "llvm-nm"
-                symbols = subprocess.check_output(
-                    [nm, "-D", "--defined-only", "--extern-only", core],
-                    text=True, timeout=30)
-                desktop.check_exports(symbols)
-            else:
-                abi = probe(core, product, src, work, env)
-            if product == FRONTEND:
-                if abi[:2] != ["Pulse", version]:
-                    raise ValueError("wrong Pulse name or version")
-                for app in ("retroflux", "retroflux-lab"):
-                    name = app + (".exe" if host.endswith("msvc") else "")
-                    files[name] = release / name
-                desktop.probe(release, core, work)
-            else:
-                files[stem + ".info"] = render_info(meta, product, version, target, abi)
-            if target == "macos-arm64":
-                for name in (core.name, "retroflux", "retroflux-lab"):
-                    if name in files:
-                        desktop.run("codesign", "--verify", "--strict", files[name], cwd=folder)
-            files["INSTALL.md"] = install(product, version, target, core.name)
+        for target, files in build_files(src, output, product, version, ndk, work, miyoo_sdk):
             archive = output / f"{product}-{version}-{target}.zip"
             write_zip(archive, files, rollback)
             print(archive.name)

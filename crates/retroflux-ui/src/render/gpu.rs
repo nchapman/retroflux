@@ -1,12 +1,17 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use cosmic_text::SwashCache;
 
-use super::{Atlas, Prepared, Quad, SIDE, prepare};
+use super::{ImageKey, Prepared, Quad, SIDE, image_key, prepare};
 use crate::{Frame, Ui};
 
 /// Draws the most recently prepared UI into a host-owned, single-sample target.
 pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     pages: Vec<Page>,
+    images: HashMap<ImageKey, (Arc<[u8]>, Page)>,
+    image_draws: Vec<(u32, ImageKey)>,
     srgb: bool,
     swash: SwashCache,
     instances: wgpu::Buffer,
@@ -31,8 +36,8 @@ impl Renderer {
                     array_stride: size_of::<Quad>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x4, 1 => Float32x4, 2 => Float32x2,
-                        3 => Float32x4, 4 => Float32, 5 => Unorm8x4
+                        0 => Float32x4, 1 => Float32x4, 2 => Float32x3,
+                        3 => Float32x4, 4 => Float32, 5 => Unorm8x4, 6 => Float32x4
                     ],
                 })],
             },
@@ -58,6 +63,8 @@ impl Renderer {
         Self {
             pipeline,
             pages: Vec::new(),
+            images: HashMap::new(),
+            image_draws: Vec::new(),
             srgb,
             swash: SwashCache::new(),
             instances: instance_buffer(device, 256 * size_of::<Quad>() as u64),
@@ -78,8 +85,9 @@ impl Renderer {
         let Prepared {
             viewport,
             batches,
+            images,
             quads,
-        } = prepare(&mut self.swash, ui, frame, usize::MAX)?;
+        } = prepare(&mut self.swash, ui, frame, None, false)?;
         let bytes = bytemuck::cast_slice(&quads);
         let required = bytes.len() as u64;
         let limit = device.limits().max_buffer_size;
@@ -93,11 +101,40 @@ impl Renderer {
             queue.write_buffer(&self.instances, 0, bytes);
         }
         self.pages.resize_with(batches.len(), || {
-            Page::new(device, &self.pipeline, self.srgb)
+            Page::new(device, &self.pipeline, self.srgb, SIDE, SIDE)
         });
         for (page, (atlas, range)) in self.pages.iter_mut().zip(batches) {
             page.range = range.start as u32..range.end as u32;
-            page.upload(queue, atlas);
+            page.upload(queue, bytemuck::cast_slice(&atlas.pixels), atlas.height);
+        }
+        // Keep only this frame's allocations alive. Identical Arcs can move,
+        // resize and change paint order without re-packing or uploading them.
+        let mut previous = std::mem::take(&mut self.images);
+        self.image_draws.clear();
+        // Reserve exact matches before recycling: a new video frame must not
+        // overwrite same-sized artwork that occurs later in paint order.
+        for &(index, image) in &images {
+            let key = image_key(image);
+            self.image_draws.push((index as u32, key));
+            if let Some(entry) = previous.remove(&key) {
+                self.images.insert(key, entry);
+            }
+        }
+        let mut retired = HashMap::<_, Vec<Page>>::new();
+        for ((_, w, h), (_, page)) in previous {
+            retired.entry((w, h)).or_default().push(page);
+        }
+        for (_, image) in images {
+            self.images.entry(image_key(image)).or_insert_with(|| {
+                let page = retired
+                    .get_mut(&(image.width, image.height))
+                    .and_then(Vec::pop)
+                    .unwrap_or_else(|| {
+                        Page::new(device, &self.pipeline, self.srgb, image.width, image.height)
+                    });
+                page.upload(queue, &image.pixels, image.height);
+                (image.pixels.clone(), page)
+            });
         }
         self.viewport = viewport;
         Ok(())
@@ -145,9 +182,22 @@ impl Renderer {
         pass.set_scissor_rect(0, 0, width, height);
         pass.set_pipeline(&self.pipeline);
         pass.set_vertex_buffer(0, self.instances.slice(..));
+        let mut images = self.image_draws.iter().peekable();
         for page in &self.pages {
-            pass.set_bind_group(0, &page.binding, &[]);
-            pass.draw(0..4, page.range.clone());
+            let mut start = page.range.start;
+            while let Some(&(index, key)) = images.next_if(|(i, _)| *i < page.range.end) {
+                if start < index {
+                    pass.set_bind_group(0, &page.binding, &[]);
+                    pass.draw(0..4, start..index);
+                }
+                pass.set_bind_group(0, &self.images[&key].1.binding, &[]);
+                pass.draw(0..4, index..index + 1);
+                start = index + 1;
+            }
+            if start < page.range.end {
+                pass.set_bind_group(0, &page.binding, &[]);
+                pass.draw(0..4, start..page.range.end);
+            }
         }
     }
 }
@@ -159,12 +209,18 @@ struct Page {
 }
 
 impl Page {
-    fn new(device: &wgpu::Device, pipeline: &wgpu::RenderPipeline, srgb: bool) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        pipeline: &wgpu::RenderPipeline,
+        srgb: bool,
+        width: u32,
+        height: u32,
+    ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("UI atlas"),
             size: wgpu::Extent3d {
-                width: SIDE,
-                height: SIDE,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -196,17 +252,17 @@ impl Page {
         }
     }
 
-    fn upload(&self, queue: &wgpu::Queue, atlas: Atlas) {
-        if atlas.height > 0 {
+    fn upload(&self, queue: &wgpu::Queue, pixels: &[u8], height: u32) {
+        if height > 0 {
             queue.write_texture(
                 self.texture.as_image_copy(),
-                bytemuck::cast_slice(&atlas.pixels),
+                pixels,
                 wgpu::TexelCopyBufferLayout {
-                    bytes_per_row: Some(SIDE * 4),
+                    bytes_per_row: Some(self.texture.width() * 4),
                     ..Default::default()
                 },
                 wgpu::Extent3d {
-                    height: atlas.height,
+                    height,
                     ..self.texture.size()
                 },
             );

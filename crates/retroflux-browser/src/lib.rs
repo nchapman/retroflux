@@ -11,14 +11,23 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-use retroflux_library::collections::{self, Collection};
+use retroflux_library::Catalog;
+use retroflux_library::collections::{Collection, CollectionRead};
 pub use retroflux_library::{Folder, Game, ListingOptions};
 
+mod arrange;
+pub use arrange::Arrange;
 mod artwork;
 use artwork::Artwork;
-pub use artwork::Image;
-mod favorites;
-use favorites::{Favorites, PendingSave};
+pub use artwork::{Image, raster};
+mod saves;
+use retroflux_library::Change as Action;
+use saves::Saves;
+use std::time::{Duration, SystemTime};
+// CollectionSystemsManager.h, LAST_PLAYED_MAX (ES-DE 0b2897d).
+const RECENT_LIMIT: usize = 50;
+mod summary;
+pub use summary::{Counts, Summary, Survey};
 mod history;
 use history::History;
 
@@ -30,6 +39,16 @@ mod tests;
 pub enum Entry {
     Folder(Location),
     Game(Game),
+}
+
+impl Entry {
+    fn play_target(&self) -> Option<&Game> {
+        match self {
+            Self::Game(game) => Some(game),
+            Self::Folder(Location::Folder(folder)) => folder.linked_game.as_deref(),
+            Self::Folder(_) => None,
+        }
+    }
 }
 
 impl From<retroflux_library::Entry> for Entry {
@@ -46,6 +65,7 @@ impl From<retroflux_library::Entry> for Entry {
 pub enum Location {
     Root,
     Recent,
+    AllGames,
     Folder(Folder),
     Favorites,
     Collections,
@@ -54,60 +74,84 @@ pub enum Location {
 
 struct Local {
     history: Option<History>,
-    favorites: Option<Favorites>,
 }
 
 impl Location {
-    fn read(
-        self,
-        root: &Path,
-        base: &Path,
-        paths: Vec<PathBuf>,
-        extensions: &[&str],
-        options: ListingOptions,
-    ) -> ReadResult {
+    fn read(self, root: &Path, base: &Path, extensions: &[&str], catalog: &Catalog) -> ReadResult {
+        let mut local = None;
         let entries = match self {
             Self::Root => {
-                let files = options.read_root(root, extensions)?;
-                let history = History::load(root, base).ok();
-                let favorites = Favorites::load(root, base).ok();
+                let files = catalog.read_root(extensions)?;
+                let dir = history::LocalDir::new(root, base, catalog.data_dir()).ok();
+                let history = dir.as_ref().and_then(|dir| History::load(root, dir).ok());
+                let activity = catalog.has_activity();
                 let mut entries = Vec::new();
-                if history.as_ref().is_some_and(|h| !h.recent.is_empty()) {
+                if activity {
                     entries.push(Entry::Folder(Location::Recent));
                 }
-                if favorites.as_ref().is_some_and(|f| !f.paths.is_empty()) {
-                    entries.push(Entry::Folder(Location::Favorites));
-                }
-                if collections::discover(root).is_ok_and(|lists| !lists.is_empty()) {
+                if catalog
+                    .discover_collections()
+                    .is_ok_and(|lists| !lists.is_empty())
+                {
                     entries.push(Entry::Folder(Location::Collections));
                 }
+                let has_systems = !files.is_empty();
                 entries.extend(files.into_iter().map(Entry::from));
-                return Ok((entries, Some(Local { history, favorites })));
+                if activity {
+                    entries.push(Entry::Folder(Location::Favorites));
+                }
+                if has_systems {
+                    entries.push(Entry::Folder(Location::AllGames));
+                }
+                local = Some(Local { history });
+                entries
             }
-            Self::Folder(folder) => options
+            Self::Folder(folder) => catalog
                 .read_folder(&folder, extensions)?
                 .into_iter()
                 .map(Entry::from)
                 .collect(),
-            Self::Collections => collections::discover(root)?
+            Self::Collections => catalog
+                .discover_collections()?
                 .into_iter()
                 .map(|list| Entry::Folder(Location::Playlist(list)))
                 .collect(),
-            Self::Playlist(list) => list
-                .read(root, extensions)?
-                .into_iter()
-                .map(Entry::Game)
-                .collect(),
-            Self::Recent => collections::recent(root, &paths, extensions)?
-                .into_iter()
-                .map(Entry::Game)
-                .collect(),
-            Self::Favorites => collections::favorites(root, &paths, extensions)?
-                .into_iter()
-                .map(Entry::Game)
-                .collect(),
+            Self::Playlist(list) => {
+                return catalog
+                    .read_collection_report(&list, extensions)
+                    .map(PageRead::games);
+            }
+            Self::Favorites => {
+                return catalog.favorites_report(extensions).map(PageRead::games);
+            }
+            Self::AllGames => return catalog.all_games_report(extensions).map(PageRead::games),
+            Self::Recent => {
+                return catalog
+                    .recent_report(extensions, RECENT_LIMIT)
+                    .map(PageRead::games);
+            }
         };
-        Ok((entries, None))
+        Ok(PageRead {
+            entries,
+            local,
+            partial: false,
+        })
+    }
+}
+
+struct PageRead {
+    entries: Vec<Entry>,
+    local: Option<Local>,
+    partial: bool,
+}
+
+impl PageRead {
+    fn games(read: CollectionRead) -> Self {
+        Self {
+            entries: read.games.into_iter().map(Entry::Game).collect(),
+            local: None,
+            partial: read.skipped_systems != 0,
+        }
     }
 }
 
@@ -121,6 +165,7 @@ pub enum Listing {
 }
 
 struct Page {
+    arrange: Arrange,
     location: Location,
     index: usize,
     listing: Listing,
@@ -130,6 +175,7 @@ impl Page {
     fn new(location: Location) -> Self {
         Self {
             location,
+            arrange: Arrange::default(),
             index: 0,
             listing: Listing::Queued,
         }
@@ -141,25 +187,95 @@ impl Page {
         };
         entries.get(self.index)
     }
+
+    fn refresh_folder(&mut self, saved: &Folder) {
+        let Location::Folder(folder) = &mut self.location else {
+            return;
+        };
+        // A commit supplies metadata, not a new listing with validated links.
+        let refresh = |folder: &mut Folder| {
+            if folder.metadata.get("folderlink") != saved.metadata.get("folderlink") {
+                folder.linked_game = None;
+            }
+            folder.metadata.clone_from(&saved.metadata);
+            folder.name.clone_from(&saved.name);
+        };
+        if folder.path == saved.path {
+            refresh(folder);
+        } else if saved.path.parent() == Some(&folder.path)
+            && let Listing::Ready(entries) = &mut self.listing
+            && let Some(Entry::Folder(Location::Folder(row))) = entries.iter_mut().find(
+                |entry| matches!(entry, Entry::Folder(Location::Folder(f)) if f.path == saved.path),
+            )
+        {
+            refresh(row);
+        }
+    }
+
+    fn refresh_game(&mut self, game: &Game, played: bool) {
+        if let Location::Folder(folder) = &mut self.location
+            && let Some(link) = folder.linked_game.as_deref_mut()
+            && link.path == game.path
+        {
+            link.clone_from(game);
+        }
+        let Listing::Ready(entries) = &mut self.listing else {
+            return;
+        };
+        let Some(row) = entries
+            .iter()
+            .position(|entry| entry.play_target().is_some_and(|g| g.path == game.path))
+        else {
+            return;
+        };
+        if let Entry::Folder(Location::Folder(folder)) = &mut entries[row] {
+            folder.linked_game = Some(Box::new(game.clone()));
+            return;
+        }
+        let Entry::Game(previous) = &mut entries[row] else {
+            unreachable!("only games and linked folders have play targets")
+        };
+        // Recent has an implicit order even when a filter is active.
+        let order = if played && self.location == Location::Recent && !self.arrange.is_sorted() {
+            &Arrange::RecentlyPlayed
+        } else {
+            &self.arrange
+        };
+        let reorder = order.order_changed(previous, game);
+        previous.clone_from(game);
+        if self.arrange == Arrange::Unplayed && game.play_count() > 0 {
+            entries.remove(row);
+            self.index =
+                (self.index - usize::from(row < self.index)).min(entries.len().saturating_sub(1));
+        } else if reorder {
+            let selected = entries[self.index].path().map(Path::to_owned);
+            order.sort(entries);
+            self.index = entries
+                .iter()
+                .position(|e| e.path() == selected.as_deref())
+                .unwrap_or(0);
+        }
+    }
 }
 
-type ReadResult = io::Result<(Vec<Entry>, Option<Local>)>;
+type ReadResult = io::Result<PageRead>;
 
-/// Nonfatal local storage warning for the host to present.
+/// Nonfatal library or local storage warning for the host to present.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Notice {
     NavigationSave,
     RecentSave,
     ZoomSave,
     FavoritesSave,
-    LocalUnavailable,
     HistoryUnavailable,
-    FavoritesUnavailable,
+    /// One or more systems had unreadable gamelists on a virtual page.
+    PartialRead,
 }
 
 /// A library navigation session with asynchronous discovery and best-effort persistence.
 pub struct Browser {
     parents: Vec<Page>,
+    cursors: std::collections::VecDeque<(blake3::Hash, PathBuf)>,
     page: Page,
     details: Option<Game>,
     pending: Option<Receiver<ReadResult>>,
@@ -168,29 +284,30 @@ pub struct Browser {
     extensions: Arc<[String]>,
     history: Option<History>,
     pending_zoom: Option<u16>,
-    options: ListingOptions,
+    catalog: Catalog,
     restoring: bool,
-    favorites: Option<Favorites>,
-    saving: Option<PendingSave>,
+    saves: Option<Saves>,
+    playing: Option<Game>,
     notice: Option<Notice>,
     artwork: Artwork,
+    revision: u64,
 }
 
 impl Browser {
-    /// Queue discovery under `root`, including lists in its sibling `Collections`
-    /// directory. Supply extensions without leading dots (e.g. `&["gb", "gbc"]`).
+    /// Queue discovery of ES-DE systems under `root` and custom collections.
+    /// Supply extensions without leading dots (e.g. `&["gb", "gbc"]`).
     /// They are copied and matched ASCII case-insensitively on every page.
     /// An empty list excludes all games.
     ///
     /// Supply an existing, trusted, writable `local_base` for a single writer.
     /// Local state lives in its `.retroflux` directory, keyed by canonical root.
-    /// That directory must be outside the library. Keep both paths stable
+    /// That directory must be outside the ROM and ES-DE data roots. Keep paths stable
     /// (including the working directory if relative) while workers use them.
     /// These paths are trusted, not sandboxed against concurrent replacement.
     ///
     /// Saves are best effort. Browsing can continue without storage; see
     /// [`Self::notice`]. To drain writes, poll until both [`Self::loading`] and
-    /// [`Self::polling_history`] are false. Drop allows only a short grace period.
+    /// [`Self::polling_history`] are false. Drop allows up to two seconds for library edits and a short grace period for local state.
     pub fn new(
         root: PathBuf,
         local_base: PathBuf,
@@ -199,7 +316,9 @@ impl Browser {
     ) -> Self {
         Self {
             parents: vec![],
+            cursors: Default::default(),
             page: Page::new(Location::Root),
+            catalog: Catalog::new(root.clone(), options),
             root,
             details: None,
             pending: None,
@@ -207,12 +326,12 @@ impl Browser {
             extensions: extensions.iter().map(|s| (*s).to_owned()).collect(),
             history: None,
             pending_zoom: None,
-            options,
             restoring: false,
-            favorites: None,
-            saving: None,
+            saves: None,
+            playing: None,
             notice: None,
             artwork: Artwork::default(),
+            revision: 0,
         }
     }
 
@@ -223,17 +342,16 @@ impl Browser {
             && matches!(self.page.listing, Listing::Queued | Listing::Reading)
     }
 
-    /// Whether history writes or their failures still need polling. Separate from
+    /// Whether history or favorite writes or their failures still need polling. Separate from
     /// [`Self::loading`] so a slow save need not delay presenting a page.
     pub fn polling_history(&self) -> bool {
-        self.history.as_ref().is_some_and(History::needs_poll)
+        self.saves.as_ref().is_some_and(Saves::busy)
+            || self.history.as_ref().is_some_and(History::needs_poll)
     }
 
-    /// Whether page discovery, a favorites save or artwork needs more updates.
+    /// Whether page discovery or artwork needs more updates.
     pub fn loading(&self) -> bool {
-        self.artwork.pending()
-            || self.saving.is_some()
-            || matches!(self.page.listing, Listing::Queued | Listing::Reading)
+        self.artwork.pending() || matches!(self.page.listing, Listing::Queued | Listing::Reading)
     }
 
     /// Start queued work and poll workers. Returns true when the view should
@@ -243,7 +361,6 @@ impl Browser {
         if let Some(file) = self.history.as_ref().and_then(History::take_failure) {
             self.notice = Some(match file {
                 history::File::Navigation => Notice::NavigationSave,
-                history::File::Recent => Notice::RecentSave,
                 history::File::Zoom => Notice::ZoomSave,
             });
             return true;
@@ -251,14 +368,16 @@ impl Browser {
         if self.artwork.update() {
             return true;
         }
-        if let Some(pending) = &self.saving {
-            let Some(result) = pending.result() else {
-                return false;
-            };
-            self.saving = None;
-            match result {
-                Ok(saved) => self.saved(saved),
-                Err(_) => self.notice = Some(Notice::FavoritesSave),
+        if let Some(done) = self.saves.as_mut().and_then(Saves::result) {
+            let failed = done.result.is_err();
+            if let Ok(saved) = done.result {
+                self.saved(saved.game, done.action, saved.parent);
+            }
+            if self.page.location == Location::Favorites {
+                self.settle_favorite(&done.path);
+            }
+            if failed {
+                self.notice = Some(saves::failure(done.action));
             }
             return true;
         }
@@ -273,22 +392,21 @@ impl Browser {
             self.pending = None;
             if matches!(self.page.listing, Listing::Reading) {
                 match result {
-                    Ok((entries, local)) => {
-                        if let Some(local) = local {
-                            self.history = local.history;
-                            self.favorites = local.favorites;
-                            self.notice = match (&mut self.history, &self.favorites) {
-                                (None, None) => Some(Notice::LocalUnavailable),
-                                (None, _) => Some(Notice::HistoryUnavailable),
-                                (Some(history), favorites) => {
-                                    if let Some(percent) = self.pending_zoom.take() {
-                                        history.set_zoom(percent);
-                                    }
-                                    favorites.is_none().then_some(Notice::FavoritesUnavailable)
-                                }
-                            };
+                    Ok(page) => {
+                        if page.partial {
+                            self.notice = Some(Notice::PartialRead);
                         }
-                        self.loaded(entries);
+                        if let Some(local) = page.local {
+                            self.history = local.history;
+                            if let Some(history) = &mut self.history {
+                                if let Some(percent) = self.pending_zoom.take() {
+                                    history.set_zoom(percent);
+                                }
+                            } else {
+                                self.notice = Some(Notice::HistoryUnavailable);
+                            }
+                        }
+                        self.loaded(page.entries);
                     }
                     Err(error) => self.failed(error.kind()),
                 }
@@ -297,28 +415,28 @@ impl Browser {
         }
 
         if matches!(self.page.listing, Listing::Queued) {
+            // Only pages that could include an edited game need to wait.
+            if self
+                .saves
+                .as_ref()
+                .is_some_and(|s| s.affects(&self.page.location))
+            {
+                return false;
+            }
             let (tx, rx) = mpsc::channel();
             let request = self.page.location.clone();
+            let arrange = self.page.arrange.clone();
             let base = self.base.clone();
             let root = self.root.clone();
-            let paths = if matches!(request, Location::Recent) {
-                self.history
-                    .as_ref()
-                    .map(|h| h.recent.clone())
-                    .unwrap_or_default()
-            } else if matches!(request, Location::Favorites) {
-                self.favorites
-                    .iter()
-                    .flat_map(|f| f.paths.iter().cloned())
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let options = self.options;
+            let catalog = self.catalog.clone();
             let extensions = self.extensions.clone();
             let worker = thread::Builder::new().spawn(move || {
                 let extensions: Vec<_> = extensions.iter().map(String::as_str).collect();
-                let _ = tx.send(request.read(&root, &base, paths, &extensions, options));
+                let _ = tx.send(
+                    request
+                        .read(&root, &base, &extensions, &catalog)
+                        .map(|read| read.arranged(&arrange)),
+                );
             });
             if let Err(error) = worker {
                 self.failed(error.kind());
@@ -333,6 +451,13 @@ impl Browser {
     fn loaded(&mut self, entries: Vec<Entry>) {
         self.restoring = false;
         let step = self.history.as_mut().and_then(|h| h.next(&entries));
+        if step.is_none()
+            && let Some(key) = self.page.location.cursor_key()
+            && let Some((_, path)) = self.cursors.iter().find(|(k, _)| *k == key)
+            && let Some(index) = entries.iter().position(|e| e.path() == Some(path))
+        {
+            self.page.index = index;
+        }
         self.page.listing = Listing::Ready(entries);
         if let Some((index, descend)) = step {
             self.page.index = index;
@@ -379,21 +504,22 @@ impl Browser {
         true
     }
 
-    /// Enter a folder regardless of `play`. For a game, return the launch target
-    /// if `play` is true, otherwise show details. Invalid rows return `None`.
+    /// With `play`, return the game or validated folder link, if any.
+    /// Otherwise enter the folder or show game details. Invalid rows return `None`.
     /// The caller, not the browser, is responsible for permission to play.
     pub fn open(&mut self, index: usize, play: bool) -> Option<Game> {
         let Listing::Ready(entries) = &self.page.listing else {
             return None;
         };
         self.notice = None;
-        let entry = entries.get(index)?.clone();
+        let entry = entries.get(index)?;
         self.page.index = index;
-        let mut launch = None;
-        match entry {
-            Entry::Game(game) if play => launch = Some(game),
-            Entry::Game(game) => self.details = Some(game),
-            Entry::Folder(location) => self.enter(location),
+        let launch = entry.play_target().filter(|_| play).cloned();
+        if launch.is_none() {
+            match entry {
+                Entry::Game(game) => self.details = Some(game.clone()),
+                Entry::Folder(location) => self.enter(location.clone()),
+            }
         }
         self.remember();
         launch
@@ -402,6 +528,14 @@ impl Browser {
     /// Queue a fresh read of the current page, resetting its index. Reloading
     /// the root also reloads preferences and restores the saved position.
     pub fn reload(&mut self) {
+        self.catalog.invalidate();
+        self.revision = self.revision.wrapping_add(1);
+        if let Some(key) = self.page.location.cursor_key() {
+            self.cursors.retain(|(k, _)| *k != key);
+        }
+        if self.notice == Some(Notice::PartialRead) {
+            self.notice = None;
+        }
         self.page = Page::new(self.page.location.clone());
     }
 
@@ -417,6 +551,11 @@ impl Browser {
             return;
         }
         self.notice = None;
+        if self.page.arrange != Arrange::Default {
+            self.arrange(Arrange::Default);
+            return;
+        }
+        self.remember_cursor();
         if let Some(page) = self.parents.pop() {
             self.restoring = false;
             if let Some(history) = &mut self.history {
@@ -427,39 +566,46 @@ impl Browser {
         }
     }
 
-    /// Favorite status for the selected row, or `None` in details, without a
-    /// selected game, or when favorites are unavailable.
+    /// Favorite status for the selected game outside details mode, including pending edits.
     pub fn favorite_selected(&self) -> Option<bool> {
+        self.favorite_target().map(|(_, favorite)| favorite)
+    }
+
+    fn favorite_target(&self) -> Option<(&Game, bool)> {
         if self.details.is_some() {
             return None;
         }
         let Entry::Game(game) = self.page.selected()? else {
             return None;
         };
-        self.is_favorite(game)
+        let favorite = self
+            .saves
+            .as_ref()
+            .and_then(|s| s.favorite(&game.path))
+            .unwrap_or_else(|| game.is_favorite());
+        Some((game, favorite))
     }
 
-    /// Queue a change for the selected game. Ignore requests in details or
-    /// while another save is pending. Only successful saves change the list.
+    /// Queue a change to the physical game, even when selected on a virtual page.
     pub fn toggle_favorite(&mut self) {
-        if self.saving.is_some() || self.details.is_some() {
-            return;
-        }
-        let Some(Entry::Game(game)) = self.page.selected() else {
+        let Some((game, favorite)) = self.favorite_target() else {
             return;
         };
-        let Some(favorites) = &self.favorites else {
-            // Never replace an unreadable list with a new, empty one.
-            self.notice = Some(Notice::FavoritesUnavailable);
-            return;
-        };
-        let Ok(path) = game.path.strip_prefix(&self.root) else {
-            return;
-        };
+        let game = game.clone();
         self.notice = None;
-        match favorites.toggle(path) {
-            Ok(pending) => self.saving = Some(pending),
-            Err(_) => self.notice = Some(Notice::FavoritesSave),
+        self.save(game, Action::Favorite(!favorite));
+    }
+
+    fn save(&mut self, game: Game, action: Action) {
+        if self.saves.is_none() {
+            self.saves = Saves::new(self.catalog.clone()).ok();
+        }
+        if !self
+            .saves
+            .as_mut()
+            .is_some_and(|s| s.push(game, action).is_ok())
+        {
+            self.notice = Some(saves::failure(action));
         }
     }
 
@@ -485,84 +631,133 @@ impl Browser {
     /// Record the selected game in recents. Call once after a successful launch
     /// (e.g. first frame), before changing the selection. Opening alone never counts.
     pub fn played(&mut self) {
-        let (Some(history), Some(Entry::Game(game))) = (&mut self.history, self.page.selected())
-        else {
+        let Some(game) = self.page.selected().and_then(Entry::play_target) else {
             return;
         };
-        history.played(&game.path);
-        if history.recent.is_empty() {
-            return;
-        }
-        if matches!(self.page.location, Location::Recent)
-            && let Listing::Ready(entries) = &mut self.page.listing
-        {
-            let index = self.page.index;
-            entries[..=index].rotate_right(1);
-            self.page.index = 0;
-        }
-        self.sync_shortcuts();
-        self.remember();
+        self.playing = Some(game.clone());
+        self.save(game.clone(), Action::Started(SystemTime::now()));
     }
 
-    // Keep the physical selection stable when the first game is played or
-    // the first/last favorite changes while a parent page is cached.
-    fn sync_shortcuts(&mut self) {
+    /// Finish the last successful launch, even if the selection changed.
+    pub fn finished_playing(&mut self, duration: Duration) {
+        if let Some(game) = self.playing.take() {
+            self.save(game, Action::Finished(SystemTime::now(), duration));
+        }
+    }
+
+    fn shortcut(&mut self, location: Location) {
         let root = self.parents.first_mut().unwrap_or(&mut self.page);
         let Listing::Ready(entries) = &mut root.listing else {
             return;
         };
-        let recent = self.history.as_ref().is_some_and(|h| !h.recent.is_empty());
-        let favorites = self.favorites.as_ref().is_some_and(|f| !f.paths.is_empty());
-        let mut index = root.index;
-        if recent && !matches!(entries.first(), Some(Entry::Folder(Location::Recent))) {
-            entries.insert(0, Entry::Folder(Location::Recent));
-            index += 1;
-        }
-        let at = usize::from(recent);
-        let present = matches!(entries.get(at), Some(Entry::Folder(Location::Favorites)));
-        if favorites != present {
-            if favorites {
-                entries.insert(at, Entry::Folder(Location::Favorites));
-                index += usize::from(index >= at);
-            } else {
-                entries.remove(at);
-                index -= usize::from(index > at);
+        if location == Location::Recent {
+            if !matches!(entries.first(), Some(Entry::Folder(Location::Recent))) {
+                entries.insert(0, Entry::Folder(location));
+                root.index += 1;
             }
-        }
-        root.index = index.min(entries.len().saturating_sub(1));
-    }
-
-    fn saved(&mut self, favorites: Favorites) {
-        if matches!(self.page.location, Location::Favorites)
-            && let Listing::Ready(entries) = &mut self.page.listing
+        } else if !entries
+            .iter()
+            .any(|e| matches!(e, Entry::Folder(Location::Favorites)))
         {
-            let index = self.page.index;
-            // A single save can remove one item. The user may already have
-            // moved elsewhere in the list while it was being written.
-            let Some(removed) = entries.iter().position(|entry| match entry {
-                Entry::Game(game) => !favorites.contains(&self.root, game),
-                _ => false,
-            }) else {
-                return;
-            };
-            entries.remove(removed);
-            let next = index - usize::from(removed < index);
-            if entries.is_empty() {
-                self.details = None;
-                self.back();
-            } else {
-                let target = next.min(entries.len() - 1);
-                self.page.index = target;
+            let at = entries.len()
+                - usize::from(matches!(
+                    entries.last(),
+                    Some(Entry::Folder(Location::AllGames))
+                ));
+            entries.insert(at, Entry::Folder(location));
+            if root.index >= at {
+                root.index += 1;
             }
         }
-        self.favorites = Some(favorites);
-        self.sync_shortcuts();
-        self.remember();
     }
 
-    /// Whether the current index identifies a game, including in details.
+    fn saved(&mut self, game: Game, action: Action, parent: Option<Folder>) {
+        self.revision = self.revision.wrapping_add(1);
+        let played = !matches!(action, Action::Favorite(_));
+        if played {
+            self.shortcut(Location::Recent);
+        }
+        if game.is_favorite() {
+            self.shortcut(Location::Favorites);
+        }
+        if let Some(details) = &mut self.details
+            && details.path == game.path
+        {
+            *details = game.clone();
+        }
+        for page in &mut self.parents {
+            if let Some(folder) = &parent {
+                page.refresh_folder(folder);
+            }
+            // An ancestor can retain a link to a nested game behind Back.
+            if let Location::Folder(folder) = &page.location
+                && game.path.starts_with(&folder.path)
+            {
+                page.refresh_game(&game, played);
+            }
+        }
+        if let Some(folder) = &parent {
+            self.page.refresh_folder(folder);
+        }
+        self.page.refresh_game(&game, played);
+    }
+
+    // Keep the committed snapshot in its original slot while a later toggle
+    // can still restore it. Even a failed final write must settle membership.
+    fn settle_favorite(&mut self, path: &Path) {
+        if self.saves.as_ref().and_then(|s| s.favorite(path)).is_some() {
+            return;
+        }
+        let Listing::Ready(entries) = &mut self.page.listing else {
+            return;
+        };
+        let Some(row) = entries.iter().position(
+            |entry| matches!(entry, Entry::Game(g) if g.path == path && !g.is_favorite()),
+        ) else {
+            return;
+        };
+        entries.remove(row);
+        if row == self.page.index {
+            self.details = None;
+        }
+        if entries.is_empty() {
+            self.back();
+        } else {
+            self.page.index =
+                (self.page.index - usize::from(row < self.page.index)).min(entries.len() - 1);
+            self.remember();
+        }
+    }
+
+    /// Whether the current row has a game launch target, including a folder link.
     pub fn game_selected(&self) -> bool {
-        matches!(self.page.selected(), Some(Entry::Game(_)))
+        self.page.selected().and_then(Entry::play_target).is_some()
+    }
+
+    pub fn linked_selected(&self) -> bool {
+        matches!(self.page.selected(), Some(Entry::Folder(Location::Folder(f))) if f.linked_game.is_some())
+    }
+
+    /// Borrow the live directory of systems and shortcuts, including the
+    /// selected row. Edits can insert shortcuts while a child page is open.
+    pub fn root_listing(&self) -> Option<(&[Entry], usize)> {
+        let root = self.parents.first().unwrap_or(&self.page);
+        let Listing::Ready(entries) = &root.listing else {
+            return None;
+        };
+        Some((entries, root.index))
+    }
+
+    /// Present a root folder as the initial tab, without acknowledging
+    /// discovery warnings or writing a new history entry just for starting up.
+    pub fn enter_root(&mut self, index: usize) {
+        if self.parents.is_empty()
+            && let Listing::Ready(entries) = &self.page.listing
+            && let Some(Entry::Folder(location)) = entries.get(index)
+        {
+            self.page.index = index;
+            self.enter(location.clone());
+        }
     }
 
     /// Number of cached parents, zero at the library root.
@@ -573,6 +768,21 @@ impl Browser {
     /// The current page, including while loading or showing details.
     pub fn location(&self) -> &Location {
         &self.page.location
+    }
+
+    /// The root-level system or collection containing this page, even when
+    /// restored directly into a nested directory. None on the root page.
+    pub fn system(&self) -> Option<&Location> {
+        self.parents
+            .get(1)
+            .map(|page| &page.location)
+            .or_else(|| (!self.parents.is_empty()).then_some(&self.page.location))
+    }
+
+    /// Changes after a committed edit or explicit refresh. Use this to
+    /// discard stale asynchronous summaries, not as a filesystem stamp.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Read the current page state without starting any work.
@@ -595,27 +805,21 @@ impl Browser {
         self.notice
     }
 
-    /// Check a discovered game against loaded favorites, or `None` if unavailable.
-    pub fn is_favorite(&self, game: &Game) -> Option<bool> {
-        Some(self.favorites.as_ref()?.contains(&self.root, game))
-    }
-
     /// Get the library system label for a discovered game.
     pub fn system_label(&self, game: &Game) -> String {
-        collections::system_label(&self.root, game)
+        game.system.name.clone()
     }
 
     /// Request the selected game's cover while visible, or clear it when hidden.
     /// Call again after selection changes and after [`Self::update`] signals a change.
-    /// Poll while [`Self::loading`] for a debounced read of `.res/<filename>.png`
-    /// beside the game (including its extension). Missing, invalid or oversized
-    /// covers yield `None`, as do pending reads.
+    /// Poll while [`Self::loading`] for a debounced read of ES-DE media.
+    /// Missing, invalid or oversized images yield `None`, as do pending reads.
     pub fn artwork(&mut self, visible: bool) -> Option<Image> {
-        let path = match self.page.selected() {
-            Some(Entry::Game(game)) if visible => Some(game.path.as_path()),
+        let game = match self.page.selected() {
+            Some(Entry::Game(game)) if visible => Some(game),
             _ => None,
         };
-        self.artwork.select(path);
+        self.artwork.select(game);
         self.artwork.image()
     }
 }

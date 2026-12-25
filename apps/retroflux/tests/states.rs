@@ -24,11 +24,7 @@ impl Game {
         let trace = dir.join("trace");
         fs::write(&trace, []).unwrap();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux"));
-        if !args.contains(&"--mute") {
-            cmd.args(["run", "--headless"]);
-        } else {
-            cmd.args(["run", "--no-gamepads"]);
-        }
+        cmd.args(["run", "--headless"]);
         let result = cmd
             .current_dir(dir)
             .arg("--core")
@@ -174,28 +170,4 @@ fn out_of_range_slot_is_rejected_before_loading_the_core() {
         let (events, _) = game.run("observe", &["--frames", "1", flag, "10"], 2);
         assert!(events.is_empty());
     }
-}
-
-#[test]
-#[ignore = "opens a native window; run mise run video:check"]
-fn headless_and_windowed_sessions_share_slots_and_start_with_fresh_av() {
-    let game = Game::new();
-    game.run("observe", SAVE, 0);
-    let (events, output) = game.run(
-        "observe",
-        &[
-            "--mute",
-            "--frames",
-            "1",
-            "--load-state",
-            "3",
-            "--save-state",
-            "0",
-        ],
-        0,
-    );
-    assert!(events.contains("run frame=1"));
-    assert!(output.contains("Video: 1 presentations"), "{output}");
-    let (events, _) = game.run("observe", &["--frames", "1", "--load-state", "0"], 0);
-    assert!(events.contains("run frame=2"));
 }

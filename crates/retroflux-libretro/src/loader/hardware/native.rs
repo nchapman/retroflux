@@ -226,6 +226,29 @@ impl Gl {
                     .frame
                     .map(|f| window.viewport(size, f.size, f.aspect));
                 renderer.draw(&target.gl, size, viewport, &window.composition())?;
+                #[cfg(feature = "test-composition")]
+                if let Some(probe) = &window.gl_probe
+                    && let Ok(reply) = probe.try_recv()
+                {
+                    use glow::HasContext;
+                    let (w, h) = size;
+                    let mut pixels = vec![0; w as usize * h as usize * 4];
+                    // SAFETY: The private context owns the current drawable;
+                    // RGBA rows are tightly packed, with no pixel pack buffer.
+                    unsafe {
+                        target.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
+                        target.gl.read_pixels(
+                            0,
+                            0,
+                            w as i32,
+                            h as i32,
+                            glow::RGBA,
+                            glow::UNSIGNED_BYTE,
+                            glow::PixelPackData::Slice(Some(&mut pixels)),
+                        );
+                    }
+                    let _ = reply.send((w, h, pixels));
+                }
                 let call = std::time::Instant::now();
                 egl.swap_buffers(display, native.surface)
                     .map_err(|e| format!("Wayland EGL swap: {e}"))?;

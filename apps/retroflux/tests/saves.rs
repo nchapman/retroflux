@@ -83,25 +83,15 @@ impl Game {
     }
 }
 
-fn round_trip(flags: &[&str]) {
+#[test]
+fn budget_saves_raw_bytes_and_another_process_restores_and_saves_on_shutdown() {
     let game = Game::new();
-    let path = game.seed(flags);
-    let events = game.run("save-shutdown", 10, flags, 0);
+    let path = game.seed(HEADLESS);
+    let events = game.run("save-shutdown", 10, HEADLESS, 0);
     assert!(events.contains("initial=[2, 12, 22, 1]"), "{events}");
     assert_eq!(events.lines().filter(|e| *e == "run").count(), 1);
     assert_eq!(fs::read(&path).unwrap(), [3, 13, 23, 2]);
     assert_eq!(game.files(), [path]);
-}
-
-#[test]
-fn budget_saves_raw_bytes_and_another_process_restores_and_saves_on_shutdown() {
-    round_trip(HEADLESS);
-}
-
-#[test]
-#[ignore = "opens native windows; run mise run video:check"]
-fn windowed_save_ram_round_trip() {
-    round_trip(&["--mute", "--no-gamepads"]);
 }
 
 #[test]

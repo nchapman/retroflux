@@ -1,43 +1,108 @@
+mod appearance;
 mod browser_view;
+mod demo;
+mod organize;
+mod panels;
+mod theme;
+pub use retroflux_theme::Settings as ThemeSettings;
+use retroflux_ui::{Frame, Ui, Viewport};
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::Library;
-use crate::ui::{HINT_HEIGHT, PAPER, hint, hint_group, item, menu_list, title};
+pub use crate::power::Battery;
 use browser_view::BrowserView;
 use retroflux_browser::Browser;
-use retroflux_ui::{Color, Element, ListState, Navigation, column, paragraph, row, spacer, text};
+use retroflux_ui::clean::{
+    Header, Hint, Icon, Row as CleanRow, Screen, Style, Trailing, Transition,
+};
+use retroflux_ui::{ListState, Navigation};
 
-// This is browsing policy, not a claim that a particular core supports a file.
-const EXTENSIONS: &[&str] = &[
-    "gb", "gbc", "gba", "nes", "fds", "sfc", "smc", "n64", "v64", "z64", "md", "gen", "sms", "gg",
-    "pce", "ws", "wsc", "ngp", "ngc", "neo", "cue", "gdi", "chd", "iso", "pbp", "m3u", "zip",
+// Desktop browses all registered system extensions, plus these formats for
+// custom folders. This is not a claim that a core supports a given file.
+pub const EXTENSIONS: &[&str] = &[
+    "*", "gb", "gbc", "gba", "nes", "fds", "sfc", "smc", "n64", "v64", "z64", "md", "gen", "sms",
+    "gg", "pce", "ws", "wsc", "ngp", "ngc", "neo", "cue", "gdi", "chd", "iso", "pbp", "m3u", "zip",
     "pulse",
 ];
 
-const SYSTEMS: [&str; 10] = [
-    "Game Boy",
-    "Game Boy Advance",
-    "Game Boy Color",
-    "Genesis",
-    "Neo Geo",
-    "Nintendo",
-    "PlayStation",
-    "Super Nintendo",
-    "TurboGrafx-16",
-    "WonderSwan",
+const SYSTEMS: [(&str, &str); 10] = [
+    ("gb", "Game Boy"),
+    ("gba", "Game Boy Advance"),
+    ("gbc", "Game Boy Color"),
+    ("genesis", "Genesis"),
+    ("neogeo", "Neo Geo"),
+    ("nes", "Nintendo"),
+    ("psx", "PlayStation"),
+    ("snes", "Super Nintendo"),
+    ("tg16", "TurboGrafx-16"),
+    ("wonderswan", "WonderSwan"),
 ];
 
-type View<'a> = Element<'a, Message>;
+fn demo_name(index: usize) -> String {
+    match index {
+        0 => "Moon Garden".into(),
+        1 => "L'été à Kyoto · 京都の夏".into(),
+        2 => "The Clockwork Observatory and the Very Long Journey Home".into(),
+        3 => "قطار الليل".into(),
+        _ => format!("Cartridge {:05}", index + 1),
+    }
+}
+
+fn checked(current: bool) -> Trailing<'static> {
+    if current {
+        Trailing::Check
+    } else {
+        Trailing::None
+    }
+}
+
+const SIZE_COUNT: usize = 11;
+
+fn size_row(index: usize, percent: u16) -> CleanRow<'static, Message> {
+    let value = 75 + index as u16 * 5;
+    CleanRow::new(format!("{value}%"), Message::Zoom(value)).trailing(checked(value == percent))
+}
+
+fn controls(label: &str) -> [Hint<'_, Message>; 2] {
+    [
+        Hint::new("B", "Back", Message::Back),
+        Hint::new("A", label, Message::Confirm),
+    ]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AppSetting {
+    GameTransition,
+    AccentColor,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Message {
     Browse(usize),
+    SystemTab(usize),
     Retry,
     Open(usize),
     Favorite(usize, usize),
     ToggleFavorite,
+    Actions,
+    Organize,
+    Arrange(usize),
+    Details,
+    PlayDetails,
+    Demo(usize),
+    StartFresh,
+    Settings,
+    AppTab(usize),
+    AppDefault,
+    AppOption(AppSetting),
+    AppValue(usize),
+    Step(usize, bool),
+    Themes,
+    SelectTheme(usize),
+    ThemeOption(usize),
+    ThemeValue(usize),
     Sizes,
     Zoom(u16),
     Back,
@@ -48,42 +113,83 @@ pub enum Message {
 #[derive(Clone, Copy)]
 pub enum Movement {
     List(Navigation),
+    Left,
+    Right,
     PreviousGroup,
     NextGroup,
 }
 
 impl Movement {
+    fn tab(self, active: usize, count: usize) -> Option<usize> {
+        match self {
+            Self::Left | Self::PreviousGroup => Some((active + count - 1) % count),
+            Self::Right | Self::NextGroup => Some((active + 1) % count),
+            Self::List(_) => None,
+        }
+    }
+
     fn apply(self, state: &mut ListState, repeat: bool) -> bool {
         // The demo and size picker have no alphabetic index. Keep shoulder paging.
         let direction = match self {
             Self::List(direction) => direction,
-            Self::PreviousGroup => Navigation::PageUp,
-            Self::NextGroup => Navigation::PageDown,
+            Self::Left | Self::PreviousGroup => Navigation::PageUp,
+            Self::Right | Self::NextGroup => Navigation::PageDown,
         };
-        if repeat {
-            state.navigate(direction)
-        } else {
-            state.navigate_wrapping(direction)
-        }
+        state.navigate_animated(direction, !repeat, std::time::Instant::now())
     }
+}
+
+// Match Pause: page from the visible edge, not the focused row.
+fn swipe_list(cursor: &mut ListState, count: usize, forward: bool) -> bool {
+    let visible = cursor.visible();
+    if visible.is_empty() || visible.len() == count {
+        return false;
+    }
+    let before = cursor.selected();
+    if forward {
+        cursor.select(visible.end - 1);
+        cursor.navigate(Navigation::PageDown);
+    } else {
+        cursor.select(visible.start);
+        cursor.navigate(Navigation::PageUp);
+    }
+    cursor.selected() != before
 }
 
 #[derive(Default)]
 pub struct Menu {
+    pub(super) cadence: crate::cadence::Cadence,
+    next_motion: Option<std::time::Instant>,
     browser: Option<Browser>,
     browser_view: BrowserView,
+    theme: Option<theme::Runtime>,
+    themes: appearance::Themes,
+    storage: Option<appearance::Storage>,
+    picker: Option<appearance::Picker>,
+    preferences: appearance::Preferences,
     play: bool,
-    error: Option<String>,
+    error: Option<(&'static str, String)>,
+    demo_details: Option<retroflux_library::Game>,
     systems: ListState,
-    games: ListState,
+    games: [ListState; SYSTEMS.len()],
     system: Option<usize>,
     favorites: HashSet<(usize, usize)>,
+    actions: Option<ListState>,
+    organizer: Option<organize::Organizer>,
     sizes: Option<(ListState, u16)>,
     zoom: Option<u16>,
-    power: super::power::Monitor,
+    pub(crate) power: super::power::Monitor,
 }
 
 impl Menu {
+    pub(crate) fn transition(&self) -> Transition {
+        self.preferences.transition()
+    }
+
+    pub(crate) fn accent(&self) -> retroflux_ui::Color {
+        self.preferences.accent()
+    }
+
     pub fn new(library: Option<Library>, play: bool) -> Self {
         match library {
             Some(library) => Self::with_storage(library, ".".into(), play, EXTENSIONS),
@@ -94,7 +200,7 @@ impl Menu {
         }
     }
 
-    /// Store history, favorites and UI size in `storage/.retroflux`.
+    /// Store navigation history and UI size in `storage/.retroflux`.
     /// Pass an existing directory outside the ROM library.
     pub fn with_storage(
         library: Library,
@@ -103,6 +209,7 @@ impl Menu {
         extensions: &[&str],
     ) -> Self {
         Self {
+            storage: Some(appearance::Storage::new(&library, &storage)),
             browser: Some(Browser::new(
                 library.root,
                 storage,
@@ -114,40 +221,168 @@ impl Menu {
         }
     }
 
+    /// Read the host battery off the UI thread for library and pause headers.
+    pub fn set_battery_reader(&mut self, read: fn() -> Option<Battery>) {
+        self.power.reader = Some(read);
+    }
+
+    /// Opt into a trusted, immutable ES-DE directory. On manifest failure
+    /// leave the previous theme (or the stock menu) intact.
+    pub fn set_theme(&mut self, path: &Path, settings: ThemeSettings) -> crate::AppResult<()> {
+        self.theme = Some(theme::Runtime::new(
+            &path.canonicalize()?,
+            settings,
+            self.storage.as_ref(),
+        )?);
+        self.picker = None;
+        Ok(())
+    }
+
+    /// Discover trusted theme installations. Explicit launch options don't
+    /// change the library's preference; only a selection in Appearance does.
+    pub fn load_themes(
+        &mut self,
+        default: &Path,
+        collection: &Path,
+        explicit: Option<&Path>,
+        settings: Option<ThemeSettings>,
+    ) -> crate::AppResult<()> {
+        self.themes = appearance::Themes::discover(default, collection, self.storage.as_ref());
+        let automatic = self.themes.saved().unwrap_or_else(|| {
+            default
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_dir())
+                .then_some(default)
+        });
+        let path = explicit.or(automatic).map(Path::to_owned);
+        if explicit.is_some() || settings.is_some() {
+            let path = path.ok_or("Theme options require an active theme or --theme")?;
+            return self.set_theme(&path, settings.unwrap_or_default());
+        }
+        if let Some(path) = path
+            && let Err(error) = self.set_theme(&path, ThemeSettings::default())
+        {
+            eprintln!("Could not load theme: {error}");
+        }
+        Ok(())
+    }
+
+    /// Optional installations must not prevent the app from opening.
+    pub fn load_optional_theme(&mut self, path: &Path) {
+        if let Err(error) = self.load_themes(path, &path.with_file_name("Themes"), None, None) {
+            eprintln!("Could not load themes: {error}");
+        }
+    }
+
+    fn switch_theme(&mut self, index: usize) -> crate::AppResult<()> {
+        match self
+            .themes
+            .choice(index)
+            .ok_or("Theme no longer available")?
+            .map(Path::to_owned)
+        {
+            Some(path) => self.set_theme(&path, ThemeSettings::default())?,
+            None => {
+                self.theme = None;
+                self.picker = None;
+                if let Some(browser) = &mut self.browser {
+                    // Unlike startup, zero is an intentional selection here.
+                    browser.enter_root(browser.index());
+                }
+            }
+        }
+        self.themes.remember(index);
+        Ok(())
+    }
+
     pub fn can_go_back(&self) -> bool {
+        self.can_back(self.theme.is_none())
+    }
+
+    fn can_back(&self, stock: bool) -> bool {
         self.error.is_some()
-            || self.system.is_some()
+            || (!stock && self.system.is_some())
+            || self.demo_details.is_some()
+            || self.actions.is_some()
+            || self.picker.is_some()
             || self.sizes.is_some()
-            || self.browser.as_ref().is_some_and(Browser::can_go_back)
+            || self
+                .browser
+                .as_ref()
+                .is_some_and(|b| BrowserView::can_back(b, stock))
     }
 
     pub fn playable(&self) -> bool {
         self.play
+            && self.picker.is_none()
             && self.sizes.is_none()
             && self.error.is_none()
-            && self.browser.as_ref().is_some_and(Browser::game_selected)
+            && self.actions.is_none()
+            && self.game_selected()
+    }
+
+    fn game_selected(&self) -> bool {
+        self.browser
+            .as_ref()
+            .is_some_and(|b| b.game_selected() && b.details().is_none())
+    }
+
+    pub(super) fn set_active(&mut self, active: bool) -> bool {
+        let Some(theme) = &mut self.theme else {
+            return false;
+        };
+        if theme.suspended != active {
+            return false;
+        }
+        theme.suspended = !active;
+        if !active {
+            theme.stop();
+        }
+        true
     }
 
     pub fn loading(&self) -> bool {
-        self.browser
-            .as_ref()
-            .is_some_and(|browser| browser.loading() || browser.polling_history())
+        self.theme.as_ref().is_some_and(theme::Runtime::pending)
+            || self
+                .browser
+                .as_ref()
+                .is_some_and(|browser| browser.loading() || browser.polling_history())
     }
 
     pub fn update(&mut self) -> bool {
-        let Some(browser) = &mut self.browser else {
-            return false;
-        };
-        let changed = self.power.update(std::time::Instant::now());
-        browser.update() || changed
+        self.poll_updates().0
+    }
+
+    // Visual-only updates (including every preview frame) must not cancel
+    // a tap. Structural browser changes can reuse indices for different rows.
+    pub(super) fn poll_updates(&mut self) -> (bool, bool) {
+        let now = std::time::Instant::now();
+        let motion = self.next_motion.take_if(|due| *due <= now).is_some();
+        let animation = self.theme.as_mut().is_some_and(theme::Runtime::update);
+        let battery = self.browser.is_some() && self.power.update(now);
+        let listing = self.browser.as_mut().is_some_and(Browser::update);
+        if listing
+            && self.theme.is_none()
+            && let Some(browser) = &mut self.browser
+        {
+            BrowserView::enter_library(browser);
+        }
+        (motion || animation || battery || listing, listing)
     }
 
     pub fn deadline(&self) -> Option<std::time::Instant> {
-        self.power.deadline()
+        self.power
+            .deadline()
+            .into_iter()
+            .chain(self.next_motion)
+            .chain(self.theme.as_ref().and_then(theme::Runtime::deadline))
+            .min()
     }
 
     fn starting(&self) -> bool {
-        self.sizes.is_none() && self.browser.as_ref().is_some_and(Browser::starting)
+        self.picker.is_none()
+            && self.sizes.is_none()
+            && self.browser.as_ref().is_some_and(Browser::starting)
     }
 
     pub fn layout_percent(&self) -> u16 {
@@ -170,45 +405,332 @@ impl Menu {
         }
     }
 
+    pub(crate) fn finished_playing(&mut self, duration: std::time::Duration) {
+        if let Some(browser) = &mut self.browser {
+            browser.finished_playing(duration);
+        }
+    }
+
     pub fn navigate(&mut self, movement: Movement, repeat: bool) -> bool {
-        if self.error.is_some() {
+        let moved = self.move_cursor(movement, repeat);
+        if moved && let Some(theme) = &mut self.theme {
+            let root = self.picker.is_none()
+                && self.sizes.is_none()
+                && self
+                    .browser
+                    .as_ref()
+                    .map_or(self.system.is_none(), |b| b.depth() == 0);
+            theme.sound(if root { "systembrowse" } else { "scroll" });
+        }
+        moved
+    }
+
+    // A swipe never changes tabs, applies a picker value or reaches behind an overlay.
+    pub(super) fn swipe(&mut self, forward: bool) -> bool {
+        if self.error.is_some() || self.showing_details() || self.actions.is_some() {
             return false;
+        }
+        if let Some((sizes, _)) = &mut self.sizes {
+            return swipe_list(sizes, SIZE_COUNT, forward);
+        }
+        if let Some(picker) = &mut self.picker {
+            let (cursor, count) =
+                picker.active_list(&self.themes, self.theme.as_ref().map(|t| &t.options));
+            return swipe_list(cursor, count, forward);
+        }
+        if self.theme.is_some() {
+            return false;
+        }
+        if let Some(browser) = &mut self.browser {
+            let retroflux_browser::Listing::Ready(entries) = browser.listing() else {
+                return false;
+            };
+            let cursor = self.browser_view.cursor(browser);
+            return swipe_list(cursor, entries.len(), forward)
+                && browser.select(cursor.selected().unwrap());
+        }
+        swipe_list(&mut self.games[self.demo_tab()], demo::GAME_COUNT, forward)
+    }
+
+    fn move_cursor(&mut self, movement: Movement, repeat: bool) -> bool {
+        if self.error.is_some() || self.showing_details() {
+            return false;
+        }
+        if let Some(organizer) = &mut self.organizer {
+            return organizer.navigate(movement, repeat);
+        }
+        if let Some(actions) = &mut self.actions {
+            return movement.apply(actions, repeat);
+        }
+        if self.picker.is_some() {
+            return self.navigate_settings(movement, repeat);
+        }
+        if self.sizes.is_none()
+            && let Some(theme) = &mut self.theme
+        {
+            let cursor = if let Some(browser) = &self.browser {
+                self.browser_view.cursor(browser)
+            } else if let Some(system) = self.system {
+                &mut self.games[system]
+            } else {
+                &mut self.systems
+            };
+            if let Some(moved) = theme.navigate(cursor, movement, repeat) {
+                if moved && let Some(browser) = &mut self.browser {
+                    return browser.select(cursor.selected().unwrap());
+                }
+                return moved;
+            }
         }
         let state = match (&mut self.sizes, &mut self.browser, self.system) {
             (Some((sizes, _)), _, _) => sizes,
-            (_, Some(browser), _) => return self.browser_view.navigate(browser, movement, repeat),
-            (_, _, Some(_)) => &mut self.games,
+            (_, Some(browser), _) => {
+                return self.browser_view.navigate_listing(
+                    browser,
+                    movement,
+                    repeat,
+                    self.theme.is_none(),
+                );
+            }
+            (_, None, _) if self.theme.is_none() => return self.navigate_demo(movement, repeat),
+            (_, _, Some(system)) => &mut self.games[system],
             _ => &mut self.systems,
         };
         movement.apply(state, repeat)
     }
 
+    #[cfg(feature = "playback")]
+    pub(crate) fn library_notice(&mut self, message: String) {
+        self.error = Some(("Library layout changed", message));
+    }
+
     pub fn failed(&mut self, message: String) {
         eprintln!("Launch failed: {message}");
-        self.error = Some(message);
+        self.error = Some(("Could not play game", message));
     }
 
     /// Resolve `Confirm` and `Fresh` to the focused row action in the host before calling this.
     pub fn apply(&mut self, message: Message) -> Option<retroflux_library::Game> {
+        let launch = self.dispatch(message);
+        if let Some(theme) = &mut self.theme {
+            if launch.is_some() {
+                theme.stop();
+            } else {
+                if self.picker.is_some() {
+                    theme.hide();
+                }
+                theme.sound(match message {
+                    Message::Favorite(..) | Message::ToggleFavorite => "favorite",
+                    Message::Back => "back",
+                    _ => "select",
+                });
+            }
+        }
+        launch
+    }
+
+    fn dispatch(&mut self, message: Message) -> Option<retroflux_library::Game> {
         if self.error.is_some() {
             if message == Message::Back {
                 self.error = None;
             }
             return None;
         }
-        match message {
-            Message::Browse(index) => return self.browser.as_mut()?.open(index, self.play),
-            Message::Retry => self.browser.as_mut().unwrap().reload(),
-            Message::Open(system) => {
-                self.systems.select(system);
-                self.system = Some(system);
-                self.games = ListState::default();
-            }
-            Message::Favorite(system, index) => {
-                self.games.select(index);
-                if !self.favorites.insert((system, index)) {
-                    self.favorites.remove(&(system, index));
+        if self.sizes.is_some() && !matches!(message, Message::Back | Message::Zoom(_)) {
+            return None;
+        }
+        if self.showing_details() {
+            if matches!(
+                message,
+                Message::Back | Message::Actions | Message::PlayDetails
+            ) {
+                let launch = self.play && message == Message::PlayDetails;
+                if message != Message::Back {
+                    self.actions = None;
                 }
+                if self.demo_details.take().is_none() {
+                    let browser = self.browser.as_mut()?;
+                    browser.back();
+                    if launch {
+                        return browser.open(browser.index(), true);
+                    }
+                }
+            }
+            return None;
+        }
+        if let Some(actions) = &mut self.actions {
+            if let Some(organizer) = &mut self.organizer {
+                match message {
+                    Message::AppDefault if organizer.searching() => {
+                        organizer.choose(1);
+                    }
+                    Message::AppDefault => {
+                        self.browser
+                            .as_mut()?
+                            .arrange(retroflux_browser::Arrange::Default);
+                        self.actions = None;
+                        self.organizer = None;
+                    }
+                    Message::Arrange(index) => {
+                        if let Some(mode) = organizer.choose(index) {
+                            self.browser.as_mut()?.arrange(mode);
+                            self.actions = None;
+                            self.organizer = None;
+                        }
+                    }
+                    Message::Back => {
+                        if !organizer.back(self.browser.as_ref()?.arrangement()) {
+                            self.organizer = None;
+                        }
+                    }
+                    Message::Actions => {
+                        self.organizer = None;
+                        self.actions = None;
+                    }
+                    _ => (),
+                }
+                return None;
+            }
+            match message {
+                Message::Organize => {
+                    // A tap can enter the organizer without first moving the highlight.
+                    let rows = browser_view::action_rows(self.browser.as_ref()?, self.play);
+                    actions.select(rows.iter().position(|row| row.2 == Message::Organize)?);
+                    let mut organizer = organize::Organizer::default();
+                    organizer.system = browser_view::action_title(self.browser.as_ref()?).1.into();
+                    self.organizer = Some(organizer);
+                    return None;
+                }
+                Message::Actions | Message::Back => {
+                    self.actions = None;
+                    return None;
+                }
+                Message::Details => {
+                    // Details sits above Actions; entering a linked folder leaves both.
+                    if self.browser.as_ref().is_some_and(Browser::linked_selected) {
+                        self.actions = None;
+                    } else {
+                        actions.select(0);
+                    }
+                }
+                Message::ToggleFavorite
+                | Message::StartFresh
+                | Message::Settings
+                | Message::Sizes
+                | Message::Zoom(_) => self.actions = None,
+                _ => return None,
+            }
+        }
+        if let Some(picker) = &mut self.picker {
+            match message {
+                Message::Back | Message::Zoom(_) => (),
+                _ if self.sizes.is_some() => return None,
+                Message::AppTab(index) if picker.at_root() => {
+                    picker.select_tab(index);
+                    return None;
+                }
+                Message::AppDefault if picker.at_root() => {
+                    self.adjust_setting(None);
+                    return None;
+                }
+                Message::Step(index, right) if picker.at_root() => {
+                    self.step_setting(index, right);
+                    return None;
+                }
+                Message::AppValue(index) => {
+                    picker.apply_app(&mut self.preferences, index);
+                    return None;
+                }
+                Message::AppOption(setting) if picker.at_root() => {
+                    picker.focus(message)?;
+                    picker.open_app(setting, &self.preferences);
+                    return None;
+                }
+                Message::SelectTheme(index) if picker.choosing_theme() => {
+                    if !self.themes.available() && index == 0 {
+                        picker.back();
+                    } else if let Err(err) = self.switch_theme(index) {
+                        self.error = Some(("Could not load theme", err.to_string()));
+                    }
+                    return None;
+                }
+                Message::Themes if picker.at_root() => {
+                    picker.focus(message)?;
+                    picker.open_themes(&self.themes, self.theme.as_ref().map(|t| &t.options));
+                    return None;
+                }
+                Message::Sizes if picker.at_root() => picker.focus(message)?,
+                Message::ThemeOption(index) if picker.at_root() => {
+                    picker.focus(message)?;
+                    let theme = self.theme.as_mut()?;
+                    if let Some(value) = picker.open(index, &theme.options)
+                        && let Err(error) = theme.choose(index, value)
+                    {
+                        eprintln!("Could not apply theme setting: {error}");
+                    }
+                    return None;
+                }
+                Message::ThemeValue(index) => {
+                    match self.theme.as_mut()?.choose(picker.option()?, index) {
+                        Ok(()) => {
+                            picker.back();
+                        }
+                        Err(error) => eprintln!("Could not apply theme setting: {error}"),
+                    }
+                    return None;
+                }
+                _ => return None,
+            }
+        }
+        match message {
+            Message::Settings => {
+                if self.sizes.is_none() {
+                    self.open_settings();
+                }
+            }
+            Message::AppTab(_)
+            | Message::AppDefault
+            | Message::AppOption(_)
+            | Message::AppValue(_)
+            | Message::Step(..)
+            | Message::Themes
+            | Message::SelectTheme(_)
+            | Message::ThemeOption(_)
+            | Message::ThemeValue(_)
+            | Message::Organize
+            | Message::Arrange(_) => (),
+            Message::Actions => {
+                if self.sizes.is_none() && (self.game_selected() || self.stock_demo()) {
+                    self.actions = Some(ListState::default());
+                }
+            }
+            Message::Demo(index) if self.stock_demo() => self.open_demo(index),
+            Message::Details if self.stock_demo() => self.open_demo(self.demo_index()),
+            Message::PlayDetails | Message::Demo(_) => (),
+            Message::Details | Message::StartFresh => {
+                if self.sizes.is_none() && self.game_selected() {
+                    let browser = self.browser.as_mut()?;
+                    return browser
+                        .open(browser.index(), self.play && message == Message::StartFresh);
+                }
+            }
+            Message::Browse(index) => {
+                let browser = self.browser.as_mut()?;
+                return browser.open(index, self.play);
+            }
+            Message::SystemTab(index) => {
+                if self.stock_demo() {
+                    self.select_demo(index);
+                } else if self.sizes.is_none() && self.theme.is_none() {
+                    self.browser_view
+                        .switch_system(self.browser.as_mut()?, index);
+                }
+            }
+            Message::Retry => self.browser.as_mut().unwrap().reload(),
+            Message::Open(system) => self.select_demo(system),
+            Message::Favorite(system, index) => self.favorite_demo(system, index),
+            Message::ToggleFavorite if self.stock_demo() => {
+                self.favorite_demo(self.demo_tab(), self.demo_index())
             }
             Message::ToggleFavorite => {
                 if self.sizes.is_none() {
@@ -231,6 +753,15 @@ impl Menu {
                 if self.sizes.take().is_some() {
                     return None;
                 }
+                if let Some(picker) = &mut self.picker {
+                    if !picker.back() {
+                        self.picker = None;
+                    }
+                    return None;
+                }
+                if !self.can_go_back() {
+                    return None;
+                }
                 if let Some(browser) = &mut self.browser {
                     browser.back();
                 } else {
@@ -244,147 +775,128 @@ impl Menu {
         None
     }
 
-    pub fn view(&mut self, width: f32) -> View<'_> {
-        if self.starting() {
-            return column([
-                spacer(),
-                text("Loading library…", 26.0).center_text(),
-                spacer(),
-            ])
-            .color(PAPER)
-            .bold()
-            .background(Color::BLACK);
-        }
-        let favorite = if self.sizes.is_none() {
-            self.browser.as_ref().and_then(Browser::favorite_selected)
-        } else {
-            None
-        };
-        let compact = width < 510.0;
-        let button = |key, label: &str| hint(key, label, compact);
-        if let Some(message) = &self.error {
-            return column([
-                title("Could not play game"),
-                spacer(),
-                paragraph(message.as_str(), 22.0, 4)
-                    .center_text()
-                    .padding_x(16.0),
-                spacer(),
-                row([
-                    spacer(),
-                    hint_group([button("B", "Back").on_click(Message::Back).focused(true)]),
-                ])
-                .height(HINT_HEIGHT),
-            ])
-            .padding(20.0)
-            .color(PAPER)
-            .bold()
-            .background(Color::BLACK);
-        }
-        let percent = self.percent();
-        let show_back = self.can_go_back();
-        let mut body = Vec::new();
-        let action;
-        if let Some((sizes, _)) = &mut self.sizes {
-            body.push(title("UI Size"));
-            body.push(menu_list(sizes, 11, 42.0, move |i, selected| {
-                let value = 75 + i as u16 * 5;
-                let status = if value == percent {
-                    "Current"
-                } else if value == 100 {
-                    "Default"
-                } else {
-                    ""
-                };
-                item(format!("{value}%"), selected, status).on_click(Message::Zoom(value))
-            }));
-            action = Some("Apply");
-        } else if let Some(browser) = &mut self.browser {
-            let play = self.play && browser.game_selected();
-            let (view, label) = self.browser_view.view(browser, width, self.power.battery);
-            body.push(view);
-            action = if play { Some("Play") } else { label };
-        } else if let Some(system) = self.system {
-            let favorites = &self.favorites;
-            body.push(title(SYSTEMS[system]));
-            body.push(menu_list(
-                &mut self.games,
-                10_000,
-                48.0,
-                move |index, selected| {
-                    let name = match index {
-                        0 => "Moon Garden".into(),
-                        1 => "L'été à Kyoto · 京都の夏".into(),
-                        2 => "The Clockwork Observatory and the Very Long Journey Home".into(),
-                        3 => "قطار الليل".into(),
-                        _ => format!("Cartridge {:05}", index + 1),
-                    };
-                    let status = if favorites.contains(&(system, index)) {
-                        "Saved"
-                    } else {
-                        ""
-                    };
-                    item(name, selected, status).on_click(Message::Favorite(system, index))
-                },
-            ));
-            action = Some("Favorite");
-        } else {
-            body.push(menu_list(
-                &mut self.systems,
-                SYSTEMS.len(),
-                48.0,
-                |index, selected| item(SYSTEMS[index], selected, "").on_click(Message::Open(index)),
-            ));
-            action = Some("Open");
-        }
-        let secondary = favorite.map(|starred| {
-            button("Y", if starred { "Unfavorite" } else { "Favorite" })
-                .on_click(Message::ToggleFavorite)
-        });
-        let mut primary = Vec::new();
-        if show_back {
-            primary.push(button("B", "Back").on_click(Message::Back));
-        }
-        if let Some(action) = action {
-            primary.push(button("A", action).on_click(Message::Confirm));
-        }
-        body.push(
-            row([hint_group(secondary), spacer(), hint_group(primary)])
-                .gap(4.0)
-                .height(HINT_HEIGHT),
-        );
-        column(body)
-            .padding(20.0)
-            .color(PAPER)
-            .bold()
-            .background(Color::BLACK)
+    fn showing_details(&self) -> bool {
+        self.demo_details.is_some() || self.browser.as_ref().is_some_and(|b| b.details().is_some())
     }
-}
 
-#[test]
-fn demo_shoulders_page_and_size_navigation_leaves_the_game_cursor_alone() {
-    use Movement::{List, NextGroup, PreviousGroup};
-    use retroflux_ui::Viewport;
+    pub(super) fn start_button(&self) -> Message {
+        if self
+            .organizer
+            .as_ref()
+            .is_some_and(organize::Organizer::searching)
+        {
+            Message::Arrange(0)
+        } else if self.showing_details() {
+            Message::PlayDetails
+        } else {
+            Message::Settings
+        }
+    }
 
-    let mut menu = Menu::default();
-    let mut ui = crate::ui::new();
-    let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
-    menu.apply(Message::Open(0));
-    ui.layout(viewport, menu.view(viewport.logical_size().0));
-    let page = menu.games.visible().len();
-    assert!(menu.navigate(NextGroup, false));
-    assert_eq!(menu.games.selected(), Some(page));
-    assert!(menu.navigate(PreviousGroup, false));
-    assert!(!menu.navigate(List(Navigation::Up), true));
-    assert!(menu.navigate(List(Navigation::Up), false));
-    let visible = menu.games.visible();
-    menu.apply(Message::Sizes);
-    ui.layout(viewport, menu.view(viewport.logical_size().0));
-    assert!(menu.navigate(List(Navigation::First), false));
-    menu.apply(Message::Back);
-    ui.layout(viewport, menu.view(viewport.logical_size().0));
-    assert_eq!(menu.games.selected(), Some(9999));
-    assert_eq!(menu.games.visible(), visible);
+    fn stock_demo(&self) -> bool {
+        self.browser.is_none() && self.theme.is_none() && self.sizes.is_none()
+    }
+
+    /// Lay out a browser frame, including the optional absolute theme layer.
+    pub fn layout(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
+        self.next_motion = None;
+        if self.picker.is_none()
+            && let Some(mut theme) = self.theme.take()
+        {
+            let themed = theme.layout(self, ui, viewport);
+            self.theme = Some(theme);
+            if let Some(frame) = themed {
+                return frame;
+            }
+        }
+        self.stock_layout(ui, viewport, true, std::time::Instant::now())
+    }
+
+    fn stock_layout(
+        &mut self,
+        ui: &mut Ui,
+        viewport: Viewport,
+        hints: bool,
+        now: std::time::Instant,
+    ) -> Frame<Message> {
+        let style = if self.sizes.is_some() || self.picker.is_some() {
+            Style::Settings
+        } else {
+            Style::Library
+        };
+        let mut screen = Screen::with_accent(ui, viewport, style, self.accent());
+        screen.animate_at(now);
+        let percent = self.percent();
+        let clock = chrono::Local::now().format("%H:%M").to_string();
+        let header = crate::ui::status(self.power.battery, &clock);
+        if self.starting() {
+            screen.message("Loading library…");
+        } else if let Some((title, message)) = &self.error {
+            screen.header(Header {
+                title,
+                context: "Retroflux",
+                icon: Icon::Info,
+                ..header
+            });
+            screen.footer(message, [Hint::new("B", "Back", Message::Back)]);
+            screen.list(&mut ListState::default(), 1, |_| {
+                CleanRow::new("Back", Message::Back).icon(Icon::Back)
+            });
+        } else if let Some(picker) = &mut self.picker {
+            picker.draw(
+                &mut screen,
+                &self.themes,
+                self.theme.as_ref().map(|t| &t.options),
+                percent,
+                &self.preferences,
+                header,
+            );
+            if let Some((sizes, _)) = &mut self.sizes {
+                screen.picker(
+                    "UI Size",
+                    sizes,
+                    SIZE_COUNT,
+                    |i| size_row(i, percent),
+                    appearance::picker_controls(),
+                );
+            }
+        } else if let Some((sizes, _)) = &mut self.sizes {
+            // A theme can invoke the same picker directly, with its own help.
+            screen.picker(
+                "UI Size",
+                sizes,
+                SIZE_COUNT,
+                |i| size_row(i, percent),
+                appearance::picker_controls().into_iter().filter(|_| hints),
+            );
+        } else if let Some(browser) = &self.browser {
+            self.browser_view.draw(
+                &mut screen,
+                browser,
+                self.play,
+                header,
+                self.theme.is_none(),
+            );
+            if let Some(organizer) = &mut self.organizer {
+                organizer.draw(&mut screen, browser.arrangement());
+            } else if let Some(game) = browser.details() {
+                panels::details(&mut screen, game, self.play);
+            } else if let Some(actions) = &mut self.actions {
+                let (title, system) = browser_view::action_title(browser);
+                panels::actions(
+                    &mut screen,
+                    actions,
+                    title,
+                    system,
+                    &browser_view::action_rows(browser, self.play),
+                );
+            }
+        } else {
+            self.draw_demo(&mut screen, header);
+        }
+        self.next_motion = self.cadence.animation(screen.animation(), now);
+        screen.finish()
+    }
 }
 
 #[cfg(test)]

@@ -24,14 +24,14 @@ impl Game {
         fs::write(&trace, []).unwrap();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux"));
         cmd.current_dir(&self.dir.0)
-            .args(["run", "--core"])
+            .args(["run", "--headless", "--core"])
             .arg(&*CORE)
             .args(["--save-dir", "preferences"])
             .args(args)
             .env("RETROFLUX_SCENARIO", scenario)
             .env("RETROFLUX_TRACE", &trace);
         if !args.contains(&"--list-options") {
-            cmd.args(["--headless", "--frames", "1"]);
+            cmd.args(["--frames", "1"]);
         }
         let result = cmd.output().unwrap();
         let events = fs::read_to_string(trace).unwrap();

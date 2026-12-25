@@ -1,26 +1,20 @@
 use std::time::{Duration, Instant};
 
 use glow::HasContext;
-use retroflux_frontend::{Backend, Control, Event};
+use retroflux_frontend::emulators::Installation;
+use retroflux_frontend::{Backend, Control, Event, Presentation};
 use retroflux_input::{Button, Pad};
 
-use crate::core::Core;
 use crate::display::Screen;
 use crate::{Storage, host};
-
-#[test]
-#[ignore = "requires an EGL GLES 2 display"]
-fn native_pulse_samples_the_published_column_across_relaunch() {
-    check_pulse(false);
-}
+use retroflux_handheld::Mapping;
 
 #[test]
 #[ignore = "requires the matching trusted GLES Pulse cdylib and EGL display"]
 fn exported_pulse_samples_the_published_column_across_relaunch() {
-    check_pulse(true);
-}
-
-fn check_pulse(exported: bool) {
+    // Cargo's test profile uses the lib-prefixed package filename.
+    let exe = std::env::current_exe().unwrap();
+    let package = Installation::Package(exe.parent().unwrap().parent().unwrap());
     let temp = tempfile::tempdir().unwrap();
     let storage = Storage::local(crate::Device::Brick, temp.path()).unwrap();
     let mut screen = Screen::new(storage.device, false).unwrap();
@@ -32,48 +26,27 @@ fn check_pulse(exported: bool) {
     for _ in 0..2 {
         let mut app = storage.application([]).unwrap();
         let end = Instant::now() + Duration::from_secs(10);
-        while !app.playable() {
-            assert!(Instant::now() < end, "Pulse discovery timed out");
-            app.update();
-            pump.wait_event_timeout(10);
-        }
-        app.draw(&mut screen, storage.device.size(), || {}).unwrap();
-        let launch = app.input(Event::Button(Button::A, false)).unwrap();
+        let mut launch =
+            crate::smoke::fixture_launch(&mut app, &mut screen, storage.device.size(), end, || {
+                pump.wait_event_timeout(10);
+            })
+            .unwrap();
+        // Both launches must start at column zero, not the automatic resume.
+        launch.fresh = true;
+        let core = package.resolve(&launch).unwrap();
         let wakes = host::Wakes::default();
-        let wake = wakes.sender(&events);
-        let game = if exported {
-            // Use the worker's public libretro path directly. The production
-            // extension map deliberately reserves .pulse for the native SDK.
-            retroflux_native::Game::start_libretro(
-                launch,
-                &storage.saves,
-                move || {
-                    let library = std::env::current_exe()
-                        .unwrap()
-                        .parent()
-                        .unwrap()
-                        .parent()
-                        .unwrap()
-                        .join("libretroflux_pulse_libretro.so");
-                    #[allow(unsafe_code)]
-                    // SAFETY: The graphics gate builds this checkout's trusted Pulse export.
-                    // Each launch is closed and joined before reopening on a new worker.
-                    let mut core =
-                        unsafe { retroflux_libretro::LibretroCore::open_reusable(library) }
-                            .map_err(|e| e.to_string())?;
-                    core.set_hardware_api(retroflux_libretro::HardwareApi::SharedGles(output));
-                    Ok(core)
-                },
-                wake,
-            )
-        } else {
-            retroflux_native::Game::start_gles(launch, &storage.saves, wake, output)
-        }
-        .unwrap();
+        let game =
+            host::start(&storage, launch, core, Some(output), wakes.sender(&events)).unwrap();
         app.start(Ok(game));
         app.game().unwrap().set_active(true);
+        let mut checked = 0;
+        let mut last = 0;
         loop {
             assert!(Instant::now() < end, "Pulse playback timed out");
+            if app.game().unwrap().finished() {
+                app.close().unwrap();
+                panic!("Pulse stopped early");
+            }
             if let Some(event) = pump.wait_event_timeout(50) {
                 wakes.received(&event);
             }
@@ -96,7 +69,14 @@ fn check_pulse(exported: bool) {
                     }
                 })
                 .unwrap();
-            if let Some(frame) = draw.presented {
+            // Reveal composites library rows over the sampled scanline.
+            if app.game().unwrap().transitioning() {
+                continue;
+            }
+            if let Some(frame) = draw.presented
+                && frame.sequence > last
+            {
+                last = frame.sequence;
                 assert!(screen.showing_shared_frame());
                 let column = (frame.sequence - 1) as usize % 16;
                 for x in 0..16 {
@@ -104,12 +84,14 @@ fn check_pulse(exported: bool) {
                     let green = if x == column { 255 } else { 0 };
                     assert_eq!(&row[pixel..pixel + 3], &[0, green, 0]);
                 }
-                if frame.sequence >= 9 {
+                checked += 1;
+                if checked >= 9 {
                     break;
                 }
             }
         }
         app.close().unwrap();
+        screen.clear_frame();
     }
 }
 
@@ -157,6 +139,20 @@ fn shared_gles_core() {
     );
 }
 
+fn session_trace(log: &str, launch: usize) -> &str {
+    // Both launches append to one trace. Before the next reset, even the
+    // most recent repeat belongs to the previous core.
+    log.split("context_reset").nth(launch).unwrap_or_default()
+}
+
+#[test]
+fn second_launch_ignores_repeats_from_the_first() {
+    let first = "context_reset\nrepeat GLES\nrepeat GLES\ndeinit\ninit\n";
+    assert_eq!(session_trace(first, 2), "");
+    let second = format!("{first}context_reset\nrepeat GLES\n");
+    assert_eq!(session_trace(&second, 2).matches("repeat GLES").count(), 1);
+}
+
 #[test]
 #[ignore = "subprocess for shared_gles_core"]
 fn exercise() {
@@ -171,14 +167,14 @@ fn exercise() {
         .unwrap()
         .join("libretroflux_test_core.so");
     let temp = tempfile::tempdir().unwrap();
-    let storage = Storage::local(crate::Device::Brick, temp.path()).unwrap();
-    std::fs::remove_file(storage.roms.join("Pulse.pulse")).unwrap();
-    let path = storage.roms.join("Hardware.diag");
+    let storage = Storage::card(crate::Device::Brick, temp.path()).unwrap();
+    std::fs::create_dir_all(storage.roms.join("diagnostics")).unwrap();
+    let path = storage.roms.join("diagnostics/Hardware.diag");
     std::fs::write(&path, b"test").unwrap();
     let mut screen = Screen::new(storage.device, false).unwrap();
     let output = screen.output().unwrap();
-    assert!(Core::new(&path, "diag", &storage.roms, Ok(output)).is_err());
-    let core = Core::new(&library, "diag", &storage.roms, Ok(output)).unwrap();
+    assert!(Mapping::new(&path, "diag", &storage.roms).is_err());
+    let mapping = Mapping::new(&library, "diag", &storage.roms).unwrap();
     let sdl = sdl2::init().unwrap();
     let events = sdl.event().unwrap();
     let mut pump = sdl.event_pump().unwrap();
@@ -201,20 +197,24 @@ fn exercise() {
         rgba
     };
     let trace = std::env::var_os("RETROFLUX_TRACE").unwrap();
-    for _ in 0..2 {
-        let mut app = storage.application(core.extensions()).unwrap();
+    for launch_number in 1..=2 {
+        let mut app = storage.application(mapping.extensions()).unwrap();
         let end = Instant::now() + Duration::from_secs(10);
-        while !app.playable() {
-            assert!(Instant::now() < end, "library discovery timed out");
-            app.update();
-            pump.wait_event_timeout(10);
-        }
-        app.draw(&mut screen, storage.device.size(), || {}).unwrap();
-        let launch = app.input(Event::Button(Button::A, false)).unwrap();
+        let launch =
+            crate::smoke::fixture_launch(&mut app, &mut screen, storage.device.size(), end, || {
+                pump.wait_event_timeout(10);
+            })
+            .unwrap();
         let wakes = host::Wakes::default();
-        app.start(Ok(core
-            .start(launch, &storage.saves, wakes.sender(&events))
-            .unwrap()));
+        let core = retroflux_handheld::select_core(&storage, &launch, Some(&mapping)).unwrap();
+        app.start(Ok(host::start(
+            &storage,
+            launch,
+            core,
+            Some(output),
+            wakes.sender(&events),
+        )
+        .unwrap()));
         app.game().unwrap().pad(Pad::default()); // Release the launch button.
         app.game().unwrap().set_active(true);
         let mut acknowledged = 0;
@@ -240,8 +240,9 @@ fn exercise() {
             if !checked_indicator {
                 // The second repeat guarantees the first completed. Read both
                 // status updates before draw drains them, without another action.
-                let log = std::fs::read_to_string(&trace).unwrap();
-                let session = log.rsplit("context_reset").next().unwrap();
+                // The first wake can precede core initialization and trace creation.
+                let log = std::fs::read_to_string(&trace).unwrap_or_default();
+                let session = session_trace(&log, launch_number);
                 if session.matches("repeat GLES").count() < 2 {
                     continue;
                 }
@@ -258,7 +259,13 @@ fn exercise() {
                     colors = Some((pixel(192), pixel(576)))
                 })
                 .unwrap();
+            // The first retained publication stays behind Reveal. Sample
+            // uncovered video before acknowledging and switching sources.
+            if app.game().unwrap().transitioning() {
+                continue;
+            }
             if let Some(frame) = draw.presented {
+                assert_eq!(screen.showing_shared_frame(), frame.sequence != 2);
                 let (lower, upper) = colors.unwrap();
                 let expected = match frame.sequence {
                     1 => ([0, 255, 0, 255], [255, 0, 0, 255]),
@@ -275,7 +282,7 @@ fn exercise() {
                         "repeat software"
                     };
                     let log = std::fs::read_to_string(&trace).unwrap();
-                    if !log.rsplit("context_reset").next().unwrap().contains(marker) {
+                    if !session_trace(&log, launch_number).contains(marker) {
                         continue;
                     }
                     let redraw = app
@@ -300,6 +307,8 @@ fn exercise() {
         app.input(Event::Back);
         app.draw(&mut screen, storage.device.size(), || {}).unwrap();
         assert!(app.game().unwrap().screen().unwrap().menu_open());
+        assert!(screen.showing_shared_frame());
         app.close().unwrap();
+        screen.clear_frame();
     }
 }

@@ -1,114 +1,276 @@
 # Browse a game library
 
+Pass the **parent of ROMs** to the [desktop launcher](ui.md). For Game Boy,
+put a cartridge at `~/Retroflux/ROMs/gb/Game.gb` and install the
+[Retroflux GB core](#launch-games) under `~/Retroflux/Cores/`. In Clean, choose the **GB** tab and press Enter on the game. No BIOS, gamelist or theme is needed.
+
 ```sh
-mise run ui -- "/path/to/Roms"
+mise run ui -- "$HOME/Retroflux"
 ```
 
-Point the [launcher](ui.md) at a directory of systems, a single
-folder of games or a mounted share. With no argument it still runs the
-self-contained demo. Open a folder to browse it, or a file to see its original
-filename and emulator hint. **Browsing doesn’t launch a game or load a core.**
-It reads folder metadata, M3U playlists and optional artwork, not the game
-images. Back returns to the same selection and scroll position. The launcher
-keeps parent listings in memory; reopen a child to
-rescan it. An empty folder offers Refresh, and a failed read offers Retry.
+**Only play from a trusted local root you control.** This command authorizes
+in-process code from its `Cores/` directory and known core IDs beside the
+executable, plus emulator choices from the library’s
+`retroflux.toml`. To disable playback and ignore both, use
+`mise run ui -- "$HOME/Retroflux" --browse-only`. Browsing alone does not
+write gamelists, but **favoriting or playing a game updates the shared
+library**. Without a root, the launcher runs its generated demo.
+
+## Library layout
+
+Only `ROMs/` is required. The names inside it are system IDs. Retroflux
+uses the ES-DE layout directly, without an import or a separate switch.
+For example, under the root:
+
+```text
+ROMs/
+  gb/Homebrew/Moon Garden.gb
+  gba/Glass.gba
+ES-DE/
+  gamelists/gb/gamelist.xml
+  downloaded_media/gb/covers/Homebrew/Moon Garden.png
+  collections/custom-Weekend.cfg
+BIOS/
+  dc/
+Cores/
+  retroflux_gb_libretro.so
+  flycast_libretro.so
+Theme/
+  capabilities.xml
+Themes/
+  modern-es-de/capabilities.xml
+Saves/
+.retroflux/
+retroflux.toml
+```
+
+Top-level names are ASCII case-insensitive (`roms`, `bios`, `cores` work).
+Use direct directories, not links; avoid duplicates like `ROMs` and `roms`.
+Use `Theme/` for an optional default and put additional unpacked
+[themes](emulationstation-themes.md#using-a-theme) in separate folders under
+`Themes/`. Press **S** → **Theme** to switch. Keep the root stable while
+Retroflux is running.
+
+The [registry](../crates/retroflux-library/src/systems/data.rs) covers the
+195 systems in the pinned Unix definitions. It separates IDs, full names,
+theme directories and extensions. Desktop browsing accepts those extensions
+case-insensitively, not necessarily playable by your core. An unregistered
+system keeps its literal directory name and uses the host's explicit format
+list. Loose files under the ROM root don't belong to a system and are ignored.
+See [Android](android.md), [Linux handhelds](handheld.md) and [Miyoo Mini](miyoo-mini.md)
+for their narrower playback formats and storage locations.
+
+For the example above, a minimal `ES-DE/gamelists/gb/gamelist.xml` is:
+
+```xml
+<gameList>
+  <folder><path>./Homebrew</path><name>Independent games</name></folder>
+  <game>
+    <path>./Homebrew/Moon Garden.gb</path>
+    <name>The Moon Garden</name><sortname>Moon Garden</sortname>
+    <genre>Puzzle</genre><rating>0.8</rating><favorite>true</favorite>
+  </game>
+</gameList>
+```
+
+Paths are relative to the **system**, not the XML file. A missing gamelist
+uses filename stems. A hidden game or folder is omitted. Folders come first;
+game order uses `sortname`, then the display name as a fallback. A system's
+`flatten.txt` shows games across its subfolders in one listing. A directory
+containing `noload.txt` is skipped. No display label changes the launch path.
+
+Discovery probes each system for an eligible file or visible subfolder;
+it does not recursively index the library. A system can therefore turn out
+to be empty. Opening a system streams XML on a worker. The index retains
+paths and non-default metadata, not the document tree or indentation. Each
+gamelist is limited to 96 MiB, 100,000 game and folder records, 32 levels of
+nesting and 1 MiB per XML token or field. DTDs are rejected. Malformed or
+over-limit gamelists fail that system's listing. Back restores the cached
+parent; reopening a folder rescans it. An empty folder offers Refresh and a
+failed read offers Retry. Keep the roots stable during use. Symlinks below
+them are skipped, not a sandbox against concurrent replacement.
+
+All Games, Recently Played, Favorites and custom collections skip systems whose
+gamelists couldn't be read and show a warning. They never expose games from
+those systems without their visibility metadata. Repair the gamelist and
+reopen the page to include that system again.
 
 On restart the launcher reopens the last folder and highlights the last
 selection, without starting a game. It matches opaque IDs from a local
 `.retroflux/library-*.txt` file against discovered entries. A missing folder
 stops restoration at its parent. Delete the file to forget this position.
-If local storage is unavailable or a write fails, the launcher warns in the
-header. You can still browse and adjust UI size for the current session.
+If local storage is unavailable or a write fails, the launcher displays a warning. You can still browse and adjust UI size for the current session.
+
+## All Games and browsing
+
+Clean shows systems, [Recently Played](#recently-played), [Favorites](#favorites)
+and [Collections](#collections) as tabs when available. Left/right or L/R
+switch tabs. **All Games** is the last tab. Opening it walks the visible
+systems, merges games (including those without XML records) and sorts by title.
+It respects playlist grouping, hidden folders and `nogamecount`. This can
+take longer and use more memory than opening a single folder. No persistent
+index is created.
+
+Highlight a game and choose **Actions → Sort & filter**. Sort favorites first,
+by last played, play count, play time or rating. Show only completed or
+unplayed games, or use **Search titles** to enter letters, digits and spaces
+with the controller. Choose **Search**, tap **Results** or press Start to match part of a display name.
+Filters apply to games on the current page, not its subfolders; use All Games
+for a library-wide search. Back clears the temporary view. The launcher also
+remembers the selected path for up to 32 pages during the session.
+
+With playback enabled, a folder's `folderlink` can launch a game beneath it.
+The link must name an actual visible descendant with a supported extension,
+not a command, absolute path or symlink. Play history belongs to that game.
+Choose **Actions → Open folder** to browse instead. Invalid links and
+browse-only launches open the folder normally.
 
 ## Recently Played
 
-Once a game produces a frame, **Recently Played** appears first in the
-library. It keeps up to 24 distinct games in last-played order. Opening
-details or failing to start a game doesn't count. Playing the same file
-from another list moves it to the front without creating another save.
-Use **A** to resume or **X** to start fresh, just as in the original folder.
+The first presented game frame counts as a launch. Opening details or failing
+to start a game doesn't count. Retroflux increments the play count and records
+the local last-played time. Returning normally or closing the application
+after successful play adds elapsed whole seconds (including pauses) and
+updates the timestamp again, including on the immediate parent folder.
 
-The launcher stores relative paths in a local `.retroflux/recent-*.txt`
-file per library. Missing games are skipped. Delete the file with the
-launcher closed to clear the list without losing any saves.
+**Recently Played** appears first after a launch. When a gamelists directory
+already exists, Recently Played and Favorites are both available at startup,
+even if empty. Opening Recently Played resolves up to 50 visible games with
+a play count, newest first. Timestamps have second precision; ties use path
+order. Missing files are skipped without erasing their metadata.
 
 ## Artwork
 
-To show cover art for `Pocket (first)/Moon Garden.gb`, place a still PNG
-at `Pocket (first)/.res/Moon Garden.gb.png`. Include the full filename,
-even for a playlist. Use up to 8 MiB and 2048 pixels per side. The launcher
-looks up only the highlighted game after a short pause and scales the
-image down to fit. Narrow layouts and missing or invalid images leave
-the full width for the list. There's no downloader or artwork database.
-Use a trusted library. As with folder browsing, symlink checks don't protect
-against another writer replacing files or directories during a read.
+The stock Clean game list keeps rows full width and doesn't load artwork
+as you scroll. To show artwork, use an [installed theme](emulationstation-themes.md#using-a-theme).
+
+Mirror the ROM's subdirectories under the media type. Match the **original
+filename stem**, not a display name or a filename including its game extension.
+The theme property `imageType=image` tries miximages, screenshots, title screens
+and covers in that order. Themed folder art uses the complete physical folder
+name: `Series.v2` looks up `Series.v2.png`. As in ES-DE, use lowercase media
+extensions on case-sensitive filesystems: `.png`, `.jpg` or `.webp` for images.
+The theme engine skips corrupt or oversized candidates. Use files no larger
+than 8 MiB and images no larger than 4,194,304 pixels.
 
 ## Favorites
 
-Highlight a game and press **Y** to add or remove its star. **Favorites**
-appears above Collections after the first star. It lists games by
-name across systems. Removing a star never deletes a game or edits a
-collection. The launcher saves relative paths per library in a local
-`.retroflux/favorites-*.txt` file. A missing game stays on that list and
-reappears when you reopen Favorites with the file available. If the list
-can't be read, browsing still works but edits are disabled. Check local
-permissions or move the damaged file aside and restart to start a new list.
+Highlight a game and open **Actions** (Y) → **Favorite** or **Unfavorite**.
+Favorites follows the systems. Stars reflect each game's own favorite flag.
+As in ES-DE, games with `nogamecount=true` don't appear in automatic
+collections. Opening a shortcut reads the relevant games on demand; startup
+doesn't parse every system to count them.
+
+## Saving library changes
+
+The launcher queues updates to `ES-DE/gamelists/<system>/gamelist.xml`,
+including changes made from virtual pages. On a fresh library, only games
+and folders with data to save need entries. Unfavoriting an otherwise
+unchanged game can remove its entry; the ROM remains visible. These files,
+not local favorites or recent-path overrides, carry changes between frontends.
+Navigation and zoom remain private to Retroflux.
+
+Use a trusted writable data root outside the ROM tree. **Use one writer at
+a time**: close ES-DE before making changes here, and vice versa. Retroflux
+preserves unrelated records, extension fields and comments. It refuses
+ambiguous edits, including two registered system directories like `gb/` and
+`GB/` that would write to the same gamelist.
+
+- **Read from disk.** Play counts and elapsed seconds are added to the values
+  in the file being edited, not a cached listing.
+- **Replace once.** Retroflux verifies and syncs a temporary file in the
+  same directory before replacing the original. It checks both the edited
+  fields and a checksum of all bytes read back, including unrelated games.
+  The checksum is not stored in the library. The rename commits the change.
+  On Unix, Retroflux also tries to sync the directory. A failure
+  there is logged as a power-loss risk, not a reason to repeat a play.
+- **Refresh from the commit.** The browser updates the game and its affected
+  parent folder in retained pages. It waits for pending favorite toggles to
+  settle before removing a row. Failed writes leave the last committed data
+  in place and show a warning while browsing.
+
+Affected pages wait for pending changes; unrelated systems can still load.
+A full queue reports a save failure rather than blocking input. Shutdown
+waits up to two seconds for pending edits. A forced exit or stalled device
+may lose changes that haven't committed yet.
 
 ## Collections
 
-Use an existing LessUI layout or make a **Collections** directory beside
-your ROM directory. Each visible text file is one list. For example,
-`Collections/Weekend.txt` might contain:
+Put one file per custom collection in `ES-DE/collections`. For example,
+`custom-Weekend.cfg` contains one game path per line:
 
 ```text
-/Roms/Pocket (first)/Homebrew/Moon Garden (USA).gb
-/Roms/Pocket (second)/Sea Glass.gbc
+%ROMPATH%/gb/Homebrew/Moon Garden.gb
+%ROMPATH%/gba/Glass.gba
 ```
 
-Start each line with the literal `/Roms/`, even if the chosen directory has
-another name. Use the actual folders and filenames, including emulator IDs,
-tags and extensions. The launcher reads only the listed paths, skips missing
-or unsupported files and rejects traversal and symlink entries. It preserves
-line order and repeated entries.
-
-An optional shared `Collections/map.txt` maps an exact filename (including
-extension) to a display name separated by a **tab**. It can rename both
-`Weekend.txt` and games in any collection. A name beginning with a dot
-hides the entry. As in LessUI, applying a visible game alias sorts that
-collection by display name. Use UTF-8 files up to 1 MiB and aliases up to
-1,024 bytes. Neither aliases nor hidden entries affect the original folders
-or Favorites.
-
-Both views use the original game's emulator, saves and resume point.
-**Collections** appears only when a visible list exists. Reopen it to
-refresh the lists; restart the launcher after adding the first one.
+Absolute paths under the ROM root also work. Use the portable form to move
+between devices. Missing, hidden, unsupported and `nogamecount` entries
+are skipped. Entries use `collectionsortname` ahead of their usual sort
+key. Reopen Collections to rediscover lists. These lists and M3U playlists
+are distinct: an M3U is one launch target.
 
 ## Launch games
 
-```sh
-mise run ui -- "/path/to/Roms" --emulators "/path/to/Emulators"
-```
+The launcher looks for separate libretro libraries, including Pulse, in
+`Cores/` under your trusted library root and beside the desktop executable.
+To add a core, download the matching desktop ZIP from a trusted release,
+verify it against its published `SHA256SUMS`, and unpack the library directly
+into your library's `Cores/`. Keep the original filename: `<id>_libretro.so` on Linux,
+`.dylib` on macOS or `.dll` on Windows. No configuration or `.info` file
+is required for the following v0.2.0 cores:
 
-**Only specify a local directory of trusted native libraries that you control.**
-Keep it separate from ROMs and shared or writable-by-others folders. Games
-run in the launcher process. Trust both the content and the cores: a crashing
+| System | Release and core ID |
+| --- | --- |
+| Game Boy / Color | [retroflux_gb](https://github.com/nchapman/retroflux-gb/releases/tag/v0.2.0) |
+| Game Boy Advance | [retroflux_gba](https://github.com/nchapman/retroflux-gba/releases/tag/v0.2.0) |
+| NES / Famicom | [retroflux_nes](https://github.com/nchapman/retroflux-nes/releases/tag/v0.2.0) |
+| SNES / Super Famicom | [retroflux_snes](https://github.com/nchapman/retroflux-snes/releases/tag/v0.2.0) |
+| PlayStation | [retroflux_psx](https://github.com/nchapman/retroflux-psx/releases/tag/v0.2.0) (requires a compatible US `scph5501.bin` in `BIOS/`) |
+| Genesis / Master System / Game Gear | [retroflux_genesis](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.2.0) (noncommercial preview; not Sega CD) |
+
+Explicit mappings below take precedence. Otherwise, for matching cartridges
+and ZIPs, the launcher checks these IDs and then the [other defaults](../crates/retroflux-frontend/src/emulators/desktop.rs)
+in your library first. Only known Retroflux IDs are tried beside the executable.
+The launcher does not try another core after a load failure. Back up any
+saves from earlier built-in cores before switching. State formats and save
+identities can differ, and the launcher does not convert them automatically.
+Review licenses, notices and corresponding source obligations before
+redistributing any build or core.
+
+Install other trusted libretro libraries directly under `Cores/`
+and put their firmware under `BIOS/`, keeping any required subdirectories.
+No cores are downloaded. A missing core only blocks the affected game.
+Games run in the launcher process. Trust both the content and the cores: a crashing
 or hung core can take down the application. Use cores that release resources,
 stop callbacks and reset their state at deinit. The launcher keeps each loaded
 library mapped until exit. Quit before updating a library, even if it failed
 validation. In particular, avoid MAME 2015 and MAME 2016 builds that fail
 on repeated initialization. A successful standalone launch doesn’t test reuse.
 
-The folder suffix is the entire mapping. On Linux, `Game Boy (gb)/` uses
-`Emulators/gb_libretro.so`. On macOS use `.dylib`; on Windows use `.dll`.
-There's no extension-based fallback, settings file, download or plugin scan.
-Only a direct regular file is accepted, not a symlink. Missing identifiers
-or libraries produce an error; Back restores your selection. Install the file
-and select the game again without restarting.
+To override either kind of default, create `retroflux.toml` at the root.
+A game setting overrides a system setting. Keys under `games` are exact
+ROM-relative paths, including the system directory and filename extension.
+
+```toml
+[systems]
+gb = "gambatte"
+
+[games]
+"gb/Homebrew/Moon Garden.gb" = "sameboy"
+```
+
+For this game, install `Cores/sameboy_libretro.so` and for other GB games
+install `Cores/gambatte_libretro.so` (on macOS use `.dylib`; Windows `.dll`). IDs contain only ASCII letters,
+digits, underscores and hyphens. No symlinks, plugin scans or downloads.
+A missing explicit choice fails without fallback. Unknown systems require a
+mapping. XML commands, shortcuts and alternative emulator labels cannot
+select native code or start external processes.
 
 On Linux with [surfaceless EGL and desktop OpenGL Core](compatibility.md#flycast-on-linux),
-`Dreamcast (flycast)/` uses `Emulators/flycast_libretro.so`. Leave the CHD
+`dreamcast/` uses `Cores/flycast_libretro.so`. Leave the CHD
 intact. Flycast's default shared memory card for player one lives under
-`.retroflux/system/dc/`, not beside the game.
+`BIOS/dc/`, not beside the game.
 
 For multi-disc games, launch an existing `.m3u` supported by your core.
 If the core reports multiple images, use **Options → Disc** in the game
@@ -121,22 +283,27 @@ core offers at least one image. Highlighting an image doesn't insert it.
 
 Press **F1** or **L3 + R3** in the player for the [game menu](cli.md#windowed-shortcuts),
 or **Esc** to quit directly. The game, menu and library share one window.
+The [shared worker](../crates/retroflux-frontend/src/playback/worker.rs) runs
+the core and receives keyboard and controller input from the desktop host.
 Quitting a game returns to the same row and scroll position after saving;
-closing the window exits the application. The player uses its normal local
-`.retroflux/saves` and `.retroflux/system` directories relative to the working
-directory, not the ROM tree.
+closing the window exits the application. The launcher keeps game saves and core
+preferences under `Saves/`, and UI history and appearance under `.retroflux/`
+in the selected root. It does not migrate files from the old working-directory
+`.retroflux/saves` or `.retroflux/system`. Back up old files before bringing
+them over; saves and states are core-specific. To continue with the same
+external core, set the mapping above.
 
 **Play** automatically resumes the last clean exit for cores that support
 persistent states. MAME 2003 (0.78) and MAME 2003-Plus start fresh because
 restoring before the first frame can crash or fail. Manual slots remain
 available, but support varies by game. Only use a trusted local save directory.
-**X / Fresh**
+**Actions → Start Fresh** (or X)
 starts at power-on with battery data intact; playing and quitting replaces
 the resume point. The launcher reserves `.state255` for this, separate from
 manual slots 0–9. A newer battery file takes priority. Damaged or incompatible
 snapshots are skipped and preserved until you launch fresh. If the core itself
 rejects a restore, the launch stops rather than continuing with partially
-restored memory. Use Fresh to recover. Standalone `run` never auto-resumes.
+restored memory. Use Fresh to recover. Headless `run` never auto-resumes.
 
 ### Recover multi-disc progress
 
@@ -145,10 +312,10 @@ existing saves and resume point. A playlist is a different launch target.
 To see individual images alongside their playlists without editing the library:
 
 ```sh
-mise run ui -- "/path/to/Roms" --emulators "/path/to/Emulators" --show-discs
+mise run ui -- "$HOME/Retroflux" --show-discs
 ```
 
-Star the disc with **Y** to keep it accessible from Favorites when you go
+Star the disc under **Actions** to keep it accessible from Favorites when you go
 back to the default grouped view. Explicit lists still launch the exact file.
 
 **Previously launched a playlist?** Two games can have identical playlist
@@ -172,106 +339,92 @@ To recover a **trusted** set for the same game, core and unchanged playlist:
 
 ### Try the Pulse test core
 
-On Linux, use the repository's diagnostic core and a one-byte file:
+Try the separate Pulse library with a one-byte cartridge:
 
 ```sh
-mise exec -- cargo build --locked --release -p retroflux-pulse-libretro
 demo=$(mktemp -d)
-mkdir -p "$demo/Emulators" "$demo/Roms/Test (pulse)"
-cp target/release/libretroflux_pulse_libretro.so "$demo/Emulators/pulse_libretro.so"
-printf '\002' > "$demo/Roms/Test (pulse)/Green Bar.pulse"
-mise run ui -- "$demo/Roms" --emulators "$demo/Emulators"
+mkdir -p "$demo/ROMs/pulse"
+printf '\002' > "$demo/ROMs/pulse/Green Bar.pulse"
+mise run ui -- "$demo"
 ```
-
-## Folder conventions
-
-```text
-Roms/
-  Pocket (first)/
-    Homebrew/
-      Moon Garden (USA).gb
-      Moon Garden (USA) (Demo).gb
-  Pocket (second)/
-    Sea Glass.gbc
-  Arcade/
-    example.zip
-```
-
-- Only system directories directly under the chosen root interpret a final
-  ` (identifier)` as an emulator hint. Identifiers use ASCII letters, digits,
-  hyphens and underscores. A plain folder needs no hint. Subfolders inherit
-  the source hint and keep their names, including parentheses.
-- Identical folder labels merge, so `Pocket` contains both `Homebrew` and
-  `Sea Glass`. Files keep their physical paths and source hints. Treat hints
-  as untrusted identifiers, never as paths to native code.
-- Folders precede files. Both sort by name ignoring case, with numbers in
-  numeric order. Files lose their extension and trailing parenthesized or
-  bracketed tags. For matching titles, differing tags remain: `Moon Garden`
-  and `Moon Garden (Demo)`. Source hints distinguish copies from different
-  emulators. Use paths for identity, not labels or row numbers.
-- Game titles move a trailing `, The`, `, A` or `, An` to the front, including
-  before a ` - ` subtitle. For example, `Moon Garden, The - Winter (USA).gb`
-  displays as **The Moon Garden - Winter**. Sorting and shoulder jumps ignore
-  the leading article, so look under **M**.
-- Put an optional `map.txt` in the root, a system or any subfolder. On each
-  line write an exact child name (including extension or emulator suffix),
-  one **tab**, then the label. For example, `Pocket (first)` followed by a
-  tab and `01) Handheld` renames the folder without changing the `first`
-  hint. A label beginning with a dot hides that child. Use UTF-8 up to 1 MiB
-  and labels up to 1,024 bytes. Unreadable folder maps are ignored. Favorites
-  and recent games use the game's own directory map. Collections use their
-  [separate map](#collections). All three show the visible root alias as
-  the system label; hiding a folder doesn't hide explicit paths in lists.
-- Start a folder, game or collection name with digits, `)` and a space to
-  control the order: `02) Zoo` sorts before `10) Arcade` but displays as
-  **Zoo**. An alias replaces the entire name, including any ordering prefix.
-  Apart from the prefix and suffixes to distinguish duplicates, aliases
-  display verbatim. Numbering doesn't reorder a hand-ordered list.
-- Discovery skips dot names, `__MACOSX`, `.disabled` suffixes, symlink entries
-  and special files. It doesn't look inside directories to predict whether
-  they'll be empty. Choose a trusted root; directory filtering isn't a sandbox.
-- The caller chooses file extensions. The [launcher allowlist](../crates/retroflux-frontend/src/menu.rs)
-  includes ZIP for per-game archives. An entire system in a ZIP will also
-  appear as one file, not a browsable directory.
-- In folder listings, an existing visible `.m3u` stands in for its discs
-  when it names at least two distinct images and every entry is an exact
-  filename of an eligible sibling in the same physical directory. Use UTF-8
-  up to 1 MiB, one name per line; blank lines and `#` comments are ignored.
-  Recognized image types are CHD, CUE, ISO, PBP and GDI, subject to the
-  allowlist. A broken list, a path with directories or an unsupported entry
-  hides nothing. No playlist is generated or changed. This only groups rows:
-  it doesn't check core compatibility, validate image contents or change
-  explicit lists of games.
 
 ## Use without the launcher
 
-For navigation without the stock UI, use [retroflux-browser](../crates/retroflux-browser/src/lib.rs).
-Supply a ROM root, a separate trusted local base for preferences, extensions
-and listing options. It reads pages asynchronously, remembers the selected
-entry and exposes favorites, history and artwork. The application supplies
-labels, layout, controls and the decision to launch a game. For lower-level
-discovery, use the following API instead.
-
-[`retroflux-library`](../crates/retroflux-library/src/lib.rs) uses only the
-Rust standard library. Read one level at a time, without a database, content
-hashes, network services or writes to the collection:
+[retroflux-library](../crates/retroflux-library/src/lib.rs) has no window,
+controller, player or emulator dependency. Create a `Catalog` from the ROM
+root and `ListingOptions`. Use it on a worker. Each game is an owned snapshot
+with its display title, metadata and media lookups, whether or not it has
+stored metadata. No parsing or merging is required by the caller:
 
 ```rust
-use retroflux_library::{Entry, read_root};
-
-let extensions = ["gb", "gbc", "zip"];
-let entries = read_root("Roms", &extensions)?;
-if let Some(Entry::Folder(folder)) = entries.first() {
-    let children = folder.read(&extensions)?;
-    // Each child is another Folder or a Game with its original path.
+for game in catalog.games(&["*"]) {
+    let game = game?;
+    if game.is_favorite() {
+        println!("{}: {} plays", game.name, game.play_count());
+    }
 }
 ```
 
-To map directories explicitly, construct a `Folder` with a display name and
-one or more `Source { path, emulator }` values and call `Folder::read`.
-Extensions are case-insensitive and omit the dot; pass `&[]` for folders only.
-Reads are blocking and return an I/O error if any source fails. The launcher
-runs one read at a time off the window thread. Back returns immediately and
-discards late results. If a mount stalls, the next folder waits for that read
-to finish; navigating elsewhere doesn't create more blocked workers. The host
-owns navigation, caching, threading and which emulators it trusts.
+Iteration follows browsing order and reads each folder only when reached.
+Sorting requires a folder listing, and visibility requires the current
+system's index. A read error skips that subtree if the caller continues.
+For paged browsing use `read_root` and `read_folder`. For virtual pages use
+`favorites_report`, `recent_report`, `read_collection_report` or
+`resolve_report` and inspect `skipped_systems`.
+
+`catalog.set_favorite(&game, true)?`, `record_play` and `finish_play` return
+the committed game snapshot. They update the physical game even when given
+a collection entry. Use `catalog.commit(&game, change)?` when you also
+need the updated parent folder. Catalog clones serialize edits and share
+one system index. A commit discards that system's index; the next read
+rebuilds it. Between commits, reads check file size and modification time.
+Both `Game::media` and `Folder::media` create deferred lookups;
+`Media::resolve` does I/O.
+See the [window example](../crates/retroflux-window/examples/library_browser.rs)
+and [asynchronous browser](../crates/retroflux-browser/src/lib.rs).
+
+## Contracts and verification
+
+The reference is [ES-DE at 0b2897d](https://gitlab.com/es-de/emulationstation-de/-/tree/0b2897d7d266607cf239138e0a374a4f69a814ed)
+([MIT notice](../crates/retroflux-library/NOTICE)). This is **data compatibility**,
+not a port of its launcher or every configuration option. Retroflux doesn't
+load custom system XML, execute scripts, expand arcade names, interpret
+directories as games or use alternative emulator labels for launching. It uses the same
+Unix registry across hosts rather than copying platform launch rules.
+
+For [strict XML validation](xml-contracts.md) and headless checks:
+
+```sh
+mise run library:check
+mise run library:bench
+mise run library:bench -- --games 20000
+mise run library:bench -- --games 10000 --systems 5 --media
+ESDE=/path/to/emulationstation-de PUGIXML=/path/to/pugixml mise run library:oracle
+```
+
+The benchmark defaults to 10,000 empty files and a pretty-printed gamelist
+with multiline descriptions and 16 or more fields per game. Use `--compact`
+for the smaller baseline, `--games` for 1–50,000 games per system, `--systems`
+for 1–5 systems and `--media` for cover lookups. Timings exclude fixture
+generation and use a warm OS cache, not real device latency. They include
+iteration, committed favorite and play updates, and recent-game resolution. To measure peak
+RSS on Linux, run `/usr/bin/time -v target/release/examples/library_bench`
+with the same flags after building, not around Cargo. RSS includes fixture
+generation but excludes the UI, artwork decoding and emulator.
+
+The library tests interrupt child processes just before and after replacement
+and reopen the library. They also simulate truncated or altered temporary
+files, conflicting destination changes and failed renames. These tests cover
+process interruption, not power loss or a device that falsely reports data
+as synced.
+
+The Linux oracle uses the
+[same prerequisites as the theme oracle](emulationstation-themes.md#comparing-the-compilers).
+It checks the generated registry against upstream XML and builds the actual
+pinned C++ folder scanner, gamelist parser, sorting and file methods with a
+minimal host. The [shared fixtures](../crates/retroflux-library/tests/oracle.rs)
+compare discovery, sorted order, metadata, visibility, nested and flattened
+paths, counts and media precedence on NES, SNES, Game Boy and PlayStation.
+They also load Retroflux-written game and folder metadata in ES-DE. They
+check collection eligibility, not the complete collection manager,
+ES-DE UI, configuration discovery or launch commands.

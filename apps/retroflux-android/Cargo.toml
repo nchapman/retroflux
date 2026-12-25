@@ -8,24 +8,18 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib"]
 
-[features]
-default = ["gb"]
-gb = ["retroflux-native/gb"]
-nintendo = ["gb", "retroflux-native/nintendo"]
-
 [dependencies]
-retroflux-frontend = { workspace = true, features = ["gpu"] }
+retroflux-frontend = { workspace = true, features = ["gpu", "device-audio"] }
 retroflux-input.workspace = true
-retroflux-native = { workspace = true, features = ["device"] }
+retroflux-libretro.workspace = true
 retroflux-video = { workspace = true, features = ["gpu"] }
 wgpu.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6.1", features = ["native-activity"] }
+jni = "0.22"
+libc = "0.2"
 ndk = { version = "0.9", features = ["rwh_06"] }
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints.rust]
 unsafe_code = "deny"

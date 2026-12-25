@@ -10,12 +10,14 @@ use crate::{Color, Element, Frame, Primitive, Rect, Viewport};
 /// Long-lived font discovery and shaping state. Share one per application.
 pub struct Ui {
     pub(crate) fonts: FontSystem,
+    pub(crate) canvas_cache: crate::canvas::Cache,
 }
 
 impl Default for Ui {
     fn default() -> Self {
         Self {
             fonts: FontSystem::new(),
+            canvas_cache: Default::default(),
         }
     }
 }
@@ -46,6 +48,7 @@ impl Ui {
         let mut frame = Frame {
             viewport,
             paint: vec![],
+            aperture: 0.,
             targets: vec![],
             focus: None,
         };
@@ -195,7 +198,9 @@ impl<M> Layout<'_, M> {
             if element.focused {
                 self.frame.focus = Some(self.frame.targets.len());
             }
-            self.frame.targets.push((clip, message));
+            self.frame
+                .targets
+                .push(crate::frame::Target::fixed(clip, message));
         }
         let pad = layout.padding;
         let content = Rect {
@@ -281,8 +286,26 @@ impl<M> Layout<'_, M> {
         };
         buffer.set_size(Some(content.width), None);
         buffer.shape_until_scroll(self.fonts, false);
-        let height: f32 = buffer.layout_runs().map(|run| run.line_height).sum();
-        for run in buffer.layout_runs() {
+        self.frame.label(buffer, content, clip, color, usize::MAX);
+    }
+}
+
+impl<M> Frame<M> {
+    pub(crate) fn label(
+        &mut self,
+        buffer: &Buffer,
+        content: Rect,
+        clip: Rect,
+        color: Color,
+        lines: usize,
+    ) {
+        let viewport = self.viewport;
+        let height: f32 = buffer
+            .layout_runs()
+            .take(lines)
+            .map(|run| run.line_height)
+            .sum();
+        for run in buffer.layout_runs().take(lines) {
             let baseline = content.y + (content.height - height) / 2.0 + run.line_y;
             let origin = (
                 content.x * viewport.scale,
@@ -290,7 +313,7 @@ impl<M> Layout<'_, M> {
             );
             for glyph in run.glyphs {
                 let physical = glyph.physical(origin, viewport.scale);
-                self.frame.paint.push(Primitive::Glyph {
+                self.paint.push(Primitive::Glyph {
                     key: physical.cache_key,
                     x: physical.x,
                     y: physical.y,

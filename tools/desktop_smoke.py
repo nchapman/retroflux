@@ -67,8 +67,8 @@ def play(home, exe, core, rom, reference, load):
         args = [exe, '--verbose', '--log-file', report, '--config', cfg, '-L', core,
                 '--max-frames', '120', rom]
     else:
-        args = [exe, 'run', '--core', core, '--frames', '120', '--system-dir', 'system',
-                '--save-dir', 'save', '--no-gamepads', '--volume', '0', '--compatibility-report',
+        args = [exe, 'run', '--core', core, '--headless', '--frames', '120',
+                '--system-dir', 'system', '--save-dir', 'save',
                 '--load-state' if load else '--save-state', '0', rom]
     result = subprocess.run(args, cwd=home, env=env, capture_output=True, timeout=60)
     log = (result.stdout + result.stderr).decode(errors='replace')
@@ -80,7 +80,7 @@ def play(home, exe, core, rom, reference, load):
         print(log[-5000:])
         raise ValueError(f'exit={result.returncode}, state={state}, log check failed')
     print('\n'.join(line for line in log.splitlines() if line.startswith(
-        ('Audio queue:', 'Output:', 'warning: audio', '[WARN]', '[ERROR]',
+        ('Frames:', 'Loaded state ', 'Saved state ', '[WARN]', '[ERROR]',
          '[INFO] [Display]', '[INFO] [Audio]', '[INFO] [State]', '[INFO] [GL] Vendor:'))))
 
 

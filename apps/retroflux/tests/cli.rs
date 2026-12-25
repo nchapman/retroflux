@@ -39,11 +39,12 @@ fn unknown_options_are_errors() {
 
 #[test]
 fn frontend_only_handles_browsing_playback_and_inspection() {
-    for command in ["ui", "run", "info", "audio-devices"] {
+    for command in ["ui", "run", "info"] {
         let output = run(&[command, "--help"]);
         assert!(output.status.success(), "{command}: {output:?}");
     }
     for command in [
+        "audio-devices",
         "diff",
         "suite",
         "playtest",
@@ -59,44 +60,78 @@ fn frontend_only_handles_browsing_playback_and_inspection() {
 }
 
 #[test]
-fn launching_requires_a_rom_root_and_an_explicit_existing_emulator_directory() {
-    let output = run(&["ui", "--emulators", "."]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("ROMS"));
-    let file = tempfile::NamedTempFile::new().unwrap();
-    let output = run(&["ui", ".", "--emulators", file.path().to_str().unwrap()]);
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("not an emulator directory"));
+fn ui_help_explains_the_library_root_and_playback_trust() {
+    let output = run(&["ui", "--help"]);
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    for text in [
+        "[ROOT]",
+        "ROMs/",
+        "BIOS/",
+        "Saves/",
+        "ES-DE/",
+        "Theme/",
+        "Trusts",
+        "ROOT/Cores/",
+        "ROOT/retroflux.toml",
+        "--browse-only",
+    ] {
+        assert!(help.contains(text), "{text}: {help}");
+    }
+    for flag in ["--es-de", "--emulators", "--emulator-preferences"] {
+        assert!(!help.contains(flag));
+        let output = run(&["ui", ".", flag, "."]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(flag));
+    }
 }
 
 #[test]
-fn run_requires_a_core_and_headless_requires_a_budget_without_window_flags() {
+fn ui_takes_only_one_root_and_requires_roms_before_opening_a_window() {
+    for args in [["ui", "--show-discs"], ["ui", "--browse-only"]] {
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("ROOT"));
+    }
+    assert_eq!(run(&["ui", ".", "."]).status.code(), Some(2));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let output = run(&["ui", root]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ROMs"));
+
+    fs::create_dir(dir.path().join("roms")).unwrap();
+    for contents in ["[systems", "[emulators]\ngb = 'gambatte'"] {
+        fs::write(dir.path().join("retroflux.toml"), contents).unwrap();
+        let output = run(&["ui", root]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("retroflux.toml"));
+    }
+}
+
+#[test]
+fn run_requires_explicit_headless_even_with_a_budget_replay_or_inspection() {
+    for flags in [
+        &[][..],
+        &["--frames", "3"],
+        &["--replay-input", "input.rfr"],
+        &["--list-options"],
+        &["--list-controllers"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
+            .args(["run", "--core", "missing"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{flags:?}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--headless"));
+    }
+}
+
+#[test]
+fn run_requires_a_core_and_a_valid_budget() {
     for (args, expected) in [
         (&["run", "--headless", "--frames", "1"][..], "--core"),
-        (
-            &[
-                "run",
-                "--core",
-                "missing",
-                "--headless",
-                "--frames",
-                "1",
-                "--fullscreen",
-            ],
-            "--fullscreen",
-        ),
-        (
-            &[
-                "run",
-                "--core",
-                "missing",
-                "--headless",
-                "--frames",
-                "1",
-                "--integer-scale",
-            ],
-            "--integer-scale",
-        ),
         (&["run", "--core", "missing", "--headless"], "--frames"),
         (
             &["run", "--core", "missing", "--headless", "--frames", "many"],
@@ -113,80 +148,39 @@ fn run_requires_a_core_and_headless_requires_a_budget_without_window_flags() {
 }
 
 #[test]
-fn windowed_playback_accepts_optional_budget_and_display_options() {
-    for args in [
-        &[][..],
-        &["--frames", "3"],
-        &["--fullscreen", "--integer-scale"],
-        &[
-            "--bind",
-            "1:B=space",
-            "--bind",
-            "2:start=tab",
-            "--bind-pad",
-            "4:a=south",
-        ],
-        &["--no-gamepads"],
-        &["--controller", "1=257", "--controller", "4=0"],
-        &["--mute"],
-        &[
-            "--volume",
-            "0",
-            "--audio-latency",
-            "16",
-            "--audio-device",
-            "coreaudio:test",
-        ],
+fn run_rejects_removed_interactive_switches() {
+    for flag in [
+        "--game-menu",
+        "--fullscreen",
+        "--integer-scale",
+        "--bind",
+        "--bind-pad",
+        "--no-gamepads",
+        "--mute",
+        "--volume",
+        "--audio-device",
+        "--audio-latency",
+        "--shader",
+        "--video-transfer",
+        "--load-profile",
+        "--save-profile",
+        "--autosave-interval",
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
-            .args(["run", "--core", "missing"])
-            .args(args)
-            .output()
-            .unwrap();
-        // Parsing should reach the loader without requiring a real display.
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("missing"));
-    }
-}
-
-#[test]
-fn rejects_invalid_or_inapplicable_audio_options_before_loading_a_core() {
-    for flags in [
-        &["--volume", "101"][..],
-        &["--audio-latency", "15"],
-        &["--audio-latency", "129"],
-        &["--mute", "--audio-device", "missing"],
-        &["--headless", "--frames", "1", "--volume", "0"],
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
-            .args(["run", "--core", "missing"])
-            .args(flags)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2), "{flags:?}: {output:?}");
-    }
-}
-
-#[test]
-fn rejects_malformed_or_inapplicable_bindings_before_loading_a_core() {
-    for args in [
-        &["--bind", "0:b=x"][..],
-        &["--bind", "5:a=x"],
-        &["--bind", "1:missing=x"],
-        &["--bind", "1:a=escape"],
-        &["--bind", "1:b=f11"],
-        &["--bind-pad", "1:b=z"],
-        &["--bind-pad", "1:a=east", "--no-gamepads"],
-        &["--bind", "b=x"],
-        &["--headless", "--frames", "2", "--bind", "2:a=w"],
-        &["--headless", "--frames", "2", "--bind-pad", "2:a=none"],
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
-            .args(["run", "--core", "missing"])
-            .args(args)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        let output = run(&[
+            "run",
+            "--core",
+            "missing",
+            "--headless",
+            "--frames",
+            "1",
+            flag,
+        ]);
+        assert_eq!(output.status.code(), Some(2), "{flag}: {output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("unexpected argument") && error.contains(flag),
+            "{error}"
+        );
     }
 }
 
@@ -208,7 +202,7 @@ fn rejects_malformed_or_conflicting_controller_flags_before_loading_a_core() {
         &["--list-controllers", "--set-option", "x=y"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
-            .args(["run", "--core", "missing"])
+            .args(["run", "--headless", "--core", "missing"])
             .args(flags)
             .output()
             .unwrap();
@@ -248,7 +242,7 @@ fn inspection_and_failed_disconnect_leave_an_unregistered_core_without_saves() {
             .unwrap()
     };
 
-    let listing = pulse(&["--list-controllers"]);
+    let listing = pulse(&["--headless", "--list-controllers"]);
     assert!(listing.status.success(), "{listing:?}");
     let stdout = String::from_utf8(listing.stdout).unwrap();
     assert!(stdout.contains("No controller types registered."));
@@ -321,88 +315,12 @@ fn runs_pulse_headlessly_with_and_without_content() {
 }
 
 #[test]
-fn native_requires_content_and_rejects_external_only_flags() {
-    for flags in [
-        &[][..],
-        &["test.gb", "--core", "plugin"],
-        &["test.gb", "--frames", "1"],
-        &["test.gb", "--headless", "--frames", "1"],
-        &["test.gb", "--system-dir", "."],
-        &["test.gb", "--no-save-ram"],
-        &["test.gb", "--list-options"],
-        &["test.gb", "--volume", "50"],
+fn run_requires_an_explicit_libretro_core() {
+    for args in [
+        &["run", "game.pulse"][..],
+        &["run", "--native", "game.pulse"],
     ] {
-        let output = run(&[&["run", "--native"][..], flags].concat());
-        assert_eq!(output.status.code(), Some(2), "{flags:?}: {output:?}");
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(error.contains("--native"), "{error}");
-    }
-}
-
-#[test]
-fn native_selection_validates_content_before_opening_a_window_or_library() {
-    let output = run(&[
-        "run",
-        "--native",
-        "unknown.so",
-        "--fullscreen",
-        "--mute",
-        "--no-gamepads",
-        "--save-dir",
-        ".",
-    ]);
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("unsupported native content"), "{error}");
-    for ext in retroflux_native::EXTENSIONS {
-        assert!(error.contains(ext), "{error}");
-    }
-}
-
-#[test]
-fn native_rejects_oversized_members_before_reading_their_payload() {
-    use std::io::Write;
-    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("bad.zip");
-    let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    zip.start_file("game.pulse", options).unwrap();
-    zip.write_all(b"oversized").unwrap();
-    let mut bytes = zip.finish().unwrap().into_inner();
-    // Reading through the payload would report a CRC error instead.
-    let start = bytes.windows(9).position(|s| s == b"oversized").unwrap();
-    bytes[start] ^= 1;
-    fs::write(&path, bytes).unwrap();
-    let output = run(&["run", "--native", path.to_str().unwrap()]);
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("cartridge size"),
-        "{output:?}"
-    );
-}
-
-#[test]
-fn native_rejects_unsafe_ambiguous_disc_and_oversized_zip_content_before_window() {
-    use std::io::Write;
-    use zip::{ZipWriter, write::SimpleFileOptions};
-
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("game.ZIP");
-    for (names, size, message) in [
-        (&["game.pulse", "../bad.txt"][..], 1, "unsafe ZIP"),
-        (&["game.pulse", "other.PULSE"], 1, "multiple matching ZIP"),
-        (&["disc.cue", "disc.chd"], 1, "no matching ZIP"),
-        (&["game.pulse"], 2, "cartridge size"),
-    ] {
-        let mut zip = ZipWriter::new(fs::File::create(&path).unwrap());
-        for name in names {
-            zip.start_file(*name, SimpleFileOptions::default()).unwrap();
-            zip.write_all(&[3; 2][..size]).unwrap();
-        }
-        zip.finish().unwrap();
-        let output = run(&["run", "--native", path.to_str().unwrap()]);
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(error.contains(message), "{error}");
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
     }
 }

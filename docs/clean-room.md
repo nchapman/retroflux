@@ -86,34 +86,22 @@ use at most two pairs per pill and a badge about two thirds of its height.
 shows Back and Okay; [settings](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/player/player.c#L6068-L6079)
 instead center the current description along the bottom.
 
-What makes a collection portable? The [LessUI instructions](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/skeleton/BASE/README.md#L292-L305)
-describe text lists of ROM paths. The [launcher](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/launcher.c#L376-L401)
-uses a shared filename map and skips the alphabet index. Its
-[directory indexing](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/directory_index.c#L184-L240)
-can hide or rename entries and sort renamed lists. Retroflux restricts
-[listed paths](../crates/retroflux-library/src/tests/collections.rs) to
-eligible games beneath the configured root, not arbitrary files or tools.
-These are source observations, not binary comparisons.
+Which files identify a system or a game? Retroflux's [library](library.md)
+uses [ES-DE at 0b2897d](https://gitlab.com/es-de/emulationstation-de/-/tree/0b2897d7d266607cf239138e0a374a4f69a814ed).
+The Unix system definitions provide canonical IDs, display names, theme keys
+and extensions. See the [notice](../crates/retroflux-library/NOTICE).
+We traced SystemData's folder and gamelist discovery, FileData's names
+and media paths, MetaData and GamelistFileParser's XML semantics, FileSorts
+and CollectionSystemsManager's sort and inclusion rules. The
+[library oracle](../tools/library-oracle/check.sh) exercises the actual
+upstream gamelist and media code with temporary fixtures. Discovery,
+[collections](../crates/retroflux-library/src/tests/collections.rs) and
+[XML profiles](xml-contracts.md) have separate contract tests.
 
-Should catalog articles remain at the end of a game title? Pastime’s
-[display-name tests](https://github.com/nchapman/Pastime/blob/1350fa06ef939fcfdf76e6a48b1344e5b6a35317/pastime/tests/test_display_name.c#L68-L86)
-put English articles first, including before subtitles. Its
-[scan tests](https://github.com/nchapman/Pastime/blob/1350fa06ef939fcfdf76e6a48b1344e5b6a35317/pastime/tests/test_scan.c#L578-L626)
-distinguish display labels from article-free sort keys and preserve aliases.
-LessUI’s [letter jumps](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/launcher_utils.c#L16-L37)
-also use the sort key. These are source observations, not binary comparisons.
-
-How many recent games should fit, and how is a thumbnail associated
-with a game? LessUI's [launcher](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/launcher.c#L521)
-keeps 24 entries. Its [file conventions](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/launcher/launcher_file_utils.h#L80-L90)
-describe a sibling `.res` directory and appending `.png` to the complete
-filename. Retroflux independently uses first-frame history, local relative
-paths and a bounded, asynchronous PNG reader.
-
-How do display conventions affect game identity? Building on the filename
-maps and sort keys described above, Retroflux treats local aliases and
-numeric ordering prefixes as [listing metadata](../crates/retroflux-library/src/tests.rs).
-They don't select an emulator or change a physical path. The
+Retroflux keeps folder scans lazy, allows only physical regular game files
+and uses local overrides rather than modifying the library. It stores up
+to 24 first-frame recent paths locally. Desktop launch policy comes only
+from trusted settings and installed defaults, not XML. The
 [libretro disk API](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h#L7389-L7407)
 notes that editing an M3U may change which image an index identifies.
 Retroflux [groups discs](../crates/retroflux-library/src/tests/)
@@ -171,10 +159,10 @@ not binary parity for these commands.
   rather than multiplying FPS by a fractional override.
   [Target rates](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3333-L3358) describe output, not input.
   RetroArch starts with a configured audio rate and [updates it after device negotiation](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/audio/audio_driver.c#L737-L746).
-  Retroflux has no configured fallback. Live playback keeps the last negotiated
-  rate [even when stepping without audio](../apps/retroflux/src/windowed/transport/tests/recovery.rs).
-  Desktop input recordings don't pin a device, so neither recording nor replay
-  advertises a device rate. We have no configured display target.
+  Retroflux has no configured fallback. The [session](../crates/retroflux-libretro/src/loader/session.rs)
+  accepts a host-supplied output rate; the [environment tests](../crates/retroflux-libretro/src/loader/environment.rs)
+  distinguish that target from the presence of a live audio buffer. Headless
+  recording and replay don't advertise a device rate. We have no configured display target.
   Do not infer [JIT permission](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3518-L3528) from the OS:
   the [header](../crates/retroflux-libretro-sys/libretro.h#L2537-L2544)
   calls for verification.
@@ -213,8 +201,8 @@ assertions do not cover every callback below.
   can occur inside a driver restart (see release observations below). The
   [export](../crates/retroflux-libretro-export/tests/geometry.rs) answers
   no-content probes without replacing the live environment or borrowing
-  emulator state. The [windowed timing test](../apps/retroflux/src/windowed/transport/tests/recovery.rs)
-  checks manual steps and resume against the [reference interval reset](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L7217-L7243).
+  emulator state. Compare the [session frame-time reset](../crates/retroflux-libretro/src/loader/session.rs)
+  with RetroArch's [reference interval reset](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L7217-L7243).
 - **Content.** [Override registration and queries](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3391-L3431)
   are paired by the [ABI](../crates/retroflux-libretro-sys/libretro.h#L2227-L2246).
   Follow the [selected member's extension](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_content.c#L832-L904)
@@ -338,7 +326,8 @@ handles resize and destroys GL resources before the context. Vulkan creates
 and [waits idle before swapchain teardown](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L2581-L2615).
 Neither API requires a separate full-frame transport copy in that path.
 
-For offscreen rendering Retroflux normally [loads before opening the window](../apps/retroflux/src/windowed.rs).
+For offscreen rendering, the [launcher](../apps/retroflux/src/launcher/host.rs)
+keeps presentation separate from the libretro device.
 The [negotiated Vulkan device](../crates/retroflux-libretro/src/loader/vulkan/context.rs)
 has no presentation surface. The GL context is offscreen and the presenter
 may retain a texture across steps. Normal GPU transfer costs one producer
@@ -348,7 +337,7 @@ up to five display textures are reused at stable dimensions. External FD
 support and matching device and driver IDs are prerequisites, not libretro
 requirements.
 
-A direct path needs a window-aware startup option **before** negotiation.
+Direct presentation needs access to the window **before** negotiation.
 Adopting an arbitrary core-created device after the fact does not meet
 [wgpu-hal 31.0.1's device contract](https://docs.rs/wgpu-hal/31.0.1/wgpu_hal/vulkan/struct.Adapter.html#method.device_from_raw):
 queue family, enabled extensions and features must be known and compatible.
@@ -361,7 +350,7 @@ and [Vulkan driver](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442
 run intermediate effects and the viewport pass before drawing the menu.
 This ordering is a frontend choice, not a requirement of libretro.
 The [Wayland renderer](architecture.md#hardware-transfer-and-effects)
-follows it with Retroflux's WGSL effects and GameScreen. A retained,
+follows it with Retroflux's WGSL effects and Clean overlays. A retained,
 unfiltered image on the same device lets the session redraw or capture
 after the core reuses its source. The GL implementation isolates drawing
 state in a sharing EGL context. Vulkan retains submission resources by
@@ -399,9 +388,7 @@ These were separate local probes, not additions to the automated oracle.
   fullscreen, right Shift for Select and no player-one keyboard defaults
   for L2/R2/L3/R3. F5, F6 and F11 belong to desktop menu, slot decrement
   and mouse grab respectively. See the pinned [pad defaults][pad] and
-  [hotkeys][keys]. [Binding tests](../apps/retroflux/src/controls/tests.rs)
-  also cover the Retroflux policy that an explicit game binding takes
-  precedence over a conflicting shortcut.
+  [hotkeys][keys].
 - With the same fixture settings, config saving off, stdin commands enabled,
   `pause_nonactive = false`, Pulse memory content and `--max-frames 20`,
   send FRAMEADVANCE three times then PAUSE_TOGGLE during playback. Use
@@ -411,22 +398,15 @@ These were separate local probes, not additions to the automated oracle.
   The process exited successfully. This checks command behavior, not
   physical key events, audio-device buffers or equivalence of frame limits.
   See [pause and step][step] and [paused audio output][audio].
-  Retroflux [tests](../apps/retroflux/src/windowed/tests.rs) count one
-  recording input per actual step and [flush queued sound](../crates/retroflux-audio/src/sound/tests.rs).
-- Known differences: the release defaults to pausing when inactive and
-  confirming keyboard exit. Retroflux currently clears game input on focus
-  loss without pausing and exits on one Esc. Do not infer full frontend
-  parity from the matching shortcuts.
 
-**Additional windowed controls.** Exported settings confirm H for
-reset, Space/L for toggle/hold fast-forward, F2/F4 for save/load, F6/F7
-for slot selection and F9 for mute. Source observations and [Retroflux choices](cli.md#windowed-shortcuts):
+**Additional RetroArch controls.** Exported settings confirm H for reset,
+Space/L for toggle/hold fast-forward, F2/F4 for save/load, F6/F7 for slot
+selection and F9 for mute. See [Retroflux library playback](cli.md#windowed-shortcuts)
+for the current desktop controls.
 
 - [Keyboard reset][reset] shares the quit confirmation setting. When
   paused, [reset and successful state load][refresh] request different
   refresh intervals before pausing again (eight frames and one respectively).
-  Retroflux requires a second H within three seconds, but never
-  advances automatically on reset or load while paused.
 - [Fast-forward][speed] distinguishes toggle and hold, lets the core inhibit
   switching and has separate audio policy. The release exported a zero
   ratio (unlimited), frame skipping enabled, and both audio muting and

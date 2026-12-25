@@ -1,5 +1,5 @@
 #!/bin/sh
-# NativeActivity needs only a manifest, resources and the Rust shared library.
+# Package the host and explicitly trusted libretro shared libraries.
 set -eu
 
 app=apps/retroflux-android
@@ -18,28 +18,48 @@ export AR_aarch64_linux_android="$bin/llvm-ar"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS='-C link-arg=-Wl,-z,max-page-size=16384'
 
-# Usage: build.sh [check] [nintendo]. Never opt in via an ambient setting.
-check=false
 if [ "${1:-}" = check ]; then
-    check=true
-    shift
+    [ "$#" -eq 1 ] || { echo 'Usage: build.sh check' >&2; exit 1; }
+    exec cargo clippy --locked --target "$target" --release -p retroflux-android \
+        -p retroflux-pulse-libretro -- -D warnings
 fi
-case "$#:${1:-}" in
-    0:) ;;
-    1:nintendo|1:full) set -- --features "$1" ;; # full exists only in private archives
-    *) echo 'Usage: build.sh [check] [nintendo]' >&2; exit 1 ;;
-esac
-if "$check"; then
-    exec cargo clippy --locked --target "$target" --release -p retroflux-android "$@" -- -D warnings
-fi
-cargo build --locked --release --target "$target" -p retroflux-android "$@"
-mkdir -p "$out/lib/arm64-v8a"
-lib=libretroflux_android.so
-"$bin/llvm-strip" -o "$out/lib/arm64-v8a/$lib" "${CARGO_TARGET_DIR:-target}/$target/release/$lib"
+
+# Use a fresh staging directory: a previous build never authorizes a core.
+mkdir -p "$out"
+stage=$(mktemp -d "$out/apk.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+libs=$stage/lib/arm64-v8a
+mkdir -p "$libs"
+for core do
+    name=${core##*/}
+    case "$name" in
+        retroflux_*_libretro_android.so) name=lib${name%_android.so}.so ;;
+        libretroflux_*_libretro.so) ;;
+        *) echo "Expected an Android libretro core, got: $core" >&2; exit 1 ;;
+    esac
+    case "$name" in
+        *[!a-z0-9_.]*|libretroflux_pulse_libretro.so) echo "Invalid or reserved core: $name" >&2; exit 1 ;;
+    esac
+    if [ -e "$libs/$name" ]; then
+        echo "Duplicate core: $name" >&2; exit 1
+    fi
+    if ! "$bin/llvm-readelf" -h "$core" | awk '
+        /Type:.*DYN/ { shared = 1 }
+        /Machine:.*AArch64/ { arm64 = 1 }
+        END { exit !(shared && arm64) }'; then
+        echo "Expected an ARM64 library: $core" >&2; exit 1
+    fi
+    cp "$core" "$libs/$name"
+done
+
+cargo build --locked --release --target "$target" -p retroflux-android -p retroflux-pulse-libretro
+for lib in libretroflux_android.so libretroflux_pulse_libretro.so; do
+    "$bin/llvm-strip" -o "$libs/$lib" "${CARGO_TARGET_DIR:-target}/$target/release/$lib"
+done
 aapt2 compile --dir "$app/res" -o "$out/resources.zip"
 aapt2 link --manifest "$app/AndroidManifest.xml" -I "$sdk/platforms/${ANDROID_PLATFORM:-android-31}/android.jar" \
     -o "$out/base.apk" "$out/resources.zip"
-jar uf "$out/base.apk" -C "$out" "lib/arm64-v8a/$lib"
+jar uf "$out/base.apk" -C "$stage" lib
 zipalign -f 4 "$out/base.apk" "$out/aligned.apk"
 
 # Local development only. Keep a stable signing identity across cargo clean.

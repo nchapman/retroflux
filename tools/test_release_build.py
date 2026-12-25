@@ -53,7 +53,7 @@ class ReleaseTests(unittest.TestCase):
 
     def build_psx(self, symbols):
         # Simulate only external commands, including the native ABI worker. Exercise
-        # real header checks, staging, Android export checks and archive handling.
+        # real header checks, staging, cross-target export checks and archive handling.
         def command(args, **kwargs):
             if args[0] == "rustc":
                 stdout = "host: x86_64-unknown-linux-gnu\nrelease: 1.99.0\n"
@@ -80,13 +80,14 @@ class ReleaseTests(unittest.TestCase):
                 (output / "libretroflux_psx_libretro.so").write_bytes(elf)
                 stdout = None
             elif args[0] == sys.executable:
+                self.assertEqual(args[-3].parent.name, "linux-x86_64")
                 self.assertEqual(args[-3].name, "retroflux_psx_libretro.so")
                 self.assertEqual(args[-1], "")
                 stdout = b'["retroflux-psx", "0.2.0", "chd|cue|bin", true]'
             else:
                 self.assertEqual(Path(args[0]).name, "llvm-nm")
                 self.assertIn("--defined-only", args)
-                stdout = symbols if "android" in str(args[-1]) else "".join(
+                stdout = symbols if args[-1].parent.name == "android-arm64" else "".join(
                     f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS)
             return subprocess.CompletedProcess(args, 0, stdout=stdout)
 
@@ -202,6 +203,15 @@ class ReleaseTests(unittest.TestCase):
                     "notices/vendor/crate/LICENSES/Apache-2.0.txt", "notices/vendor/font/FiraMono-LICENSE",
                     "notices/vendor/retroflux-libretro-sys/libretro.h"})
 
+    def test_frontend_rejects_core_cross_targets_before_building(self):
+        self.write("Cargo.toml", '[workspace.package]\nversion="0.2.0"')
+        rust = "host: x86_64-unknown-linux-gnu\nrelease: 1.99.0\n"
+        with patch("subprocess.check_output", return_value=rust):
+            for ndk, sdk in ((self.work / "ndk", None), (None, self.work / "sdk")):
+                with self.subTest(ndk=ndk, sdk=sdk), self.assertRaisesRegex(ValueError, "Linux core build"):
+                    release.build(self.src, self.out, release.FRONTEND, VERSION, ndk, self.work, sdk)
+        self.assertEqual(list(self.out.iterdir()), [])
+
     def test_windows_frontend_probes_pulse_and_packages_only_dynamic_build(self):
         self.write("Cargo.toml", '[workspace.package]\nversion="0.2.0"')
         self.write("LICENSE", "MIT")
@@ -229,6 +239,8 @@ class ReleaseTests(unittest.TestCase):
                 stdout = b'["Pulse", "0.2.0", "pulse", false]'
             else:
                 self.assertEqual(args[3].name, "retroflux_pulse_libretro.dll")
+                if args[1] == "run":
+                    self.assertEqual(args[4:], ["--headless", "--frames", "60"])
                 steps.append((args[0].name, args[1]))
                 stdout = "Frames: 60\n"
             return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
@@ -239,7 +251,12 @@ class ReleaseTests(unittest.TestCase):
         with zipfile.ZipFile(self.out / "retroflux-0.2.0-windows-x86_64.zip") as archive:
             self.assertIn("retroflux.exe", archive.namelist())
             self.assertIn("retroflux-lab.exe", archive.namelist())
-            self.assertIn("retroflux_pulse_libretro.dll", archive.namelist())
+            self.assertEqual([name for name in archive.namelist() if name.endswith(".dll")],
+                             ["Cores/retroflux_pulse_libretro.dll"])
+            install = archive.read("INSTALL.md")
+            self.assertIn(rb".\retroflux.exe ui ROOT", install)
+            self.assertIn(rb".\retroflux.exe run --core .\Cores/retroflux_pulse_libretro.dll --headless --frames 60", install)
+            self.assertNotIn(b"Omit --headless", install)
             self.assertNotIn("retroflux.pdb", archive.namelist())
 
     def test_bad_android_exports_roll_back_native_zip(self):

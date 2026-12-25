@@ -7,6 +7,7 @@ pub struct Viewport {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) scale: f32,
+    pub(crate) zoom: f32,
 }
 
 impl Viewport {
@@ -18,6 +19,7 @@ impl Viewport {
             width,
             height,
             scale,
+            zoom,
         };
         let (w, h) = viewport.logical_size();
         (width > 0
@@ -28,6 +30,11 @@ impl Viewport {
             && w.is_finite()
             && h.is_finite())
         .then_some(viewport)
+    }
+
+    /// Physical pixels per logical unit, for sizing raster assets.
+    pub fn scale(self) -> f32 {
+        self.scale
     }
 
     pub fn logical_size(self) -> (f32, f32) {
@@ -51,7 +58,7 @@ impl Viewport {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Rect {
+pub struct Rect {
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -77,7 +84,7 @@ impl Rect {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[cfg_attr(
     not(any(feature = "gpu", feature = "gles", feature = "software")),
     allow(dead_code)
@@ -103,30 +110,110 @@ pub(crate) enum Primitive {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Button {
+    Fixed(Rect),
+    Row {
+        list: Rect,
+        index: usize,
+        part: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Target<M> {
+    pub bounds: Rect,
+    pub action: M,
+    pub button: Button,
+}
+
+impl<M> Target<M> {
+    pub fn fixed(bounds: Rect, action: M) -> Self {
+        Self {
+            bounds,
+            action,
+            button: Button::Fixed(bounds),
+        }
+    }
+}
+
 /// The result of one layout. Pointer coordinates are physical window pixels,
 /// just like the positions reported by the host window system.
+#[derive(Clone)]
 pub struct Frame<M> {
     pub(crate) viewport: Viewport,
     pub(crate) paint: Vec<Primitive>,
-    pub(crate) targets: Vec<(Rect, M)>,
+    pub(crate) aperture: f32,
+    pub(crate) targets: Vec<Target<M>>,
     pub(crate) focus: Option<usize>,
 }
 
 impl<M> Frame<M> {
-    /// The same message a click on the focused target would produce.
-    pub fn confirm(&self) -> Option<&M> {
-        self.focus.map(|i| &self.targets[i].1)
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
     }
 
-    fn target(&self, x: f32, y: f32) -> Option<&(Rect, M)> {
+    /// Move a complete layer in logical coordinates, snapping the translation
+    /// once so adjacent edges stay together. Includes its clips and targets.
+    pub fn translate(&mut self, x: f32, y: f32) {
+        let dx = (x * self.viewport.scale).round();
+        let dy = (y * self.viewport.scale).round();
+        let shift = |rect: &mut Rect| {
+            rect.x += dx;
+            rect.y += dy;
+        };
+        for primitive in &mut self.paint {
+            match primitive {
+                Primitive::Image { bounds, clip, .. } | Primitive::Rect { bounds, clip, .. } => {
+                    shift(bounds);
+                    shift(clip);
+                }
+                Primitive::Glyph { x, y, clip, .. } => {
+                    *x = x.saturating_add(dx as i32);
+                    *y = y.saturating_add(dy as i32);
+                    shift(clip);
+                }
+            }
+        }
+        for target in &mut self.targets {
+            shift(&mut target.bounds);
+            match &mut target.button {
+                Button::Fixed(bounds) | Button::Row { list: bounds, .. } => shift(bounds),
+            }
+        }
+    }
+
+    /// Retain only the presentation of an outgoing view, not its actions.
+    pub fn clear_targets(&mut self) {
+        self.targets.clear();
+        self.focus = None;
+    }
+
+    /// Paint another layer on this viewport. Its targets take precedence,
+    /// but a non-focused overlay does not steal keyboard focus.
+    pub fn overlay(&mut self, other: Self) {
+        assert_eq!(self.viewport, other.viewport);
+        if let Some(index) = other.focus {
+            self.focus = Some(self.targets.len() + index);
+        }
+        self.paint.extend(other.paint);
+        self.targets.extend(other.targets);
+    }
+
+    /// The same message a click on the focused target would produce.
+    pub fn confirm(&self) -> Option<&M> {
+        self.focus.map(|i| &self.targets[i].action)
+    }
+
+    fn target(&self, x: f32, y: f32) -> Option<&Target<M>> {
         self.targets
             .iter()
             .rev()
-            .find(|(bounds, _)| bounds.contains(x, y))
+            .find(|target| target.bounds.contains(x, y))
     }
 
     pub fn hit_test(&self, x: f32, y: f32) -> Option<&M> {
-        self.target(x, y).map(|(_, message)| message)
+        self.target(x, y).map(|target| &target.action)
     }
 
     /// Retain this until release; drop it on cancellation or loss of focus.
@@ -134,17 +221,18 @@ impl<M> Frame<M> {
     where
         M: Clone,
     {
-        self.target(x, y).cloned().map(Press)
+        let target = self.target(x, y)?;
+        Some(Press(target.button, target.action.clone()))
     }
 }
 
 /// A single pointer or touch press. Identical messages on distinct buttons
 /// don't activate one another when dragged across the screen.
-pub struct Press<M>((Rect, M));
+pub struct Press<M>(Button, M);
 
 impl<M: PartialEq> Press<M> {
     pub fn release(self, frame: &Frame<M>, x: f32, y: f32) -> Option<M> {
-        let target = self.0;
-        (frame.target(x, y) == Some(&target)).then_some(target.1)
+        let target = frame.target(x, y)?;
+        (target.button == self.0 && target.action == self.1).then_some(self.1)
     }
 }

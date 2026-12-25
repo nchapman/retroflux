@@ -7,8 +7,6 @@ use std::time::{Duration, Instant};
 
 use retroflux_oracle::{Frontend, SCENARIOS, Scenario};
 
-mod playback;
-
 const ROOT: &str = "target/oracle";
 const APP: &str = "RetroArch.app";
 const EXE: &str = "RetroArch.app/Contents/MacOS/RetroArch";
@@ -77,10 +75,7 @@ fn execute(command: &mut Command, timeout: Duration) -> io::Result<i32> {
 }
 
 fn config(home: &Path, scenario: Scenario) -> io::Result<String> {
-    retroarch_config(home, scenario == Scenario::Memory)
-}
-
-fn retroarch_config(home: &Path, save: bool) -> io::Result<String> {
+    let save = scenario == Scenario::Memory;
     let path = home
         .to_str()
         .filter(|s| !s.contains(['"', '\n', '\r', '\\']))
@@ -319,12 +314,7 @@ fn cli() -> io::Result<()> {
     match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [cmd] if cmd == "capture" => capture(&root),
         [cmd] if cmd == "compare" => compare(&latest(&root)?),
-        [cmd, core, content] if cmd == "playback" => {
-            playback::run(&root, Path::new(core), Path::new(content))
-        }
-        _ => Err(Error::other(
-            "usage: retroflux-oracle capture|compare|playback CORE FIXTURE",
-        )),
+        _ => Err(Error::other("usage: retroflux-oracle capture|compare")),
     }
 }
 

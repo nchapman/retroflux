@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import build_binaries as builder
 import desktop_smoke
@@ -21,6 +22,23 @@ class CandidateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "source checksum mismatch: retroflux-"):
                 builder.unpack(root, root)
             self.assertEqual(list(root.iterdir()), [archive])
+
+    def test_historical_frontend_retains_flat_pulse_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            host = "x86_64-unknown-linux-gnu"
+            release = root / "target" / host / "release"
+            release.mkdir(parents=True)
+            for app in ("retroflux", "retroflux-lab"):
+                (release / app).write_bytes(b"app")
+            elf = bytearray(64)
+            elf[:7] = b"\x7fELF\x02\x01\x01"
+            elf[16:20] = bytes([3, 0, 62, 0])
+            (release / "libretroflux_pulse_libretro.so").write_bytes(elf)
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "Frames: 60", "")) as run:
+                builder.frontend(root, root, host, {}, root)
+            self.assertNotIn("--features", run.call_args_list[0].args[0])
+            self.assertEqual((root / "retroflux_pulse_libretro.so").read_bytes(), elf)
 
     def test_stalled_tool_has_a_deadline(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -93,6 +111,18 @@ class PlaybackTests(unittest.TestCase):
             self.assertIn('audio_enable = "true"', cfg.splitlines())
             self.assertIn('suspend_screensaver_enable = "false"', cfg.splitlines())
             self.assertIn('desktop_menu_enable = "false"', cfg.splitlines())
+
+    def test_retroflux_probes_are_bounded_and_headless(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for load, phase in ((False, 'Saved'), (True, 'Loaded')):
+                output = f'{phase} state 0: test\nFrames: 120\n'.encode()
+                with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess(
+                        [], 0, output, b'')) as run:
+                    desktop_smoke.play(Path(tmp), 'retroflux', 'core', 'rom', False, load)
+                self.assertEqual(run.call_args.args[0], [
+                    'retroflux', 'run', '--core', 'core', '--headless', '--frames', '120',
+                    '--system-dir', 'system', '--save-dir', 'save',
+                    '--load-state' if load else '--save-state', '0', 'rom'])
 
     def test_retroflux_requires_requested_phase_and_frame_count(self):
         log = 'Saved state 0: test\nFrames: 120\n'

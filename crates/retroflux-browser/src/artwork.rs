@@ -1,12 +1,11 @@
-use std::fs;
-use std::io::{Cursor, Read};
-use std::path::{Path, PathBuf};
+pub mod raster;
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::Game;
+
 const DEBOUNCE: Duration = Duration::from_millis(100);
-const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SIDE: u32 = 2048;
 
 /// Cover width, height (at most 512 each), and tightly packed RGBA8 pixels.
@@ -14,7 +13,7 @@ pub type Image = (u32, u32, Arc<[u8]>);
 
 #[derive(Default)]
 pub(super) struct Artwork {
-    game: Option<PathBuf>,
+    game: Option<Game>,
     due: Option<Instant>,
     worker: Option<Worker>,
     loading: bool,
@@ -22,19 +21,12 @@ pub(super) struct Artwork {
 }
 
 impl Artwork {
-    pub fn select(&mut self, game: Option<&Path>) {
-        // The full filename, including the ROM extension, must fit with .png.
-        let game = game.filter(|path| {
-            path.file_name().is_some_and(|name| {
-                name.len() + ".png".len() <= 255
-                    && !(cfg!(windows) && name.as_encoded_bytes().contains(&b':'))
-            })
-        });
-        if self.game.as_deref() == game {
+    pub fn select(&mut self, game: Option<&Game>) {
+        if self.game.as_ref() == game {
             return;
         }
         self.image = None;
-        self.game = game.map(Path::to_owned);
+        self.game = game.cloned();
         self.due = game.map(|_| Instant::now() + DEBOUNCE);
     }
 
@@ -82,13 +74,13 @@ impl Artwork {
 }
 
 struct Worker {
-    requests: mpsc::SyncSender<PathBuf>,
+    requests: mpsc::SyncSender<Game>,
     results: mpsc::Receiver<Option<Image>>,
 }
 
 impl Worker {
     fn start() -> Option<Self> {
-        let (requests, rx) = mpsc::sync_channel::<PathBuf>(1);
+        let (requests, rx) = mpsc::sync_channel::<Game>(1);
         let (tx, results) = mpsc::sync_channel(1);
         // Dropping the channels lets the worker exit without joining on I/O.
         thread::Builder::new()
@@ -105,63 +97,14 @@ impl Worker {
     }
 }
 
-fn load(game: &Path) -> Option<Image> {
-    let dir = game.parent()?.join(".res");
-    if !fs::symlink_metadata(&dir).ok()?.is_dir() {
-        return None;
-    }
-    let mut name = game.file_name()?.to_owned();
-    name.push(".png");
-    let path = dir.join(name);
-    let meta = fs::symlink_metadata(&path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_BYTES {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return None;
-    }
-    decode(&bytes)
+fn load(game: &Game) -> Option<Image> {
+    game.media("image")?
+        .find_map(|path| decode(&raster::read(path)?))
 }
 
 fn decode(bytes: &[u8]) -> Option<Image> {
-    let mut decoder = png::Decoder::new(Cursor::new(bytes));
-    decoder.set_limits(png::Limits {
-        bytes: 16 * 1024 * 1024,
-    });
-    decoder.ignore_checksums(false);
-    decoder.set_ignore_text_chunk(true);
-    decoder.set_ignore_iccp_chunk(true);
-    decoder.set_transformations(
-        png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
-    );
-    let (width, height) = decoder.read_header_info().ok()?.size();
-    if width > MAX_SIDE || height > MAX_SIDE {
-        return None;
-    }
-    let mut reader = decoder.read_info().ok()?;
-    if reader.info().animation_control.is_some() {
-        return None;
-    }
-    let mut pixels = vec![0; reader.output_buffer_size()?];
-    let frame = reader.next_frame(&mut pixels).ok()?;
-    reader.finish().ok()?;
-    let rgba = match frame.color_type {
-        png::ColorType::Rgba => pixels,
-        png::ColorType::GrayscaleAlpha => pixels
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|&[gray, alpha]| [gray, gray, gray, alpha])
-            .collect(),
-        _ => return None,
-    };
-    Some(thumbnail(width, height, rgba))
+    let image = raster::decode(bytes, MAX_SIDE, |_, _| None)?;
+    Some(thumbnail(image.width, image.height, image.pixels))
 }
 
 // Fit the renderer’s 512-pixel texture limit off the window thread.
@@ -186,6 +129,8 @@ fn thumbnail(width: u32, height: u32, pixels: Vec<u8>) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::path::Path;
 
     fn png(color: png::ColorType, width: u32, pixels: &[u8]) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -199,13 +144,18 @@ mod tests {
         bytes
     }
 
+    fn game(base: &Path, name: &str) -> Game {
+        let system = retroflux_library::System::new(base.join("roms/gb"), base.join("ES-DE"));
+        Game::new(system.root.join(name), Arc::new(system))
+    }
+
     #[test]
-    fn loads_full_filename_once_and_clears_on_deselection() {
+    fn loads_media_by_stem_once_and_clears_on_deselection() {
         let root = tempfile::tempdir().unwrap();
-        let game = root.path().join("A.b.gb");
-        let dir = root.path().join(".res");
-        fs::create_dir(&dir).unwrap();
-        let path = dir.join("A.b.gb.png");
+        let game = game(root.path(), "A.b.gb");
+        let dir = game.system.media.join("covers");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("A.b.png");
         fs::write(&path, png(png::ColorType::Rgb, 1, &[1, 2, 3])).unwrap();
         let mut art = Artwork::default();
         art.select(Some(&game));
@@ -228,6 +178,48 @@ mod tests {
     }
 
     #[test]
+    fn stock_art_prefers_miximages_and_falls_back_past_undecodable_media() {
+        let root = tempfile::tempdir().unwrap();
+        let game = game(root.path(), "Series/A.gb");
+        for (kind, gray) in [
+            ("covers", 1),
+            ("titlescreens", 2),
+            ("screenshots", 3),
+            ("miximages", 4),
+        ] {
+            let dir = game.system.media.join(kind).join("Series");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("A.png"),
+                png(png::ColorType::Grayscale, 1, &[gray]),
+            )
+            .unwrap();
+        }
+        assert_eq!(load(&game).unwrap().2[0], 4);
+        fs::write(game.system.media.join("miximages/Series/A.png"), b"bad").unwrap();
+        assert_eq!(load(&game).unwrap().2[0], 3);
+    }
+
+    #[test]
+    fn stock_art_tries_other_extensions_before_the_next_kind() {
+        let root = tempfile::tempdir().unwrap();
+        let game = game(root.path(), "Series/A.gb");
+        let dir = game.system.media.join("miximages/Series");
+        fs::create_dir_all(&dir).unwrap();
+        let cover = game.system.media.join("covers/Series");
+        fs::create_dir_all(&cover).unwrap();
+        fs::write(cover.join("A.png"), png(png::ColorType::Grayscale, 1, &[1])).unwrap();
+        fs::write(dir.join("A.png"), b"broken").unwrap();
+        fs::write(dir.join("A.jpg"), b"broken").unwrap();
+        let mut bytes = Vec::new();
+        image_webp::WebPEncoder::new(&mut bytes)
+            .encode(&[10, 20, 30, 40], 1, 1, image_webp::ColorType::Rgba8)
+            .unwrap();
+        fs::write(dir.join("A.webp"), bytes).unwrap();
+        assert_eq!(load(&game), Some((1, 1, Arc::from([10, 20, 30, 40]))));
+    }
+
+    #[test]
     fn only_latest_settled_game_loads_and_stale_results_never_draw() {
         let (requests, rx) = mpsc::sync_channel(1);
         let (tx, results) = mpsc::sync_channel(1);
@@ -235,20 +227,19 @@ mod tests {
             worker: Some(Worker { requests, results }),
             ..Artwork::default()
         };
-        art.select(Some(Path::new(&"a".repeat(252))));
-        assert!(!art.pending());
-        let a = Path::new("a.gb");
-        let b = Path::new("b.gb");
-        art.select(Some(a));
+        let root = tempfile::tempdir().unwrap();
+        let a = game(root.path(), "a.gb");
+        let b = game(root.path(), "b.gb");
+        art.select(Some(&a));
         let due = art.due.unwrap();
-        art.select(Some(a));
+        art.select(Some(&a));
         assert_eq!(art.due, Some(due));
         assert!(!art.update_at(due - Duration::from_millis(1)));
         assert!(rx.try_recv().is_err());
-        art.select(Some(b));
+        art.select(Some(&b));
         assert!(!art.update_at(art.due.unwrap()));
         assert_eq!(rx.try_recv().unwrap(), b);
-        art.select(Some(a));
+        art.select(Some(&a));
         assert!(!art.update_at(art.due.unwrap()));
         assert!(rx.try_recv().is_err());
         tx.send(Some((1, 1, Arc::from([0; 4])))).unwrap();
@@ -257,7 +248,7 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), a);
         tx.send(None).unwrap();
         assert!(!art.update());
-        art.select(Some(a));
+        art.select(Some(&a));
         assert!(!art.pending());
     }
 
@@ -288,18 +279,18 @@ mod tests {
     #[test]
     fn missing_or_oversized_file_is_not_displayed() {
         let root = tempfile::tempdir().unwrap();
-        let game = root.path().join("a.gb");
-        let dir = root.path().join(".res");
+        let game = game(root.path(), "a.gb");
+        let dir = game.system.media.join("covers");
         assert!(load(&game).is_none());
         assert!(!dir.exists());
-        fs::create_dir(&dir).unwrap();
-        let path = dir.join("a.gb.png");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.png");
         fs::write(&path, png(png::ColorType::Grayscale, 1, &[7])).unwrap();
         fs::File::options()
             .write(true)
             .open(path)
             .unwrap()
-            .set_len(MAX_BYTES + 1)
+            .set_len(raster::MAX_FILE + 1)
             .unwrap();
         assert!(load(&game).is_none());
     }
@@ -310,15 +301,16 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let root = tempfile::tempdir().unwrap();
-        let game = root.path().join("a.gb");
-        let path = root.path().join("a.gb.png");
+        let game = game(root.path(), "a.gb");
+        let path = root.path().join("a.png");
         fs::write(&path, png(png::ColorType::Rgb, 1, &[1, 2, 3])).unwrap();
-        let dir = root.path().join(".res");
+        let dir = game.system.media.join("covers");
+        fs::create_dir_all(&game.system.media).unwrap();
         symlink(root.path(), &dir).unwrap();
         assert!(load(&game).is_none());
         fs::remove_file(&dir).unwrap();
-        fs::create_dir(&dir).unwrap();
-        symlink(path, dir.join("a.gb.png")).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        symlink(path, dir.join("a.png")).unwrap();
         assert!(load(&game).is_none());
     }
 }

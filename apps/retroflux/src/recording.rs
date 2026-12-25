@@ -11,7 +11,7 @@ pub(super) use retroflux_recording::{Frame, Recording, Replay};
 use super::AppResult;
 use crate::config::Recording as Request;
 
-pub(super) fn replay_arg() -> Arg {
+fn replay_arg() -> Arg {
     Arg::new("replay-input")
         .long("replay-input")
         .value_name("PATH")
@@ -25,9 +25,9 @@ pub(super) fn arguments(run: Command) -> Command {
             .long("record-input")
             .value_name("PATH")
             .value_parser(value_parser!(PathBuf))
-            .help("Record controls from power-on to a new .rfr file (.rfm for legacy; no user saves or preferences)"),
+            .help("Record neutral inputs from power-on to a new .rfr file (.rfm for legacy; no user saves or preferences)"),
     )
-    .arg(replay_arg().conflicts_with_all(["bind", "bind-pad"]))
+    .arg(replay_arg())
     .group(
         ArgGroup::new("recording")
             .args(["record-input", "replay-input"])
@@ -39,11 +39,6 @@ pub(super) fn arguments(run: Command) -> Command {
                 "reset-options",
                 "controller",
             ]),
-    )
-    .group(
-        ArgGroup::new("limit")
-            .multiple(true)
-            .args(["frames", "replay-input"]),
     )
 }
 
@@ -76,12 +71,12 @@ impl RecordingMode {
         }
     }
 
-    pub fn budget(&self, limit: Option<usize>) -> AppResult<Option<usize>> {
+    pub fn budget(&self, limit: Option<usize>) -> AppResult<usize> {
         if let Self::Play(replay) = self {
             let frames = usize::try_from(replay.frames)?;
-            return Ok(Some(limit.unwrap_or(frames).min(frames)));
+            return Ok(limit.unwrap_or(frames).min(frames));
         }
-        Ok(limit)
+        limit.ok_or_else(|| "headless playback requires --frames or --replay-input".into())
     }
 
     pub fn advance(&mut self, live: &mut dyn InputSource) -> AppResult<Option<Frame>> {

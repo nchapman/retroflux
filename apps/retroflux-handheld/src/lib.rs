@@ -1,88 +1,47 @@
 //! Launch, storage and application lifecycle shared by the SDL2 and SDL 1.2 hosts.
-use std::path::{Path, PathBuf};
+pub use retroflux_frontend::emulators::Mapping;
+use retroflux_frontend::emulators::{Installation, SelectedCore};
+
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use retroflux_frontend::{
-    AppResult, Application, Draw, Event, Launch, Library, Presentation, menu::Menu,
-};
+pub use retroflux_frontend::environment::card::{Profile, Storage};
+use retroflux_frontend::playback::{Game, log_launch};
+use retroflux_frontend::{AppResult, Application, Draw, Event, Launch, Presentation};
 use retroflux_input::{Button, Pad};
-use retroflux_native::{EXTENSIONS, Game, log_launch};
 
-pub trait Profile: Copy {
-    fn data_directory(self) -> &'static str;
-    fn platform(self) -> retroflux_frontend::Platform;
+#[path = "../../linux_power.rs"]
+mod linux_power;
+
+pub fn lessui<D: Profile>(device: D) -> AppResult<Storage<D>> {
+    fn directory(key: &str) -> AppResult<PathBuf> {
+        let path = PathBuf::from(std::env::var_os(key).ok_or_else(|| format!("Missing {key}"))?);
+        if !path.is_absolute() {
+            return Err(format!("Invalid LessUI directory: {key}").into());
+        }
+        Ok(path)
+    }
+
+    Storage::split(
+        device,
+        &directory("SDCARD_PATH")?,
+        &directory("USERDATA_PATH")?,
+        &directory("SAVES_PATH")?,
+    )
 }
 
-pub struct Storage<D> {
-    pub device: D,
-    pub roms: PathBuf,
-    pub data: PathBuf,
-    pub saves: PathBuf,
-}
-
-impl<D: Profile> Storage<D> {
-    pub fn card(device: D, root: &Path) -> Self {
-        let data = device.data_directory();
-        Self {
-            device,
-            roms: root.join("Roms"),
-            data: root.join(data),
-            saves: root.join("Saves/Retroflux"),
-        }
+pub fn select_core<D>(
+    storage: &Storage<D>,
+    launch: &Launch,
+    extra: Option<&Mapping>,
+) -> Result<SelectedCore, String> {
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    Installation::BesideExecutable {
+        executable: &executable,
+        roms: &storage.roms,
+        extra,
     }
-
-    pub fn local(device: D, root: &Path) -> AppResult<Self> {
-        let storage = Self::card(device, root);
-        std::fs::create_dir_all(&storage.roms)?;
-        let pulse = storage.roms.join("Pulse.pulse");
-        if !pulse.try_exists()? {
-            std::fs::write(pulse, [0])?;
-        }
-        Ok(storage)
-    }
-
-    pub fn lessui(device: D) -> AppResult<Self> {
-        fn directory(key: &str) -> AppResult<PathBuf> {
-            let path =
-                PathBuf::from(std::env::var_os(key).ok_or_else(|| format!("Missing {key}"))?);
-            if !path.is_absolute() {
-                return Err(format!("Invalid LessUI directory: {key}").into());
-            }
-            Ok(path)
-        }
-        Ok(Self {
-            device,
-            roms: directory("SDCARD_PATH")?.join("Roms"),
-            data: directory("USERDATA_PATH")?.join("Retroflux"),
-            saves: directory("SAVES_PATH")?.join("Retroflux"),
-        })
-    }
-
-    pub fn library(&self) -> Library {
-        let mut library = Library {
-            root: self.roms.clone(),
-            options: Default::default(),
-        };
-        // Handhelds cannot switch discs during playback, so keep each one launchable.
-        library.options.show_discs = true;
-        library
-    }
-
-    pub fn application<'a>(
-        &self,
-        extra: impl IntoIterator<Item = &'a str>,
-    ) -> AppResult<Application<Game>> {
-        if !self.roms.is_dir() {
-            return Err("No Roms directory on SD card".into());
-        }
-        std::fs::create_dir_all(&self.data)?;
-        std::fs::create_dir_all(&self.saves)?;
-        let mut extensions = EXTENSIONS.to_vec();
-        extensions.extend(extra);
-        let menu = Menu::with_storage(self.library(), self.data.clone(), true, &extensions);
-        let platform = self.device.platform();
-        Ok(Application::new(platform, menu))
-    }
+    .resolve(launch)
 }
 
 fn draw(
@@ -122,7 +81,15 @@ pub struct Session<F> {
 }
 
 impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
-    pub fn new(app: Application<Game>, size: (u32, u32), ready: Option<PathBuf>, start: F) -> Self {
+    pub fn new(
+        mut app: Application<Game>,
+        size: (u32, u32),
+        ready: Option<PathBuf>,
+        start: F,
+    ) -> Self {
+        if cfg!(target_os = "linux") {
+            app.set_battery_reader(linux_power::battery);
+        }
         Self {
             app,
             start,
@@ -196,6 +163,7 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         {
             self.sample();
         }
+        self.dirty |= self.app.set_menu_active(self.focused);
         self.dirty |= self.app.update();
         if self.dirty || self.app.deadline().is_some_and(|due| due <= now) {
             draw(&mut self.ready, |before| {
@@ -241,7 +209,8 @@ pub fn verify_state(game: &mut Game, end: Instant, mut wait: impl FnMut()) -> Ap
                     let row = row.as_flattened();
                     pixels.chunks_exact(row.len()).all(|y| y == row)
                 };
-                if (width, height) != (16, 8) || !(0..16).any(matches_bar) {
+                if (width, height, pixels.len()) != (16, 8, 16 * 8 * 4) || !(0..16).any(matches_bar)
+                {
                     return Err("Expected unfiltered Pulse save preview".into());
                 }
                 preview = true;
@@ -266,172 +235,6 @@ pub fn verify_state(game: &mut Game, end: Instant, mut wait: impl FnMut()) -> Ap
 #[cfg(test)]
 mod tests {
     use super::*;
-    use retroflux_core::Geometry;
-    use retroflux_ui::{Frame, Ui};
-    use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
-
-    #[derive(Clone, Copy)]
-    struct TestDevice;
-    impl Profile for TestDevice {
-        fn data_directory(self) -> &'static str {
-            "data"
-        }
-        fn platform(self) -> retroflux_frontend::Platform {
-            retroflux_frontend::Platform::TrimuiBrick
-        }
-    }
-
-    fn discover(app: &mut Application<Game>, ext: &str) {
-        let end = Instant::now() + Duration::from_secs(5);
-        while !app.playable() {
-            assert!(Instant::now() < end, "missing .{ext}");
-            app.update();
-            std::thread::yield_now();
-        }
-    }
-
-    #[test]
-    fn handheld_library_accepts_profile_and_explicit_external_formats() -> AppResult<()> {
-        for ext in [
-            "gb",
-            "gbc",
-            "pulse",
-            "gdi",
-            #[cfg(any(feature = "nes", feature = "nintendo"))]
-            "nes",
-            #[cfg(feature = "nintendo")]
-            "gba",
-            #[cfg(feature = "nintendo")]
-            "sfc",
-            #[cfg(feature = "nintendo")]
-            "smc",
-        ] {
-            let root = tempfile::tempdir()?;
-            let storage = Storage::card(TestDevice, root.path());
-            std::fs::create_dir(&storage.roms)?;
-            std::fs::write(storage.roms.join(format!("Only.{ext}")), [])?;
-            let mut app = storage.application(["gdi"])?;
-            discover(&mut app, ext);
-        }
-        Ok(())
-    }
-
-    #[derive(Default)]
-    struct Surface {
-        library: usize,
-        video: usize,
-        paused: usize,
-    }
-
-    impl Presentation for Surface {
-        fn clear_frame(&mut self) {}
-        fn set_scale(&mut self, _: Scale) {}
-        fn set_scanlines(&mut self, _: bool) -> AppResult<()> {
-            Ok(())
-        }
-        fn set_notification(&mut self, _: Option<&str>) {}
-        fn draw_latest(
-            &mut self,
-            _: (u32, u32),
-            frames: &mut FrameReceiver,
-            present: impl FnOnce(),
-        ) -> AppResult<bool> {
-            let Some((video, _)) = frames.latest() else {
-                return Ok(false);
-            };
-            let Some((w, h, pixels)) = video.take_upload()? else {
-                return Ok(false);
-            };
-            assert_eq!((w, h, pixels.len()), (16, 8, 16 * 8 * 4));
-            self.video += 1;
-            present();
-            Ok(true)
-        }
-        fn draw_ui<M>(
-            &mut self,
-            _: (u32, u32),
-            _: &mut Ui,
-            _: &Frame<M>,
-            background: Option<(&mut SoftwareVideo, Geometry)>,
-            present: impl FnOnce(),
-        ) -> AppResult<bool> {
-            if let Some((_, geometry)) = background {
-                assert_eq!((geometry.width, geometry.height), (16, 8));
-                self.paused += 1;
-            } else {
-                self.library += 1;
-            }
-            present();
-            Ok(false)
-        }
-    }
-
-    #[test]
-    fn session_launches_pulse_and_round_trips_the_paused_frame() -> AppResult<()> {
-        let root = tempfile::tempdir()?;
-        let storage = Storage::local(TestDevice, root.path())?;
-        let mut app = storage.application([])?;
-        discover(&mut app, "pulse");
-        let (wake, wakes) = std::sync::mpsc::channel();
-        let mut session = Session::new(app, (1024, 768), None, |launch| {
-            let wake = wake.clone();
-            Game::start_with_audio(
-                launch,
-                &storage.saves,
-                move || wake.send(()).unwrap(),
-                |_, _| None,
-            )
-        });
-        let mut surface = Surface::default();
-        assert!((1..=1000).contains(&session.update(&mut surface)?));
-        assert_eq!(surface.library, 1);
-        assert!(!session.dirty);
-        assert!(session.handle(Action::LibrarySize));
-        assert!(!session.app.playable());
-        assert!(session.handle(Action::Menu));
-        assert!(session.app.playable());
-
-        let mut pad = Pad::default();
-        pad.buttons[Button::A as usize] = true;
-        assert!(session.handle(Action::Pad(pad)));
-        session.focused = false;
-        session.reset();
-        session.update(&mut surface)?;
-        assert!(!session.app.game().unwrap().running());
-        session.focused = true;
-        session.update(&mut surface)?;
-        let game = session.app.game().unwrap();
-        assert!(game.running());
-        let end = Instant::now() + Duration::from_secs(5);
-        assert_eq!(
-            verify_state(game, end, || unreachable!())
-                .unwrap_err()
-                .to_string(),
-            "Pause failed"
-        );
-
-        // Like the host, redraw on the worker wake after frame publication.
-        let next_wake = || {
-            // The caller reports which phase timed out at the shared deadline.
-            let _ = wakes.recv_timeout(end.saturating_duration_since(Instant::now()));
-        };
-        while surface.video == 0 {
-            assert!(Instant::now() < end, "no Pulse frame presented");
-            next_wake();
-            session.dirty = true;
-            session.update(&mut surface)?;
-        }
-        assert!(session.handle(Action::Menu));
-        session.update(&mut surface)?;
-        assert_eq!(surface.paused, 1);
-        let game = session.app.game().unwrap();
-        assert!(!game.running());
-        verify_state(game, end, next_wake)?;
-        session.app.close()?;
-        assert!(!session.handle(Action::Menu));
-        assert!(!session.handle(Action::Quit));
-        Ok(())
-    }
 
     #[test]
     fn ready_follows_the_first_successful_presentation_only() -> AppResult<()> {

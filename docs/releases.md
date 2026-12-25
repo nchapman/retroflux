@@ -4,8 +4,13 @@
 Choose the desktop ZIP for your CPU and operating system. Compare its SHA-256
 with `SHA256SUMS` (`shasum -a 256 FILE`, `sha256sum FILE` or PowerShell
 `Get-FileHash FILE`). Extract to a new directory and follow `INSTALL.md`.
-Keep the frontend, Lab and Pulse together. The desktop ZIP uses the default
-feature set. Download emulator cores separately or [build with native cores](native-playback.md#choose-a-build).
+Keep the frontend, Lab and Pulse together. The published v0.2.0 ZIP needs
+separate emulator downloads. For new builds, put trusted libretro libraries
+and their `.info` files in `Cores/` beside the executable. New frontend ZIPs
+place the [Pulse export](../cores/pulse-libretro) there too. For interactive
+play, open `retroflux ui ROOT` with a [trusted library](library.md#launch-games).
+`run` is headless only. The [combined layout](#offline-desktop-bundle) is not
+a published download.
 
 ## Emulator cores
 
@@ -40,7 +45,8 @@ automatic source links omit dependencies. The [playtest notes](public-playtest.m
 describe scope and upgrade precautions.
 
 Retroflux versions the frontend, Lab and SDK together. Each emulator has
-its own version, release notes and approval process. A core pins a full Retroflux commit; neither the libretro API version
+its own version, release notes and approval process. A core pins a full
+Retroflux commit; neither the libretro API version
 nor a machine's snapshot version follows the product version. Record all four
 identifiers in release notes. Don't bump snapshot formats for packaging changes.
 
@@ -59,6 +65,50 @@ These are build targets, **not** compatibility claims. The manual
 binaries, checks Pulse with Lab and runs it in the headless frontend. It
 doesn't upload binaries, sign anything or publish a release. The independent
 ports' manual export workflows check architecture and ABI symbols only.
+
+## Offline desktop bundle
+
+**Distribution is on hold pending license review.** Separate product releases
+remain the default. For private testing use [playtest packaging](playtest-packaging.md).
+The bundle recipe is local only: no downloads, publication or Actions upload.
+Do not give approval until the exact products, dependencies, corresponding
+source, notices and combined distribution have been reviewed. A separate
+library boundary alone does not settle license compatibility.
+
+Use trusted, independently verified `PRODUCT-VERSION-source-vendored.tar.gz`
+files from the individual release recipes. Supply exactly `retroflux` (including
+Pulse), `retroflux-gb`, `retroflux-gba`, `retroflux-nes`, `retroflux-snes` and
+`retroflux-psx`. Genesis is a separate product only. In a trusted `pins.toml`,
+repeat this table for each product, substituting the approved stable version,
+full lowercase commit ID and SHA-256 of that exact archive:
+
+```toml
+[retroflux]
+version = "0.2.0"
+revision = "<40 lowercase hex digits>"
+sha256 = "<64 lowercase hex digits>"
+```
+
+Use Python 3.12+, Rust 1.99.0 and the [desktop build prerequisites](playtest-packaging.md#prepare-the-inputs)
+on each target host. Use a clean environment with the toolchain installed
+beforehand. Builds execute trusted code; offline Cargo isn't a sandbox. After
+approval only, with archives in `sources/` and an existing output directory:
+
+```sh
+python3 -B tools/release_bundle.py --pins pins.toml --sources sources \
+  --output dist --license-review-approved
+```
+
+The tool verifies all pins before compilation, builds each product separately
+with frozen dependencies and runs the individual release checks. It writes
+`retroflux-VERSION-bundle-TARGET.zip` and a `.zip.sha256` checksum, without
+overwriting either. Verify the ZIP, extract to a fresh directory and check
+`SHA256SUMS` there. `BUILD.json` records the target and pins; `Sources/`
+contains all six original vendored archives with rebuild instructions and
+`notices/` separates product terms. Keep these with the binaries. `Cores/`
+contains six separate libretro libraries and five emulator `.info` files. No
+BIOS or games are supplied. PSX requires `scph5501.bin`; packaging checks its
+ABI and metadata, not gameplay. Qualify the extracted bundle separately.
 
 ## Build v0.1.0 binary candidates
 
@@ -101,8 +151,9 @@ ARM64 device before distribution.
 The manual [binary workflow](../.github/workflows/binary-candidates.yml)
 runs the same recipe on three hosted desktops, adding Android on Linux.
 Windows and Linux also run [paired save and reload checks](../tools/desktop_smoke.py)
-with pinned RetroArch 1.22.2 builds and the generated probes. Ubuntu 24.04's
-archive has 1.18.0, so CI verifies and installs the 1.22.2 `.deb` from
+with headless Retroflux, pinned RetroArch 1.22.2 builds and the generated
+probes. Ubuntu 24.04's archive has 1.18.0, so CI verifies and installs the
+1.22.2 `.deb` from
 [Libretro’s stable PPA](https://launchpad.net/~libretro/+archive/ubuntu/stable)
 without adding the PPA. It runs the checks directly under Xvfb with PulseAudio.
 
@@ -127,7 +178,7 @@ By default the workflow prints checksums and discards the binaries. To retain
 candidates for packaging, supply a public [age](https://age-encryption.org/)
 recipient as the `recipient` dispatch input. Keep the private identity outside
 the checkout and never send it to Actions. The workflow uploads **encrypted**
-candidate archives for three days, before the windowed checks, so failed runs
+candidate archives for three days, before the reload checks, so failed runs
 can be investigated. It cannot change GitHub releases. Check the run result,
 commit and archive digest before using any artifact. For example, retrieve
 one platform into a fresh private directory:
@@ -156,7 +207,8 @@ and the release gates below before shipping any binaries.
    Run the port tests, [compiled export checks](export-conformance.md), frozen
    acceptance and lifecycle checks, and compare the existing benchmarks.
 3. Run the desktop preflight, then test actual packaged binaries on each
-   target: windowed video, input, audio, persistence and headless replay.
+   target: [library playback](library.md#launch-games), input, audio, persistence
+   and headless replay.
    Record OS, toolchain, package hashes, results and skips. The opt-in
    [RetroArch oracle](compatibility.md#phase-3-retroarch-oracle) covers
    diagnostic fixtures on one platform, not the emulator releases.
@@ -167,7 +219,8 @@ and the release gates below before shipping any binaries.
 
 ### Publishing binaries
 
-A stable `vMAJOR.MINOR.PATCH` tag starts the [release workflow](../.github/workflows/release.yml).
+A stable `vMAJOR.MINOR.PATCH` tag starts the [release workflow](../.github/workflows/release.yml)
+for **separate products only**. Tag pushes also publish those separate releases.
 Use an annotated tag with public notes. Run qualification **before** pushing:
 the [packaging jobs](../.github/workflows/package-release.yml) are independent of CI.
 Each core pins both the reusable workflow and the packaging scripts to the same
@@ -182,8 +235,9 @@ Retroflux commit. Update both references together when changing the recipe.
    not x86 or Android. The Linux runner uses the [handheld SDK](miyoo-mini.md)
    for this target and the NDK for Android ARM64. These checks do not establish
    hardware compatibility or substitute for real-device qualification.
-3. Verify the complete set, create `SHA256SUMS`, check the tag again and
-   upload source before binaries. Check GitHub's asset digests before
+3. Verify the complete set and create `SHA256SUMS`. For publication,
+   check the tag again and upload source before
+   binaries. Check GitHub's asset digests before
    publishing a new draft. Existing public releases can receive missing
    assets, but a different file with the same name stops publication.
 
@@ -202,7 +256,7 @@ ARM64 device in RetroArch. Include reviewed `.info` metadata, license texts,
 notices and complete corresponding source including dependencies and build
 instructions for each GPL binary. Validate source rebuilds independently.
 An individual core can remain unreleased without holding back another.
-On macOS ARM64, run the [paired windowed check](compatibility.md#paired-core-playback)
+On macOS ARM64, perform a [paired playback check](compatibility.md#paired-core-playback)
 on the extracted library. Investigate a RetroArch failure as a possible SDK
 or frontend defect even if the Retroflux run passed.
 

@@ -4,31 +4,59 @@ The desktop, [Android](android.md) and [Linux handheld](handheld.md) launchers r
 [Rust frontend](../crates/retroflux-frontend/src/application.rs).
 Run `mise run ui` to try it on desktop.
 Without arguments it generates 10,000 entries per system, keeps favorites in
-memory and never opens a ROM or loads a core. Pass a folder to browse real
-files, or add `--emulators DIR` to [launch games](library.md#launch-games).
+memory and never opens a ROM or loads a core. Pass the parent of `ROMs/`, e.g.
+`mise run ui -- "$HOME/Retroflux"`, to [launch games](library.md#launch-games).
+Use a trusted root: it can contain executable cores. Add `--browse-only`
+to disable playback.
+
+**Clean** is the stock library, pause menu and settings UI. The library opens
+directly to games. Systems and collections are tabs, not a separate menu. Press **S**
+(controller **Start**) to open **App Settings**. Choose an **Accent Color**
+or **Game Transition**; these two choices last for this session. Mint and
+Reveal are the defaults. Reveal opens the game over the library; Iris,
+Shutter and Fade pass through black. Instant skips the animation. These
+choices don't affect pause/resume or transitions inside a library theme.
+
+Clean moves focus immediately and eases the highlight and scrolling over
+95 ms. Page jumps and long wraps snap into place. Active menu animations,
+including theme motion and game transitions, use the current display rate
+reported by the desktop, Android or SDL2 host. Unknown rates and SDL 1.2
+(Miyoo Mini) use 60 Hz. This sets a redraw target, not a guaranteed frame
+rate or a request to change display modes. A settled menu requests no
+animation frames. Controller repeat, video timestamps and emulation keep
+their own clocks.
+
+When themes are installed, choose **Theme** in App Settings to switch
+between the stock browser and [installed themes](emulationstation-themes.md#using-a-theme).
+Confirm to return to the same library location. Use `mise run ui -- --theme DIR`
+to try a theme with the demo. On a grid or
+carousel, left and right move between entries rather than paging.
 
 | Action | Keyboard | Controller |
 | --- | --- | --- |
 | Move | Up / Down | D-pad up / down |
-| Page | Left / Right or Page Up / Page Down | D-pad left / right or L2 / R2 |
-| Previous / next initial | Q / E | L / R |
+| Switch library tab | Left / Right or Q / E | D-pad left / right or L / R |
+| Page through games | Page Up / Page Down | L2 / R2 |
+| Switch settings tab | Q / E | L / R |
+| Adjust setting | Left / Right | D-pad left / right |
 | First / last | Home / End | — |
-| Open, play, toggle demo favorite or apply | Enter or Space | A (east) |
-| [Add or remove a favorite](library.md#favorites) | Y | Y |
-| Launch fresh (skip automatic resume) | X | X |
+| Open, play or apply | Enter or Space | A (east) |
+| [Game actions](library.md#favorites) | Y | Y |
+| Launch fresh, reset setting or delete search character | X | X |
 | Back | Escape or Backspace | B (south) |
-| UI size | S | Start |
+| App Settings | S | Start |
 | Toggle fullscreen | F | — |
 
 Tap past either end to wrap. Hold to scroll faster and stop at the boundary.
-In a real folder, L goes to the start of the current initial group, then
-the previous group. R goes to the start of the next. In
-[Recently Played](library.md#recently-played), [Collections](library.md#collections), the demo and the size picker, those
-buttons page instead. Small arrows above and below a list mark the directions
-with more rows. The launcher keeps navigation
-on the right. Highlighting a game adds a Favorite or Unfavorite hint on the
-left. Each hint is a separate tap target, even when it shares a pill. Start
-and X still work without a hint. Percentages appear only in the size picker.
+Back closes the top panel, clears an active filter or returns from a subfolder.
+It never opens a separate system list in Clean. In a subfolder without tabs,
+L goes to the start of the current initial group, then the previous group.
+R goes to the start of the next. On a manually sorted list without tabs,
+the shoulders page instead. A scroll thumb marks the visible range.
+
+Highlight a game and choose **Actions** to see details,
+add or remove a favorite, [sort or search](library.md#all-games-and-browsing),
+start fresh when playback is enabled or change settings. Each hint is a separate tap target. Start and X also work as shortcuts.
 
 Click or tap a row or footer hint to activate it. Use `-`, `+` or `0` to
 change or reset zoom. With a library, the launcher remembers this setting
@@ -38,33 +66,34 @@ constrain the size. During playback the same window shows the game.
 **F1** on desktop, **Back** on Android, **Menu** on Linux handhelds, **L3 + R3**, or a tap on the
 game opens the [game menu](cli.md#windowed-shortcuts).
 
-For a dedicated device, use `retroflux ui --fullscreen /path/to/Roms`
-as the startup command in a graphical session. Add `--emulators DIR` only
-for trusted local cores, and set a writable local working directory outside
-the ROM tree. This doesn't install a login service or change power settings.
-On Linux, the library shows a battery gauge when a system battery exposes
-capacity through sysfs. A plus beside the gauge means charging.
+For a dedicated device, use `retroflux ui --fullscreen /path/to/Retroflux`
+as the startup command in a graphical session. Use a writable local root. This doesn't install a login service or change power settings.
+On Linux, Clean shows the same battery gauge in the library, pause menu and
+settings when the host reports a system battery through sysfs. A plus means
+charging. Hosts without a reading show only the clock.
 
 While **Save State** or **Load State** is highlighted, use Left and Right
-to choose a slot. The strip below the thumbnail shows the selected number.
+to choose a slot. The preview shows the selected number.
 An empty slot and a save without a preview have different labels.
-With a pointer, tap a state row to select it, use the arrows under the
-preview to change slots, then tap the selected row or **Okay**. Swipe
+With a pointer, tap a state row to select it, then use the arrows or tap a
+dot on the preview card to change slots. Tap the selected row or **Select**
+to save or load. Swipe
 vertically on a long settings list to page through it.
 
 ## In-game options
 
-Open **Options** from the pause menu. A or Enter opens a section or a list
-of choices. Left and Right change a value directly; X restores one default
-or clears a binding. Page with the shoulders or Page Up / Page Down.
+Open **Game Settings** from the pause menu. A or Enter toggles a switch,
+opens a section or opens a value picker. Left and Right change a value
+directly. You can also tap a value's arrows. X restores one default or clears
+a binding. Use the shoulders,
+Q/E or Page Up / Page Down for tabs, or to page inside a picker.
 B or Backspace returns one level; F1 or both stick clicks return directly
 to play. The library and menu keep using the original controller layout.
 
 - **Frontend** — aspect or integer scaling, scanlines, sound and a speed
-  limit for user fast-forward. A custom shader chain replaces the effect
-  setting. Sound requires an open output device.
+  limit for user fast-forward. Sound requires an open output device.
 - **Emulator** — visible options from this core. Open a category if the core
-  supplies one. Open a value picker to see more of a long explanation.
+  supplies one. The footer explains the highlighted option.
   Save before relaunching for settings marked as requiring a restart.
 - **[Disc](library.md#launch-games)** — switch images when a core reports
   multiple discs or offers an image for an empty tray. Confirm with A or Enter.
@@ -73,14 +102,53 @@ to play. The library and menu keep using the original controller layout.
   This doesn't connect additional players or change keyboard bindings.
 - **Shortcuts** — optionally enable Start + Select for the menu. Assign
   Select combinations on player one for states, slots, fast-forward or mute.
-- **Save Changes** — **Save for Game** remembers differences for this path;
+- **Save** — **Save for Game** remembers differences for this path;
   **Save for System** uses this configuration for the emulator and removes
   this game's overrides. **Restore Defaults** requires confirmation and
   only affects this session until you save again.
 
 Changes take effect for this session without saving. Saving progress or
-quitting does **not** automatically save menu settings. Input recording
-and replay omit Options and don't load menu preferences.
+quitting does **not** automatically save menu settings.
+
+## Compose a Clean screen
+
+[Clean](../crates/retroflux-ui/src/clean.rs) is the shared presentation layer.
+It accepts application messages, not emulator settings or game objects. Keep
+the UI and list state between frames. Reserve the header, optional tabs and
+footer first, then draw the body. Add a picker or confirmation last to replace
+the lower layer's input targets. A toast does not steal input. Use `Style::Overlay` for a transparent
+gameplay HUD. The frontend reuses the toast display list until its message
+or viewport changes and composites it over the current publication.
+
+```rust
+use retroflux_ui::{ListState, Viewport, clean::{self, Header, Hint, Icon, Row, Screen, Style}};
+
+let mut ui = clean::ui();
+let mut cursor = ListState::default();
+let viewport = Viewport::new(640, 480, 480., 1.).unwrap();
+let mut screen = Screen::new(&mut ui, viewport, Style::Library);
+screen.header(Header { title: "Library", ..Header::default() });
+screen.footer("", [Hint::new("B", "Back", None)]);
+let systems = ["Handheld", "Console"];
+screen.list(&mut cursor, systems.len(), |i| {
+    Row::new(systems[i], Some(i)).icon(Icon::Controller)
+});
+let frame = screen.finish();
+assert_eq!(frame.confirm(), Some(&Some(0)));
+```
+
+See [Pause](../crates/retroflux-frontend/src/pause/view.rs) for a real
+example with a thumbnail, tabs, switches and modal pickers. Use the
+[Studio reference](../tools/menu-studio/port.md) for visual comparisons.
+Measure stock layout, RGB565 drawing and transition overhead without a
+display, ROMs or a playback worker:
+
+```sh
+cargo run --locked --release -p retroflux-frontend --no-default-features --example theme_bench -- --clean 640 480
+```
+
+Set `THEME_PREVIEW_DIR` to an existing output directory to save the library
+in PPM format. This measures UI cost, not the cost of running a game.
 
 ## Compose an interface
 
@@ -131,8 +199,7 @@ fn browser<'a>(cursor: &'a mut ListState, names: &'a [String]) -> Element<'a, Ac
 Start a new component as an ordinary function in the application. Share it
 across screens there, even if it never belongs in `retroflux-ui`.
 
-For example, the launcher uses the same `list` for systems, games and UI
-sizes. The toolkit handles which rows fit, how to page through them and how
+For example, Clean uses `Screen::list` for games, pause actions and settings. The toolkit handles which rows fit, how to page through them and how
 to activate the selection. The application supplies the rows, chooses how to
 highlight them and decides what each action means. A save picker could use
 that same list with a different row builder.
@@ -155,8 +222,12 @@ time. `None` means the surface or scale isn't usable.
 Keep one `Ui` for font discovery and shaping. `Ui::layout` fills the viewport
 with the root, computes flex layout in logical units and snaps shared edges
 at the end. Labels are single lines with end ellipses. The launcher bundles
-[Inter Tight](https://github.com/google/fonts/tree/0b58fb370093f9a9f4ff785d94405710b79de67c/ofl/intertight)
-under the [SIL Open Font License](../crates/retroflux-ui/fonts/OFL.txt).
+[Geist Variable](https://github.com/google/fonts/tree/0b58fb370093f9a9f4ff785d94405710b79de67c/ofl/geist)
+under the [SIL Open Font License](../crates/retroflux-ui/fonts/Geist-OFL.txt).
+[Lucide outlines](../crates/retroflux-ui/src/clean/icons/LUCIDE-LICENSE.txt)
+and the Studio cartridge are bundled as SVGs. Clean rasterizes them at the
+display size and caches each size and tint. This keeps thin strokes balanced
+without changing nearest-neighbor sampling for game art.
 Fallback coverage depends on installed system fonts.
 
 The default `gpu` feature adds a [wgpu renderer](../crates/retroflux-ui/src/render/gpu.rs).
@@ -169,7 +240,21 @@ submission. See the [shared drawing code](../crates/retroflux-frontend/src/ui/gr
 and the [independent frontend examples](frontends.md).
 Disable default features for layout and input tests without wgpu. Enable
 `gles` for the [GLES 2 renderer](../crates/retroflux-ui/src/render/gles.rs).
-Keep the SDL context current until the renderer is dropped.
+Keep the SDL context current until the renderer is dropped. GLES reuses
+artwork in the same atlas slot across draws when the frame shares the same
+immutable pixel allocation. Glyphs occupy a separate strip. A second
+1024×1024 RGBA texture (4 MiB) is allocated on demand and retained until
+renderer drop. Larger frames stream through the original four-page path.
+
+To measure GLES draw throughput on a machine with a GLES display, run:
+
+```sh
+MESA_GLES_VERSION_OVERRIDE=2.0 cargo test --locked --release -p retroflux-handheld --features parity benchmark_gles_carousel -- --ignored --nocapture
+```
+
+This moves three or six shared 512×384 images over 240 draws, including
+GPU completion but excluding layout, swapping and vsync. Compare the same
+driver and hardware; desktop results don't establish handheld frame rates.
 
 Run `mise exec -- cargo test --locked -p retroflux-ui` for device-free tests.
 With a GPU adapter, also run `mise exec -- cargo test --locked -p retroflux-ui --test renderer -- --ignored`

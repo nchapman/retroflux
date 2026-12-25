@@ -59,6 +59,13 @@ impl MenuPad {
         }
     }
 
+    /// Ignore transition input, but remember a release: the next event may
+    /// already be a gameplay press. Never dispatch a chord here.
+    pub(crate) fn suppress(&mut self, pad: &Pad) {
+        self.held = None;
+        self.wait_release = pad.buttons.iter().any(|&down| down);
+    }
+
     pub fn sample(&mut self, pad: &mut Pad, paused: bool) -> bool {
         self.sample_at(pad, paused, Instant::now())
     }
@@ -80,9 +87,8 @@ impl MenuPad {
         use Button::*;
 
         if self.wait_release {
-            self.wait_release = pad.buttons.iter().any(|&down| down);
+            self.suppress(pad);
             *pad = Pad::default();
-            self.held = None;
             if let Some(input) = self.pending_chord.take() {
                 self.wait_release = true;
                 return self.send_chord(input);

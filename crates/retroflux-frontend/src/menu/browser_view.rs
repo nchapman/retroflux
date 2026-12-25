@@ -1,22 +1,21 @@
 //! Launcher-specific labels, shoulder jumps and scroll positions.
-use retroflux_ui::{ListState, column, image, row, spacer, text};
+use super::{Message, Movement};
+use retroflux_browser::{Arrange, Browser, Entry, Listing, Location, Notice};
+use retroflux_ui::ListState;
+use retroflux_ui::clean::{Header, Hint, Icon, Row as CleanRow, Screen, Trailing};
 
-use super::{Message, Movement, View};
-use crate::power::Battery;
-use crate::ui::{MUTED, item, menu_list, title};
-use retroflux_browser::{Browser, Entry, Listing, Location, Notice};
-
-fn entry_name(entry: &Entry) -> &str {
+pub(super) fn entry_name(entry: &Entry) -> &str {
     match entry {
         Entry::Folder(location) => location_name(location),
         Entry::Game(game) => &game.name,
     }
 }
 
-fn location_name(location: &Location) -> &str {
+pub(super) fn location_name(location: &Location) -> &str {
     match location {
         Location::Root => "Library",
         Location::Folder(folder) => &folder.name,
+        Location::AllGames => "All Games",
         Location::Recent => "Recently Played",
         Location::Favorites => "Favorites",
         Location::Collections => "Collections",
@@ -24,12 +23,18 @@ fn location_name(location: &Location) -> &str {
     }
 }
 
+// ES-DE 0b2897d RatingComponent::getRatingValue uses half-star increments.
+pub(super) fn rating(metadata: &retroflux_library::Metadata) -> f32 {
+    (metadata.rating() * 10.).round() * 0.5
+}
+
 fn empty_message(location: &Location) -> &'static str {
     match location {
-        Location::Root => "No games or systems",
+        Location::Root => "No systems found",
         Location::Folder(_) => "Empty folder",
         Location::Collections => "No collections",
         Location::Playlist(_) => "No games in this collection",
+        Location::AllGames => "No games available",
         Location::Favorites => "No favorites available",
         Location::Recent => "No recent games available",
     }
@@ -38,17 +43,16 @@ fn empty_message(location: &Location) -> &'static str {
 fn notice_label(notice: Notice) -> &'static str {
     match notice {
         Notice::NavigationSave => "Could not save library position",
-        Notice::RecentSave => "Could not save recent games",
+        Notice::RecentSave => "Could not save play statistics",
         Notice::ZoomSave => "Could not save UI size",
         Notice::FavoritesSave => "Could not save favorites",
-        Notice::LocalUnavailable => "History and favorites unavailable",
         Notice::HistoryUnavailable => "History and UI size won't save",
-        Notice::FavoritesUnavailable => "Could not load favorites",
+        Notice::PartialRead => "Some gamelists could not be read",
     }
 }
 
 // Folders and games are sorted independently. Adjacent non-letter initials
-// (including naturally sorted numbers) share a group within each section.
+// (including numbers) share a group within each section.
 fn group(entry: &Entry) -> (bool, Option<char>) {
     let title = match entry {
         Entry::Game(game) => game.sort_title(),
@@ -66,35 +70,26 @@ fn group(entry: &Entry) -> (bool, Option<char>) {
 pub(super) struct BrowserView {
     // Retain the parent viewport on Back, without putting layout state in history.
     cursors: Vec<ListState>,
-    root_count: usize,
 }
 
 impl BrowserView {
-    fn cursor(&mut self, browser: &Browser) -> &mut ListState {
+    pub(super) fn cursor(&mut self, browser: &Browser) -> &mut ListState {
         self.cursors
             .resize_with(browser.depth() + 1, ListState::default);
         let cursor = self.cursors.last_mut().unwrap();
         let index = browser.index();
-        // Inserting or removing a root shortcut may shift the selection beyond
-        // the old layout's range. Let the next layout position it from scratch.
-        let shifted = if browser.depth() == 0
-            && let Listing::Ready(entries) = browser.listing()
-        {
-            std::mem::replace(&mut self.root_count, entries.len()) != entries.len()
-        } else {
-            false
-        };
+        // New shortcuts and cleared filters can put the selection beyond
+        // the old layout's range. Never confirm a clamped, unrelated row.
         if cursor.selected() != Some(index) {
-            if shifted || cursor.selected().is_none() {
+            cursor.select(index);
+            if cursor.selected() != Some(index) {
                 *cursor = ListState::new(index);
-            } else {
-                cursor.select(index);
             }
         }
         cursor
     }
 
-    pub fn navigate(&mut self, browser: &mut Browser, movement: Movement, repeat: bool) -> bool {
+    fn navigate(&mut self, browser: &mut Browser, movement: Movement, repeat: bool) -> bool {
         let Listing::Ready(entries) = browser.listing() else {
             return false;
         };
@@ -106,15 +101,16 @@ impl BrowserView {
             return false;
         }
         match movement {
-            _ if matches!(
-                browser.location(),
-                Location::Recent | Location::Collections | Location::Playlist(_)
-            ) =>
+            _ if browser.arrangement().is_sorted()
+                || matches!(
+                    browser.location(),
+                    Location::Recent | Location::Collections | Location::Playlist(_)
+                ) =>
             {
-                // Preserve curated and chronological order instead of jumping by initial.
+                // Collections and history use page jumps rather than title initials.
                 movement.apply(cursor, repeat);
             }
-            Movement::List(_) => {
+            Movement::List(_) | Movement::Left | Movement::Right => {
                 movement.apply(cursor, repeat);
             }
             Movement::PreviousGroup if index > 0 => {
@@ -139,99 +135,241 @@ impl BrowserView {
         browser.select(cursor.selected().unwrap())
     }
 
-    pub fn view<'a>(
-        &'a mut self,
-        browser: &'a mut Browser,
-        width: f32,
-        battery: Option<Battery>,
-    ) -> (View<'a>, Option<&'static str>) {
-        let artwork = browser.artwork(browser.details().is_none() && width >= 480.0);
-        let browser = &*browser;
-        let cursor = self.cursor(browser);
-        if let Some(game) = browser.details() {
-            let filename = game.path.file_name().unwrap_or_default().to_string_lossy();
-            let emulator = game.emulator.as_deref().unwrap_or("Not assigned");
-            let details = column([
-                title(&game.name),
-                text("File", 18.0).color(MUTED),
-                text(filename, 22.0),
-                text("Emulator hint", 18.0).color(MUTED),
-                text(emulator, 22.0),
-            ])
-            .gap(10.0)
-            .padding_x(16.0)
-            .grow();
-            return (details, None);
+    pub fn enter_library(browser: &mut Browser) {
+        if browser.depth() == 0
+            && let Some((entries, selected)) = browser.root_listing()
+        {
+            // A new library may have empty Recents ahead of its first system.
+            // A restored child, on the other hand, is already open.
+            let index = if selected == 0 {
+                entries
+                    .iter()
+                    .position(|entry| matches!(entry, Entry::Folder(Location::Folder(_))))
+                    .unwrap_or(selected)
+            } else {
+                selected
+            };
+            browser.enter_root(index);
         }
-        let heading = browser
-            .notice()
-            .map(notice_label)
-            .unwrap_or_else(|| location_name(browser.location()));
-        let message = |label| column([spacer(), text(label, 26.0).center_text(), spacer()]).grow();
-        let (content, action) = match browser.listing() {
-            Listing::Queued | Listing::Reading => (message("Loading…"), None),
-            Listing::Failed(kind) => (
-                column([
-                    spacer(),
-                    text("Could not open folder", 26.0).center_text(),
-                    text(kind.to_string(), 20.0).center_text().color(MUTED),
-                    spacer(),
-                ])
-                .gap(8.0)
-                .grow()
-                .on_click(Message::Retry)
-                .focused(true),
-                Some("Retry"),
-            ),
-            Listing::Ready(entries) if entries.is_empty() => (
-                message(empty_message(browser.location()))
-                    .on_click(Message::Retry)
-                    .focused(true),
-                Some("Refresh"),
-            ),
-            Listing::Ready(entries) => {
-                let rows = menu_list(cursor, entries.len(), 48.0, move |i, selected| {
-                    let status = match &entries[i] {
-                        Entry::Game(game) => {
-                            let mut status = String::new();
-                            if matches!(
-                                browser.location(),
-                                Location::Recent | Location::Favorites | Location::Playlist(_)
-                            ) {
-                                status = browser.system_label(game);
-                            }
-                            if !matches!(browser.location(), Location::Favorites)
-                                && browser.is_favorite(game) == Some(true)
-                            {
-                                if !status.is_empty() {
-                                    status.push_str("  ");
-                                }
-                                status.push('★');
-                            }
-                            status
-                        }
-                        _ => "Folder".into(),
-                    };
-                    item(entry_name(&entries[i]), selected, status).on_click(Message::Browse(i))
-                });
-                let content = if let Some((w, h, pixels)) = artwork {
-                    let scale = (width * 0.33 / w as f32).min(230.0 / h as f32);
-                    let cover = image(w, h, pixels)
-                        .width(w as f32 * scale)
-                        .height(h as f32 * scale);
-                    row([rows, cover]).gap(16.0).grow()
-                } else {
-                    rows
-                };
-                (content, Some("Open"))
-            }
+    }
+
+    fn tabs(browser: &Browser) -> Option<(&[Entry], usize)> {
+        (browser.depth() == 1 && *browser.arrangement() == Arrange::Default)
+            .then(|| browser.root_listing())
+            .flatten()
+    }
+
+    pub fn can_back(browser: &Browser, stock: bool) -> bool {
+        browser.details().is_some()
+            || (browser.can_go_back() && (!stock || Self::tabs(browser).is_none()))
+    }
+
+    pub fn navigate_listing(
+        &mut self,
+        browser: &mut Browser,
+        movement: Movement,
+        repeat: bool,
+        stock: bool,
+    ) -> bool {
+        if stock
+            && let Some((entries, active)) = Self::tabs(browser)
+            && let Some(index) = movement.tab(active, entries.len())
+        {
+            return self.switch_system(browser, index);
+        }
+        self.navigate(browser, movement, repeat)
+    }
+
+    pub fn switch_system(&mut self, browser: &mut Browser, index: usize) -> bool {
+        let Some((entries, active)) = Self::tabs(browser) else {
+            return false;
         };
-        let header = if let Some(battery) = battery {
-            row([title(heading).grow(), battery.badge()])
+        if index == active || index >= entries.len() || browser.details().is_some() {
+            return false;
+        }
+        browser.back();
+        browser.open(index, false);
+        self.cursors.truncate(1);
+        true
+    }
+
+    pub fn draw(
+        &mut self,
+        screen: &mut Screen<'_, Message>,
+        browser: &Browser,
+        play: bool,
+        header: Header<'_>,
+        tabs: bool,
+    ) {
+        let active = tabs.then(|| Self::tabs(browser)).flatten();
+        let location = location_name(browser.location());
+        let title = if active.is_some() {
+            "Library"
         } else {
-            title(heading)
+            location
         };
-        (column([header, content]).grow(), action)
+        screen.header(Header {
+            title,
+            context: "Retroflux",
+            icon: Icon::Layers,
+            ..header
+        });
+        if let Some((entries, index)) = active {
+            let labels: Vec<_> = entries.iter().map(tab_label).collect();
+            let names: Vec<_> = labels.iter().map(String::as_str).collect();
+            screen.tabs(&names, index, Message::SystemTab);
+        }
+        let filtered = *browser.arrangement() != Arrange::Default;
+        let help = if let Some(notice) = browser.notice() {
+            notice_label(notice)
+        } else if filtered {
+            browser.arrangement().label()
+        } else {
+            ""
+        };
+        let mut hints = vec![Hint::new("+", "Settings", Message::Settings)];
+        if Self::can_back(browser, tabs) && browser.details().is_none() {
+            hints.push(Hint::new(
+                "B",
+                if filtered { "Clear" } else { "Back" },
+                Message::Back,
+            ));
+        }
+        if browser.game_selected() {
+            hints.push(Hint::new("Y", "Actions", Message::Actions));
+        }
+        if let Some(label) = action_label(browser, play) {
+            hints.push(Hint::new("A", label, Message::Confirm));
+        }
+        screen.footer(help, hints);
+        match browser.listing() {
+            Listing::Queued | Listing::Reading => screen.message("Loading…"),
+            Listing::Failed(kind) => {
+                screen.list(&mut ListState::default(), 1, |_| {
+                    CleanRow::new(format!("Could not open folder: {kind}"), Message::Retry)
+                        .icon(Icon::Reset)
+                });
+            }
+            Listing::Ready(entries) if entries.is_empty() => {
+                screen.list(&mut ListState::default(), 1, |_| {
+                    if filtered {
+                        CleanRow::new("No matches", Message::Back).icon(Icon::Back)
+                    } else {
+                        CleanRow::new(empty_message(browser.location()), Message::Retry)
+                            .icon(Icon::Reset)
+                    }
+                });
+            }
+            Listing::Ready(entries) => {
+                screen.list(self.cursor(browser), entries.len(), |i| {
+                    entry_row(browser, &entries[i], i)
+                });
+            }
+        }
+    }
+}
+
+fn action_label(browser: &Browser, play: bool) -> Option<&'static str> {
+    match browser.listing() {
+        Listing::Queued | Listing::Reading => None,
+        Listing::Failed(_) => Some("Retry"),
+        Listing::Ready(entries) if entries.is_empty() => {
+            Some(if *browser.arrangement() == Arrange::Default {
+                "Refresh"
+            } else {
+                "Clear"
+            })
+        }
+        Listing::Ready(_) if play && browser.game_selected() => Some("Play"),
+        Listing::Ready(_) => Some("Open"),
+    }
+}
+
+fn entry_row<'a>(browser: &Browser, entry: &'a Entry, index: usize) -> CleanRow<'a, Message> {
+    let (icon, trailing) = match entry {
+        Entry::Game(game) => {
+            let collection = matches!(
+                browser.location(),
+                Location::AllGames | Location::Recent | Location::Favorites | Location::Playlist(_)
+            );
+            let favorite = !matches!(browser.location(), Location::Favorites) && game.is_favorite();
+            let trailing = match (collection, favorite) {
+                (true, true) => Trailing::Value(format!("{}  ★", game.system.name).into()),
+                (true, false) => Trailing::Value(game.system.name.as_str().into()),
+                (false, true) => Trailing::Value("★".into()),
+                (false, false) => Trailing::Chevron,
+            };
+            (Icon::Cartridge, trailing)
+        }
+        Entry::Folder(Location::Folder(_)) if browser.depth() == 0 => {
+            (Icon::Controller, Trailing::Chevron)
+        }
+        Entry::Folder(Location::Folder(folder)) if folder.linked_game.is_some() => {
+            (Icon::Folder, Trailing::Value("Play link".into()))
+        }
+        Entry::Folder(Location::Folder(folder)) if folder.metadata.is_favorite() => {
+            (Icon::Folder, Trailing::Value("★".into()))
+        }
+        Entry::Folder(Location::Recent) => (Icon::Clock, Trailing::Chevron),
+        Entry::Folder(Location::Favorites) => (Icon::Heart, Trailing::Chevron),
+        Entry::Folder(Location::AllGames | Location::Collections) => {
+            (Icon::Layers, Trailing::Chevron)
+        }
+        Entry::Folder(_) => (Icon::Folder, Trailing::Chevron),
+    };
+    CleanRow::new(entry_name(entry), Message::Browse(index))
+        .icon(icon)
+        .trailing(trailing)
+}
+
+pub(super) fn action_rows(browser: &Browser, play: bool) -> Vec<(&'static str, Icon, Message)> {
+    let details = if browser.linked_selected() {
+        ("Open folder", Icon::Folder)
+    } else {
+        ("Details", Icon::Info)
+    };
+    let mut rows = vec![(details.0, details.1, Message::Details)];
+    if let Some(starred) = browser.favorite_selected() {
+        rows.push((
+            if starred { "Unfavorite" } else { "Favorite" },
+            Icon::Heart,
+            Message::ToggleFavorite,
+        ));
+    }
+    if play {
+        rows.push(("Start Fresh", Icon::Reset, Message::StartFresh));
+    }
+    rows.push(("Sort & filter", Icon::Sliders, Message::Organize));
+    rows.push(("Settings", Icon::Gear, Message::Settings));
+    rows
+}
+
+pub(super) fn action_title(browser: &Browser) -> (&str, &str) {
+    if let Listing::Ready(entries) = browser.listing() {
+        match entries.get(browser.index()) {
+            Some(Entry::Game(game)) => return (&game.name, &game.system.name),
+            Some(Entry::Folder(Location::Folder(folder))) => {
+                return (&folder.name, &folder.system.name);
+            }
+            _ => {}
+        }
+    }
+    ("Library", "Retroflux")
+}
+
+pub(super) fn system_label(id: &str) -> String {
+    match id {
+        "psx" => "PS1".into(),
+        "pico8" => "PICO-8".into(),
+        id => id.to_uppercase(),
+    }
+}
+
+fn tab_label(entry: &Entry) -> String {
+    match entry {
+        Entry::Folder(Location::Folder(folder)) => system_label(&folder.system.id),
+        Entry::Folder(Location::Recent) => "Recent".into(),
+        _ => entry_name(entry).into(),
     }
 }
 

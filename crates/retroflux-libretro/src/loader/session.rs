@@ -141,6 +141,17 @@ impl LibretroSession {
         Ok(())
     }
 
+    /// Read a pinned, published GLES texture on the owning context for a save preview.
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    pub fn capture_gles(&self, frame: &retroflux_video::GlesFrame) -> Result<Vec<u8>, CoreError> {
+        self.env
+            .hardware
+            .as_ref()
+            .ok_or_else(|| CoreError::Hardware("no GLES device".into()))?
+            .capture_gles(frame)
+            .map_err(CoreError::Hardware)
+    }
+
     /// Capture the unfiltered, top-down game image, never UI or black bars.
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub fn capture_native(&mut self) -> Result<Option<super::native::Capture>, CoreError> {
@@ -157,6 +168,12 @@ impl LibretroSession {
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub fn take_native_presentation(&mut self) -> Option<super::NativePresentation> {
         Some(self.env.native.as_ref()?.take_feedback())
+    }
+
+    /// A software core needs no offscreen presentation device.
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn uses_hardware(&self) -> bool {
+        self.env.hardware.is_some()
     }
 
     /// Attach the presentation device after window creation, before stepping.
@@ -486,33 +503,42 @@ impl LibretroSession {
     /// Mounted zero-based index and image count, or `Ok(None)` if no images
     /// are available. The index is `None` for an open tray or no selection.
     pub fn disc_status(&mut self) -> Result<Option<disc::DiscStatus>, CoreError> {
-        self.disc_operation(disc::status)
+        self.disc_operation(|session| disc::status(&mut session.env))
     }
 
     /// Core-provided label for a zero-based image, or `None` for an invalid
     /// index or unavailable, empty, unterminated or non-UTF-8 text.
     pub fn disc_label(&mut self, index: u32) -> Result<Option<String>, CoreError> {
-        self.disc_operation(|env| disc::image_text(env, index, disc::ImageText::Label))
+        self.disc_operation(|session| {
+            disc::image_text(&mut session.env, index, disc::ImageText::Label)
+        })
     }
 
     /// Core-reported path as metadata only, with the same availability rules
     /// as [`Self::disc_label`]. The path is neither resolved nor opened.
     pub fn disc_path(&mut self, index: u32) -> Result<Option<String>, CoreError> {
-        self.disc_operation(|env| disc::image_text(env, index, disc::ImageText::Path))
+        self.disc_operation(|session| {
+            disc::image_text(&mut session.env, index, disc::ImageText::Path)
+        })
     }
 
     /// Select a zero-based image between steps and close the tray. Rejections
     /// are recoverable: query status again, or retry to close an open tray.
     pub fn change_disc(&mut self, index: u32) -> Result<(), CoreError> {
-        self.disc_operation(|env| disc::change(env, index))
+        self.disc_operation(|session| {
+            // A rejected selection can still have changed the tray. Retire
+            // retained images so neither a repeat nor a save uses the old disc.
+            session.invalidate_video()?;
+            disc::change(&mut session.env, index)
+        })
     }
 
     fn disc_operation<T>(
         &mut self,
-        operation: impl FnOnce(&mut Environment) -> Result<T, CoreError>,
+        operation: impl FnOnce(&mut Self) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
         self.begin_operation()?;
-        let result = operation(&mut self.env);
+        let result = operation(self);
         // Ordinary tray refusals aren't callback routing failures.
         if matches!(result, Ok(_) | Err(CoreError::Disc(_))) {
             self.state = State::Active;

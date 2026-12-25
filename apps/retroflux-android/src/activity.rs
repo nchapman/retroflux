@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 
 use android_activity::{AndroidApp, MainEvent, PollEvent, WindowManagerFlags};
 use retroflux_frontend::WgpuDisplay;
-use retroflux_frontend::{Application, Event, Platform};
-use retroflux_native::Game;
+use retroflux_frontend::playback::Game;
+use retroflux_frontend::{Application, Event, emulators::Installation, environment::managed};
+use retroflux_libretro::LibretroCore;
 use retroflux_video::{Presenter, Scale};
 
 use crate::controls::Controls;
@@ -34,11 +35,46 @@ impl wgpu::rwh::HasDisplayHandle for Window {
     }
 }
 
+// extractNativeLibs puts the host and its cores together in an installer-owned
+// directory. Never search the process working directory or writable storage.
+#[allow(unsafe_code)]
+fn packaged_libraries() -> Result<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    let mut info = std::mem::MaybeUninit::<libc::Dl_info>::uninit();
+    // SAFETY: android_main belongs to this loaded cdylib and info is writable.
+    if unsafe {
+        libc::dladdr(
+            crate::android_main as *const () as *const _,
+            info.as_mut_ptr(),
+        )
+    } == 0
+    {
+        return Err("Cannot locate Android host library".into());
+    }
+    // SAFETY: dladdr succeeded; the host remains mapped for this activity.
+    let name = unsafe { info.assume_init() }.dli_fname;
+    if name.is_null() {
+        return Err("Missing Android host library path".into());
+    }
+    // SAFETY: dladdr returns a NUL-terminated filename for the loaded library.
+    let name = unsafe { CStr::from_ptr(name) };
+    let path = Path::new(OsStr::from_bytes(name.to_bytes()));
+    if !path.is_absolute() || !path.ends_with("libretroflux_android.so") {
+        return Err("Unexpected Android host library path".into());
+    }
+    Ok(path.parent().unwrap().to_owned())
+}
+
 struct Host {
     frontend: Application<Game>,
     saves: PathBuf,
+    libraries: PathBuf,
     controls: Controls,
     surface: Option<WgpuDisplay>,
+    refresh_checked: Option<Instant>,
     resumed: bool,
     focused: bool,
     dirty: bool,
@@ -47,12 +83,14 @@ struct Host {
 
 impl Host {
     fn new(storage: PathBuf, external: Option<PathBuf>) -> Result<Self> {
-        let root = crate::library_root(&storage, external.as_deref())?;
+        let (frontend, saves) = managed::android(storage, external.as_deref())?;
         Ok(Self {
-            saves: storage.join("Saves"),
-            frontend: Application::new(Platform::Android, crate::library_menu(root, storage)),
+            saves,
+            libraries: packaged_libraries()?,
+            frontend,
             controls: Controls::default(),
             surface: None,
+            refresh_checked: None,
             resumed: false,
             focused: false,
             dirty: true,
@@ -63,8 +101,25 @@ impl Host {
     fn dispatch(&mut self, app: &AndroidApp, event: Event) {
         if let Some(launch) = self.frontend.input(event) {
             let waker = app.create_waker();
-            self.frontend
-                .start(Game::start(launch, &self.saves, move || waker.wake()));
+            let game = Installation::Package(&self.libraries)
+                .resolve(&launch)
+                .and_then(|core| {
+                    Game::start_libretro(
+                        launch,
+                        &self.saves,
+                        move || {
+                            core.open_with(|path| {
+                                #[allow(unsafe_code)]
+                                // SAFETY: The installation is the signed APK's extracted library
+                                // directory. It contains trusted, reusable cores only.
+                                unsafe { LibretroCore::open_reusable(path) }
+                                    .map_err(|e| e.to_string())
+                            })
+                        },
+                        move || waker.wake(),
+                    )
+                });
+            self.frontend.start(game);
             if let Some(game) = self.frontend.game() {
                 game.pad(self.controls.pad);
             }
@@ -125,6 +180,17 @@ impl Host {
             )?));
             eprintln!("Retroflux: surface {}x{}", size.0, size.1);
         }
+        // Mode changes need not resize the window. Recheck only on existing
+        // menu draws, never by scheduling a wake or polling during playback.
+        if self.frontend.game().is_none_or(|game| game.menu_open())
+            && self
+                .refresh_checked
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
+        {
+            self.frontend
+                .set_display_refresh_millihertz(crate::refresh::display_rate(app));
+            self.refresh_checked = Some(Instant::now());
+        }
         self.dirty = self
             .frontend
             .draw(self.surface.as_mut().unwrap(), size, || {})?
@@ -148,7 +214,12 @@ impl Host {
             .into_iter()
             .chain(repeat)
             .min()
-            .map(|due| due.saturating_duration_since(now))
+            // NativeActivity truncates to whole milliseconds. Round up so
+            // fractional refresh periods don't end in a zero-timeout spin.
+            .map(|due| {
+                let wait = due.saturating_duration_since(now);
+                Duration::from_millis(wait.as_nanos().div_ceil(1_000_000) as u64)
+            })
     }
 }
 
@@ -189,14 +260,21 @@ pub fn run(app: AndroidApp) -> Result<()> {
                         return;
                     }
                     Destroy => destroyed = true,
-                    WindowResized { .. } | RedrawNeeded { .. } | ContentRectChanged { .. } => (),
+                    ConfigChanged { .. }
+                    | WindowResized { .. }
+                    | RedrawNeeded { .. }
+                    | ContentRectChanged { .. } => (),
                     _ => return,
                 },
                 _ => return,
             }
+            host.refresh_checked = None;
             host.dirty = true;
         });
         if destroyed {
+            // Playback would stop and join on drop anyway. Close explicitly
+            // so a normal teardown also commits the active play session.
+            host.frontend.close()?;
             break;
         }
         if input {
@@ -208,6 +286,9 @@ pub fn run(app: AndroidApp) -> Result<()> {
                 }
             }
         }
+        host.dirty |= host
+            .frontend
+            .set_menu_active(host.focused && host.resumed && visible);
         if !host.focused || !host.resumed || !visible {
             host.reset_input();
         }

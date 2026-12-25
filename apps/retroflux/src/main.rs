@@ -1,16 +1,9 @@
-#[cfg(all(test, debug_assertions))]
-#[path = "../tests/fixtures/battery.rs"]
-mod battery;
 mod config;
 mod controls;
 mod launcher;
-mod native;
 mod options;
 mod persistence;
-mod profiles;
 mod recording;
-mod sound;
-mod windowed;
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -42,16 +35,13 @@ fn cli() -> Command {
         )
         .subcommand(
             Command::new("run")
-                .about("Play in a window (P pauses, F toggles fullscreen, Esc exits); --core also supports K to step and --headless")
-                .arg(core)
-                .group(ArgGroup::new("backend").args(["core", "native"]).required(true))
-                .arg(Arg::new("game-menu").long("game-menu").action(ArgAction::SetTrue)
-                    .conflicts_with("headless").help("Enable the pause menu (F1 or both stick clicks)"))
+                .about("Test a core headlessly; use `retroflux ui` for interactive play")
+                .arg(core.required(true))
                 .group(
                     ArgGroup::new("inspection")
                         .args(["list-options", "list-controllers"])
                         .conflicts_with_all([
-                            "controller", "set-option", "reset-options", "frames", "headless",
+                            "controller", "set-option", "reset-options", "frames",
                             "save-state", "load-state",
                         ]),
                 )
@@ -65,28 +55,15 @@ fn cli() -> Command {
                     Arg::new("headless")
                         .long("headless")
                         .action(ArgAction::SetTrue)
-                        .requires("limit")
-                        .help("Run unpaced without a display; requires --frames or --replay-input"),
-                )
-                .arg(
-                    Arg::new("fullscreen")
-                        .long("fullscreen")
-                        .action(ArgAction::SetTrue)
-                        .conflicts_with("headless")
-                        .help("Start in borderless fullscreen"),
-                )
-                .arg(
-                    Arg::new("integer-scale")
-                        .long("integer-scale")
-                        .action(ArgAction::SetTrue)
-                        .conflicts_with("headless")
-                        .help("Scale by whole source rows when they fit"),
+                        .required(true)
+                        .help("Run without a display or pacing; playback requires --frames or --replay-input"),
                 )
                 .arg(
                     Arg::new("frames")
                         .long("frames")
                         .value_name("N")
                         .value_parser(value_parser!(usize))
+                        .required_unless_present_any(["replay-input", "list-options", "list-controllers"])
                         .help("Maximum number of frames to run"),
                 )
                 .arg(
@@ -118,14 +95,10 @@ fn cli() -> Command {
                         .help("Directory for core saves"),
                 ),
         )
-        .subcommand(Command::new("audio-devices").about("List audio output IDs and names"))
         .mut_subcommand("run", options::arguments)
         .mut_subcommand("run", persistence::arguments)
-        .mut_subcommand("run", sound::arguments)
         .mut_subcommand("run", controls::arguments)
         .mut_subcommand("run", recording::arguments)
-        .mut_subcommand("run", profiles::arguments)
-        .mut_subcommand("run", native::arguments)
 }
 
 fn main() -> ExitCode {
@@ -149,28 +122,10 @@ fn main() -> ExitCode {
             }
         };
     }
-    if command == "audio-devices" {
-        return match retroflux_audio::output_devices() {
-            Ok(devices) => {
-                for (id, name) in devices {
-                    println!("{id}\t{name}");
-                }
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                eprintln!("error: {error}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    let native = command == "run" && args.get_flag("native");
-    let path = args
-        .get_one::<PathBuf>(if native { "content" } else { "core" })
-        .expect("required by clap");
+    let path = args.get_one::<PathBuf>("core").expect("required by clap");
     let result = match command {
         "info" => open(path).and_then(inspect).map_err(Into::into),
-        "run" if native => native::run(path, args),
-        "run" => profiles::run(args),
+        "run" => LaunchConfig::from_cli(args).and_then(run),
         _ => unreachable!("unknown subcommand rejected by clap"),
     };
     if let Err(error) = result {
@@ -242,17 +197,12 @@ impl AudioSink for AudioCount {
     }
 }
 
-// Headless and windowed playback restore and validate recording limits before
-// the first step or device startup. Recording and replay sessions have isolated persistence.
+// Restore and validate recording limits before the first step.
 fn prepare_playback(
     session: &mut retroflux_libretro::LibretroSession,
     host: &mut Host<'_>,
     args: &LaunchConfig,
-) -> AppResult<(
-    persistence::Persistence,
-    recording::RecordingMode,
-    Option<usize>,
-)> {
+) -> AppResult<(persistence::Persistence, recording::RecordingMode, usize)> {
     let saves = persistence::Persistence::restore(session, host, args)?;
     let recording = recording::RecordingMode::start(args.recording.as_ref(), session)?;
     if let recording::RecordingMode::Play(replay) = &recording {
@@ -270,7 +220,7 @@ fn prepare_playback(
 
 fn run(mut config: LaunchConfig) -> AppResult<()> {
     // Recording and replay must never see user saves or preferences. Keep
-    // the isolated directory alive through worker shutdown.
+    // the isolated directory alive through session teardown.
     let isolated = config
         .recording
         .is_some()
@@ -280,9 +230,6 @@ fn run(mut config: LaunchConfig) -> AppResult<()> {
         config.directories.save = dir.path().to_owned();
     }
     let args = &config;
-    if args.mode == Mode::Windowed {
-        return windowed::run(args);
-    }
     let mut video = VideoCount::default();
     let mut audio = AudioCount::default();
     let mut av = AvHistory::default();
@@ -307,7 +254,7 @@ fn run(mut config: LaunchConfig) -> AppResult<()> {
     }
     let result = (|| -> AppResult<_> {
         let (saves, mut recording, budget) = prepare_playback(&mut session, &mut host, args)?;
-        let frames = count_frames(budget.unwrap_or(0), || -> AppResult<Step> {
+        let frames = count_frames(budget, || -> AppResult<Step> {
             if let Some(mut frame) = recording.advance(host.input)? {
                 Ok(session.step(&mut Host {
                     input: &mut frame,

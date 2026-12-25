@@ -4,9 +4,9 @@
 and corresponding source, see [downloads](releases.md). Each host, core
 and platform needs a separate decision.
 A successful build, a matching route and a finished game are different results.
-The [native integration report](native-playback.md) covers a subsequent
-application build, including a failing SNES diagnostic outside acceptance.
-The original private RC1 packages do not include that desktop mode.
+The package results below describe historical RC1 artifacts, not the current
+[private candidate layout](playtest-packaging.md) or approval for a combined
+distribution. Requalify the exact libraries and frontend together.
 
 ## Starting safely
 
@@ -14,7 +14,8 @@ The original private RC1 packages do not include that desktop mode.
    Keep the old build. Back up the entire save directory **with the frontend
    closed**; use a disposable copy for testing. Do not share a live directory
    between builds or frontends. Never load an untrusted core or snapshot.
-2. Install only the matching library and `.info` metadata. In RetroArch put
+2. Keep the bundled `Cores/` next to the desktop executable. For separate
+   downloads, install only the matching library and `.info` metadata. In RetroArch put
    these in the configured cores and core info directories respectively.
    Select the core, then open your own supported content. For PSX supply the
    required US BIOS separately in the system directory. No media is supplied.
@@ -29,7 +30,7 @@ The original private RC1 packages do not include that desktop mode.
 5. If an empty save is reported, stop and preserve the files. Retroflux can
    recover a checked previous generation or use the core's initial contents.
    It refuses malformed nonempty images. A raw save of the right size can
-   still be corrupt. See [autosave recovery](autosaves.md). Other hosts have
+   still be corrupt. See [battery save recovery](autosaves.md). Other hosts have
    their own policies. Never test power loss with the only copy of a save.
 
 ## Compatibility tracker
@@ -162,7 +163,7 @@ against the 600-title target.
 
 ## Private package evidence — 2026-12-21
 
-[Built from source](playtest-packaging.md) on macOS ARM64 with Rust 1.99.0,
+Built from source with the original recipe on macOS ARM64 with Rust 1.99.0,
 root `c391cfc` (including its SDK and Lab) and the six guest revisions above.
 The two sets are independent: never substitute libraries between them.
 `BUILD.json` pins the inputs; verify `SHA256SUMS` before checking its entries.

@@ -102,16 +102,15 @@ def probe(bin_dir, core, work, rom=None):
         raise ValueError(f"incomplete headless run: {core.name}")
 
 
-def frontend(src, out, host, env, work, *, native_profile=None):
-    features = ["--features", f"retroflux/{native_profile}"] if native_profile else []
-    run("cargo", "build", "--locked", "--release", "--target", host, *features,
+def frontend(src, out, host, env, work, *, cores=None):
+    run("cargo", "build", "--locked", "--release", "--target", host,
         "-p", "retroflux", "-p", "retroflux-lab", "-p", "retroflux-pulse-libretro",
         cwd=src, env=env)
     release = src / "target" / host / "release"
     exe = ".exe" if host.endswith("msvc") else ""
     for app in ("retroflux", "retroflux-lab"):
         shutil.copy2(release / (app + exe), out)
-    pulse = library(release, "retroflux_pulse_libretro", out, HOSTS[host])
+    pulse = library(release, "retroflux_pulse_libretro", cores or out, HOSTS[host])
     probe(out, pulse, work)
     return out / ("retroflux-lab" + exe)
 

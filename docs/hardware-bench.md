@@ -8,15 +8,13 @@ Before accepting a renderer optimization:
 
 1. Run `mise run check`. On Linux Wayland with desktop GL, EGL, Vulkan,
    `cc` and GL headers, run `mise run hardware:check`. This opens real windows.
-   The GL CLI case requires same-device playback with the menu enabled and
-   two shader passes. A second GL test opens F1 while paused and checks a
-   save preview against the original pixels under an all-black shader.
+   The GL case drives the shared frontend worker with two shader passes,
+   opens the pause menu, redraws without stepping, and checks a save
+   preview against the original pixels under an all-black final shader.
 2. Check both GL and Vulkan pixel results, not just frame counters. The gate
    exercises retained frames, orientation, multipass effects, overlay order,
-   resize, redraw and unfiltered capture. For each changed backend, also
-   run the matching fixture below with and without `--game-menu --shader
-   examples/shaders/scanlines.wgsl` (use an absolute shader path outside
-   the checkout). Confirm same-device presentation and no steady-state
+   resize, redraw and unfiltered capture. Compare the same workload with and
+   without effects. Confirm same-device presentation and no steady-state
    readbacks. Enabling the menu is not proof that opening it works.
 3. Compare matched workloads. Keep setup, active features, output dimensions
    and pacing fixed. Report the tested paths and remaining gaps. Synthetic
@@ -25,17 +23,17 @@ Before accepting a renderer optimization:
 
 On Linux Wayland, `mise run sdk:graphics` also runs the compiled Pulse export
 in six fresh desktop sessions: GL Core and Vulkan with `auto`, `gpu` and
-`cpu` transfer. Each run must use the requested API for 30 frames. `auto`
+`cpu` transfer. Each run must use the requested API for at least 30 frames. `auto`
 requires native presentation; both `auto` and `gpu` require zero readbacks.
-`cpu` requires 30 readbacks. Window draws are asynchronous.
+`cpu` requires a readback for each frame. Window draws are asynchronous.
 
 A separate GLES-only Pulse run uses automatic selection, the game menu
 and a scanline shader. It requires an actual GLES renderer, a live window
-and 30 readbacks. This is not a GPU-transfer gate. Use
+and at least 30 readbacks. This is not a GPU-transfer gate. Use
 `mise run sdk:graphics:gles` to repeat the [GLES checks](sdk-video.md#opengl-es)
 without the external-FD tests.
 
-In a separate instrumented Wayland run on Intel Lunar Lake, the ES 2.0
+In a separate instrumented Wayland run before the library migration on Intel Lunar Lake, the ES 2.0
 export ran on Mesa ES 3.2 with two scanline passes. The probe opened the
 menu with F1, resized from 1000×750 to 620×410, redrew paused, saved and
 resumed. At step one the decoded 16×8 preview and unfiltered snapshot
@@ -46,7 +44,7 @@ physical input. The automated 30-frame check doesn't drive the menu.
 On macOS with MoltenVK, `mise run sdk:graphics:macos-vulkan` loads a
 Vulkan-only Pulse export in a fresh desktop session with a shader and the
 game menu enabled. Automatic negotiation must deliver the Vulkan interface,
-30 readbacks and a live window. Software fallback does not pass. This test
+at least 30 readbacks and a live window. Software fallback does not pass. This test
 does not exercise menu interactions or claim GPU sharing.
 
 ## GL benchmark
@@ -57,7 +55,7 @@ On Linux, from the checkout:
 mise run hardware:bench
 ```
 
-This builds the release frontend and a contentless C core with `cc`, the
+This builds the release frontend and a synthetic C core with `cc`, the
 [pinned libretro header](clean-room.md#libretro-api-1) and `GL/glcorearb.h`.
 The default run needs surfaceless EGL, desktop GL 3.3, a display and a driver
 that supports GPU sharing with the window presenter. To run fewer cases:
@@ -71,7 +69,7 @@ RETROFLUX_BENCH_MODE=cpu mise run hardware:bench
 RETROFLUX_BENCH_MODE=auto mise run hardware:bench
 ```
 
-Set `RETROFLUX_BENCH_SHADER` to an absolute [effect](cli.md#video-output) path,
+Set `RETROFLUX_BENCH_SHADER` to an absolute [effect](../examples/shaders/scanlines.wgsl) path,
 for example `"$PWD/examples/shaders/scanlines.wgsl"`, to repeat each
 windowed case with that effect. The unmodified
 case runs first. Use the same effect across trials and record its identity.
@@ -81,26 +79,25 @@ The [fixture](../tools/hardware-bench.c) clears the framebuffer and moves an
 amber bar across the upper half of a blue background. It submits one new GL
 frame per step at 640×480 and then 1280×960. It doesn't emulate a game, query
 buttons or generate sound. The [runner](../apps/retroflux/tests/hardware_bench.rs)
-uses a fresh working directory per process, disables save RAM, and neither
-loads content nor supplies input. Leave the windows visible, don't resize them
-or press shortcuts, and keep the same display settings between trials.
+uses temporary storage. The headless case is contentless. Windowed cases
+supply a dummy content identity so they can use the same library, settings
+and save paths as a real game. Leave windows visible and keep display
+settings fixed between trials.
 
 ## Read the results
 
-Each case runs `retroflux run --hw-render glcore --frames 180` with a
-compatibility report. The modes measure different workloads:
+The headless CLI runs `run --headless --hw-render glcore --frames 180`
+without pacing. The windowed cases use the [shared frontend worker](architecture.md#windowed-playback)
+with a test window, no audio device and normal 60 Hz pacing. They run for at
+least 210 steps so the fixture can measure 180 intervals after warmup. The
+diagnostic choices below are **not** player CLI flags:
 
-- **headless:** unpaced GL rendering and CPU readback, no display upload.
-- **cpu:** `--video-transfer cpu` forces readback before window presentation.
-- **gpu:** `--video-transfer gpu` requires GPU sharing. An unsupported path is
-  a failed case, not a CPU timing labeled as GPU.
-- **auto** (separate run): no transfer flag; require same-device composition.
+- **cpu:** read back each frame before window presentation.
+- **gpu:** require GPU sharing; an unsupported path fails rather than falling back.
+- **auto** (separate run): require same-device Wayland composition.
 
-The windows use `--mute --no-gamepads` and normal 60 Hz core pacing. The
-runner checks the frame budget, presentation count, fresh output count and
-at least one window draw. `Display` can differ from `Video`: the window can
-skip intermediate images or redraw the same one. Counts don't prove pixel
-identity. Inspect the moving bar as a visual sanity check.
+A window can skip intermediate images or redraw the same one. Counts don't
+prove pixel identity. Inspect the moving bar as a visual sanity check.
 
 The runner also verifies the transfer counts. `ms/callback` measures mean
 elapsed time spent handling a new hardware frame, including first-use setup,
@@ -109,64 +106,21 @@ later asynchronous GPU work and frame pacing. It includes the swap or present
 call **only for same-device presentation**, so don't use it to compare total CPU costs.
 Use a GPU profiler to attribute actual shader cost.
 
-Wall time starts just before launching each CLI process and ends after it
-exits. It includes context creation, startup, pacing and teardown, but not
-compilation. Milliseconds per core frame divides this time by 180, **not** by
-the display count. Compare CPU and GPU windows at the same resolution; check
-`Display` and `Timing` alongside elapsed time. Similar wall times under pacing
-don't establish equal transfer cost. These aren't GPU timestamps, frame latency
-or peak throughput. Don't subtract the unpaced baseline to estimate upload cost.
-
-For comparisons, warm up once, then repeat the whole task several times and
-report the median and spread per case. Record the revision, GPU, driver,
-display refresh and scale, and whether a software renderer was used. Don't
-include private paths or raw system logs.
+Headless wall time includes process startup and teardown, not compilation.
+Do not subtract this unpaced baseline from a paced run to estimate upload
+cost. Warm up once, repeat the task and report the median and spread per
+case. Record the revision, GPU, driver, refresh, scale and whether a software
+renderer was used. Don't include private paths or raw system logs.
 
 ## Compare windowed frontends
 
-Use the same contentless shared object for each frontend. The
-[GL core](../tools/hardware-bench.c) and [Vulkan core](../tools/vulkan-bench.c)
-render the same moving bar. Vulkan submits a command buffer per sync index
-and checks a GPU event on first reuse to catch ignored commands. Build with
-the checkout's libretro.h and a trusted [RetroArch 1.22.2 source tree](https://github.com/libretro/RetroArch/tree/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576)
-(`RA`) for libretro_vulkan.h and the Vulkan headers:
-
-```sh
-for api in glcore vulkan; do
-    source=hardware
-    if test "$api" = vulkan; then source=vulkan; fi
-    cc -std=c11 -O2 -fPIC -shared -DWIDTH=1280 -DHEIGHT=960 \
-        -Icrates/retroflux-libretro-sys -I"$RA/libretro-common/include" \
-        -I"$RA/gfx/include" "tools/$source-bench.c" -o "$OUT/${api}_libretro.so"
-done
-```
-
-Use an empty temporary directory for `OUT` and separate disposable profiles.
-For each API, set RetroArch's `video_driver` to that API, disable audio, shaders,
-smoothing, threaded video, gamepads, OSD and saving configuration. Use vsync.
-Match **physical** window sizes, not just source resolution: for example,
-800×600 logical on a 125% Wayland display is 1000×750 physical. Check the
-actual surface sizes before timing. From the profile directory, run:
-
-```sh
-core="$OUT/${api}_libretro.so"
-retroarch -v -c "$PWD/$api.cfg" -L "$core" --max-frames=210
-retroflux run --core "$core" --no-save-ram --compatibility-report --mute \
-    --no-gamepads --frames 210
-```
-
-Check for `Native present call` on Wayland. To isolate the cost of the
-wgpu bridge, repeat with `WGPU_BACKEND=vulkan` and `--video-transfer gpu`. Compare process CPU per frame and
-host sample-to-call timing, not the callback durations alone.
-
-The [timer](../tools/hardware-timing.h) samples at return from each video
-callback. The `hardware-bench:` line covers 180 intervals after 30 warmup
-frames: paced FPS, process CPU per frame across all threads and the p95
-interval between callbacks. Compare the same API across frontends. Rotate
-run order and report spread. Check for Vulkan event confirmations, 210 GPU
-transfers and zero Retroflux readbacks. Disable validation and tracing when
-timing. These figures don't measure GPU time, input-to-display latency or
-unpaced throughput; one frontend may queue a draw that another has finished.
+The following measurements used the former standalone windowed player,
+not the current library. They retain context for the design and are not a
+performance claim about the shared worker. The [GL](../tools/hardware-bench.c)
+and [Vulkan](../tools/vulkan-bench.c) fixtures render the same moving bar.
+For new comparisons, match output dimensions, pacing and active features.
+Use the same fixture revision in both hosts and measure process CPU per
+frame separately from frame intervals.
 
 ### Linux comparison at 618e6a7
 

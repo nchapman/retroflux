@@ -1,5 +1,4 @@
 //! One SDL host for Linux handhelds and the windowed Brick development profile.
-mod core;
 mod display;
 mod host;
 mod input;
@@ -54,7 +53,7 @@ impl Device {
         if !root.is_absolute() {
             return Err("RETROFLUX_STORAGE must be an absolute card root".into());
         }
-        Ok(Storage::card(device, root))
+        Storage::card(device, root)
     }
 }
 
@@ -77,7 +76,7 @@ fn main() -> AppResult<()> {
             if std::env::var("LESSUI_DEVICE").as_deref() != Ok("brick") {
                 return Err("This build requires a TrimUI Brick".into());
             }
-            (Storage::lessui(Device::Brick)?, true, None)
+            (retroflux_handheld::lessui(Device::Brick)?, true, None)
         }
         Some("--device") => (
             Device::storage(
@@ -115,8 +114,7 @@ fn main() -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use retroflux_frontend::Event;
-    use retroflux_input::Button;
+    use retroflux_library::{Catalog, Entry};
 
     #[test]
     fn device_requires_a_known_model_and_an_absolute_card_root() {
@@ -137,22 +135,24 @@ mod tests {
         assert!(Device::storage(model, Some(OsStr::new("card"))).is_err());
         let storage = Device::storage(model, Some(root.as_os_str()))?;
         assert_eq!(storage.device.size(), (640, 480));
-        assert_eq!(storage.roms, root.join("Roms"));
+        assert_eq!(storage.roms, root.join("ROMs"));
         assert_eq!(storage.saves, root.join("Saves/Retroflux"));
         assert_eq!(storage.data, root.join(".userdata/anbernic/Retroflux"));
         assert!(storage.application([]).is_err());
-        std::fs::create_dir(&storage.roms)?;
-        std::fs::write(storage.roms.join("Pulse.pulse"), [0])?;
+        std::fs::create_dir_all(storage.roms.join("pulse"))?;
+        std::fs::write(storage.roms.join("pulse/Pulse.pulse"), [0])?;
         let mut app = storage.application([])?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !app.playable() {
-            assert!(std::time::Instant::now() < deadline);
-            app.update();
-            std::thread::yield_now();
-        }
-        app.draw(&mut smoke::Headless, storage.device.size(), || {})?;
         assert!(!app.can_go_back());
-        let launch = app.input(Event::Button(Button::A, false)).unwrap();
+        let launch = smoke::fixture_launch(
+            &mut app,
+            &mut smoke::Headless,
+            storage.device.size(),
+            deadline,
+            std::thread::yield_now,
+        )?;
+        assert!(app.playable());
+        assert!(!app.can_go_back());
         assert_eq!(launch.platform, Platform::Rg40xxV);
         assert_eq!(launch.game.name, "Pulse");
         assert!(storage.saves.is_dir() && storage.data.is_dir());
@@ -172,7 +172,7 @@ mod tests {
         let root = card.path();
         let device = Device::storage(Some(OsStr::new("brick")), Some(root.as_os_str()))?;
         assert_eq!(device.device.size(), (1024, 768));
-        assert_eq!(device.roms, root.join("Roms"));
+        assert_eq!(device.roms, root.join("ROMs"));
         assert_eq!(device.saves, root.join("Saves/Retroflux"));
         assert_eq!(device.data, root.join(".userdata/tg5040/Retroflux"));
         assert!(device.application([]).is_err());
@@ -183,20 +183,28 @@ mod tests {
         assert!(device.roms.read_dir()?.next().is_none());
         assert!(device.saves.is_dir() && device.data.is_dir());
         let local = Storage::local(Device::Brick, root)?;
-        assert_eq!(std::fs::read(local.roms.join("Pulse.pulse"))?, [0]);
+        assert_eq!(std::fs::read(local.roms.join("pulse/Pulse.pulse"))?, [0]);
         Ok(())
     }
 
     #[test]
     fn playlist_keeps_individual_discs_visible() -> AppResult<()> {
         let root = tempfile::tempdir()?;
-        let storage = Storage::local(Device::Brick, root.path())?;
-        std::fs::write(storage.roms.join("First.chd"), [])?;
-        std::fs::write(storage.roms.join("Second.chd"), [])?;
-        std::fs::write(storage.roms.join("Set.m3u"), "First.chd\nSecond.chd\n")?;
+        let storage = Storage::card(Device::Brick, root.path())?;
+        let system = storage.roms.join("psx");
+        std::fs::create_dir_all(&system)?;
+        std::fs::write(system.join("First.chd"), [])?;
+        std::fs::write(system.join("Second.chd"), [])?;
+        std::fs::write(system.join("Set.m3u"), "First.chd\nSecond.chd\n")?;
 
         let library = storage.library();
-        let entries = library.options.read_root(&library.root, &["chd", "m3u"])?;
+        let catalog = Catalog::new(library.root, library.options);
+        let extensions = &["chd", "m3u"];
+        let systems = catalog.read_root(extensions)?;
+        let [Entry::Folder(folder)] = systems.as_slice() else {
+            panic!("Expected only the PlayStation folder");
+        };
+        let entries = catalog.read_folder(folder, extensions)?;
         let names: Vec<_> = entries.iter().map(|entry| entry.name()).collect();
         assert_eq!(names, ["First", "Second", "Set"]);
         Ok(())

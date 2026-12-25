@@ -1,0 +1,344 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::preview::{Preview, SLOT_COUNT, Slot, capture};
+use crate::settings::Snapshot;
+use crate::{Command, Status};
+use retroflux_core::SaveState;
+use retroflux_input::LiveInput;
+use retroflux_libretro::{CoreError, FastForwardOverride, LibretroSession, Pacing};
+use retroflux_player::{Player, State};
+use retroflux_runtime::{AutosaveError, StateSlots};
+
+use super::Discard;
+use super::saves::Saves;
+use super::settings::Settings;
+
+pub(super) struct Actions {
+    settings: Settings,
+    snapshot: Arc<Snapshot>,
+    directory: PathBuf,
+    slots: Option<StateSlots>,
+    request: Option<FastForwardOverride>,
+    slot: Slot,
+    keys: SpeedKeys,
+    pub saves: Saves,
+}
+
+impl Actions {
+    pub fn new(
+        settings: Settings,
+        directory: PathBuf,
+        saves: Saves,
+        session: &mut LibretroSession,
+    ) -> Result<Self, CoreError> {
+        Ok(Self {
+            snapshot: settings.snapshot(session)?,
+            settings,
+            directory,
+            slots: saves.resume.clone(),
+            request: None,
+            slot: Slot::default(),
+            keys: SpeedKeys::default(),
+            saves,
+        })
+    }
+
+    pub fn refresh_speed(&mut self, session: &mut LibretroSession, paused: bool) -> bool {
+        let visible = self.show_fast_forward();
+        self.request = session.fast_forward_override();
+        session.set_pacing(if paused {
+            Pacing::FrameStepping
+        } else {
+            Pacing::Normal
+        });
+        session.set_fast_forward_ratio(self.speed());
+        visible != self.show_fast_forward()
+    }
+
+    pub fn speed(&self) -> Option<f32> {
+        self.keys.ratio(self.request, self.settings.front.fast)
+    }
+
+    fn show_fast_forward(&self) -> bool {
+        self.speed().is_some()
+            && self
+                .request
+                .is_none_or(|r| !r.fast_forward || r.notification)
+    }
+
+    fn muted(&self) -> bool {
+        self.settings.front.sound == Some(false)
+    }
+
+    fn snapshot(&self, paused: bool) -> Status {
+        Status {
+            settings: Some(self.snapshot.clone()),
+            slot: self.slot.clone(),
+            indicator: if paused {
+                Some("Paused")
+            } else if self.show_fast_forward() {
+                Some("Fast forward")
+            } else if self.muted() {
+                Some("Muted")
+            } else {
+                None
+            },
+            ..Status::default()
+        }
+    }
+
+    pub fn audible(&self) -> bool {
+        !self.muted() && self.speed().is_none()
+    }
+
+    pub fn status(&mut self, paused: bool) -> Status {
+        Status {
+            message: std::mem::take(&mut self.saves.warning),
+            ..self.snapshot(paused)
+        }
+    }
+
+    pub fn pause(
+        &mut self,
+        session: &mut LibretroSession,
+        player: &mut Player,
+        input: &mut LiveInput<()>,
+    ) -> Result<(), String> {
+        // A key release may go to another window while suspended. Keep the
+        // explicit toggle but never carry a momentary hold across a pause.
+        self.keys.held = false;
+        self.snapshot = self.settings.snapshot(session).map_err(|e| e.to_string())?;
+        // As on exit, a cancelled launch must not make the automatic resume
+        // stale by publishing newer battery files before the first step.
+        if player.stats().steps == 0 {
+            return Ok(());
+        }
+        match self
+            .saves
+            .checkpoint(session, &mut player.host(&mut Discard, input))
+        {
+            Ok(()) => (),
+            Err(AutosaveError::Capture(e)) => return Err(format!("Reading save: {e}")),
+            Err(AutosaveError::Publish(e)) => {
+                eprintln!("{}: save failed, will retry: {e}", session.core_name())
+            }
+        }
+        Ok(())
+    }
+
+    pub fn execute(
+        &mut self,
+        action: Command,
+        audio: bool,
+        session: &mut LibretroSession,
+        player: &mut Player,
+        input: &mut LiveInput<()>,
+    ) -> Result<Status, CoreError> {
+        let paused = player.state() == State::Paused;
+        let mut loaded = false;
+        let number = self.slot.number;
+        let message = match action {
+            Command::Quit => unreachable!("quit is queued as stop"),
+            Command::Edit(edit) => {
+                let message =
+                    self.settings
+                        .edit(edit, session, &mut player.host(&mut Discard, input))?;
+                self.settings.front.apply_pads(input);
+                self.snapshot = self.settings.snapshot(session)?;
+                message
+            }
+            Command::EffectUnavailable => {
+                self.settings.disable_effect();
+                self.snapshot = self.settings.snapshot(session)?;
+                "Scanlines unavailable".into()
+            }
+            Command::ChangeDisc(_) if !paused => "Pause to change discs".into(),
+            Command::ChangeDisc(index) => {
+                // Even a refused selection can have opened the tray.
+                player.video_sink_mut().invalidate();
+                let message = match session.change_disc(index) {
+                    Ok(()) => format!("Disc {} inserted", index + 1),
+                    Err(CoreError::Disc(reason)) => format!("Disc change failed: {reason}"),
+                    Err(error) => return Err(error),
+                };
+                self.snapshot = self.settings.snapshot(session)?;
+                message
+            }
+            Command::Mute => {
+                let message = mute(&mut self.settings.front.sound, audio);
+                if audio {
+                    self.snapshot = self.settings.snapshot(session)?;
+                }
+                message.into()
+            }
+            Command::HoldFast(_) | Command::ToggleFast => {
+                self.keys.command(action, paused, self.request).into()
+            }
+            Command::Reset => {
+                session.reset(&mut player.host(&mut Discard, input))?;
+                player.video_sink_mut().invalidate();
+                "Reset".into()
+            }
+            Command::Slot(next) => {
+                self.slot.number = (number + if next { 1 } else { SLOT_COUNT - 1 }) % SLOT_COUNT;
+                if paused {
+                    self.state(Command::Preview, session, player, input, &mut loaded)?
+                } else {
+                    self.slot.preview = Preview::Pending;
+                    format!("State slot {}", self.slot.number)
+                }
+            }
+            Command::Preview | Command::Save | Command::Load => {
+                self.state(action, session, player, input, &mut loaded)?
+            }
+        };
+        Ok(Status {
+            message,
+            loaded,
+            ..self.snapshot(paused)
+        })
+    }
+
+    fn state(
+        &mut self,
+        action: Command,
+        session: &mut LibretroSession,
+        player: &mut Player,
+        input: &mut LiveInput<()>,
+        loaded: &mut bool,
+    ) -> Result<String, CoreError> {
+        let number = self.slot.number;
+        if !session.supports_states(&mut player.host(&mut Discard, input))? {
+            self.slot.preview = Preview::Unavailable;
+            return Ok("States unavailable".into());
+        }
+        // Reuse the resume identity. Only hash here if auto-resume was unavailable.
+        let slots = match &self.slots {
+            Some(slots) => slots,
+            None => match session.content_reader().and_then(|reader| {
+                StateSlots::new(
+                    &self.directory,
+                    session.core_name(),
+                    session.core_version(),
+                    reader,
+                )
+            }) {
+                Ok(slots) => self.slots.insert(slots),
+                Err(error) => {
+                    eprintln!("Opening slots: {error}");
+                    self.slot.preview = Preview::Unavailable;
+                    return Ok("States unavailable".into());
+                }
+            },
+        };
+        Ok(match action {
+            Command::Preview => {
+                self.slot.preview = Preview::read(slots, number);
+                String::new()
+            }
+            Command::Save => {
+                let bytes = session.capture_state(&mut player.host(&mut Discard, input))?;
+                let image = thumbnail(session, player);
+                let result = match image {
+                    Some(image) => slots.save_with_preview(number, &bytes, &image),
+                    None => slots.save(number, &bytes),
+                };
+                if let Err(error) = result {
+                    eprintln!("Saving state {number}: {error}");
+                    format!("Save failed slot {number}")
+                } else {
+                    self.slot.preview = Preview::read(slots, number);
+                    format!("Saved state {number}")
+                }
+            }
+            Command::Load => match slots.load(number) {
+                Ok(bytes) => {
+                    // A failed core restore may leave memory partially mutated.
+                    session.restore_state(&mut player.host(&mut Discard, input), &bytes)?;
+                    player.video_sink_mut().invalidate();
+                    *loaded = true;
+                    format!("Loaded state {number}")
+                }
+                Err(error) => {
+                    eprintln!("Loading state {number}: {error}");
+                    format!("Load failed slot {number}")
+                }
+            },
+            _ => unreachable!("only slot commands"),
+        })
+    }
+}
+
+fn thumbnail(_session: &mut LibretroSession, player: &Player) -> Option<Vec<u8>> {
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    if _session.presents_natively() {
+        let (width, height, rgba) = _session
+            .capture_native()
+            .inspect_err(|e| eprintln!("Capturing native save preview: {e}"))
+            .ok()??;
+        return crate::preview::capture_rgba(width, height, &rgba, player.mode()?.geometry);
+    }
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    if let Some((frame, geometry)) = player.video().snapshot_gles() {
+        let rgba = _session
+            .capture_gles(&frame)
+            .inspect_err(|e| eprintln!("Capturing GLES save preview: {e}"))
+            .ok()?;
+        return crate::preview::capture_rgba(frame.size.0, frame.size.1, &rgba, geometry);
+    }
+    capture(player.video())
+}
+
+// RetroArch 69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576, runloop.c:4463-4471,
+// 6711-6731: a negative ratio inherits the frontend setting, and inhibition
+// covers both hold and toggle. Keep physical releases even while inhibited.
+#[derive(Default)]
+pub(super) struct SpeedKeys {
+    toggled: bool,
+    held: bool,
+}
+
+impl SpeedKeys {
+    pub fn ratio(&self, request: Option<FastForwardOverride>, fast: u8) -> Option<f32> {
+        let user = self.held || self.toggled;
+        if !request.map_or(user, |r| r.active(user)) {
+            return None;
+        }
+        let forced = request.filter(|r| r.fast_forward && r.ratio >= 0.0);
+        Some(forced.map_or(f32::from(fast), |r| r.ratio))
+    }
+
+    pub fn command(
+        &mut self,
+        action: Command,
+        paused: bool,
+        request: Option<FastForwardOverride>,
+    ) -> &'static str {
+        if let Command::HoldFast(active) = action {
+            self.held = active;
+            if !active {
+                return "";
+            }
+        }
+        if paused {
+            return "Paused";
+        }
+        if request.is_some_and(|r| r.inhibit_toggle) {
+            return "Speed controlled by core";
+        }
+        if action == Command::ToggleFast {
+            self.toggled = !self.toggled;
+        }
+        ""
+    }
+}
+
+pub(super) fn mute(sound: &mut Option<bool>, audio: bool) -> &'static str {
+    if !audio {
+        return "Audio disabled";
+    }
+    let muted = *sound != Some(false);
+    *sound = Some(!muted);
+    if muted { "Muted" } else { "Unmuted" }
+}

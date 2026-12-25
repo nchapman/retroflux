@@ -1,16 +1,17 @@
 use retroflux_frontend::AppResult;
-use retroflux_native::Game;
+use retroflux_frontend::emulators::SelectedCore;
+use retroflux_frontend::playback::Game;
 use sdl2::event::{Event as SdlEvent, EventType, WindowEvent};
 use sdl2::joystick::Joystick;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::core::Core;
 use crate::display::Screen;
 use crate::input::Controls;
 use crate::{Device, Storage};
-use retroflux_handheld::Session;
+use retroflux_handheld::{Mapping, Session};
+use retroflux_libretro::{GlesOutput, HardwareApi};
 
 /// The triple buffer retains the latest image. Queue only one notice so
 /// unlimited fast-forward can't fill SDL's input queue during a swap.
@@ -81,6 +82,33 @@ fn open(device: Device, joysticks: &sdl2::JoystickSubsystem, index: u32) -> Opti
     }
 }
 
+pub fn start(
+    storage: &Storage,
+    launch: retroflux_frontend::Launch,
+    core: SelectedCore,
+    output: Option<GlesOutput>,
+    wake: impl Fn() + Send + 'static,
+) -> Result<Game, String> {
+    Game::start_libretro(
+        launch,
+        &storage.saves,
+        move || {
+            let mut core = core.open_with(|path| {
+                #[allow(unsafe_code)]
+                // SAFETY: Only the trusted installation or an explicit --trusted-core
+                // can supply the path. The host joins each worker before reloading.
+                unsafe { retroflux_libretro::LibretroCore::open_reusable(path) }
+                    .map_err(|e| e.to_string())
+            })?;
+            if let Some(output) = output {
+                core.set_hardware_api(HardwareApi::SharedGles(output));
+            }
+            Ok(core)
+        },
+        wake,
+    )
+}
+
 pub fn run(
     storage: Storage,
     fullscreen: bool,
@@ -99,28 +127,28 @@ pub fn run(
         return Err(format!("Missing {device:?} controller").into());
     }
     // Host drops before Screen on every exit, including failed draws.
-    let output = screen.output();
-    let core = match trusted {
-        Some((path, types)) => Some(Core::new(&path, &types, &storage.roms, output.clone())?),
-        None => None,
-    };
-    if let Err(error) = &output {
-        eprintln!("GLES sharing unavailable; native games will use software video: {error}");
-    }
+    let mapping = trusted
+        .map(|(path, types)| Mapping::new(&path, &types, &storage.roms))
+        .transpose()?;
+    let output = screen
+        .output()
+        .inspect_err(|error| {
+            eprintln!("GLES sharing unavailable; using the standard Libretro video path: {error}");
+        })
+        .ok();
     let wakes = Wakes::default();
     let mut controls = Controls::new(device);
-    let app = storage.application(core.iter().flat_map(Core::extensions))?;
+    let app = storage.application(mapping.iter().flat_map(Mapping::extensions))?;
     let mut host = Session::new(app, device.size(), ready, |launch| {
-        let wake = wakes.sender(&events);
-        match (&core, &output) {
-            (Some(core), _) => core.start(launch, &storage.saves, wake),
-            (None, Ok(output)) => Game::start_gles(launch, &storage.saves, wake, *output),
-            (None, Err(_)) => Game::start(launch, &storage.saves, wake),
-        }
+        let core = retroflux_handheld::select_core(&storage, &launch, mapping.as_ref())?;
+        start(&storage, launch, core, output, wakes.sender(&events))
     });
+    let mut refresh_millihertz = screen.refresh_millihertz();
+    host.app.set_display_refresh_millihertz(refresh_millihertz);
     'main: loop {
         let timeout = host.update(&mut screen)?;
         let first = pump.wait_event_timeout(timeout);
+        let mut check_display = false;
         for event in first.into_iter().chain(pump.poll_iter()).take(128) {
             let id = stick.as_ref().map(Joystick::instance_id);
             match event {
@@ -129,7 +157,17 @@ pub fn run(
                     win_event: WindowEvent::Close,
                     ..
                 } => break 'main,
+                SdlEvent::Display { .. } => check_display = true,
                 SdlEvent::Window { win_event, .. } => {
+                    check_display |= matches!(
+                        win_event,
+                        WindowEvent::DisplayChanged(_)
+                            | WindowEvent::Moved(..)
+                            | WindowEvent::Resized(..)
+                            | WindowEvent::SizeChanged(..)
+                            | WindowEvent::FocusGained
+                            | WindowEvent::Restored
+                    );
                     match win_event {
                         WindowEvent::FocusLost | WindowEvent::Minimized => {
                             host.focused = false;
@@ -159,6 +197,13 @@ pub fn run(
                     }
                 }
                 _ => (),
+            }
+        }
+        if check_display {
+            let rate = screen.refresh_millihertz();
+            if rate != refresh_millihertz {
+                refresh_millihertz = rate;
+                host.app.set_display_refresh_millihertz(rate);
             }
         }
     }

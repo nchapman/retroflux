@@ -20,32 +20,10 @@ class PlaytestTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
 
-    def test_native_pins_and_private_feature_selection(self):
-        native = self.root / 'crates/retroflux-native/Cargo.toml'
-        app = self.root / 'apps/retroflux/Cargo.toml'
-        for path in (native, app, self.root / 'apps/retroflux-android/Cargo.toml',
-                     self.root / 'apps/retroflux-handheld/Cargo.toml'):
-            path.parent.mkdir(parents=True)
-            path.write_text('[features]\nnintendo = []\n[dependencies]\n')
-        with native.open('a') as f:
-            for core in ('gb', 'nes', 'snes', 'gba'):
-                f.write(f'retroflux-{core} = {{ git = "https://github.com/nchapman/retroflux-{core}.git", rev = "{"a"*40}", optional = true }}\n')
-        package.redirect(native, 'retroflux')
-        package.native_previews(self.root, [*package.BASE, 'psx'])
-        deps = package.tomllib.loads(native.read_text())['dependencies']
-        for core in ('gb', 'nes', 'snes', 'gba', 'psx'):
-            self.assertEqual(deps[f'retroflux-{core}'], {'path': f'../../../{core}', 'optional': True})
-        self.assertNotIn('retroflux-genesis', deps)
-        features = package.tomllib.loads(app.read_text())['features']
-        self.assertEqual(features['playstation'], ['retroflux-native/playstation'])
-        self.assertNotIn('sega', features)
-
-    def test_required_and_opt_in_projects(self):
-        pins = dict.fromkeys(package.BASE, "a" * 40)
-        self.assertEqual(package.projects(pins), list(package.BASE))
-        pins["psx"] = "b" * 40
-        self.assertEqual(package.projects(pins), [*package.BASE, "psx"])
-        for bad in [dict(pins, other="c" * 40), dict(pins, psx="HEAD"), {"gb": pins["gb"]}]:
+    def test_required_projects_exclude_genesis(self):
+        pins = dict.fromkeys(package.PROJECTS, "a" * 40)
+        self.assertEqual(package.projects(pins), list(package.PROJECTS))
+        for bad in [dict(pins, genesis="c" * 40), dict(pins, psx="HEAD"), {k: v for k, v in pins.items() if k != "psx"}]:
             with self.assertRaises(ValueError):
                 package.projects(bad)
 
@@ -110,9 +88,9 @@ class PlaytestTests(unittest.TestCase):
             self.assertIn(message, result.stderr)
         self.assertEqual(list(self.root.iterdir()), [archive])
 
-    def test_mac_staging_from_archive_with_both_previews(self):
+    def test_mac_staging_with_separate_libretro_cores(self):
         source = self.root / "source"
-        names = package.BASE + package.PREVIEWS
+        names = package.PROJECTS
         versions = dict.fromkeys(names, "0.1.0")
         versions["retroflux"] = package.VERSION
         for name in names:
@@ -124,7 +102,7 @@ class PlaytestTests(unittest.TestCase):
         (source / "vendor/sample/NOTICE").write_bytes(b"sample")
         (source / "SOURCE.json").write_text(json.dumps({
             "rust": package.RUST, "version": package.VERSION, "commits": dict.fromkeys(names, "1" * 40),
-            "technical_previews": package.PREVIEWS, "workspace_versions": versions,
+            "layout": "libretro", "workspace_versions": versions,
         }))
         archive = self.root / "src.tar.gz"
         package.pack(source, archive, set())
@@ -134,6 +112,7 @@ class PlaytestTests(unittest.TestCase):
 
         def run(args, **kwargs):
             if args[0] == "cargo":
+                self.assertNotIn("--features", args)
                 env = kwargs["env"]
                 self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
                 self.assertEqual(list(Path(env["CARGO_HOME"]).iterdir()), [])
@@ -156,7 +135,7 @@ corename = "retroflux-{name}"
 display_version = "0.1.0"
 categories = "Emulator"
 systemname = "demo"
-license = "GPL-2.0-or-later"
+license = "{'GPL-2.0-or-later' if name == 'psx' else 'GPL-2.0-only'}"
 supported_extensions = "demo"
 needs_fullpath = "false"
 supports_no_game = "false"
@@ -175,9 +154,12 @@ savestate = "true"
             package.main()
         stage = out / package.PRODUCT
         desktop = stage / "macos-arm64"
-        self.assertEqual(len(signed), 9)
-        self.assertEqual(probed, [f"retroflux_{n}_libretro" for n in ("pulse", *package.BASE[1:])])
-        self.assertTrue((desktop / "technical-previews/retroflux_psx_libretro.info").is_file())
+        self.assertEqual(len(signed), 8)
+        self.assertEqual(probed, [f"retroflux_{n}_libretro" for n in ("pulse", *package.PROJECTS[1:-1])])
+        self.assertEqual(list(desktop.glob("*.dylib")), [])
+        self.assertEqual({p.name for p in (desktop / "Cores").iterdir()},
+                         {f"retroflux_{n}_libretro.dylib" for n in ("pulse", *names[1:])} |
+                         {f"retroflux_{n}_libretro.info" for n in names[1:]})
         self.assertEqual((desktop / "notices/vendor/sample/NOTICE").read_bytes(), b"sample")
         record = json.loads((desktop / "BUILD.json").read_bytes())
         self.assertEqual(record["source_sha256"], package.digest(archive))
@@ -188,18 +170,16 @@ savestate = "true"
     def test_sibling_overrides_and_frozen_build_after_relocation(self):
         root = self.root / "synthetic trees"
         sdk = root / "retroflux/crates/retroflux-sdk"
-        native = root / "retroflux/crates/retroflux-native"
         gb = root / "gb"
-        for path in (sdk, native, gb):
+        for path in (sdk, gb):
             (path / "src").mkdir(parents=True)
             (path / "src/lib.rs").touch()
             name = "retroflux-gb" if path == gb else path.name
             (path / "Cargo.toml").write_text(f'[package]\nname="{name}"\nversion="0.1.0"\nedition="2021"\n')
         (root / "retroflux/Cargo.toml").write_text('[workspace]\nmembers=["crates/*"]\nresolver="2"\n')
-        for path, crate, repo in [(native, "retroflux-gb", "retroflux-gb"), (gb, "retroflux-sdk", "retroflux")]:
-            with (path / "Cargo.toml").open("a") as manifest:
-                manifest.write(f'[dependencies]\n{crate} = {{ git = "https://github.com/nchapman/{repo}.git", '
-                               f'rev = "{"a" * 40}", default-features = false }}\n')
+        with (gb / "Cargo.toml").open("a") as manifest:
+            manifest.write('[dependencies]\nretroflux-sdk = { git = "https://github.com/nchapman/retroflux.git", '
+                           f'rev = "{"a" * 40}", default-features = false }}\n')
         for name in ("retroflux", "gb"):
             (root / name / "Cargo.lock").write_text('version = 4\n[[package]]\nname="retroflux-sdk"\nversion="0.1.0"\n')
         with patch.dict(os.environ, CARGO_HOME=str(self.root / "cache"), CARGO_NET_OFFLINE="true"):

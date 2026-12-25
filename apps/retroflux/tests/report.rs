@@ -21,13 +21,13 @@ fn run(scenario: &str, args: &[&str], code: i32) -> Run {
     let trace = dir.0.join("events");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux"));
     cmd.current_dir(&dir.0)
-        .args(["run", "--core"])
+        .args(["run", "--headless", "--core"])
         .arg(&*CORE)
         .args(args)
         .env("RETROFLUX_SCENARIO", scenario)
         .env("RETROFLUX_TRACE", &trace);
     if !args.contains(&"--list-controllers") {
-        cmd.args(["--headless", "--frames", "3"]);
+        cmd.args(["--frames", "3"]);
     }
     if scenario == "save-rtc" {
         fs::write(dir.0.join("game.diag"), b"game").unwrap();

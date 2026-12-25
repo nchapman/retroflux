@@ -3,8 +3,8 @@
 **Design and verification plan.** The [SDK guide](sdk-video.md#opengl-es)
 describes the implemented API and [release gates](sdk-video.md#implementation-and-release-gates).
 The [Linux EGL worker](../crates/retroflux-libretro/src/loader/hardware/gles.rs)
-hosts native and imported GLES renderers. Desktop and Lab use readback;
-the handheld shares textures. The items below are design goals, not a claim
+hosts both direct SDK renderers and imported libretro cores. Desktop and Lab
+use readback; SDL2 handhelds share textures. The items below are design goals, not a claim
 that every device or frontend has been tested.
 
 ## Version contract
@@ -150,8 +150,7 @@ are the only valid submissions after hardware negotiation.
 
 Separate the client API (desktop GL or GLES), surface (pbuffer, surfaceless
 or window) and transport (readback or shared texture). Don't infer GLES
-from a pbuffer as the [current binding path](../crates/retroflux-libretro/src/loader/hardware.rs)
-does. Factor EGL ownership and dispatch out of the imported-core path so
+from a pbuffer. Factor EGL ownership and dispatch out of the imported-core path so
 native sessions need no C callbacks and Lab needs no SDL window. Support
 both GL families in one build. Keep EGL out of the SDK and exporter.
 
@@ -186,21 +185,22 @@ both GL families in one build. Keep EGL out of the SDK and exporter.
 ### Handheld playback and capture
 
 - Pass the [window's sharing capability](../apps/retroflux-handheld/src/host.rs)
-  to **native launches too**, independent of the trusted external-core option.
-  Construct the provider inside the [playback worker](../crates/retroflux-native/src/playback.rs)
-  and wrap its publisher via `map_video` or equivalent. Keep the SDL window
-  on the display thread and unsafe EGL operations outside `retroflux-native`.
+  to the [shared libretro worker](../crates/retroflux-frontend/src/playback/worker/libretro.rs)
+  for packaged cores and explicitly trusted libraries alike. Pulse uses its
+  [separate export](../cores/pulse-libretro/Cargo.toml), not a statically linked
+  SDK session. Keep SDL on the display thread and EGL operations in the
+  platform and loader adapters.
   Require a working shared-texture transport before selecting hardware;
   prove the worker can write a texture the display can actually sample.
-- Submit a leased `retroflux_video::GlesFrame` in `Graphics::finish`, not
-  `render`. Preserve the [handheld protocol](handheld.md#trusted-libretro-core):
+- Publish a leased `retroflux_video::GlesFrame` after the core submits its
+  hardware frame. Preserve the [handheld protocol](handheld.md#trusted-libretro-core):
   copy into a free slot, complete producer writes before sampling and
   consumer reads before reuse. Keep both ES 2 completion waits. Never
   recycle a retained frame. Redraw the unfiltered image with effects and UI
   for pause without stepping the guest or reading back for display.
-- [Publisher snapshots](../crates/retroflux-video/src/software/channel.rs)
-  don't currently read GLES leases. Handle explicit capture on the worker,
-  even while paused. Pin the last published lease and geometry, attach its
+- Use [`snapshot_gles`](../crates/retroflux-video/src/software/channel.rs)
+  for explicit capture on the worker, even while paused. Pin the last
+  published lease and geometry, attach its
   texture to a private framebuffer in the current sharing context, read
   the active image and release after completion. Pass top-down RGBA to
   [preview encoding](../crates/retroflux-frontend/src/preview.rs). Neither
@@ -244,8 +244,8 @@ and record platform-specific evidence separately.
    Record requested and actual versions;
    require a real ES 2 baseline and positive evidence for each claimed tier.
    A skipped device, higher-version-only run or pixel fallback isn't proof.
-3. **Handheld integration.** Extend `mise run handheld:test` for native
-   Pulse, its export and an independent asymmetric core. Check orientation,
+3. **Handheld integration.** Use `mise run handheld:test` for the
+   [Pulse export and an independent asymmetric core](../apps/retroflux-handheld/src/parity/hardware.rs). Check orientation,
    odd extents, depth/stencil, repeated frames, pause overlay, retained-slot
    pressure, teardown and relaunch. Assert GPU delivery and zero display
    readbacks. Verify a paused preview against unfiltered pixels while a

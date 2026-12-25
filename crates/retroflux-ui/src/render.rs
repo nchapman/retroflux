@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use cosmic_text::{SwashCache, SwashContent};
 
+use crate::element::Image;
 use crate::{Frame, Primitive, Rect, Ui};
 
 const SIDE: u32 = 1024;
@@ -13,7 +14,16 @@ pub(crate) mod gpu;
 #[cfg(feature = "software")]
 pub(crate) mod software;
 
-struct Prepared {
+// The frame holds every allocation alive, so pointer identity is sufficient
+// within a frame. The GPU cache also retains its source across frames.
+type ImageKey = (usize, u32, u32);
+
+fn image_key(image: &Image) -> ImageKey {
+    (image.pixels.as_ptr() as usize, image.width, image.height)
+}
+
+struct Prepared<'a> {
+    images: Vec<(usize, &'a Image)>,
     viewport: [u32; 2],
     quads: Vec<Quad>,
     batches: Vec<(Atlas, std::ops::Range<usize>)>,
@@ -24,18 +34,23 @@ struct Prepared {
 struct Quad {
     bounds: [f32; 4],
     visible: [f32; 4],
-    viewport: [f32; 2],
-    atlas: [f32; 4], // Texel origin and source size.
-    radius: f32,     // Negative for textured quads.
+    viewport: [f32; 3], // Width, height and aperture share one of eight ES 2 attributes.
+    atlas: [f32; 4],    // Texel origin and source size.
+    // Negative selects the shader path: -1 plain texture, -2 flipped, -3 other effects.
+    radius: f32,
     color: [u8; 4],
+    transform: [f32; 4], // cosine, sine, top and bottom opacity
 }
 
-fn prepare<M>(
+// Only the GLES streaming fallback packs artwork alongside glyphs. The
+// other paths use frame images directly, independently of glyph packing.
+fn prepare<'a, M>(
     swash: &mut SwashCache,
     ui: &mut Ui,
-    frame: &Frame<M>,
-    max_pages: usize,
-) -> Result<Prepared, String> {
+    frame: &'a Frame<M>,
+    page_limit: Option<usize>,
+    pack_images: bool,
+) -> Result<Prepared<'a>, String> {
     let viewport = [frame.viewport.width, frame.viewport.height];
     let size = viewport.map(|n| n as f32);
     let screen = Rect {
@@ -46,44 +61,84 @@ fn prepare<M>(
     let mut atlas = Atlas::default();
     let mut batches = Vec::new();
     let mut start = 0;
+    let mut images = Vec::new();
     let mut glyphs = HashMap::new();
+    let mut regions = HashMap::new();
     let mut quads = Vec::new();
     for primitive in &frame.paint {
-        let mut insert = |width, height, content, data: &[u8], glyphs: &mut HashMap<_, _>| {
+        let mut insert = |width,
+                          height,
+                          content,
+                          data: &[u8],
+                          glyphs: &mut HashMap<_, _>,
+                          regions: &mut HashMap<_, _>| {
             match atlas.insert(width, height, content, data) {
                 Ok(region) => Ok(region),
                 Err(_) => {
-                    if batches.len() + 1 >= max_pages {
+                    if page_limit.is_some_and(|limit| batches.len() + 1 >= limit) {
                         return Err("UI exceeds atlas budget".into());
                     }
                     // Split in paint order. Cached glyphs belong to the old page.
                     batches.push((std::mem::take(&mut atlas), start..quads.len()));
                     start = quads.len();
                     glyphs.clear();
+                    regions.clear();
                     atlas.insert(width, height, content, data)
                 }
             }
         };
-        let (bounds, clip, color, radius, region) = match *primitive {
+        let mut transform = [1., 0., 1., 1.];
+        let (bounds, visible, color, radius, region) = match *primitive {
             Primitive::Rect {
                 bounds,
                 clip,
                 color,
                 radius,
-            } => (bounds, clip, color, radius.max(0.0), [0.0; 4]),
+            } => (
+                bounds,
+                bounds.intersect(clip).and_then(|r| r.intersect(screen)),
+                color,
+                radius.max(0.0),
+                [0.0; 4],
+            ),
             Primitive::Image {
                 bounds,
                 clip,
                 ref image,
             } => {
-                let region = insert(
-                    image.width,
-                    image.height,
-                    SwashContent::Color,
-                    &image.pixels,
-                    &mut glyphs,
-                )?;
-                (bounds, clip, crate::Color::WHITE, -1.0, region)
+                let [cos, sin] = image.rotation;
+                let [top, bottom] = image.opacity;
+                transform = [cos, sin, top, bottom];
+                // Image clips already include the (possibly rotated) extent.
+                let Some(visible) = clip.intersect(screen) else {
+                    continue;
+                };
+                let key = image_key(image);
+                let region = if !pack_images {
+                    images.push((quads.len(), image));
+                    [0., 0., image.width as f32, image.height as f32]
+                } else if let Some(&region) = regions.get(&key) {
+                    region
+                } else {
+                    let region = insert(
+                        image.width,
+                        image.height,
+                        SwashContent::Color,
+                        &image.pixels,
+                        &mut glyphs,
+                        &mut regions,
+                    )?;
+                    regions.insert(key, region);
+                    region
+                };
+                let radius = if image.flip_y {
+                    -2.
+                } else if transform != [1., 0., 1., 1.] {
+                    -3.
+                } else {
+                    -1.
+                };
+                (bounds, Some(visible), crate::Color::WHITE, radius, region)
             }
             Primitive::Glyph {
                 key,
@@ -119,6 +174,7 @@ fn prepare<M>(
                         image.content,
                         &image.data,
                         &mut glyphs,
+                        &mut regions,
                     )?;
                     let glyph = (image.placement, region, image.content);
                     glyphs.insert(key, glyph);
@@ -128,17 +184,24 @@ fn prepare<M>(
                 if content == SwashContent::Color {
                     color.0[..3].fill(255);
                 }
-                (bounds, clip, color, -1.0, region)
+                (
+                    bounds,
+                    bounds.intersect(clip).and_then(|r| r.intersect(screen)),
+                    color,
+                    -1.0,
+                    region,
+                )
             }
         };
-        if let Some(r) = bounds.intersect(clip).and_then(|r| r.intersect(screen)) {
+        if let Some(r) = visible {
             quads.push(Quad {
                 bounds: [bounds.x, bounds.y, bounds.width, bounds.height],
                 visible: [r.x, r.y, r.x + r.width, r.y + r.height],
-                viewport: size,
+                viewport: [size[0], size[1], frame.aperture],
                 atlas: region,
                 radius,
                 color: color.0,
+                transform,
             });
         }
     }
@@ -147,6 +210,7 @@ fn prepare<M>(
         batches.push((atlas, start..quads.len()));
     }
     Ok(Prepared {
+        images,
         viewport,
         quads,
         batches,

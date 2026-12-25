@@ -2,9 +2,9 @@
 
 `retroflux-miyoo` is an experimental ARMv7 hard-float build for LessUI on the
 Miyoo Mini and Mini Plus, with a development mode for Onion on the Mini Plus. It runs the [shared handheld application](handheld.md)
-with Pulse and the built-in Game Boy / Game Boy Color core, without SDL2,
-GLES, CPAL or external Libretro cores. The Onion build has run on a physical Mini Plus;
-the LessUI package has only been tested on Linux and QEMU.
+with separate software libretro cores, without SDL2, GLES or CPAL. Previous
+Onion builds ran on a physical Mini Plus; the new core loading path needs
+device testing.
 
 ## Play locally
 
@@ -18,8 +18,11 @@ mise run miyoo:run -- --high-resolution
 ```
 
 These run the Mini host at 640×480 and 752×560 respectively. The local card
-is `target/miyoo/sd`; the host seeds `Roms/Pulse.pulse` if absent. Put test
-copies of uncompressed `.gb` or `.gbc` files in `Roms`. Local saves are in
+is `target/miyoo/sd`; the host seeds `ROMs/pulse/Pulse.pulse` if absent. Put test
+copies of uncompressed `.gb` or `.gbc` files in `ROMs/gb` or `ROMs/gbc` and a
+trusted host build of `retroflux_gb_libretro.so` in `target/release/Cores/`.
+The local task builds and stages Pulse for you. Put optional
+[ES-DE data](library.md#library-layout) beside `ROMs`. Local saves are in
 `Saves/Retroflux` and preferences in `.userdata/miyoomini/Retroflux` under
 the same root. **Cleaning target removes this card.**
 
@@ -119,7 +122,7 @@ not change emulation pacing or guarantee VSync.
 
 Run `./retroflux-miyoo --bench-onion "$rom"` from the same Onion App
 context, using an authorized `.gb`, `.gbc` or `.pulse` file. The host copies
-only that file into a temporary card, confirms the single library entry,
+only that file into a temporary card, opens its system and confirms the game,
 runs the normal display and audio loop for 20 seconds without game input,
 then closes the session and removes the card. A key press interrupts the
 trial. Keep the source file and temporary storage separate from user saves.
@@ -232,15 +235,22 @@ benefit was CPU headroom, not a demonstrated latency reduction.
 
 Run `mise run miyoo:package`. Back up the card and copy **only**
 `target/miyoo/Tools/miyoomini/Retroflux.pak` to `Tools/miyoomini/Retroflux.pak`
-on a LessUI card. This private test build contains just the executable and
-[launcher](../apps/retroflux-handheld/miyoo.sh). Don't bundle the SDK or
-firmware; the [same GB and font licensing considerations](handheld.md#build-for-the-trimui-brick)
-apply. Move any customized staging pak aside before packaging again.
+on a LessUI card. This private test build includes the executable,
+[launcher](../apps/retroflux-handheld/miyoo.sh) and a separate Pulse library.
+Only install trusted ARMv7 hard-float cores in the pak's `Cores/` directory.
+Don't bundle the SDK or firmware; review each core's license before sharing. Move any customized staging pak aside before packaging again.
+
+**Upgrading?** [Back up the card and keep its existing library spelling](handheld.md#upgrade-an-existing-card).
+If it has `Roms/`, copy `Roms/Pulse.pulse` into `Roms/pulse/` and loose Game
+Boy games into `Roms/gb/`. Don't create `ROMs/` alongside it or overwrite an
+existing demo. Press **Back** to dismiss the loose-game reminder. Install the
+whole pak, not just the binary: supply [separate ARMv7 cores](handheld.md#trusted-libretro-core)
+on each rebuild. Unexpected files in the staged `Cores/` stop the build.
 
 Launch from **Tools → Retroflux**. The host requires a recognized
-`LESSUI_DEVICE` and an existing library in `$SDCARD_PATH/Roms`. It never
+`LESSUI_DEVICE` and an existing library in `$SDCARD_PATH/ROMs`. It never
 seeds Pulse on-device. For a no-ROM test copy the one-byte local Pulse file
-into that library. Saves use `$SAVES_PATH/Retroflux`; history and preferences
+into `ROMs/pulse/`. Saves use `$SAVES_PATH/Retroflux`; history and preferences
 use `$USERDATA_PATH/Retroflux`. Removing the pak leaves them in place.
 
 **Hardware checks still required:** verify loader compatibility (the build

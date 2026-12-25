@@ -1,0 +1,473 @@
+.picture {
+  --ink: #171628;
+  /* Fit the available height without letting labels outgrow narrow viewports. */
+  --unit: min(1.11cqw, 0.65cqw + 0.47cqh, 1.4cqh);
+  --edge: max(5.6cqw, 50cqw - 85cqh);
+  position: relative;
+  height: 100%;
+  isolation: isolate;
+  /* The studio accent stays independent of theme-provided tint. */
+  --seed: var(--surface-seed, var(--accent-color));
+  background: #17191f;
+  background-image:
+    radial-gradient(
+      ellipse 84% 92% at 96% 0%,
+      oklch(from var(--seed) 38% min(0.056, c) calc(h + 8)),
+      transparent 95%
+    ),
+    radial-gradient(
+      ellipse 72% 70% at 0% 100%,
+      oklch(from var(--seed) 27% min(0.035, c) calc(h + 30)),
+      transparent 92%
+    ),
+    linear-gradient(145deg, #191b23, #101017 84%);
+  color: white;
+  font:
+    530 calc(var(--unit) * 2.55 * var(--scale))/1.15 "Geist Variable",
+    sans-serif;
+  letter-spacing: -0.025em;
+}
+.picture button:focus-visible {
+  outline: 0.12em solid currentColor;
+  outline-offset: -0.18em;
+}
+.picture .pick-list button[data-current="true"]:focus-visible {
+  outline: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .picture button {
+    transition: none;
+  }
+}
+.game-frame,
+.shade,
+.confirm,
+.la-overlay {
+  position: absolute;
+  inset: 0;
+}
+.game-frame {
+  background: #08090d url("/summit.png") center / contain no-repeat;
+  image-rendering: pixelated;
+  z-index: -1;
+}
+.detail .game-frame {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .game-frame {
+    transition: opacity 155ms ease-out;
+  }
+}
+.shade {
+  background:
+    linear-gradient(
+      90deg,
+      #000000fc 0%,
+      #000000f0 38%,
+      #000000aa 58%,
+      transparent 90%
+    ),
+    linear-gradient(#000000cc, transparent 34% 66%, #000000f5);
+}
+.console {
+  height: 100%;
+  padding: 5.6cqh var(--edge) 4.6cqh;
+  display: flex;
+  flex-direction: column;
+}
+.titlebar,
+.eyebrow,
+.status,
+.choice,
+.choice button,
+.value,
+.legend,
+.legend button,
+.categories,
+.playback {
+  display: flex;
+  align-items: center;
+}
+.titlebar {
+  justify-content: space-between;
+  align-items: start;
+}
+.eyebrow,
+.status {
+  font-size: 0.78em;
+  gap: 0.55em;
+}
+.eyebrow {
+  color: #e8e8fa;
+  font-weight: 500;
+}
+.picture svg {
+  width: 1.15em;
+  height: 1.15em;
+  stroke-width: 1.9;
+}
+.eyebrow svg,
+.status svg {
+  width: 1.44em;
+  height: 1.44em;
+}
+.status {
+  font-weight: 600;
+  text-shadow: 0 1px 4px #1117;
+}
+.status svg {
+  width: 1.65em;
+  height: 1.65em;
+}
+.picture h1 {
+  font:
+    620 2.08em/1.15 "Geist Variable",
+    sans-serif;
+  letter-spacing: -0.04em;
+  margin-top: 0.1em;
+}
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.34em;
+  position: relative;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff50 transparent;
+  margin-block: auto;
+  max-height: 100%;
+  padding: 0.25em 0;
+}
+.pause .choices {
+  width: min(42%, 52cqh);
+  min-width: min(12.6em, 100%);
+}
+.choice {
+  flex: none;
+  min-height: 2.52em;
+  border-radius: 0.58em;
+  position: relative;
+  font-weight: 560;
+}
+.choice > button {
+  flex: 1;
+  align-self: stretch;
+  text-align: left;
+  gap: 0.85em;
+  padding: 0 1em;
+  letter-spacing: inherit;
+  border-radius: inherit;
+}
+.choice svg {
+  flex-shrink: 0;
+}
+.choice .end {
+  position: absolute;
+  right: 0.86em;
+  width: 1em;
+  opacity: 0;
+}
+.choice[data-current="true"] .end {
+  opacity: 1;
+}
+.choice:hover {
+  background: #ffffff20;
+}
+.choice[data-current="true"] {
+  background: var(--accent-color);
+  color: var(--ink);
+  font-weight: 680;
+}
+.choice button:focus-visible,
+.categories button:focus-visible {
+  outline-offset: -3px;
+}
+.legend {
+  flex: none;
+  justify-content: end;
+  gap: min(1.35em, 2.5cqw);
+  border-top: 1px solid #ffffff4a;
+  padding-top: 2.9cqh;
+  font-size: 0.84em;
+}
+.legend button {
+  gap: 0.45em;
+  font-weight: 560;
+}
+.legend b,
+.categories button:first-child,
+.categories button:last-child {
+  color: var(--ink);
+  background: white;
+  font-weight: 750;
+  display: grid;
+  place-items: center;
+  font-size: 0.85em;
+  width: 1.55em;
+  height: 1.55em;
+  border-radius: 50%;
+}
+.legend button:hover b {
+  background: var(--accent-color);
+}
+.categories {
+  justify-content: space-between;
+  gap: 0.2em;
+  margin: 2.1cqh 0;
+  font-size: min(0.85em, 2.35cqw);
+  border-bottom: 1px solid #ffffff38;
+  flex: none;
+}
+.categories button {
+  padding: 0.6em 0.25em;
+  white-space: nowrap;
+  border-bottom: 0.16em solid transparent;
+}
+.categories button[aria-pressed="true"] {
+  color: var(--accent-color);
+  border-color: currentColor;
+}
+.categories button:first-child,
+.categories button:last-child {
+  padding: 0;
+  width: 1.8em;
+  height: 1.3em;
+  border-radius: 0.25em;
+}
+.detail .choices {
+  flex: 1;
+  gap: 0.2em;
+  margin-bottom: 2cqh;
+}
+.list-space {
+  display: contents;
+}
+/* Fit whole rows above help and the legend, including after a scale change. */
+.clean .detail .list-space {
+  display: block;
+  flex: 1;
+  min-height: 0;
+  margin: 0.25em 0 2cqh;
+}
+.clean .detail .choices {
+  --pitch: 2.55em;
+  height: 100%;
+  height: round(down, calc(100% + 0.2em), var(--pitch));
+  margin: 0;
+  padding: 0;
+  scroll-snap-type: y proximity;
+}
+.clean .detail .choice {
+  min-height: calc(var(--pitch) - 0.2em);
+  scroll-snap-align: start;
+}
+.detail .choice {
+  background-color: #ffffff0c;
+  min-height: 2.4em;
+}
+.detail .choice:hover {
+  background-color: #ffffff20;
+}
+.detail .choice[data-current="true"] {
+  background-color: var(--accent-color);
+}
+.value {
+  font-size: 0.9em;
+}
+.value button {
+  padding: 0.5em 0.7em;
+}
+.value button:hover {
+  opacity: 0.6;
+}
+.playback {
+  position: absolute;
+  bottom: 5%;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #15132ce6;
+  border-radius: 2em;
+  font-size: 0.9em;
+  padding: 0.65em 1em;
+  gap: 0.5em;
+  white-space: nowrap;
+}
+.confirm,
+.la-overlay {
+  display: grid;
+  place-items: center;
+  background: #080915cf;
+}
+.confirm section,
+.la-panel {
+  background: #1b1e29;
+  color: white;
+  border: 1px solid #ffffff24;
+  border-radius: 0.95em;
+  box-shadow: 0 0.4em 1.4em #04051459;
+}
+.confirm section {
+  padding: 1.5em;
+  text-align: center;
+}
+.confirm h2 {
+  font-size: 1.4em;
+  font-weight: 700;
+  margin-bottom: 1em;
+}
+/* Retro: square windows, overscan frame and bitmap lettering. */
+.retro .picture {
+  font:
+    400 calc(var(--unit) * 3.45 * var(--scale))/0.95 "Jersey 10",
+    monospace;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+  --ink: #191434;
+}
+.retro .picture:after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(transparent 0 3px, #07032821 3px 4px);
+  pointer-events: none;
+}
+.retro .shade {
+  background: #0d05212e;
+}
+.retro .picture h1 {
+  font: inherit;
+  font-size: 1.65em;
+  text-shadow: 0.06em 0.06em #d44088;
+}
+.retro .titlebar {
+  text-shadow: 2px 2px #180e3a;
+}
+.retro .choices,
+.retro .confirm section {
+  background: #191434f5;
+  border: 0.12em solid white;
+  border-radius: 0;
+  box-shadow: 0.22em 0.22em #151025;
+  gap: 0;
+  padding: 0.28em;
+}
+.retro .pause .choices {
+  min-width: min(10.8em, 100%);
+}
+.retro .choice {
+  border-radius: 0;
+  min-height: 1.93em;
+  font-weight: 400;
+  background: transparent;
+}
+.retro .choice button:not(.toggle) {
+  padding-inline: 0.55em;
+  text-transform: uppercase;
+}
+.retro .choice > button svg {
+  display: none;
+}
+.retro .choice > button:first-child:before {
+  content: "▶";
+  font: 400 0.6em monospace;
+  visibility: hidden;
+}
+.retro .choice[data-current="true"] > button:before {
+  visibility: visible;
+}
+.retro .choice[data-current="true"] {
+  background: var(--accent-color);
+}
+.retro .end {
+  display: none;
+}
+.retro .legend {
+  border: none;
+  padding-top: 1cqh;
+}
+.retro .legend b {
+  border-radius: 0;
+}
+.retro .categories {
+  font-size: min(0.78em, 2.75cqw);
+}
+.retro .picture :is(button, .eyebrow, .status) {
+  font-weight: 400;
+}
+/* Friendly: high contrast paper cards and raised, tactile buttons. */
+.friendly .picture {
+  --ink: #35253c;
+  font-family: "Nunito Variable", sans-serif;
+  font-weight: 840;
+  letter-spacing: -0.025em;
+}
+.friendly .shade {
+  background: linear-gradient(#25194485, transparent 55%, #281935aa);
+}
+.friendly h1 {
+  font:
+    960 2em/1.1 "Nunito Variable",
+    sans-serif;
+  text-shadow: 0 0.07em 0 #392745;
+}
+.friendly .picture button,
+.friendly .eyebrow {
+  font-weight: 850;
+}
+.friendly .choices {
+  padding: 0.3em 0.4em 0.45em 0.12em;
+  gap: 0.5em;
+}
+.friendly .choice,
+.friendly .confirm section {
+  border: 0.13em solid var(--ink);
+  background: #fffaed;
+  color: var(--ink);
+  border-radius: 2em;
+  box-shadow: 0 0.16em var(--ink);
+  min-height: 2.25em;
+}
+.friendly .choice:hover {
+  background: #ffeac6;
+}
+.friendly .choice[data-current="true"] {
+  transform: translateX(0.3em);
+  background: var(--accent-color);
+}
+.friendly .legend {
+  border: 0;
+}
+.friendly .legend b {
+  background: #fffaed;
+}
+.friendly .confirm .legend b {
+  background: var(--accent-color);
+}
+.friendly .detail .choice {
+  min-height: 2.14em;
+}
+.friendly .categories button:first-child,
+.friendly .categories button:last-child {
+  border-radius: 1em;
+}
+/* Keep all pause actions in reach as text grows. Longer settings lists scroll. */
+.pause .choices {
+  flex-shrink: 1;
+  gap: min(0.34em, 1.12cqh);
+}
+.pause .choice {
+  min-height: min(2.52em, 8.6cqh);
+}
+.friendly .pause .choices {
+  gap: 1.55cqh;
+}
+.friendly .pause .choice {
+  min-height: min(2.25em, 7.85cqh);
+}
+.retro .pause .choice {
+  min-height: min(1.93em, 8.7cqh);
+}
+.retro .pause .choices {
+  gap: 0;
+}

@@ -1,0 +1,137 @@
+//! Fixed release IDs, not executable paths supplied by game metadata.
+//! RetroArch 69a4f0e core_info.c uses supported_extensions from core info
+//! files. Here the system also matters (e.g. Sega and PSX both use .bin).
+
+/// The library applies its own per-system rules to this capability filter.
+#[cfg(feature = "playback")]
+pub(crate) fn bundled_extensions() -> Vec<&'static str> {
+    let mut formats: Vec<_> = CORES
+        .iter()
+        .flat_map(|(_, _, formats)| formats.iter().copied())
+        .collect();
+    formats.sort_unstable();
+    formats.dedup();
+    formats
+}
+
+/// Choose the system folder for a standalone diagnostic fixture. Never
+/// guess between unrelated systems sharing an extension (ZIP, BIN).
+pub fn fixture_system(folder: &str, extension: &str) -> Option<&'static str> {
+    let mut matches = CORES
+        .iter()
+        .filter(|(_, _, formats)| formats.contains(&extension));
+    let (_, systems, _) = matches.next()?;
+    if matches.next().is_some() {
+        let id = retroflux_library::systems::lookup(folder)?.id;
+        return bundled_core(id, extension).map(|_| id);
+    }
+    systems
+        .iter()
+        .copied()
+        .find(|id| *id == extension)
+        .or_else(|| systems.first().copied())
+}
+
+// Genesis is recognized for separate installs, not part
+// of the GPL bundle.
+const CORES: &[(&str, &[&str], &[&str])] = &[
+    ("retroflux_pulse", &["pulse"], &["pulse", "zip"]),
+    // Pico v0.1.1 advertises PNG cartridges, not plain .p8 source.
+    ("retroflux_pico", &["pico8"], &["png"]),
+    ("retroflux_gb", &["gb", "gbc"], &["gb", "gbc", "zip"]),
+    ("retroflux_gba", &["gba"], &["gba", "zip"]),
+    ("retroflux_nes", &["nes", "famicom"], &["nes", "zip"]),
+    (
+        "retroflux_snes",
+        &["snes", "sfc", "snesna"],
+        &["sfc", "smc", "swc", "fig", "bs", "st", "zip"],
+    ),
+    (
+        "retroflux_genesis",
+        &["genesis", "megadrive", "megadrivejp"],
+        &["md", "gen", "bin", "zip"],
+    ),
+    (
+        "retroflux_genesis",
+        &["mastersystem", "mark3"],
+        &["sms", "zip"],
+    ),
+    ("retroflux_genesis", &["gamegear"], &["gg", "zip"]),
+    (
+        "retroflux_psx",
+        &["psx"],
+        &[
+            "chd",
+            "bin",
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            "m3u",
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            "cue",
+        ],
+    ),
+];
+
+/// A trusted override can select only known IDs in the application directory.
+pub fn is_bundled_id(id: &str) -> bool {
+    CORES.iter().any(|&(known, _, _)| known == id)
+}
+
+/// Return the core ID (without `_libretro` or a platform suffix).
+/// The host must still choose a trusted directory and verify availability.
+pub fn bundled_core(system: &str, extension: &str) -> Option<&'static str> {
+    CORES.iter().find_map(|&(id, systems, formats)| {
+        (systems.contains(&system)
+            && formats
+                .iter()
+                .any(|ext| ext.eq_ignore_ascii_case(extension)))
+        .then_some(id)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emulator_mappings_use_library_system_ids() {
+        for &(id, systems, _) in CORES {
+            if id != "retroflux_pulse" {
+                for system in systems {
+                    assert_eq!(
+                        retroflux_library::systems::lookup(system).map(|def| def.id),
+                        Some(*system)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn standalone_fixtures_do_not_guess_ambiguous_formats() {
+        assert_eq!(fixture_system("games", "zip"), None);
+        assert_eq!(fixture_system("PSX", "bin"), Some("psx"));
+        assert_eq!(fixture_system("games", "gbc"), Some("gbc"));
+        assert_eq!(fixture_system("games", "smc"), Some("snes"));
+    }
+
+    #[test]
+    fn pico_uses_png_cartridges_only_in_the_pico8_system() {
+        assert_eq!(bundled_core("pico8", "PNG"), Some("retroflux_pico"));
+        assert_eq!(bundled_core("pico8", "p8"), None);
+        assert_eq!(bundled_core("nes", "png"), None);
+    }
+
+    #[test]
+    fn overlapping_formats_require_the_right_system() {
+        assert_eq!(bundled_core("psx", "BIN"), Some("retroflux_psx"));
+        assert_eq!(
+            bundled_core("psx", "M3U").is_some(),
+            cfg!(any(target_os = "macos", target_os = "linux"))
+        );
+        assert_eq!(bundled_core("megadrive", "bin"), Some("retroflux_genesis"));
+        assert_eq!(bundled_core("psx", "zip"), None);
+        assert_eq!(bundled_core("segacd", "chd"), None);
+        assert_eq!(bundled_core("../gb", "gb"), None);
+        assert_eq!(bundled_core("nes", "fds"), None);
+    }
+}

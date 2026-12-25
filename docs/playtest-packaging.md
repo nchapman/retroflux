@@ -28,7 +28,7 @@ approval is produced.
 
 ## Make a candidate
 
-From the root, set the five shell variables below to the independently recorded
+From the root, set the six shell variables below to the independently recorded
 40-character lowercase commit IDs. Supply the **worktree roots**, not `.git`
 directories. The output directory must not exist.
 
@@ -39,26 +39,23 @@ python3 -B tools/playtest_package.py \
   --pin gba "$GBA_SHA" ../retroflux-gba \
   --pin nes "$NES_SHA" ../retroflux-nes \
   --pin snes "$SNES_SHA" ../retroflux-snes \
+  --pin psx "$PSX_SHA" ../retroflux-psx \
   --output target/private-rc1
 ```
 
-Add `--pin genesis "$GENESIS_SHA" ../retroflux-genesis` and/or
-`--pin psx "$PSX_SHA" ../retroflux-psx` **only** for explicitly selected
-technical previews. Genesis Plus GX has non-commercial and file-specific
-terms. PSX metadata identifies the required user-supplied BIOS; none is
-included. Neither preview gets a playback qualification from packaging.
-For [native playback](native-playback.md), use the guest revisions tested
-there, including PSX `fe830e6ac08d03b4e108219e8a87c9051153d4f0` for mounted
-disc identity. New desktop packages link the Nintendo cores by default and
-any selected previews into **the executable**, not just the separate exports.
-Removing a preview library does not remove it from that executable.
+The frontend and Lab load separate libretro libraries. No emulator is linked
+into the executables. All six pins are mandatory. Genesis is excluded; its
+non-commercial and file-specific terms require separate handling. PSX metadata
+identifies the required user-supplied BIOS; none is included. Use the original
+recipe for older archives, not this layout. For a reviewed release built from
+independent product source archives see [desktop bundles](releases.md#offline-desktop-bundle).
 
 Use `--source-only` to stop before compilation, e.g. to retain the archive
 before an expensive rebuild. The builder checks HEAD and Git status (including
 untracked, non-ignored files), then exports commits with `git archive`. It
 never copies worktree directories. In those temporary exports only, the
-frontend's native core dependencies and the ports' Git SDK dependencies become
-relative paths to the selected siblings. These explicit pins take precedence
+ports' Git SDK dependencies become relative paths to the selected frontend
+workspace. No frontend manifest is rewritten. These explicit pins take precedence
 over the original Git edges. Cargo reconciles locks offline; registry packages
 must match a name, version, source and checksum from the input locks. One
 `cargo vendor --frozen` covers every selected workspace. The archive includes
@@ -84,13 +81,14 @@ Use the same trusted packaging tools. For a manual Cargo-only rebuild see
 `REBUILD.txt` inside the archive. Never execute untrusted archives, even if
 they match their own checksums.
 
-The platform folder holds `retroflux`, `retroflux-lab`, Pulse, the four
-exports and Lab-generated core `.info` files, `BUILD.json`, `notices/` and
-any selected `technical-previews/`. Check the commits, workspace versions,
-source hash and target. Pulse and the four standard cores must pass Lab
-conformance with state and save checks plus 60 headless frames. Original probe
-cartridges are generated only in scratch space. Previews get library-header
-and metadata checks only. On macOS the libraries have `@rpath` IDs and ad hoc
+The platform folder holds `retroflux`, `retroflux-lab`, `BUILD.json`,
+`notices/` and `Cores/`. Keep `Cores/` beside the executables. It contains
+Pulse and the five emulator libraries with Lab-generated emulator `.info`
+files. Check commits, workspace versions, source hash and target. Pulse and
+GB, GBA, NES and SNES must pass Lab conformance with state and save checks
+plus 60 headless frames. Original probe cartridges are generated only in
+scratch space. PSX gets library-header and metadata checks only. On macOS
+the libraries have `@rpath` IDs and ad hoc
 signatures, verified along with the executables; no notarization.
 
 Keep source and notices together. The notices directory collects license and

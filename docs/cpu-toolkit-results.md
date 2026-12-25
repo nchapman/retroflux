@@ -418,7 +418,7 @@ All six guests pin the CPU toolkit, SDK and Lab to
 `e06995439b1b34cd99218abf67a425bdcdecceb3`. Checked the locked native and
 libretro dependency graphs separately: all eight CPUs use the same macro
 revision, and only the test graphs enable `record`. At this checkpoint the Android player
-still pinned published GB `981b24a`; all 14 `retroflux-native` tests also
+still pinned published GB `981b24a`; all 14 tests of the then-native player also
 passed with the new GB substituted in an isolated checkout. That is a
 host integration check, not an Android device run.
 

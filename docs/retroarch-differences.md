@@ -19,12 +19,13 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
 ## Timing and audio
 
 - **`GET_TARGET_SAMPLE_RATE` — no invented default.** RetroArch starts with
-  a configured target and updates it on device negotiation. Retroflux returns
-  false without touching the output until live playback has a negotiated
-  rate, then keeps the last target across mute, stepping, fast-forward and
-  device loss until replaced. Headless and desktop input recording/replay
-  expose no target: recordings don't pin a device. Revisit if we add a
-  configured rate or record an output profile. Check [manual steps at 32 kHz](../apps/retroflux/src/windowed/transport/tests/recovery.rs),
+  a configured target and updates it on device negotiation. Retroflux's loader
+  returns false without touching the output until a host supplies a rate
+  via [`set_target_sample_rate`](../crates/retroflux-libretro/src/loader/session.rs).
+  The [worker](../crates/retroflux-frontend/src/playback/worker.rs) supplies the
+  negotiated output rate, preserving it across mute and fast-forward. Headless recording and
+  replay expose no target. Revisit if we add a configured rate or record an
+  output profile. Check the [target-rate tests][env],
   [headless output](../apps/retroflux/tests/report.rs) and [rate sources](clean-room.md#optional-host-queries).
 - **`GET_TARGET_REFRESH_RATE` and `GET_THROTTLE_STATE` — display-independent clock.**
   RetroArch can fall back to a configured refresh rate and report a vsync
@@ -40,7 +41,7 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   We report zero Hz for unlimited speed, not a fractional slowdown. We
   accept overrides in live realtime play, not in headless mode or during
   desktop recording or replay. Revisit with a recorded speed timeline or a changed limiter.
-  See `runloop.c:3205–3277,4450–4471`, [startup policy](../apps/retroflux/src/options.rs) and [tests][env].
+  See `runloop.c:3205–3277,4450–4471`, [speed controls](../crates/retroflux-frontend/src/playback/worker/transport.rs) and [tests][env].
 - **`GET_AUDIO_VIDEO_ENABLE` — requested output, not active devices.**
   RetroArch considers driver and suspension flags (`runloop.c:3110–3147`).
   We still count source samples and pictures when muted or headless, so
@@ -71,7 +72,7 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   [assumes support until told otherwise](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L4762-L4766).
   We preserve absent, explicit false and explicit true separately and run
   no service. Revisit defaults only with a service and a validated memory
-  source. See [session checks](../apps/retroflux/src/windowed/transport/tests/recovery.rs).
+  source. See [declaration tests][env].
 - **`GET_JIT_CAPABLE`.** RetroArch generally says yes outside its iPhone
   check. We decline the query rather than claim unverified permission.
   Revisit per platform with a reliable [capability check](clean-room.md#optional-host-queries).
@@ -141,13 +142,18 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   Revisit with configurable cropping or a new video sink. See [overscan tests][env]
   and [repeat fixtures](../tests/test-core/src/lib.rs).
 - **`GET_PREFERRED_HW_RENDER`.** RetroArch follows the active driver and
-  allows switching by setting (`runloop.c:2226–2272`). On Linux we prefer
-  GL Core in automatic mode. A forced API reports its type but returns
+  allows switching by setting (`runloop.c:2226–2272`). On Linux desktop we prefer
+  available GL Core, then Vulkan, then the highest verified GLES tag.
+  [Handheld GLES](sdk-gles-plan.md#preferences-in-both-directions) probes
+  the share group instead. A forced API reports its type but returns
   false to disallow switching. Revisit with a new backend or driver fallback;
   a core may try a different API anyway. See the [Flycast probe](clean-room.md#linux-hardware-playback).
 - **Hardware images.** RetroArch can sample the core's GL texture or Vulkan
-  view. We transfer pixels to independent display leases so that a held or
-  skipped frame doesn't keep core resources busy. Vulkan supports same-family
+  view. On [Wayland](architecture.md#hardware-transfer-and-effects) we retain
+  an unfiltered image on the same device for paused redraws and previews.
+  Offscreen GPU transfer uses independent display leases instead. Linux
+  desktop GLES reads pixels back; SDL2 handhelds share leased textures.
+  Vulkan supports same-family
   8-bit RGBA/BGRA views with identity or swapped red and blue, not arbitrary
   component mappings or cross-family ownership transfers. Revisit for a core
   requiring those features. See the [source comparison and tests](clean-room.md#hardware-frame-transfer-cross-check).
@@ -165,15 +171,16 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   keep the [scenario assertions](../tests/compatibility/README.md#assertions-and-allowed-differences)
   authoritative rather than requiring identical callback counts.
 - **Desktop controls.** The macOS release defaults to pause on focus loss
-  and quit confirmation. Retroflux clears game input without pausing and
-  exits on one Esc. The release settings leave fast-forward muting off;
+  and quit confirmation. Retroflux suspends on focus loss; one Esc returns to
+  the library. The release settings leave fast-forward muting off;
   we discard accelerated audio. In source, a paused reset requests eight
-  refresh frames and a successful load requests one. We advance neither
-  automatically. Revisit with shortcut or transport changes.
+  refresh frames and a successful load requests one. Retroflux runs no
+  hidden refresh steps. Revisit with shortcut or transport changes.
   [Control notes](clean-room.md#desktop-playback-controls) separate observed
-  settings from source-only behavior and link the tests.
+  settings from source-only behavior. See [worker tests](../crates/retroflux-frontend/src/playback/worker/tests.rs).
 - **Linux Flycast.** The reference used shared EGL contexts and the core
-  called rumble from workers. We use offscreen transfer; worker rumble queues
+  called rumble from workers. Our offscreen probe used a separate presenter;
+  it did not test the native Wayland path. Worker rumble queues
   the latest motor state and returns false because delivery isn't confirmed.
   Revisit with context sharing or verified physical feedback. See [probe and tests](clean-room.md#linux-hardware-playback).
 

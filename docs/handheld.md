@@ -4,8 +4,8 @@ The shared handheld application has two Linux hosts. `retroflux-handheld`
 uses SDL2, OpenGL ES 2 and ALSA; [`retroflux-miyoo`](miyoo-mini.md) uses
 SDL 1.2 and software rendering. Both are experimental frontends
 for Linux handhelds. They run [the same Rust application](architecture.md#graphical-application)
-as desktop and Android, with the built-in Pulse and Game Boy / Game Boy Color
-cores. Only the SDL2 host offers [optional Libretro mode](#trusted-libretro-core). Retroflux Boot
+as desktop and Android. Both load [trusted Libretro cores](#trusted-libretro-core)
+from shared libraries; no emulator is linked into either host. Retroflux Boot
 is a separate project for launching it, handling updates and recovery.
 
 **Use the build for your device.** The two SDL2 builds link against different
@@ -23,9 +23,28 @@ Local and QEMU tests don't establish compatibility with physical hardware.
 For Mini controls and testing, follow the [Miyoo Mini guide](miyoo-mini.md).
 The rest of this page describes the SDL2 host.
 
-For a custom Linux build, add `nes` or `nintendo` to the `handheld` Cargo
-feature list. Native extensions are reserved before any external core mapping.
-See [native playback](native-playback.md) for profiles and qualification gaps.
+Both build scripts stage `Cores/retroflux_pulse_libretro.so` beside the
+executable. **Copy `Cores/` with the executable**, including on Miyoo. The
+one-byte `Pulse.pulse` in the library selects the test pattern; it isn't the core.
+
+## Upgrade an existing card
+
+1. Quit Retroflux and back up the card, including saves. Direct launches,
+   LessUI and local runs use the existing spelling of `Roms/` or `ROMs/`.
+   **Don't create a second directory.** If both exist, startup stops rather
+   than guessing. Compare both backups and prepare a card with a single
+   library root, keeping conflicting files separate.
+2. Copy loose games into [system folders](library.md#library-layout) under
+   that same root. For example, copy `Roms/Pulse.pulse` to
+   `Roms/pulse/Pulse.pulse` and Game Boy games to `Roms/gb/`. Don't overwrite
+   existing files; use another filename if a local demo was already seeded.
+3. Install the new executable **with its separate `Cores/` directory** or
+   install the complete LessUI pak. Include [target-specific cores](#trusted-libretro-core)
+   for your games. Restart and verify the copies before relying on them.
+
+Retroflux doesn't move or delete your files. Recognized loose games trigger a
+startup reminder; press **Back** to continue. Only games in system folders
+appear in the library.
 
 ## Try the handheld build on Linux
 
@@ -40,8 +59,9 @@ LIBGL_ALWAYS_SOFTWARE=1 mise run handheld:test
 ```
 
 `handheld:run` uses the actual [SDL host](../apps/retroflux-handheld/src/host.rs),
-not a desktop skin. It creates `target/brick/sd/Roms/Pulse.pulse` if absent.
-Add your own uncompressed `.gb` or `.gbc` files under that `Roms` directory.
+not a desktop skin. It creates `target/brick/sd/ROMs/pulse/Pulse.pulse` if absent.
+For Game Boy, install `retroflux_gb_libretro.so` in `target/release/Cores/`
+and add your own `.gb` or `.gbc` files in `ROMs/gb` or `ROMs/gbc`.
 Use a **test copy**: the simulated card, saves and preferences are all under
 `target/` and can disappear during cleanup. No touch or mouse input is needed.
 
@@ -49,15 +69,16 @@ Use a **test copy**: the simulated card, saves and preferences are all under
 | --- | --- | --- |
 | Move / page | D-pad | Arrows |
 | Confirm / back | A / B | Z / X |
-| X / Y (favorite in library) | X / Y | A / S |
+| X / Y (Game Actions in library) | X / Y | A / S |
 | Shoulders | L / R | Q / W |
-| Start (library size) / Select | Start / Select | Enter / Backspace |
+| Start (App Settings) / Select | Start / Select | Enter / Backspace |
 | Pause, go back, exit at library root | Tap Menu | Escape or F1 |
 | Close the local host | — | F10 |
 
 Choose **Quit Game** to return to the library. In the [pause menu](ui.md#in-game-options),
 Left/Right selects a state slot on the save/load rows. Battery RAM and RTC are
-separate from manual snapshots. The host pauses on SDL focus loss and clears
+separate from manual snapshots. [Play and Start Fresh](library.md#launch-games)
+use the same automatic resume rules as desktop. The host pauses on SDL focus loss and clears
 held inputs. It doesn't implement hardware suspend or change CPU, speaker or
 backlight settings. Menu + volume is reserved for LessUI brightness control.
 
@@ -107,15 +128,21 @@ the audio device open can affect timings.
 
 A Linux launcher can start `retroflux-handheld --device` fullscreen without
 LessUI. Set `RETROFLUX_DEVICE` to `brick` or `rg40xxv` and `RETROFLUX_STORAGE`
-to the absolute path of the card or isolated trial root, not `Roms` itself.
+to the absolute path of the card or isolated trial root, not `ROMs` itself.
 Like `--lessui`, this mode requires a controller and an existing library.
 It never adds Pulse.
 Paths relative to the card root are:
 
-- `Roms/` — game library.
+- `ROMs/` — [system directories](library.md#library-layout), with favorites and play statistics in sibling `ES-DE/` data.
 - `Saves/Retroflux/` — battery saves, states and session settings.
 - `.userdata/tg5040/Retroflux/` (Brick) or `.userdata/anbernic/Retroflux/`
-  (RG40XX V) — history, favorites and UI size.
+  (RG40XX V) — navigation history, UI size and theme settings.
+
+Install trusted [themes](emulationstation-themes.md#using-a-theme) in `Theme/`
+(default) or `Themes/<name>/` under that device's Retroflux data directory
+(`$USERDATA_PATH/Retroflux` on LessUI). Press **Start** → **Theme** to switch.
+The SDL2 build supports [navigation sounds](emulationstation-themes.md#motion-and-sound);
+the Miyoo build doesn't open a menu audio device.
 
 Only `--device` reads `RETROFLUX_READY`. If the launcher needs a readiness
 signal, it can supply an absolute file path in a private temporary directory.
@@ -125,49 +152,78 @@ stderr without ending the session. Otherwise leave the variable unset.
 
 ## Trusted Libretro core
 
-The packaged launcher **doesn't load external cores by default**. To opt in,
-specify one trusted shared library outside `Roms` and a comma-separated list
+Both hosts use the [system and extension registry](../crates/retroflux-frontend/src/emulators/bundled.rs)
+to choose a fixed filename in `Cores/` beside the running executable, **not**
+in the working directory or library. Install regular files, not symlinks. A
+recognized game may appear before its core is installed; launching it reports
+the missing file. No core is downloaded or discovered by scanning `ROMs/`.
+
+Pulse is built separately and staged automatically. To add compatible cores
+to a device build or LessUI package, set `RETROFLUX_HANDHELD_CORES` to a trusted
+directory of libraries cross-compiled for **that target** (AArch64 for Brick
+and RG40XX V, ARMv7 hard-float for Miyoo). For example:
+
+```sh
+RETROFLUX_HANDHELD_CORES=/path/to/brick-cores mise run handheld:package
+RETROFLUX_HANDHELD_CORES=/path/to/mini-cores mise run miyoo:package
+```
+
+Use `retroflux_<id>_libretro.so` with `gb`, `gba`, `nes`, `snes`, `genesis`,
+`pico` or `psx` for `<id>`. Only these filenames are copied from the supplied directory;
+Pulse always comes from this build. Use matching system folders such as
+`ROMs/nes`, `ROMs/gba`, `ROMs/snes`, `ROMs/megadrive`, `ROMs/pico8` and `ROMs/psx`.
+This naming convention doesn't guarantee performance or compatibility.
+
+Supply the desired cores on **every** device build or package run. Both
+refuse unexpected entries in the output `Cores/`, including previously staged
+cores no longer requested, hidden files and links. They don't clean it for
+you. Back up the affected build output and set the staged `Cores/` or pak
+aside before retrying. Keep the source libraries outside the staging area.
+
+On SDL2 only, to map additional system and extension pairs,
+specify one trusted shared library outside `ROMs` and a comma-separated list
 of content extensions, without dots. For example, with your own compatible
 AArch64 Linux GLES 2 build of Flycast, edit the last line of **your local
 copy** of `launch.sh` (the working directory is the pak):
 
 ```sh
-exec ./retroflux-handheld --lessui --trusted-core ./flycast_libretro.so chd,gdi
+exec ./retroflux-handheld --lessui --trusted-core ./flycast_libretro.so gdi,cdi,chd
 ```
 
 For a local build, append the same arguments after `--local target/brick/sd`
 using a library built for the development host. Only select extensions the
-core advertises. Pulse, GB and GBC stay on their built-in cores. The browser
-never selects an executable from a ROM name, system tag or directory scan.
+core advertises. A registered system and extension pair still selects its
+installed core. For example, this maps Dreamcast CHDs but not PSX CHDs.
 
 **This executes native code without a sandbox.** Trust the path, library,
 dependencies and content. The library must follow the Libretro ABI, support
-repeated initialization on successive worker threads and stop all activity
-at deinit. Keep files in place until exit. No external core, firmware or game
-is bundled. The example is not a claim that a particular Flycast build works
+coexistence with other loaded cores and repeated initialization on successive
+worker threads, and stop all activity at deinit. Keep files in place until exit.
+No firmware or game is bundled. The example is not a claim that a particular Flycast build works
 on the Brick. Test first with disposable data.
 
 - Under the Retroflux saves directory (`$SAVES_PATH/Retroflux` on LessUI),
   system files use `Libretro/system` and core-managed saves use
   `Libretro/save`. These are separate from LessUI's
-  emulator directories. There is no frontend Save RAM/RTC persistence for
-  external cores yet. Don't assume progress will survive exit.
-- The shared playback loop supports one pad, audio, pause, reset and quit.
-  External cores use their default options. Manual states, settings, disc
-  changes and user fast-forward aren't supported in this mode.
-- Hardware cores must request GLES, not desktop GL or Vulkan. The baseline
-  is ES 2.0. The worker also accepts ES 3.0–3.2 when the driver can create the
-  requested context and access the display textures.
+  emulator directories. The frontend also persists Save RAM and RTC when
+  exposed by the core. Verify saves and state support with a test copy first.
+- On SDL2, hardware cores must request GLES, not desktop GL or Vulkan. The
+  baseline is ES 2.0. The worker also accepts ES 3.0–3.2 when the driver can
+  create the requested context and access the display textures.
   The driver must support EGL 1.4, a shared pbuffer context and, for combined
   depth/stencil requests, `GL_OES_packed_depth_stencil` on ES 2. The worker
   copies the active framebuffer rectangle to a shared texture on the GPU.
   Both contexts wait for GPU completion before handing off or recycling the
-  texture. There is no CPU readback fallback for GLES hardware frames.
-- Native Pulse uses the same shared textures without requiring an external
-  core. Its paused save preview reads the retained game image on the worker,
-  before scanlines or the menu. This explicit capture isn't a display transfer.
-- `mise run handheld:test` builds native Pulse, its GLES export and the
-  repository's diagnostic core. It checks
+  texture. This shared path never reads back game frames for display.
+- The SDL2 package's Pulse export uses the shared textures. Without EGL
+  sharing the host logs a warning and uses standard Libretro video negotiation
+  so software-capable cores such as Pulse can still run. The windowed
+  `--probe` requires shared frames through pause; headless `--smoke` checks
+  software uploads. Both verify that the saved preview contains the unfiltered
+  game image, without scanlines or menus. Capturing the retained texture on
+  the worker for a manual save isn't a per-frame display transfer.
+- `mise run handheld:test` builds the GLES Pulse export and the repository's
+  diagnostic core. It checks
   GLES negotiation, callback resolution, depth/stencil, controller setup,
   orientation, repeated frames, the pause overlay, teardown and relaunch.
   Only tests read back the window to verify pixels. Neither those checks nor
@@ -198,15 +254,14 @@ It checks SDL event delivery, library launch, nonblank Pulse frames and a state
 round trip in temporary storage. It does **not** emulate the display, drivers,
 physical buttons, SD filesystem or device timing.
 
-These are private builds. The binary links the pinned
-[GPL-2.0-only Retroflux GB](https://github.com/nchapman/retroflux-gb/blob/ffe7c8b7b61d8fa1baaccbb7d9017908b85b4359/LICENSE)
-and embeds [Inter Tight](../crates/retroflux-ui/fonts/OFL.txt). Review licensing,
-notices and corresponding source obligations before distribution.
+These are private builds. The host embeds [Geist](../crates/retroflux-ui/fonts/Geist-OFL.txt).
+Review licensing, notices and corresponding source obligations for the host
+and each included core before distribution.
 
 `handheld:package` refuses to update a staging pak with extra files, including
 an older binary under its previous name or a locally added core. Move it aside and rerun
 `handheld:package` to create a clean copy. Keep customized launchers outside the
-staging directory; packaging replaces `launch.sh` and `retroflux-handheld`.
+staging directory; packaging replaces `launch.sh`, the binary and requested cores.
 
 ## Build for the Anbernic RG40XX V
 
@@ -223,7 +278,7 @@ libgcc_s.so.1          libm.so.6       libpthread.so.0
 ```
 
 Run `mise run handheld:build -- rg40xxv`. Copy **only**
-`target/rg40xxv/retroflux-handheld` to the device and use the
+`target/rg40xxv/retroflux-handheld` and its sibling `Cores/` to the device and use the
 [direct launch settings](#launch-directly-on-linux) for `rg40xxv`.
 Keep the runtime files local, out of Git and off the card. The handheld already provides them.
 
@@ -238,20 +293,21 @@ opening a real device. It cannot verify speaker routing or volume controls.
 ## Check the Brick LessUI package on hardware
 
 1. Back up the SD card. Copy **only** `target/brick/Tools/tg5040/Retroflux.pak`
-   to `Tools/tg5040/Retroflux.pak` on a LessUI card. It contains `launch.sh`
-   and `retroflux-handheld`. No firmware, SDK libraries, games or saves are bundled.
+   to `Tools/tg5040/Retroflux.pak` on a LessUI card. It contains `launch.sh`,
+   `retroflux-handheld` and `Cores/`. No firmware, SDK libraries, games or saves are bundled.
 2. For a no-ROM test, copy the one-byte `Pulse.pulse` created by `handheld:run`
-   into `Roms/` on the card. The device build never seeds the library. Open
+   into `ROMs/pulse/` on the card. The device build never seeds the library. Open
    **Tools → Retroflux** on a Brick (`LESSUI_DEVICE=brick`, not Smart Pro).
 3. Confirm that the whole library is visible and upright. Check D-pad, face
    buttons, shoulders, triggers, Menu and Menu + volume. Play Pulse for at
    least a minute; check motion and audio, pause, change scale, save and load.
-4. Try a known-good Game Boy cartridge. Quit, relaunch and check the preview,
+4. With the GB core installed, try a known-good Game Boy cartridge. Quit, relaunch and check the preview,
    state and battery save. Tap Menu at the library root to return to LessUI.
    Check `$LOGS_PATH/Retroflux.log` for loader or driver errors, controller
    counts, frame rates and audio underruns. Verify sleep/wake separately on
    hardware; don't rely on it to preserve unsaved progress.
-5. Remove the pak to uninstall. The library is `$SDCARD_PATH/Roms`; battery,
-   states and session settings use `$SAVES_PATH/Retroflux`. History, favorites
-   and UI size use `$USERDATA_PATH/Retroflux`. Keep those directories if you
+5. Remove the pak to uninstall. The library is `$SDCARD_PATH/ROMs`; battery,
+   states and session settings use `$SAVES_PATH/Retroflux`. Navigation and UI
+   size use `$USERDATA_PATH/Retroflux`. Keep `$SDCARD_PATH/ES-DE` for favorites
+   and play statistics. Keep those directories if you
    want to retain your data. Existing LessUI save files aren't imported.

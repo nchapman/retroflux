@@ -55,6 +55,8 @@ export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-C target-cpu=corte
 
 set -- --locked --release -p retroflux-handheld --bin "$app" --features miyoo --target-dir "$out/cargo"
 cargo build "$@" --target "$target"
+cargo build --locked --release -p retroflux-pulse-libretro --target-dir "$out/cargo" --target "$target"
+sh tools/handheld-cores.sh "$out" "$out/cargo/$target/release/libretroflux_pulse_libretro.so"
 cp "$out/cargo/$target/release/$app" "$out/$app"
 echo "$out/$app"
 [ "$mode" != build ] || exit 0
@@ -65,6 +67,8 @@ echo "$pak"
 
 if "$compare"; then
     cargo build "$@"
+    cargo build --locked --release -p retroflux-pulse-libretro --target-dir "$out/cargo"
+    RETROFLUX_HANDHELD_CORES='' sh tools/handheld-cores.sh "$out/cargo/release"
     captures=$(mktemp -d "$PWD/$out/captures.XXXXXXXX")
     trap 'rm -rf "$captures"' EXIT
 fi

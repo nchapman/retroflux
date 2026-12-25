@@ -2,10 +2,11 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use retroflux_frontend::emulators::fixture_system;
+use retroflux_frontend::playback::Game;
 use retroflux_frontend::{AppResult, Launch};
 use retroflux_handheld::{Action, Session, Storage};
 use retroflux_input::{Button, Pad};
-use retroflux_native::{EXTENSIONS, Game};
 
 use super::{Device, Mode, sdl};
 
@@ -15,17 +16,26 @@ fn prepare(device: Device, root: &Path, source: &Path) -> AppResult<Storage<Devi
         .and_then(|s| s.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if !EXTENSIONS.contains(&ext.as_str()) || !source.is_file() {
-        return Err(format!(
-            "Expected a file with extension: .{}",
-            EXTENSIONS.join(", .")
-        )
-        .into());
+    // Preserve the source system for ambiguous extensions such as ZIP and BIN.
+    // A CUE cannot be benchmarked by copying just one file.
+    let folder = source
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if ext == "cue" {
+        return Err("Use a single-file benchmark image".into());
     }
+    let system = fixture_system(&folder, &ext)
+        .filter(|_| source.is_file())
+        .ok_or("Expected a supported game file (put ZIP or BIN under its system folder)")?;
     // No Pulse seeding, user settings, prior history or adjacent saves.
-    let storage = Storage::card(device, root);
+    let storage = Storage::card(device, root)?;
     std::fs::create_dir(&storage.roms)?;
-    std::fs::copy(source, storage.roms.join(format!("Bench.{ext}")))?;
+    let system = storage.roms.join(system);
+    std::fs::create_dir(&system)?;
+    std::fs::copy(source, system.join(format!("Bench.{ext}")))?;
     Ok(storage)
 }
 
@@ -71,7 +81,7 @@ impl Trial {
                     return Err("Benchmark library timed out".into());
                 }
                 if host.app.playable() {
-                    // Confirm the sole library entry, never drive gameplay.
+                    // Confirm the sole game, never drive gameplay.
                     let mut pad = Pad::default();
                     pad.buttons[Button::A as usize] = true;
                     host.handle(Action::Pad(pad));
@@ -150,17 +160,54 @@ mod tests {
     #[test]
     fn trial_card_contains_only_the_requested_copy() {
         let source = tempfile::tempdir().unwrap();
-        let path = source.path().join("Example.GB");
-        std::fs::write(&path, [42]).unwrap();
-        std::fs::write(path.with_extension("sav"), [77]).unwrap();
-        let root = tempfile::tempdir().unwrap();
         let device = Device::lessui("miyoominiplus").unwrap();
-        let storage = prepare(device, root.path(), &path).unwrap();
-        assert_eq!(storage.roms.read_dir().unwrap().count(), 1);
-        assert_eq!(std::fs::read(storage.roms.join("Bench.gb")).unwrap(), [42]);
-        assert!(storage.saves.starts_with(root.path()));
-        assert!(storage.data.starts_with(root.path()));
-        assert!(!storage.saves.exists());
+        for (ext, folder) in [
+            ("gb", "gb"),
+            ("gbc", "gbc"),
+            ("pulse", "pulse"),
+            ("smc", "snes"),
+            ("md", "genesis"),
+            ("chd", "psx"),
+        ] {
+            let path = source
+                .path()
+                .join(format!("Example.{}", ext.to_ascii_uppercase()));
+            std::fs::write(&path, [42]).unwrap();
+            std::fs::write(path.with_extension("sav"), [77]).unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let storage = prepare(device, root.path(), &path).unwrap();
+            assert_eq!(storage.roms.read_dir().unwrap().count(), 1);
+            let system = storage.roms.join(folder);
+            assert_eq!(system.read_dir().unwrap().count(), 1);
+            assert_eq!(
+                std::fs::read(system.join(format!("Bench.{ext}"))).unwrap(),
+                [42]
+            );
+            assert!(storage.saves.starts_with(root.path()));
+            assert!(storage.data.starts_with(root.path()));
+            assert!(!storage.saves.exists());
+        }
+    }
+
+    #[test]
+    fn ambiguous_images_keep_their_system() {
+        let source = tempfile::tempdir().unwrap();
+        let device = Device::lessui("miyoominiplus").unwrap();
+        for (system, ext) in [("psx", "bin"), ("megadrive", "bin"), ("gb", "zip")] {
+            let folder = source.path().join(system);
+            std::fs::create_dir(&folder).unwrap();
+            let path = folder.join(format!("Example.{ext}"));
+            std::fs::write(&path, [42]).unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let storage = prepare(device, root.path(), &path).unwrap();
+            assert!(
+                storage
+                    .roms
+                    .join(system)
+                    .join(format!("Bench.{ext}"))
+                    .is_file()
+            );
+        }
     }
 
     #[test]
@@ -174,6 +221,6 @@ mod tests {
             }
             assert!(prepare(device, root.path(), &path).is_err());
         }
-        assert!(!root.path().join("Roms").exists());
+        assert!(!root.path().join("ROMs").exists());
     }
 }

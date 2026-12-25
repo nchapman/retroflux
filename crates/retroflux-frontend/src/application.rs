@@ -37,17 +37,28 @@ pub enum Event {
     Pointer { down: bool, x: f32, y: f32 },
 }
 
+// A host can also start a backend directly, without a library launch.
+#[derive(Default)]
+enum LibrarySession {
+    #[default]
+    Idle,
+    AwaitingFrame,
+    Playing(Instant),
+}
+
 pub struct Application<B> {
     platform: Platform,
     menu: Menu,
     ui: Ui,
     size: (u32, u32),
     frame: Option<Frame<Message>>,
-    press: Option<Press<Message>>,
+    repaint: bool,
+    press: Option<(Press<Message>, f32, f32)>,
     held: Option<Held<Button>>,
     wait_release: bool,
     game: Option<B>,
-    awaiting_frame: bool,
+    session: LibrarySession,
+    system: Option<String>,
 }
 
 impl<B: Backend> Application<B> {
@@ -58,11 +69,13 @@ impl<B: Backend> Application<B> {
             ui: ui::new(),
             size: (0, 0),
             frame: None,
+            repaint: false,
             press: None,
             held: None,
             wait_release: false,
             game: None,
-            awaiting_frame: false,
+            session: LibrarySession::Idle,
+            system: None,
         }
     }
 
@@ -83,17 +96,32 @@ impl<B: Backend> Application<B> {
         match result {
             Ok(game) => {
                 self.game = Some(game);
-                self.awaiting_frame = true;
                 self.wait_release = true;
                 self.held = None;
             }
-            Err(error) => self.menu.failed(error),
+            Err(error) => {
+                self.session = LibrarySession::Idle;
+                self.system = None;
+                self.menu.failed(error);
+            }
         }
         self.invalidate();
     }
 
     pub fn close(&mut self) -> Result<(), String> {
-        self.game.take().map_or(Ok(()), Backend::finish)
+        // Count wall time through the return request, not backend teardown.
+        // Like ES-DE 0b2897d FileData::setPlayMetadata, consume the start once.
+        let end = Instant::now();
+        let session = std::mem::take(&mut self.session);
+        self.frame = None;
+        self.system = None;
+        if let Some(game) = self.game.take() {
+            game.finish()?;
+            if let LibrarySession::Playing(start) = session {
+                self.menu.finished_playing(end.duration_since(start));
+            }
+        }
+        Ok(())
     }
 
     pub fn finished(&mut self, presenter: Option<&mut impl Presentation>) {
@@ -104,6 +132,26 @@ impl<B: Backend> Application<B> {
             presenter.clear_frame();
         }
         self.invalidate();
+    }
+
+    /// Update the UI animation clock for the current display. Pass None if the
+    /// host has no display timing information. This never changes the game clock.
+    pub fn set_display_refresh_millihertz(&mut self, rate: Option<u32>) {
+        self.menu.cadence = crate::cadence::Cadence::from_millihertz(rate);
+    }
+
+    pub fn set_battery_reader(&mut self, read: fn() -> Option<crate::menu::Battery>) {
+        self.menu.set_battery_reader(read);
+    }
+
+    /// Drop menu media work and release its audio device while hidden.
+    /// On return, rebuild even if no user input has arrived.
+    pub fn set_menu_active(&mut self, active: bool) -> bool {
+        if self.menu.set_active(active) && active {
+            self.invalidate();
+            return true;
+        }
+        false
     }
 
     pub fn reset_input(&mut self) {
@@ -126,16 +174,27 @@ impl<B: Backend> Application<B> {
     }
 
     pub fn update(&mut self) -> bool {
-        if !self.playing() && self.menu.update() {
-            self.invalidate();
-            return true;
+        if self.playing() {
+            return false;
         }
-        false
+        let (changed, structural) = self.menu.poll_updates();
+        if structural {
+            self.invalidate();
+        } else if changed {
+            // Keep the visible hit targets live until the host draws again.
+            self.repaint = true;
+        }
+        changed
     }
 
     pub fn deadline(&mut self) -> Option<Instant> {
-        if let Some(game) = self.game() {
-            return game.screen()?.deadline();
+        if let Some(game) = &mut self.game {
+            let screen = game.screen()?;
+            let power = screen
+                .menu_open()
+                .then(|| self.menu.power.deadline())
+                .flatten();
+            return screen.deadline().into_iter().chain(power).min();
         }
         self.menu
             .deadline()
@@ -172,12 +231,34 @@ impl<B: Backend> Application<B> {
     }
 
     fn layout(&mut self) {
-        if self.frame.is_none() {
+        if self.repaint || self.frame.is_none() {
+            self.repaint = false;
             let zoom = f32::from(self.menu.layout_percent()) / 100.0;
-            self.frame = Viewport::new(self.size.0, self.size.1, 480.0, zoom).map(|viewport| {
-                self.ui
-                    .layout(viewport, self.menu.view(viewport.logical_size().0))
-            });
+            self.frame = Viewport::new(self.size.0, self.size.1, 480.0, zoom)
+                .map(|viewport| self.menu.layout(&mut self.ui, viewport));
+        }
+    }
+
+    /// Seed the compositor before lending the window to the session thread.
+    /// Waiting for the first presentation would flash an uncovered game frame.
+    #[cfg(all(target_os = "linux", feature = "gpu", feature = "playback"))]
+    pub fn prepare_native_launch(
+        &mut self,
+        display: &mut crate::playback::NativeDisplay,
+        size: (u32, u32),
+    ) {
+        if !matches!(self.session, LibrarySession::AwaitingFrame)
+            || self.menu.transition() == retroflux_ui::clean::Transition::Instant
+        {
+            return;
+        }
+        if self.size != size {
+            self.size = size;
+            self.invalidate();
+        }
+        self.layout();
+        if let Some(frame) = &self.frame {
+            display.cover(size, &mut self.ui, frame);
         }
     }
 
@@ -195,9 +276,35 @@ impl<B: Backend> Application<B> {
             let Some(screen) = game.screen() else {
                 return Ok(Draw::default());
             };
-            let draw = screen.draw(presenter, size, before_present)?;
-            if self.awaiting_frame && draw.presented.is_some() {
-                self.awaiting_frame = false;
+            let now = Instant::now();
+            if matches!(self.session, LibrarySession::AwaitingFrame) {
+                screen
+                    .portal
+                    .configure(presenter.game_transition(self.menu.transition()));
+                if let Some(name) = self.system.take() {
+                    screen.system = Some(name);
+                }
+                screen.accent = self.menu.accent();
+                screen.zoom = f32::from(self.menu.percent()) / 100.;
+            }
+            screen.cadence = self.menu.cadence;
+            screen.prepare(presenter, now, Some(&mut self.menu.power));
+            let draw = screen.draw_with_library(presenter, size, before_present, now, || {
+                let frame = self.frame.get_or_insert_with(|| {
+                    let zoom = f32::from(self.menu.layout_percent()) / 100.;
+                    let viewport = Viewport::new(size.0, size.1, 480., zoom)
+                        .expect("nonempty portal viewport");
+                    self.menu.layout(&mut self.ui, viewport)
+                });
+                (&mut self.ui, &*frame)
+            })?;
+            if !screen.portal.busy() && !screen.portal.waiting() {
+                self.frame = None;
+            }
+            if matches!(self.session, LibrarySession::AwaitingFrame)
+                && (draw.presented.is_some() || presenter.direct_frame())
+            {
+                self.session = LibrarySession::Playing(Instant::now());
                 self.menu.played();
             }
             return Ok(draw);
@@ -277,24 +384,38 @@ impl<B: Backend> Application<B> {
             Event::Pointer { down, x, y } => {
                 let frame = self.frame.as_ref()?;
                 if down {
-                    self.press = frame.press(x, y);
+                    self.press = frame.press(x, y).map(|press| (press, x, y));
                     return None;
                 }
-                self.press.take()?.release(frame, x, y)?
+                let (press, start_x, start_y) = self.press.take()?;
+                let dx = (start_x - x).abs();
+                let dy = (start_y - y).abs();
+                // Separate drags from taps even within a tall row (RetroArch
+                // 69a4f0e menu_driver.c:6237-6312), using Pause's pixel threshold.
+                if dx.max(dy) >= 40. {
+                    if dy > dx && self.menu.swipe(start_y > y) {
+                        self.invalidate();
+                    }
+                    return None;
+                }
+                press.release(frame, x, y)?
             }
             Event::Button(button, repeat) => match button {
                 Up => return self.navigate(Movement::List(Navigation::Up), repeat),
                 Down => return self.navigate(Movement::List(Navigation::Down), repeat),
-                Left | L2 => return self.navigate(Movement::List(Navigation::PageUp), repeat),
-                Right | R2 => return self.navigate(Movement::List(Navigation::PageDown), repeat),
+                Left => return self.navigate(Movement::Left, repeat),
+                L2 => return self.navigate(Movement::List(Navigation::PageUp), repeat),
+                Right => return self.navigate(Movement::Right, repeat),
+                R2 => return self.navigate(Movement::List(Navigation::PageDown), repeat),
                 L => return self.navigate(Movement::PreviousGroup, repeat),
                 R => return self.navigate(Movement::NextGroup, repeat),
                 _ if repeat => return None,
                 A => Message::Confirm,
                 B => Message::Back,
                 X if self.menu.playable() => Message::Fresh,
-                Y => Message::ToggleFavorite,
-                Start => Message::Sizes,
+                X => Message::AppDefault,
+                Y => Message::Actions,
+                Start => self.menu.start_button(),
                 _ => return None,
             },
         };
@@ -304,9 +425,12 @@ impl<B: Backend> Application<B> {
             message = *self.frame.as_ref()?.confirm()?;
         }
         self.invalidate();
-        self.menu.apply(message).map(|game| Launch {
+        let game = self.menu.apply(message)?;
+        self.system = Some(game.system.name.clone());
+        self.session = LibrarySession::AwaitingFrame;
+        Some(Launch {
             game,
-            fresh,
+            fresh: fresh || message == Message::StartFresh,
             platform: self.platform,
         })
     }

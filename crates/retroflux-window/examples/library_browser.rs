@@ -4,7 +4,7 @@
 use std::error::Error;
 use std::mem;
 
-use retroflux_library::{Entry, read_root};
+use retroflux_library::{Catalog, Entry};
 use retroflux_ui::{
     Color, Frame, ListState, Navigation, Renderer, Ui, Viewport, column, list, row, text,
 };
@@ -18,12 +18,14 @@ const EXTENSIONS: &[&str] = &["gb", "gbc", "gba", "nes", "sfc", "zip"];
 
 fn main() -> Result<(), Box<dyn Error>> {
     let root = std::env::args_os().nth(1).unwrap_or_else(|| ".".into());
-    let entries = read_root(&root, EXTENSIONS)?;
+    let catalog = Catalog::new(root.into(), Default::default());
+    let entries = catalog.read_root(EXTENSIONS)?;
     let attributes = Window::default_attributes()
         .with_title("Pocket shelf")
         .with_inner_size(LogicalSize::new(720, 500));
     run_ui(attributes, |window| {
         Ok(Browser {
+            catalog,
             page: Page::new("Library".into(), entries),
             parents: vec![],
             ui: Ui::default(),
@@ -90,6 +92,7 @@ impl Page {
 }
 
 struct Browser {
+    catalog: Catalog,
     page: Page,
     parents: Vec<Page>,
     ui: Ui,
@@ -105,7 +108,7 @@ impl Browser {
         self.page.selection.select(index);
         match &self.page.entries[index] {
             Entry::Game(game) => self.page.detail = game.path.display().to_string(),
-            Entry::Folder(folder) => match folder.read(EXTENSIONS) {
+            Entry::Folder(folder) => match self.catalog.read_folder(folder, EXTENSIONS) {
                 Ok(entries) => {
                     let next = Page::new(folder.name.clone(), entries);
                     self.parents.push(mem::replace(&mut self.page, next));

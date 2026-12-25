@@ -1,0 +1,559 @@
+//! Exercise the event-driven host boundary, not just the worker's command queue.
+#[path = "../../../tests/support/mod.rs"]
+mod support;
+
+use retroflux_frontend::playback::Game;
+use retroflux_frontend::{Backend, Control, Launch, Status};
+use retroflux_input::Pad;
+use retroflux_libretro::LibretroCore;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
+// The reusable loader holds one process-wide lease until worker teardown.
+static LOADER: Mutex<()> = Mutex::new(());
+static PULSE: LazyLock<PathBuf> = LazyLock::new(|| support::build_core("retroflux-pulse-libretro"));
+
+fn open() -> Result<LibretroCore, String> {
+    #[allow(unsafe_code)]
+    // SAFETY: Only the synchronous workspace Pulse fixture is opened. Tests
+    // serialize sessions, including teardown, before switching worker threads.
+    unsafe { LibretroCore::open_reusable(&*PULSE) }.map_err(|e| e.to_string())
+}
+
+fn fixture() -> (std::sync::MutexGuard<'static, ()>, support::TestDir) {
+    let guard = LOADER.lock().unwrap();
+    LazyLock::force(&PULSE);
+    (guard, support::TestDir::new("device"))
+}
+use retroflux_frontend::settings::{Edit, Field};
+use retroflux_frontend::{Command, Platform};
+use retroflux_input::Button;
+use std::sync::mpsc;
+use std::time::Duration;
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+fn launch(path: &Path) -> Launch {
+    Launch {
+        game: retroflux_library::Game::new(
+            path.into(),
+            retroflux_library::System::new(
+                path.parent().unwrap().into(),
+                path.with_file_name("ES-DE"),
+            )
+            .into(),
+        ),
+        platform: Platform::TrimuiBrick,
+        fresh: false,
+    }
+}
+
+fn buttons(held: &[Button]) -> Pad {
+    let mut pad = Pad::default();
+    for &button in held {
+        pad.buttons[button as usize] = true;
+    }
+    pad
+}
+
+#[test]
+fn rejected_content_wakes_for_join_without_opening_audio() {
+    let (_guard, dir) = fixture();
+    let invalid = dir.0.join("invalid.pulse");
+    std::fs::write(&invalid, [255]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let game = Game::start_libretro_with_audio(
+        launch(&invalid),
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        |_, _| panic!("unexpected audio open"),
+    )
+    .unwrap();
+    wakes.recv_timeout(TIMEOUT).unwrap();
+    assert!(game.finished());
+    assert!(game.finish().unwrap_err().contains("rejected"));
+}
+
+#[test]
+fn menu_binding_from_worker_survives_focus_changes_and_quit() {
+    use Button::*;
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("Test.pulse");
+    std::fs::write(&rom, [3]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        |_, _| panic!("unexpected audio open"),
+    )
+    .unwrap();
+    let chord = buttons(&[Start, Select]);
+    game.pad(Pad::default());
+    assert!(!game.pad(chord));
+    game.pad(Pad::default());
+    let control = &mut game.screen().unwrap().control;
+    control.command(Command::Edit(Edit::Set(Field::Menu, "true".into())));
+    wakes.recv_timeout(TIMEOUT).unwrap();
+    let settings = control.status().unwrap().settings.unwrap();
+    assert!(settings.front.shortcuts.start_select);
+
+    // Pausing before the first resume must not open the audio device on focus.
+    assert!(game.pad(chord));
+    assert!(game.screen().unwrap().menu_open());
+    assert!(!game.pad(chord));
+    game.set_active(true);
+    assert!(!game.running());
+    game.pad(Pad::default());
+    assert!(game.pad(buttons(&[Down])));
+    assert!(game.repeat_deadline().is_some());
+    game.set_active(false);
+    game.pad(Pad::default());
+    assert!(game.pad(buttons(&[B])));
+    assert!(!game.screen().unwrap().menu_open());
+    assert!(game.repeat_deadline().is_none());
+    assert!(!game.running());
+
+    game.screen().unwrap().control.command(Command::Quit);
+    game.set_active(true);
+    assert!(!game.running());
+    game.finish().unwrap();
+}
+
+#[test]
+fn custom_audio_survives_the_menu_but_closes_on_focus_loss_and_game_drop() {
+    use retroflux_audio::{Output, Sound};
+
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("Tone.pulse");
+    std::fs::write(&rom, [3]).unwrap();
+    let (opened, devices) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        || {},
+        move |mode, volume| {
+            assert_eq!(volume, 100);
+            let output = Output::custom(mode.sample_rate_hz, 48_000, 32, volume, 512, |reader| {
+                let (stream, closed) = mpsc::channel::<()>();
+                opened.send(closed).unwrap();
+                (stream, reader)
+            })
+            .unwrap();
+            Some(Sound::new(output, mode))
+        },
+    )
+    .unwrap();
+    assert!(matches!(devices.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    game.set_active(true);
+    let first = devices.recv_timeout(TIMEOUT).unwrap();
+    game.screen().unwrap().control.set_paused(true);
+    game.set_active(false);
+    assert_eq!(
+        first.recv_timeout(TIMEOUT),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    game.set_active(true);
+    assert!(!game.running());
+    game.screen().unwrap().control.set_paused(false);
+    let second = devices.recv_timeout(TIMEOUT).unwrap();
+    drop(game);
+    assert_eq!(second.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+}
+
+fn next(game: &mut Game, wakes: &mpsc::Receiver<()>) -> Status {
+    let end = std::time::Instant::now() + TIMEOUT;
+    loop {
+        if let Some(status) = game.screen().unwrap().control.status() {
+            return status;
+        }
+        assert!(!game.finished(), "worker exited before update");
+        wakes
+            .recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
+            .unwrap();
+    }
+}
+
+#[test]
+fn options_and_slots_survive_relaunch_and_battery_is_checkpointed_on_pause() {
+    let (_guard, dir) = fixture();
+    let start = |name: &str| {
+        let path = dir.0.join(name);
+        std::fs::write(&path, [3]).unwrap();
+        let (wake, wakes) = mpsc::channel();
+        let game = Game::start_libretro_with_audio(
+            launch(&path),
+            &dir.0,
+            open,
+            move || wake.send(()).unwrap(),
+            |_, _| None,
+        )
+        .unwrap();
+        (game, wakes)
+    };
+    let (mut game, wakes) = start("first.pulse");
+    let mut send = |command| {
+        game.screen().unwrap().control.command(command);
+        next(&mut game, &wakes)
+    };
+    assert!(!send(Command::Load).loaded);
+    assert_eq!(send(Command::Slot(false)).slot.number, 9);
+    assert_eq!(send(Command::Save).message, "Saved state 9");
+    send(Command::Edit(Edit::Set(Field::Fast, "4".into())));
+    assert_eq!(
+        send(Command::Edit(Edit::Save { game: false })).message,
+        "Saved for system"
+    );
+    let stride = Field::Core("pulse_stride".into());
+    let invalid = send(Command::Edit(Edit::Set(stride.clone(), "99".into())));
+    assert_eq!(invalid.settings.unwrap().options[0].value, "1");
+    send(Command::Edit(Edit::Set(stride, "2".into())));
+    assert_eq!(
+        send(Command::Edit(Edit::Save { game: true })).message,
+        "Saved for game"
+    );
+    assert_eq!(
+        send(Command::Edit(Edit::Restore)).settings.unwrap().options[0].value,
+        "1"
+    );
+    send(Command::Mute);
+    game.set_active(true);
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Muted"));
+    game.screen().unwrap().control.command(Command::ToggleFast);
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Fast forward"));
+    game.set_active(false);
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+    assert!(dir.0.read_dir().unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        path.extension().is_some_and(|s| s == "srm") && std::fs::read(path).unwrap().len() == 1
+    }));
+    game.finish().unwrap();
+
+    assert!(dir.0.read_dir().unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .path()
+            .extension()
+            .is_some_and(|ext| ext == "state255")
+    }));
+    for (name, expected) in [("first.pulse", "2"), ("other.pulse", "1")] {
+        let (mut game, wakes) = start(name);
+        game.screen().unwrap().control.command(Command::Slot(false));
+        let settings = next(&mut game, &wakes).settings.unwrap();
+        assert_eq!(settings.front.fast, 4);
+        assert_eq!(settings.options[0].value, expected);
+        // Settings follow the path, while state slots follow the content.
+        game.screen().unwrap().control.command(Command::Load);
+        assert!(next(&mut game, &wakes).loaded);
+        game.finish().unwrap();
+    }
+}
+
+#[test]
+fn paused_reset_and_restore_retire_displayed_frames() {
+    use retroflux_frontend::{AppResult, Presentation, preview::Preview};
+    use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
+
+    struct Display(bool);
+    impl Presentation for Display {
+        fn clear_frame(&mut self) {
+            self.0 = false;
+        }
+        fn set_scale(&mut self, _: Scale) {}
+        fn set_scanlines(&mut self, _: bool) -> AppResult<()> {
+            Ok(())
+        }
+        fn draw_latest(
+            &mut self,
+            _: (u32, u32),
+            frames: &mut FrameReceiver,
+            _: impl FnOnce(),
+        ) -> AppResult<bool> {
+            self.0 = frames.latest().is_some();
+            Ok(self.0)
+        }
+        fn draw_ui<M>(
+            &mut self,
+            _: (u32, u32),
+            _: &mut retroflux_ui::Ui,
+            _: &retroflux_ui::Frame<M>,
+            background: Option<(&mut SoftwareVideo, retroflux_core::Geometry)>,
+            _: impl FnOnce(),
+        ) -> AppResult<bool> {
+            self.0 = background.is_some();
+            Ok(false)
+        }
+    }
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("timeline.pulse");
+    std::fs::write(&rom, [3]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        |_, _| None,
+    )
+    .unwrap();
+    for action in [Command::Reset, Command::Load] {
+        game.set_active(true);
+        next(&mut game, &wakes);
+        game.set_active(false);
+        assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+        let mut display = Display(false);
+        game.screen()
+            .unwrap()
+            .draw(&mut display, (320, 240), || {})
+            .unwrap();
+        assert!(display.0);
+        game.screen().unwrap().control.command(Command::Save);
+        assert!(matches!(
+            next(&mut game, &wakes).slot.preview,
+            Preview::Image(..)
+        ));
+        game.screen().unwrap().control.command(action.clone());
+        let status = next(&mut game, &wakes);
+        assert!(status.loaded || status.message == "Reset");
+        game.screen()
+            .unwrap()
+            .draw(&mut display, (320, 240), || {})
+            .unwrap();
+        assert!(!display.0, "old frame still visible after {action:?}");
+    }
+    game.finish().unwrap();
+}
+
+#[test]
+fn losing_focus_releases_momentary_fast_forward_even_without_a_key_up() {
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("focus.pulse");
+    std::fs::write(&rom, [3]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        |_, _| None,
+    )
+    .unwrap();
+    game.set_active(true);
+    next(&mut game, &wakes);
+    game.shortcut(Command::HoldFast(true));
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Fast forward"));
+    game.set_active(false);
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+    game.set_active(true);
+    assert_eq!(next(&mut game, &wakes).indicator, None);
+    game.finish().unwrap();
+}
+
+#[test]
+fn failed_teardown_preserves_the_last_pause_checkpoint() {
+    const CHILD: &str = "RETROFLUX_TEARDOWN_FIXTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "failed_teardown_preserves_the_last_pause_checkpoint",
+            ])
+            .env(CHILD, "1")
+            .env("RETROFLUX_SCENARIO", "save-bad-unload")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let core = support::build_core("retroflux-test-core");
+    let dir = support::TestDir::new("teardown");
+    let rom = dir.0.join("game.diag");
+    std::fs::write(&rom, b"test").unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        move || {
+            #[allow(unsafe_code)]
+            // SAFETY: One synchronous workspace diagnostic core in an isolated process.
+            unsafe { LibretroCore::open(core) }.map_err(|e| e.to_string())
+        },
+        move || wake.send(()).unwrap(),
+        |_, _| None,
+    )
+    .unwrap();
+    game.set_active(true);
+    next(&mut game, &wakes);
+    game.set_active(false);
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+    let ram = dir
+        .0
+        .read_dir()
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "srm"))
+        .unwrap();
+    let checkpoint = std::fs::read(&ram).unwrap();
+    game.set_active(true);
+    next(&mut game, &wakes);
+    // Esc requests quit while running. It must not trigger a pause checkpoint.
+    game.shortcut(retroflux_frontend::Command::Quit);
+    game.finish().unwrap_err();
+    assert_eq!(std::fs::read(ram).unwrap(), checkpoint);
+}
+
+#[test]
+fn resume_respects_fresh_stale_and_damaged_states() {
+    use retroflux_runtime::StateSlots;
+    use std::fs;
+
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("resume.pulse");
+    fs::write(&rom, [3]).unwrap();
+    let slots =
+        StateSlots::new(&dir.0, "Pulse", env!("CARGO_PKG_VERSION"), Some(&[3][..])).unwrap();
+    let start = |fresh| {
+        let mut request = launch(&rom);
+        request.fresh = fresh;
+        let (wake, wakes) = mpsc::channel();
+        let game = Game::start_libretro_with_audio(
+            request,
+            retroflux_frontend::emulators::desktop::Resolved {
+                core: PULSE.clone(),
+                system: dir.0.join("BIOS"),
+                save: dir.0.clone(),
+            },
+            open,
+            move || wake.send(()).unwrap(),
+            |_, _| None,
+        )
+        .unwrap();
+        (game, wakes)
+    };
+    // Inspect the startup column in a manual slot before any real-time steps.
+    let run = |fresh, play| {
+        let (mut game, wakes) = start(fresh);
+        game.screen().unwrap().control.command(Command::Save);
+        assert_eq!(next(&mut game, &wakes).message, "Saved state 0");
+        if play {
+            game.set_active(true);
+            next(&mut game, &wakes);
+        }
+        game.finish().unwrap();
+        slots.load(0).unwrap()
+    };
+    assert_eq!(run(false, true), [3]);
+    assert_eq!(run(false, false), slots.load(255).unwrap());
+    slots.save(255, &[9]).unwrap();
+    assert_eq!(run(true, false), [3]);
+    assert_eq!(run(false, false), [9]);
+    fs::File::options()
+        .write(true)
+        .open(slots.path(255))
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    assert_eq!(run(false, false), [3]);
+
+    slots.save(255, &[1; 64]).unwrap();
+    let (game, _wakes) = start(false);
+    assert!(
+        game.finish()
+            .unwrap_err()
+            .contains("automatic resume failed")
+    );
+    assert_eq!(slots.load(255).unwrap(), [1; 64]);
+    fs::write(slots.path(255), b"damaged").unwrap();
+    assert_eq!(run(false, true), [3]);
+    assert_eq!(fs::read(slots.path(255)).unwrap(), b"damaged");
+    assert_eq!(run(true, true), [3]);
+    assert_eq!(run(false, false), slots.load(255).unwrap());
+}
+
+#[test]
+fn panic_publishes_completion_before_the_final_wake() {
+    let dir = support::TestDir::new("panic");
+    let (wake, wakes) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let game = Game::start_libretro_with_audio(
+        launch(&dir.0.join("Test.pulse")),
+        &dir.0,
+        || panic!("core open panicked"),
+        move || {
+            let _ = wake.send(());
+            let _ = wait.recv_timeout(TIMEOUT);
+        },
+        |_, _| None,
+    )
+    .unwrap();
+    wakes.recv_timeout(TIMEOUT).unwrap();
+    // The worker is still in wake, so JoinHandle::is_finished cannot help.
+    let finished = game.finished();
+    release.send(()).unwrap();
+    assert!(finished);
+    assert_eq!(game.finish().unwrap_err(), "Playback worker panicked");
+}
+
+#[test]
+fn interrupted_fresh_launch_before_first_step_preserves_resume() {
+    use retroflux_runtime::StateSlots;
+    use std::fs;
+
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("resume.pulse");
+    fs::write(&rom, [3]).unwrap();
+    let slots =
+        StateSlots::new(&dir.0, "Pulse", env!("CARGO_PKG_VERSION"), Some(&[3][..])).unwrap();
+    slots.save(255, &[9]).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(slots.path(255))
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    for suspend in [true, false] {
+        let mut request = launch(&rom);
+        request.fresh = true;
+        let (wake, wakes) = mpsc::channel();
+        let (opening, opened) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let mut game = Game::start_libretro_with_audio(
+            request,
+            &dir.0,
+            open,
+            move || wake.send(()).unwrap(),
+            move |_, _| {
+                opening.send(()).unwrap();
+                wait.recv_timeout(TIMEOUT).unwrap();
+                None
+            },
+        )
+        .unwrap();
+        game.set_active(true);
+        opened.recv_timeout(TIMEOUT).unwrap();
+        if suspend {
+            game.set_active(false);
+        } else {
+            game.screen().unwrap().control.set_paused(true);
+        }
+        release.send(()).unwrap();
+        assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+        game.finish().unwrap();
+    }
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        |_, _| None,
+    )
+    .unwrap();
+    game.screen().unwrap().control.command(Command::Save);
+    assert_eq!(next(&mut game, &wakes).message, "Saved state 0");
+    game.finish().unwrap();
+    assert_eq!(slots.load(0).unwrap(), [9]);
+}

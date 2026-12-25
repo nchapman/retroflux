@@ -8,7 +8,7 @@ rules about when to save. Start with a smaller host:
 | Example | Run from the checkout | What it owns |
 | --- | --- | --- |
 | [Minimal player](../crates/retroflux-player/examples/minimal.rs) | `mise exec -- cargo run --locked -p retroflux-player --example minimal` | A native Pulse session and a simulated schedule. No devices, GPU or window. |
-| [Library browser](../crates/retroflux-window/examples/library_browser.rs) | `mise exec -- cargo run --locked -p retroflux-window --example library_browser -- /path/to/Roms` | A custom desktop window and read-only folder UI. No emulator is loaded. |
+| [Library browser](../crates/retroflux-window/examples/library_browser.rs) | `mise exec -- cargo run --locked -p retroflux-window --example library_browser -- /path/to/ROMs` | A custom desktop window and read-only folder UI. No emulator is loaded. |
 | [Custom player](../crates/retroflux-window/examples/custom_player.rs) | `mise exec -- cargo run --locked -p retroflux-window --example custom_player` | A single-threaded, silent Pulse viewer with an overlay, key bindings and an in-memory save. No ROM, plugin or launcher. |
 
 The custom player uses **Space** to pause or resume, **Right** to step,
@@ -38,12 +38,12 @@ includes this window and the offscreen UI and video readback tests.
    deadline means wait for input or finish; check `state()` to distinguish
    them. For a worker thread, use `retroflux_runtime::command_loop()` and
    pass the deadline to `wait`. Keep redraws separate from steps if display
-   work may block. See the [stock worker](../apps/retroflux/src/windowed.rs).
+   work may block. See the [stock worker](../crates/retroflux-frontend/src/playback/worker.rs).
 5. Use the host directly between steps for optional session capabilities,
    such as reset or snapshots. Rebase with `restart` after a discontinuity.
    After a clean shutdown, capture eligible saves **before** unloading and
    publish after successful teardown. Don't resume a failed restore. See
-   [storage](architecture.md#save-states) and [autosaves](autosaves.md).
+   [storage](architecture.md#save-states) and [battery recovery](autosaves.md).
 
 The player doesn't claim a slot, choose a save path or decide when to
 resume. `retroflux_runtime::StateSlots` validates snapshots and can reject
@@ -70,7 +70,7 @@ Select the layout only when you know the adapter's storage behavior.
   flag. Handle the step result separately from audio errors; don't step twice.
   Flush with `pause` on a discontinuity, `soft_reset` on a successful reset.
 - **Browsing:** [retroflux-library](library.md#use-without-the-launcher) gives
-  you blocking discovery with no writes. For asynchronous navigation, artwork,
+  you blocking discovery and explicit library edits. For asynchronous navigation, artwork,
   favorites and history use [retroflux-browser](../crates/retroflux-browser/src/lib.rs)
   with a trusted local storage base separate from the ROM tree. Poll `update`
   while loading or saving. Render `listing()` and `index()` with your own
