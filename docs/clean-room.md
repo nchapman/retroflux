@@ -221,6 +221,17 @@ assertions do not cover every callback below.
   The [export](../crates/retroflux-libretro-export/tests/persistence.rs)
   writes just the state prefix and requires an exact SDK payload on restore.
 
+### Interactive core selection
+
+RetroArch 1.22.2 (`69a4f0e`) reads supported extensions and checks files
+and archive members in [core_info.c](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/core_info.c#L2208-L2236).
+Retroflux [tests](../crates/retroflux-frontend/src/emulators/resolver/tests.rs)
+cover the same candidate order across equivalent installation layouts.
+We use optional bounded sidecars only as negative hints for automatic direct
+files in trusted user installations. They cannot add an ID, authorize a path,
+or eliminate a core based on a container suffix. Explicit preferences still
+take priority. This is application policy, not a libretro requirement.
+
 ### Playback and input boundary checks
 
 Source comparison with [RetroArch 1.22.2 at 69a4f0e](https://github.com/libretro/RetroArch/tree/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576).

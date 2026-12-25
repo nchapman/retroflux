@@ -131,7 +131,7 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
         let core = retroflux_handheld::select_core(&storage, &launch, None)?;
         Game::start_libretro_with_audio(
             launch,
-            &storage.saves,
+            retroflux_frontend::playback::Resources::from(&core),
             move || {
                 core.open_with(|path| {
                     #[allow(unsafe_code)]

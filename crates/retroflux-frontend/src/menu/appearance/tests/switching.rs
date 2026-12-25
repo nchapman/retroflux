@@ -197,3 +197,57 @@ fn paging_the_theme_picker_moves_focus_without_installing_a_theme() {
     assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
     assert!(!menu.swipe(true), "short lists should not change focus");
 }
+
+#[test]
+fn oversized_collection_keeps_only_default_and_stops_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let default = dir.path().join("Theme");
+    theme(&default);
+    let children = (0..5000).map(|i| {
+        assert!(i <= 4096, "read past the overflow entry");
+        fs::read_dir(dir.path()).unwrap().next().unwrap()
+    });
+    let themes = Themes::discover_from(&default, None, children);
+    assert_eq!(themes.len(), 2);
+}
+
+#[test]
+fn capped_theme_discovery_preserves_choices_and_preferences_in_reverse_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    let collection = base.join("Themes");
+    let default = base.join("Theme");
+    theme(&collection.join(".hidden"));
+    fs::write(collection.join("000-file"), []).unwrap();
+    for n in 0..257 {
+        fs::create_dir(collection.join(format!("theme-{n:03}"))).unwrap();
+    }
+    for n in [0, 255, 256] {
+        theme(&collection.join(format!("theme-{n:03}")));
+    }
+    let menu = library(base);
+    let discover = |reverse| {
+        let mut children: Vec<_> = fs::read_dir(&collection)
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        children.sort_by_key(|child| child.file_name());
+        if reverse {
+            children.reverse();
+        }
+        Themes::discover_from(
+            &default,
+            menu.storage.as_ref(),
+            children.into_iter().map(Ok),
+        )
+    };
+    let first = discover(false);
+    first.remember(1);
+    let second = discover(true);
+    assert_eq!(second.saved(), first.choice(1));
+    for themes in [first, second] {
+        assert_eq!(themes.len(), 3);
+        assert_eq!(themes.label(Some(1)), "theme-000");
+        assert_eq!(themes.label(Some(2)), "theme-255");
+    }
+}

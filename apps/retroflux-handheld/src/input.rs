@@ -1,4 +1,4 @@
-use retroflux_input::{Button, Pad};
+use retroflux_input::{Button, Pad, Trigger};
 use sdl2::{event::Event, joystick::HatState, keyboard::Keycode};
 
 use crate::Device;
@@ -121,12 +121,14 @@ impl Controls {
                 value,
                 ..
             } if Some(which) == joystick && self.device == Device::Brick => {
-                let button = match axis_idx {
-                    2 => Button::L2,
-                    5 => Button::R2,
+                let trigger = match axis_idx {
+                    2 => Trigger::Left,
+                    5 => Trigger::Right,
                     _ => return None,
                 };
-                self.joystick.buttons[button as usize] = value > i16::MAX / 2;
+                // Brick uses the positive half of the signed SDL axis.
+                let travel = f32::from(value.max(0)) / f32::from(i16::MAX);
+                self.joystick.set_trigger_axis(trigger, travel);
             }
             _ => return None,
         }
@@ -149,7 +151,14 @@ mod tests {
     use sdl2::keyboard::Mod;
 
     fn pad(buttons: &[Button]) -> Option<Action> {
-        let mut pad = Pad::default();
+        pad_with_travel(buttons, [0; 2])
+    }
+
+    fn pad_with_travel(buttons: &[Button], triggers: [i16; 2]) -> Option<Action> {
+        let mut pad = Pad {
+            triggers,
+            ..Pad::default()
+        };
         for &button in buttons {
             pad.buttons[button as usize] = true;
         }
@@ -235,19 +244,34 @@ mod tests {
             value,
         };
         assert_eq!(send(axis(2, i16::MIN)), None);
-        assert_eq!(send(axis(2, 20_000)), pad(&[Button::L2]));
-        assert_eq!(send(axis(2, i16::MAX)), None);
+        assert_eq!(
+            send(axis(2, 16384)),
+            pad_with_travel(&[Button::L2], [16384, 0])
+        );
+        assert_eq!(send(axis(2, 9830)), pad_with_travel(&[], [9830, 0]));
+        assert_eq!(send(axis(2, 9830)), None);
+        let held = [9830, 22937];
+        assert_eq!(send(axis(5, 22937)), pad_with_travel(&[Button::R2], held));
         assert_eq!(
             send(hat(HatState::LeftUp)),
-            pad(&[Button::Left, Button::Up, Button::L2])
+            pad_with_travel(&[Button::Left, Button::Up, Button::R2], held)
         );
         assert_eq!(
             send(hat(HatState::Right)),
-            pad(&[Button::Right, Button::L2])
+            pad_with_travel(&[Button::Right, Button::R2], held)
         );
-        assert_eq!(send(hat(HatState::Centered)), pad(&[Button::L2]));
-        assert_eq!(send(axis(5, i16::MAX)), pad(&[Button::L2, Button::R2]));
-        assert_eq!(send(axis(2, 0)), pad(&[Button::R2]));
+        assert_eq!(
+            send(hat(HatState::Centered)),
+            pad_with_travel(&[Button::R2], held)
+        );
+        assert_eq!(
+            send(axis(5, i16::MAX)),
+            pad_with_travel(&[Button::R2], [9830, i16::MAX])
+        );
+        assert_eq!(
+            send(axis(2, 0)),
+            pad_with_travel(&[Button::R2], [0, i16::MAX])
+        );
         assert_eq!(send(axis(5, 0)), pad(&[]));
     }
 

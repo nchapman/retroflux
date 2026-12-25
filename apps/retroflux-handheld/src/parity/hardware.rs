@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use glow::HasContext;
-use retroflux_frontend::emulators::Installation;
+use retroflux_frontend::emulators::Resolver;
 use retroflux_frontend::{Backend, Control, Event, Presentation};
 use retroflux_input::{Button, Pad};
 
@@ -14,7 +14,6 @@ use retroflux_handheld::Mapping;
 fn exported_pulse_samples_the_published_column_across_relaunch() {
     // Cargo's test profile uses the lib-prefixed package filename.
     let exe = std::env::current_exe().unwrap();
-    let package = Installation::Package(exe.parent().unwrap().parent().unwrap());
     let temp = tempfile::tempdir().unwrap();
     let storage = Storage::local(crate::Device::Brick, temp.path()).unwrap();
     let mut screen = Screen::new(storage.device, false).unwrap();
@@ -33,10 +32,11 @@ fn exported_pulse_samples_the_published_column_across_relaunch() {
             .unwrap();
         // Both launches must start at column zero, not the automatic resume.
         launch.fresh = true;
-        let core = package.resolve(&launch).unwrap();
+        let core = Resolver::package(exe.parent().unwrap().parent().unwrap(), &storage.saves)
+            .resolve(&launch.game)
+            .unwrap();
         let wakes = host::Wakes::default();
         let game = host::start(
-            &storage,
             launch,
             core,
             retroflux_libretro::HardwareApi::SharedGles(output),
@@ -214,7 +214,6 @@ fn exercise() {
         let wakes = host::Wakes::default();
         let core = retroflux_handheld::select_core(&storage, &launch, Some(&mapping)).unwrap();
         app.start(Ok(host::start(
-            &storage,
             launch,
             core,
             retroflux_libretro::HardwareApi::SharedGles(output),

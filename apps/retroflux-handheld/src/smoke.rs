@@ -73,18 +73,11 @@ pub fn run(mode: Mode) -> AppResult<()> {
     let core = retroflux_handheld::select_core(&storage, &launch, None)?;
     let initial_vulkan = screens.as_ref().is_some_and(|s| s.library_vulkan.get());
     let mut pending = if screens.is_some() {
-        let (game, pending) = drivers::start(
-            &storage,
-            launch,
-            core,
-            initial_vulkan,
-            wakes.sender(&events),
-        )?;
+        let (game, pending) = drivers::start(launch, core, initial_vulkan, wakes.sender(&events))?;
         app.start(Ok(game));
         Some(pending)
     } else {
         app.start(Ok(host::start(
-            &storage,
             launch,
             core,
             HardwareApi::Auto,

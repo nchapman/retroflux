@@ -7,7 +7,7 @@ use retroflux_frontend::environment::Root;
 use retroflux_frontend::menu::{EXTENSIONS, Menu, ThemeSettings};
 
 mod host;
-use retroflux_frontend::emulators::desktop::Resolver;
+use retroflux_frontend::emulators::Resolver;
 #[cfg(target_os = "linux")]
 #[path = "../../linux_power.rs"]
 mod linux_power;

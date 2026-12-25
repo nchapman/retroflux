@@ -37,9 +37,7 @@ fn discovered_games_use_installed_defaults_and_only_trusted_overrides() {
         gb
     };
     let args = launch();
-    assert_eq!(args.core, expected);
-    assert_eq!(args.system, base.join("bios"));
-    assert_eq!(args.save, base.join("Saves"));
+    assert_eq!(args.path(), expected);
     fs::create_dir_all(base.join("cores")).unwrap();
     let custom = base.join(format!("cores/custom_libretro{DLL_SUFFIX}"));
     fs::write(&custom, []).unwrap();
@@ -48,13 +46,13 @@ fn discovered_games_use_installed_defaults_and_only_trusted_overrides() {
         [],
     )
     .unwrap();
-    assert_eq!(launch().core, expected);
+    assert_eq!(launch().path(), expected);
     fs::write(
         base.join("retroflux.toml"),
         "[games]\n'gb/Game.gb' = 'custom'",
     )
     .unwrap();
-    assert_eq!(launch().core, custom);
+    assert_eq!(launch().path(), custom);
 }
 
 #[test]

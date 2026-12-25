@@ -96,13 +96,24 @@ impl From<&PathBuf> for Resources {
     }
 }
 
-impl From<crate::emulators::desktop::Resolved> for Resources {
-    fn from(paths: crate::emulators::desktop::Resolved) -> Self {
+impl From<&crate::emulators::SelectedCore> for Resources {
+    fn from(core: &crate::emulators::SelectedCore) -> Self {
+        use crate::emulators::Storage;
+        match &core.storage {
+            Storage::Managed(saves) => Self::from(saves),
+            Storage::Library { system, save } => Self::library(core.path(), system, save),
+        }
+    }
+}
+
+impl Resources {
+    /// A library layout with separate firmware and shared core/host saves.
+    pub fn library(core: &Path, system: &Path, save: &Path) -> Self {
         Self {
-            saves: paths.save.clone(),
-            system: paths.system,
-            core_save: paths.save,
-            library: Some(paths.core),
+            saves: save.to_owned(),
+            system: system.to_owned(),
+            core_save: save.to_owned(),
+            library: Some(core.to_owned()),
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             gpu: None,
             #[cfg(all(target_os = "linux", feature = "gpu"))]

@@ -2,6 +2,7 @@ use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder};
 use gilrs::{Axis, Button as Physical, EventType, GamepadId, Gilrs};
 use retroflux_core::RumbleMotor;
 
+use crate::live::trigger_pressure;
 use crate::{Button, PLAYERS, Pad};
 
 /// A single device context for the lifetime of windowed playback.
@@ -211,14 +212,8 @@ fn read_pad(
     let stick = |x, y| [axis(value(x)), axis(-value(y))];
     Pad {
         buttons,
-        triggers: [Physical::LeftTrigger2, Physical::RightTrigger2].map(|button| {
-            let value = travel(button);
-            if value.is_finite() {
-                (value.clamp(0.0, 1.0) * f32::from(i16::MAX)).round() as i16
-            } else {
-                0
-            }
-        }),
+        triggers: [Physical::LeftTrigger2, Physical::RightTrigger2]
+            .map(|button| trigger_pressure(travel(button))),
         sticks: [
             stick(Axis::LeftStickX, Axis::LeftStickY),
             stick(Axis::RightStickX, Axis::RightStickY),

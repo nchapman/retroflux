@@ -19,6 +19,34 @@ pub struct Pad {
     pub sticks: [[i16; 2]; 2],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    Left,
+    Right,
+}
+
+pub(crate) fn trigger_pressure(value: f32) -> i16 {
+    if value.is_finite() {
+        (value.clamp(0.0, 1.0) * f32::from(i16::MAX)).round() as i16
+    } else {
+        0
+    }
+}
+
+impl Pad {
+    /// Sample a unipolar axis (0 released, 1 fully down) without a driver-supplied
+    /// press state. Merge any separate digital buttons after sampling the axes.
+    pub fn set_trigger_axis(&mut self, trigger: Trigger, value: f32) {
+        let button = match trigger {
+            Trigger::Left => Button::L2,
+            Trigger::Right => Button::R2,
+        };
+        let pressure = trigger_pressure(value);
+        self.triggers[trigger as usize] = pressure;
+        self.buttons[button as usize] = pressure > i16::MAX / 2;
+    }
+}
+
 /// One player's mappings. The application provides the physical keyboard key
 /// type, so replay and controller code need no window-system dependency.
 #[derive(Clone, Debug)]
@@ -257,6 +285,7 @@ mod tests {
         let mut input = LiveInput::new(bindings());
         let mut pads = [Pad::default(); PLAYERS];
         pads[0].buttons[Button::B as usize] = true;
+        pads[0].set_trigger_axis(Trigger::Left, 0.3);
         input.key('z', true);
         input.set_pads(pads);
         input.key('z', false);
@@ -316,8 +345,8 @@ mod tests {
         let mut input = LiveInput::new(bindings());
         input.bind_pad(0, Button::B, Some(Button::L2));
         let mut pads = [Pad::default(); PLAYERS];
-        pads[0].triggers = [8192, 24575];
-        pads[0].buttons[Button::R2 as usize] = true;
+        pads[0].set_trigger_axis(Trigger::Left, 0.3);
+        pads[0].set_trigger_axis(Trigger::Right, 0.7);
         input.set_pads(pads);
         input.poll();
         let analog = |button: Button| Control {
@@ -325,10 +354,10 @@ mod tests {
             index: 2,
             id: button as u32,
         };
-        assert_eq!(input.state(0, analog(Button::B)), 8192);
+        assert_eq!(input.state(0, analog(Button::B)), 9830);
         assert_eq!(input.state(0, B), 0);
         assert_eq!(input.state(0, analog(Button::L2)), 0);
-        assert_eq!(input.state(0, analog(Button::R2)), 24575);
+        assert_eq!(input.state(0, analog(Button::R2)), 22937);
         assert_eq!(
             input.state(
                 0,
@@ -342,6 +371,12 @@ mod tests {
         assert_eq!(input.snapshot().len(), 3);
         let mut replay = ScriptedInput::default();
         replay.push(input.snapshot().clone());
+        // A second report from the same pad adds a press, not full pressure.
+        pads[0].buttons[Button::L2 as usize] = true;
+        input.set_pads(pads);
+        input.poll();
+        assert_eq!(input.state(0, B), 1);
+        assert_eq!(input.state(0, analog(Button::B)), 9830);
         input.key('z', true);
         input.poll();
         assert_eq!(input.state(0, analog(Button::B)), i16::MAX);
@@ -354,9 +389,9 @@ mod tests {
         assert_eq!(input.state(0, analog(Button::B)), 0);
         assert_eq!(input.state(0, analog(Button::R2)), i16::MAX);
         replay.poll();
-        assert_eq!(replay.state(0, analog(Button::B)), 8192);
+        assert_eq!(replay.state(0, analog(Button::B)), 9830);
         assert_eq!(replay.state(0, B), 0);
-        assert_eq!(replay.state(0, analog(Button::R2)), 24575);
+        assert_eq!(replay.state(0, analog(Button::R2)), 22937);
     }
 
     #[test]

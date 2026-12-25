@@ -421,11 +421,7 @@ fn resume_respects_fresh_stale_and_damaged_states() {
         let (wake, wakes) = mpsc::channel();
         let game = Game::start_libretro_with_audio(
             request,
-            retroflux_frontend::emulators::desktop::Resolved {
-                core: PULSE.clone(),
-                system: dir.0.join("BIOS"),
-                save: dir.0.clone(),
-            },
+            retroflux_frontend::playback::Resources::library(&PULSE, &dir.0.join("BIOS"), &dir.0),
             open,
             move || wake.send(()).unwrap(),
             |_, _| None,

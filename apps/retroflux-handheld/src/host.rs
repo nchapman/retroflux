@@ -129,7 +129,6 @@ pub fn open_core(core: SelectedCore) -> Result<retroflux_libretro::LibretroCore,
 }
 
 pub fn start(
-    storage: &Storage,
     launch: retroflux_frontend::Launch,
     core: SelectedCore,
     api: HardwareApi,
@@ -137,7 +136,7 @@ pub fn start(
 ) -> Result<Game, String> {
     Game::start_libretro(
         launch,
-        &storage.saves,
+        retroflux_frontend::playback::Resources::from(&core),
         move || {
             let mut core = open_core(core)?;
             core.set_hardware_api(api);
@@ -174,13 +173,8 @@ pub fn run(
     let mut controls = Controls::new(device);
     let mut host = Session::new(app, device.size(), ready, |launch| {
         let core = retroflux_handheld::select_core(&storage, &launch, mapping.as_ref())?;
-        let (game, display) = drivers::start(
-            &storage,
-            launch,
-            core,
-            library_vulkan.get(),
-            wakes.sender(&events),
-        )?;
+        let (game, display) =
+            drivers::start(launch, core, library_vulkan.get(), wakes.sender(&events))?;
         started.send(display).map_err(|_| "display closed")?;
         Ok(game)
     });

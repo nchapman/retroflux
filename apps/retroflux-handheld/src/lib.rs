@@ -1,6 +1,6 @@
 //! Launch, storage and application lifecycle shared by the SDL2 and SDL 1.2 hosts.
 pub use retroflux_frontend::emulators::Mapping;
-use retroflux_frontend::emulators::{Installation, SelectedCore};
+use retroflux_frontend::emulators::{Resolver, SelectedCore};
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -36,12 +36,8 @@ pub fn select_core<D>(
     extra: Option<&Mapping>,
 ) -> Result<SelectedCore, String> {
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-    Installation::BesideExecutable {
-        executable: &executable,
-        roms: &storage.roms,
-        extra,
-    }
-    .resolve(launch)
+    Resolver::beside_executable(&executable, &storage.roms, &storage.saves, extra)
+        .resolve(&launch.game)
 }
 
 fn draw(

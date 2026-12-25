@@ -15,6 +15,13 @@ For public API examples and host responsibilities, see [Build your own frontend]
 `retroflux-frontend`. Each platform hosts it; each supporting package provides
 one capability. Lab, SDK consumers and explicit CLI tools can use the packages
 independently. They don't define a second set of interactive launch rules.
+See the [consolidation checklist](frontend-plan.md) for outstanding work.
+
+All interactive hosts use the same [resolver](../crates/retroflux-frontend/src/emulators/resolver.rs).
+Locations supply file naming, authorization and storage layout. One candidate
+loop applies preferences and format hints without opening native code. The
+selection supplies playback paths and a checked opener. Keep the opener on
+the worker; a host may attach a surface but must not retry or rerank cores.
 
 - **Platform hosts** translate OS events, present frames and supply facilities
   such as windows, audio devices, trusted installation locations, permissions

@@ -13,8 +13,10 @@ use retroflux_frontend::{AppResult, Application, Draw, Launch, Presentation};
 use retroflux_libretro::{GlesOutput, HandheldSurface};
 use sdl2::video::Window;
 
+#[cfg(test)]
+use crate::Storage;
 use crate::renderer::{self, Panel, Renderer};
-use crate::{Device, Storage, display, host, vulkan};
+use crate::{Device, display, host, vulkan};
 
 type Reply<T> = mpsc::Sender<Result<T, String>>;
 
@@ -94,7 +96,6 @@ pub struct Pending {
 }
 
 pub fn start(
-    storage: &Storage,
     launch: Launch,
     core: SelectedCore,
     prefer_vulkan: bool,
@@ -109,7 +110,7 @@ pub fn start(
     let worker = client.clone();
     let game = Game::start_libretro(
         launch,
-        Resources::from(&storage.saves).with_native(&display),
+        Resources::from(&core).with_native(&display),
         move || {
             let mut core = host::open_core(core)?;
             let share = client.clone();

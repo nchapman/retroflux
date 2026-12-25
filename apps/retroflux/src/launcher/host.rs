@@ -219,9 +219,8 @@ impl Launcher {
         if let Some(launch) = self.frontend.input(event)
             && let Some(resolver) = &self.resolver
         {
-            let result = resolver.resolve(&launch.game).and_then(|paths| {
-                let core = paths.core.clone();
-                let resources = Resources::from(paths);
+            let result = resolver.resolve(&launch.game).and_then(|selected| {
+                let resources = Resources::from(&selected);
                 #[cfg(target_os = "linux")]
                 let (resources, handoff) = if matches!(
                     self.window.display_handle().map(|h| h.as_raw()),
@@ -262,32 +261,34 @@ impl Launcher {
                     launch,
                     resources,
                     move || {
-                        #[allow(unsafe_code)]
-                        // SAFETY: UI playback explicitly trusts the installation and
-                        // library Cores directories. Application joins before relaunch.
-                        let core = unsafe { LibretroCore::open_reusable(core) }
-                            .map_err(|e| e.to_string())?;
-                        #[cfg(target_os = "linux")]
-                        let mut core = core;
-                        #[cfg(target_os = "linux")]
-                        if let Some((request, proxy)) = handoff {
+                        selected.open_with(|core| {
                             #[allow(unsafe_code)]
-                            // SAFETY: notice() drops the only presenter before replying.
-                            // draw() waits for fallback or teardown before recreating it.
-                            unsafe {
-                                core.request_native_window(move || {
-                                    let (reply, window) = mpsc::channel();
-                                    request.send(Request::Window(reply)).ok()?;
-                                    proxy.send_event(()).ok()?;
-                                    retroflux_libretro::NativeWindow::new(
-                                        window.recv().ok()?,
-                                        Scale::Fit,
-                                    )
-                                    .ok()
-                                });
+                            // SAFETY: UI playback explicitly trusts the installation and
+                            // library Cores directories. Application joins before relaunch.
+                            let core = unsafe { LibretroCore::open_reusable(core) }
+                                .map_err(|e| e.to_string())?;
+                            #[cfg(target_os = "linux")]
+                            let mut core = core;
+                            #[cfg(target_os = "linux")]
+                            if let Some((request, proxy)) = handoff {
+                                #[allow(unsafe_code)]
+                                // SAFETY: notice() drops the only presenter before replying.
+                                // draw() waits for fallback or teardown before recreating it.
+                                unsafe {
+                                    core.request_native_window(move || {
+                                        let (reply, window) = mpsc::channel();
+                                        request.send(Request::Window(reply)).ok()?;
+                                        proxy.send_event(()).ok()?;
+                                        retroflux_libretro::NativeWindow::new(
+                                            window.recv().ok()?,
+                                            Scale::Fit,
+                                        )
+                                        .ok()
+                                    });
+                                }
                             }
-                        }
-                        Ok(core)
+                            Ok(core)
+                        })
                     },
                     move || {
                         if pending.try_queue_notice() {

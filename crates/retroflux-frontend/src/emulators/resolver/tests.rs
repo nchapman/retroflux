@@ -23,6 +23,79 @@ fn install(directory: &Path, id: &str) -> PathBuf {
 }
 
 #[test]
+fn equivalent_installations_choose_the_same_core_and_restrict_native_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let saves = root.join("Saves");
+    let roms = root.join("ROMs");
+    let package = root.join("apk");
+    let card = root.join("card");
+    for folder in [&roms, &package, &card.join("Cores")] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let library = resolver(&root).unwrap();
+    let managed = Resolver::package(&package, &saves);
+    let beside = Resolver::beside_executable(&card.join("host"), &roms, &saves, None);
+    let library_file = install(&root, "retroflux_gb");
+    let packaged = package.join("libretroflux_gb_libretro.so");
+    let installed = card.join("Cores/retroflux_gb_libretro.so");
+    for file in [&packaged, &installed] {
+        fs::write(file, []).unwrap();
+    }
+    for (resolver, expected) in [
+        (&library, &library_file),
+        (&managed, &packaged),
+        (&beside, &installed),
+    ] {
+        for name in ["game.GB", "game.zip", "game.7Z"] {
+            let choice = resolver.resolve(&game("gb", name)).unwrap();
+            assert_eq!(choice.path(), expected);
+            assert_eq!(choice.saves(), saves);
+        }
+        assert!(resolver.resolve(&game("psx", "game.7z")).is_err());
+    }
+    // An arbitrary default present next to packaged libraries is not authorized.
+    fs::remove_file(&packaged).unwrap();
+    fs::write(package.join("libgambatte_libretro.so"), []).unwrap();
+    assert!(managed.resolve(&game("gb", "game.gb")).is_err());
+    let unsafe_root = Resolver::beside_executable(&card.join("host"), &card, &saves, None);
+    assert!(unsafe_root.resolve(&game("gb", "game.gb")).is_err());
+    #[cfg(unix)]
+    {
+        // A redirected ancestor must fail even when its leaf is a regular file.
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&card, &alias).unwrap();
+        let redirected = Resolver::beside_executable(&alias.join("host"), &roms, &saves, None);
+        assert!(redirected.resolve(&game("gb", "game.gb")).is_err());
+        std::os::unix::fs::symlink(&library_file, &packaged).unwrap();
+        assert!(managed.resolve(&game("gb", "game.gb")).is_err());
+        fs::remove_file(&installed).unwrap();
+        std::os::unix::fs::symlink(&library_file, &installed).unwrap();
+        assert!(beside.resolve(&game("gb", "game.gb")).is_err());
+    }
+}
+
+#[test]
+fn trusted_extension_mapping_only_supplements_the_known_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let roms = root.join("ROMs");
+    fs::create_dir(&roms).unwrap();
+    let extra = install(&root, "flycast");
+    let mapping = Mapping::new(&extra, "gdi,gb", &roms).unwrap();
+    let resolver = Resolver::beside_executable(&root.join("host"), &roms, &root, Some(&mapping));
+    assert_eq!(
+        resolver
+            .resolve(&game("dreamcast", "disc.GDI"))
+            .unwrap()
+            .path(),
+        extra
+    );
+    assert!(resolver.resolve(&game("gb", "game.gb")).is_err());
+    assert!(resolver.resolve(&game("dreamcast", "game.cdi")).is_err());
+}
+
+#[test]
 fn game_overrides_system_for_exact_relative_path() {
     let dir = tempfile::tempdir().unwrap();
     let preferences = dir.path().join("retroflux.toml");
@@ -40,8 +113,37 @@ fn game_overrides_system_for_exact_relative_path() {
         ("--core Something.gb", system_core),
     ] {
         let game = game("gb", path);
-        assert_eq!(resolver.resolve(&game).unwrap().core, core);
+        assert_eq!(resolver.resolve(&game).unwrap().path, core);
     }
+}
+
+#[test]
+fn automatic_selection_skips_known_format_mismatches_but_not_archives_or_preferences() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = install(dir.path(), "gambatte");
+    let second = install(dir.path(), "sameboy");
+    fs::write(
+        first.with_extension("info"),
+        "supported_extensions = \"gbc\"",
+    )
+    .unwrap();
+    let choose = |name| {
+        resolver(dir.path())
+            .unwrap()
+            .resolve(&game("gb", name))
+            .unwrap()
+            .path
+    };
+    assert_eq!(choose("Test.GB"), second);
+    assert_eq!(choose("Test.gbc"), first);
+    assert_eq!(choose("Test.7Z"), first);
+    assert_eq!(choose("Test.zip"), first);
+    fs::write(
+        dir.path().join("retroflux.toml"),
+        "[systems]\ngb = 'gambatte'",
+    )
+    .unwrap();
+    assert_eq!(choose("Test.gb"), first);
 }
 
 #[test]
@@ -70,7 +172,7 @@ fn published_cores_take_priority_only_for_matching_cartridges() {
     ] {
         install(dir.path(), alternative);
         let path = install(dir.path(), id);
-        assert_eq!(resolver.core(&game(system, name)).unwrap(), path);
+        assert_eq!(resolver.resolve(&game(system, name)).unwrap().path, path);
     }
     for (system, name, id) in [
         ("nes", "Disk.fds", "nestopia"),
@@ -78,7 +180,7 @@ fn published_cores_take_priority_only_for_matching_cartridges() {
         ("segacd", "Disc.cue", "picodrive"),
     ] {
         let path = install(dir.path(), id);
-        assert_eq!(resolver.core(&game(system, name)).unwrap(), path);
+        assert_eq!(resolver.resolve(&game(system, name)).unwrap().path, path);
     }
 }
 
@@ -100,11 +202,11 @@ fn bundled_cores_match_raw_content_only_for_supported_systems_and_formats() {
         ("psx", "Disc.bin", "retroflux_psx"),
     ] {
         let path = install(&package, id);
-        assert_eq!(resolver.core(&game(system, name)).unwrap(), path);
+        assert_eq!(resolver.resolve(&game(system, name)).unwrap().path, path);
     }
     install(&package, "pcsx_rearmed");
-    assert!(resolver.core(&game("psx", "Game.pbp")).is_err());
-    assert!(resolver.core(&game("nes", "Game.fds")).is_err());
+    assert!(resolver.resolve(&game("psx", "Game.pbp")).is_err());
+    assert!(resolver.resolve(&game("nes", "Game.fds")).is_err());
 }
 
 #[test]
@@ -114,7 +216,7 @@ fn root_defaults_precede_bundle_but_explicit_id_wins_across_directories() {
     let gb = game("gb", "Game.gb");
     let bundled = install(&root.join("package"), "retroflux_gb");
     let installed = install(root, "gambatte");
-    let resolve = || resolver(root).unwrap().core(&gb);
+    let resolve = || resolver(root).unwrap().resolve(&gb).map(|c| c.path);
     assert_eq!(resolve().unwrap(), installed);
     let config = root.join("retroflux.toml");
     fs::write(&config, "[systems]\ngb = 'retroflux_gb'").unwrap();
@@ -135,12 +237,18 @@ fn bundled_directory_and_core_must_not_redirect() {
     let path = install(&dir.path().join("ROMs"), "retroflux_pulse");
     let pulse = game("pulse", "test.pulse");
     fs::create_dir(dir.path().join("package")).unwrap();
-    symlink(path.parent().unwrap(), &resolver.bundled).unwrap();
-    assert!(resolver.core(&pulse).is_err());
-    fs::remove_file(&resolver.bundled).unwrap();
-    fs::create_dir(&resolver.bundled).unwrap();
-    symlink(&path, resolver.bundled.join(path.file_name().unwrap())).unwrap();
-    assert!(resolver.core(&pulse).is_err());
+    symlink(path.parent().unwrap(), &resolver.sources[1].directory).unwrap();
+    assert!(resolver.resolve(&pulse).is_err());
+    fs::remove_file(&resolver.sources[1].directory).unwrap();
+    fs::create_dir(&resolver.sources[1].directory).unwrap();
+    symlink(
+        &path,
+        resolver.sources[1]
+            .directory
+            .join(path.file_name().unwrap()),
+    )
+    .unwrap();
+    assert!(resolver.resolve(&pulse).is_err());
 }
 
 #[test]
@@ -149,15 +257,15 @@ fn only_probe_known_defaults_in_order_for_the_system() {
     let resolver = resolver(dir.path()).unwrap();
     let gb = game("gb", "Game.zip");
     install(dir.path(), "gb");
-    assert!(resolver.core(&gb).unwrap_err().contains("gambatte"));
+    assert!(resolver.resolve(&gb).unwrap_err().contains("gambatte"));
     let fallback = install(dir.path(), "sameboy");
-    assert_eq!(resolver.core(&gb).unwrap(), fallback);
+    assert_eq!(resolver.resolve(&gb).unwrap().path, fallback);
     let first = install(dir.path(), "gambatte");
-    assert_eq!(resolver.core(&gb).unwrap(), first);
+    assert_eq!(resolver.resolve(&gb).unwrap().path, first);
     for system in ["gambatte", "Game Boy (gambatte)"] {
         assert!(
             resolver
-                .core(&game(system, "Game.gb"))
+                .resolve(&game(system, "Game.gb"))
                 .unwrap_err()
                 .contains("retroflux.toml")
         );
@@ -199,7 +307,7 @@ fn gamelist_emulator_labels_do_not_choose_native_code() {
     let resolver = resolver(dir.path()).unwrap();
     install(dir.path(), "other");
     let expected = install(dir.path(), "gambatte");
-    assert_eq!(resolver.core(game).unwrap(), expected);
+    assert_eq!(resolver.resolve(game).unwrap().path, expected);
 }
 
 #[cfg(unix)]
@@ -267,7 +375,7 @@ fn missing_and_indirect_preferences_never_fall_back() {
     let rejected = || {
         assert!(
             resolver
-                .core(&game)
+                .resolve(&game)
                 .unwrap_err()
                 .contains("chosen_libretro")
         )

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use android_activity::{AndroidApp, MainEvent, PollEvent, WindowManagerFlags};
 use retroflux_frontend::WgpuDisplay;
 use retroflux_frontend::playback::Game;
-use retroflux_frontend::{Application, Event, emulators::Installation, environment::managed};
+use retroflux_frontend::{Application, Event, emulators::Resolver, environment::managed};
 use retroflux_libretro::LibretroCore;
 use retroflux_video::{Presenter, Scale};
 
@@ -101,12 +101,12 @@ impl Host {
     fn dispatch(&mut self, app: &AndroidApp, event: Event) {
         if let Some(launch) = self.frontend.input(event) {
             let waker = app.create_waker();
-            let game = Installation::Package(&self.libraries)
-                .resolve(&launch)
+            let game = Resolver::package(&self.libraries, &self.saves)
+                .resolve(&launch.game)
                 .and_then(|core| {
                     Game::start_libretro(
                         launch,
-                        &self.saves,
+                        retroflux_frontend::playback::Resources::from(&core),
                         move || {
                             core.open_with(|path| {
                                 #[allow(unsafe_code)]

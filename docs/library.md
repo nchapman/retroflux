@@ -230,9 +230,15 @@ is required for the following v0.2.0 cores:
 | Genesis / Master System / Game Gear | [retroflux_genesis](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.2.0) (noncommercial preview; not Sega CD) |
 
 Explicit mappings below take precedence. Otherwise, for matching cartridges
-and ZIP or 7z archives, the launcher checks these IDs and then the [other defaults](../crates/retroflux-frontend/src/emulators/desktop.rs)
+and ZIP or 7z archives, the launcher checks these IDs and then the [other defaults](../crates/retroflux-frontend/src/emulators/resolver.rs)
 in your library first. Only known Retroflux IDs are tried beside the executable.
-The launcher does not try another core after a load failure. Back up any
+For automatic selection, a trusted library may supply an optional sibling
+`<id>_libretro.info` with, for example, `supported_extensions = "gb|gbc"`.
+A known mismatch skips that candidate without loading it. Missing or ambiguous
+metadata does not disqualify a core. Archives are checked by the loader, not
+filtered by the container suffix. Automatic choices are checked against the
+opened core before content is loaded. Explicit game and system mappings
+override extension hints. The launcher does not retry after a load failure. Back up any
 saves from earlier built-in cores before switching. State formats and save
 identities can differ, and the launcher does not convert them automatically.
 Review licenses, notices and corresponding source obligations before
