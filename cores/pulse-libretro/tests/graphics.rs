@@ -6,17 +6,12 @@
 #![allow(unsafe_code)]
 
 use retroflux_audio::AudioRecorder;
-use retroflux_core::{Host, PixelFormat, SaveRam, SaveState, Session, Step, VideoFrame};
-use retroflux_input::ScriptedInput;
-use retroflux_libretro::{Directories, HardwareApi, LibretroCore, OffscreenVideo};
+use retroflux_core::{PixelFormat, VideoFrame};
+use retroflux_libretro::{HardwareApi, OffscreenVideo};
 use retroflux_pulse::{Pulse, REVERSE};
 use retroflux_sdk::{Api, Content};
-use retroflux_test_host::{LatestAv, TestHost};
+use retroflux_test_host::TestHost;
 use retroflux_video::FrameRecorder;
-use std::env::{
-    consts::{DLL_PREFIX, DLL_SUFFIX},
-    current_exe,
-};
 
 fn colors(frame: VideoFrame<'_>) -> Vec<u32> {
     assert_eq!((frame.width, frame.height), (16, 8));
@@ -77,6 +72,15 @@ fn native_vulkan_matches_software_on_macos() {
 
 #[cfg(any(feature = "gl", target_os = "linux"))]
 fn compare(api: HardwareApi) {
+    use retroflux_core::{Host, SaveRam, SaveState, Session, Step};
+    use retroflux_input::ScriptedInput;
+    use retroflux_libretro::{Directories, LibretroCore};
+    use retroflux_test_host::LatestAv;
+    use std::env::{
+        consts::{DLL_PREFIX, DLL_SUFFIX},
+        current_exe,
+    };
+
     let mut software = TestHost::<Pulse>::load(Content::None).unwrap();
     let mut native = TestHost::<Pulse>::load_streaming(
         Content::None,

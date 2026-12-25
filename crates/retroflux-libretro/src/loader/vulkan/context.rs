@@ -243,11 +243,12 @@ impl InstanceOwner {
             .api_version(vk::API_VERSION_1_0);
         // SAFETY: The core lends its application description through creation.
         let app = unsafe { app.as_ref() }.unwrap_or(&default_app);
-        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "gpu")))]
         let app = &{
             let mut app = *app;
             // Libretro permits raising the minimum instance version. Vulkan
-            // 1.1 provides device IDs and the dependencies of both FD extensions.
+            // 1.1 provides device IDs and the instance dependencies of both
+            // Linux FD sharing and the macOS portability subset.
             // SAFETY: The loader is live; a 1.0 loader returns None.
             if unsafe { entry.try_enumerate_instance_version() }
                 .ok()
@@ -437,40 +438,49 @@ impl InstanceRequest<'_> {
                     .create_instance(&(*info).enabled_extension_names(&names), None);
             }
             #[cfg(target_os = "macos")]
-            if let Some(names) = self.portability(info)? {
+            {
+                // Loaders hide portability drivers unless asked. A driver opened
+                // directly need not offer the enumeration extension.
+                let offered = self.entry.enumerate_instance_extension_properties(None)?;
+                let version = info
+                    .p_application_info
+                    .as_ref()
+                    .map_or(0, |app| app.api_version);
+                let required = portability_extensions(version, &offered);
+                let names = extend_names(
+                    info.pp_enabled_extension_names,
+                    info.enabled_extension_count,
+                    &required,
+                )?;
                 let mut info = (*info).enabled_extension_names(&names);
-                info.flags |= vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR;
-                return self.entry.create_instance(&info, None);
+                if required.contains(&ash::khr::portability_enumeration::NAME) {
+                    info.flags |= vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR;
+                }
+                self.entry.create_instance(&info, None)
             }
+            #[cfg(not(target_os = "macos"))]
             self.entry.create_instance(info, None)
         }
     }
+}
 
-    /// Without this, loaders hide drivers such as MoltenVK that implement
-    /// Vulkan on another API. A driver opened directly need not offer it.
-    #[cfg(target_os = "macos")]
-    unsafe fn portability(
-        &self,
-        info: &vk::InstanceCreateInfo<'_>,
-    ) -> Result<Option<Vec<*const c_char>>, vk::Result> {
-        const NAME: &CStr = ash::khr::portability_enumeration::NAME;
-        // SAFETY: The loader is live and the caller lends the names in `info`.
-        unsafe {
-            let offered = self.entry.enumerate_instance_extension_properties(None)?;
-            if !offered
-                .iter()
-                .any(|e| e.extension_name_as_c_str() == Ok(NAME))
-            {
-                return Ok(None);
-            }
-            extend_names(
-                info.pp_enabled_extension_names,
-                info.enabled_extension_count,
-                &[NAME],
-            )
-            .map(Some)
-        }
+#[cfg(target_os = "macos")]
+fn portability_extensions(version: u32, offered: &[vk::ExtensionProperties]) -> Vec<&'static CStr> {
+    let supports = |name| {
+        offered
+            .iter()
+            .any(|e| e.extension_name_as_c_str() == Ok(name))
+    };
+    let mut names = Vec::new();
+    // VK_KHR_portability_subset requires properties2, promoted to core in 1.1.
+    // A missing application description or zero version also means Vulkan 1.0.
+    if version < vk::API_VERSION_1_1 && supports(ash::khr::get_physical_device_properties2::NAME) {
+        names.push(ash::khr::get_physical_device_properties2::NAME);
     }
+    if supports(ash::khr::portability_enumeration::NAME) {
+        names.push(ash::khr::portability_enumeration::NAME);
+    }
+    names
 }
 
 unsafe extern "C" fn create_instance(
@@ -604,6 +614,36 @@ impl DeviceRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn portability_subset_has_its_instance_dependency_with_or_without_a_loader() {
+        use ash::khr::{
+            get_physical_device_properties2::NAME as PROPERTIES,
+            portability_enumeration::NAME as ENUMERATE,
+        };
+
+        let offered = [PROPERTIES, ENUMERATE].map(|name| {
+            vk::ExtensionProperties::default()
+                .extension_name(name)
+                .unwrap()
+        });
+        let direct = &offered[..1];
+        assert_eq!(
+            portability_extensions(vk::API_VERSION_1_0, direct),
+            [PROPERTIES]
+        );
+        assert_eq!(
+            portability_extensions(vk::API_VERSION_1_0, &offered),
+            [PROPERTIES, ENUMERATE]
+        );
+        assert!(portability_extensions(vk::API_VERSION_1_1, direct).is_empty());
+        assert_eq!(
+            portability_extensions(vk::API_VERSION_1_1, &offered),
+            [ENUMERATE]
+        );
+        assert!(portability_extensions(vk::API_VERSION_1_0, &[]).is_empty());
+    }
 
     #[test]
     fn reject_missing_or_unbounded_extension_lists() {
