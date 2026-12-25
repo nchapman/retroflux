@@ -237,7 +237,7 @@ impl Environment {
                 });
                 Some((tag, true))
             }
-            HardwareApi::SharedGles(_) => {
+            HardwareApi::SharedGles(_) | HardwareApi::OffscreenGles => {
                 let (tag, flexible) = gles::preference(self.api);
                 // The accepted worker still proves support even if the driver
                 // cannot allocate another context for probing.

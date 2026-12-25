@@ -28,6 +28,10 @@ pub(super) const INVERT: ShaderPass<'static> = ShaderPass {
 const STRIDE: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 
 pub(super) fn noop_renderer(format: wgpu::TextureFormat) -> Result<Renderer> {
+    Renderer::new(&noop_adapter()?, format)
+}
+
+fn noop_adapter() -> Result<wgpu::Adapter> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::NOOP,
         backend_options: wgpu::BackendOptions {
@@ -42,7 +46,7 @@ pub(super) fn noop_renderer(format: wgpu::TextureFormat) -> Result<Renderer> {
     });
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     assert_eq!(adapter.get_info().backend, wgpu::Backend::Noop);
-    Renderer::new(&adapter, format)
+    Ok(adapter)
 }
 
 const SQUARE: Geometry = Geometry {

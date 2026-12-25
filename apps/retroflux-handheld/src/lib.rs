@@ -47,7 +47,7 @@ pub fn select_core<D>(
 fn draw(
     ready: &mut Option<PathBuf>,
     render: impl FnOnce(&mut dyn FnMut()) -> AppResult<Draw>,
-) -> AppResult<()> {
+) -> AppResult<bool> {
     // Library draws have no game frame timing. Observe the pre-swap callback,
     // but don't signal until the swap and the whole draw have returned.
     let mut presenting = false;
@@ -59,7 +59,7 @@ fn draw(
     {
         eprintln!("Cannot write RETROFLUX_READY {}: {error}", path.display());
     }
-    Ok(())
+    Ok(result.retry)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -166,10 +166,9 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         self.dirty |= self.app.set_menu_active(self.focused);
         self.dirty |= self.app.update();
         if self.dirty || self.app.deadline().is_some_and(|due| due <= now) {
-            draw(&mut self.ready, |before| {
+            self.dirty = draw(&mut self.ready, |before| {
                 self.app.draw(screen, self.size, before)
             })?;
-            self.dirty = false;
         }
         let repeat = self.app.game().and_then(|game| game.repeat_deadline());
         // Bound even an idle wait so a failed SDL push or worker panic cannot
@@ -179,6 +178,10 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
             .deadline()
             .into_iter()
             .chain(repeat)
+            .chain(
+                self.dirty
+                    .then(|| Instant::now() + Duration::from_millis(16)),
+            )
             .min()
             .map(|due| due.saturating_duration_since(Instant::now()))
             .unwrap_or(Duration::MAX);
@@ -243,13 +246,14 @@ mod tests {
         let mut ready = Some(marker.clone());
         draw(&mut ready, |_| Ok(Draw::default()))?;
         assert!(!marker.exists());
-        draw(&mut ready, |before| {
+        let retry = draw(&mut ready, |before| {
             before();
             Ok(Draw {
                 retry: true,
                 ..Draw::default()
             })
         })?;
+        assert!(retry);
         assert!(!marker.exists());
         let failed = draw(&mut ready, |before| {
             before();

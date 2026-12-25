@@ -6,46 +6,73 @@ use retroflux_core::Geometry;
 use retroflux_frontend::playback::Game;
 use retroflux_frontend::{AppResult, Application, Event, Launch, Presentation};
 use retroflux_input::Button;
-use retroflux_libretro::GlesOutput;
+use retroflux_libretro::HardwareApi;
 use retroflux_ui::{Frame, Ui};
 use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
 
-use crate::display::Screen;
+use crate::renderer::{self, Panel, Renderer};
 use crate::{Storage, host};
 
 pub fn run(window: bool) -> AppResult<()> {
-    if window {
-        let mut screen = Screen::new(crate::Device::Brick, false)?;
-        let output = screen.output()?;
-        exercise(&mut screen, 180, Some(output), Screen::showing_shared_frame)
-    } else {
-        exercise(&mut Headless, 5, None, |_| true)
+    let sdl = sdl2::init()?;
+    let temp = tempfile::tempdir()?;
+    let storage = Storage::local(crate::Device::Brick, temp.path())?;
+    let mut app = storage.application([])?;
+    if !window {
+        return exercise(
+            &sdl,
+            &storage,
+            app,
+            &mut Headless,
+            5,
+            HardwareApi::Auto,
+            |_| true,
+        );
+    }
+    match renderer::open(storage.device, false, &mut app)? {
+        Renderer::Gles(mut screen) => {
+            let api = screen.hardware_api()?;
+            exercise(
+                &sdl,
+                &storage,
+                app,
+                screen.as_mut(),
+                180,
+                api,
+                crate::display::Screen::showing_shared_frame,
+            )
+        }
+        Renderer::Vulkan(mut screen) => {
+            let api = screen.hardware_api()?;
+            exercise(&sdl, &storage, app, screen.as_mut(), 180, api, |screen| {
+                screen.showing_video()
+            })
+        }
     }
 }
 
 fn exercise<P: Presentation>(
+    sdl: &sdl2::Sdl,
+    storage: &Storage,
+    mut app: Application<Game>,
     surface: &mut P,
     count: u64,
-    output: Option<GlesOutput>,
+    api: HardwareApi,
     check_frame: impl Fn(&P) -> bool,
 ) -> AppResult<()> {
-    let sdl = sdl2::init()?;
     let events = sdl.event()?;
     let wakes = host::Wakes::default();
     let mut pump = sdl.event_pump()?;
-    let temp = tempfile::tempdir()?;
-    let storage = Storage::local(crate::Device::Brick, temp.path())?;
-    let mut app = storage.application([])?;
     let end = Instant::now() + Duration::from_secs(30);
     let launch = fixture_launch(&mut app, surface, storage.device.size(), end, || {
         pump.wait_event_timeout(10);
     })?;
-    let core = retroflux_handheld::select_core(&storage, &launch, None)?;
+    let core = retroflux_handheld::select_core(storage, &launch, None)?;
     app.start(Ok(host::start(
-        &storage,
+        storage,
         launch,
         core,
-        output,
+        api,
         wakes.sender(&events),
     )?));
     app.game().unwrap().set_active(true);
@@ -79,7 +106,7 @@ fn exercise<P: Presentation>(
     app.input(Event::Back);
     app.draw(surface, storage.device.size(), || {})?;
     if !check_frame(surface) {
-        return Err("Pause lost the shared Pulse frame".into());
+        return Err("Pause lost the Pulse frame".into());
     }
     retroflux_handheld::verify_state(app.game().unwrap(), end, || {
         if let Some(event) = pump.wait_event_timeout(50) {

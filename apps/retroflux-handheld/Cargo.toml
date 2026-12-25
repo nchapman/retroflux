@@ -18,10 +18,11 @@ required-features = ["miyoo"]
 [features]
 # Keep ordinary workspace builds independent of the system SDL2 development package.
 miyoo = ["dep:cc", "dep:retroflux-audio", "retroflux-ui/software"]
-handheld = ["dep:sdl2", "dep:glow", "retroflux-frontend/gles", "retroflux-ui/gles"]
-parity = ["handheld", "retroflux-ui/gpu", "dep:wgpu", "dep:pollster"]
+handheld = ["dep:ash", "dep:wgpu", "dep:pollster", "dep:sdl2", "dep:glow", "retroflux-frontend/gles", "retroflux-frontend/display", "retroflux-ui/gles"]
+parity = ["handheld"]
 
 [dependencies]
+ash = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 bytemuck.workspace = true

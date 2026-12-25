@@ -147,9 +147,25 @@ run = [
     "cargo test --locked -p retroflux-frontend --no-default-features --features device-audio --test playback",
     "cargo build --locked -p retroflux-pulse-libretro --features gles",
     "cargo test --locked -p retroflux-video --no-default-features --features gles",
-    "cargo test --locked -p retroflux-handheld --features parity -- --include-ignored --test-threads=1",
-    "cargo run --locked --release -p retroflux-handheld --features handheld -- --probe",
+    "cargo test --locked -p retroflux-handheld --features parity -- --include-ignored --skip vulkan_composes_and_presents_retained_video --test-threads=1",
+    "RETROFLUX_RENDERER=gles cargo run --locked --release -p retroflux-handheld --features handheld -- --probe",
 ]
+
+[tasks."handheld:vulkan"]
+depends = ["pulse:stage-gles"]
+description = "Verify hardware Vulkan handheld presentation, video pixels and Pulse (Linux)"
+run = """
+set -eu
+exec 9>>"$XDG_RUNTIME_DIR/retroflux-gpu.lock"
+flock -w 120 9
+cargo test --locked --release -p retroflux-handheld --features parity vulkan_composes_and_presents_retained_video -- --ignored --nocapture
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+cargo run --locked --release -p retroflux-handheld --features handheld -- --probe 2>"$log" || { cat "$log" >&2; exit 1; }
+cat "$log" >&2
+grep -q '^Retroflux: Vulkan on ' "$log" || { echo "Expected Vulkan, not fallback" >&2; exit 1; }
+grep -q '^Pulse GLES ' "$log" || { echo "Expected the packaged GLES core" >&2; exit 1; }
+"""
 
 [tasks."handheld:check"]
 description = "Lint the AArch64 handheld host against the LessUI SDK"

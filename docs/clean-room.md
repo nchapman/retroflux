@@ -313,6 +313,25 @@ comparison. See [hardware transfer](architecture.md#hardware-transfer-and-effect
   change views on one image; [presentation tests](../crates/retroflux-video/src/presenter/tests.rs)
   check midtones and shader input for linear and sRGB targets.
 
+### Handheld Vulkan presentation
+
+RetroArch [69a4f0e's display context](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers_context/khr_display_ctx.c#L134-L166)
+selects a fullscreen Vulkan surface without a desktop window. Its
+[display enumeration](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L1046-L1208)
+checks modes, supported displays and plane alpha. These are host choices,
+not libretro requirements. For [BaseOS 9ec61bc4's fbdev WSI](https://github.com/pvaibhav/BaseOS/blob/9ec61bc4e829acc2b619063d4eb0bc12c6fd8de5/drivers/vulkan/patches/0001-panvk-vk-khr-display-on-fbdev.patch)
+we require an exact upright mode and use the plane's own index, not the
+display's index in its support list. Rotation belongs to the driver.
+
+Unlike native Wayland core presentation, this device belongs to the event
+thread. wgpu 31 doesn't import an arbitrary SDL or display-plane surface.
+The [swapchain](../apps/retroflux-handheld/src/vulkan/swapchain.rs) copies
+the composed image on the same queue. Each copy waits on acquisition before
+signaling that image's present semaphore. Bounded polling retires the
+previous copy before recycling the acquire semaphore. The libretro worker remains independent:
+for GLES readback on drivers without a surfaceless platform, try the default
+EGL display (compare [RetroArch's EGL fallback](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/egl_common.c#L476-L522)).
+
 ### Direct presentation on Linux
 
 At the [1.22.2 pin](#linux-hardware-playback), RetroArch

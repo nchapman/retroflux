@@ -34,6 +34,19 @@ pub struct Screen {
     window: Window,
 }
 
+pub fn egl_hints() {
+    // X11 can otherwise expose ES via GLX, with no EGL share group.
+    // The hint was renamed by SDL3 (also used by sdl2-compat).
+    sdl2::hint::set("SDL_VIDEO_X11_FORCE_EGL", "1");
+    sdl2::hint::set("SDL_VIDEO_FORCE_EGL", "1");
+}
+
+pub fn window_refresh(window: &Window) -> Option<u32> {
+    let display = window.display_index().ok()?;
+    let mode = window.subsystem().current_display_mode(display).ok()?;
+    millihertz(mode.refresh_rate)
+}
+
 fn millihertz(hertz: i32) -> Option<u32> {
     u32::try_from(hertz)
         .ok()?
@@ -43,10 +56,7 @@ fn millihertz(hertz: i32) -> Option<u32> {
 
 impl Screen {
     pub fn new(device: Device, fullscreen: bool) -> AppResult<Self> {
-        // X11 can otherwise expose ES via GLX, with no EGL share group.
-        // The hint was renamed by SDL3 (also used by sdl2-compat).
-        sdl2::hint::set("SDL_VIDEO_X11_FORCE_EGL", "1");
-        sdl2::hint::set("SDL_VIDEO_FORCE_EGL", "1");
+        egl_hints();
         let sdl = sdl2::init()?;
         let video = sdl.video()?;
         let attributes = video.gl_attr();
@@ -55,11 +65,7 @@ impl Screen {
         attributes.set_double_buffer(true);
         attributes.set_depth_size(0);
         let (width, height) = device.size();
-        let title = match device {
-            Device::Brick => "Retroflux — TrimUI Brick",
-            Device::Rg40xxV => "Retroflux — Anbernic RG40XX V",
-        };
-        let mut builder = video.window(title, width, height);
+        let mut builder = video.window(device.title(), width, height);
         builder.opengl().position_centered();
         if fullscreen {
             builder.fullscreen_desktop();
@@ -119,12 +125,6 @@ impl Screen {
             _context: context,
             window,
         })
-    }
-
-    pub fn refresh_millihertz(&self) -> Option<u32> {
-        let display = self.window.display_index().ok()?;
-        let mode = self.window.subsystem().current_display_mode(display).ok()?;
-        millihertz(mode.refresh_rate)
     }
 
     #[cfg(all(test, feature = "parity"))]
@@ -216,6 +216,21 @@ impl Screen {
             self.first_frame = false;
         }
         Ok(())
+    }
+}
+
+impl crate::renderer::Panel for Screen {
+    fn refresh_millihertz(&self) -> Option<u32> {
+        window_refresh(&self.window)
+    }
+
+    fn window_id(&self) -> Option<u32> {
+        Some(self.window.id())
+    }
+
+    fn hardware_api(&self) -> Result<retroflux_libretro::HardwareApi, String> {
+        self.output()
+            .map(retroflux_libretro::HardwareApi::SharedGles)
     }
 }
 

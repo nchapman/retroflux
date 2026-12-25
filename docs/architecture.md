@@ -106,8 +106,10 @@ polls and decides how to present the result.
 Screens pass layouts, video and effects to a host-owned
 [`Presentation`](../crates/retroflux-frontend/src/ui/graphics.rs). Desktop
 and Android use `WgpuDisplay`, with [native Wayland presentation](#hardware-transfer-and-effects)
-for eligible desktop games. Handheld uses [GLES 2](../apps/retroflux-handheld/src/display.rs)
-or [software RGB565](../apps/retroflux-handheld/src/miyoo/display.rs).
+for eligible desktop games. Handheld uses the same compositor with a
+[host-owned Vulkan swapchain](../apps/retroflux-handheld/src/vulkan.rs),
+[GLES 2](../apps/retroflux-handheld/src/display.rs) or
+[software RGB565](../apps/retroflux-handheld/src/miyoo/display.rs).
 All three renderers consume the same [prepared quads and glyph atlases](../crates/retroflux-ui/src/render.rs).
 
 A launch hands the selected library entry to the backend. When connected,
@@ -138,9 +140,12 @@ advance battery RAM just to animate the return.
   samples the latest pad state and wakes the activity on frame publication.
 - **`retroflux-handheld`** runs on [Linux handhelds](handheld.md), directly or
   as a LessUI Tool. The Brick and RG40XX V use SDL2 for the event loop,
-  joystick events and GLES context. Hardware cores use a separate EGL context.
-  The window owns shared textures; the frame channel leases the newest
-  complete image through redraws. The [Mini host](miyoo-mini.md) uses SDL 1.2
+  joystick events and window creation. With Vulkan the host can also
+  present without an SDL window via `VK_KHR_display`. The frontend's
+  `display` feature adds wgpu composition without desktop worker integration
+  or winit. Hardware cores use a separate EGL context. The GLES presenter
+  leases shared textures; the Vulkan presenter takes RGBA publications
+  from pbuffer readback. Both retain the last image for redraws. The [Mini host](miyoo-mini.md) uses SDL 1.2
   keyboard events, a software surface and an audio callback with the same
   libretro worker. The `handheld` and `miyoo` features keep both SDL versions
   out of ordinary workspace builds.
@@ -383,8 +388,8 @@ strides and Mesa row inversion when available. Only one of the driver and the
 host reverses rows for bottom-left sources.
 
 On Linux the [GLES worker](../crates/retroflux-libretro/src/loader/hardware/gles.rs)
-uses a pbuffer. Desktop and Lab read the active rectangle as RGBA bytes
-and convert it to native XRGB8888. The handheld instead shares four texture
+uses a pbuffer. Desktop, Lab and handheld Vulkan read the active rectangle as RGBA bytes
+and convert it to native XRGB8888. Handheld GLES instead shares four texture
 slots with the window. A frame lease pins a slot until the last user lets go;
 producer and consumer finish GPU work before handoff. A paused handheld save
 reads the retained texture, not the composited window. See the

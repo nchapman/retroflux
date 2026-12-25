@@ -92,14 +92,14 @@ pub trait Presentation {
     ) -> AppResult<bool>;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "display")]
 pub struct WgpuDisplay {
     video: retroflux_video::Presenter,
     renderer: Option<retroflux_ui::Renderer>,
     retrying: bool,
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "display")]
 impl WgpuDisplay {
     pub fn new(video: retroflux_video::Presenter) -> Self {
         Self {
@@ -114,7 +114,7 @@ impl WgpuDisplay {
     }
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "display")]
 impl Presentation for WgpuDisplay {
     fn clear_frame(&mut self) {
         self.video.clear_frame();

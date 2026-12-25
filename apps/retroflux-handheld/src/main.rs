@@ -4,7 +4,9 @@ mod host;
 mod input;
 #[cfg(all(test, feature = "parity"))]
 mod parity;
+mod renderer;
 mod smoke;
+mod vulkan;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -19,6 +21,13 @@ enum Device {
 }
 
 impl Device {
+    const fn title(self) -> &'static str {
+        match self {
+            Self::Brick => "Retroflux — TrimUI Brick",
+            Self::Rg40xxV => "Retroflux — Anbernic RG40XX V",
+        }
+    }
+
     const fn size(self) -> (u32, u32) {
         match self {
             Self::Brick => (1024, 768),

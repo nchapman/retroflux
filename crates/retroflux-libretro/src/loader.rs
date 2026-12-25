@@ -70,6 +70,9 @@ pub enum HardwareApi {
     /// Require this specific minimum declaration, with headless EGL readback.
     #[cfg(all(target_os = "linux", feature = "gles"))]
     Gles(retroflux_core::graphics::GlesVersion),
+    /// Permit any compatible GLES tier with pbuffer readback, without sharing textures.
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    OffscreenGles,
     /// GLES 2 only, sharing textures with an existing EGL presentation context.
     #[cfg(all(target_os = "linux", feature = "gles"))]
     Gles2(GlesOutput),

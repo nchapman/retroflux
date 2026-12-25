@@ -25,7 +25,7 @@ mod repeat;
 pub mod settings;
 pub mod ui;
 pub use ui::Presentation;
-#[cfg(feature = "gpu")]
+#[cfg(feature = "display")]
 pub use ui::WgpuDisplay;
 
 pub type AppResult<T> = Result<T, Box<dyn std::error::Error>>;
