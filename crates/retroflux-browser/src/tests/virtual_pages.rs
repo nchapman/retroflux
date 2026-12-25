@@ -247,7 +247,8 @@ fn failed_refavorite_prunes_only_after_the_last_result_and_reports_failure() {
         browser.save(invalid, Action::Favorite(true));
         wait_for_page(&mut browser);
         assert_eq!(browser.location(), &Location::Favorites);
-        assert_eq!(browser.favorite_selected(), Some(false));
+        assert!(!browser.open(0, true).unwrap().is_favorite());
+        assert_eq!(browser.favorite_selected(), Some(true));
         wait_for_page(&mut browser);
         assert_eq!(browser.notice(), Some(Notice::FavoritesSave));
         if names.len() == 1 {

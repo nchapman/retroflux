@@ -12,6 +12,7 @@ pub mod systems;
 
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::{fs, time::SystemTime};
 
@@ -84,10 +85,7 @@ impl Game {
     }
 
     pub fn play_count(&self) -> u64 {
-        self.metadata
-            .get("playcount")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0)
+        self.metadata.play_count()
     }
 
     pub fn play_time(&self) -> std::time::Duration {
@@ -176,12 +174,14 @@ pub struct Catalog {
     data: PathBuf,
     show_discs: bool,
     cache: Arc<Mutex<Option<Cached>>>,
+    generation: Arc<AtomicUsize>,
     writer: Arc<Mutex<()>>,
     #[cfg(test)]
     on_save: fn(edits::SavePoint<'_>),
 }
 
 struct Cached {
+    generation: usize,
     root: PathBuf,
     modified: SystemTime,
     len: u64,
@@ -198,6 +198,7 @@ impl Catalog {
             data,
             show_discs: options.show_discs,
             cache: Arc::default(),
+            generation: Arc::default(),
             writer: Arc::default(),
             #[cfg(test)]
             on_save: |_| {},
@@ -213,7 +214,17 @@ impl Catalog {
         directory(&self.data.join("gamelists")).unwrap_or(false)
     }
 
+    /// Force the next metadata read on any clone to refresh from disk, even
+    /// when the gamelist size and modification time haven't changed. Existing
+    /// snapshots stay valid. Do not wait for a worker parsing XML on reload.
+    pub fn invalidate(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
     fn gamelist(&self, system: &System) -> io::Result<Arc<Gamelist>> {
+        // Tag the entire read, so a parse crossing invalidate() cannot populate
+        // the new generation with an old snapshot.
+        let generation = self.generation.load(Ordering::Acquire);
         let relative = Path::new("gamelists").join(&system.id).join("gamelist.xml");
         let Some(meta) = regular(&self.data, &relative)? else {
             return Ok(Arc::default());
@@ -221,6 +232,7 @@ impl Catalog {
         let modified = meta.modified().ok();
         let mut cache = self.cache.lock().unwrap();
         if let Some(entry) = cache.as_ref()
+            && entry.generation == generation
             && entry.root == system.root
             && Some(entry.modified) == modified
             && entry.len == meta.len()
@@ -232,6 +244,7 @@ impl Catalog {
         let list = Arc::new(Gamelist::load(&self.data.join(relative), &system.root)?);
         if let Some(modified) = modified {
             *cache = Some(Cached {
+                generation,
                 root: system.root.clone(),
                 modified,
                 len: meta.len(),

@@ -3,10 +3,11 @@
 //! a ten-game collection should not require crawling the entire ROM tree.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsStr;
 
 use super::*;
-use discovery::{Filter, accessible, disabled, sort_games};
+use discovery::{Filter, disabled, sort_games};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Collection {
@@ -166,8 +167,9 @@ impl Catalog {
     pub fn favorites_report(&self, extensions: &[&str]) -> io::Result<CollectionRead> {
         let mut games = Vec::new();
         let skipped_systems = self.visit_gamelists(extensions, |system, list, filter| {
+            let mut entries = DirectoryIndex::new(&system.root, list.favorites());
             for relative in list.favorites() {
-                if let Some(game) = resolve_game(system, list, filter, relative)?
+                if let Some(game) = entries.resolve_game(system, list, filter, relative)?
                     && game.is_favorite()
                     && !game.metadata.flag("nogamecount")
                 {
@@ -192,6 +194,8 @@ impl Catalog {
         // by path so the cutoff doesn't depend on directory or hash map order.
         let mut recent = BTreeMap::<(Reverse<String>, PathBuf), Game>::new();
         let skipped_systems = self.visit_gamelists(extensions, |system, list, filter| {
+            let mut entries =
+                DirectoryIndex::new(&system.root, list.played().map(|(path, _)| path));
             for (relative, played) in list.played() {
                 if recent.len() == limit
                     && let Some(((Reverse(oldest), _), _)) = recent.last_key_value()
@@ -199,7 +203,7 @@ impl Catalog {
                 {
                     continue;
                 }
-                if let Some(game) = resolve_game(system, list, filter, relative)? {
+                if let Some(game) = entries.resolve_game(system, list, filter, relative)? {
                     let (Reverse(time), path) = game.recent_key();
                     recent.insert((Reverse(time.to_owned()), path.to_owned()), game);
                     if recent.len() > limit {
@@ -278,9 +282,14 @@ impl Catalog {
             }
         }
         let mut found = Vec::new();
+        let mut systems = DirectoryIndex::new(&self.root, groups.keys().copied().map(Path::new));
         for (folder, group) in groups {
             let root = self.root.join(folder);
-            if !directory(&root)? || disabled(&root) {
+            if !systems
+                .kind(&self.root, folder)?
+                .is_some_and(|kind| kind.is_dir())
+                || disabled(&root)
+            {
                 continue;
             }
             let system = Arc::new(System::new(root, self.data.clone()));
@@ -289,9 +298,15 @@ impl Catalog {
                 skipped_systems += 1;
                 continue;
             };
+            let mut entries = DirectoryIndex::new(
+                &system.root,
+                group
+                    .iter()
+                    .map(|(_, path)| path.strip_prefix(folder).unwrap()),
+            );
             for (index, path) in group {
                 let relative = path.strip_prefix(folder).unwrap();
-                if let Some(game) = resolve_game(&system, &list, &filter, relative)? {
+                if let Some(game) = entries.resolve_game(&system, &list, &filter, relative)? {
                     found.push((index, game));
                 }
             }
@@ -310,26 +325,97 @@ impl Catalog {
     }
 }
 
-fn resolve_game(
-    system: &Arc<System>,
-    list: &Gamelist,
-    filter: &Filter<'_>,
-    relative: &Path,
-) -> io::Result<Option<Game>> {
-    if !visible(relative) || !filter.accepts(relative) {
-        return Ok(None);
+// A successful stat can refer to a case alias. Match actual directory names
+// for metadata and save identity, scanning each nominated parent once per system.
+#[derive(Default)]
+struct Directory<'a> {
+    scanned: bool,
+    wanted: HashMap<&'a OsStr, Option<fs::FileType>>,
+}
+
+struct DirectoryIndex<'a>(HashMap<PathBuf, Directory<'a>>);
+
+impl<'a> DirectoryIndex<'a> {
+    fn new(root: &Path, paths: impl Iterator<Item = &'a Path>) -> Self {
+        let mut directories = HashMap::<PathBuf, Directory>::new();
+        // Bound storage by nominated components, not the size of the ROM tree.
+        // Only read a directory once its ancestors have been validated.
+        for relative in paths {
+            let mut parent = root.to_owned();
+            for name in relative {
+                directories
+                    .entry(parent.clone())
+                    .or_default()
+                    .wanted
+                    .insert(name, None);
+                parent.push(name);
+            }
+        }
+        Self(directories)
     }
-    let metadata = list.get(relative, false).cloned().unwrap_or_default();
-    if metadata.flag("hidden") {
-        return Ok(None);
+
+    fn kind(&mut self, parent: &Path, name: &OsStr) -> io::Result<Option<fs::FileType>> {
+        let directory = self.0.get_mut(parent).expect("nominated parent");
+        if !directory.scanned {
+            directory.scanned = true;
+            let items = match fs::read_dir(parent) {
+                Ok(items) => items,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound
+                            | io::ErrorKind::NotADirectory
+                            | io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(e) => return Err(e),
+            };
+            for item in items {
+                let item = item?;
+                if let Some(kind) = directory.wanted.get_mut(item.file_name().as_os_str()) {
+                    *kind = item.file_type().ok();
+                }
+            }
+        }
+        Ok(directory.wanted.get(name).copied().flatten())
     }
-    let parent = relative.parent().unwrap();
-    if !parent.as_os_str().is_empty() && !accessible(system, parent, list)? {
-        return Ok(None);
+
+    fn resolve_game(
+        &mut self,
+        system: &Arc<System>,
+        list: &Gamelist,
+        filter: &Filter<'_>,
+        relative: &Path,
+    ) -> io::Result<Option<Game>> {
+        if !visible(relative) || !filter.accepts(relative) {
+            return Ok(None);
+        }
+        let metadata = list.get(relative, false).cloned().unwrap_or_default();
+        if metadata.flag("hidden") {
+            return Ok(None);
+        }
+        let mut path = system.root.clone();
+        let mut parts = relative.iter().peekable();
+        while let Some(name) = parts.next() {
+            let Some(kind) = self.kind(&path, name)? else {
+                return Ok(None);
+            };
+            path.push(name);
+            if parts.peek().is_none() {
+                return Ok(kind
+                    .is_file()
+                    .then(|| Game::with_metadata(path, system.clone(), metadata)));
+            }
+            let prefix = path.strip_prefix(&system.root).unwrap();
+            if !kind.is_dir()
+                || disabled(&path)
+                || list.get(prefix, true).is_some_and(|m| m.flag("hidden"))
+            {
+                return Ok(None);
+            }
+        }
+        Ok(None)
     }
-    let path = system.root.join(relative);
-    Ok(path
-        .symlink_metadata()
-        .is_ok_and(|m| m.is_file())
-        .then(|| Game::with_metadata(path, system.clone(), metadata)))
 }

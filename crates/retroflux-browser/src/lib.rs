@@ -232,32 +232,28 @@ impl Page {
             folder.linked_game = Some(Box::new(game.clone()));
             return;
         }
-        entries[row] = Entry::Game(game.clone());
+        let Entry::Game(previous) = &mut entries[row] else {
+            unreachable!("only games and linked folders have play targets")
+        };
+        // Recent has an implicit order even when a filter is active.
+        let order = if played && self.location == Location::Recent && !self.arrange.is_sorted() {
+            &Arrange::RecentlyPlayed
+        } else {
+            &self.arrange
+        };
+        let reorder = order.order_changed(previous, game);
+        previous.clone_from(game);
         if self.arrange == Arrange::Unplayed && game.play_count() > 0 {
             entries.remove(row);
             self.index =
                 (self.index - usize::from(row < self.index)).min(entries.len().saturating_sub(1));
-        } else if self.arrange.is_sorted() {
+        } else if reorder {
             let selected = entries[self.index].path().map(Path::to_owned);
-            self.arrange.sort(entries);
+            order.sort(entries);
             self.index = entries
                 .iter()
                 .position(|e| e.path() == selected.as_deref())
                 .unwrap_or(0);
-        } else if played && self.location == Location::Recent {
-            // Same ordering as Catalog::recent_report, including same-second plays.
-            let Entry::Game(selected) = &entries[self.index] else {
-                return;
-            };
-            let selected = selected.path.clone();
-            entries.sort_by(|a, b| match (a, b) {
-                (Entry::Game(a), Entry::Game(b)) => a.recent_key().cmp(&b.recent_key()),
-                _ => unreachable!("recent contains only games"),
-            });
-            self.index = entries
-                .iter()
-                .position(|entry| matches!(entry, Entry::Game(g) if g.path == selected))
-                .unwrap();
         }
     }
 }
@@ -532,6 +528,7 @@ impl Browser {
     /// Queue a fresh read of the current page, resetting its index. Reloading
     /// the root also reloads preferences and restores the saved position.
     pub fn reload(&mut self) {
+        self.catalog.invalidate();
         self.revision = self.revision.wrapping_add(1);
         if let Some(key) = self.page.location.cursor_key() {
             self.cursors.retain(|(k, _)| *k != key);
@@ -569,32 +566,34 @@ impl Browser {
         }
     }
 
-    /// Favorite status for the selected game outside details mode.
+    /// Favorite status for the selected game outside details mode, including pending edits.
     pub fn favorite_selected(&self) -> Option<bool> {
+        self.favorite_target().map(|(_, favorite)| favorite)
+    }
+
+    fn favorite_target(&self) -> Option<(&Game, bool)> {
         if self.details.is_some() {
             return None;
         }
         let Entry::Game(game) = self.page.selected()? else {
             return None;
         };
-        Some(game.is_favorite())
-    }
-
-    /// Queue a change to the physical game, even when selected on a virtual page.
-    pub fn toggle_favorite(&mut self) {
-        if self.details.is_some() {
-            return;
-        }
-        let Some(Entry::Game(game)) = self.page.selected() else {
-            return;
-        };
         let favorite = self
             .saves
             .as_ref()
             .and_then(|s| s.favorite(&game.path))
             .unwrap_or_else(|| game.is_favorite());
+        Some((game, favorite))
+    }
+
+    /// Queue a change to the physical game, even when selected on a virtual page.
+    pub fn toggle_favorite(&mut self) {
+        let Some((game, favorite)) = self.favorite_target() else {
+            return;
+        };
+        let game = game.clone();
         self.notice = None;
-        self.save(game.clone(), Action::Favorite(!favorite));
+        self.save(game, Action::Favorite(!favorite));
     }
 
     fn save(&mut self, game: Game, action: Action) {

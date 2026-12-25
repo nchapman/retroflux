@@ -229,3 +229,36 @@ fn folderlink_matches_only_visible_physical_descendants_with_both_filters() {
         assert!(resolve("Alias.gb").is_none());
     }
 }
+
+#[test]
+fn invalidation_reloads_same_stamp_metadata_across_clones_and_pending_reads() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb"]);
+    let reader = catalog.clone();
+    let read = || reader.games(&["gb"]).next().unwrap().unwrap().name;
+    gamelist(
+        home.path(),
+        "<game><path>./A.gb</path><name>Old</name></game>",
+    );
+    assert_eq!(read(), "Old");
+    let path = catalog.data.join("gamelists/gb/gamelist.xml");
+    let stamp = path.metadata().unwrap().modified().unwrap();
+    gamelist(
+        home.path(),
+        "<game><path>./A.gb</path><name>New</name></game>",
+    );
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    assert_eq!(read(), "Old");
+    // Simulate a worker finishing an old parse after the browser requests reload.
+    let mut cache = reader.cache.lock().unwrap();
+    let pending = cache.take().unwrap();
+    catalog.invalidate();
+    *cache = Some(pending);
+    drop(cache);
+    assert_eq!(read(), "New");
+}

@@ -771,3 +771,77 @@ fn folderlink_in_a_cached_ancestor_tracks_the_committed_descendant() {
     browser.back();
     assert_eq!(browser.open(0, true).unwrap().play_count(), 1);
 }
+
+#[test]
+fn favorite_selected_tracks_unpolled_toggles_by_path() {
+    let temp = tempfile::tempdir().unwrap();
+    games(temp.path(), "gb", &["A.gb", "B.gb"]);
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    enter(&mut browser, 0);
+    for expected in [true, false, true] {
+        browser.toggle_favorite();
+        assert_eq!(browser.favorite_selected(), Some(expected));
+        browser.select(1);
+        assert_eq!(browser.favorite_selected(), Some(false));
+        browser.select(0);
+    }
+    assert_eq!(browser.favorite_selected(), Some(true));
+}
+
+#[test]
+fn reload_reads_external_metadata_with_unchanged_size_and_timestamp() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    games(base, "gb", &["A.gb"]);
+    let path = gamelist(base, "<game><path>./A.gb</path><name>Old</name></game>");
+    let modified = path.metadata().unwrap().modified().unwrap();
+    let mut browser = es_de(base);
+    wait_for_page(&mut browser);
+    enter(&mut browser, 1);
+    assert_eq!(browser.open(0, true).unwrap().name, "Old");
+    gamelist(base, "<game><path>./A.gb</path><name>New</name></game>");
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    browser.reload();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.open(0, true).unwrap().name, "New");
+}
+
+#[test]
+fn sorted_refresh_preserves_ties_and_follows_selection_across_moves() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    games(base, "gb", &["A.gb", "B.gb", "C.gb", "D.gb"]);
+    gamelist(
+        base,
+        "<game><path>./B.gb</path><favorite>true</favorite></game>",
+    );
+    let mut browser = es_de(base);
+    wait_for_page(&mut browser);
+    enter(&mut browser, 1);
+    browser.arrange(Arrange::FavoritesFirst);
+    wait_for_page(&mut browser);
+    browser.select(3);
+    browser.toggle_favorite();
+    browser.select(2);
+    wait_for_page(&mut browser);
+    assert_eq!(browser.index(), 3);
+    assert_eq!(browser.open(3, true).unwrap().name, "C");
+    assert_eq!(browser.open(0, true).unwrap().name, "B");
+    assert_eq!(browser.open(1, true).unwrap().name, "D");
+    browser.played();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.index(), 1);
+    assert_eq!(browser.open(1, true).unwrap().play_count(), 1);
+    browser.select(0);
+    browser.toggle_favorite();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.index(), 1);
+    assert_eq!(browser.open(1, true).unwrap().name, "B");
+    assert_eq!(browser.open(2, true).unwrap().name, "A");
+}

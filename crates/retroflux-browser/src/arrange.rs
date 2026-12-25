@@ -63,6 +63,23 @@ impl Arrange {
         }
     }
 
+    fn numeric_key(&self, game: &Game) -> Reverse<u64> {
+        Reverse(match self {
+            Self::FavoritesFirst => u64::from(game.is_favorite()),
+            Self::MostPlayed => game.play_count(),
+            Self::PlayTime => game.play_time().as_secs(),
+            Self::Rating => u64::from(game.metadata.rating().abs().to_bits()),
+            _ => 0,
+        })
+    }
+
+    pub(super) fn order_changed(&self, old: &Game, new: &Game) -> bool {
+        match self {
+            Self::RecentlyPlayed => old.recent_key() != new.recent_key(),
+            _ => self.numeric_key(old) != self.numeric_key(new),
+        }
+    }
+
     // Folder rows always precede games. Stable sorting preserves the catalog's
     // title/collection order for equal values on the initial read.
     pub(super) fn sort(&self, entries: &mut [Entry]) {
@@ -72,13 +89,7 @@ impl Arrange {
             let Entry::Game(game) = entry else {
                 unreachable!()
             };
-            Reverse(match self {
-                Self::FavoritesFirst => u64::from(game.is_favorite()),
-                Self::MostPlayed => game.play_count(),
-                Self::PlayTime => game.play_time().as_secs(),
-                Self::Rating => u64::from(game.metadata.rating().abs().to_bits()),
-                _ => 0,
-            })
+            self.numeric_key(game)
         };
         match self {
             Self::RecentlyPlayed => games.sort_by(|a, b| match (a, b) {

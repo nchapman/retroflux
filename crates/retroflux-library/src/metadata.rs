@@ -134,6 +134,12 @@ impl Metadata {
             .clamp(0., 1.)
     }
 
+    pub(super) fn play_count(&self) -> u64 {
+        self.get("playcount")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    }
+
     pub fn is_favorite(&self) -> bool {
         self.flag("favorite")
     }
@@ -224,7 +230,7 @@ impl Gamelist {
     pub(crate) fn played(&self) -> impl Iterator<Item = (&Path, &str)> {
         self.games.iter().filter_map(|(path, metadata)| {
             let when = metadata.get("lastplayed")?;
-            (metadata.get("playcount")? > "0" && !metadata.flag("nogamecount"))
+            (metadata.play_count() > 0 && !metadata.flag("nogamecount"))
                 .then_some((path.as_path(), when))
         })
     }

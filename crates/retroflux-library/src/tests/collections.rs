@@ -48,6 +48,17 @@ fn lists_only_read_custom_cfgs_and_resolve_visible_games_inside_the_root() {
 }
 
 #[test]
+fn resolving_a_stale_collection_after_removing_the_root_skips_missing_games() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb"]);
+    fs::remove_dir_all(&catalog.root).unwrap();
+    let report = catalog
+        .resolve_report(&["gb/A.gb".into()], &["gb"], false)
+        .unwrap();
+    assert!(report.games.is_empty());
+}
+
+#[test]
 fn input_order_survives_system_grouping_and_missing_or_duplicate_paths() {
     let home = tempfile::tempdir().unwrap();
     let catalog = library(home.path(), &["gb/A.gb", "nes/B.nes", "gb/C.gb"]);
@@ -207,4 +218,80 @@ fn virtual_pages_skip_unreadable_systems() {
             );
         }
     }
+}
+
+#[test]
+fn collections_require_physical_spelling_from_system_to_playlist() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(
+        home.path(),
+        &["psx/Set/Game.m3u", "psx/Hidden/Disc.m3u", "psx/Secret.m3u"],
+    );
+    let dir = catalog.data.join("gamelists/psx");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("gamelist.xml"),
+        "<gameList>
+        <game><path>./Set/Game.m3u</path><name>Title</name></game>
+        <folder><path>./Hidden</path><hidden>true</hidden></folder>
+        <game><path>./Secret.m3u</path><hidden>true</hidden></game>
+        <game><path>./Set/game.m3u</path><favorite>true</favorite><playcount>1</playcount></game>
+        </gameList>",
+    )
+    .unwrap();
+    let paths = [
+        "PSX/Set/Game.m3u",
+        "psx/set/Game.m3u",
+        "psx/Set/game.m3u",
+        "psx/hidden/Disc.m3u",
+        "psx/secret.m3u",
+        "psx/Set/./Game.m3u",
+        "psx/Set/Game.m3u",
+    ]
+    .map(PathBuf::from);
+    let games = catalog.resolve(&paths, &["m3u"], false).unwrap();
+    assert_eq!(games.len(), 1);
+    assert_eq!(games[0].name, "Title");
+    assert_eq!(
+        games[0].path.as_os_str(),
+        catalog
+            .root
+            .join("psx")
+            .join("Set")
+            .join("Game.m3u")
+            .as_os_str()
+    );
+    assert!(catalog.favorites(&["m3u"]).unwrap().is_empty());
+    assert!(
+        catalog
+            .recent_report(&["m3u"], 10)
+            .unwrap()
+            .games
+            .is_empty()
+    );
+}
+
+#[test]
+fn recents_use_numeric_play_counts_without_rewriting_imported_text() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb", "gb/B.gb", "gb/C.gb"]);
+    gamelist(
+        home.path(),
+        "
+        <game><path>./A.gb</path><playcount>000</playcount></game>
+        <game><path>./B.gb</path><playcount>oops</playcount></game>
+        <game><path>./C.gb</path><playcount>007</playcount></game>",
+    );
+    let games = catalog
+        .games(&["gb"])
+        .collect::<io::Result<Vec<_>>>()
+        .unwrap();
+    for (game, (raw, count)) in games.iter().zip([("000", 0), ("oops", 0), ("007", 7)]) {
+        assert_eq!(game.metadata.get("playcount"), Some(raw));
+        assert_eq!(game.play_count(), count);
+    }
+    assert_eq!(
+        catalog.recent_report(&["gb"], 10).unwrap().games,
+        games[2..]
+    );
 }
